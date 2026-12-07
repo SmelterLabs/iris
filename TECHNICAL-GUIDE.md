@@ -154,6 +154,7 @@ Secrets are referenced by `secretRef` and resolved from the OS credential store 
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
 - `pnpm run tauri dev` — Launches native desktop window for interactive verification.
+- `pnpm run tauri build --no-bundle` — Builds the standalone release `iris.exe` with `dist/` embedded (always use Tauri CLI rather than bare `cargo build --release` so `custom-protocol` is enabled).
 
 ---
 
