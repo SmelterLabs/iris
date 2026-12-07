@@ -7,6 +7,26 @@ import type {
   SessionSummary,
 } from './types';
 
+export interface SessionFilterOptions {
+  hostId?: string | null;
+  agentId?: string | null;
+  projectName?: string | null;
+  search?: string;
+  pinnedOnly?: boolean;
+  showArchived?: boolean;
+  hideAutomated?: boolean;
+}
+
+const AUTOMATED_SOURCES = new Set([
+  'cron',
+  'oneshot',
+  'webhook',
+  'subagent',
+  'delegate',
+  'email',
+  'scheduler',
+]);
+
 const STATUS_PRIORITY: Record<SessionStatus, number> = {
   needs_approval: 0,
   running: 1,
@@ -23,7 +43,99 @@ const STATUS_LABELS: Record<SessionStatus, string> = {
   archived: 'Archived',
 };
 
-export function updatedBucket(timestampSec: number, nowSec: number): { key: string; label: string; rank: number } {
+export function isAutomatedSession(session: SessionSummary): boolean {
+  const src = (session.source ?? '').trim().toLowerCase();
+  if (AUTOMATED_SOURCES.has(src)) return true;
+  if (session.title.trim().toLowerCase() === 'bot chat') return true;
+  return false;
+}
+
+export function filterSessions(
+  sessions: SessionSummary[],
+  opts: SessionFilterOptions,
+): SessionSummary[] {
+  const needle = (opts.search ?? '').trim().toLowerCase();
+
+  return sessions.filter((s) => {
+    if (!opts.showArchived && (s.archived || s.status === 'archived')) {
+      return false;
+    }
+    if (opts.pinnedOnly && !s.pinned) {
+      return false;
+    }
+    if (opts.hideAutomated && isAutomatedSession(s)) {
+      return false;
+    }
+    if (opts.hostId && s.hostId !== opts.hostId) {
+      return false;
+    }
+    if (opts.agentId && s.agentId !== opts.agentId) {
+      return false;
+    }
+    if (opts.projectName && s.projectName !== opts.projectName) {
+      return false;
+    }
+    if (needle) {
+      const haystack = [
+        s.title,
+        s.preview,
+        s.agentName,
+        s.projectName,
+        s.gitBranch ?? '',
+        s.model ?? '',
+        s.cwd ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(needle)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function collectUniqueProjects(sessions: SessionSummary[]): string[] {
+  const set = new Set<string>();
+  for (const s of sessions) {
+    if (s.projectName && s.projectName.trim()) {
+      set.add(s.projectName.trim());
+    }
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+export function formatRelativeTime(timestampSec: number, nowSec?: number): string {
+  if (!timestampSec || timestampSec <= 0) return '—';
+  const now = nowSec ?? Math.floor(Date.now() / 1000);
+  const diff = Math.max(0, now - timestampSec);
+  if (diff < 60) return 'now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86_400) return `${Math.floor(diff / 3600)}h`;
+  if (diff < 86_400 * 14) return `${Math.floor(diff / 86_400)}d`;
+  if (diff < 86_400 * 60) return `${Math.floor(diff / (86_400 * 7))}w`;
+  return `${Math.floor(diff / (86_400 * 30))}mo`;
+}
+
+export function formatModelBadge(model: string | null | undefined): string | null {
+  if (!model) return null;
+  let clean = model.trim();
+  if (!clean) return null;
+  // Strip provider prefix like "anthropic/" or "google/"
+  const slash = clean.lastIndexOf('/');
+  if (slash !== -1 && slash + 1 < clean.length) {
+    clean = clean.slice(slash + 1);
+  }
+  // Strip context brackets like "[1m]"
+  clean = clean.replace(/\[[^\]]+\]/g, '').trim();
+  if (clean.length <= 22) return clean;
+  return `${clean.slice(0, 21)}…`;
+}
+
+export function updatedBucket(
+  timestampSec: number,
+  nowSec: number,
+): { key: string; label: string; rank: number } {
   const ageSec = Math.max(0, nowSec - timestampSec);
   const day = 86_400;
   if (ageSec < day) return { key: 'today', label: 'Today', rank: 0 };

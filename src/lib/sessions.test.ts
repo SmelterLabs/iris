@@ -1,79 +1,138 @@
 import { describe, expect, it } from 'vitest';
-import { organizeSessions } from './sessions';
+import {
+  collectUniqueProjects,
+  filterSessions,
+  formatModelBadge,
+  formatRelativeTime,
+  organizeSessions,
+} from './sessions';
 import type { SessionSummary } from './types';
-
-const NOW = 1_700_000_000;
 
 function makeSession(overrides: Partial<SessionSummary>): SessionSummary {
   return {
-    id: 's1',
-    title: 'Demo session',
-    preview: '',
-    hostId: 'local',
-    agentId: 'alpha',
-    agentName: 'Agent Alpha',
+    id: 'sess-1',
+    title: 'Sample session',
+    preview: 'Preview text',
+    hostId: 'host-local',
+    agentId: 'agent-alpha',
+    agentName: 'Alpha',
     agentColor: '#6366f1',
     projectName: 'Demo App',
     cwd: '/workspace/demo-app',
     gitBranch: 'main',
-    model: 'model-a',
-    provider: 'provider-a',
+    model: 'demo-model',
+    provider: 'demo-provider',
     status: 'idle',
     pinned: false,
     archived: false,
-    createdAt: NOW - 3600,
-    updatedAt: NOW - 600,
+    createdAt: 1_700_000_000,
+    updatedAt: 1_700_000_100,
     messageCount: 4,
+    source: 'local',
     ...overrides,
   };
 }
 
-describe('organizeSessions two-dial grouping and ordering', () => {
-  const sample: SessionSummary[] = [
-    makeSession({ id: 'a', title: 'Beta fix', agentId: 'beta', agentName: 'Agent Beta', projectName: 'Core', cwd: '/ws/core', status: 'idle', createdAt: NOW - 10_000, updatedAt: NOW - 200 }),
-    makeSession({ id: 'b', title: 'Alpha feature', agentId: 'alpha', agentName: 'Agent Alpha', projectName: 'Web', cwd: '/ws/web', status: 'needs_approval', createdAt: NOW - 5_000, updatedAt: NOW - 90_000 }),
-    makeSession({ id: 'c', title: 'Core refactor', agentId: 'alpha', agentName: 'Agent Alpha', projectName: 'Core', cwd: '/ws/core', status: 'running', pinned: true, createdAt: NOW - 20_000, updatedAt: NOW - 500_000 }),
-  ];
+describe('organizeSessions', () => {
+  const now = 1_700_500_000;
 
-  it('groups by project and keeps pinned sessions first inside each group', () => {
-    const groups = organizeSessions(sample, {
+  it('groups by project and sorts pinned sessions first', () => {
+    const items = [
+      makeSession({ id: 'a', projectName: 'Alpha', cwd: '/w/alpha', updatedAt: now - 10 }),
+      makeSession({ id: 'b', projectName: 'Alpha', cwd: '/w/alpha', updatedAt: now - 1000, pinned: true }),
+      makeSession({ id: 'c', projectName: 'Beta', cwd: '/w/beta', updatedAt: now - 5 }),
+    ];
+
+    const groups = organizeSessions(items, {
       groupBy: 'project',
       orderBy: 'updated',
       direction: 'desc',
-      nowSec: NOW,
+      nowSec: now,
     });
-    expect(groups.map((g) => g.label)).toEqual(['Core', 'Web']);
-    expect(groups[0].sessions.map((s) => s.id)).toEqual(['c', 'a']);
-  });
 
-  it('groups by agent cleanly', () => {
-    const groups = organizeSessions(sample, {
-      groupBy: 'agent',
-      orderBy: 'created',
-      direction: 'desc',
-      nowSec: NOW,
-    });
-    expect(groups.map((g) => g.label)).toEqual(['Agent Alpha', 'Agent Beta']);
-    expect(groups[0].sessions.map((s) => s.id)).toEqual(['c', 'b']);
-  });
-
-  it('groups by status with needs_approval and running first', () => {
-    const groups = organizeSessions(sample, {
-      groupBy: 'status',
-      orderBy: 'updated',
-      direction: 'desc',
-      nowSec: NOW,
-    });
-    expect(groups.map((g) => g.key)).toEqual(['needs_approval', 'running', 'idle']);
+    expect(groups.map((g) => g.label)).toEqual(['Alpha', 'Beta']);
+    expect(groups[0].sessions.map((s) => s.id)).toEqual(['b', 'a']);
   });
 
   it('groups by updated recency buckets in chronological order', () => {
-    const groups = organizeSessions(sample, {
+    const items = [
+      makeSession({ id: 'old', updatedAt: now - 86_400 * 14 }),
+      makeSession({ id: 'today', updatedAt: now - 600 }),
+      makeSession({ id: 'week', updatedAt: now - 86_400 * 4 }),
+      makeSession({ id: 'yesterday', updatedAt: now - 86_400 * 1.5 }),
+    ];
+
+    const groups = organizeSessions(items, {
       groupBy: 'updated',
       orderBy: 'updated',
       direction: 'desc',
-      nowSec: NOW,
+      nowSec: now,
     });
-    expect(groups.map((g) => g.key)).toEqual(['today', 'yesterday', 'week']);
+
+    expect(groups.map((g) => g.label)).toEqual(['Today', 'Yesterday', 'This Week', 'Older']);
+  });
+
+  it('surfaces needs_approval before running and idle when ordering by status', () => {
+    const items = [
+      makeSession({ id: 'idle', status: 'idle', updatedAt: now }),
+      makeSession({ id: 'run', status: 'running', updatedAt: now - 50 }),
+      makeSession({ id: 'wait', status: 'needs_approval', updatedAt: now - 200 }),
+    ];
+
+    const groups = organizeSessions(items, {
+      groupBy: 'none',
+      orderBy: 'status',
+      direction: 'desc',
+      nowSec: now,
+    });
+
+    expect(groups[0].sessions.map((s) => s.id)).toEqual(['wait', 'run', 'idle']);
+  });
+
+  it('groups by agent across hosts', () => {
+    const items = [
+      makeSession({ id: '1', hostId: 'h1', agentId: 'a1', agentName: 'Alpha' }),
+      makeSession({ id: '2', hostId: 'h2', agentId: 'a2', agentName: 'Beta' }),
+      makeSession({ id: '3', hostId: 'h1', agentId: 'a1', agentName: 'Alpha' }),
+    ];
+
+    const groups = organizeSessions(items, {
+      groupBy: 'agent',
+      orderBy: 'title',
+      direction: 'asc',
+      nowSec: now,
+    });
+
+    expect(groups.map((g) => `${g.label}:${g.sessions.length}`)).toEqual(['Alpha:2', 'Beta:1']);
+  });
+});
+
+describe('filterSessions and formatting helpers', () => {
+  it('filters by host, agent, project, search, archived, pinned, and automated flags', () => {
+    const items = [
+      makeSession({ id: '1', hostId: 'h1', agentId: 'a1', projectName: 'Core', title: 'Build API' }),
+      makeSession({ id: '2', hostId: 'h2', agentId: 'a2', projectName: 'Web', title: 'UI polish', pinned: true }),
+      makeSession({ id: '3', hostId: 'h1', agentId: 'a1', projectName: 'Core', title: 'Old task', archived: true }),
+      makeSession({ id: '4', hostId: 'h1', agentId: 'a1', projectName: 'Core', title: 'Nightly run', source: 'cron' }),
+    ];
+
+    expect(filterSessions(items, {}).map((s) => s.id)).toEqual(['1', '2', '4']);
+    expect(filterSessions(items, { showArchived: true }).map((s) => s.id)).toEqual(['1', '2', '3', '4']);
+    expect(filterSessions(items, { hideAutomated: true }).map((s) => s.id)).toEqual(['1', '2']);
+    expect(filterSessions(items, { pinnedOnly: true }).map((s) => s.id)).toEqual(['2']);
+    expect(filterSessions(items, { hostId: 'h1', projectName: 'Core', search: 'build' }).map((s) => s.id)).toEqual(['1']);
+    expect(collectUniqueProjects(items)).toEqual(['Core', 'Web']);
+  });
+
+  it('formats relative time and concise model badges', () => {
+    const now = 1_700_500_000;
+    expect(formatRelativeTime(now - 20, now)).toBe('now');
+    expect(formatRelativeTime(now - 300, now)).toBe('5m');
+    expect(formatRelativeTime(now - 7200, now)).toBe('2h');
+    expect(formatRelativeTime(now - 86_400 * 3, now)).toBe('3d');
+
+    expect(formatModelBadge('anthropic/claude-opus-5-5[1m]')).toBe('claude-opus-5-5');
+    expect(formatModelBadge('google/gemini-4-neon')).toBe('gemini-4-neon');
+    expect(formatModelBadge(null)).toBeNull();
   });
 });
