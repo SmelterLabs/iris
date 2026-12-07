@@ -25,6 +25,20 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 ## Configuration
 
-Iris stores your hosts, agents, project roots, and UI preferences in `%APPDATA%\Iris\config.json` (Windows). Gateway API keys are stored in Windows Credential Manager rather than plain-text config files.
+Iris stores your hosts, agents, project roots, and UI preferences in `%APPDATA%\iris\Iris\config\config.json` (Windows) / XDG config (Linux/macOS). Gateway API bearer tokens are stored in your OS credential manager (Windows Credential Manager, macOS Keychain, or Linux Secret Service) under service `dev.iris.desktop` — never in plain-text config files.
 
-*(Configuration UI and full interactive workflows are being built across milestones M1–M5.)*
+To store a host token from a terminal without writing it to shell history or disk:
+```powershell
+$env:IRIS_SECRET_REF = "iris:host:local"
+$env:IRIS_SECRET_VALUE = "<your-api-server-key>"
+cargo run --manifest-path src-tauri/Cargo.toml --example set_secret
+Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
+```
+
+## Keyboard Shortcuts
+
+- `Ctrl+K` — Focus session search/filter bar
+- `Ctrl+N` — Open the New Session modal (pick Host/Agent, Project Folder, optional Title & Model)
+- `Right-click` on any session row — Pin/Unpin, Rename, Fork, Archive/Unarchive, or Delete
+
+*(Streaming chat composer, `/` skills, inline tool approvals, Account Switcher, and Crons tab land in milestones M3–M5.)*

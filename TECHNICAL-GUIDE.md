@@ -158,5 +158,5 @@ Secrets are referenced by `secretRef` and resolved from the OS credential store 
 
 ## 6. Known Limitations & Planned Extensions
 
-- **Current milestone:** M1 complete (Rust multi-host `:8642` HTTP/SSE gateway client, OS keyring secret store, Tauri IPC bridge, and `iris-gateway-bridge` plugin). Two-dial session pane (M2), streaming chat/skills/models/approvals (M3), and Account Switcher + Crons (M4) follow sequentially.
+- **Current milestone:** M2 complete (Unified Two-Dial Session Pane with scope filters, Group By + Order By dials, density toggle, pin/rename/fork/archive/delete, New Session modal, live host health strip, and read-only session transcript preview). Streaming chat/skills/models/approvals (M3) and Account Switcher + Crons (M4) follow sequentially.
 - **Phase 2 hooks:** Modular sidebar/header slots are designed from day one to host optional extensions (standalone voice service button, lazy-loaded external workspace tab, cross-session FTS search) with zero coupling to the core chat engine.
