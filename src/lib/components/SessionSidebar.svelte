@@ -357,6 +357,50 @@
       {/if}
     </div>
 
+    <!-- Quick Presets for Two Dials -->
+    <div class="flex flex-wrap items-center gap-1 pt-0.5 text-[10px]">
+      <button
+        type="button"
+        class="rounded px-1.5 py-0.5 transition {groupBy === 'project' && orderBy === 'updated'
+          ? 'bg-indigo-500/20 text-indigo-300'
+          : 'bg-zinc-900 text-zinc-500 hover:text-zinc-200'}"
+        onclick={() =>
+          onDialsChange({ groupBy: 'project', orderBy: 'updated', orderDirection: 'desc', density })}
+      >
+        By Project
+      </button>
+      <button
+        type="button"
+        class="rounded px-1.5 py-0.5 transition {groupBy === 'agent' && orderBy === 'updated'
+          ? 'bg-indigo-500/20 text-indigo-300'
+          : 'bg-zinc-900 text-zinc-500 hover:text-zinc-200'}"
+        onclick={() =>
+          onDialsChange({ groupBy: 'agent', orderBy: 'updated', orderDirection: 'desc', density })}
+      >
+        By Agent
+      </button>
+      <button
+        type="button"
+        class="rounded px-1.5 py-0.5 transition {groupBy === 'updated' && orderBy === 'updated'
+          ? 'bg-indigo-500/20 text-indigo-300'
+          : 'bg-zinc-900 text-zinc-500 hover:text-zinc-200'}"
+        onclick={() =>
+          onDialsChange({ groupBy: 'updated', orderBy: 'updated', orderDirection: 'desc', density })}
+      >
+        Recent
+      </button>
+      <button
+        type="button"
+        class="rounded px-1.5 py-0.5 transition {groupBy === 'status' && orderBy === 'status'
+          ? 'bg-indigo-500/20 text-indigo-300'
+          : 'bg-zinc-900 text-zinc-500 hover:text-zinc-200'}"
+        onclick={() =>
+          onDialsChange({ groupBy: 'status', orderBy: 'status', orderDirection: 'desc', density })}
+      >
+        Attention
+      </button>
+    </div>
+
     <!-- Two Dials: Group By + Order By -->
     <div class="grid grid-cols-2 gap-1.5 pt-0.5 text-xs">
       <label class="flex flex-col gap-0.5">
