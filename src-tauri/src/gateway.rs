@@ -1,0 +1,1481 @@
+use crate::config::{AgentConfig, HostConfig, IrisConfig};
+use crate::secrets::{SecretError, SecretStore};
+use futures_util::future::join_all;
+use futures_util::StreamExt;
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::{Client, Method, RequestBuilder, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum GatewayError {
+    #[error("unknown host id '{0}'")]
+    UnknownHost(String),
+    #[error("unknown agent id '{0}'")]
+    UnknownAgent(String),
+    #[error("missing bearer token for host '{host_id}' (secretRef '{secret_ref}')")]
+    MissingSecret { host_id: String, secret_ref: String },
+    #[error("secret resolution failed: {0}")]
+    Secret(#[from] SecretError),
+    #[error("HTTP request failed: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("gateway returned HTTP {status}: {message}")]
+    Api { status: u16, message: String },
+    #[error("invalid JSON response from gateway: {0}")]
+    Parse(#[from] serde_json::Error),
+    #[error("SSE stream error: {0}")]
+    Stream(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostHealthStatus {
+    pub host_id: String,
+    pub name: String,
+    pub base_url: String,
+    pub online: bool,
+    pub status: String,
+    pub version: Option<String>,
+    pub gateway_state: Option<String>,
+    pub active_runs: u64,
+    pub latency_ms: u64,
+    pub has_secret: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub source: Option<String>,
+    pub title: Option<String>,
+    pub include_hidden: Option<bool>,
+    pub include_children: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedSession {
+    pub id: String,
+    pub title: String,
+    pub preview: String,
+    pub host_id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub agent_color: String,
+    pub project_name: String,
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub status: String,
+    pub pinned: bool,
+    pub archived: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub message_count: u64,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListPage {
+    pub agent_id: String,
+    pub sessions: Vec<NormalizedSession>,
+    pub limit: u32,
+    pub offset: u32,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentFetchError {
+    pub host_id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllSessionsResponse {
+    pub sessions: Vec<NormalizedSession>,
+    pub errors: Vec<AgentFetchError>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSessionRequest {
+    pub title: Option<String>,
+    pub source: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub cwd: Option<String>,
+    pub system_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchSessionRequest {
+    pub title: Option<String>,
+    pub pinned: Option<bool>,
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: Option<String>,
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProviderOption {
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_current: bool,
+    #[serde(default)]
+    pub is_user_defined: bool,
+    #[serde(default)]
+    pub authenticated: Option<bool>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub featured_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOptionsResponse {
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub providers: Vec<ModelProviderOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobRecord {
+    pub id: String,
+    pub host_id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+    pub schedule_display: Option<String>,
+    pub schedule: Option<Value>,
+    pub enabled: bool,
+    pub state: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub next_run_at: Option<String>,
+    pub last_run_at: Option<String>,
+    pub paused_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllJobsResponse {
+    pub jobs: Vec<JobRecord>,
+    pub errors: Vec<AgentFetchError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SseFrame {
+    pub event: Option<String>,
+    pub id: Option<String>,
+    pub data: String,
+    pub json: Option<Value>,
+}
+
+// --- Raw Hermes :8642 wire types ---
+
+#[derive(Debug, Deserialize)]
+struct RawHealth {
+    status: Option<String>,
+    version: Option<String>,
+    gateway_state: Option<String>,
+    readiness: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSession {
+    id: String,
+    source: Option<String>,
+    model: Option<String>,
+    title: Option<String>,
+    started_at: Option<f64>,
+    last_active: Option<f64>,
+    last_activity_at: Option<f64>,
+    preview: Option<String>,
+    #[serde(default)]
+    message_count: u64,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    archived: bool,
+    cwd: Option<String>,
+    git_branch: Option<String>,
+    git_repo_root: Option<String>,
+    billing_provider: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSessionList {
+    #[serde(default)]
+    data: Vec<RawSession>,
+    #[serde(default)]
+    limit: u32,
+    #[serde(default)]
+    offset: u32,
+    #[serde(default)]
+    has_more: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSessionEnvelope {
+    session: RawSession,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSkillsList {
+    #[serde(default)]
+    data: Vec<RawSkill>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSkill {
+    name: String,
+    description: Option<String>,
+    category: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelProvider {
+    slug: String,
+    name: String,
+    #[serde(default)]
+    is_current: bool,
+    #[serde(default)]
+    is_user_defined: bool,
+    authenticated: Option<bool>,
+    #[serde(default)]
+    models: Vec<String>,
+    #[serde(default)]
+    featured_models: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelOptions {
+    model: Option<String>,
+    provider: Option<String>,
+    #[serde(default)]
+    providers: Vec<RawModelProvider>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawJobsResponse {
+    #[serde(default)]
+    jobs: Vec<RawJob>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawJob {
+    id: String,
+    name: Option<String>,
+    prompt: Option<String>,
+    schedule_display: Option<String>,
+    schedule: Option<Value>,
+    #[serde(default)]
+    enabled: bool,
+    state: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+    next_run_at: Option<String>,
+    last_run_at: Option<String>,
+    paused_reason: Option<String>,
+}
+
+pub struct GatewayClient {
+    http: Client,
+    stream_http: Client,
+    secrets: Arc<dyn SecretStore>,
+}
+
+impl GatewayClient {
+    pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(20))
+            .pool_idle_timeout(Duration::from_secs(60))
+            .build()
+            .expect("reqwest client builds");
+
+        let stream_http = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(60))
+            .build()
+            .expect("reqwest stream client builds");
+
+        Self {
+            http,
+            stream_http,
+            secrets,
+        }
+    }
+
+    pub fn secret_store(&self) -> &Arc<dyn SecretStore> {
+        &self.secrets
+    }
+
+    fn resolve_token(&self, host: &HostConfig) -> Result<String, GatewayError> {
+        self.secrets
+            .get_secret(&host.secret_ref)?
+            .ok_or_else(|| GatewayError::MissingSecret {
+                host_id: host.id.clone(),
+                secret_ref: host.secret_ref.clone(),
+            })
+    }
+
+    fn resolve_agent<'a>(
+        &self,
+        cfg: &'a IrisConfig,
+        agent_id: &str,
+    ) -> Result<(&'a AgentConfig, &'a HostConfig, String), GatewayError> {
+        let (agent, host) = cfg
+            .host_for_agent(agent_id)
+            .ok_or_else(|| GatewayError::UnknownAgent(agent_id.to_string()))?;
+        let base_url = cfg
+            .agent_base_url(agent_id)
+            .ok_or_else(|| GatewayError::UnknownAgent(agent_id.to_string()))?;
+        Ok((agent, host, base_url))
+    }
+
+    fn authed_request(
+        &self,
+        client: &Client,
+        method: Method,
+        url: &str,
+        host: &HostConfig,
+    ) -> Result<RequestBuilder, GatewayError> {
+        let token = self.resolve_token(host)?;
+        Ok(client
+            .request(method, url)
+            .header(AUTHORIZATION, format!("Bearer {token}")))
+    }
+
+    async fn send_json<T: serde::de::DeserializeOwned>(
+        req: RequestBuilder,
+    ) -> Result<T, GatewayError> {
+        let resp = req.send().await?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            let message = extract_error_message(&bytes, status);
+            return Err(GatewayError::Api {
+                status: status.as_u16(),
+                message,
+            });
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub async fn host_health(&self, cfg: &IrisConfig, host_id: &str) -> HostHealthStatus {
+        let Some(host) = cfg.hosts.iter().find(|h| h.id == host_id) else {
+            return HostHealthStatus {
+                host_id: host_id.to_string(),
+                name: host_id.to_string(),
+                base_url: String::new(),
+                online: false,
+                status: "unknown".to_string(),
+                version: None,
+                gateway_state: None,
+                active_runs: 0,
+                latency_ms: 0,
+                has_secret: false,
+                error: Some(format!("unknown host id '{host_id}'")),
+            };
+        };
+
+        let base = host.base_url.trim_end_matches('/');
+        let has_secret = self.secrets.has_secret(&host.secret_ref).unwrap_or(false);
+        let started = Instant::now();
+
+        // Try /health/detailed when a bearer token is configured; fall back to unauthenticated /health.
+        let (url, token_opt) = if has_secret {
+            (
+                format!("{base}/health/detailed"),
+                self.secrets.get_secret(&host.secret_ref).ok().flatten(),
+            )
+        } else {
+            (format!("{base}/health"), None)
+        };
+
+        let mut req = self.http.get(&url);
+        if let Some(tok) = &token_opt {
+            req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
+        }
+
+        match req.send().await {
+            Ok(resp) => {
+                let status_code = resp.status();
+                let latency_ms = started.elapsed().as_millis() as u64;
+                if status_code.is_success() {
+                    let parsed: Result<RawHealth, _> = resp.json().await;
+                    match parsed {
+                        Ok(h) => {
+                            let active_runs = h
+                                .readiness
+                                .as_ref()
+                                .and_then(|r| r.pointer("/checks/background_queues/active_api_runs"))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            HostHealthStatus {
+                                host_id: host.id.clone(),
+                                name: host.name.clone(),
+                                base_url: host.base_url.clone(),
+                                online: true,
+                                status: h.status.unwrap_or_else(|| "ok".to_string()),
+                                version: h.version,
+                                gateway_state: h.gateway_state,
+                                active_runs,
+                                latency_ms,
+                                has_secret,
+                                error: None,
+                            }
+                        }
+                        Err(err) => HostHealthStatus {
+                            host_id: host.id.clone(),
+                            name: host.name.clone(),
+                            base_url: host.base_url.clone(),
+                            online: true,
+                            status: "degraded".to_string(),
+                            version: None,
+                            gateway_state: None,
+                            active_runs: 0,
+                            latency_ms,
+                            has_secret,
+                            error: Some(format!("malformed health payload: {err}")),
+                        },
+                    }
+                } else {
+                    let body = resp.bytes().await.unwrap_or_default();
+                    let msg = extract_error_message(&body, status_code);
+                    HostHealthStatus {
+                        host_id: host.id.clone(),
+                        name: host.name.clone(),
+                        base_url: host.base_url.clone(),
+                        online: status_code == StatusCode::UNAUTHORIZED,
+                        status: if status_code == StatusCode::UNAUTHORIZED {
+                            "auth_error".to_string()
+                        } else {
+                            "error".to_string()
+                        },
+                        version: None,
+                        gateway_state: None,
+                        active_runs: 0,
+                        latency_ms,
+                        has_secret,
+                        error: Some(format!("HTTP {}: {msg}", status_code.as_u16())),
+                    }
+                }
+            }
+            Err(err) => HostHealthStatus {
+                host_id: host.id.clone(),
+                name: host.name.clone(),
+                base_url: host.base_url.clone(),
+                online: false,
+                status: "offline".to_string(),
+                version: None,
+                gateway_state: None,
+                active_runs: 0,
+                latency_ms: started.elapsed().as_millis() as u64,
+                has_secret,
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    pub async fn all_hosts_health(&self, cfg: &IrisConfig) -> Vec<HostHealthStatus> {
+        let futs = cfg
+            .hosts
+            .iter()
+            .map(|h| self.host_health(cfg, &h.id));
+        join_all(futs).await
+    }
+
+    pub async fn list_sessions(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        query: &SessionListQuery,
+    ) -> Result<SessionListPage, GatewayError> {
+        let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/sessions");
+        let mut req = self.authed_request(&self.http, Method::GET, &url, host)?;
+
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(limit) = query.limit {
+            params.push(("limit", limit.to_string()));
+        }
+        if let Some(offset) = query.offset {
+            params.push(("offset", offset.to_string()));
+        }
+        if let Some(source) = &query.source {
+            params.push(("source", source.clone()));
+        }
+        if let Some(title) = &query.title {
+            params.push(("title", title.clone()));
+        }
+        if let Some(include_hidden) = query.include_hidden {
+            params.push(("include_hidden", include_hidden.to_string()));
+        }
+        if let Some(include_children) = query.include_children {
+            params.push(("include_children", include_children.to_string()));
+        }
+        if !params.is_empty() {
+            req = req.query(&params);
+        }
+
+        let raw: RawSessionList = Self::send_json(req).await?;
+        let sessions = raw
+            .data
+            .into_iter()
+            .map(|s| normalize_session(s, agent, cfg))
+            .collect();
+
+        Ok(SessionListPage {
+            agent_id: agent.id.clone(),
+            sessions,
+            limit: raw.limit,
+            offset: raw.offset,
+            has_more: raw.has_more,
+        })
+    }
+
+    pub async fn list_all_sessions(
+        &self,
+        cfg: &IrisConfig,
+        query: &SessionListQuery,
+    ) -> AllSessionsResponse {
+        let futs = cfg.agents.iter().map(|agent| {
+            let agent_id = agent.id.clone();
+            let host_id = agent.host_id.clone();
+            let agent_name = agent.name.clone();
+            async move {
+                match self.list_sessions(cfg, &agent_id, query).await {
+                    Ok(page) => Ok(page.sessions),
+                    Err(err) => Err(AgentFetchError {
+                        host_id,
+                        agent_id,
+                        agent_name,
+                        message: err.to_string(),
+                    }),
+                }
+            }
+        });
+
+        let results = join_all(futs).await;
+        let mut sessions = Vec::new();
+        let mut errors = Vec::new();
+        for res in results {
+            match res {
+                Ok(mut list) => sessions.append(&mut list),
+                Err(err) => errors.push(err),
+            }
+        }
+        AllSessionsResponse { sessions, errors }
+    }
+
+    pub async fn create_session(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        body: &CreateSessionRequest,
+    ) -> Result<NormalizedSession, GatewayError> {
+        let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/sessions");
+        let mut payload = serde_json::Map::new();
+        if let Some(title) = &body.title {
+            payload.insert("title".to_string(), Value::String(title.clone()));
+        }
+        if let Some(source) = &body.source {
+            payload.insert("source".to_string(), Value::String(source.clone()));
+        }
+        if let Some(model) = &body.model {
+            payload.insert("model".to_string(), Value::String(model.clone()));
+        }
+        if let Some(provider) = &body.provider {
+            payload.insert("provider".to_string(), Value::String(provider.clone()));
+        }
+        if let Some(cwd) = &body.cwd {
+            payload.insert("cwd".to_string(), Value::String(cwd.clone()));
+        }
+        if let Some(sp) = &body.system_prompt {
+            payload.insert("system_prompt".to_string(), Value::String(sp.clone()));
+        }
+
+        let req = self
+            .authed_request(&self.http, Method::POST, &url, host)?
+            .header(CONTENT_TYPE, "application/json")
+            .json(&payload);
+        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        Ok(normalize_session(env.session, agent, cfg))
+    }
+
+    pub async fn get_session(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        session_id: &str,
+    ) -> Result<NormalizedSession, GatewayError> {
+        let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/sessions/{session_id}");
+        let req = self.authed_request(&self.http, Method::GET, &url, host)?;
+        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        Ok(normalize_session(env.session, agent, cfg))
+    }
+
+    pub async fn patch_session(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        session_id: &str,
+        patch: &PatchSessionRequest,
+    ) -> Result<NormalizedSession, GatewayError> {
+        let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/sessions/{session_id}");
+        let mut payload = serde_json::Map::new();
+        if let Some(title) = &patch.title {
+            payload.insert("title".to_string(), Value::String(title.clone()));
+        }
+        if let Some(pinned) = patch.pinned {
+            payload.insert("pinned".to_string(), Value::Bool(pinned));
+        }
+        if let Some(archived) = patch.archived {
+            payload.insert("archived".to_string(), Value::Bool(archived));
+        }
+        let req = self
+            .authed_request(&self.http, Method::PATCH, &url, host)?
+            .header(CONTENT_TYPE, "application/json")
+            .json(&payload);
+        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        Ok(normalize_session(env.session, agent, cfg))
+    }
+
+    pub async fn delete_session(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        session_id: &str,
+    ) -> Result<(), GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/sessions/{session_id}");
+        let req = self.authed_request(&self.http, Method::DELETE, &url, host)?;
+        let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let bytes = resp.bytes().await.unwrap_or_default();
+            return Err(GatewayError::Api {
+                status: status.as_u16(),
+                message: extract_error_message(&bytes, status),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn fork_session(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        session_id: &str,
+    ) -> Result<NormalizedSession, GatewayError> {
+        let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/sessions/{session_id}/fork");
+        let req = self
+            .authed_request(&self.http, Method::POST, &url, host)?
+            .header(CONTENT_TYPE, "application/json")
+            .json(&serde_json::json!({}));
+        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        Ok(normalize_session(env.session, agent, cfg))
+    }
+
+    pub async fn get_session_messages(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        session_id: &str,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<Value, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/sessions/{session_id}/messages");
+        let mut req = self.authed_request(&self.http, Method::GET, &url, host)?;
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(l) = limit {
+            params.push(("limit", l.to_string()));
+        }
+        if let Some(o) = offset {
+            params.push(("offset", o.to_string()));
+        }
+        if !params.is_empty() {
+            req = req.query(&params);
+        }
+        Self::send_json(req).await
+    }
+
+    pub async fn list_skills(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+    ) -> Result<Vec<SkillInfo>, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/v1/skills");
+        let req = self.authed_request(&self.http, Method::GET, &url, host)?;
+        let raw: RawSkillsList = Self::send_json(req).await?;
+        Ok(raw
+            .data
+            .into_iter()
+            .map(|s| SkillInfo {
+                name: s.name,
+                description: s.description,
+                category: s.category,
+            })
+            .collect())
+    }
+
+    pub async fn get_model_options(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+    ) -> Result<ModelOptionsResponse, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/model/options");
+        let req = self.authed_request(&self.http, Method::GET, &url, host)?;
+        let raw: RawModelOptions = Self::send_json(req).await?;
+        Ok(ModelOptionsResponse {
+            model: raw.model,
+            provider: raw.provider,
+            providers: raw
+                .providers
+                .into_iter()
+                .map(|p| ModelProviderOption {
+                    slug: p.slug,
+                    name: p.name,
+                    is_current: p.is_current,
+                    is_user_defined: p.is_user_defined,
+                    authenticated: p.authenticated,
+                    models: p.models,
+                    featured_models: p.featured_models,
+                })
+                .collect(),
+        })
+    }
+
+    pub async fn set_session_model(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        session_id: &str,
+        body: &Value,
+    ) -> Result<Value, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/sessions/{session_id}/model");
+        let req = self
+            .authed_request(&self.http, Method::POST, &url, host)?
+            .header(CONTENT_TYPE, "application/json")
+            .json(body);
+        Self::send_json(req).await
+    }
+
+    pub async fn list_jobs(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+    ) -> Result<Vec<JobRecord>, GatewayError> {
+        let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/jobs");
+        let req = self.authed_request(&self.http, Method::GET, &url, host)?;
+        let raw: RawJobsResponse = Self::send_json(req).await?;
+        Ok(raw
+            .jobs
+            .into_iter()
+            .map(|j| JobRecord {
+                id: j.id,
+                host_id: agent.host_id.clone(),
+                agent_id: agent.id.clone(),
+                agent_name: agent.name.clone(),
+                name: j.name,
+                prompt: j.prompt,
+                schedule_display: j.schedule_display,
+                schedule: j.schedule,
+                enabled: j.enabled,
+                state: j.state,
+                model: j.model,
+                provider: j.provider,
+                next_run_at: j.next_run_at,
+                last_run_at: j.last_run_at,
+                paused_reason: j.paused_reason,
+            })
+            .collect())
+    }
+
+    pub async fn list_all_jobs(&self, cfg: &IrisConfig) -> AllJobsResponse {
+        let futs = cfg.agents.iter().map(|agent| {
+            let agent_id = agent.id.clone();
+            let host_id = agent.host_id.clone();
+            let agent_name = agent.name.clone();
+            async move {
+                match self.list_jobs(cfg, &agent_id).await {
+                    Ok(list) => Ok(list),
+                    Err(err) => Err(AgentFetchError {
+                        host_id,
+                        agent_id,
+                        agent_name,
+                        message: err.to_string(),
+                    }),
+                }
+            }
+        });
+
+        let results = join_all(futs).await;
+        let mut jobs = Vec::new();
+        let mut errors = Vec::new();
+        for res in results {
+            match res {
+                Ok(mut list) => jobs.append(&mut list),
+                Err(err) => errors.push(err),
+            }
+        }
+        AllJobsResponse { jobs, errors }
+    }
+
+    pub async fn job_action(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        method: Method,
+        path_suffix: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/jobs{path_suffix}");
+        let mut req = self.authed_request(&self.http, method, &url, host)?;
+        if let Some(payload) = body {
+            req = req
+                .header(CONTENT_TYPE, "application/json")
+                .json(payload);
+        }
+        Self::send_json(req).await
+    }
+
+    // --- Durable Runs (/v1/runs) & SSE ---
+
+    pub async fn start_run(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        body: &Value,
+    ) -> Result<Value, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/v1/runs");
+        let req = self
+            .authed_request(&self.http, Method::POST, &url, host)?
+            .header(CONTENT_TYPE, "application/json")
+            .json(body);
+        Self::send_json(req).await
+    }
+
+    pub async fn get_run(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        run_id: &str,
+    ) -> Result<Value, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/v1/runs/{run_id}");
+        let req = self.authed_request(&self.http, Method::GET, &url, host)?;
+        Self::send_json(req).await
+    }
+
+    pub async fn control_run(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        run_id: &str,
+        action: &str,
+        body: &Value,
+    ) -> Result<Value, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/v1/runs/{run_id}/{action}");
+        let req = self
+            .authed_request(&self.http, Method::POST, &url, host)?
+            .header(CONTENT_TYPE, "application/json")
+            .json(body);
+        Self::send_json(req).await
+    }
+
+    /// Streams SSE frames from `GET /v1/runs/{run_id}/events` until the server closes the stream
+    /// or `on_event` returns `false` to stop early.
+    pub async fn stream_run_events<F>(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        run_id: &str,
+        mut on_event: F,
+    ) -> Result<(), GatewayError>
+    where
+        F: FnMut(SseFrame) -> bool,
+    {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/v1/runs/{run_id}/events");
+        let req = self
+            .authed_request(&self.stream_http, Method::GET, &url, host)?
+            .header(ACCEPT, "text/event-stream");
+
+        let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let bytes = resp.bytes().await.unwrap_or_default();
+            return Err(GatewayError::Api {
+                status: status.as_u16(),
+                message: extract_error_message(&bytes, status),
+            });
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut parser = SseParser::default();
+
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| GatewayError::Stream(e.to_string()))?;
+            let text = String::from_utf8_lossy(&bytes);
+            for frame in parser.push(&text) {
+                if !on_event(frame) {
+                    return Ok(());
+                }
+            }
+        }
+
+        if let Some(frame) = parser.finish() {
+            let _ = on_event(frame);
+        }
+        Ok(())
+    }
+}
+
+/// Incremental Server-Sent Events parser supporting LF and CRLF framing,
+/// multi-line `data:` fields, and comment/keepalive lines.
+#[derive(Debug, Default)]
+pub struct SseParser {
+    buffer: String,
+    event: Option<String>,
+    id: Option<String>,
+    data_lines: Vec<String>,
+}
+
+impl SseParser {
+    pub fn push(&mut self, chunk: &str) -> Vec<SseFrame> {
+        self.buffer.push_str(chunk);
+        let mut frames = Vec::new();
+
+        while let Some(pos) = self.buffer.find('\n') {
+            let mut line = self.buffer[..pos].to_string();
+            self.buffer.drain(..=pos);
+            if line.ends_with('\r') {
+                line.pop();
+            }
+            if line.is_empty() {
+                if let Some(frame) = self.flush_frame() {
+                    frames.push(frame);
+                }
+                continue;
+            }
+            if line.starts_with(':') {
+                // SSE comment / keepalive
+                continue;
+            }
+            let (field, value) = match line.split_once(':') {
+                Some((k, v)) => (k, v.strip_prefix(' ').unwrap_or(v)),
+                None => (line.as_str(), ""),
+            };
+            match field {
+                "event" => self.event = Some(value.to_string()),
+                "id" => self.id = Some(value.to_string()),
+                "data" => self.data_lines.push(value.to_string()),
+                _ => {}
+            }
+        }
+        frames
+    }
+
+    pub fn finish(&mut self) -> Option<SseFrame> {
+        if !self.buffer.is_empty() {
+            let leftover = std::mem::take(&mut self.buffer);
+            let mut frames = self.push(&format!("{leftover}\n\n"));
+            return frames.pop();
+        }
+        self.flush_frame()
+    }
+
+    fn flush_frame(&mut self) -> Option<SseFrame> {
+        if self.data_lines.is_empty() && self.event.is_none() && self.id.is_none() {
+            return None;
+        }
+        let data = self.data_lines.join("\n");
+        let json = serde_json::from_str::<Value>(&data).ok();
+        let frame = SseFrame {
+            event: self.event.take(),
+            id: self.id.take(),
+            data,
+            json,
+        };
+        self.data_lines.clear();
+        Some(frame)
+    }
+}
+
+fn normalize_session(raw: RawSession, agent: &AgentConfig, cfg: &IrisConfig) -> NormalizedSession {
+    let cwd = raw
+        .cwd
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| agent.default_project.clone());
+
+    let project_name = derive_project_name(
+        raw.git_repo_root.as_deref(),
+        cwd.as_deref(),
+        cfg,
+    );
+
+    let preview = raw.preview.unwrap_or_default().trim().to_string();
+    let title = raw
+        .title
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| {
+            if !preview.is_empty() {
+                truncate_chars(&preview, 64)
+            } else {
+                "Untitled session".to_string()
+            }
+        });
+
+    let created_at = raw.started_at.unwrap_or(0.0) as i64;
+    let updated_at = raw
+        .last_activity_at
+        .or(raw.last_active)
+        .or(raw.started_at)
+        .unwrap_or(0.0) as i64;
+
+    let status = if raw.archived {
+        "archived".to_string()
+    } else {
+        "idle".to_string()
+    };
+
+    NormalizedSession {
+        id: raw.id,
+        title,
+        preview,
+        host_id: agent.host_id.clone(),
+        agent_id: agent.id.clone(),
+        agent_name: agent.name.clone(),
+        agent_color: agent.color.clone(),
+        project_name,
+        cwd,
+        git_branch: raw.git_branch,
+        model: raw.model,
+        provider: raw.billing_provider,
+        status,
+        pinned: raw.pinned,
+        archived: raw.archived,
+        created_at,
+        updated_at,
+        message_count: raw.message_count,
+        source: raw.source,
+    }
+}
+
+fn derive_project_name(
+    git_repo_root: Option<&str>,
+    cwd: Option<&str>,
+    cfg: &IrisConfig,
+) -> String {
+    let candidate = git_repo_root
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| cwd.filter(|s| !s.trim().is_empty()));
+
+    let Some(path_str) = candidate else {
+        return "Unassigned".to_string();
+    };
+
+    let norm = normalize_path_key(path_str);
+    // Match longest configured project root first so nested repos resolve accurately.
+    if let Some(project) = cfg
+        .projects
+        .iter()
+        .filter(|p| {
+            let p_norm = normalize_path_key(&p.path);
+            !p_norm.is_empty() && (norm == p_norm || norm.starts_with(&format!("{p_norm}/")))
+        })
+        .max_by_key(|p| p.path.len())
+    {
+        return project.name.clone();
+    }
+
+    Path::new(path_str)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| path_str.to_string())
+}
+
+fn normalize_path_key(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn extract_error_message(bytes: &[u8], status: StatusCode) -> String {
+    if let Ok(val) = serde_json::from_slice::<Value>(bytes) {
+        if let Some(msg) = val
+            .pointer("/error/message")
+            .or_else(|| val.get("message"))
+            .or_else(|| val.get("detail"))
+            .and_then(Value::as_str)
+        {
+            return msg.to_string();
+        }
+    }
+    let text = String::from_utf8_lossy(bytes).trim().to_string();
+    if text.is_empty() {
+        status.canonical_reason().unwrap_or("request failed").to_string()
+    } else {
+        truncate_chars(&text, 200)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AgentConfig, HostConfig, ProjectConfig};
+    use crate::secrets::MemorySecretStore;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_gateway(
+        expected_token: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("/");
+                    let auth_ok = req.lines().any(|l| {
+                        l.to_ascii_lowercase()
+                            == format!("authorization: bearer {}", expected_token.to_ascii_lowercase())
+                    });
+
+                    let (status, content_type, body) = match (method, path) {
+                        ("GET", "/health") => (
+                            "200 OK",
+                            "application/json",
+                            r#"{"status":"ok","version":"0.23.6"}"#.to_string(),
+                        ),
+                        ("GET", "/health/detailed") if auth_ok => (
+                            "200 OK",
+                            "application/json",
+                            r#"{"status":"ok","version":"0.23.6","gateway_state":"running","readiness":{"checks":{"background_queues":{"active_api_runs":2}}}}"#.to_string(),
+                        ),
+                        ("GET", p) if p.starts_with("/api/sessions") && auth_ok => (
+                            "200 OK",
+                            "application/json",
+                            r#"{"object":"list","data":[{"id":"sess-1","title":"Demo Thread","preview":"Hello","started_at":1700000000.5,"last_active":1700000500.2,"message_count":4,"pinned":true,"archived":false,"cwd":"/workspace/demo-app","git_branch":"main","model":"claude-opus"}],"limit":50,"offset":0,"has_more":false}"#.to_string(),
+                        ),
+                        ("GET", p) if p.starts_with("/p/worker/api/sessions") && auth_ok => (
+                            "200 OK",
+                            "application/json",
+                            r#"{"object":"list","data":[{"id":"sess-2","title":null,"preview":"Worker preview text","started_at":1700000100.0,"last_active":1700000600.0,"message_count":2,"pinned":false,"archived":false}],"limit":50,"offset":0,"has_more":false}"#.to_string(),
+                        ),
+                        ("GET", "/v1/skills") if auth_ok => (
+                            "200 OK",
+                            "application/json",
+                            r#"{"object":"list","data":[{"name":"deep-dive","description":"Deep research","category":"research"}]}"#.to_string(),
+                        ),
+                        ("GET", "/api/model/options") if auth_ok => (
+                            "200 OK",
+                            "application/json",
+                            r#"{"model":"demo-model","provider":"demo","providers":[{"slug":"demo","name":"Demo Provider","is_current":true,"models":["demo-model"]}]}"#.to_string(),
+                        ),
+                        ("GET", "/api/jobs") if auth_ok => (
+                            "200 OK",
+                            "application/json",
+                            r#"{"jobs":[{"id":"job-1","name":"Nightly Check","enabled":true,"state":"scheduled","schedule_display":"daily 9am"}]}"#.to_string(),
+                        ),
+                        ("GET", "/v1/runs/run-1/events") if auth_ok => (
+                            "200 OK",
+                            "text/event-stream",
+                            ": keepalive\n\nevent: token\nid: 1\ndata: {\"delta\":\"Hello \"}\n\nevent: done\nid: 2\ndata: {\"status\":\"completed\"}\n\n".to_string(),
+                        ),
+                        _ if !auth_ok => (
+                            "401 Unauthorized",
+                            "application/json",
+                            r#"{"error":{"message":"Unauthorized"}}"#.to_string(),
+                        ),
+                        _ => (
+                            "404 Not Found",
+                            "application/json",
+                            r#"{"error":{"message":"Not found"}}"#.to_string(),
+                        ),
+                    };
+
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn test_config(base_url: String) -> IrisConfig {
+        IrisConfig {
+            version: 1,
+            hosts: vec![
+                HostConfig {
+                    id: "host-local".to_string(),
+                    name: "Local".to_string(),
+                    base_url,
+                    secret_ref: "iris:host:local".to_string(),
+                },
+                HostConfig {
+                    id: "host-offline".to_string(),
+                    name: "Offline".to_string(),
+                    base_url: "http://127.0.0.1:1".to_string(),
+                    secret_ref: "iris:host:offline".to_string(),
+                },
+            ],
+            agents: vec![
+                AgentConfig {
+                    id: "agent-root".to_string(),
+                    host_id: "host-local".to_string(),
+                    profile: None,
+                    name: "Alpha".to_string(),
+                    color: "#6366f1".to_string(),
+                    default_project: Some("/workspace/default".to_string()),
+                },
+                AgentConfig {
+                    id: "agent-worker".to_string(),
+                    host_id: "host-local".to_string(),
+                    profile: Some("worker".to_string()),
+                    name: "Beta".to_string(),
+                    color: "#10b981".to_string(),
+                    default_project: Some("/workspace/worker-proj".to_string()),
+                },
+                AgentConfig {
+                    id: "agent-offline".to_string(),
+                    host_id: "host-offline".to_string(),
+                    profile: None,
+                    name: "Gamma".to_string(),
+                    color: "#f59e0b".to_string(),
+                    default_project: None,
+                },
+            ],
+            projects: vec![ProjectConfig {
+                id: "demo-app".to_string(),
+                name: "Demo App".to_string(),
+                path: "/workspace/demo-app".to_string(),
+            }],
+            ui: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn health_sessions_skills_models_jobs_and_sse_work_end_to_end() {
+        let (base_url, handle) = spawn_mock_gateway("test-secret-123456").await;
+        let cfg = test_config(base_url);
+        let secrets = Arc::new(
+            MemorySecretStore::new()
+                .with_secret("iris:host:local", "test-secret-123456")
+                .with_secret("iris:host:offline", "unused"),
+        );
+        let client = GatewayClient::new(secrets);
+
+        // Health across online + offline hosts
+        let health = client.all_hosts_health(&cfg).await;
+        assert_eq!(health.len(), 2);
+        assert!(health[0].online);
+        assert_eq!(health[0].active_runs, 2);
+        assert_eq!(health[0].version.as_deref(), Some("0.23.6"));
+        assert!(!health[1].online);
+
+        // Concurrent session listing degrades cleanly when one host is offline
+        let all = client
+            .list_all_sessions(&cfg, &SessionListQuery::default())
+            .await;
+        assert_eq!(all.sessions.len(), 2);
+        assert_eq!(all.errors.len(), 1);
+        assert_eq!(all.errors[0].agent_id, "agent-offline");
+
+        let root_sess = all.sessions.iter().find(|s| s.id == "sess-1").unwrap();
+        assert_eq!(root_sess.project_name, "Demo App");
+        assert_eq!(root_sess.git_branch.as_deref(), Some("main"));
+        assert!(root_sess.pinned);
+
+        let worker_sess = all.sessions.iter().find(|s| s.id == "sess-2").unwrap();
+        assert_eq!(worker_sess.title, "Worker preview text");
+        assert_eq!(worker_sess.project_name, "worker-proj");
+
+        // Skills, models, jobs
+        let skills = client.list_skills(&cfg, "agent-root").await.unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "deep-dive");
+
+        let models = client.get_model_options(&cfg, "agent-root").await.unwrap();
+        assert_eq!(models.model.as_deref(), Some("demo-model"));
+        assert_eq!(models.providers.len(), 1);
+
+        let jobs = client.list_jobs(&cfg, "agent-root").await.unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, "job-1");
+
+        // SSE stream parsing
+        let mut frames = Vec::new();
+        client
+            .stream_run_events(&cfg, "agent-root", "run-1", |frame| {
+                frames.push(frame);
+                true
+            })
+            .await
+            .unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].event.as_deref(), Some("token"));
+        assert_eq!(
+            frames[0].json.as_ref().and_then(|v| v["delta"].as_str()),
+            Some("Hello ")
+        );
+        assert_eq!(frames[1].event.as_deref(), Some("done"));
+
+        handle.abort();
+    }
+
+    #[test]
+    fn sse_parser_handles_split_chunks_and_crlf() {
+        let mut parser = SseParser::default();
+        assert!(parser.push(": ping\r\n\r\nevent: delta\r\nda").is_empty());
+        let frames = parser.push("ta: {\"text\":\"hi\"}\r\n\r\n");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].event.as_deref(), Some("delta"));
+        assert_eq!(frames[0].data, "{\"text\":\"hi\"}");
+    }
+
+    /// Read-only live integration smoke test against the user's configured `:8642` gateways.
+    /// Run manually via: `cargo test --manifest-path src-tauri/Cargo.toml live_configured_gateways_readonly_smoke -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_configured_gateways_readonly_smoke() {
+        use crate::config::{default_config_path, load_or_init_config};
+        use crate::secrets::OsSecretStore;
+
+        let path = default_config_path().expect("default_config_path");
+        let cfg = load_or_init_config(&path).expect("load_or_init_config");
+        let client = GatewayClient::new(Arc::new(OsSecretStore::new()));
+
+        let health = client.all_hosts_health(&cfg).await;
+        println!("=== Hosts Health ({}) ===", health.len());
+        for h in &health {
+            println!(
+                "  {} ({}): online={} status={} version={:?} active_runs={} latency={}ms has_secret={} err={:?}",
+                h.host_id, h.name, h.online, h.status, h.version, h.active_runs, h.latency_ms, h.has_secret, h.error
+            );
+        }
+        assert!(
+            health.iter().any(|h| h.online),
+            "expected at least one configured gateway host to be online"
+        );
+
+        let all_sessions = client
+            .list_all_sessions(
+                &cfg,
+                &SessionListQuery {
+                    limit: Some(10),
+                    ..Default::default()
+                },
+            )
+            .await;
+        println!(
+            "=== Sessions: {} loaded, {} agent errors ===",
+            all_sessions.sessions.len(),
+            all_sessions.errors.len()
+        );
+        for err in &all_sessions.errors {
+            println!("  ERR {}: {}", err.agent_id, err.message);
+        }
+        assert!(
+            !all_sessions.sessions.is_empty(),
+            "expected at least one session from live gateways"
+        );
+
+        if let Some(first_agent) = cfg.agents.first() {
+            let skills = client
+                .list_skills(&cfg, &first_agent.id)
+                .await
+                .expect("list_skills");
+            let models = client
+                .get_model_options(&cfg, &first_agent.id)
+                .await
+                .expect("get_model_options");
+            println!(
+                "=== Agent '{}': {} skills, {} model providers (current={:?}/{:?}) ===",
+                first_agent.id,
+                skills.len(),
+                models.providers.len(),
+                models.provider,
+                models.model
+            );
+            assert!(!models.providers.is_empty());
+        }
+
+        let jobs = client.list_all_jobs(&cfg).await;
+        println!(
+            "=== Jobs: {} loaded, {} agent errors ===",
+            jobs.jobs.len(),
+            jobs.errors.len()
+        );
+    }
+}
