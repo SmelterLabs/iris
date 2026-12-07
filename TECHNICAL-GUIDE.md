@@ -159,5 +159,5 @@ Secrets are referenced by `secretRef` and resolved from the OS credential store 
 
 ## 6. Known Limitations & Planned Extensions
 
-- **Current milestone:** M4 complete (Header Account Switcher pill with preflight, worker launch, and graceful gateway-restart reconnect + unified multi-host Crons tab with create/edit/pause/resume/delete/run-now). Final polish, RAM profiling, and live click-through QA (M5) follow.
+- **Current milestone:** **V1 complete (M0–M5)** — Rust multi-host `:8642` HTTP/SSE client + OS keyring secrets, unified two-dial session pane with quick presets, durable `/v1/runs` streaming with `Last-Event-ID` resume, inline tool approvals + desktop alerts, mid-turn steer/stop, `/` skill & command palette, per-session model switcher, header Account Switcher pill with reconnect, and unified cross-host Crons manager.
 - **Phase 2 hooks:** Modular sidebar/header slots are designed from day one to host optional extensions (standalone voice service button, lazy-loaded external workspace tab, cross-session FTS search) with zero coupling to the core chat engine.

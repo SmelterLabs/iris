@@ -48,11 +48,13 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 
 - `Ctrl+K` — Focus session search/filter bar
 - `Ctrl+N` — Open the New Session modal (pick Host/Agent, Project Folder, optional Title & Model)
+- `Ctrl+Shift+A` — Jump directly to the next session waiting for tool approval
+- `Ctrl+1` / `Ctrl+2` — Switch between **Sessions** and **Crons** views
+- `Ctrl+R` — Refresh hosts and sessions without reloading the window
 - `Right-click` on any session row — Pin/Unpin, Rename, Fork, Archive/Unarchive, or Delete
 
 ## Account Switcher & Crons
 
 - **Account Switcher pill (Header):** When `accountSwitcher` is configured in `config.json`, Iris displays the active Claude and Codex accounts in the top bar. Click the pill to run a live preflight check, pick target accounts, and switch—Iris stays open through any gateway restart and reconnects automatically when `/health` returns `200`.
-- **Crons tab:** Click **Crons** in the top bar to view, search, and filter scheduled jobs across all connected hosts and agents, or create, edit, pause, resume, delete, and **Run Now** from one screen.
-
-*(Final polish, RAM profiling, and click-through QA land in milestone M5.)*
+- **Crons tab:** Click **Crons** in the top bar (`Ctrl+2`) to view, search, and filter scheduled jobs across all connected hosts and agents, or create, edit, pause, resume, delete, and **Run Now** from one screen.
+- **Background Approval Alerts:** When an unselected session (or unfocused window) pauses for tool approval, Iris flags the window title and raises a native desktop notification so you can jump straight to the approval card.

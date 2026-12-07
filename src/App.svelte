@@ -126,6 +126,48 @@
     Object.values(activeRuns).filter((r) => r.status === 'waiting_for_approval').length,
   );
 
+  // Reflect pending approvals in the window title so the taskbar flags background attention
+  $effect(() => {
+    if (typeof document === 'undefined') return;
+    document.title =
+      pendingApprovalsCount > 0
+        ? `(${pendingApprovalsCount} Approval${pendingApprovalsCount === 1 ? '' : 's'}) Iris`
+        : 'Iris';
+  });
+
+  function notifyApprovalNeeded(run: ActiveRunState) {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    const isBackground = selectedSessionKey !== run.sessionKey || !document.hasFocus();
+    if (!isBackground) return;
+    const sess = sessions.find((s) => sessionKey(s) === run.sessionKey);
+    const title = `Approval needed · ${sess?.agentName ?? run.agentId}`;
+    const body =
+      run.pendingApproval?.command ??
+      run.pendingApproval?.description ??
+      'An agent run is waiting for your approval.';
+
+    const fire = () => {
+      try {
+        const n = new Notification(title, { body, tag: `iris-approval-${run.runId}` });
+        n.onclick = () => {
+          window.focus();
+          selectedSessionKey = run.sessionKey;
+          activeView = 'sessions';
+        };
+      } catch {
+        // Notification blocked by OS policy
+      }
+    };
+
+    if (Notification.permission === 'granted') {
+      fire();
+    } else if (Notification.permission === 'default') {
+      void Notification.requestPermission().then((perm) => {
+        if (perm === 'granted') fire();
+      });
+    }
+  }
+
   function hostNameFor(hostId: string): string {
     return bootstrap?.config.hosts.find((h) => h.id === hostId)?.name ?? hostId;
   }
@@ -272,8 +314,13 @@
     if (!prev || prev.runId !== payload.runId) return;
 
     const wasTerminal = isRunTerminal(prev.status);
+    const wasWaitingApproval = prev.status === 'waiting_for_approval';
     const next = applyRunStreamPayload(prev, payload);
     activeRuns = { ...activeRuns, [key]: next };
+
+    if (!wasWaitingApproval && next.status === 'waiting_for_approval') {
+      notifyApprovalNeeded(next);
+    }
 
     if (!wasTerminal && isRunTerminal(next.status)) {
       void finalizeCompletedRun(key, next);
@@ -309,14 +356,28 @@
   });
 
   function handleKeydown(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+    if (mod && key === 'k') {
       e.preventDefault();
       activeView = 'sessions';
       searchInput?.focus();
       searchInput?.select();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+    } else if (mod && key === 'n') {
       e.preventDefault();
       showNewModal = true;
+    } else if (mod && e.shiftKey && key === 'a') {
+      e.preventDefault();
+      jumpToNextApproval();
+    } else if (mod && key === '1') {
+      e.preventDefault();
+      activeView = 'sessions';
+    } else if (mod && key === '2') {
+      e.preventDefault();
+      activeView = 'crons';
+    } else if (mod && key === 'r') {
+      e.preventDefault();
+      void refreshAll();
     } else if (e.key === 'Escape' && showNewModal) {
       showNewModal = false;
     }
