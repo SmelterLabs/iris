@@ -1373,6 +1373,7 @@ mod tests {
                 path: "/workspace/demo-app".to_string(),
             }],
             ui: Default::default(),
+            account_switcher: None,
         }
     }
 

@@ -50,4 +50,9 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 - `Ctrl+N` — Open the New Session modal (pick Host/Agent, Project Folder, optional Title & Model)
 - `Right-click` on any session row — Pin/Unpin, Rename, Fork, Archive/Unarchive, or Delete
 
-*(Account Switcher header pill, unified cross-host Crons tab, and final QA land in milestones M4–M5.)*
+## Account Switcher & Crons
+
+- **Account Switcher pill (Header):** When `accountSwitcher` is configured in `config.json`, Iris displays the active Claude and Codex accounts in the top bar. Click the pill to run a live preflight check, pick target accounts, and switch—Iris stays open through any gateway restart and reconnects automatically when `/health` returns `200`.
+- **Crons tab:** Click **Crons** in the top bar to view, search, and filter scheduled jobs across all connected hosts and agents, or create, edit, pause, resume, delete, and **Run Now** from one screen.
+
+*(Final polish, RAM profiling, and click-through QA land in milestone M5.)*

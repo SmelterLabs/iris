@@ -12,6 +12,10 @@ import type {
   SessionListQuery,
   SessionSummary,
   SkillInfo,
+  SwitchAccepted,
+  SwitchAccountsRequest,
+  SwitcherPreflight,
+  SwitcherStatus,
   UiPreferences,
 } from './types';
 
@@ -143,6 +147,64 @@ export async function setSessionModel(
 export async function listAllJobs(): Promise<AllJobsResponse> {
   if (!isTauriRuntime()) return { jobs: [], errors: [] };
   return invoke<AllJobsResponse>('list_all_jobs');
+}
+
+export async function createJob(
+  agentId: string,
+  body: Record<string, unknown>,
+): Promise<unknown> {
+  return invoke<unknown>('create_job', { agentId, body });
+}
+
+export async function patchJob(
+  agentId: string,
+  jobId: string,
+  body: Record<string, unknown>,
+): Promise<unknown> {
+  return invoke<unknown>('patch_job', { agentId, jobId, body });
+}
+
+export async function deleteJob(agentId: string, jobId: string): Promise<unknown> {
+  return invoke<unknown>('delete_job', { agentId, jobId });
+}
+
+export async function pauseJob(agentId: string, jobId: string): Promise<unknown> {
+  return invoke<unknown>('pause_job', { agentId, jobId });
+}
+
+export async function resumeJob(agentId: string, jobId: string): Promise<unknown> {
+  return invoke<unknown>('resume_job', { agentId, jobId });
+}
+
+export async function runJobNow(agentId: string, jobId: string): Promise<unknown> {
+  return invoke<unknown>('run_job_now', { agentId, jobId });
+}
+
+export async function getAccountSwitcherStatus(): Promise<SwitcherStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      configured: false,
+      hostId: null,
+      setupNeeded: false,
+      inProgress: false,
+      scope: '',
+      codex: { selected: null, state: null, accounts: [], warnings: [] },
+      claude: { selected: null, state: null, accounts: [], warnings: [] },
+      lastOperation: null,
+      blockers: [],
+    };
+  }
+  return invoke<SwitcherStatus>('get_account_switcher_status');
+}
+
+export async function runAccountSwitcherPreflight(): Promise<SwitcherPreflight> {
+  return invoke<SwitcherPreflight>('run_account_switcher_preflight');
+}
+
+export async function startAccountSwitch(
+  request: SwitchAccountsRequest,
+): Promise<SwitchAccepted> {
+  return invoke<SwitchAccepted>('start_account_switch', { request });
 }
 
 export async function startRun(
