@@ -1,5 +1,17 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { AppBootstrap } from './types';
+import type {
+  AllJobsResponse,
+  AllSessionsResponse,
+  AppBootstrap,
+  CreateSessionRequest,
+  HostHealthStatus,
+  ModelOptionsResponse,
+  PatchSessionRequest,
+  SessionListQuery,
+  SessionSummary,
+  SkillInfo,
+  UiPreferences,
+} from './types';
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -41,4 +53,128 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
     };
   }
   return invoke<AppBootstrap>('get_app_bootstrap');
+}
+
+export async function saveUiPreferences(ui: UiPreferences): Promise<UiPreferences> {
+  if (!isTauriRuntime()) return ui;
+  return invoke<UiPreferences>('save_ui_preferences', { ui });
+}
+
+export async function setHostSecret(hostId: string, secretValue: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>('set_host_secret', { hostId, secretValue });
+}
+
+export async function checkHostSecret(hostId: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>('check_host_secret', { hostId });
+}
+
+export async function getHostsHealth(): Promise<HostHealthStatus[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<HostHealthStatus[]>('get_hosts_health');
+}
+
+export async function listAllSessions(query?: SessionListQuery): Promise<AllSessionsResponse> {
+  if (!isTauriRuntime()) return { sessions: [], errors: [] };
+  return invoke<AllSessionsResponse>('list_all_sessions', { query: query ?? null });
+}
+
+export async function createSession(
+  agentId: string,
+  request: CreateSessionRequest,
+): Promise<SessionSummary> {
+  return invoke<SessionSummary>('create_session', { agentId, request });
+}
+
+export async function getSession(agentId: string, sessionId: string): Promise<SessionSummary> {
+  return invoke<SessionSummary>('get_session', { agentId, sessionId });
+}
+
+export async function patchSession(
+  agentId: string,
+  sessionId: string,
+  patch: PatchSessionRequest,
+): Promise<SessionSummary> {
+  return invoke<SessionSummary>('patch_session', { agentId, sessionId, patch });
+}
+
+export async function deleteSession(agentId: string, sessionId: string): Promise<void> {
+  return invoke<void>('delete_session', { agentId, sessionId });
+}
+
+export async function forkSession(agentId: string, sessionId: string): Promise<SessionSummary> {
+  return invoke<SessionSummary>('fork_session', { agentId, sessionId });
+}
+
+export async function getSessionMessages(
+  agentId: string,
+  sessionId: string,
+  limit?: number,
+  offset?: number,
+): Promise<unknown> {
+  return invoke<unknown>('get_session_messages', {
+    agentId,
+    sessionId,
+    limit: limit ?? null,
+    offset: offset ?? null,
+  });
+}
+
+export async function listSkills(agentId: string): Promise<SkillInfo[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<SkillInfo[]>('list_skills', { agentId });
+}
+
+export async function getModelOptions(agentId: string): Promise<ModelOptionsResponse> {
+  return invoke<ModelOptionsResponse>('get_model_options', { agentId });
+}
+
+export async function setSessionModel(
+  agentId: string,
+  sessionId: string,
+  body: Record<string, unknown>,
+): Promise<unknown> {
+  return invoke<unknown>('set_session_model', { agentId, sessionId, body });
+}
+
+export async function listAllJobs(): Promise<AllJobsResponse> {
+  if (!isTauriRuntime()) return { jobs: [], errors: [] };
+  return invoke<AllJobsResponse>('list_all_jobs');
+}
+
+export async function startRun(agentId: string, body: Record<string, unknown>): Promise<unknown> {
+  return invoke<unknown>('start_run', { agentId, body });
+}
+
+export async function getRun(agentId: string, runId: string): Promise<unknown> {
+  return invoke<unknown>('get_run', { agentId, runId });
+}
+
+export async function approveRun(
+  agentId: string,
+  runId: string,
+  body: Record<string, unknown>,
+): Promise<unknown> {
+  return invoke<unknown>('approve_run', { agentId, runId, body });
+}
+
+export async function steerRun(
+  agentId: string,
+  runId: string,
+  body: Record<string, unknown>,
+): Promise<unknown> {
+  return invoke<unknown>('steer_run', { agentId, runId, body });
+}
+
+export async function stopRun(agentId: string, runId: string): Promise<unknown> {
+  return invoke<unknown>('stop_run', { agentId, runId });
+}
+
+export async function subscribeRunEvents(agentId: string, runId: string): Promise<void> {
+  return invoke<void>('subscribe_run_events', { agentId, runId });
+}
+
+export async function unsubscribeRunEvents(agentId: string, runId: string): Promise<void> {
+  return invoke<void>('unsubscribe_run_events', { agentId, runId });
 }

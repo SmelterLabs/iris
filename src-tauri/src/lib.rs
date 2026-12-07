@@ -1,7 +1,50 @@
 pub mod config;
+pub mod gateway;
+pub mod secrets;
 
-use config::{default_config_path, load_or_init_config, IrisConfig};
+use config::{default_config_path, load_or_init_config, save_config, IrisConfig, UiPreferences};
+use gateway::{
+    AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient, HostHealthStatus,
+    ModelOptionsResponse, NormalizedSession, PatchSessionRequest, SessionListPage,
+    SessionListQuery, SkillInfo, SseFrame,
+};
+use reqwest::Method;
+use secrets::OsSecretStore;
 use serde::Serialize;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use tauri::{AppHandle, Emitter, State};
+use tokio::task::AbortHandle;
+
+pub struct AppState {
+    pub config_path: PathBuf,
+    pub config: RwLock<IrisConfig>,
+    pub gateway: Arc<GatewayClient>,
+    pub active_streams: Mutex<HashMap<String, AbortHandle>>,
+}
+
+impl AppState {
+    fn load() -> Result<Self, String> {
+        let config_path = default_config_path().map_err(|e| e.to_string())?;
+        let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
+        let gateway = Arc::new(GatewayClient::new(Arc::new(OsSecretStore::new())));
+        Ok(Self {
+            config_path,
+            config: RwLock::new(cfg),
+            gateway,
+            active_streams: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn snapshot_config(&self) -> Result<IrisConfig, String> {
+        self.config
+            .read()
+            .map(|c| c.clone())
+            .map_err(|_| "config lock poisoned".to_string())
+    }
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -11,21 +54,533 @@ pub struct AppBootstrap {
     pub config: IrisConfig,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStreamPayload {
+    pub agent_id: String,
+    pub run_id: String,
+    pub kind: String,
+    pub frame: Option<SseFrame>,
+    pub error: Option<String>,
+}
+
 #[tauri::command]
-fn get_app_bootstrap() -> Result<AppBootstrap, String> {
-    let path = default_config_path().map_err(|e| e.to_string())?;
-    let cfg = load_or_init_config(&path).map_err(|e| e.to_string())?;
+fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String> {
+    let cfg = load_or_init_config(&state.config_path).map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.config.write() {
+        *guard = cfg.clone();
+    }
     Ok(AppBootstrap {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
-        config_path: path.display().to_string(),
+        config_path: state.config_path.display().to_string(),
         config: cfg,
     })
 }
 
+#[tauri::command]
+fn save_ui_preferences(
+    state: State<'_, AppState>,
+    ui: UiPreferences,
+) -> Result<UiPreferences, String> {
+    let mut cfg = state.snapshot_config()?;
+    cfg.ui = ui.clone();
+    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.config.write() {
+        *guard = cfg;
+    }
+    Ok(ui)
+}
+
+#[tauri::command]
+fn set_host_secret(
+    state: State<'_, AppState>,
+    host_id: String,
+    secret_value: String,
+) -> Result<bool, String> {
+    let cfg = state.snapshot_config()?;
+    let host = cfg
+        .hosts
+        .iter()
+        .find(|h| h.id == host_id)
+        .ok_or_else(|| format!("unknown host id '{host_id}'"))?;
+    state
+        .gateway
+        .secret_store()
+        .set_secret(&host.secret_ref, &secret_value)
+        .map_err(|e| e.to_string())?;
+    state
+        .gateway
+        .secret_store()
+        .has_secret(&host.secret_ref)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_host_secret(state: State<'_, AppState>, host_id: String) -> Result<(), String> {
+    let cfg = state.snapshot_config()?;
+    let host = cfg
+        .hosts
+        .iter()
+        .find(|h| h.id == host_id)
+        .ok_or_else(|| format!("unknown host id '{host_id}'"))?;
+    state
+        .gateway
+        .secret_store()
+        .delete_secret(&host.secret_ref)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn check_host_secret(state: State<'_, AppState>, host_id: String) -> Result<bool, String> {
+    let cfg = state.snapshot_config()?;
+    let host = cfg
+        .hosts
+        .iter()
+        .find(|h| h.id == host_id)
+        .ok_or_else(|| format!("unknown host id '{host_id}'"))?;
+    state
+        .gateway
+        .secret_store()
+        .has_secret(&host.secret_ref)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_hosts_health(state: State<'_, AppState>) -> Result<Vec<HostHealthStatus>, String> {
+    let cfg = state.snapshot_config()?;
+    Ok(state.gateway.all_hosts_health(&cfg).await)
+}
+
+#[tauri::command]
+async fn list_all_sessions(
+    state: State<'_, AppState>,
+    query: Option<SessionListQuery>,
+) -> Result<AllSessionsResponse, String> {
+    let cfg = state.snapshot_config()?;
+    Ok(state
+        .gateway
+        .list_all_sessions(&cfg, &query.unwrap_or_default())
+        .await)
+}
+
+#[tauri::command]
+async fn list_agent_sessions(
+    state: State<'_, AppState>,
+    agent_id: String,
+    query: Option<SessionListQuery>,
+) -> Result<SessionListPage, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .list_sessions(&cfg, &agent_id, &query.unwrap_or_default())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn create_session(
+    state: State<'_, AppState>,
+    agent_id: String,
+    request: CreateSessionRequest,
+) -> Result<NormalizedSession, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .create_session(&cfg, &agent_id, &request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_session(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+) -> Result<NormalizedSession, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .get_session(&cfg, &agent_id, &session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn patch_session(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    patch: PatchSessionRequest,
+) -> Result<NormalizedSession, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .patch_session(&cfg, &agent_id, &session_id, &patch)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_session(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+) -> Result<(), String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .delete_session(&cfg, &agent_id, &session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn fork_session(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+) -> Result<NormalizedSession, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .fork_session(&cfg, &agent_id, &session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_session_messages(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .get_session_messages(&cfg, &agent_id, &session_id, limit, offset)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_skills(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<Vec<SkillInfo>, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .list_skills(&cfg, &agent_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_model_options(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<ModelOptionsResponse, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .get_model_options(&cfg, &agent_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_session_model(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    body: Value,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .set_session_model(&cfg, &agent_id, &session_id, &body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_all_jobs(state: State<'_, AppState>) -> Result<AllJobsResponse, String> {
+    let cfg = state.snapshot_config()?;
+    Ok(state.gateway.list_all_jobs(&cfg).await)
+}
+
+#[tauri::command]
+async fn create_job(
+    state: State<'_, AppState>,
+    agent_id: String,
+    body: Value,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .job_action(&cfg, &agent_id, Method::POST, "", Some(&body))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn patch_job(
+    state: State<'_, AppState>,
+    agent_id: String,
+    job_id: String,
+    body: Value,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .job_action(&cfg, &agent_id, Method::PATCH, &format!("/{job_id}"), Some(&body))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_job(
+    state: State<'_, AppState>,
+    agent_id: String,
+    job_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .job_action(&cfg, &agent_id, Method::DELETE, &format!("/{job_id}"), None)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pause_job(
+    state: State<'_, AppState>,
+    agent_id: String,
+    job_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .job_action(&cfg, &agent_id, Method::POST, &format!("/{job_id}/pause"), None)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn resume_job(
+    state: State<'_, AppState>,
+    agent_id: String,
+    job_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .job_action(&cfg, &agent_id, Method::POST, &format!("/{job_id}/resume"), None)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_job_now(
+    state: State<'_, AppState>,
+    agent_id: String,
+    job_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .job_action(&cfg, &agent_id, Method::POST, &format!("/{job_id}/run"), None)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn start_run(
+    state: State<'_, AppState>,
+    agent_id: String,
+    body: Value,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .start_run(&cfg, &agent_id, &body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_run(
+    state: State<'_, AppState>,
+    agent_id: String,
+    run_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .get_run(&cfg, &agent_id, &run_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn approve_run(
+    state: State<'_, AppState>,
+    agent_id: String,
+    run_id: String,
+    body: Value,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .control_run(&cfg, &agent_id, &run_id, "approval", &body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn steer_run(
+    state: State<'_, AppState>,
+    agent_id: String,
+    run_id: String,
+    body: Value,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .control_run(&cfg, &agent_id, &run_id, "steer", &body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stop_run(
+    state: State<'_, AppState>,
+    agent_id: String,
+    run_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .control_run(&cfg, &agent_id, &run_id, "stop", &serde_json::json!({}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn subscribe_run_events(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    run_id: String,
+) -> Result<(), String> {
+    let cfg = state.snapshot_config()?;
+    let key = format!("{agent_id}:{run_id}");
+    if let Ok(mut streams) = state.active_streams.lock() {
+        if let Some(prev) = streams.remove(&key) {
+            prev.abort();
+        }
+    }
+
+    let gateway = Arc::clone(&state.gateway);
+    let aid = agent_id.clone();
+    let rid = run_id.clone();
+    let handle = tokio::spawn(async move {
+        let res = gateway
+            .stream_run_events(&cfg, &aid, &rid, |frame| {
+                let _ = app.emit(
+                    "iris://run-event",
+                    RunStreamPayload {
+                        agent_id: aid.clone(),
+                        run_id: rid.clone(),
+                        kind: "frame".to_string(),
+                        frame: Some(frame),
+                        error: None,
+                    },
+                );
+                true
+            })
+            .await;
+
+        let payload = match res {
+            Ok(()) => RunStreamPayload {
+                agent_id: aid,
+                run_id: rid,
+                kind: "closed".to_string(),
+                frame: None,
+                error: None,
+            },
+            Err(err) => RunStreamPayload {
+                agent_id: aid,
+                run_id: rid,
+                kind: "error".to_string(),
+                frame: None,
+                error: Some(err.to_string()),
+            },
+        };
+        let _ = app.emit("iris://run-event", payload);
+    });
+
+    if let Ok(mut streams) = state.active_streams.lock() {
+        streams.insert(key, handle.abort_handle());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn unsubscribe_run_events(
+    state: State<'_, AppState>,
+    agent_id: String,
+    run_id: String,
+) -> Result<(), String> {
+    let key = format!("{agent_id}:{run_id}");
+    if let Ok(mut streams) = state.active_streams.lock() {
+        if let Some(handle) = streams.remove(&key) {
+            handle.abort();
+        }
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let state = AppState::load().expect("failed to initialize Iris state");
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_app_bootstrap])
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            get_app_bootstrap,
+            save_ui_preferences,
+            set_host_secret,
+            delete_host_secret,
+            check_host_secret,
+            get_hosts_health,
+            list_all_sessions,
+            list_agent_sessions,
+            create_session,
+            get_session,
+            patch_session,
+            delete_session,
+            fork_session,
+            get_session_messages,
+            list_skills,
+            get_model_options,
+            set_session_model,
+            list_all_jobs,
+            create_job,
+            patch_job,
+            delete_job,
+            pause_job,
+            resume_job,
+            run_job_now,
+            start_run,
+            get_run,
+            approve_run,
+            steer_run,
+            stop_run,
+            subscribe_run_events,
+            unsubscribe_run_events,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Iris application");
 }

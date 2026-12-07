@@ -62,8 +62,10 @@ C:\Dev\Iris\
 │   ├── icons/
 │   └── src/
 │       ├── main.rs
-│       ├── lib.rs
-│       └── config.rs               # User config schema (hosts, agents, projects)
+│       ├── lib.rs                  # Tauri IPC commands & SSE stream emitter
+│       ├── config.rs               # User config schema (hosts, agents, projects)
+│       ├── secrets.rs              # OS keyring + env: bearer token resolution
+│       └── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 └── plugins/
     └── iris-gateway-bridge/        # Optional Hermes :8642 metadata plugin
         ├── plugin.yaml
@@ -156,5 +158,5 @@ Secrets are referenced by `secretRef` and resolved from the OS credential store 
 
 ## 6. Known Limitations & Planned Extensions
 
-- **Current milestone:** M0 scaffold (Tauri 2 + Svelte 5 shell, Rust config loader, companion Hermes plugin source). Live gateway client (M1), two-dial session pane (M2), streaming chat/skills/models/approvals (M3), and Account Switcher + Crons (M4) follow sequentially.
+- **Current milestone:** M1 complete (Rust multi-host `:8642` HTTP/SSE gateway client, OS keyring secret store, Tauri IPC bridge, and `iris-gateway-bridge` plugin). Two-dial session pane (M2), streaming chat/skills/models/approvals (M3), and Account Switcher + Crons (M4) follow sequentially.
 - **Phase 2 hooks:** Modular sidebar/header slots are designed from day one to host optional extensions (standalone voice service button, lazy-loaded external workspace tab, cross-session FTS search) with zero coupling to the core chat engine.

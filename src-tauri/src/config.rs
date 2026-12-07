@@ -112,10 +112,16 @@ impl Default for IrisConfig {
 }
 
 impl IrisConfig {
-    /// Resolve the effective base URL for an agent profile on its configured host.
-    pub fn agent_base_url(&self, agent_id: &str) -> Option<String> {
+    /// Look up an agent and its owning host configuration.
+    pub fn host_for_agent(&self, agent_id: &str) -> Option<(&AgentConfig, &HostConfig)> {
         let agent = self.agents.iter().find(|a| a.id == agent_id)?;
         let host = self.hosts.iter().find(|h| h.id == agent.host_id)?;
+        Some((agent, host))
+    }
+
+    /// Resolve the effective base URL for an agent profile on its configured host.
+    pub fn agent_base_url(&self, agent_id: &str) -> Option<String> {
+        let (agent, host) = self.host_for_agent(agent_id)?;
         let base = host.base_url.trim_end_matches('/');
         match &agent.profile {
             Some(profile) if !profile.trim().is_empty() => {
@@ -124,6 +130,25 @@ impl IrisConfig {
             _ => Some(base.to_string()),
         }
     }
+}
+
+pub fn save_config(path: &Path, cfg: &IrisConfig) -> Result<(), ConfigError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    let body = serde_json::to_string_pretty(cfg).expect("config serializes");
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, &body).map_err(|source| ConfigError::Write {
+        path: tmp.clone(),
+        source,
+    })?;
+    fs::rename(&tmp, path).map_err(|source| ConfigError::Write {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 pub fn default_config_path() -> Result<PathBuf, ConfigError> {
@@ -152,7 +177,8 @@ pub fn load_or_init_config(path: &Path) -> Result<IrisConfig, ConfigError> {
         path: path.to_path_buf(),
         source,
     })?;
-    serde_json::from_str(&raw).map_err(|source| ConfigError::Parse {
+    let cleaned = raw.trim_start_matches('\u{feff}');
+    serde_json::from_str(cleaned).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
         source,
     })
