@@ -150,6 +150,8 @@ pub struct ModelProviderOption {
     pub models: Vec<String>,
     #[serde(default)]
     pub featured_models: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,6 +273,7 @@ struct RawModelProvider {
     models: Vec<String>,
     #[serde(default)]
     featured_models: Vec<String>,
+    capabilities: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -775,6 +778,7 @@ impl GatewayClient {
                     authenticated: p.authenticated,
                     models: p.models,
                     featured_models: p.featured_models,
+                    capabilities: p.capabilities,
                 })
                 .collect(),
         })
@@ -884,14 +888,17 @@ impl GatewayClient {
         cfg: &IrisConfig,
         agent_id: &str,
         body: &Value,
+        idempotency_key: Option<&str>,
     ) -> Result<Value, GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/v1/runs");
-        let req = self
+        let mut req = self
             .authed_request(&self.http, Method::POST, &url, host)?
-            .header(CONTENT_TYPE, "application/json")
-            .json(body);
-        Self::send_json(req).await
+            .header(CONTENT_TYPE, "application/json");
+        if let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) {
+            req = req.header("Idempotency-Key", key.trim());
+        }
+        Self::send_json(req.json(body)).await
     }
 
     pub async fn get_run(
@@ -924,12 +931,14 @@ impl GatewayClient {
     }
 
     /// Streams SSE frames from `GET /v1/runs/{run_id}/events` until the server closes the stream
-    /// or `on_event` returns `false` to stop early.
+    /// or `on_event` returns `false` to stop early. Pass `last_event_id` to replay missed frames
+    /// from the gateway's run backlog after a reconnect.
     pub async fn stream_run_events<F>(
         &self,
         cfg: &IrisConfig,
         agent_id: &str,
         run_id: &str,
+        last_event_id: Option<&str>,
         mut on_event: F,
     ) -> Result<(), GatewayError>
     where
@@ -937,9 +946,12 @@ impl GatewayClient {
     {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/v1/runs/{run_id}/events");
-        let req = self
+        let mut req = self
             .authed_request(&self.stream_http, Method::GET, &url, host)?
             .header(ACCEPT, "text/event-stream");
+        if let Some(last_id) = last_event_id.filter(|s| !s.trim().is_empty()) {
+            req = req.header("Last-Event-ID", last_id.trim());
+        }
 
         let resp = req.send().await?;
         let status = resp.status();
@@ -1245,11 +1257,50 @@ mod tests {
                             "application/json",
                             r#"{"jobs":[{"id":"job-1","name":"Nightly Check","enabled":true,"state":"scheduled","schedule_display":"daily 9am"}]}"#.to_string(),
                         ),
-                        ("GET", "/v1/runs/run-1/events") if auth_ok => (
+                        ("POST", "/v1/runs") if auth_ok => {
+                            let has_idem = req.lines().any(|l| {
+                                l.to_ascii_lowercase().starts_with("idempotency-key: idem-test-1")
+                            });
+                            if has_idem {
+                                (
+                                    "202 Accepted",
+                                    "application/json",
+                                    r#"{"run_id":"run-1","status":"started","replayed":false}"#.to_string(),
+                                )
+                            } else {
+                                (
+                                    "400 Bad Request",
+                                    "application/json",
+                                    r#"{"error":{"message":"missing idempotency key"}}"#.to_string(),
+                                )
+                            }
+                        }
+                        ("POST", "/v1/runs/run-1/approval") if auth_ok => (
                             "200 OK",
-                            "text/event-stream",
-                            ": keepalive\n\nevent: token\nid: 1\ndata: {\"delta\":\"Hello \"}\n\nevent: done\nid: 2\ndata: {\"status\":\"completed\"}\n\n".to_string(),
+                            "application/json",
+                            r#"{"object":"hermes.run.approval_response","run_id":"run-1","choice":"once","resolved":1}"#.to_string(),
                         ),
+                        ("POST", "/v1/runs/run-1/steer") if auth_ok => (
+                            "200 OK",
+                            "application/json",
+                            r#"{"object":"hermes.run.steer","run_id":"run-1","accepted":true}"#.to_string(),
+                        ),
+                        ("POST", "/v1/runs/run-1/stop") if auth_ok => (
+                            "200 OK",
+                            "application/json",
+                            r#"{"run_id":"run-1","status":"stopping"}"#.to_string(),
+                        ),
+                        ("GET", "/v1/runs/run-1/events") if auth_ok => {
+                            let resumed = req.lines().any(|l| {
+                                l.to_ascii_lowercase() == "last-event-id: 1"
+                            });
+                            let stream_body = if resumed {
+                                "id: 2\ndata: {\"event\":\"run.completed\",\"output\":\"Hello \"}\n\n".to_string()
+                            } else {
+                                ": keepalive\n\nevent: token\nid: 1\ndata: {\"delta\":\"Hello \"}\n\nevent: done\nid: 2\ndata: {\"status\":\"completed\"}\n\n".to_string()
+                            };
+                            ("200 OK", "text/event-stream", stream_body)
+                        }
                         _ if !auth_ok => (
                             "401 Unauthorized",
                             "application/json",
@@ -1374,10 +1425,52 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, "job-1");
 
-        // SSE stream parsing
+        // Durable run start + control endpoints + Last-Event-ID SSE replay
+        let started = client
+            .start_run(
+                &cfg,
+                "agent-root",
+                &serde_json::json!({ "session_id": "sess-1", "input": "Hi" }),
+                Some("idem-test-1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(started["run_id"].as_str(), Some("run-1"));
+
+        let approved = client
+            .control_run(
+                &cfg,
+                "agent-root",
+                "run-1",
+                "approval",
+                &serde_json::json!({ "choice": "once" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(approved["resolved"].as_i64(), Some(1));
+
+        let steered = client
+            .control_run(
+                &cfg,
+                "agent-root",
+                "run-1",
+                "steer",
+                &serde_json::json!({ "input": "focus on tests" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(steered["accepted"].as_bool(), Some(true));
+
+        let stopped = client
+            .control_run(&cfg, "agent-root", "run-1", "stop", &serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(stopped["status"].as_str(), Some("stopping"));
+
+        // SSE stream parsing + Last-Event-ID resume
         let mut frames = Vec::new();
         client
-            .stream_run_events(&cfg, "agent-root", "run-1", |frame| {
+            .stream_run_events(&cfg, "agent-root", "run-1", None, |frame| {
                 frames.push(frame);
                 true
             })
@@ -1390,6 +1483,24 @@ mod tests {
             Some("Hello ")
         );
         assert_eq!(frames[1].event.as_deref(), Some("done"));
+
+        let mut resumed_frames = Vec::new();
+        client
+            .stream_run_events(&cfg, "agent-root", "run-1", Some("1"), |frame| {
+                resumed_frames.push(frame);
+                true
+            })
+            .await
+            .unwrap();
+        assert_eq!(resumed_frames.len(), 1);
+        assert_eq!(resumed_frames[0].id.as_deref(), Some("2"));
+        assert_eq!(
+            resumed_frames[0]
+                .json
+                .as_ref()
+                .and_then(|v| v["event"].as_str()),
+            Some("run.completed")
+        );
 
         handle.abort();
     }
@@ -1477,5 +1588,102 @@ mod tests {
             jobs.jobs.len(),
             jobs.errors.len()
         );
+    }
+
+    /// Live end-to-end `/v1/runs` streaming smoke test using a temporary session that is deleted
+    /// immediately after the turn completes.
+    /// Run manually via: `cargo test --manifest-path src-tauri/Cargo.toml live_run_stream_roundtrip -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_run_stream_roundtrip() {
+        use crate::config::{default_config_path, load_or_init_config};
+        use crate::secrets::OsSecretStore;
+
+        let path = default_config_path().expect("default_config_path");
+        let cfg = load_or_init_config(&path).expect("load_or_init_config");
+        let client = GatewayClient::new(Arc::new(OsSecretStore::new()));
+        let agent = cfg.agents.first().expect("at least one configured agent");
+
+        let created = client
+            .create_session(
+                &cfg,
+                &agent.id,
+                &CreateSessionRequest {
+                    title: Some("Iris M3 SSE Smoke (auto-deleted)".to_string()),
+                    source: Some("api_server".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("create_session");
+
+        let idem = format!("iris-smoke-{}", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis());
+        let run_resp = client
+            .start_run(
+                &cfg,
+                &agent.id,
+                &serde_json::json!({
+                    "session_id": created.id,
+                    "input": "Reply with exactly the single word OK and nothing else."
+                }),
+                Some(&idem),
+            )
+            .await;
+
+        let mut saw_completed = false;
+        let mut streamed_text = String::new();
+        let mut frame_count = 0usize;
+
+        if let Ok(resp) = run_resp {
+            let run_id = resp["run_id"].as_str().expect("run_id").to_string();
+            println!("Started live run {run_id} on agent '{}' session {}", agent.id, created.id);
+            client
+                .stream_run_events(&cfg, &agent.id, &run_id, None, |frame| {
+                    frame_count += 1;
+                    if let Some(json) = &frame.json {
+                        match json["event"].as_str() {
+                            Some("message.delta") => {
+                                if let Some(d) = json["delta"].as_str() {
+                                    streamed_text.push_str(d);
+                                }
+                            }
+                            Some("run.completed") => {
+                                saw_completed = true;
+                                if streamed_text.is_empty() {
+                                    if let Some(out) = json["output"].as_str() {
+                                        streamed_text.push_str(out);
+                                    }
+                                }
+                            }
+                            Some("run.failed") => {
+                                panic!("live run failed: {json}");
+                            }
+                            _ => {}
+                        }
+                    }
+                    true
+                })
+                .await
+                .expect("stream_run_events");
+            println!(
+                "Live SSE completed: frames={frame_count}, output={:?}",
+                streamed_text.trim()
+            );
+        } else {
+            let _ = client.delete_session(&cfg, &agent.id, &created.id).await;
+            panic!("start_run failed: {:?}", run_resp.unwrap_err());
+        }
+
+        // Always clean up temporary session so user's session list stays spotless
+        client
+            .delete_session(&cfg, &agent.id, &created.id)
+            .await
+            .expect("delete temporary smoke session");
+
+        assert!(saw_completed, "expected run.completed frame from live gateway");
+        assert!(!streamed_text.trim().is_empty(), "expected non-empty output");
     }
 }

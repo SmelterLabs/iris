@@ -401,11 +401,12 @@ async fn start_run(
     state: State<'_, AppState>,
     agent_id: String,
     body: Value,
+    idempotency_key: Option<String>,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
     state
         .gateway
-        .start_run(&cfg, &agent_id, &body)
+        .start_run(&cfg, &agent_id, &body, idempotency_key.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -474,6 +475,7 @@ async fn subscribe_run_events(
     state: State<'_, AppState>,
     agent_id: String,
     run_id: String,
+    last_event_id: Option<String>,
 ) -> Result<(), String> {
     let cfg = state.snapshot_config()?;
     let key = format!("{agent_id}:{run_id}");
@@ -488,7 +490,7 @@ async fn subscribe_run_events(
     let rid = run_id.clone();
     let handle = tokio::spawn(async move {
         let res = gateway
-            .stream_run_events(&cfg, &aid, &rid, |frame| {
+            .stream_run_events(&cfg, &aid, &rid, last_event_id.as_deref(), |frame| {
                 let _ = app.emit(
                     "iris://run-event",
                     RunStreamPayload {

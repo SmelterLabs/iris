@@ -133,6 +133,7 @@ export interface ModelProviderOption {
   authenticated: boolean | null;
   models: string[];
   featuredModels: string[];
+  capabilities?: Record<string, unknown> | null;
 }
 
 export interface ModelOptionsResponse {
@@ -183,4 +184,98 @@ export interface SessionGroup {
   key: string;
   label: string;
   sessions: SessionSummary[];
+}
+
+export interface ChatAttachment {
+  id: string;
+  kind: 'image' | 'text';
+  name: string;
+  mimeType: string;
+  size: number;
+  /** For images: data:image/... URL; for text files: UTF-8 text content */
+  data: string;
+}
+
+export interface PersistedMessage {
+  id?: string | number;
+  session_id?: string;
+  role: string;
+  content: unknown;
+  tool_call_id?: string | null;
+  tool_calls?: Array<{
+    id?: string;
+    type?: string;
+    function?: { name?: string; arguments?: string };
+    name?: string;
+    arguments?: unknown;
+  }> | null;
+  tool_name?: string | null;
+  timestamp?: number | string | null;
+  token_count?: number | null;
+  finish_reason?: string | null;
+  reasoning?: string | null;
+  reasoning_content?: string | null;
+  display_kind?: string | null;
+}
+
+export interface RunUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+}
+
+export interface RunToolCall {
+  id: string;
+  tool: string;
+  preview: string;
+  resultPreview?: string;
+  status: 'running' | 'completed' | 'error';
+  duration?: number;
+  startedAt: number;
+}
+
+export interface RunApprovalRequest {
+  runId: string;
+  requestId: string | null;
+  tool: string | null;
+  command: string | null;
+  description: string | null;
+  reason: string | null;
+  choices: string[];
+}
+
+export type ActiveRunStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting_for_approval'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+  | 'interrupted';
+
+export interface ActiveRunState {
+  runId: string;
+  agentId: string;
+  sessionId: string;
+  sessionKey: string;
+  userText: string;
+  attachments: ChatAttachment[];
+  status: ActiveRunStatus;
+  content: string;
+  interim: string[];
+  reasoning: string;
+  toolCalls: RunToolCall[];
+  pendingApproval: RunApprovalRequest | null;
+  steers: string[];
+  pendingSteer: string | null;
+  usage: RunUsage | null;
+  servedModel: string | null;
+  servedProvider: string | null;
+  error: string | null;
+  lastSeq: number | null;
+  reconnectAttempts: number;
+  startedAt: number;
+  updatedAt: number;
 }
