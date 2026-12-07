@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AllJobsResponse,
   AllSessionsResponse,
@@ -7,6 +8,7 @@ import type {
   HostHealthStatus,
   ModelOptionsResponse,
   PatchSessionRequest,
+  RunStreamPayload,
   SessionListQuery,
   SessionSummary,
   SkillInfo,
@@ -143,12 +145,20 @@ export async function listAllJobs(): Promise<AllJobsResponse> {
   return invoke<AllJobsResponse>('list_all_jobs');
 }
 
-export async function startRun(agentId: string, body: Record<string, unknown>): Promise<unknown> {
-  return invoke<unknown>('start_run', { agentId, body });
+export async function startRun(
+  agentId: string,
+  body: Record<string, unknown>,
+  idempotencyKey?: string,
+): Promise<{ run_id: string; status: string; replayed?: boolean }> {
+  return invoke<{ run_id: string; status: string; replayed?: boolean }>('start_run', {
+    agentId,
+    body,
+    idempotencyKey: idempotencyKey ?? null,
+  });
 }
 
-export async function getRun(agentId: string, runId: string): Promise<unknown> {
-  return invoke<unknown>('get_run', { agentId, runId });
+export async function getRun(agentId: string, runId: string): Promise<Record<string, unknown>> {
+  return invoke<Record<string, unknown>>('get_run', { agentId, runId });
 }
 
 export async function approveRun(
@@ -171,10 +181,29 @@ export async function stopRun(agentId: string, runId: string): Promise<unknown> 
   return invoke<unknown>('stop_run', { agentId, runId });
 }
 
-export async function subscribeRunEvents(agentId: string, runId: string): Promise<void> {
-  return invoke<void>('subscribe_run_events', { agentId, runId });
+export async function subscribeRunEvents(
+  agentId: string,
+  runId: string,
+  lastEventId?: string | null,
+): Promise<void> {
+  return invoke<void>('subscribe_run_events', {
+    agentId,
+    runId,
+    lastEventId: lastEventId ?? null,
+  });
 }
 
 export async function unsubscribeRunEvents(agentId: string, runId: string): Promise<void> {
   return invoke<void>('unsubscribe_run_events', { agentId, runId });
+}
+
+export async function listenRunEvents(
+  handler: (payload: RunStreamPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<RunStreamPayload>('iris://run-event', (event) => {
+    handler(event.payload);
+  });
 }

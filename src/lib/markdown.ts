@@ -1,0 +1,112 @@
+import DOMPurify from 'dompurify';
+import hljs from 'highlight.js/lib/core';
+import bash from 'highlight.js/lib/languages/bash';
+import css from 'highlight.js/lib/languages/css';
+import diff from 'highlight.js/lib/languages/diff';
+import go from 'highlight.js/lib/languages/go';
+import javascript from 'highlight.js/lib/languages/javascript';
+import json from 'highlight.js/lib/languages/json';
+import markdownLang from 'highlight.js/lib/languages/markdown';
+import powershell from 'highlight.js/lib/languages/powershell';
+import python from 'highlight.js/lib/languages/python';
+import rust from 'highlight.js/lib/languages/rust';
+import sql from 'highlight.js/lib/languages/sql';
+import typescript from 'highlight.js/lib/languages/typescript';
+import xml from 'highlight.js/lib/languages/xml';
+import yaml from 'highlight.js/lib/languages/yaml';
+import { Marked, type Tokens } from 'marked';
+
+hljs.registerLanguage('bash', bash);
+hljs.registerLanguage('sh', bash);
+hljs.registerLanguage('shell', bash);
+hljs.registerLanguage('css', css);
+hljs.registerLanguage('diff', diff);
+hljs.registerLanguage('go', go);
+hljs.registerLanguage('javascript', javascript);
+hljs.registerLanguage('js', javascript);
+hljs.registerLanguage('json', json);
+hljs.registerLanguage('markdown', markdownLang);
+hljs.registerLanguage('md', markdownLang);
+hljs.registerLanguage('powershell', powershell);
+hljs.registerLanguage('ps1', powershell);
+hljs.registerLanguage('pwsh', powershell);
+hljs.registerLanguage('python', python);
+hljs.registerLanguage('py', python);
+hljs.registerLanguage('rust', rust);
+hljs.registerLanguage('rs', rust);
+hljs.registerLanguage('sql', sql);
+hljs.registerLanguage('typescript', typescript);
+hljs.registerLanguage('ts', typescript);
+hljs.registerLanguage('html', xml);
+hljs.registerLanguage('xml', xml);
+hljs.registerLanguage('svelte', xml);
+hljs.registerLanguage('yaml', yaml);
+hljs.registerLanguage('yml', yaml);
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+const markedInstance = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    code(token: Tokens.Code): string {
+      const lang = (token.lang ?? '').trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+      let highlighted: string;
+      let displayLang = lang || 'text';
+      if (lang && hljs.getLanguage(lang)) {
+        highlighted = hljs.highlight(token.text, { language: lang, ignoreIllegals: true }).value;
+      } else {
+        highlighted = escapeHtml(token.text);
+      }
+      const encodedRaw = encodeURIComponent(token.text);
+      return `<div class="iris-code-block"><div class="iris-code-header"><span class="iris-code-lang">${escapeHtml(displayLang)}</span><button type="button" class="iris-code-copy" data-copy-code="${encodedRaw}">Copy</button></div><pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre></div>`;
+    },
+    table(token: Tokens.Table): string {
+      const headerCells = token.header
+        .map((cell, i) => {
+          const align = token.align[i] ? ` style="text-align:${token.align[i]}"` : '';
+          return `<th${align}>${this.parser.parseInline(cell.tokens)}</th>`;
+        })
+        .join('');
+      const bodyRows = token.rows
+        .map((row) => {
+          const cells = row
+            .map((cell, i) => {
+              const align = token.align[i] ? ` style="text-align:${token.align[i]}"` : '';
+              return `<td${align}>${this.parser.parseInline(cell.tokens)}</td>`;
+            })
+            .join('');
+          return `<tr>${cells}</tr>`;
+        })
+        .join('');
+      return `<div class="iris-table-wrap"><table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+    },
+    link(token: Tokens.Link): string {
+      const href = token.href ?? '';
+      const label = this.parser.parseInline(token.tokens);
+      const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
+      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${label}</a>`;
+    },
+  },
+});
+
+const ALLOWED_URI_REGEXP = /^(?:(?:https?|mailto|file):|data:image\/(?:png|jpeg|jpg|gif|webp);base64,)/i;
+
+export function renderMarkdown(source: string): string {
+  if (!source) return '';
+  const rawHtml = markedInstance.parse(source, { async: false }) as string;
+  if (typeof window === 'undefined' || typeof DOMPurify.sanitize !== 'function') {
+    return rawHtml;
+  }
+  return DOMPurify.sanitize(rawHtml, {
+    ADD_ATTR: ['target', 'rel', 'data-copy-code'],
+    ALLOWED_URI_REGEXP,
+  });
+}

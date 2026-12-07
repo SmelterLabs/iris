@@ -1,28 +1,54 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import type { UnlistenFn } from '@tauri-apps/api/event';
+  import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
-  import SessionPreviewPane from './lib/components/SessionPreviewPane.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import {
+    approveRun,
     createSession,
     deleteSession,
     forkSession,
     getAppBootstrap,
     getHostsHealth,
+    getModelOptions,
+    getRun,
+    getSession,
     listAllSessions,
+    listSkills,
+    listenRunEvents,
     patchSession,
     saveUiPreferences,
+    setSessionModel,
+    startRun,
+    steerRun,
+    stopRun,
+    subscribeRunEvents,
   } from './lib/ipc';
+  import {
+    applyPolledRunStatus,
+    applyRunStreamPayload,
+    buildRunInputPayload,
+    createInitialRunState,
+    isRunTerminal,
+  } from './lib/runs';
   import type {
+    ActiveRunState,
     AgentFetchError,
     AppBootstrap,
+    ChatAttachment,
     CreateSessionRequest,
     GroupByDial,
     HostHealthStatus,
+    ModelOptionsResponse,
     OrderByDial,
     OrderDirection,
+    RunStreamPayload,
+    RunUsage,
     SessionDensity,
+    SessionStatus,
     SessionSummary,
+    SkillInfo,
   } from './lib/types';
 
   let bootstrap = $state<AppBootstrap | null>(null);
@@ -45,17 +71,98 @@
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');
 
-  function sessionKey(s: SessionSummary): string {
+  // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
+  // never drops active streams, tool approvals, drafts, or attachments.
+  let activeRuns = $state<Record<string, ActiveRunState>>({});
+  let historyVersions = $state<Record<string, number>>({});
+  let lastUsageBySession = $state<Record<string, RunUsage>>({});
+  let draftsBySession = $state<Record<string, string>>({});
+  let attachmentsBySession = $state<Record<string, ChatAttachment[]>>({});
+
+  // Per-agent caches for live `/v1/skills` and `/api/model/options`
+  let skillsByAgent = $state<Record<string, SkillInfo[]>>({});
+  let loadingSkillsByAgent = $state<Record<string, boolean>>({});
+  let modelOptionsByAgent = $state<Record<string, ModelOptionsResponse>>({});
+  let loadingModelsByAgent = $state<Record<string, boolean>>({});
+
+  let unlistenRunEvents: UnlistenFn | null = null;
+  const runIdToSessionKey = new Map<string, string>();
+  const reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function sessionKey(s: Pick<SessionSummary, 'agentId' | 'id'>): string {
     return `${s.agentId}:${s.id}`;
   }
 
+  // Overlay live run statuses onto sidebar session summaries so running & needs_approval
+  // sessions immediately surface across all hosts.
+  const sessionsWithLiveStatus = $derived.by(() =>
+    sessions.map((s) => {
+      const run = activeRuns[sessionKey(s)];
+      if (!run) return s;
+      let status: SessionStatus = s.status;
+      if (run.status === 'waiting_for_approval') {
+        status = 'needs_approval';
+      } else if (run.status === 'queued' || run.status === 'running') {
+        status = 'running';
+      } else if (run.status === 'failed' || run.status === 'interrupted') {
+        status = 'error';
+      }
+      return {
+        ...s,
+        status,
+        model: run.servedModel ?? s.model,
+        provider: run.servedProvider ?? s.provider,
+      };
+    }),
+  );
+
   const selectedSession = $derived(
-    sessions.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
+    sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
+  );
+
+  const pendingApprovalsCount = $derived(
+    Object.values(activeRuns).filter((r) => r.status === 'waiting_for_approval').length,
   );
 
   function hostNameFor(hostId: string): string {
     return bootstrap?.config.hosts.find((h) => h.id === hostId)?.name ?? hostId;
   }
+
+  async function ensureAgentMetadata(agentId: string, forceModels = false) {
+    if (!skillsByAgent[agentId] && !loadingSkillsByAgent[agentId]) {
+      loadingSkillsByAgent = { ...loadingSkillsByAgent, [agentId]: true };
+      listSkills(agentId)
+        .then((list) => {
+          skillsByAgent = { ...skillsByAgent, [agentId]: list };
+        })
+        .catch(() => {
+          // Agent may be offline; retry on next selection
+        })
+        .finally(() => {
+          loadingSkillsByAgent = { ...loadingSkillsByAgent, [agentId]: false };
+        });
+    }
+
+    if ((forceModels || !modelOptionsByAgent[agentId]) && !loadingModelsByAgent[agentId]) {
+      loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: true };
+      getModelOptions(agentId)
+        .then((opts) => {
+          modelOptionsByAgent = { ...modelOptionsByAgent, [agentId]: opts };
+        })
+        .catch(() => {
+          // Non-fatal
+        })
+        .finally(() => {
+          loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: false };
+        });
+    }
+  }
+
+  $effect(() => {
+    if (selectedSession) {
+      void ensureAgentMetadata(selectedSession.agentId);
+    }
+  });
 
   async function refreshAll() {
     loadingSessions = true;
@@ -75,8 +182,110 @@
     }
   }
 
+  async function finalizeCompletedRun(key: string, run: ActiveRunState) {
+    if (run.usage) {
+      lastUsageBySession = { ...lastUsageBySession, [key]: run.usage };
+    }
+    historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
+
+    // Refresh session metadata (updated title, message count, updatedAt)
+    try {
+      const fresh = await getSession(run.agentId, run.sessionId);
+      replaceSession(fresh);
+    } catch {
+      // Non-fatal
+    }
+
+    // For cleanly completed runs with no undelivered steer, drop the transient overlay
+    // once the persisted transcript reloads so the turn isn't shown twice.
+    if (run.status === 'completed' && !run.pendingSteer) {
+      setTimeout(() => {
+        const current = activeRuns[key];
+        if (current && current.runId === run.runId && current.status === 'completed') {
+          const next = { ...activeRuns };
+          delete next[key];
+          activeRuns = next;
+          runIdToSessionKey.delete(run.runId);
+        }
+      }, 350);
+    }
+  }
+
+  async function recoverStreamDisconnect(key: string, run: ActiveRunState) {
+    if (isRunTerminal(run.status)) return;
+    try {
+      const polled = await getRun(run.agentId, run.runId);
+      const reconciled = applyPolledRunStatus(run, polled);
+      activeRuns = { ...activeRuns, [key]: reconciled };
+      if (isRunTerminal(reconciled.status)) {
+        await finalizeCompletedRun(key, reconciled);
+        return;
+      }
+      if (reconciled.reconnectAttempts < 5) {
+        const attempt = reconciled.reconnectAttempts + 1;
+        activeRuns = {
+          ...activeRuns,
+          [key]: { ...reconciled, reconnectAttempts: attempt },
+        };
+        const delayMs = Math.min(500 * 2 ** (attempt - 1), 4000);
+        const existingTimer = reconnectTimers.get(run.runId);
+        if (existingTimer) clearTimeout(existingTimer);
+        const timer = setTimeout(() => {
+          reconnectTimers.delete(run.runId);
+          const latest = activeRuns[key];
+          if (latest && latest.runId === run.runId && !isRunTerminal(latest.status)) {
+            void subscribeRunEvents(
+              latest.agentId,
+              latest.runId,
+              latest.lastSeq !== null ? String(latest.lastSeq) : null,
+            );
+          }
+        }, delayMs);
+        reconnectTimers.set(run.runId, timer);
+      }
+    } catch {
+      // Gateway may be restarting; retry after brief backoff if attempts remain
+      if (run.reconnectAttempts < 5) {
+        const attempt = run.reconnectAttempts + 1;
+        activeRuns = {
+          ...activeRuns,
+          [key]: { ...run, reconnectAttempts: attempt },
+        };
+        const timer = setTimeout(() => {
+          reconnectTimers.delete(run.runId);
+          const latest = activeRuns[key];
+          if (latest && latest.runId === run.runId && !isRunTerminal(latest.status)) {
+            void recoverStreamDisconnect(key, latest);
+          }
+        }, Math.min(1000 * attempt, 5000));
+        reconnectTimers.set(run.runId, timer);
+      }
+    }
+  }
+
+  function handleRunStreamEvent(payload: RunStreamPayload) {
+    const key = runIdToSessionKey.get(payload.runId);
+    if (!key) return;
+    const prev = activeRuns[key];
+    if (!prev || prev.runId !== payload.runId) return;
+
+    const wasTerminal = isRunTerminal(prev.status);
+    const next = applyRunStreamPayload(prev, payload);
+    activeRuns = { ...activeRuns, [key]: next };
+
+    if (!wasTerminal && isRunTerminal(next.status)) {
+      void finalizeCompletedRun(key, next);
+      return;
+    }
+
+    if ((payload.kind === 'error' || payload.kind === 'closed') && !isRunTerminal(next.status)) {
+      void recoverStreamDisconnect(key, next);
+    }
+  }
+
   onMount(async () => {
     try {
+      unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
       const data = await getAppBootstrap();
       bootstrap = data;
       groupBy = data.config.ui.groupBy;
@@ -87,6 +296,14 @@
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
+  });
+
+  onDestroy(() => {
+    unlistenRunEvents?.();
+    for (const timer of reconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    reconnectTimers.clear();
   });
 
   function handleKeydown(e: KeyboardEvent) {
@@ -192,6 +409,92 @@
     activeView = 'sessions';
   }
 
+  async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
+    const key = sessionKey(s);
+    const input = buildRunInputPayload(text, attachments);
+    const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const body: Record<string, unknown> = {
+      session_id: s.id,
+      input,
+    };
+
+    const res = await startRun(s.agentId, body, idempotencyKey);
+    const runId = res.run_id;
+    if (!runId) {
+      throw new Error('Gateway did not return a run_id.');
+    }
+
+    const initial = createInitialRunState({
+      runId,
+      agentId: s.agentId,
+      sessionId: s.id,
+      userText: text,
+      attachments,
+    });
+    runIdToSessionKey.set(runId, key);
+    activeRuns = { ...activeRuns, [key]: initial };
+
+    await subscribeRunEvents(s.agentId, runId, null);
+  }
+
+  async function handleSteerTurn(s: SessionSummary, text: string) {
+    const key = sessionKey(s);
+    const run = activeRuns[key];
+    if (!run || isRunTerminal(run.status)) return;
+
+    await steerRun(s.agentId, run.runId, { input: text });
+    activeRuns = {
+      ...activeRuns,
+      [key]: { ...run, steers: [...run.steers, text] },
+    };
+  }
+
+  async function handleStopTurn(s: SessionSummary) {
+    const key = sessionKey(s);
+    const run = activeRuns[key];
+    if (!run || isRunTerminal(run.status)) return;
+    await stopRun(s.agentId, run.runId);
+  }
+
+  async function handleApproveTurn(s: SessionSummary, choice: string) {
+    const key = sessionKey(s);
+    const run = activeRuns[key];
+    if (!run?.pendingApproval) return;
+
+    const body: Record<string, unknown> = { choice };
+    if (run.pendingApproval.requestId) {
+      body.request_id = run.pendingApproval.requestId;
+    }
+    await approveRun(s.agentId, run.runId, body);
+  }
+
+  async function handleSelectModel(
+    s: SessionSummary,
+    selection: { provider: string; model: string; reasoningEffort?: string },
+  ) {
+    const body: Record<string, unknown> = {
+      provider: selection.provider,
+      model: selection.model,
+    };
+    if (selection.reasoningEffort) {
+      body.model_options = { reasoning_effort: selection.reasoningEffort };
+    }
+    await setSessionModel(s.agentId, s.id, body);
+    replaceSession({
+      ...s,
+      model: selection.model,
+      provider: selection.provider,
+    });
+  }
+
+  function jumpToNextApproval() {
+    const waiting = Object.values(activeRuns).find((r) => r.status === 'waiting_for_approval');
+    if (waiting) {
+      selectedSessionKey = waiting.sessionKey;
+      activeView = 'sessions';
+    }
+  }
+
   function hostDotClass(h: HostHealthStatus): string {
     if (!h.online) return 'bg-red-500';
     if (h.status === 'ok') return 'bg-emerald-400';
@@ -233,6 +536,17 @@
           Crons
         </button>
       </nav>
+
+      {#if pendingApprovalsCount > 0}
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/50 bg-amber-950/60 px-2.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-900/60"
+          onclick={jumpToNextApproval}
+        >
+          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400"></span>
+          {pendingApprovalsCount} Approval{pendingApprovalsCount === 1 ? '' : 's'} Pending
+        </button>
+      {/if}
     </div>
 
     <!-- Live Host Health Strip -->
@@ -280,7 +594,7 @@
       <SessionSidebar
         hosts={bootstrap.config.hosts}
         agents={bootstrap.config.agents}
-        {sessions}
+        sessions={sessionsWithLiveStatus}
         errors={fetchErrors}
         loading={loadingSessions}
         {selectedSessionKey}
@@ -326,16 +640,46 @@
           </p>
         </div>
       {:else if selectedSession}
-        <SessionPreviewPane
+        {@const selKey = sessionKey(selectedSession)}
+        <ChatWorkspace
           session={selectedSession}
           hostName={hostNameFor(selectedSession.hostId)}
+          activeRun={activeRuns[selKey] ?? null}
+          historyVersion={historyVersions[selKey] ?? 0}
+          lastUsage={lastUsageBySession[selKey] ?? null}
+          draft={draftsBySession[selKey] ?? ''}
+          attachments={attachmentsBySession[selKey] ?? []}
+          skills={skillsByAgent[selectedSession.agentId] ?? []}
+          loadingSkills={Boolean(loadingSkillsByAgent[selectedSession.agentId])}
+          modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
+          loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
+          onDraftChange={(text) => {
+            draftsBySession = { ...draftsBySession, [selKey]: text };
+          }}
+          onAttachmentsChange={(items) => {
+            attachmentsBySession = { ...attachmentsBySession, [selKey]: items };
+          }}
+          onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
+          onSteer={(text) => handleSteerTurn(selectedSession, text)}
+          onStop={() => handleStopTurn(selectedSession)}
+          onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
+          onDismissRun={() => {
+            const next = { ...activeRuns };
+            delete next[selKey];
+            activeRuns = next;
+          }}
+          onSelectModel={(sel) => handleSelectModel(selectedSession, sel)}
+          onRefreshModels={() => void ensureAgentMetadata(selectedSession.agentId, true)}
+          onNewSession={() => (showNewModal = true)}
+          onForkSession={() => handleFork(selectedSession)}
+          onRenameSession={(title) => handleRename(selectedSession, title)}
         />
       {:else}
         <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <div class="max-w-md space-y-3">
             <h1 class="text-xl font-semibold tracking-tight text-zinc-100">Iris Workspace</h1>
             <p class="text-xs leading-relaxed text-zinc-400">
-              Select any session on the left to inspect its transcript, or press
+              Select any session on the left to chat, or press
               <kbd class="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">Ctrl+N</kbd>
               to start a new session on any host and agent.
             </p>

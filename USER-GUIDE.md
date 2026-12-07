@@ -35,10 +35,19 @@ cargo run --manifest-path src-tauri/Cargo.toml --example set_secret
 Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 ```
 
+## Chat Workspace & Slash Commands
+
+- **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.
+- **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
+- **Inline approvals:** When an agent pauses for tool consent, an amber approval card appears above the composer (and a badge lights up in the header & sidebar) with one-click **Approve Once**, **Allow Session**, **Always Allow**, and **Deny** actions.
+- **`/` palette:** Type `/` in the composer to fuzzy-search that agent's installed skills (`GET /v1/skills`) alongside built-in Iris commands (`/new`, `/model`, `/fork`, `/stop`, `/title <name>`).
+- **Per-session model switcher:** Click the model pill in the session header (or type `/model`) to search all connected providers and optionally pick a reasoning effort level.
+- **Attachments:** Paste screenshots (`Ctrl+V`), drag-and-drop images or text/code files onto the chat window, or click **+ Attach**.
+
 ## Keyboard Shortcuts
 
 - `Ctrl+K` — Focus session search/filter bar
 - `Ctrl+N` — Open the New Session modal (pick Host/Agent, Project Folder, optional Title & Model)
 - `Right-click` on any session row — Pin/Unpin, Rename, Fork, Archive/Unarchive, or Delete
 
-*(Streaming chat composer, `/` skills, inline tool approvals, Account Switcher, and Crons tab land in milestones M3–M5.)*
+*(Account Switcher header pill, unified cross-host Crons tab, and final QA land in milestones M4–M5.)*

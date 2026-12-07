@@ -1,0 +1,459 @@
+import type {
+  ActiveRunState,
+  ActiveRunStatus,
+  ChatAttachment,
+  RunApprovalRequest,
+  RunStreamPayload,
+  RunUsage,
+} from './types';
+
+export const TERMINAL_RUN_STATUSES = new Set<ActiveRunStatus>([
+  'completed',
+  'cancelled',
+  'failed',
+  'interrupted',
+]);
+
+export function isRunTerminal(status: ActiveRunStatus): boolean {
+  return TERMINAL_RUN_STATUSES.has(status);
+}
+
+export function createInitialRunState(params: {
+  runId: string;
+  agentId: string;
+  sessionId: string;
+  userText: string;
+  attachments?: ChatAttachment[];
+  nowMs?: number;
+}): ActiveRunState {
+  const now = params.nowMs ?? Date.now();
+  return {
+    runId: params.runId,
+    agentId: params.agentId,
+    sessionId: params.sessionId,
+    sessionKey: `${params.agentId}:${params.sessionId}`,
+    userText: params.userText,
+    attachments: params.attachments ?? [],
+    status: 'queued',
+    content: '',
+    interim: [],
+    reasoning: '',
+    toolCalls: [],
+    pendingApproval: null,
+    steers: [],
+    pendingSteer: null,
+    usage: null,
+    servedModel: null,
+    servedProvider: null,
+    error: null,
+    lastSeq: null,
+    reconnectAttempts: 0,
+    startedAt: now,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Builds the `input` payload for `POST /v1/runs`.
+ * - Plain text without images -> plain string (cleanest wire shape).
+ * - Text files -> appended as fenced blocks in the text body.
+ * - Image attachments -> OpenAI-style multimodal content parts inside `[{ role: 'user', content: [...] }]`,
+ *   which Hermes `_run_user_message` extracts directly as `user_message`.
+ */
+export function buildRunInputPayload(
+  text: string,
+  attachments: ChatAttachment[],
+): string | Array<{ role: 'user'; content: Array<Record<string, unknown>> }> {
+  const textFiles = attachments.filter((a) => a.kind === 'text');
+  const images = attachments.filter((a) => a.kind === 'image');
+
+  const sections: string[] = [];
+  const trimmed = text.trim();
+  if (trimmed) sections.push(trimmed);
+
+  for (const file of textFiles) {
+    sections.push(`--- Attached file: ${file.name} ---\n${file.data}\n--- End of ${file.name} ---`);
+  }
+
+  const combinedText = sections.join('\n\n');
+
+  if (images.length === 0) {
+    return combinedText;
+  }
+
+  const parts: Array<Record<string, unknown>> = [];
+  if (combinedText) {
+    parts.push({ type: 'text', text: combinedText });
+  }
+  for (const img of images) {
+    parts.push({
+      type: 'image_url',
+      image_url: { url: img.data },
+    });
+  }
+  return [{ role: 'user', content: parts }];
+}
+
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+function asString(val: unknown): string | null {
+  return typeof val === 'string' && val.length > 0 ? val : null;
+}
+
+function parseSeq(frameId: string | null | undefined, jsonSeq: unknown): number | null {
+  if (typeof jsonSeq === 'number' && Number.isFinite(jsonSeq)) return jsonSeq;
+  if (frameId && /^\d+$/.test(frameId.trim())) {
+    return Number.parseInt(frameId.trim(), 10);
+  }
+  return null;
+}
+
+function parseUsage(raw: unknown): RunUsage | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const out: RunUsage = {};
+  for (const key of [
+    'input_tokens',
+    'output_tokens',
+    'total_tokens',
+    'cache_read_tokens',
+    'cache_write_tokens',
+  ] as const) {
+    if (typeof rec[key] === 'number' && Number.isFinite(rec[key])) {
+      out[key] = rec[key];
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function parseApproval(runId: string, data: Record<string, unknown>): RunApprovalRequest {
+  const rawChoices = Array.isArray(data.choices)
+    ? data.choices.filter((c): c is string => typeof c === 'string' && c.length > 0)
+    : [];
+  return {
+    runId,
+    requestId: asString(data.request_id),
+    tool: asString(data.tool) ?? asString(data.tool_name),
+    command: asString(data.command),
+    description: asString(data.description) ?? asString(data.message),
+    reason: asString(data.reason) ?? asString(data.category),
+    choices: rawChoices.length > 0 ? rawChoices : ['once', 'session', 'deny'],
+  };
+}
+
+/**
+ * Pure reducer applying one `iris://run-event` payload from the Rust SSE client
+ * onto an `ActiveRunState`. Handles deduplication via `seq`, streaming deltas,
+ * tool calls, reasoning, inline approval prompts, steers, and terminal events.
+ */
+export function applyRunStreamPayload(
+  prev: ActiveRunState,
+  payload: RunStreamPayload,
+  nowMs: number = Date.now(),
+): ActiveRunState {
+  if (payload.runId !== prev.runId) return prev;
+
+  if (payload.kind === 'error') {
+    if (isRunTerminal(prev.status)) return prev;
+    return {
+      ...prev,
+      error: payload.error ?? 'Stream disconnected',
+      updatedAt: nowMs,
+    };
+  }
+
+  if (payload.kind === 'closed') {
+    return {
+      ...prev,
+      updatedAt: nowMs,
+    };
+  }
+
+  const frame = payload.frame;
+  if (!frame) return prev;
+
+  const data = asRecord(frame.json) ?? {};
+  const seq = parseSeq(frame.id, data.seq);
+
+  // Deduplicate replayed events after a Last-Event-ID reconnect.
+  if (seq !== null && prev.lastSeq !== null && seq <= prev.lastSeq) {
+    return prev;
+  }
+
+  const eventName = asString(data.event) ?? frame.event ?? '';
+  const next: ActiveRunState = {
+    ...prev,
+    lastSeq: seq ?? prev.lastSeq,
+    reconnectAttempts: 0,
+    updatedAt: nowMs,
+  };
+
+  switch (eventName) {
+    case 'run.queued': {
+      next.status = 'queued';
+      return next;
+    }
+
+    case 'run.started': {
+      next.status = 'running';
+      return next;
+    }
+
+    case 'message.delta':
+    case 'assistant.delta': {
+      const delta = typeof data.delta === 'string' ? data.delta : '';
+      if (next.status === 'queued') next.status = 'running';
+      next.content = prev.content + delta;
+      return next;
+    }
+
+    case 'message.interim':
+    case 'assistant.commentary': {
+      const text = asString(data.text);
+      if (next.status === 'queued') next.status = 'running';
+      if (text && !data.already_streamed) {
+        next.interim = [...prev.interim, text];
+      }
+      return next;
+    }
+
+    case 'reasoning.available': {
+      const text = asString(data.text) ?? asString(data.delta);
+      if (next.status === 'queued') next.status = 'running';
+      if (text) {
+        next.reasoning = prev.reasoning ? `${prev.reasoning}\n${text}` : text;
+      }
+      return next;
+    }
+
+    case 'tool.started': {
+      if (next.status === 'queued') next.status = 'running';
+      const tool = asString(data.tool) ?? asString(data.tool_name) ?? 'tool';
+      const preview = typeof data.preview === 'string' ? data.preview : '';
+      const id =
+        asString(data.tool_call_id) ?? `${tool}-${prev.toolCalls.length + 1}-${nowMs}`;
+      next.toolCalls = [
+        ...prev.toolCalls,
+        {
+          id,
+          tool,
+          preview,
+          status: 'running',
+          startedAt: nowMs,
+        },
+      ];
+      return next;
+    }
+
+    case 'tool.completed':
+    case 'tool.failed': {
+      const tool = asString(data.tool) ?? asString(data.tool_name) ?? 'tool';
+      const callId = asString(data.tool_call_id);
+      const isError = eventName === 'tool.failed' || Boolean(data.error) || Boolean(data.is_error);
+      const duration = typeof data.duration === 'number' ? data.duration : undefined;
+      const resultPreview = typeof data.preview === 'string' ? data.preview : undefined;
+
+      const updated = [...prev.toolCalls];
+      let idx = -1;
+      if (callId) {
+        idx = updated.findIndex((t) => t.id === callId);
+      }
+      if (idx === -1) {
+        for (let i = updated.length - 1; i >= 0; i -= 1) {
+          if (updated[i].tool === tool && updated[i].status === 'running') {
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx >= 0) {
+        updated[idx] = {
+          ...updated[idx],
+          status: isError ? 'error' : 'completed',
+          duration,
+          resultPreview: resultPreview || updated[idx].resultPreview,
+        };
+      } else {
+        updated.push({
+          id: callId ?? `${tool}-${updated.length + 1}`,
+          tool,
+          preview: '',
+          resultPreview,
+          status: isError ? 'error' : 'completed',
+          duration,
+          startedAt: nowMs,
+        });
+      }
+      next.toolCalls = updated;
+      return next;
+    }
+
+    case 'subagent.start': {
+      if (next.status === 'queued') next.status = 'running';
+      const subId = asString(data.subagent_id) ?? asString(data.delegation_id) ?? `sub-${nowMs}`;
+      const goal = asString(data.goal) ?? asString(data.preview) ?? 'Subagent task';
+      next.toolCalls = [
+        ...prev.toolCalls,
+        {
+          id: subId,
+          tool: 'subagent',
+          preview: goal,
+          status: 'running',
+          startedAt: nowMs,
+        },
+      ];
+      return next;
+    }
+
+    case 'subagent.complete': {
+      const subId = asString(data.subagent_id) ?? asString(data.delegation_id);
+      const summary = asString(data.summary) ?? asString(data.preview) ?? '';
+      const duration = typeof data.duration_seconds === 'number' ? data.duration_seconds : undefined;
+      const isError = asString(data.status) === 'failed' || asString(data.status) === 'error';
+      const updated = [...prev.toolCalls];
+      let idx = subId ? updated.findIndex((t) => t.id === subId) : -1;
+      if (idx === -1) {
+        for (let i = updated.length - 1; i >= 0; i -= 1) {
+          if (updated[i].tool === 'subagent' && updated[i].status === 'running') {
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx >= 0) {
+        updated[idx] = {
+          ...updated[idx],
+          status: isError ? 'error' : 'completed',
+          duration,
+          resultPreview: summary || updated[idx].resultPreview,
+        };
+      }
+      next.toolCalls = updated;
+      return next;
+    }
+
+    case 'approval.request': {
+      next.status = 'waiting_for_approval';
+      next.pendingApproval = parseApproval(prev.runId, data);
+      return next;
+    }
+
+    case 'approval.responded': {
+      next.status = 'running';
+      next.pendingApproval = null;
+      return next;
+    }
+
+    case 'run.steered': {
+      next.status = 'running';
+      return next;
+    }
+
+    case 'run.completed': {
+      next.status = 'completed';
+      next.pendingApproval = null;
+      const finalOutput = typeof data.output === 'string' ? data.output : null;
+      if (finalOutput && (!prev.content || finalOutput.length >= prev.content.length)) {
+        next.content = finalOutput;
+      }
+      const usage = parseUsage(data.usage);
+      if (usage) next.usage = usage;
+      const runtime = asRecord(data.runtime);
+      if (runtime) {
+        next.servedModel = asString(runtime.model) ?? prev.servedModel;
+        next.servedProvider = asString(runtime.provider) ?? prev.servedProvider;
+      }
+      next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
+      next.error = null;
+      return next;
+    }
+
+    case 'run.cancelled': {
+      next.status = 'cancelled';
+      next.pendingApproval = null;
+      next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
+      return next;
+    }
+
+    case 'run.failed':
+    case 'run.interrupted': {
+      next.status = eventName === 'run.interrupted' ? 'interrupted' : 'failed';
+      next.pendingApproval = null;
+      next.error =
+        asString(data.error) ??
+        asString(data.turn_exit_reason) ??
+        (eventName === 'run.interrupted' ? 'Run interrupted by gateway restart.' : 'Run failed.');
+      next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
+      return next;
+    }
+
+    default:
+      return next;
+  }
+}
+
+/**
+ * Reconciles a polled `GET /v1/runs/{runId}` snapshot onto `ActiveRunState`
+ * (used after SSE drops or gateway restarts so runs never get stuck in 'running').
+ */
+export function applyPolledRunStatus(
+  prev: ActiveRunState,
+  polled: Record<string, unknown>,
+  nowMs: number = Date.now(),
+): ActiveRunState {
+  const rawStatus = asString(polled.status);
+  if (!rawStatus) return prev;
+
+  const validStatuses = new Set<ActiveRunStatus>([
+    'queued',
+    'running',
+    'waiting_for_approval',
+    'completed',
+    'cancelled',
+    'failed',
+    'interrupted',
+  ]);
+  const status: ActiveRunStatus = validStatuses.has(rawStatus as ActiveRunStatus)
+    ? (rawStatus as ActiveRunStatus)
+    : prev.status;
+
+  const next: ActiveRunState = {
+    ...prev,
+    status,
+    updatedAt: nowMs,
+  };
+
+  if (typeof polled.output === 'string' && polled.output.length > 0) {
+    next.content = polled.output;
+  }
+  const usage = parseUsage(polled.usage);
+  if (usage) next.usage = usage;
+
+  const runtime = asRecord(polled.runtime);
+  if (runtime) {
+    next.servedModel = asString(runtime.model) ?? prev.servedModel;
+    next.servedProvider = asString(runtime.provider) ?? prev.servedProvider;
+  }
+
+  if (status === 'waiting_for_approval') {
+    const approval = asRecord(polled.approval);
+    if (approval) {
+      next.pendingApproval = parseApproval(prev.runId, approval);
+    }
+  } else {
+    next.pendingApproval = null;
+  }
+
+  if (status === 'failed' || status === 'interrupted') {
+    next.error = asString(polled.error) ?? prev.error ?? 'Run failed.';
+  } else if (status === 'completed') {
+    next.error = null;
+  }
+
+  next.pendingSteer = asString(polled.pending_steer) ?? prev.pendingSteer;
+  return next;
+}
