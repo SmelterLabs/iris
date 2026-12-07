@@ -78,6 +78,20 @@ impl Default for UiPreferences {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct AccountSwitcherConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub python_path: String,
+    pub dashboard_dir: String,
+    pub host_id: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct IrisConfig {
     pub version: u32,
     pub hosts: Vec<HostConfig>,
@@ -85,6 +99,8 @@ pub struct IrisConfig {
     pub projects: Vec<ProjectConfig>,
     #[serde(default)]
     pub ui: UiPreferences,
+    #[serde(default)]
+    pub account_switcher: Option<AccountSwitcherConfig>,
 }
 
 impl Default for IrisConfig {
@@ -107,6 +123,7 @@ impl Default for IrisConfig {
             }],
             projects: Vec::new(),
             ui: UiPreferences::default(),
+            account_switcher: None,
         }
     }
 }

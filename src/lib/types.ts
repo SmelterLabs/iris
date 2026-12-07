@@ -33,12 +33,20 @@ export interface UiPreferences {
   density: SessionDensity;
 }
 
+export interface AccountSwitcherConfig {
+  enabled: boolean;
+  pythonPath: string;
+  dashboardDir: string;
+  hostId: string | null;
+}
+
 export interface IrisConfig {
   version: number;
   hosts: HostConfig[];
   agents: AgentConfig[];
   projects: ProjectConfig[];
   ui: UiPreferences;
+  accountSwitcher?: AccountSwitcherConfig | null;
 }
 
 export interface AppBootstrap {
@@ -278,4 +286,59 @@ export interface ActiveRunState {
   reconnectAttempts: number;
   startedAt: number;
   updatedAt: number;
+}
+
+export interface SwitcherAccount {
+  key: string;
+  label: string;
+  email: string;
+  loggedIn: boolean;
+  unreadable: boolean;
+}
+
+export interface SwitcherProviderState {
+  selected: string | null;
+  state: string | null;
+  accounts: SwitcherAccount[];
+  warnings: string[];
+}
+
+export interface SwitcherOperation {
+  operationId: string | null;
+  state: string | null;
+  message: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  restarts: boolean | null;
+}
+
+export interface SwitcherStatus {
+  configured: boolean;
+  hostId: string | null;
+  setupNeeded: boolean;
+  inProgress: boolean;
+  scope: string;
+  codex: SwitcherProviderState;
+  claude: SwitcherProviderState;
+  lastOperation: SwitcherOperation | null;
+  blockers: string[];
+}
+
+export interface SwitcherPreflight {
+  ok: boolean;
+  blockers: string[];
+  restarts: boolean | null;
+  desktopRestarts: boolean | null;
+  codex: SwitcherProviderState | null;
+  claude: SwitcherProviderState | null;
+}
+
+export interface SwitchAccountsRequest {
+  codex?: string | null;
+  claude?: string | null;
+}
+
+export interface SwitchAccepted {
+  accepted: boolean;
+  operationId: string;
 }

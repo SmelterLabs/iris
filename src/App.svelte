@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
+  import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
+  import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import {
@@ -575,9 +577,7 @@
         </span>
       {/if}
 
-      <span class="ml-1 rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-0.5 text-zinc-500">
-        Switcher (M4)
-      </span>
+      <AccountSwitcherPill onReconnected={refreshAll} />
     </div>
   </header>
 
@@ -633,12 +633,9 @@
     <!-- Main Content Surface -->
     <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
       {#if activeView === 'crons'}
-        <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <h1 class="text-lg font-semibold tracking-tight text-zinc-100">Scheduled Jobs</h1>
-          <p class="mt-2 max-w-md text-xs leading-relaxed text-zinc-400">
-            Unified cross-host cron manager lands in Milestone M4. The Rust gateway client already fetches jobs across all configured hosts.
-          </p>
-        </div>
+        {#if bootstrap}
+          <CronsWorkspace hosts={bootstrap.config.hosts} agents={bootstrap.config.agents} />
+        {/if}
       {:else if selectedSession}
         {@const selKey = sessionKey(selectedSession)}
         <ChatWorkspace

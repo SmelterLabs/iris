@@ -65,7 +65,8 @@ C:\Dev\Iris\
 │       ├── lib.rs                  # Tauri IPC commands & SSE stream emitter
 │       ├── config.rs               # User config schema (hosts, agents, projects)
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
-│       └── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
+│       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
+│       └── switcher.rs             # Optional local account-switcher bridge
 └── plugins/
     └── iris-gateway-bridge/        # Optional Hermes :8642 metadata plugin
         ├── plugin.yaml
@@ -158,5 +159,5 @@ Secrets are referenced by `secretRef` and resolved from the OS credential store 
 
 ## 6. Known Limitations & Planned Extensions
 
-- **Current milestone:** M3 complete (Durable `/v1/runs` SSE streaming with `Last-Event-ID` resume & `Idempotency-Key`, live tool-call & reasoning timeline, inline tool approvals, mid-turn steer/stop, `/` skill & command palette from `GET /v1/skills`, per-session model & reasoning picker, GFM Markdown + syntax highlighting + 1-click copy, and image/text attachments). Account Switcher & Crons tab (M4) and Polish/RAM/QA (M5) follow sequentially.
+- **Current milestone:** M4 complete (Header Account Switcher pill with preflight, worker launch, and graceful gateway-restart reconnect + unified multi-host Crons tab with create/edit/pause/resume/delete/run-now). Final polish, RAM profiling, and live click-through QA (M5) follow.
 - **Phase 2 hooks:** Modular sidebar/header slots are designed from day one to host optional extensions (standalone voice service button, lazy-loaded external workspace tab, cross-session FTS search) with zero coupling to the core chat engine.

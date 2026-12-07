@@ -1,6 +1,7 @@
 pub mod config;
 pub mod gateway;
 pub mod secrets;
+pub mod switcher;
 
 use config::{default_config_path, load_or_init_config, save_config, IrisConfig, UiPreferences};
 use gateway::{
@@ -10,6 +11,7 @@ use gateway::{
 };
 use reqwest::Method;
 use secrets::OsSecretStore;
+use switcher::{SwitchAccepted, SwitchAccountsRequest, SwitcherPreflight, SwitcherStatus};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -545,6 +547,41 @@ fn unsubscribe_run_events(
     Ok(())
 }
 
+#[tauri::command]
+async fn get_account_switcher_status(state: State<'_, AppState>) -> Result<SwitcherStatus, String> {
+    let cfg = state.snapshot_config()?;
+    let sw = cfg.account_switcher.clone();
+    tokio::task::spawn_blocking(move || switcher::get_status(sw.as_ref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_account_switcher_preflight(
+    state: State<'_, AppState>,
+) -> Result<SwitcherPreflight, String> {
+    let cfg = state.snapshot_config()?;
+    let sw = cfg.account_switcher.clone();
+    tokio::task::spawn_blocking(move || switcher::run_preflight(sw.as_ref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn start_account_switch(
+    state: State<'_, AppState>,
+    request: SwitchAccountsRequest,
+) -> Result<SwitchAccepted, String> {
+    let cfg = state.snapshot_config()?;
+    let sw = cfg.account_switcher.clone();
+    tokio::task::spawn_blocking(move || switcher::start_switch(sw.as_ref(), &request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::load().expect("failed to initialize Iris state");
@@ -582,6 +619,9 @@ pub fn run() {
             stop_run,
             subscribe_run_events,
             unsubscribe_run_events,
+            get_account_switcher_status,
+            run_account_switcher_preflight,
+            start_account_switch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Iris application");
