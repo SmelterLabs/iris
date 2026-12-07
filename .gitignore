@@ -1,0 +1,28 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.svelte-kit/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Python / plugin test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Local environment & runtime artifacts
+.env
+.env.*
+*.log
+*.local
+.DS_Store
+Thumbs.db
+
+# Local working record (never committed to GitHub)
+current-work.md
+journal/
+plans/
+.local/
+review-receipts/
+scorecards/
