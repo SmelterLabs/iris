@@ -42,6 +42,7 @@ export function deployDismissKey(status: DeployStatus): string {
     status.pluginStale ? 'plugin' : '',
     status.gatewayNeedsRestart ? 'gw' : '',
     status.localGatewayOnline ? 'on' : 'off',
+    status.gatewayRestartStage === 'still_starting' ? 'still-starting' : '',
     status.lastError ?? '',
   ].join('|');
 }
@@ -81,17 +82,13 @@ export function describeDeployBanner(
       : headShort ?? runShort;
 
   // Busy states always show and cannot be dismissed.
-  if (status.buildingApp || status.restartingGateway) {
+  if (status.buildingApp) {
     return {
       visible: true,
       tone: 'indigo',
       busy: true,
-      headline:
-        status.buildStage ??
-        (status.buildingApp ? 'Building & restarting Iris…' : 'Restarting local gateway…'),
-      detail: status.buildingApp
-        ? 'Iris will relaunch automatically once the build finishes.'
-        : 'Waiting for local Hermes gateway health check.',
+      headline: status.buildStage ?? 'Building & restarting Iris…',
+      detail: 'Iris will relaunch automatically once the build finishes.',
       shaBadge,
       activeRunsWarning,
       primaryAction: null,
@@ -99,6 +96,26 @@ export function describeDeployBanner(
       dismissible: false,
     };
   }
+
+  if (status.restartingGateway) {
+    const progress = describeGatewayRestartProgress(status);
+    return {
+      visible: true,
+      tone: 'indigo',
+      busy: true,
+      headline: progress.headline,
+      detail: progress.detail,
+      shaBadge,
+      activeRunsWarning,
+      primaryAction: null,
+      secondaryAction: null,
+      dismissible: false,
+    };
+  }
+
+  // A restart started from Iris is still in flight after its time budget. The gateway
+  // action is never offered here: a second restart would stop the gateway mid-boot.
+  const gatewayRestartInFlight = isGatewayRestartInFlight(status);
 
   // Error state always surfaces until dismissed or cleared.
   if (status.lastError) {
@@ -110,7 +127,7 @@ export function describeDeployBanner(
         }
       : null;
     const gwAction: DeployBannerAction | null =
-      status.gatewayNeedsRestart && status.localGatewayHostId
+      status.gatewayNeedsRestart && status.localGatewayHostId && !gatewayRestartInFlight
         ? {
             kind: 'restart_gateway',
             label: gatewayActionLabel(status),
@@ -133,7 +150,31 @@ export function describeDeployBanner(
   }
 
   const needsApp = status.appStale;
-  const needsGateway = status.gatewayNeedsRestart && Boolean(status.localGatewayHostId);
+
+  // Budget ran out while the gateway was still down or booting. This is a notice, not a
+  // failure: the backend clears it by itself once the gateway reports healthy.
+  if (status.gatewayRestartStage === 'still_starting') {
+    const elapsed = formatElapsed(status.gatewayRestartElapsedSecs);
+    return {
+      visible: true,
+      tone: 'amber',
+      busy: false,
+      headline: 'Local gateway is still starting',
+      detail:
+        `${elapsed ? `Not healthy yet after ${elapsed}. ` : ''}` +
+        'Iris will reconnect by itself when /health returns 200 — do not restart it again.',
+      shaBadge: needsApp ? shaBadge : null,
+      activeRunsWarning,
+      primaryAction: needsApp
+        ? { kind: 'reload_app', label: appActionLabel(status), disabled: false }
+        : null,
+      secondaryAction: null,
+      dismissible: true,
+    };
+  }
+
+  const needsGateway =
+    status.gatewayNeedsRestart && Boolean(status.localGatewayHostId) && !gatewayRestartInFlight;
   if (!needsApp && !needsGateway) {
     return hidden;
   }
@@ -202,6 +243,49 @@ export function describeDeployBanner(
     secondaryAction: appAction && gwAction ? gwAction : null,
     dismissible: true,
   };
+}
+
+/**
+ * True from the click on a gateway restart until Iris stops tracking it: inside the time
+ * budget (`restartingGateway`) and afterwards while the gateway is still starting.
+ */
+export function isGatewayRestartInFlight(status: DeployStatus): boolean {
+  return status.restartingGateway || status.gatewayRestartStage != null;
+}
+
+/** `45s`, `1m 05s`; null when the elapsed time is unknown. */
+export function formatElapsed(seconds: number | null | undefined): string | null {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return null;
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return mins === 0 ? `${secs}s` : `${mins}m ${String(secs).padStart(2, '0')}s`;
+}
+
+/** Headline and detail for a restart in progress, following the stage the backend observed. */
+function describeGatewayRestartProgress(status: DeployStatus): {
+  headline: string;
+  detail: string;
+} {
+  const elapsed = formatElapsed(status.gatewayRestartElapsedSecs);
+  const suffix = elapsed ? ` Elapsed ${elapsed}.` : '';
+  switch (status.gatewayRestartStage) {
+    case 'stopping':
+      return {
+        headline: 'Stopping local gateway…',
+        detail: `The running gateway still answers /health while it shuts down.${suffix}`,
+      };
+    case 'starting':
+      return {
+        headline: 'Local gateway is starting…',
+        detail: `Waiting for /health to return 200; a slow boot can take several minutes.${suffix}`,
+      };
+    default:
+      return {
+        headline: 'Restarting local gateway…',
+        detail: `Launching the gateway restart command.${suffix}`,
+      };
+  }
 }
 
 function appActionLabel(status: DeployStatus): string {

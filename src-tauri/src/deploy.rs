@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::AppHandle;
 
 #[cfg(windows)]
@@ -15,6 +17,21 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+/// Default overall time allowed for a local gateway restart, measured from the click
+/// until `/health` answers healthy again. Stopping the old gateway, the restart command
+/// itself and a cold gateway boot together routinely take several minutes.
+/// A host can override it with `gatewayRestartTimeoutSecs`.
+pub const GATEWAY_RESTART_BUDGET: Duration = Duration::from_secs(300);
+/// Lower bound applied to a configured `gatewayRestartTimeoutSecs`.
+pub const GATEWAY_RESTART_MIN_BUDGET: Duration = Duration::from_secs(30);
+/// Pause between health probes while a restart is in flight.
+const GATEWAY_RESTART_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// When the restart command has exited successfully but the gateway was never seen going
+/// down, keep watching this long before accepting the healthy answer as the new gateway
+/// (covers commands that only schedule the restart and return at once).
+const GATEWAY_RESTART_SETTLE: Duration = Duration::from_secs(10);
+const DEFAULT_GATEWAY_RESTART_COMMAND: &str = "hermes gateway restart";
 
 /// Build-time metadata stamped by `src-tauri/build.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +88,99 @@ pub struct StalenessFlags {
     pub gateway_needs_restart: bool,
 }
 
+/// What a health probe says about the local gateway, as far as a restart is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayProbe {
+    /// The API server answers and reports nothing a restart would fix.
+    Healthy,
+    /// The API server answers but reports that it is starting, draining or restarting.
+    Transitional,
+    /// The API server answers and reports a degraded or failed state.
+    Unhealthy,
+    /// Nothing answers on the gateway port.
+    Offline,
+}
+
+/// Whether the installed copy of `iris-gateway-bridge` matches the checkout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginInstall {
+    /// The installed files are byte-identical to the checkout.
+    Matches,
+    /// At least one installed file differs from, or is missing relative to, the checkout.
+    Differs,
+    /// There is no installed copy to compare. `installable` says whether
+    /// "Sync & Restart Gateway" would create one (an explicit `hermesHome` is configured).
+    Absent { installable: bool },
+}
+
+/// Stage of a gateway restart started from Iris, derived from what Iris observes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartStage {
+    /// Syncing the plugin and launching the restart command.
+    Preparing,
+    /// The old gateway process still answers `/health`.
+    Stopping,
+    /// The port stopped answering; waiting for the new process.
+    Starting,
+    /// The time budget ran out while the gateway was still down or booting.
+    StillStarting,
+}
+
+/// State of the restart command launched by Iris.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandState {
+    Running,
+    Succeeded,
+    /// Non-zero exit (or a wait failure), with a message that includes the output tail.
+    Failed(String),
+}
+
+type SharedCommandState = Arc<Mutex<CommandState>>;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum GatewayRestartState {
+    #[default]
+    Idle,
+    /// Inside the time budget: the banner is busy and the action is rejected.
+    Running { started_at: Instant, stage: RestartStage },
+    /// The budget ran out while the gateway was still down or booting. The action stays
+    /// unavailable until `/health` answers healthy (cleared automatically) or the user
+    /// dismisses the notice.
+    StillStarting { started_at: Instant },
+}
+
+impl GatewayRestartState {
+    fn in_flight(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    fn stage(self) -> Option<RestartStage> {
+        match self {
+            Self::Idle => None,
+            Self::Running { stage, .. } => Some(stage),
+            Self::StillStarting { .. } => Some(RestartStage::StillStarting),
+        }
+    }
+
+    fn started_at(self) -> Option<Instant> {
+        match self {
+            Self::Idle => None,
+            Self::Running { started_at, .. } | Self::StillStarting { started_at } => {
+                Some(started_at)
+            }
+        }
+    }
+
+    /// A restart that outlived its budget ends by itself once the gateway is healthy.
+    fn reconciled_with(self, probe: Option<GatewayProbe>) -> Self {
+        match (self, probe) {
+            (Self::StillStarting { .. }, Some(GatewayProbe::Healthy)) => Self::Idle,
+            (state, _) => state,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeployStatus {
@@ -89,7 +199,12 @@ pub struct DeployStatus {
     pub local_gateway_online: bool,
     pub local_gateway_status: Option<String>,
     pub building_app: bool,
+    /// True while a restart started from Iris is inside its time budget.
     pub restarting_gateway: bool,
+    /// Stage of a restart started from Iris, including `still_starting` after the budget.
+    pub gateway_restart_stage: Option<RestartStage>,
+    /// Seconds since the restart was started from Iris.
+    pub gateway_restart_elapsed_secs: Option<u64>,
     pub build_stage: Option<String>,
     pub last_error: Option<String>,
     pub active_runs: u32,
@@ -105,10 +220,20 @@ pub struct DeployActionResult {
 #[derive(Debug, Default)]
 struct DeployRuntimeState {
     building_app: bool,
-    restarting_gateway: bool,
+    gateway_restart: GatewayRestartState,
+    /// The most recent restart command launched by Iris; it is never killed.
+    restart_command: Option<SharedCommandState>,
     build_stage: Option<String>,
     last_error: Option<String>,
-    synced_plugin_sha: Option<String>,
+}
+
+impl DeployRuntimeState {
+    fn restart_command_running(&self) -> bool {
+        self.restart_command
+            .as_ref()
+            .and_then(|c| c.lock().ok().map(|st| *st == CommandState::Running))
+            .unwrap_or(false)
+    }
 }
 
 pub struct DeployManager {
@@ -148,6 +273,29 @@ impl DeployManager {
     pub fn dismiss_error(&self) {
         if let Ok(mut rt) = self.runtime.lock() {
             rt.last_error = None;
+            // Dismissing the "still starting" notice ends Iris's tracking of that restart.
+            if matches!(rt.gateway_restart, GatewayRestartState::StillStarting { .. }) {
+                rt.gateway_restart = GatewayRestartState::Idle;
+            }
+        }
+    }
+
+    fn set_restart_stage(&self, stage: RestartStage) {
+        if let Ok(mut rt) = self.runtime.lock() {
+            if let GatewayRestartState::Running { started_at, .. } = rt.gateway_restart {
+                rt.gateway_restart = GatewayRestartState::Running { started_at, stage };
+            }
+        }
+    }
+
+    fn finish_restart(&self, outcome: RestartOutcome) {
+        if let Ok(mut rt) = self.runtime.lock() {
+            let started_at = rt.gateway_restart.started_at().unwrap_or_else(Instant::now);
+            let (state, error) = state_after_outcome(outcome, started_at);
+            rt.gateway_restart = state;
+            if error.is_some() {
+                rt.last_error = error;
+            }
         }
     }
 
@@ -175,52 +323,48 @@ impl DeployManager {
         let local_host = find_local_host(cfg).cloned();
 
         // Check local gateway health (only if a local host is configured).
-        let local_health: Option<HostHealthStatus> = if let Some(ref host) = local_host {
-            let single_cfg = IrisConfig {
-                version: cfg.version,
-                hosts: vec![host.clone()],
-                agents: Vec::new(),
-                projects: Vec::new(),
-                ui: cfg.ui.clone(),
-                account_switcher: None,
-            };
-            gateway.all_hosts_health(&single_cfg).await.into_iter().next()
-        } else {
-            None
+        let local_health: Option<HostHealthStatus> = match local_host {
+            Some(ref host) => Some(gateway.host_health(cfg, &host.id).await),
+            None => None,
         };
+        let local_probe = local_health.as_ref().map(classify_gateway_health);
 
-        let (building_app, restarting_gateway, build_stage, last_error, synced_plugin_sha) =
-            match self.runtime.lock() {
-                Ok(rt) => (
+        // A restart that outlived its budget clears by itself once the gateway is healthy.
+        let (building_app, gateway_restart, build_stage, last_error) = match self.runtime.lock() {
+            Ok(mut rt) => {
+                rt.gateway_restart = rt.gateway_restart.reconciled_with(local_probe);
+                (
                     rt.building_app,
-                    rt.restarting_gateway,
+                    rt.gateway_restart,
                     rt.build_stage.clone(),
                     rt.last_error.clone(),
-                    rt.synced_plugin_sha.clone(),
-                ),
-                Err(_) => (false, false, None, None, None),
-            };
+                )
+            }
+            Err(_) => (false, GatewayRestartState::Idle, None, None),
+        };
 
+        let hermes_home_explicit = local_host
+            .as_ref()
+            .is_some_and(|h| configured_hermes_home(h.hermes_home.as_deref()).is_some());
         let hermes_home = local_host
             .as_ref()
             .and_then(|h| resolve_hermes_home(h.hermes_home.as_deref()));
 
         let repo_dir_clone = repo_dir.clone();
-        let (repo_shas, binary_newer_on_disk, installed_plugin_differs) =
+        let not_installable = PluginInstall::Absent { installable: false };
+        let (repo_shas, binary_newer_on_disk, plugin_install) =
             tokio::task::spawn_blocking(move || {
                 let Some(ref dir) = repo_dir_clone else {
-                    return (RepoShas::default(), false, false);
+                    return (RepoShas::default(), false, not_installable);
                 };
                 let shas = read_repo_shas(dir);
                 let newer_bin = is_release_binary_newer(dir, binary_baseline);
-                let plugin_diff = hermes_home
-                    .as_deref()
-                    .map(|home| installed_plugin_differs_from_repo(dir, home))
-                    .unwrap_or(false);
-                (shas, newer_bin, plugin_diff)
+                let plugin_install =
+                    inspect_installed_plugin(dir, hermes_home.as_deref(), hermes_home_explicit);
+                (shas, newer_bin, plugin_install)
             })
             .await
-            .unwrap_or_else(|_| (RepoShas::default(), false, false));
+            .unwrap_or_else(|_| (RepoShas::default(), false, not_installable));
 
         let local_gateway_online = local_health.as_ref().map(|h| h.online).unwrap_or(true);
         let local_gateway_status = local_health.as_ref().map(|h| {
@@ -228,18 +372,13 @@ impl DeployManager {
                 .clone()
                 .unwrap_or_else(|| h.status.clone())
         });
-        let local_gateway_unhealthy = local_health
-            .as_ref()
-            .map(is_gateway_unhealthy)
-            .unwrap_or(false);
-
         let flags = evaluate_staleness(
             &stamps,
             &repo_shas,
             binary_newer_on_disk,
-            installed_plugin_differs,
-            local_gateway_unhealthy,
-            synced_plugin_sha.as_deref(),
+            plugin_install,
+            local_probe,
+            gateway_restart.in_flight(),
         );
 
         let gateway_active_runs = local_health
@@ -264,7 +403,11 @@ impl DeployManager {
             local_gateway_online,
             local_gateway_status,
             building_app,
-            restarting_gateway,
+            restarting_gateway: matches!(gateway_restart, GatewayRestartState::Running { .. }),
+            gateway_restart_stage: gateway_restart.stage(),
+            gateway_restart_elapsed_secs: gateway_restart
+                .started_at()
+                .map(|at| at.elapsed().as_secs()),
             build_stage,
             last_error,
             active_runs,
@@ -389,7 +532,10 @@ impl DeployManager {
         })
     }
 
-    /// Sync the optional `iris-gateway-bridge` plugin (when present) and restart the local Hermes gateway.
+    /// Sync the optional `iris-gateway-bridge` plugin (when present) and restart the local
+    /// Hermes gateway. Returns at once; a background task launches the restart command and
+    /// then watches `/health`. Success is decided by health, never by how long the command
+    /// takes, and the command is never killed.
     pub async fn restart_local_gateway(
         self: &Arc<Self>,
         cfg: &IrisConfig,
@@ -399,111 +545,98 @@ impl DeployManager {
             .cloned()
             .ok_or_else(|| "No local Hermes gateway host is configured.".to_string())?;
 
+        let started_at = Instant::now();
         {
             let mut rt = self
                 .runtime
                 .lock()
                 .map_err(|_| "deploy state lock poisoned".to_string())?;
-            if rt.restarting_gateway {
+            if rt.gateway_restart.in_flight() {
                 return Ok(DeployActionResult {
                     action: "already_in_progress".to_string(),
                     message: "Local gateway restart is already in progress.".to_string(),
                 });
             }
-            rt.restarting_gateway = true;
-            rt.build_stage = Some("Restarting local gateway…".to_string());
+            // A second restart command would stop the gateway the first one is still starting.
+            if rt.restart_command_running() {
+                return Err(
+                    "The previous gateway restart command is still running. Wait for it to finish; \
+                     Iris reconnects by itself when /health returns 200."
+                        .to_string(),
+                );
+            }
+            rt.gateway_restart = GatewayRestartState::Running {
+                started_at,
+                stage: RestartStage::Preparing,
+            };
+            rt.restart_command = None;
             rt.last_error = None;
         }
 
         let repo_dir = self.effective_repo_dir();
         let mgr = Arc::clone(self);
         let gw = Arc::clone(gateway);
-        let host_cfg = local_host.clone();
-        let cfg_version = cfg.version;
-        let cfg_ui = cfg.ui.clone();
+        let cfg = cfg.clone();
+        let budget = gateway_restart_budget(local_host.gateway_restart_timeout_secs);
 
         tokio::spawn(async move {
-            let repo_for_sync = repo_dir.clone();
-            let host_for_cmd = host_cfg.clone();
-
-            let sync_and_restart = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
-                let mut synced_sha: Option<String> = None;
-
-                if let Some(ref dir) = repo_for_sync {
-                    let plugin_src = dir.join("plugins").join("iris-gateway-bridge");
-                    if plugin_src.is_dir() {
+            let host_for_cmd = local_host.clone();
+            let launched =
+                tokio::task::spawn_blocking(move || -> Result<SharedCommandState, String> {
+                    if let Some(ref dir) = repo_dir {
+                        let plugin_src = plugin_source_dir(dir);
+                        let explicit_home =
+                            configured_hermes_home(host_for_cmd.hermes_home.as_deref()).is_some();
                         if let Some(hermes_home) =
                             resolve_hermes_home(host_for_cmd.hermes_home.as_deref())
+                                .filter(|_| plugin_src.is_dir())
                         {
-                            let plugin_dst = hermes_home.join("plugins").join("iris-gateway-bridge");
-                            if host_for_cmd.hermes_home.is_some() || plugin_dst.is_dir() {
+                            let plugin_dst = installed_plugin_dir(&hermes_home);
+                            if explicit_home || plugin_dst.is_dir() {
                                 sync_plugin_dir(&plugin_src, &plugin_dst)?;
-                                synced_sha = read_repo_shas(dir).plugin_source_sha;
                             }
                         }
                     }
-                }
+                    spawn_gateway_restart_command(host_for_cmd.gateway_restart_command.as_deref())
+                })
+                .await;
 
-                run_gateway_restart_command(host_for_cmd.gateway_restart_command.as_deref())?;
-                Ok(synced_sha)
-            })
-            .await;
-
-            match sync_and_restart {
-                Ok(Ok(synced_sha)) => {
-                    if let Ok(mut rt) = mgr.runtime.lock() {
-                        if let Some(sha) = synced_sha {
-                            rt.synced_plugin_sha = Some(sha);
-                        }
-                        rt.build_stage = Some("Waiting for local gateway…".to_string());
-                    }
-
-                    // Poll local gateway health up to 15s until it responds healthy.
-                    let single_cfg = IrisConfig {
-                        version: cfg_version,
-                        hosts: vec![host_cfg],
-                        agents: Vec::new(),
-                        projects: Vec::new(),
-                        ui: cfg_ui,
-                        account_switcher: None,
-                    };
-                    let mut healthy = false;
-                    for _ in 0..20 {
-                        tokio::time::sleep(Duration::from_millis(750)).await;
-                        if let Some(h) = gw.all_hosts_health(&single_cfg).await.into_iter().next() {
-                            if h.online && !is_gateway_unhealthy(&h) {
-                                healthy = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    if let Ok(mut rt) = mgr.runtime.lock() {
-                        rt.restarting_gateway = false;
-                        rt.build_stage = None;
-                        if !healthy {
-                            rt.last_error = Some(
-                                "Gateway restart command ran, but the local gateway did not report healthy within 15s."
-                                    .to_string(),
-                            );
-                        }
-                    }
-                }
+            let command = match launched {
+                Ok(Ok(command)) => command,
                 Ok(Err(err)) => {
-                    if let Ok(mut rt) = mgr.runtime.lock() {
-                        rt.restarting_gateway = false;
-                        rt.build_stage = None;
-                        rt.last_error = Some(err);
-                    }
+                    mgr.finish_restart(RestartOutcome::Failed(err));
+                    return;
                 }
                 Err(join_err) => {
-                    if let Ok(mut rt) = mgr.runtime.lock() {
-                        rt.restarting_gateway = false;
-                        rt.build_stage = None;
-                        rt.last_error = Some(format!("Gateway restart task failed: {join_err}"));
-                    }
+                    mgr.finish_restart(RestartOutcome::Failed(format!(
+                        "Gateway restart task failed: {join_err}"
+                    )));
+                    return;
                 }
+            };
+            if let Ok(mut rt) = mgr.runtime.lock() {
+                rt.restart_command = Some(Arc::clone(&command));
             }
+
+            let (gw_ref, cfg_ref, host_id) = (&gw, &cfg, local_host.id.as_str());
+            let outcome = drive_restart_wait(
+                RestartWait::new(budget, GATEWAY_RESTART_SETTLE),
+                move || async move {
+                    classify_gateway_health(&gw_ref.host_health(cfg_ref, host_id).await)
+                },
+                || {
+                    command
+                        .lock()
+                        .map(|st| st.clone())
+                        .unwrap_or(CommandState::Succeeded)
+                },
+                || started_at.elapsed(),
+                tokio::time::sleep,
+                |stage| mgr.set_restart_stage(stage),
+                GATEWAY_RESTART_POLL_INTERVAL,
+            )
+            .await;
+            mgr.finish_restart(outcome);
         });
 
         Ok(DeployActionResult {
@@ -513,24 +646,202 @@ impl DeployManager {
     }
 }
 
+/// Effective restart budget for a host: the configured `gatewayRestartTimeoutSecs`
+/// (never below `GATEWAY_RESTART_MIN_BUDGET`), else `GATEWAY_RESTART_BUDGET`.
+pub fn gateway_restart_budget(configured_secs: Option<u64>) -> Duration {
+    match configured_secs {
+        Some(secs) if secs > 0 => Duration::from_secs(secs).max(GATEWAY_RESTART_MIN_BUDGET),
+        _ => GATEWAY_RESTART_BUDGET,
+    }
+}
+
+/// Result of one observation while a restart is in flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestartStep {
+    Continue(RestartStage),
+    Done(RestartOutcome),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestartOutcome {
+    /// The gateway answers healthy again.
+    Succeeded,
+    /// A real failure: the user may retry.
+    Failed(String),
+    /// The budget ran out while the gateway was still down or booting. Not a failure of
+    /// the restart: Iris keeps the action unavailable and reconnects when it is healthy.
+    StillStarting,
+}
+
+/// Pure decision logic of the restart wait. It is fed one observation per poll (elapsed
+/// time, state of the restart command, health probe) and holds no clock of its own.
+#[derive(Debug, Clone)]
+pub struct RestartWait {
+    budget: Duration,
+    settle: Duration,
+    seen_offline: bool,
+    seen_transition: bool,
+    command_done_at: Option<Duration>,
+}
+
+impl RestartWait {
+    pub fn new(budget: Duration, settle: Duration) -> Self {
+        Self {
+            budget,
+            settle,
+            seen_offline: false,
+            seen_transition: false,
+            command_done_at: None,
+        }
+    }
+
+    pub fn observe(
+        &mut self,
+        elapsed: Duration,
+        command: &CommandState,
+        probe: GatewayProbe,
+    ) -> RestartStep {
+        // A non-zero exit is a real failure whenever it arrives.
+        if let CommandState::Failed(message) = command {
+            return RestartStep::Done(RestartOutcome::Failed(message.clone()));
+        }
+        if *command == CommandState::Succeeded && self.command_done_at.is_none() {
+            self.command_done_at = Some(elapsed);
+        }
+        match probe {
+            GatewayProbe::Offline => self.seen_offline = true,
+            GatewayProbe::Transitional => self.seen_transition = true,
+            GatewayProbe::Healthy | GatewayProbe::Unhealthy => {}
+        }
+
+        // Evidence that the old process went away, or announced that it is going.
+        let restart_observed = self.seen_offline || self.seen_transition;
+        if probe == GatewayProbe::Healthy {
+            let settled = self
+                .command_done_at
+                .is_some_and(|done| elapsed.saturating_sub(done) >= self.settle);
+            if restart_observed || settled {
+                return RestartStep::Done(RestartOutcome::Succeeded);
+            }
+        }
+
+        if elapsed >= self.budget {
+            let still_booting = probe == GatewayProbe::Offline
+                || (restart_observed && probe != GatewayProbe::Healthy);
+            return RestartStep::Done(if still_booting {
+                RestartOutcome::StillStarting
+            } else if probe == GatewayProbe::Healthy && *command == CommandState::Succeeded {
+                RestartOutcome::Succeeded
+            } else if *command == CommandState::Running {
+                RestartOutcome::Failed(format!(
+                    "The gateway restart command is still running after {} and the local gateway \
+                     never went down. Check the restart command configured for this host.",
+                    format_duration(self.budget)
+                ))
+            } else {
+                RestartOutcome::Failed(format!(
+                    "The restart command finished, but the local gateway did not report healthy \
+                     within {}.",
+                    format_duration(self.budget)
+                ))
+            });
+        }
+
+        RestartStep::Continue(if self.seen_offline {
+            RestartStage::Starting
+        } else {
+            RestartStage::Stopping
+        })
+    }
+}
+
+/// Poll loop of a gateway restart. Every side effect is injected (health probe, command
+/// state, clock, sleep, stage reporting), so tests run it with a scripted gateway and a
+/// fake clock.
+async fn drive_restart_wait<Probe, ProbeFut, Sleep, SleepFut>(
+    mut wait: RestartWait,
+    mut probe: Probe,
+    mut command: impl FnMut() -> CommandState,
+    mut elapsed: impl FnMut() -> Duration,
+    mut sleep: Sleep,
+    mut on_stage: impl FnMut(RestartStage),
+    interval: Duration,
+) -> RestartOutcome
+where
+    Probe: FnMut() -> ProbeFut,
+    ProbeFut: Future<Output = GatewayProbe>,
+    Sleep: FnMut(Duration) -> SleepFut,
+    SleepFut: Future<Output = ()>,
+{
+    loop {
+        let observed = probe().await;
+        match wait.observe(elapsed(), &command(), observed) {
+            RestartStep::Done(outcome) => return outcome,
+            RestartStep::Continue(stage) => {
+                on_stage(stage);
+                sleep(interval).await;
+            }
+        }
+    }
+}
+
+/// Runtime state and banner error that follow from a finished restart wait.
+fn state_after_outcome(
+    outcome: RestartOutcome,
+    started_at: Instant,
+) -> (GatewayRestartState, Option<String>) {
+    match outcome {
+        RestartOutcome::Succeeded => (GatewayRestartState::Idle, None),
+        RestartOutcome::Failed(message) => (GatewayRestartState::Idle, Some(message)),
+        RestartOutcome::StillStarting => (GatewayRestartState::StillStarting { started_at }, None),
+    }
+}
+
+fn format_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s}s"),
+        (m, 0) => format!("{m}m"),
+        (m, s) => format!("{m}m {s}s"),
+    }
+}
+
 /// Pure staleness evaluation logic (unit-tested independently of git/filesystem).
+///
+/// `local_probe` is `None` when no local gateway host is configured. A restart prompt must
+/// be something a restart can clear, so:
+/// - plugin staleness follows the on-disk comparison whenever an installed copy exists; the
+///   build stamp is consulted only when there is none and a sync would install one;
+/// - a gateway that answers but rejects the API key, or that is itself mid-restart, does
+///   not ask for a restart;
+/// - nothing asks for a restart while one started from Iris is still in flight.
 pub fn evaluate_staleness(
     stamps: &BuildStamps,
     repo: &RepoShas,
     binary_newer_on_disk: bool,
-    installed_plugin_differs: bool,
-    local_gateway_unhealthy: bool,
-    synced_plugin_sha: Option<&str>,
+    plugin_install: PluginInstall,
+    local_probe: Option<GatewayProbe>,
+    iris_restart_in_flight: bool,
 ) -> StalenessFlags {
     let ui_stale = is_sha_newer(&stamps.ui_source_sha, repo.ui_source_sha.as_deref());
     let rust_stale = is_sha_newer(&stamps.rust_source_sha, repo.rust_source_sha.as_deref());
     let app_stale = ui_stale || rust_stale || binary_newer_on_disk;
     let ui_only_stale = ui_stale && !rust_stale && !binary_newer_on_disk;
 
-    let effective_plugin_sha = synced_plugin_sha.unwrap_or(&stamps.plugin_source_sha);
-    let plugin_commit_stale = is_sha_newer(effective_plugin_sha, repo.plugin_source_sha.as_deref());
-    let plugin_stale = plugin_commit_stale || installed_plugin_differs;
-    let gateway_needs_restart = plugin_stale || local_gateway_unhealthy;
+    let plugin_stale = match plugin_install {
+        PluginInstall::Matches => false,
+        PluginInstall::Differs => true,
+        PluginInstall::Absent { installable } => {
+            installable
+                && is_sha_newer(&stamps.plugin_source_sha, repo.plugin_source_sha.as_deref())
+        }
+    };
+    let gateway_down_or_unhealthy = matches!(
+        local_probe,
+        Some(GatewayProbe::Offline | GatewayProbe::Unhealthy)
+    );
+    let gateway_needs_restart =
+        !iris_restart_in_flight && (plugin_stale || gateway_down_or_unhealthy);
 
     StalenessFlags {
         app_stale,
@@ -573,20 +884,34 @@ fn find_local_host(cfg: &IrisConfig) -> Option<&HostConfig> {
         .find(|h| is_local_base_url(&h.base_url))
 }
 
-fn is_gateway_unhealthy(h: &HostHealthStatus) -> bool {
+/// Classify a health probe for restart purposes.
+///
+/// An HTTP 401 from `/health/detailed` (`auth_error`) proves the API server is up; a wrong
+/// or missing API key is a configuration problem that no restart fixes, so it counts as
+/// healthy here (the header health pill still shows the auth error). Likewise a status
+/// word Iris does not know is not treated as a reason to restart.
+pub fn classify_gateway_health(h: &HostHealthStatus) -> GatewayProbe {
     if !h.online {
-        return true;
+        return GatewayProbe::Offline;
     }
-    if h.status.eq_ignore_ascii_case("ok") || h.status.eq_ignore_ascii_case("healthy") {
-        if let Some(ref gs) = h.gateway_state {
-            let low = gs.to_lowercase();
-            if low.contains("restart") || low.contains("degraded") || low.contains("error") {
-                return true;
-            }
-        }
-        return false;
+    let status = h.status.trim().to_ascii_lowercase();
+    let state = h
+        .gateway_state
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mentions = |words: &[&str]| words.iter().any(|w| status.contains(w) || state.contains(w));
+
+    if status == "auth_error" {
+        GatewayProbe::Healthy
+    } else if mentions(&["start", "drain", "stopping", "shutting", "booting", "initializ"]) {
+        // "start" also matches "restarting": the gateway is already on its way down or up.
+        GatewayProbe::Transitional
+    } else if mentions(&["degraded", "error", "unhealthy", "fail"]) {
+        GatewayProbe::Unhealthy
+    } else {
+        GatewayProbe::Healthy
     }
-    true
 }
 
 fn run_git(repo_dir: &Path, args: &[&str]) -> Option<String> {
@@ -671,9 +996,16 @@ fn is_release_binary_newer(repo_dir: &Path, baseline: SystemTime) -> bool {
         .unwrap_or(false)
 }
 
+fn configured_hermes_home(configured: Option<&str>) -> Option<PathBuf> {
+    configured
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
 fn resolve_hermes_home(configured: Option<&str>) -> Option<PathBuf> {
-    if let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(raw));
+    if let Some(explicit) = configured_hermes_home(configured) {
+        return Some(explicit);
     }
     let home = directories::BaseDirs::new()?.home_dir().to_path_buf();
     let candidate = home.join(".hermes");
@@ -684,30 +1016,58 @@ fn resolve_hermes_home(configured: Option<&str>) -> Option<PathBuf> {
     }
 }
 
-fn installed_plugin_differs_from_repo(repo_dir: &Path, hermes_home: &Path) -> bool {
-    let src_dir = repo_dir.join("plugins").join("iris-gateway-bridge");
-    let dst_dir = hermes_home.join("plugins").join("iris-gateway-bridge");
-    if !src_dir.is_dir() || !dst_dir.is_dir() {
-        return false;
+fn plugin_source_dir(repo_dir: &Path) -> PathBuf {
+    repo_dir.join("plugins").join("iris-gateway-bridge")
+}
+
+fn installed_plugin_dir(hermes_home: &Path) -> PathBuf {
+    hermes_home.join("plugins").join("iris-gateway-bridge")
+}
+
+/// Names of the files a plugin sync copies: top-level, non-hidden regular files.
+fn plugin_sync_file_names(src_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(src_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Compare the installed plugin with the checkout, byte for byte, over exactly the files a
+/// sync would copy. This is the source of truth for plugin staleness: it survives Iris
+/// relaunches and does not depend on which commit the running binary was built from.
+fn inspect_installed_plugin(
+    repo_dir: &Path,
+    hermes_home: Option<&Path>,
+    hermes_home_explicit: bool,
+) -> PluginInstall {
+    let src_dir = plugin_source_dir(repo_dir);
+    let Some(hermes_home) = hermes_home.filter(|_| src_dir.is_dir()) else {
+        return PluginInstall::Absent { installable: false };
+    };
+    let dst_dir = installed_plugin_dir(hermes_home);
+    if !dst_dir.is_dir() {
+        return PluginInstall::Absent {
+            installable: hermes_home_explicit,
+        };
     }
 
-    for rel in ["__init__.py", "plugin.yaml"] {
-        let src_file = src_dir.join(rel);
-        let dst_file = dst_dir.join(rel);
-        if !src_file.is_file() {
-            continue;
-        }
-        let Ok(src_bytes) = fs::read(&src_file) else {
+    for name in plugin_sync_file_names(&src_dir) {
+        let Ok(src_bytes) = fs::read(src_dir.join(&name)) else {
             continue;
         };
-        let Ok(dst_bytes) = fs::read(&dst_file) else {
-            return true;
-        };
-        if src_bytes != dst_bytes {
-            return true;
+        match fs::read(dst_dir.join(&name)) {
+            Ok(dst_bytes) if dst_bytes == src_bytes => {}
+            _ => return PluginInstall::Differs,
         }
     }
-    false
+    PluginInstall::Matches
 }
 
 /// Sync non-test top-level files of `plugins/iris-gateway-bridge/` to the Hermes plugins directory.
@@ -722,21 +1082,9 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
         .map_err(|e| format!("Failed creating plugin dir {}: {e}", dst_dir.display()))?;
 
     let mut copied = 0usize;
-    let entries = fs::read_dir(src_dir)
-        .map_err(|e| format!("Failed reading plugin source dir {}: {e}", src_dir.display()))?;
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if name.starts_with('.') {
-            continue;
-        }
-        let target = dst_dir.join(name);
+    for name in plugin_sync_file_names(src_dir) {
+        let path = src_dir.join(&name);
+        let target = dst_dir.join(&name);
         fs::copy(&path, &target).map_err(|e| {
             format!(
                 "Failed copying plugin file {} to {}: {e}",
@@ -953,18 +1301,47 @@ fn run_tauri_build(repo_dir: &Path) -> Result<(), String> {
     })
 }
 
-fn run_gateway_restart_command(custom_command: Option<&str>) -> Result<(), String> {
+/// Last lines of a command's captured output, joined for a one-line banner message.
+fn output_tail(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(max_lines)..].join(" | ")
+}
+
+fn restart_failure_message(status: &std::process::ExitStatus, output: &str) -> String {
+    let tail = output_tail(output, 8);
+    if tail.is_empty() {
+        format!("Gateway restart failed (exit status {status})")
+    } else {
+        format!("Gateway restart failed: {tail}")
+    }
+}
+
+/// Launch the gateway restart command and return at once. A helper thread waits for the
+/// command for as long as it takes and records how it ended; nothing ever kills it, because
+/// killing the shell wrapper would not stop the restart already under way and would only
+/// make Iris report a failure for a restart that then succeeds.
+fn spawn_gateway_restart_command(
+    custom_command: Option<&str>,
+) -> Result<SharedCommandState, String> {
+    static LOG_SEQ: AtomicU64 = AtomicU64::new(0);
+
     let command_str = custom_command
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("hermes gateway restart");
+        .unwrap_or(DEFAULT_GATEWAY_RESTART_COMMAND);
 
-    // Redirect stdout/stderr to a temp file instead of pipes (`cmd.output()`), because on Windows
-    // `hermes gateway restart` spawns a long-lived background daemon that inherits pipe handles
-    // and would otherwise cause `cmd.output()` to block forever waiting for pipe EOF.
+    // stdout/stderr go to a temp file, never to pipes: on Windows the restart command spawns
+    // a long-lived gateway process that inherits the handles, and a pipe would never reach
+    // EOF. The name is unique per launch because that inherited handle can keep an earlier
+    // log file pending deletion, which would make re-creating the same path fail.
     let log_path = std::env::temp_dir().join(format!(
-        "iris-gw-restart-{}.log",
-        std::process::id()
+        "iris-gw-restart-{}-{}.log",
+        std::process::id(),
+        LOG_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let log_file = fs::File::create(&log_path)
         .map_err(|e| format!("Failed creating restart log file: {e}"))?;
@@ -973,7 +1350,7 @@ fn run_gateway_restart_command(custom_command: Option<&str>) -> Result<(), Strin
         .map_err(|e| format!("Failed cloning restart log handle: {e}"))?;
 
     #[cfg(windows)]
-    let mut child = {
+    let spawned = {
         let mut cmd = Command::new("cmd");
         cmd.args(["/C", command_str])
             .stdin(Stdio::null())
@@ -981,53 +1358,43 @@ fn run_gateway_restart_command(custom_command: Option<&str>) -> Result<(), Strin
             .stderr(Stdio::from(log_file_err))
             .creation_flags(CREATE_NO_WINDOW);
         cmd.spawn()
-            .map_err(|e| format!("Failed running gateway restart command: {e}"))?
     };
 
     #[cfg(not(windows))]
-    let mut child = {
+    let spawned = {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", command_str])
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_file_err));
         cmd.spawn()
-            .map_err(|e| format!("Failed running gateway restart command: {e}"))?
     };
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(25);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(150));
-            }
+    let mut child = spawned.map_err(|e| {
+        let _ = fs::remove_file(&log_path);
+        format!("Failed running gateway restart command: {e}")
+    })?;
+
+    let state: SharedCommandState = Arc::new(Mutex::new(CommandState::Running));
+    let shared = Arc::clone(&state);
+    std::thread::spawn(move || {
+        let waited = child.wait();
+        let output_text = fs::read(&log_path)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        let _ = fs::remove_file(&log_path);
+        let finished = match waited {
+            Ok(status) if status.success() => CommandState::Succeeded,
+            Ok(status) => CommandState::Failed(restart_failure_message(&status, &output_text)),
             Err(e) => {
-                let _ = fs::remove_file(&log_path);
-                return Err(format!("Failed waiting on gateway restart command: {e}"));
+                CommandState::Failed(format!("Failed waiting on gateway restart command: {e}"))
             }
+        };
+        if let Ok(mut st) = shared.lock() {
+            *st = finished;
         }
-    };
-
-    let output_text = fs::read_to_string(&log_path).unwrap_or_default();
-    let _ = fs::remove_file(&log_path);
-
-    match status {
-        Some(st) if st.success() => Ok(()),
-        Some(st) => {
-            let msg = output_text.trim();
-            Err(if msg.is_empty() {
-                format!("Gateway restart failed (exit status {st})")
-            } else {
-                format!("Gateway restart failed: {msg}")
-            })
-        }
-        None => Err("Gateway restart command timed out after 25s.".to_string()),
-    }
+    });
+    Ok(state)
 }
 
 fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<(), String> {
@@ -1063,7 +1430,11 @@ fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
     use tempfile::tempdir;
+
+    const MATCHES: PluginInstall = PluginInstall::Matches;
+    const HEALTHY: Option<GatewayProbe> = Some(GatewayProbe::Healthy);
 
     fn sample_stamps() -> BuildStamps {
         BuildStamps {
@@ -1085,7 +1456,7 @@ mod tests {
             rust_source_sha: Some("222222222222".to_string()),
             plugin_source_sha: Some("333333333333".to_string()),
         };
-        let flags = evaluate_staleness(&stamps, &repo, false, false, false, None);
+        let flags = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
         assert!(!flags.app_stale);
         assert!(!flags.ui_only_stale);
         assert!(!flags.rust_stale);
@@ -1102,7 +1473,7 @@ mod tests {
             rust_source_sha: Some("222222222222".to_string()),
             plugin_source_sha: Some("333333333333".to_string()),
         };
-        let flags = evaluate_staleness(&stamps, &repo, false, false, false, None);
+        let flags = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
         assert!(flags.app_stale);
         assert!(flags.ui_only_stale);
         assert!(!flags.rust_stale);
@@ -1119,7 +1490,7 @@ mod tests {
             rust_source_sha: Some("dddd4444eeee".to_string()),
             plugin_source_sha: Some("333333333333".to_string()),
         };
-        let flags = evaluate_staleness(&stamps, &repo, false, false, false, None);
+        let flags = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
         assert!(flags.app_stale);
         assert!(!flags.ui_only_stale);
         assert!(flags.rust_stale);
@@ -1134,29 +1505,500 @@ mod tests {
             rust_source_sha: Some("222222222222".to_string()),
             plugin_source_sha: Some("333333333333".to_string()),
         };
-        let flags = evaluate_staleness(&stamps, &repo, true, false, false, None);
+        let flags = evaluate_staleness(&stamps, &repo, true, MATCHES, HEALTHY, false);
         assert!(flags.app_stale);
         assert!(!flags.ui_only_stale);
     }
 
-    #[test]
-    fn plugin_commit_or_file_diff_marks_gateway_needs_restart() {
-        let stamps = sample_stamps();
-        let repo = RepoShas {
+    /// A checkout whose plugin has a newer commit than the one stamped into the binary.
+    fn repo_with_newer_plugin_commit() -> RepoShas {
+        RepoShas {
             head_sha: Some("eeee5555ffff".to_string()),
             ui_source_sha: Some("111111111111".to_string()),
             rust_source_sha: Some("222222222222".to_string()),
             plugin_source_sha: Some("eeee5555ffff".to_string()),
+        }
+    }
+
+    #[test]
+    fn installed_plugin_bytes_decide_plugin_staleness_over_the_build_stamp() {
+        let stamps = sample_stamps();
+        let repo = repo_with_newer_plugin_commit();
+
+        // Installed copy is byte-identical: the stamp/commit mismatch alone must not ask for
+        // a restart, because no restart could ever clear it.
+        let matching = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
+        assert!(!matching.plugin_stale);
+        assert!(!matching.gateway_needs_restart);
+
+        // Installed copy differs: stale even when the stamp agrees with the checkout.
+        let same_commit = RepoShas {
+            plugin_source_sha: Some("333333333333".to_string()),
+            ..repo.clone()
         };
-        let flags = evaluate_staleness(&stamps, &repo, false, false, false, None);
+        let differing = evaluate_staleness(
+            &stamps,
+            &same_commit,
+            false,
+            PluginInstall::Differs,
+            HEALTHY,
+            false,
+        );
+        assert!(differing.plugin_stale);
+        assert!(differing.gateway_needs_restart);
+    }
+
+    #[test]
+    fn missing_plugin_install_is_stale_only_when_a_sync_would_install_it() {
+        let stamps = sample_stamps();
+        let repo = repo_with_newer_plugin_commit();
+
+        let installable = PluginInstall::Absent { installable: true };
+        let flags = evaluate_staleness(&stamps, &repo, false, installable, HEALTHY, false);
         assert!(flags.plugin_stale);
         assert!(flags.gateway_needs_restart);
 
-        // Once synced to the new plugin SHA, plugin_stale clears.
-        let after_sync =
-            evaluate_staleness(&stamps, &repo, false, false, false, Some("eeee5555ffff"));
-        assert!(!after_sync.plugin_stale);
-        assert!(!after_sync.gateway_needs_restart);
+        let not_installable = PluginInstall::Absent { installable: false };
+        let flags = evaluate_staleness(&stamps, &repo, false, not_installable, HEALTHY, false);
+        assert!(!flags.plugin_stale);
+        assert!(!flags.gateway_needs_restart);
+    }
+
+    #[test]
+    fn gateway_health_asks_for_restart_only_when_down_or_unhealthy() {
+        let stamps = sample_stamps();
+        let repo = RepoShas::default();
+        let needs = |probe: Option<GatewayProbe>, in_flight: bool| {
+            evaluate_staleness(&stamps, &repo, false, MATCHES, probe, in_flight)
+                .gateway_needs_restart
+        };
+
+        assert!(needs(Some(GatewayProbe::Offline), false));
+        assert!(needs(Some(GatewayProbe::Unhealthy), false));
+        assert!(!needs(Some(GatewayProbe::Healthy), false));
+        assert!(!needs(Some(GatewayProbe::Transitional), false));
+        assert!(!needs(None, false));
+
+        // Being down during a restart started from Iris is expected, not a reason to restart.
+        assert!(!needs(Some(GatewayProbe::Offline), true));
+        assert!(!needs(Some(GatewayProbe::Unhealthy), true));
+        let stale_plugin_in_flight = evaluate_staleness(
+            &stamps,
+            &repo,
+            false,
+            PluginInstall::Differs,
+            Some(GatewayProbe::Offline),
+            true,
+        );
+        assert!(stale_plugin_in_flight.plugin_stale);
+        assert!(!stale_plugin_in_flight.gateway_needs_restart);
+    }
+
+    fn health(online: bool, status: &str, gateway_state: Option<&str>) -> HostHealthStatus {
+        HostHealthStatus {
+            host_id: "host-local".to_string(),
+            name: "Local Gateway".to_string(),
+            base_url: "http://127.0.0.1:8642".to_string(),
+            online,
+            status: status.to_string(),
+            version: None,
+            gateway_state: gateway_state.map(str::to_string),
+            active_runs: 0,
+            latency_ms: 1,
+            has_secret: true,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn classifies_health_probes_for_restart_purposes() {
+        let classify = |online, status, state| classify_gateway_health(&health(online, status, state));
+
+        assert_eq!(classify(true, "ok", None), GatewayProbe::Healthy);
+        assert_eq!(classify(true, "OK", Some("running")), GatewayProbe::Healthy);
+        assert_eq!(classify(true, "healthy", None), GatewayProbe::Healthy);
+        // A status word Iris does not know is not a reason to restart.
+        assert_eq!(classify(true, "ready", Some("serving")), GatewayProbe::Healthy);
+
+        assert_eq!(classify(false, "offline", None), GatewayProbe::Offline);
+        assert_eq!(classify(false, "error", None), GatewayProbe::Offline);
+
+        assert_eq!(classify(true, "degraded", None), GatewayProbe::Unhealthy);
+        assert_eq!(classify(true, "ok", Some("error")), GatewayProbe::Unhealthy);
+        assert_eq!(classify(true, "ok", Some("platform_failed")), GatewayProbe::Unhealthy);
+
+        assert_eq!(classify(true, "ok", Some("starting")), GatewayProbe::Transitional);
+        assert_eq!(classify(true, "ok", Some("restarting")), GatewayProbe::Transitional);
+        assert_eq!(classify(true, "ok", Some("draining")), GatewayProbe::Transitional);
+    }
+
+    #[test]
+    fn auth_error_is_not_unhealthy() {
+        // HTTP 401 from /health/detailed: the API server is up, only the key is wrong.
+        let mut rejected = health(true, "auth_error", None);
+        rejected.error = Some("HTTP 401: Invalid gateway API key".to_string());
+        let probe = classify_gateway_health(&rejected);
+        assert_eq!(probe, GatewayProbe::Healthy);
+
+        let flags = evaluate_staleness(
+            &sample_stamps(),
+            &RepoShas::default(),
+            false,
+            MATCHES,
+            Some(probe),
+            false,
+        );
+        assert!(!flags.gateway_needs_restart);
+    }
+
+    const BUDGET: Duration = Duration::from_secs(300);
+    const SETTLE: Duration = Duration::from_secs(10);
+
+    fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+
+    fn continues(stage: RestartStage) -> RestartStep {
+        RestartStep::Continue(stage)
+    }
+
+    #[test]
+    fn stage_follows_what_the_health_probe_shows() {
+        let mut wait = RestartWait::new(BUDGET, SETTLE);
+        let running = CommandState::Running;
+
+        // The old process still answers while it shuts down.
+        assert_eq!(
+            wait.observe(secs(1), &running, GatewayProbe::Healthy),
+            continues(RestartStage::Stopping)
+        );
+        assert_eq!(
+            wait.observe(secs(12), &running, GatewayProbe::Transitional),
+            continues(RestartStage::Stopping)
+        );
+        // The port refuses connections: the new process is booting. The command taking far
+        // longer than 25s, and then exiting, changes nothing.
+        assert_eq!(
+            wait.observe(secs(17), &running, GatewayProbe::Offline),
+            continues(RestartStage::Starting)
+        );
+        assert_eq!(
+            wait.observe(secs(55), &CommandState::Succeeded, GatewayProbe::Offline),
+            continues(RestartStage::Starting)
+        );
+        assert_eq!(
+            wait.observe(secs(110), &CommandState::Succeeded, GatewayProbe::Transitional),
+            continues(RestartStage::Starting)
+        );
+        assert_eq!(
+            wait.observe(secs(120), &CommandState::Succeeded, GatewayProbe::Healthy),
+            RestartStep::Done(RestartOutcome::Succeeded)
+        );
+    }
+
+    #[test]
+    fn healthy_answer_from_the_old_process_is_not_success() {
+        let mut wait = RestartWait::new(BUDGET, SETTLE);
+        // Command still running, gateway never seen down: that is the old process.
+        for t in [1, 20, 60, 200] {
+            assert_eq!(
+                wait.observe(secs(t), &CommandState::Running, GatewayProbe::Healthy),
+                continues(RestartStage::Stopping)
+            );
+        }
+        // Command exits OK; a healthy answer is accepted only after the settle window.
+        assert_eq!(
+            wait.observe(secs(201), &CommandState::Succeeded, GatewayProbe::Healthy),
+            continues(RestartStage::Stopping)
+        );
+        assert_eq!(
+            wait.observe(secs(210), &CommandState::Succeeded, GatewayProbe::Healthy),
+            continues(RestartStage::Stopping)
+        );
+        assert_eq!(
+            wait.observe(secs(211), &CommandState::Succeeded, GatewayProbe::Healthy),
+            RestartStep::Done(RestartOutcome::Succeeded)
+        );
+    }
+
+    #[test]
+    fn non_zero_exit_is_a_failure_with_its_message() {
+        let failed = CommandState::Failed("Gateway restart failed: no such service".to_string());
+        let mut wait = RestartWait::new(BUDGET, SETTLE);
+        assert_eq!(
+            wait.observe(secs(2), &failed, GatewayProbe::Healthy),
+            RestartStep::Done(RestartOutcome::Failed(
+                "Gateway restart failed: no such service".to_string()
+            ))
+        );
+        // Also after the gateway went down.
+        let mut wait = RestartWait::new(BUDGET, SETTLE);
+        wait.observe(secs(5), &CommandState::Running, GatewayProbe::Offline);
+        assert!(matches!(
+            wait.observe(secs(6), &failed, GatewayProbe::Offline),
+            RestartStep::Done(RestartOutcome::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn budget_expiry_while_down_or_booting_is_still_starting_not_failure() {
+        let mut wait = RestartWait::new(BUDGET, SETTLE);
+        assert_eq!(
+            wait.observe(secs(299), &CommandState::Succeeded, GatewayProbe::Offline),
+            continues(RestartStage::Starting)
+        );
+        assert_eq!(
+            wait.observe(secs(300), &CommandState::Succeeded, GatewayProbe::Offline),
+            RestartStep::Done(RestartOutcome::StillStarting)
+        );
+
+        // Answering again but not ready yet also counts as still starting.
+        let mut wait = RestartWait::new(BUDGET, SETTLE);
+        wait.observe(secs(20), &CommandState::Running, GatewayProbe::Offline);
+        assert_eq!(
+            wait.observe(secs(301), &CommandState::Running, GatewayProbe::Transitional),
+            RestartStep::Done(RestartOutcome::StillStarting)
+        );
+    }
+
+    #[test]
+    fn budget_expiry_without_any_restart_is_a_real_failure() {
+        // The command never returns and the gateway never goes down.
+        let mut wait = RestartWait::new(BUDGET, SETTLE);
+        let RestartStep::Done(RestartOutcome::Failed(message)) =
+            wait.observe(secs(300), &CommandState::Running, GatewayProbe::Healthy)
+        else {
+            panic!("expected a failure");
+        };
+        assert!(message.contains("still running after 5m"), "{message}");
+
+        // The command returned, the gateway stayed up but unhealthy.
+        let mut wait = RestartWait::new(BUDGET, SETTLE);
+        wait.observe(secs(5), &CommandState::Succeeded, GatewayProbe::Unhealthy);
+        let RestartStep::Done(RestartOutcome::Failed(message)) =
+            wait.observe(secs(300), &CommandState::Succeeded, GatewayProbe::Unhealthy)
+        else {
+            panic!("expected a failure");
+        };
+        assert!(message.contains("did not report healthy within 5m"), "{message}");
+    }
+
+    #[test]
+    fn restart_budget_uses_the_host_override_with_a_floor() {
+        assert_eq!(gateway_restart_budget(None), GATEWAY_RESTART_BUDGET);
+        assert_eq!(gateway_restart_budget(Some(0)), GATEWAY_RESTART_BUDGET);
+        assert_eq!(gateway_restart_budget(Some(600)), secs(600));
+        assert_eq!(gateway_restart_budget(Some(5)), GATEWAY_RESTART_MIN_BUDGET);
+        assert_eq!(format_duration(GATEWAY_RESTART_BUDGET), "5m");
+        assert_eq!(format_duration(secs(45)), "45s");
+        assert_eq!(format_duration(secs(95)), "1m 35s");
+    }
+
+    /// Runs the real poll loop against a scripted gateway with a fake clock: every probe is
+    /// instant and every sleep just advances the clock. `probe_at` and `command_at` answer
+    /// for the current fake time in seconds.
+    async fn run_scripted_wait(
+        budget: Duration,
+        probe_at: impl Fn(u64) -> GatewayProbe,
+        command_at: impl Fn(u64) -> CommandState,
+    ) -> (RestartOutcome, Vec<RestartStage>, u64) {
+        let clock = Cell::new(Duration::ZERO);
+        let stages = RefCell::new(Vec::new());
+        let outcome = drive_restart_wait(
+            RestartWait::new(budget, SETTLE),
+            || std::future::ready(probe_at(clock.get().as_secs())),
+            || command_at(clock.get().as_secs()),
+            || clock.get(),
+            |d| {
+                clock.set(clock.get() + d);
+                std::future::ready(())
+            },
+            |stage| {
+                let mut seen = stages.borrow_mut();
+                if seen.last() != Some(&stage) {
+                    seen.push(stage);
+                }
+            },
+            secs(1),
+        )
+        .await;
+        (outcome, stages.into_inner(), clock.get().as_secs())
+    }
+
+    #[tokio::test]
+    async fn slow_restart_succeeds_on_health_long_after_the_command_took_its_time() {
+        // Old gateway drains for 17s, the command exits at 50s, the new gateway listens at 180s.
+        let (outcome, stages, finished_at) = run_scripted_wait(
+            BUDGET,
+            |t| match t {
+                0..=16 => GatewayProbe::Healthy,
+                17..=179 => GatewayProbe::Offline,
+                _ => GatewayProbe::Healthy,
+            },
+            |t| {
+                if t < 50 {
+                    CommandState::Running
+                } else {
+                    CommandState::Succeeded
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(outcome, RestartOutcome::Succeeded);
+        assert_eq!(stages, vec![RestartStage::Stopping, RestartStage::Starting]);
+        assert_eq!(finished_at, 180);
+    }
+
+    #[tokio::test]
+    async fn wait_loop_stops_at_the_budget_when_the_gateway_is_still_booting() {
+        let (outcome, stages, finished_at) = run_scripted_wait(
+            secs(120),
+            |t| if t < 10 { GatewayProbe::Healthy } else { GatewayProbe::Offline },
+            |_| CommandState::Succeeded,
+        )
+        .await;
+
+        assert_eq!(outcome, RestartOutcome::StillStarting);
+        assert_eq!(stages, vec![RestartStage::Stopping, RestartStage::Starting]);
+        assert_eq!(finished_at, 120);
+    }
+
+    #[tokio::test]
+    async fn wait_loop_reports_a_quick_command_failure_at_once() {
+        let (outcome, _, finished_at) = run_scripted_wait(
+            BUDGET,
+            |_| GatewayProbe::Healthy,
+            |t| {
+                if t < 2 {
+                    CommandState::Running
+                } else {
+                    CommandState::Failed("Gateway restart failed: boom".to_string())
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(
+            outcome,
+            RestartOutcome::Failed("Gateway restart failed: boom".to_string())
+        );
+        assert_eq!(finished_at, 2);
+    }
+
+    #[test]
+    fn restart_outcomes_map_to_runtime_state_and_banner_error() {
+        let started_at = Instant::now();
+        assert_eq!(
+            state_after_outcome(RestartOutcome::Succeeded, started_at),
+            (GatewayRestartState::Idle, None)
+        );
+        assert_eq!(
+            state_after_outcome(RestartOutcome::Failed("boom".to_string()), started_at),
+            (GatewayRestartState::Idle, Some("boom".to_string()))
+        );
+        // Still starting: no error, and the restart stays in flight so nothing re-offers it.
+        let (state, error) = state_after_outcome(RestartOutcome::StillStarting, started_at);
+        assert_eq!(state, GatewayRestartState::StillStarting { started_at });
+        assert_eq!(error, None);
+        assert!(state.in_flight());
+        assert_eq!(state.stage(), Some(RestartStage::StillStarting));
+    }
+
+    #[test]
+    fn still_starting_clears_by_itself_once_the_gateway_is_healthy() {
+        let started_at = Instant::now();
+        let waiting = GatewayRestartState::StillStarting { started_at };
+
+        for probe in [
+            Some(GatewayProbe::Offline),
+            Some(GatewayProbe::Transitional),
+            Some(GatewayProbe::Unhealthy),
+            None,
+        ] {
+            assert_eq!(waiting.reconciled_with(probe), waiting);
+        }
+        assert_eq!(
+            waiting.reconciled_with(Some(GatewayProbe::Healthy)),
+            GatewayRestartState::Idle
+        );
+
+        // A restart inside its budget is finished by the wait loop, not by a status poll.
+        let running = GatewayRestartState::Running {
+            started_at,
+            stage: RestartStage::Stopping,
+        };
+        assert_eq!(running.reconciled_with(Some(GatewayProbe::Healthy)), running);
+    }
+
+    #[test]
+    fn manager_rejects_a_second_restart_and_dismiss_ends_still_starting() {
+        let mgr = DeployManager::new(sample_stamps());
+        let started_at = Instant::now();
+        {
+            let mut rt = mgr.runtime.lock().unwrap();
+            rt.gateway_restart = GatewayRestartState::Running {
+                started_at,
+                stage: RestartStage::Preparing,
+            };
+        }
+        mgr.set_restart_stage(RestartStage::Starting);
+        assert_eq!(
+            mgr.runtime.lock().unwrap().gateway_restart.stage(),
+            Some(RestartStage::Starting)
+        );
+
+        mgr.finish_restart(RestartOutcome::StillStarting);
+        {
+            let rt = mgr.runtime.lock().unwrap();
+            assert!(rt.gateway_restart.in_flight());
+            assert_eq!(rt.last_error, None);
+        }
+
+        mgr.dismiss_error();
+        assert_eq!(
+            mgr.runtime.lock().unwrap().gateway_restart,
+            GatewayRestartState::Idle
+        );
+
+        // A command that is still running blocks another launch even when idle.
+        let mut rt = mgr.runtime.lock().unwrap();
+        rt.restart_command = Some(Arc::new(Mutex::new(CommandState::Running)));
+        assert!(rt.restart_command_running());
+        rt.restart_command = Some(Arc::new(Mutex::new(CommandState::Succeeded)));
+        assert!(!rt.restart_command_running());
+    }
+
+    fn wait_for_command(state: &SharedCommandState) -> CommandState {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let current = state.lock().unwrap().clone();
+            if current != CommandState::Running || Instant::now() >= deadline {
+                return current;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn restart_command_reports_exit_status_and_output_tail() {
+        let ok = spawn_gateway_restart_command(Some("echo restarted")).expect("spawn");
+        assert_eq!(wait_for_command(&ok), CommandState::Succeeded);
+
+        let failed =
+            spawn_gateway_restart_command(Some("echo gateway-boom && exit 3")).expect("spawn");
+        let CommandState::Failed(message) = wait_for_command(&failed) else {
+            panic!("expected a failed command");
+        };
+        assert!(message.starts_with("Gateway restart failed: "), "{message}");
+        assert!(message.contains("gateway-boom"), "{message}");
+    }
+
+    #[test]
+    fn output_tail_keeps_the_last_non_empty_lines() {
+        assert_eq!(output_tail("", 3), "");
+        assert_eq!(output_tail("one\n\n two \nthree\nfour\n", 2), "three | four");
+        assert_eq!(output_tail("only\n", 8), "only");
     }
 
     #[test]
@@ -1170,7 +2012,7 @@ mod tests {
             repo_dir: None,
         };
         let repo = RepoShas::default();
-        let flags = evaluate_staleness(&stamps, &repo, false, false, false, None);
+        let flags = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
         assert!(!flags.app_stale);
         assert!(!flags.ui_only_stale);
         assert!(!flags.plugin_stale);
@@ -1194,17 +2036,54 @@ mod tests {
         let home = dir.path().join("hermes-home");
         let dst = home.join("plugins").join("iris-gateway-bridge");
 
-        fs::create_dir_all(&src).unwrap();
-        fs::create_dir_all(&dst).unwrap();
+        fs::create_dir_all(src.join("tests")).unwrap();
         fs::write(src.join("__init__.py"), "VERSION = 2\n").unwrap();
         fs::write(src.join("plugin.yaml"), "name: iris-gateway-bridge\n").unwrap();
+        fs::write(src.join(".hidden"), "ignored\n").unwrap();
+        fs::write(src.join("tests").join("test_plugin.py"), "ignored\n").unwrap();
+
+        // No installed copy: nothing to compare; a sync installs it only for an explicit home.
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), false),
+            PluginInstall::Absent { installable: false }
+        );
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), true),
+            PluginInstall::Absent { installable: true }
+        );
+        assert_eq!(
+            inspect_installed_plugin(&repo, None, false),
+            PluginInstall::Absent { installable: false }
+        );
+
+        fs::create_dir_all(&dst).unwrap();
         fs::write(dst.join("__init__.py"), "VERSION = 1\n").unwrap();
         fs::write(dst.join("plugin.yaml"), "name: iris-gateway-bridge\n").unwrap();
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), false),
+            PluginInstall::Differs
+        );
 
-        assert!(installed_plugin_differs_from_repo(&repo, &home));
         let count = sync_plugin_dir(&src, &dst).expect("sync plugin");
         assert_eq!(count, 2);
-        assert!(!installed_plugin_differs_from_repo(&repo, &home));
+        assert!(!dst.join(".hidden").exists());
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), false),
+            PluginInstall::Matches
+        );
+
+        // Extra files in the installed copy (caches) do not count as a difference; a file
+        // the checkout has and the installed copy lacks does.
+        fs::write(dst.join("extra.pyc"), "cache").unwrap();
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), false),
+            PluginInstall::Matches
+        );
+        fs::remove_file(dst.join("plugin.yaml")).unwrap();
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), false),
+            PluginInstall::Differs
+        );
     }
 
     /// Creates `<tmp>/release/<binary name>` and returns its path.

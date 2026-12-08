@@ -301,6 +301,8 @@ export async function getDeployStatus(): Promise<DeployStatus> {
       localGatewayStatus: 'ok',
       buildingApp: false,
       restartingGateway: false,
+      gatewayRestartStage: null,
+      gatewayRestartElapsedSecs: null,
       buildStage: null,
       lastError: null,
       activeRuns: 0,
