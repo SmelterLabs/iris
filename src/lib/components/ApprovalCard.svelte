@@ -26,38 +26,41 @@
 
   function buttonStyle(choice: string): string {
     if (choice === 'deny') {
-      return 'border border-red-500/40 bg-red-950/60 text-red-200 hover:bg-red-900/70';
+      return 'iris-btn-danger';
     }
     if (choice === 'once') {
-      return 'bg-amber-500 text-zinc-950 font-semibold hover:bg-amber-400';
+      return 'iris-btn-warn-solid';
     }
-    return 'border border-amber-500/40 bg-amber-950/50 text-amber-200 hover:bg-amber-900/60';
+    return 'iris-btn-warn';
   }
 </script>
 
-<div class="mx-4 mb-2 rounded-xl border border-amber-500/50 bg-amber-950/35 p-3 shadow-lg">
+<div class="iris-approval-card mx-4 mb-2 p-3">
   <div class="flex items-start justify-between gap-2">
     <div class="flex items-center gap-2">
-      <span class="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]"></span>
-      <span class="text-xs font-semibold text-amber-200">
+      <span class="iris-dot-warn-glow h-2 w-2 rounded-full"></span>
+      <span class="text-xs font-semibold" style="color: var(--warn-ink);">
         Approval Required{approval.tool ? ` · ${approval.tool}` : ''}
       </span>
     </div>
     {#if approval.reason}
-      <span class="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+      <span class="iris-tint-warn rounded-full px-2 py-0.5 text-[10px]">
         {approval.reason}
       </span>
     {/if}
   </div>
 
   {#if approval.description}
-    <p class="mt-1.5 text-xs leading-relaxed text-amber-100/90">
+    <p class="mt-1.5 text-xs leading-relaxed iris-text">
       {approval.description}
     </p>
   {/if}
 
   {#if approval.command}
-    <pre class="mt-2 max-h-32 overflow-auto rounded-lg border border-amber-500/30 bg-zinc-950/90 px-3 py-2 font-mono text-[11px] text-amber-100 whitespace-pre-wrap break-all">{approval.command}</pre>
+    <pre
+      class="mt-2 max-h-32 overflow-auto rounded-lg px-3 py-2 font-mono text-[11px] whitespace-pre-wrap break-all"
+      style="background: var(--glass-code-bg); border: 1px solid var(--warn-edge); color: var(--warn-ink);"
+    >{approval.command}</pre>
   {/if}
 
   <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -65,7 +68,7 @@
       <button
         type="button"
         disabled={submitting}
-        class="rounded-md px-3 py-1 text-xs transition disabled:opacity-50 {buttonStyle(choice)}"
+        class="px-3 py-1 text-xs disabled:opacity-50 {buttonStyle(choice)}"
         onclick={() => onRespond(choice)}
       >
         {labelForChoice(choice)}
