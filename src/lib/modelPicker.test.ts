@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildProviderGroups,
+  computePopoverPlacement,
+  describePickerSelection,
   isFavorite,
   parseFavorites,
+  POPOVER_ANCHOR_GAP,
+  POPOVER_EDGE_GAP,
+  POPOVER_MAX_HEIGHT,
+  POPOVER_MAX_WIDTH,
   providerModels,
   resolveActiveModel,
   resolveFavorites,
+  resolvePickerSelection,
   sortProviders,
   toggleFavorite,
 } from './modelPicker';
@@ -188,5 +195,113 @@ describe('favorites', () => {
   it('resolves a favorite offered only through featuredModels', () => {
     const resolved = resolveFavorites([{ provider: 'local', model: 'local-chat' }], options);
     expect(resolved[0].available).toBe(true);
+  });
+});
+
+describe('selection shown by a picker', () => {
+  it('marks nothing in the list while a surface with a no-selection row has no model', () => {
+    expect(resolvePickerSelection(null, null, options, true)).toEqual({ model: null, provider: null });
+  });
+
+  it('marks the chosen model on a surface with a no-selection row', () => {
+    expect(resolvePickerSelection('alpha-small', 'alpha', options, true)).toEqual({
+      model: 'alpha-small',
+      provider: 'alpha',
+    });
+  });
+
+  it('falls back to the gateway default on a surface without a no-selection row', () => {
+    expect(resolvePickerSelection(null, null, options, false)).toEqual({
+      model: 'alpha-large',
+      provider: 'alpha',
+    });
+  });
+
+  it('describes the trigger text for a chosen model with its provider name', () => {
+    expect(describePickerSelection('alpha-small', 'alpha', options, null)).toEqual({
+      primary: 'alpha-small',
+      secondary: 'Alpha',
+      isPlaceholder: false,
+    });
+  });
+
+  it('keeps the provider slug when the gateway does not list the provider or has not answered', () => {
+    expect(describePickerSelection('gone-one', 'gone', options, null).secondary).toBe('gone');
+    expect(describePickerSelection('alpha-small', 'alpha', null, null).secondary).toBe('alpha');
+  });
+
+  it('shows the no-selection label, or a prompt when the surface has none', () => {
+    expect(describePickerSelection(null, null, options, { label: 'Agent default' })).toEqual({
+      primary: 'Agent default',
+      secondary: null,
+      isPlaceholder: true,
+    });
+    expect(describePickerSelection(null, null, options, null).primary).toBe('Choose a model');
+  });
+});
+
+describe('popover placement', () => {
+  const viewport = { width: 1200, height: 800 };
+
+  it('opens above a trigger at the bottom of the window, as the composer does', () => {
+    const placed = computePopoverPlacement({ left: 300, top: 740, bottom: 764 }, viewport, 'above');
+    expect(placed.side).toBe('above');
+    expect(placed.top).toBeNull();
+    expect(placed.bottom).toBe(800 - 740 + POPOVER_ANCHOR_GAP);
+    expect(placed.left).toBe(300);
+    expect(placed.width).toBe(POPOVER_MAX_WIDTH);
+    expect(placed.maxHeight).toBe(POPOVER_MAX_HEIGHT);
+  });
+
+  it('opens below a trigger that has room underneath', () => {
+    const placed = computePopoverPlacement({ left: 300, top: 100, bottom: 130 }, viewport, 'below');
+    expect(placed.side).toBe('below');
+    expect(placed.bottom).toBeNull();
+    expect(placed.top).toBe(130 + POPOVER_ANCHOR_GAP);
+    expect(placed.maxHeight).toBe(POPOVER_MAX_HEIGHT);
+  });
+
+  it('flips above when there is little room below and more above', () => {
+    const placed = computePopoverPlacement({ left: 300, top: 560, bottom: 590 }, viewport, 'below');
+    expect(placed.side).toBe('above');
+    expect(placed.bottom).toBe(800 - 560 + POPOVER_ANCHOR_GAP);
+  });
+
+  it('flips below when there is little room above and more below', () => {
+    const placed = computePopoverPlacement({ left: 300, top: 60, bottom: 90 }, viewport, 'above');
+    expect(placed.side).toBe('below');
+    expect(placed.top).toBe(90 + POPOVER_ANCHOR_GAP);
+  });
+
+  it('stays on the preferred side when neither side is roomy but it is the larger one', () => {
+    const small = { width: 800, height: 420 };
+    const placed = computePopoverPlacement({ left: 40, top: 150, bottom: 180 }, small, 'below');
+    expect(placed.side).toBe('below');
+    expect(placed.top! + placed.maxHeight).toBeLessThanOrEqual(small.height - POPOVER_EDGE_GAP);
+  });
+
+  it('never extends past the window in either direction', () => {
+    for (const prefer of ['above', 'below'] as const) {
+      for (const top of [-500, 0, 200, 400, 790, 2000]) {
+        const placed = computePopoverPlacement({ left: 5000, top, bottom: top + 30 }, viewport, prefer);
+        const start = placed.top ?? viewport.height - placed.bottom! - placed.maxHeight;
+        expect(start).toBeGreaterThanOrEqual(POPOVER_EDGE_GAP);
+        expect(start + placed.maxHeight).toBeLessThanOrEqual(viewport.height - POPOVER_EDGE_GAP);
+        expect(placed.left + placed.width).toBeLessThanOrEqual(viewport.width - POPOVER_EDGE_GAP);
+        expect(placed.left).toBeGreaterThanOrEqual(POPOVER_EDGE_GAP);
+      }
+    }
+  });
+
+  it('shrinks to a narrow window', () => {
+    const placed = computePopoverPlacement({ left: 200, top: 300, bottom: 330 }, { width: 360, height: 500 }, 'below');
+    expect(placed.width).toBe(360 - POPOVER_EDGE_GAP * 2);
+    expect(placed.left).toBe(POPOVER_EDGE_GAP);
+  });
+
+  it('sits at the window edge without a trigger', () => {
+    const placed = computePopoverPlacement(null, viewport, 'above');
+    expect(placed.side).toBe('above');
+    expect(placed.left).toBe(POPOVER_EDGE_GAP);
   });
 });
