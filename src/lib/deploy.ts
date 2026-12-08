@@ -73,7 +73,8 @@ export function describeDeployBanner(
   if (!status) return hidden;
 
   const totalActiveRuns = Math.max(status.activeRuns, frontendActiveRuns);
-  const activeRunsWarning = formatActiveRunsWarning(totalActiveRuns);
+  const gatewayActiveRunsWarning = formatActiveRunsWarning(totalActiveRuns);
+  const appActiveRunsWarning = formatActiveRunsWarning(frontendActiveRuns);
   const runShort = shortSha(status.runningBuildSha);
   const headShort = shortSha(status.repoHeadSha);
   const shaBadge =
@@ -90,7 +91,7 @@ export function describeDeployBanner(
       headline: status.buildStage ?? 'Building & restarting Iris…',
       detail: 'Iris will relaunch automatically once the build finishes.',
       shaBadge,
-      activeRunsWarning,
+      activeRunsWarning: appActiveRunsWarning,
       primaryAction: null,
       secondaryAction: null,
       dismissible: false,
@@ -106,7 +107,7 @@ export function describeDeployBanner(
       headline: progress.headline,
       detail: progress.detail,
       shaBadge,
-      activeRunsWarning,
+      activeRunsWarning: gatewayActiveRunsWarning,
       primaryAction: null,
       secondaryAction: null,
       dismissible: false,
@@ -142,7 +143,7 @@ export function describeDeployBanner(
       headline: 'Reload / restart failed',
       detail: status.lastError,
       shaBadge,
-      activeRunsWarning,
+      activeRunsWarning: gwAction ? gatewayActiveRunsWarning : appActiveRunsWarning,
       primaryAction: appAction ?? gwAction,
       secondaryAction: appAction && gwAction ? gwAction : null,
       dismissible: true,
@@ -164,7 +165,7 @@ export function describeDeployBanner(
         `${elapsed ? `Not healthy yet after ${elapsed}. ` : ''}` +
         'Iris will reconnect by itself when /health returns 200 — do not restart it again.',
       shaBadge: needsApp ? shaBadge : null,
-      activeRunsWarning,
+      activeRunsWarning: gatewayActiveRunsWarning,
       primaryAction: needsApp
         ? { kind: 'reload_app', label: appActionLabel(status), disabled: false }
         : null,
@@ -238,7 +239,7 @@ export function describeDeployBanner(
     headline,
     detail,
     shaBadge: needsApp || status.pluginStale ? shaBadge : null,
-    activeRunsWarning,
+    activeRunsWarning: needsGateway ? gatewayActiveRunsWarning : appActiveRunsWarning,
     primaryAction: appAction ?? gwAction,
     secondaryAction: appAction && gwAction ? gwAction : null,
     dismissible: true,
