@@ -305,7 +305,7 @@ export interface SwitcherAccount {
   key: string;
   label: string;
   email: string;
-  loggedIn: boolean;
+  loggedIn: boolean | null;
   unreadable: boolean;
 }
 

@@ -275,7 +275,7 @@
             >
               {#each status.claude.accounts as acct (acct.key)}
                 <option value={acct.key}>
-                  {acct.label} ({acct.email}){acct.loggedIn ? '' : ' — not signed in'}
+                  {acct.label} ({acct.email}){acct.loggedIn === false ? ' — not signed in' : ''}
                 </option>
               {/each}
             </select>
@@ -291,7 +291,7 @@
             >
               {#each status.codex.accounts as acct (acct.key)}
                 <option value={acct.key}>
-                  {acct.label} ({acct.email}){acct.loggedIn ? '' : ' — not signed in'}
+                  {acct.label} ({acct.email}){acct.loggedIn === false ? ' — not signed in' : ''}
                 </option>
               {/each}
             </select>
