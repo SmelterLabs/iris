@@ -27,6 +27,12 @@ export interface ProjectConfig {
   path: string;
 }
 
+/** A starred model in the model picker, identified by provider slug plus model id. */
+export interface FavoriteModel {
+  provider: string;
+  model: string;
+}
+
 export interface UiPreferences {
   groupBy: GroupByDial;
   orderBy: OrderByDial;
@@ -34,6 +40,7 @@ export interface UiPreferences {
   density: SessionDensity;
   /** Custom order of project group keys; empty means automatic order. */
   projectOrder: string[];
+  favoriteModels?: FavoriteModel[];
 }
 
 export interface AccountSwitcherConfig {

@@ -604,6 +604,7 @@
 {/snippet}
 
 <aside class="flex w-[320px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950">
+  <div class="sr-only" aria-live="polite">{reorderAnnouncement}</div>
   <!-- Clean Hermes-style Header -->
   <div class="relative space-y-2 border-b border-zinc-800/80 p-2.5">
     <!-- Row 1: Search + New Session -->
@@ -718,6 +719,16 @@
       </button>
     </div>
 
+    {#if projectOrder.length > 0}
+      <button
+        type="button"
+        class="text-[10px] text-zinc-500 underline-offset-2 hover:text-zinc-200 hover:underline"
+        onclick={resetProjectOrder}
+      >
+        Reset project order
+      </button>
+    {/if}
+
     <!-- Compact Display Options Popover -->
     {#if optionsOpen}
       <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -782,7 +793,7 @@
   {/if}
 
   <!-- Hermes-Style Scrollable Tree -->
-  <div class="flex-1 overflow-y-auto px-2 py-2">
+  <div class="flex-1 overflow-y-auto px-2 py-2" bind:this={scrollEl}>
     {#if loading && sessions.length === 0}
       <div class="space-y-1.5 p-1">
         {#each [1, 2, 3, 4, 5, 6] as _}
@@ -897,14 +908,40 @@
               {#each groups as group (group.key)}
                 {@const visible = visibleSlice(group.key, group.sessions)}
                 {@const hiddenCount = group.sessions.length - visible.length}
-                <div>
+                {@const movable = reorderEnabled && isReorderableProjectKey(group.key)}
+                {@const moveIndex = movable ? reorderableKeys.indexOf(group.key) : -1}
+                <div class="relative {drag?.key === group.key ? 'opacity-60' : ''}">
+                  {#if drag && movable && drag.slot === moveIndex}
+                    <div
+                      class="pointer-events-none absolute inset-x-1 -top-1.5 z-10 h-0.5 rounded-full bg-indigo-400"
+                      aria-hidden="true"
+                    ></div>
+                  {/if}
                   {#if groupBy !== 'none'}
-                    <div class="group/hdr mb-0.5 flex items-center justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900/70">
+                    <div
+                      class="group/hdr mb-0.5 flex items-center justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900/70 {movable
+                        ? 'cursor-grab'
+                        : ''}"
+                      data-reorder-group={movable ? group.key : undefined}
+                    >
                       <button
                         type="button"
+                        data-reorder-toggle={group.key}
                         class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-semibold text-zinc-300 hover:text-white"
                         onclick={() => toggleGroup(group.key)}
+                        onpointerdown={(e) => handleHeaderPointerDown(e, group.key, group.label)}
+                        onkeydown={(e) => handleHeaderKeydown(e, group.key, group.label)}
+                        aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                        aria-label={movable
+                          ? `${group.label}, ${collapsedGroups[group.key] ? 'collapsed' : 'expanded'}, ${group.sessions.length} sessions. Alt plus arrow up or arrow down moves this project group.`
+                          : undefined}
                       >
+                        {#if movable}
+                          <span
+                            class="w-3 shrink-0 select-none text-center text-[10px] leading-none tracking-tighter text-zinc-500 opacity-0 group-hover/hdr:opacity-100 group-focus-within/hdr:opacity-100"
+                            aria-hidden="true"
+                          >⋮⋮</span>
+                        {/if}
                         <span class="text-[9px] text-zinc-500">
                           {collapsedGroups[group.key] ? '▸' : '▾'}
                         </span>
@@ -915,6 +952,7 @@
                       </button>
                       <button
                         type="button"
+                        data-no-drag
                         class="hidden rounded px-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 group-hover/hdr:block"
                         title="New session in {group.label}"
                         onclick={() => quickNewForGroup(group.label, group.sessions[0])}
@@ -954,6 +992,12 @@
                         Show less
                       </button>
                     {/if}
+                  {/if}
+                  {#if drag && movable && drag.slot === reorderableKeys.length && moveIndex === reorderableKeys.length - 1}
+                    <div
+                      class="pointer-events-none absolute inset-x-1 -bottom-1.5 z-10 h-0.5 rounded-full bg-indigo-400"
+                      aria-hidden="true"
+                    ></div>
                   {/if}
                 </div>
               {/each}

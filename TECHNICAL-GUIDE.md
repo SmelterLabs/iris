@@ -136,20 +136,39 @@ User configuration is stored outside the repository at the OS app-config directo
     "groupBy": "project",
     "orderBy": "updated",
     "orderDirection": "desc",
-    "density": "comfortable"
+    "density": "comfortable",
+    "projectOrder": ["demo-app", "docs-site"],
+    "favoriteModels": [
+      { "provider": "provider-alpha", "model": "alpha-large" }
+    ]
   }
 }
 ```
+
+`ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
+
+`ui.projectOrder` is the saved order of sidebar project groups, using the same project key as grouping (the trimmed project name, lowercased). An empty list means automatic order. Groups named in the list come first, in that order; projects that are not listed follow in automatic order; saved keys that match no current group are ignored. The Unassigned group is not part of this order and keeps its fixed position. The field is optional and defaults to an empty list, so older config files load unchanged. The sidebar only edits it while grouped by project with no search text and no agent filter.
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
 
 ---
 
-## 5. Build, Test, and Verification
+## 5. Model Picker
+
+- **Placement:** the trigger is a button in the composer bar of `src/lib/components/ChatWorkspace.svelte`, next to **+ Attach**, labelled with `formatModelBadge` of the served or session model. `src/lib/components/ModelPickerPopover.svelte` renders the picker as a non-modal popover (`role="dialog"`, no backdrop) anchored to that button and opening upward. The `/model` slash command opens the same popover.
+- **Positioning:** the popover is `position: fixed` and computes its place from the trigger's bounding rectangle on open and on window resize, clamping width and maximum height to the window so it stays fully visible and scrolls internally. Fixed positioning was chosen over `absolute` so no ancestor's overflow can clip it; do not give an ancestor of the popover a `transform`, `filter` or `backdrop-filter`, which would re-base fixed coordinates.
+- **Logic module:** `src/lib/modelPicker.ts` is plain TypeScript with no Svelte or DOM dependency (tests in `modelPicker.test.ts`). It owns provider sorting (connected first), the full model list per provider (`models`, falling back to `featuredModels`), search filtering with auto-expansion, the active-model marker, and favorites (toggle, sanitize on load, resolve against the gateway's current offer).
+- **Collapsed by default:** the set of expanded provider slugs is component state reset on every open. With a search query the module returns only matching providers, all expanded; with no query, expansion follows that set.
+- **No filtering of the gateway's answer:** every provider and every model from `GET /api/model/options` is listed. Providers that are not connected are sorted last and badged, never hidden.
+- **Favorites storage:** a favorite is `{ provider, model }` (provider slug plus model id) and applies across all agents. Favorites live in `ui.favoriteModels` of the user config file and are written through the existing `save_ui_preferences` command; `App.svelte` owns the list and always sends the complete `ui` object, so saving the session dials never drops favorites and vice versa. Nothing is kept in browser storage. A favorite the current gateway does not offer is kept and rendered as unavailable (not selectable, still removable), because another agent's gateway may still offer it.
+
+---
+
+## 6. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering).
+- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
@@ -158,7 +177,7 @@ Secrets are referenced by `secretRef` and resolved from the OS credential store 
 
 ---
 
-## 6. Known Limitations & Planned Extensions
+## 7. Known Limitations & Planned Extensions
 
 - **Current milestone:** **V1 complete (M0–M5)** — Rust multi-host `:8642` HTTP/SSE client + OS keyring secrets, unified two-dial session pane with quick presets, durable `/v1/runs` streaming with `Last-Event-ID` resume, inline tool approvals + desktop alerts, mid-turn steer/stop, `/` skill & command palette, per-session model switcher, header Account Switcher pill with reconnect, and unified cross-host Crons manager.
 - **Phase 2 hooks:** Modular sidebar/header slots are designed from day one to host optional extensions (standalone voice service button, lazy-loaded external workspace tab, cross-session FTS search) with zero coupling to the core chat engine.
