@@ -35,6 +35,7 @@
     createInitialRunState,
     isRunTerminal,
   } from './lib/runs';
+  import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import { isWritableApiSession } from './lib/sessions';
   import type {
     ActiveRunState,
@@ -42,6 +43,7 @@
     AppBootstrap,
     ChatAttachment,
     CreateSessionRequest,
+    FavoriteModel,
     GroupByDial,
     HostHealthStatus,
     ModelOptionsResponse,
@@ -75,6 +77,7 @@
   let orderBy = $state<OrderByDial>('updated');
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');
+  let favoriteModels = $state<FavoriteModel[]>([]);
 
   // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
   // never drops active streams, tool approvals, drafts, or attachments.
@@ -345,6 +348,7 @@
       orderBy = data.config.ui.orderBy;
       orderDirection = data.config.ui.orderDirection;
       density = data.config.ui.density;
+      favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -398,9 +402,21 @@
     orderDirection = next.orderDirection;
     density = next.density;
     try {
-      await saveUiPreferences(next);
+      await saveUiPreferences({ ...next, favoriteModels });
     } catch {
       // Non-fatal UI pref write error
+    }
+  }
+
+  /** Star or unstar a model; favorites persist with the other UI preferences. */
+  async function handleToggleFavoriteModel(fav: FavoriteModel) {
+    const previous = favoriteModels;
+    favoriteModels = toggleFavorite(previous, fav);
+    try {
+      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, favoriteModels });
+    } catch (err) {
+      favoriteModels = previous;
+      throw err;
     }
   }
 
@@ -771,6 +787,8 @@
           }}
           onSelectModel={(sel) => handleSelectModel(selectedSession, sel)}
           onRefreshModels={() => void ensureAgentMetadata(selectedSession.agentId, true)}
+          {favoriteModels}
+          onToggleFavoriteModel={handleToggleFavoriteModel}
           onNewSession={() => {
             newSessionPreset = { agentId: selectedSession.agentId, projectPath: selectedSession.cwd ?? undefined };
             showNewModal = true;
