@@ -8,6 +8,8 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 - **Two-dial session organization:** Organize conversations across all your projects and agents using two independent controls:
   - **Group by:** Project, Agent, Last Updated, Status, or Flat list. With Group by set to Project, and with the search box empty and no agent selected, drag a project header to reorder the project groups. Alt+Arrow Up and Alt+Arrow Down do the same while a project header is focused. Sessions inside a group keep their order, and the Unassigned group stays where it is. The order is remembered the next time Iris opens. **Reset project order**, under the Group by control, puts the groups back into automatic order.
   - **Order by:** Last Updated, Created, Status, Agent, Project, or Title
+- **Resizable, hideable sidebar:** Drag the right edge of the session sidebar to make it narrower or wider (240 to 560 pixels; a narrow window lowers the upper limit so the chat always keeps room). Double-click the edge to return to the default width. With the edge focused, the Left and Right arrow keys resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. The width and the hidden state are remembered the next time Iris opens.
+- **Collapsible groups:** Click a group header to collapse or expand it. Collapsed groups are remembered per grouping mode and stay collapsed after a restart. While the search box has text, every group shows its matches; your collapsed groups return when you clear the search.
 - **Full `/skill` autocomplete:** Type `/` in any chat to see and run that agent's installed skills, plus quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`).
 - **Every model & subscription:** Pick any model from any provider your Hermes gateway reports (subscription providers and local models) per session, and star the ones you use most.
 - **Approvals, steering, and crons:** Approve tool calls inline, steer or stop a running turn mid-stream, and pause/resume/run scheduled jobs across all connected hosts.
@@ -56,7 +58,8 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 
 ## Keyboard Shortcuts
 
-- `Ctrl+K` — Focus session search/filter bar
+- `Ctrl+K` — Focus session search/filter bar (shows the sidebar first if it is hidden)
+- `Ctrl+B` — Hide or show the session sidebar
 - `Ctrl+N` — Open the New Session modal (pick Host/Agent, Project Folder, optional Title & Model)
 - `Ctrl+Shift+A` — Jump directly to the next session waiting for tool approval
 - `Ctrl+1` / `Ctrl+2` — Switch between **Sessions** and **Crons** views

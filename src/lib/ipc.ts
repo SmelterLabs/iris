@@ -58,6 +58,9 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
           orderDirection: 'desc',
           density: 'comfortable',
           projectOrder: [],
+          sidebarWidth: 320,
+          sidebarCollapsed: false,
+          collapsedGroups: [],
         },
       },
     };

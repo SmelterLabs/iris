@@ -85,6 +85,19 @@ pub struct UiPreferences {
     /// Models starred in the model picker (non-secret UI state).
     #[serde(default)]
     pub favorite_models: Vec<FavoriteModel>,
+    /// Sidebar width in pixels. The UI clamps it to its own limits and to the window.
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: u32,
+    /// Whether the sidebar is hidden.
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    /// Collapsed sidebar groups, each as `<groupBy>:<group key>`.
+    #[serde(default)]
+    pub collapsed_groups: Vec<String>,
+}
+
+fn default_sidebar_width() -> u32 {
+    320
 }
 
 impl Default for UiPreferences {
@@ -96,6 +109,9 @@ impl Default for UiPreferences {
             density: "comfortable".to_string(),
             project_order: Vec::new(),
             favorite_models: Vec::new(),
+            sidebar_width: default_sidebar_width(),
+            sidebar_collapsed: false,
+            collapsed_groups: Vec::new(),
         }
     }
 }
@@ -311,6 +327,27 @@ mod tests {
         assert_eq!(ui.group_by, "agent");
         assert!(ui.favorite_models.is_empty());
         assert!(ui.project_order.is_empty());
+        assert_eq!(ui.sidebar_width, 320);
+        assert!(!ui.sidebar_collapsed);
+        assert!(ui.collapsed_groups.is_empty());
+    }
+
+    #[test]
+    fn sidebar_layout_round_trips_through_config_file() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.sidebar_width = 412;
+        cfg.ui.sidebar_collapsed = true;
+        cfg.ui.collapsed_groups = vec!["project:demo-app".to_string()];
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"sidebarWidth\": 412"));
+        assert!(raw.contains("\"sidebarCollapsed\": true"));
+        assert!(raw.contains("\"collapsedGroups\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui, cfg.ui);
     }
 
     #[test]

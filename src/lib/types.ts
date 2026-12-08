@@ -43,6 +43,12 @@ export interface UiPreferences {
   /** Custom order of project group keys; empty means automatic order. */
   projectOrder: string[];
   favoriteModels?: FavoriteModel[];
+  /** Sidebar width in pixels; clamped by the UI when read and when shown. */
+  sidebarWidth?: number;
+  /** Whether the sidebar is hidden. */
+  sidebarCollapsed?: boolean;
+  /** Collapsed sidebar groups, each as `<groupBy>:<group key>`. */
+  collapsedGroups?: string[];
 }
 
 export interface AccountSwitcherConfig {

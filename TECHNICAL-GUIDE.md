@@ -142,7 +142,10 @@ User configuration is stored outside the repository at the OS app-config directo
     "projectOrder": ["demo-app", "docs-site"],
     "favoriteModels": [
       { "provider": "provider-alpha", "model": "alpha-large" }
-    ]
+    ],
+    "sidebarWidth": 320,
+    "sidebarCollapsed": false,
+    "collapsedGroups": ["project:demo-app"]
   }
 }
 ```
@@ -150,6 +153,8 @@ User configuration is stored outside the repository at the OS app-config directo
 `ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
 
 `ui.projectOrder` is the saved order of sidebar project groups, using the same project key as grouping (the trimmed project name, lowercased). An empty list means automatic order. Groups named in the list come first, in that order; projects that are not listed follow in automatic order; saved keys that match no current group are ignored. The Unassigned group is not part of this order and keeps its fixed position. The field is optional and defaults to an empty list, so older config files load unchanged. The sidebar only edits it while grouped by project with no search text and no agent filter.
+
+`ui.sidebarWidth` (whole pixels, default 320), `ui.sidebarCollapsed` (default `false`) and `ui.collapsedGroups` (default empty) hold the sidebar pane layout. All three are optional, so older config files load unchanged. Rust stores the values as given; the limits live in `src/lib/sidebarLayout.ts` (plain TypeScript, tests in `sidebarLayout.test.ts`): a saved width is clamped to 240–560 when read, and the width shown is clamped again to the window so the main pane always keeps 360 pixels, without rewriting the saved value. Each `collapsedGroups` entry is `<groupBy>:<group key>`, so collapse state is separate per grouping mode; the list is capped at 200 entries, oldest dropped first. `src/lib/components/SidebarFrame.svelte` owns the pane width, the drag handle and its keyboard control. During a drag the width is applied at most once per animation frame and saved once on release. `App.svelte` owns all `ui` state and writes the complete `ui` object on every save (`currentUi()`), so no preference drops another.
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
 

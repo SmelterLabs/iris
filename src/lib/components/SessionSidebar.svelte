@@ -10,6 +10,7 @@
     organizeSessions,
     reorderProjectKeys,
   } from '../sessions';
+  import { collapsedGroupId, toggleCollapsedGroup } from '../sidebarLayout';
   import type {
     AgentConfig,
     AgentFetchError,
@@ -36,6 +37,9 @@
     orderDirection: OrderDirection;
     density: SessionDensity;
     projectOrder: string[];
+    /** Remembered collapsed groups, each as `<groupBy>:<group key>`. */
+    collapsedGroups: string[];
+    onCollapsedGroupsChange: (next: string[]) => void;
     searchInput?: HTMLInputElement | null;
     onSelectSession: (session: SessionSummary) => void;
     onNewSession: (preset?: { agentId?: string; projectPath?: string }) => void;
@@ -70,6 +74,8 @@
     orderDirection,
     density,
     projectOrder,
+    collapsedGroups,
+    onCollapsedGroupsChange,
     searchInput = $bindable(null),
     onSelectSession,
     onNewSession,
@@ -100,7 +106,6 @@
   let savingProject = $state(false);
   let projectError = $state<string | null>(null);
 
-  let collapsedGroups = $state<Record<string, boolean>>({});
   let expandedGroups = $state<Record<string, boolean>>({});
   let renamingKey = $state<string | null>(null);
   let renameDraft = $state('');
@@ -382,8 +387,17 @@
     });
   }
 
+  const collapsedSet = $derived(new Set(collapsedGroups));
+
+  // A search shows its matches even inside collapsed groups; the remembered state is
+  // left alone and applies again once the search box is cleared.
+  function isCollapsed(key: string): boolean {
+    return !search.trim() && collapsedSet.has(collapsedGroupId(groupBy, key));
+  }
+
   function toggleGroup(key: string) {
-    collapsedGroups = { ...collapsedGroups, [key]: !collapsedGroups[key] };
+    if (search.trim()) return;
+    onCollapsedGroupsChange(toggleCollapsedGroup(collapsedGroups, collapsedGroupId(groupBy, key)));
   }
 
   function expandGroupAll(key: string) {
@@ -634,7 +648,7 @@
   </div>
 {/snippet}
 
-<aside class="iris-sidebar flex w-[320px] shrink-0 flex-col">
+<aside class="iris-sidebar flex w-full min-w-0 flex-col">
   <div class="sr-only" aria-live="polite">{reorderAnnouncement}</div>
   <!-- Clean Hermes-style Header -->
   <div class="iris-hairline-b relative space-y-2 p-2.5">
@@ -962,8 +976,9 @@
                         onkeydown={(e) => handleHeaderKeydown(e, group.key, group.label)}
                         aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
                         aria-label={movable
-                          ? `${group.label}, ${collapsedGroups[group.key] ? 'collapsed' : 'expanded'}, ${group.sessions.length} sessions. Alt plus arrow up or arrow down moves this project group.`
+                          ? `${group.label}, ${isCollapsed(group.key) ? 'collapsed' : 'expanded'}, ${group.sessions.length} sessions. Alt plus arrow up or arrow down moves this project group.`
                           : undefined}
+                        aria-expanded={!isCollapsed(group.key)}
                       >
                         {#if movable}
                           <span
@@ -972,7 +987,7 @@
                           >⋮⋮</span>
                         {/if}
                         <span class="text-[9px] iris-dim">
-                          {collapsedGroups[group.key] ? '▸' : '▾'}
+                          {isCollapsed(group.key) ? '▸' : '▾'}
                         </span>
                         <span class="truncate">{group.label}</span>
                         <span class="font-mono text-[10px] font-normal iris-dim">
@@ -991,7 +1006,7 @@
                     </div>
                   {/if}
 
-                  {#if !collapsedGroups[group.key]}
+                  {#if groupBy === 'none' || !isCollapsed(group.key)}
                     {#if visible.length === 0}
                       <div class="pl-5 py-1 text-[11px] iris-dim opacity-75">
                         No sessions yet — hover header and click +

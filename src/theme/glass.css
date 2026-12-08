@@ -109,6 +109,36 @@ select optgroup {
   box-shadow: inset 0 1px 0 var(--glass-sheen);
 }
 
+/* Drag handle on the sidebar's right edge: a 7px hit area drawn as a 2px line. */
+.iris-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -3px;
+  width: 7px;
+  z-index: 20;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.iris-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background var(--g-ease);
+}
+
+.iris-resize-handle:hover::after,
+.iris-resize-handle:focus-visible::after,
+.iris-resize-handle-active::after {
+  background: var(--accent);
+}
+
 .iris-chat-header {
   background: var(--glass-panel);
   backdrop-filter: var(--g-blur-pane);
