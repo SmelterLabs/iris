@@ -106,10 +106,18 @@ describe('resolveNewSessionPrefill', () => {
   it('behaves as before when no defaults are set', () => {
     expect(
       resolveNewSessionPrefill({ preset: null, defaults: EMPTY_NEW_SESSION_DEFAULTS, roster, inView }),
-    ).toEqual({ agentId: 'agent-beta', projectPath: '/workspace/docs-site' });
+    ).toEqual({ agentId: 'agent-beta', projectPath: '/workspace/docs-site', projectExplicit: true });
+    expect(
+      resolveNewSessionPrefill({
+        preset: null,
+        defaults: EMPTY_NEW_SESSION_DEFAULTS,
+        roster,
+        inView: { ...inView, projectInferred: true },
+      }),
+    ).toEqual({ agentId: 'agent-beta', projectPath: '/workspace/docs-site', projectExplicit: false });
     expect(
       resolveNewSessionPrefill({ preset: null, defaults: EMPTY_NEW_SESSION_DEFAULTS, roster, inView: null }),
-    ).toEqual({ agentId: 'agent-alpha', projectPath: null });
+    ).toEqual({ agentId: 'agent-alpha', projectPath: null, projectExplicit: false });
     // An agent preset for another agent drops the project in view.
     expect(
       resolveNewSessionPrefill({
@@ -118,7 +126,7 @@ describe('resolveNewSessionPrefill', () => {
         roster,
         inView,
       }),
-    ).toEqual({ agentId: 'agent-alpha', projectPath: null });
+    ).toEqual({ agentId: 'agent-alpha', projectPath: null, projectExplicit: false });
   });
 
   it('uses the saved defaults ahead of the session in view', () => {
@@ -129,13 +137,13 @@ describe('resolveNewSessionPrefill', () => {
         roster,
         inView,
       }),
-    ).toEqual({ agentId: 'agent-gamma', projectPath: '/workspace/demo-app' });
+    ).toEqual({ agentId: 'agent-gamma', projectPath: '/workspace/demo-app', projectExplicit: true });
   });
 
   it('does not carry the project in view over to a different default agent', () => {
     expect(
       resolveNewSessionPrefill({ preset: null, defaults: defaults({ agentId: 'agent-alpha' }), roster, inView }),
-    ).toEqual({ agentId: 'agent-alpha', projectPath: null });
+    ).toEqual({ agentId: 'agent-alpha', projectPath: null, projectExplicit: false });
   });
 
   it('lets the context of the click win over the defaults', () => {
@@ -146,7 +154,7 @@ describe('resolveNewSessionPrefill', () => {
         roster,
         inView: null,
       }),
-    ).toEqual({ agentId: 'agent-beta', projectPath: '/workspace/docs-site' });
+    ).toEqual({ agentId: 'agent-beta', projectPath: '/workspace/docs-site', projectExplicit: true });
     // A preset with only a project keeps the default agent.
     expect(
       resolveNewSessionPrefill({
@@ -155,7 +163,16 @@ describe('resolveNewSessionPrefill', () => {
         roster,
         inView,
       }),
-    ).toEqual({ agentId: 'agent-gamma', projectPath: '/workspace/docs-site' });
+    ).toEqual({ agentId: 'agent-gamma', projectPath: '/workspace/docs-site', projectExplicit: true });
+    // An inferred preset (e.g. /new from an inferred session) stays non-explicit so switching agents updates it.
+    expect(
+      resolveNewSessionPrefill({
+        preset: { agentId: 'agent-alpha', projectPath: '/workspace/demo-app', projectInferred: true },
+        defaults: EMPTY_NEW_SESSION_DEFAULTS,
+        roster,
+        inView: null,
+      }),
+    ).toEqual({ agentId: 'agent-alpha', projectPath: '/workspace/demo-app', projectExplicit: false });
   });
 
   it('falls back silently when a default no longer exists', () => {
@@ -166,7 +183,7 @@ describe('resolveNewSessionPrefill', () => {
         roster,
         inView,
       }),
-    ).toEqual({ agentId: 'agent-beta', projectPath: '/workspace/docs-site' });
+    ).toEqual({ agentId: 'agent-beta', projectPath: '/workspace/docs-site', projectExplicit: true });
   });
 
   it('copes with an empty roster', () => {
@@ -177,7 +194,7 @@ describe('resolveNewSessionPrefill', () => {
         roster: { hosts: [], agents: [], projects: [] },
         inView: null,
       }),
-    ).toEqual({ agentId: null, projectPath: null });
+    ).toEqual({ agentId: null, projectPath: null, projectExplicit: false });
   });
 });
 

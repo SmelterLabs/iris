@@ -93,7 +93,11 @@
   let selectedSessionKey = $state<string | null>(null);
   let hostFilter = $state<string | null>(null);
   let showNewModal = $state(false);
-  let newSessionPreset = $state<{ agentId?: string; projectPath?: string } | null>(null);
+  let newSessionPreset = $state<{
+    agentId?: string;
+    projectPath?: string;
+    projectInferred?: boolean;
+  } | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
 
   let groupBy = $state<GroupByDial>('updated');
@@ -209,7 +213,7 @@
   // What the new-session dialog opens with: the context of the click, then the saved
   // defaults, then the session in view.
   const newSessionPrefill = $derived.by(() => {
-    if (!bootstrap) return { agentId: null, projectPath: null };
+    if (!bootstrap) return { agentId: null, projectPath: null, projectExplicit: false };
     const { hosts, agents, projects } = bootstrap.config;
     return resolveNewSessionPrefill({
       preset: newSessionPreset,
@@ -219,6 +223,7 @@
         ? {
             agentId: selectedSession.agentId,
             projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
+            projectInferred: Boolean(selectedSession.projectInferred),
           }
         : null,
     });
@@ -1110,6 +1115,7 @@
                 bootstrap?.config.projects ?? [],
                 bootstrap?.config.agents ?? [],
               ),
+              projectInferred: Boolean(selectedSession.projectInferred),
             };
             showNewModal = true;
           }}
@@ -1182,6 +1188,7 @@
     projects={bootstrap.config.projects}
     defaultAgentId={newSessionPrefill.agentId}
     defaultProjectPath={newSessionPrefill.projectPath}
+    defaultProjectExplicit={newSessionPrefill.projectExplicit}
     defaultModel={newSessionDefaults.model}
     onClose={() => {
       showNewModal = false;

@@ -7,9 +7,9 @@ use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -372,9 +372,10 @@ pub struct GatewayClient {
     stream_http: Client,
     secrets: Arc<dyn SecretStore>,
     /// Remembers the working folder a session was created with when a gateway does not
-    /// echo or persist `cwd` on `POST /api/sessions`. Real gateway or local `state.db`
-    /// values always take precedence and prune the fallback entry.
-    session_cwds: RwLock<HashMap<(String, String), String>>,
+    /// echo or persist `cwd` on `POST /api/sessions`. Serialized under a mutex so disk
+    /// writes never race. Real gateway or local `state.db` values always take precedence
+    /// and prune the fallback entry.
+    session_cwds: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     session_cwds_path: Option<PathBuf>,
 }
 
@@ -409,14 +410,17 @@ impl GatewayClient {
             http,
             stream_http,
             secrets,
-            session_cwds: RwLock::new(initial_cwds),
+            session_cwds: Mutex::new(initial_cwds),
             session_cwds_path,
         }
     }
 
-    fn persist_session_cwds_snapshot(&self, snapshot: &HashMap<(String, String), String>) {
+    fn persist_session_cwds_locked(
+        &self,
+        map: &BTreeMap<String, BTreeMap<String, String>>,
+    ) {
         if let Some(path) = self.session_cwds_path.as_deref() {
-            let _ = save_session_cwds(path, snapshot);
+            let _ = save_session_cwds(path, map);
         }
     }
 
@@ -425,48 +429,56 @@ impl GatewayClient {
         if trimmed.is_empty() || session_id.trim().is_empty() {
             return;
         }
-        let snapshot = if let Ok(mut guard) = self.session_cwds.write() {
-            let key = (agent_id.to_string(), session_id.to_string());
-            if guard.get(&key).map(String::as_str) == Some(trimmed) {
-                None
-            } else {
-                guard.insert(key, trimmed.to_string());
-                self.session_cwds_path.as_ref().map(|_| guard.clone())
+        if let Ok(mut guard) = self.session_cwds.lock() {
+            let entry = guard.entry(agent_id.to_string()).or_default();
+            if entry.get(session_id).map(String::as_str) != Some(trimmed) {
+                entry.insert(session_id.to_string(), trimmed.to_string());
+                self.persist_session_cwds_locked(&guard);
             }
-        } else {
-            None
-        };
-        if let Some(map) = snapshot {
-            self.persist_session_cwds_snapshot(&map);
         }
     }
 
     fn cached_session_cwd(&self, agent_id: &str, session_id: &str) -> Option<String> {
         self.session_cwds
-            .read()
+            .lock()
             .ok()
-            .and_then(|guard| guard.get(&(agent_id.to_string(), session_id.to_string())).cloned())
+            .and_then(|guard| guard.get(agent_id).and_then(|m| m.get(session_id)).cloned())
     }
 
     fn forget_session_cwd(&self, agent_id: &str, session_id: &str) {
-        let snapshot = if let Ok(mut guard) = self.session_cwds.write() {
-            if guard
-                .remove(&(agent_id.to_string(), session_id.to_string()))
-                .is_some()
-            {
-                self.session_cwds_path.as_ref().map(|_| guard.clone())
-            } else {
-                None
+        if let Ok(mut guard) = self.session_cwds.lock() {
+            let removed = guard
+                .get_mut(agent_id)
+                .map(|m| m.remove(session_id).is_some())
+                .unwrap_or(false);
+            if removed {
+                if guard.get(agent_id).is_some_and(BTreeMap::is_empty) {
+                    guard.remove(agent_id);
+                }
+                self.persist_session_cwds_locked(&guard);
             }
-        } else {
-            None
-        };
-        if let Some(map) = snapshot {
-            self.persist_session_cwds_snapshot(&map);
         }
     }
 
-    fn apply_cached_cwd(&self, agent_id: &str, raw: &mut RawSession) {
+    fn prune_orphan_session_cwds(&self, agent_id: &str, live_ids: &HashSet<&str>) {
+        if let Ok(mut guard) = self.session_cwds.lock() {
+            let Some(agent_map) = guard.get_mut(agent_id) else {
+                return;
+            };
+            let before = agent_map.len();
+            agent_map.retain(|sid, _| live_ids.contains(sid.as_str()));
+            if agent_map.len() != before {
+                if agent_map.is_empty() {
+                    guard.remove(agent_id);
+                }
+                self.persist_session_cwds_locked(&guard);
+            }
+        }
+    }
+
+    /// Applies a cached local folder fallback when neither the gateway nor local `state.db`
+    /// recorded a `cwd` or `git_repo_root`. Returns `true` if the fallback was applied.
+    fn apply_cached_cwd(&self, agent_id: &str, raw: &mut RawSession) -> bool {
         let has_cwd = raw
             .cwd
             .as_deref()
@@ -480,8 +492,12 @@ impl GatewayClient {
         if has_cwd || has_repo {
             // Once the gateway or local state.db records a real folder, drop the fallback entry.
             self.forget_session_cwd(agent_id, &raw.id);
+            false
         } else if let Some(cached) = self.cached_session_cwd(agent_id, &raw.id) {
             raw.cwd = Some(cached);
+            true
+        } else {
+            false
         }
     }
 
@@ -699,6 +715,15 @@ impl GatewayClient {
         }
 
         let raw: RawSessionList = Self::send_json(req).await?;
+        let is_full_unfiltered = query.offset.unwrap_or(0) == 0
+            && !raw.has_more
+            && query.source.is_none()
+            && query.title.is_none()
+            && query.include_hidden != Some(false);
+        if is_full_unfiltered {
+            let live_ids: HashSet<&str> = raw.data.iter().map(|s| s.id.as_str()).collect();
+            self.prune_orphan_session_cwds(&agent.id, &live_ids);
+        }
         let local_meta = read_local_session_metadata(host, agent);
         let sessions = raw
             .data
@@ -707,8 +732,8 @@ impl GatewayClient {
                 if let Some(meta) = local_meta.get(&s.id) {
                     apply_local_meta(&mut s, meta);
                 }
-                self.apply_cached_cwd(&agent.id, &mut s);
-                normalize_session(s, agent, cfg)
+                let from_fallback = self.apply_cached_cwd(&agent.id, &mut s);
+                normalize_session(s, agent, cfg, from_fallback)
             })
             .collect();
 
@@ -789,8 +814,8 @@ impl GatewayClient {
             .header(CONTENT_TYPE, "application/json")
             .json(&payload);
         let mut env: RawSessionEnvelope = Self::send_json(req).await?;
+        let mut from_fallback = false;
         if let Some(cwd) = effective_cwd {
-            self.remember_session_cwd(&agent.id, &env.session.id, &cwd);
             if env
                 .session
                 .cwd
@@ -799,10 +824,12 @@ impl GatewayClient {
                 .unwrap_or("")
                 .is_empty()
             {
+                self.remember_session_cwd(&agent.id, &env.session.id, &cwd);
                 env.session.cwd = Some(cwd);
+                from_fallback = true;
             }
         }
-        Ok(normalize_session(env.session, agent, cfg))
+        Ok(normalize_session(env.session, agent, cfg, from_fallback))
     }
 
     pub async fn get_session(
@@ -819,8 +846,8 @@ impl GatewayClient {
         if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
             apply_local_meta(&mut raw, &meta);
         }
-        self.apply_cached_cwd(&agent.id, &mut raw);
-        Ok(normalize_session(raw, agent, cfg))
+        let from_fallback = self.apply_cached_cwd(&agent.id, &mut raw);
+        Ok(normalize_session(raw, agent, cfg, from_fallback))
     }
 
     pub async fn patch_session(
@@ -851,8 +878,8 @@ impl GatewayClient {
         if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
             apply_local_meta(&mut raw, &meta);
         }
-        self.apply_cached_cwd(&agent.id, &mut raw);
-        Ok(normalize_session(raw, agent, cfg))
+        let from_fallback = self.apply_cached_cwd(&agent.id, &mut raw);
+        Ok(normalize_session(raw, agent, cfg, from_fallback))
     }
 
     pub async fn delete_session(
@@ -902,13 +929,15 @@ impl GatewayClient {
             .as_deref()
             .map(str::trim)
             .is_some_and(|s| !s.is_empty());
+        let mut from_fallback = false;
         if !has_cwd && !has_repo {
             if let Some(parent_cwd) = self.cached_session_cwd(&agent.id, session_id) {
                 self.remember_session_cwd(&agent.id, &env.session.id, &parent_cwd);
                 env.session.cwd = Some(parent_cwd);
+                from_fallback = true;
             }
         }
-        Ok(normalize_session(env.session, agent, cfg))
+        Ok(normalize_session(env.session, agent, cfg, from_fallback))
     }
 
     pub async fn get_session_messages(
@@ -1433,37 +1462,44 @@ fn read_local_session_metadata_for_id(
     .ok()
 }
 
-fn load_session_cwds(path: &Path) -> HashMap<(String, String), String> {
+fn load_session_cwds(path: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return HashMap::new();
+        return BTreeMap::new();
     };
-    let Ok(raw) = serde_json::from_str::<HashMap<String, String>>(&text) else {
-        return HashMap::new();
+    let Ok(nested) = serde_json::from_str::<BTreeMap<String, BTreeMap<String, String>>>(&text)
+    else {
+        return BTreeMap::new();
     };
-    raw.into_iter()
-        .filter_map(|(composite, cwd)| {
-            let (agent_id, session_id) = composite.split_once(':')?;
-            let trimmed = cwd.trim();
-            if agent_id.is_empty() || session_id.is_empty() || trimmed.is_empty() {
+    nested
+        .into_iter()
+        .filter_map(|(agent_id, sessions)| {
+            if agent_id.is_empty() {
                 return None;
             }
-            Some(((agent_id.to_string(), session_id.to_string()), trimmed.to_string()))
+            let cleaned: BTreeMap<String, String> = sessions
+                .into_iter()
+                .filter_map(|(sid, cwd)| {
+                    let trimmed = cwd.trim();
+                    if sid.is_empty() || trimmed.is_empty() {
+                        None
+                    } else {
+                        Some((sid, trimmed.to_string()))
+                    }
+                })
+                .collect();
+            (!cleaned.is_empty()).then_some((agent_id, cleaned))
         })
         .collect()
 }
 
 fn save_session_cwds(
     path: &Path,
-    map: &HashMap<(String, String), String>,
+    map: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let flat: std::collections::BTreeMap<String, &String> = map
-        .iter()
-        .map(|((agent_id, session_id), cwd)| (format!("{agent_id}:{session_id}"), cwd))
-        .collect();
-    let json = serde_json::to_string_pretty(&flat)
+    let json = serde_json::to_string_pretty(map)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, json)?;
@@ -1491,8 +1527,14 @@ struct DerivedProject {
     inferred: bool,
 }
 
-fn normalize_session(raw: RawSession, agent: &AgentConfig, cfg: &IrisConfig) -> NormalizedSession {
-    // Keep `cwd` strictly to what the gateway / read-only state.db actually recorded.
+fn normalize_session(
+    raw: RawSession,
+    agent: &AgentConfig,
+    cfg: &IrisConfig,
+    cwd_from_fallback: bool,
+) -> NormalizedSession {
+    // Use the gateway / read-only state.db folder when present, or the local creation fallback
+    // (marked inferred below because the gateway itself has not confirmed or recorded it).
     let cwd = raw
         .cwd
         .clone()
@@ -1505,6 +1547,7 @@ fn normalize_session(raw: RawSession, agent: &AgentConfig, cfg: &IrisConfig) -> 
         agent.default_project.as_deref(),
         cfg,
     );
+    let project_inferred = derived.inferred || cwd_from_fallback;
 
     let preview = raw.preview.unwrap_or_default().trim().to_string();
     let title = raw
@@ -1541,7 +1584,7 @@ fn normalize_session(raw: RawSession, agent: &AgentConfig, cfg: &IrisConfig) -> 
         agent_name: agent.name.clone(),
         agent_color: agent.color.clone(),
         project_name: derived.name,
-        project_inferred: derived.inferred,
+        project_inferred,
         cwd,
         git_branch: raw.git_branch,
         git_repo_root: raw.git_repo_root.filter(|s| !s.trim().is_empty()),
@@ -2421,28 +2464,44 @@ mod tests {
             .expect("create_session");
 
         assert_eq!(created.project_name, "Demo App");
-        assert!(!created.project_inferred);
+        // Marked inferred because the stock gateway omitted `cwd` and has not confirmed it.
+        assert!(created.project_inferred);
         assert_eq!(created.cwd.as_deref(), Some("/workspace/demo-app"));
 
-        // A fresh GatewayClient (simulating an app restart) reloads the persisted folder fallback.
+        // A fresh GatewayClient (simulating an app restart) reloads the persisted folder fallback,
+        // including agent IDs that contain colons.
+        client.remember_session_cwd("agent:colon", "sess-colon", "/workspace/demo-app");
         let restarted_client = GatewayClient::with_session_cwd_store(
             secrets.clone(),
             Some(store_path.clone()),
         );
+        assert_eq!(
+            restarted_client
+                .cached_session_cwd("agent:colon", "sess-colon")
+                .as_deref(),
+            Some("/workspace/demo-app")
+        );
+
+        // Orphaned entries for sessions deleted outside Iris are pruned on a full list response.
+        restarted_client.remember_session_cwd("agent-root", "sess-deleted-outside", "/workspace/demo-app");
         let listed_after_restart = restarted_client
             .list_sessions(&cfg, "agent-root", &SessionListQuery::default())
             .await
             .expect("list_sessions after restart");
+        assert!(restarted_client
+            .cached_session_cwd("agent-root", "sess-deleted-outside")
+            .is_none());
         let found_after_restart = listed_after_restart
             .sessions
             .iter()
             .find(|s| s.id == "sess-created")
             .unwrap();
         assert_eq!(found_after_restart.project_name, "Demo App");
-        assert!(!found_after_restart.project_inferred);
+        assert!(found_after_restart.project_inferred);
         assert_eq!(found_after_restart.cwd.as_deref(), Some("/workspace/demo-app"));
 
-        // When the gateway already records a real cwd, any stale fallback entry is pruned.
+        // When the gateway already records a real cwd, any stale fallback entry is pruned and
+        // the session is not marked inferred.
         restarted_client.remember_session_cwd("agent-root", "sess-recorded", "/workspace/stale");
         let listed_prune = restarted_client
             .list_sessions(&cfg, "agent-root", &SessionListQuery::default())
@@ -2454,6 +2513,7 @@ mod tests {
             .find(|s| s.id == "sess-recorded")
             .unwrap();
         assert_eq!(recorded.cwd.as_deref(), Some("/workspace/demo-app"));
+        assert!(!recorded.project_inferred);
         assert!(restarted_client
             .cached_session_cwd("agent-root", "sess-recorded")
             .is_none());
@@ -2465,7 +2525,7 @@ mod tests {
             .await
             .expect("get_session");
         assert_eq!(fetched.project_name, "Demo App");
-        assert!(!fetched.project_inferred);
+        assert!(fetched.project_inferred);
 
         let patched = client
             .patch_session(
@@ -2481,14 +2541,14 @@ mod tests {
             .await
             .expect("patch_session");
         assert_eq!(patched.project_name, "Demo App");
-        assert!(!patched.project_inferred);
+        assert!(patched.project_inferred);
 
         let forked = client
             .fork_session(&cfg, "agent-root", "sess-created")
             .await
             .expect("fork_session");
         assert_eq!(forked.project_name, "Demo App");
-        assert!(!forked.project_inferred);
+        assert!(forked.project_inferred);
         assert_eq!(forked.cwd.as_deref(), Some("/workspace/demo-app"));
 
         // Deleting removes the cached folder entry.

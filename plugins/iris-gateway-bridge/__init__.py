@@ -229,16 +229,20 @@ def _patch_create_session_route_table(adapter_cls: Any) -> bool:
     def _wrapped_route_table(self: Any, *args: Any, **kwargs: Any) -> list[Any]:
         routes = list(orig(self, *args, **kwargs))
         out: list[Any] = []
+        handled_create_route = False
         for row in routes:
             if (
-                isinstance(row, tuple)
+                isinstance(row, (tuple, list))
                 and len(row) >= 3
                 and isinstance(row[0], str)
                 and row[0].upper() == "POST"
                 and row[1] == "/api/sessions"
                 and callable(row[2])
-                and not getattr(row[2], "_iris_bridge_patched", False)
             ):
+                handled_create_route = True
+                if getattr(row[2], "_iris_bridge_patched", False):
+                    out.append(row)
+                    continue
                 orig_route = row[2]
 
                 @functools.wraps(orig_route)
@@ -252,9 +256,14 @@ def _patch_create_session_route_table(adapter_cls: Any) -> bool:
                     )
 
                 _wrapped_route._iris_bridge_patched = True  # type: ignore[attr-defined]
-                out.append((row[0], row[1], _wrapped_route, *row[3:]))
+                updated = (row[0], row[1], _wrapped_route, *row[3:])
+                out.append(list(updated) if isinstance(row, list) else updated)
             else:
                 out.append(row)
+        if not handled_create_route:
+            logger.debug(
+                "iris-gateway-bridge: no POST /api/sessions route found in _http_route_table"
+            )
         return out
 
     _wrapped_route_table._iris_create_session_route_patched = True  # type: ignore[attr-defined]

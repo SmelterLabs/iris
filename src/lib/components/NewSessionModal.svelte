@@ -19,6 +19,8 @@
     projects: ProjectConfig[];
     defaultAgentId?: string | null;
     defaultProjectPath?: string | null;
+    /** True when `defaultProjectPath` came from an explicit project click or saved default rather than an agent default. */
+    defaultProjectExplicit?: boolean;
     /** Pre-selected once the agent's models load, if that gateway offers it. */
     defaultModel?: FavoriteModel | null;
     onClose: () => void;
@@ -32,6 +34,7 @@
     projects,
     defaultAgentId = null,
     defaultProjectPath = null,
+    defaultProjectExplicit = false,
     defaultModel = null,
     onClose,
     onCreate,
@@ -84,7 +87,7 @@
       const agent = agents.find((a) => a.id === initialAgent);
       if (defaultProjectPath?.trim()) {
         applyFolderSelection(defaultProjectPath, true);
-        folderFromAgentDefault = false;
+        folderFromAgentDefault = !defaultProjectExplicit;
       } else if (agent?.defaultProject?.trim()) {
         applyFolderSelection(agent.defaultProject, false);
         folderFromAgentDefault = true;
@@ -237,6 +240,7 @@
             id="iris-new-project"
             bind:value={selectedProjectPath}
             onchange={() => {
+              customCwd = '';
               folderFromAgentDefault = selectedProjectPath === '';
             }}
             class="iris-input w-full px-2.5 py-2 text-xs"
