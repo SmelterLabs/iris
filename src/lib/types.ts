@@ -11,6 +11,7 @@ export interface HostConfig {
   secretRef: string;
   hermesHome?: string | null;
   gatewayRestartCommand?: string | null;
+  gatewayRestartTimeoutSecs?: number | null;
 }
 
 export interface AgentConfig {
@@ -355,6 +356,8 @@ export interface SwitchAccepted {
   operationId: string;
 }
 
+export type GatewayRestartStage = 'preparing' | 'stopping' | 'starting' | 'still_starting';
+
 export interface DeployStatus {
   runningBuildSha: string;
   runningBuildDate: string;
@@ -371,7 +374,11 @@ export interface DeployStatus {
   localGatewayOnline: boolean;
   localGatewayStatus: string | null;
   buildingApp: boolean;
+  /** True while a restart started from Iris is inside its time budget. */
   restartingGateway: boolean;
+  /** Stage of a restart started from Iris; `still_starting` once its budget ran out. */
+  gatewayRestartStage: GatewayRestartStage | null;
+  gatewayRestartElapsedSecs: number | null;
   buildStage: string | null;
   lastError: string | null;
   activeRuns: number;

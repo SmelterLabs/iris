@@ -3,6 +3,7 @@
   import {
     deployDismissKey,
     describeDeployBanner,
+    isGatewayRestartInFlight,
     type DeployBannerAction,
   } from '../deploy';
   import {
@@ -55,18 +56,21 @@
     if (destroyed) return;
     if (typeof document !== 'undefined' && document.hidden) return;
     const busy = Boolean(status?.buildingApp || status?.restartingGateway || pendingAction);
+    // After its time budget a restart is only watched at a relaxed pace until /health recovers.
+    const awaitingGateway = status?.gatewayRestartStage === 'still_starting';
     pollTimer = setTimeout(() => {
       void pollStatus();
-    }, busy ? 2000 : 15000);
+    }, busy ? 2000 : awaitingGateway ? 5000 : 15000);
   }
 
   async function pollStatus() {
     if (destroyed) return;
     try {
       const next = await getDeployStatus();
-      const finishedGatewayRestart =
-        wasRestartingGateway && !next.restartingGateway && !next.lastError;
-      wasRestartingGateway = next.restartingGateway;
+      // A restart ends when the gateway is healthy again, which may be after the busy phase.
+      const restartInFlight = isGatewayRestartInFlight(next);
+      const finishedGatewayRestart = wasRestartingGateway && !restartInFlight && !next.lastError;
+      wasRestartingGateway = restartInFlight;
       status = next;
       if (finishedGatewayRestart) {
         void onGatewayRestarted?.();
@@ -149,7 +153,7 @@
   async function handleDismiss() {
     confirmingAction = null;
     localError = null;
-    if (status?.lastError) {
+    if (status?.lastError || status?.gatewayRestartStage === 'still_starting') {
       try {
         await dismissDeployError();
       } catch {
