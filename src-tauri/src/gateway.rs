@@ -1500,6 +1500,7 @@ mod tests {
                     secret_ref: "iris:host:local".to_string(),
                     hermes_home: None,
                     gateway_restart_command: None,
+                    gateway_restart_timeout_secs: None,
                 },
                 HostConfig {
                     id: "host-offline".to_string(),
@@ -1508,6 +1509,7 @@ mod tests {
                     secret_ref: "iris:host:offline".to_string(),
                     hermes_home: None,
                     gateway_restart_command: None,
+                    gateway_restart_timeout_secs: None,
                 },
             ],
             agents: vec![

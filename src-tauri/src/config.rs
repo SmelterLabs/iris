@@ -39,6 +39,9 @@ pub struct HostConfig {
     pub hermes_home: Option<String>,
     #[serde(default)]
     pub gateway_restart_command: Option<String>,
+    /// Overall time allowed for a local gateway restart, in seconds (default 300).
+    #[serde(default)]
+    pub gateway_restart_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -135,6 +138,7 @@ impl Default for IrisConfig {
                 secret_ref: "iris:host:local".to_string(),
                 hermes_home: None,
                 gateway_restart_command: None,
+                gateway_restart_timeout_secs: None,
             }],
             agents: vec![AgentConfig {
                 id: "local-root".to_string(),
