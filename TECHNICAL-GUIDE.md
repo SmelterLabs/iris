@@ -54,7 +54,10 @@ C:\Dev\Iris\
 │   ├── app.css
 │   ├── App.svelte
 │   ├── theme/                      # Dusk to Morning Glass tokens (dusk.css) & surfaces (glass.css)
-│   └── lib/                        # Types, IPC wrappers, stores, components
+│   ├── lib/                        # Types, IPC wrappers, stores, components
+│   │   └── settings/               # Settings view, section registry, one component per section
+│   └── dev/                        # Development-only check pages (not in the production bundle)
+├── dev-checks/                     # HTML entry points for the development check pages
 ├── src-tauri/                      # Rust Tauri 2 backend
 │   ├── Cargo.toml
 │   ├── build.rs
@@ -139,6 +142,7 @@ User configuration is stored outside the repository at the OS app-config directo
     "orderBy": "updated",
     "orderDirection": "desc",
     "density": "comfortable",
+    "chatWidth": "comfortable",
     "projectOrder": ["demo-app", "docs-site"],
     "favoriteModels": [
       { "provider": "provider-alpha", "model": "alpha-large" }
@@ -157,6 +161,8 @@ User configuration is stored outside the repository at the OS app-config directo
 ```
 
 `ui.groupBy` is one of `updated` (the default for a new config file), `project`, `status`, `agent` or `none`; `ui.orderBy` is one of `updated`, `created`, `status`, `title`, `project` or `agent`; `ui.orderDirection` is `desc` or `asc`; `ui.density` is `comfortable` (two-line rows) or `compact`. An existing config file keeps whatever it already stores.
+
+`ui.chatWidth` is the width of the chat column: `narrow`, `comfortable` (default), `wide` or `full` (see §8). It is optional with a serde default, so config files written before the setting existed load unchanged. It is stored as a string, like the other `ui` dials; the frontend reads it through `parseChatWidth`, which turns an unknown value into `comfortable` instead of failing the whole config load.
 
 `ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
 
@@ -246,11 +252,42 @@ Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewa
 
 ---
 
-## 8. Build, Test, and Verification
+## 8. Settings View & Chat Width
+
+### Settings view (`src/lib/settings/`)
+
+- **Entry points:** the gear button at the right end of the top bar and `Ctrl+,` (`Cmd+,` on macOS; `app.openSettings` in the shortcut registry), both handled in `App.svelte`. `Esc` (`settings.close`), the **Close** button, the gear button or the shortcut close it.
+- **Mounted only while open:** `App.svelte` renders `SettingsView.svelte` inside `{#if settingsOpen}` and loads it with a dynamic `import()`, so the view and its sections are a separate chunk that is not parsed at startup and holds no memory while closed.
+- **The workspace stays mounted underneath:** the view is an absolutely positioned layer over the workspace row (sidebar and main content), below the top bar and banners. The workspace is not unmounted, only marked `inert`, so the open session, its transcript scroll position, drafts and running streams are untouched when the view closes. Do not turn the view into a branch of the `activeView` switch: that would unmount `ChatWorkspace`.
+- **Section registry:** `src/lib/settings/sections.ts` exports `SETTINGS_SECTIONS`, the one list the view renders its section list and pages from. Each entry is `{ id, label, summary, component }`.
+- **Adding a section:**
+  1. Create `src/lib/settings/sections/<Name>Section.svelte`. Its props are `SettingsSectionProps` (`src/lib/settings/types.ts`): `ui` (current values), `app` (version, build stamps, config path), `config` (hosts, agents, projects) and `onUiChange(patch)`. A section may declare only the props it uses.
+  2. Add one entry to `SETTINGS_SECTIONS`.
+  3. For a new preference, add the field to `UiPreferences` in `src-tauri/src/config.rs` with a serde default, to `UiPreferences` in `src/lib/types.ts`, to `SettingsUiState`, and to `currentUi()` and `handleSettingsChange()` in `App.svelte`.
+  `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
+- **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
+- **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
+- **Sections today:** Appearance, Sidebar, New session defaults (§6), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
+
+### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
+
+**Rule: the chat width is relative to the chat area's own box, never to the window.** Panels next to the chat (the sidebar today, a side panel later) take space from the chat area, and the chat content squeezes and expands with it. No setting changes when that happens.
+
+- **Modes:** `narrow` (40rem), `comfortable` (48rem, the default), `wide` (64rem) are maximum widths of a column centered in the chat area. `full` has no maximum and fills the chat area inside its normal gutters. The mapping lives in `CHAT_WIDTH_OPTIONS`.
+- **One mechanism:** `ChatArea.svelte` is the chat area root. It sets `--iris-chat-max-width` from the mode and has the class `iris-chat-area` (`min-width: 0`, so it can shrink as a flex child). The transcript column and the composer both use the single class `iris-chat-column` (`width: 100%; max-width: var(--iris-chat-max-width); margin-inline: auto`), so they always have the same width and position. `iris-chat-scroll-gutter` (transcript) and `iris-chat-static-gutter` (composer) give both the same side gutters; the transcript always reserves its scrollbar width (`scrollbar-gutter: stable`) and the composer adds the same amount, so the two do not drift apart when the transcript starts to scroll.
+- **Small chat areas:** because every mode is only a maximum, all four modes use the full available width once the chat area is narrower than the limit.
+- **What not to do:** no viewport units (`vw`), no `@media` width breakpoints and no JavaScript reading `window.innerWidth` for the chat column. Use `max-width` on the column or container queries on the chat area.
+- **Adding a side panel later:** put it next to the chat area as a flex sibling (of `<main>` in `App.svelte`, or of `ChatArea` inside `<main>`), give it a width and `shrink-0`, and keep `min-w-0 flex-1` on the chat side. Nothing inside `ChatWorkspace.svelte` needs to change. A resizable panel should leave the chat area at least about 300px.
+- **Quick change:** `Ctrl+Shift+W` (`app.cycleChatWidth`) cycles Narrow, Comfortable, Wide, Full from anywhere in the app and saves the choice.
+- **Layout check:** run `pnpm run dev` and open `http://localhost:1420/dev-checks/chat-width.html`. The page mounts the real `ChatArea` and `ChatWorkspace` with invented messages between a stand-in sidebar and a stand-in side panel. Drag the two sliders to squeeze the chat area and watch the content reflow in each mode. **Run check** (or `?auto` in the URL) measures all four modes against several panel widths and reports, for each, that the column has the expected width, that transcript and composer line up, that the column stays inside the chat area, and that all modes converge when the chat area is small. The result is also set as `document.body.dataset.chatWidthCheck` (`pass` or `fail`). Repeat it at a few window sizes. The page lives in `dev-checks/` and `src/dev/` and is not part of the production bundle. The arithmetic it compares against, `resolveChatColumnWidth`, is covered by Vitest.
+
+---
+
+## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites, new-session defaults, the shortcut registry).
+- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites, new-session defaults, the shortcut registry, chat width modes, settings section registry).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
@@ -259,7 +296,7 @@ Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewa
 
 ---
 
-## 9. Known Limitations & Planned Extensions
+## 10. Known Limitations & Planned Extensions
 
 - **Current milestone:** **V1 complete (M0–M5)** — Rust multi-host `:8642` HTTP/SSE client + OS keyring secrets, unified two-dial session pane with quick presets, durable `/v1/runs` streaming with `Last-Event-ID` resume, inline tool approvals + desktop alerts, mid-turn steer/stop, `/` skill & command palette, per-session model switcher, header Account Switcher pill with reconnect, and unified cross-host Crons manager.
 - **Phase 2 hooks:** Modular sidebar/header slots are designed from day one to host optional extensions (standalone voice service button, lazy-loaded external workspace tab, cross-session FTS search) with zero coupling to the core chat engine.

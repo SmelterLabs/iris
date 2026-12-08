@@ -1,0 +1,54 @@
+import type {
+  AgentConfig,
+  ChatWidthMode,
+  FavoriteModel,
+  GroupByDial,
+  HostConfig,
+  NewSessionDefaults,
+  OrderByDial,
+  OrderDirection,
+  ProjectConfig,
+  SessionDensity,
+} from '../types';
+
+/**
+ * The preferences a settings section may read and change. These are fields of the `ui`
+ * section of the Iris config file; nothing here is a secret.
+ */
+export interface SettingsUiState {
+  chatWidth: ChatWidthMode;
+  density: SessionDensity;
+  groupBy: GroupByDial;
+  orderBy: OrderByDial;
+  orderDirection: OrderDirection;
+  projectOrder: string[];
+  favoriteModels: FavoriteModel[];
+  newSessionDefaults: NewSessionDefaults;
+}
+
+/** The configured roster, for sections that offer hosts, agents or projects to choose from. */
+export interface SettingsConfigInfo {
+  hosts: HostConfig[];
+  agents: AgentConfig[];
+  projects: ProjectConfig[];
+}
+
+/** Read-only facts about the running app, shown by the About section. */
+export interface SettingsAppInfo {
+  appVersion: string;
+  buildSha: string;
+  buildDate: string;
+  configPath: string;
+}
+
+/** Props every settings section component receives. */
+export interface SettingsSectionProps {
+  ui: SettingsUiState;
+  app: SettingsAppInfo;
+  config: SettingsConfigInfo;
+  /**
+   * Apply a change at once and persist it to the config file. The promise rejects when a
+   * favorites or new-session-defaults save fails, so the section can show the error.
+   */
+  onUiChange: (patch: Partial<SettingsUiState>) => void | Promise<void>;
+}

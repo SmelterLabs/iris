@@ -25,6 +25,7 @@ export type ShortcutArea = (typeof SHORTCUT_AREAS)[number];
 export type ShortcutScope =
   | 'global'
   | 'new-session-dialog'
+  | 'settings'
   | 'sidebar-project-header'
   | 'sidebar-rename'
   | 'composer'
@@ -78,6 +79,13 @@ const SHORTCUT_LIST = [
     keys: [{ key: ',', mod: true }],
   },
   {
+    id: 'app.cycleChatWidth',
+    description: 'Step through the chat widths (Narrow, Comfortable, Wide, Full)',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: 'w', mod: true, shift: true }],
+  },
+  {
     id: 'app.nextApproval',
     description: 'Jump to the next session waiting for approval',
     area: 'General',
@@ -111,6 +119,14 @@ const SHORTCUT_LIST = [
     area: 'General',
     scope: 'new-session-dialog',
     when: 'while the dialog is open',
+    keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'settings.close',
+    description: 'Close Settings',
+    area: 'General',
+    scope: 'settings',
+    when: 'while Settings is open',
     keys: [{ key: 'Escape' }],
   },
 

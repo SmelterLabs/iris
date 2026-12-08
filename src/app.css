@@ -180,3 +180,46 @@
 .hljs-title, .hljs-section, .hljs-function { color: var(--hljs-title); }
 .hljs-attr, .hljs-attribute, .hljs-variable { color: var(--hljs-attr); }
 .hljs-deletion { color: var(--hljs-deletion); }
+
+/* ============================================================================
+ * Chat width
+ *
+ * The chat column is sized from the chat area's own box, never from the window:
+ * no viewport units and no window breakpoints here. `ChatArea.svelte` sets
+ * --iris-chat-max-width on the chat area root; the transcript column and the
+ * composer both use .iris-chat-column, so they always share one width. A panel
+ * next to the chat area only takes space, and the column follows.
+ * ============================================================================ */
+.iris-chat-area {
+  --iris-chat-gutter: 1.25rem;
+  /* Matches the scrollbar width set in theme/glass.css. */
+  --iris-chat-scrollbar: 7px;
+  min-width: 0;
+}
+
+.iris-chat-column {
+  width: 100%;
+  max-width: var(--iris-chat-max-width, 48rem);
+  margin-inline: auto;
+}
+
+/* Transcript scroller: the scrollbar space is always reserved, so the column does not
+   shift when the transcript starts to scroll. */
+.iris-chat-scroll-gutter {
+  padding-inline: var(--iris-chat-gutter, 1.25rem);
+  scrollbar-gutter: stable;
+}
+
+/* Composer row: the same gutters as the transcript, including the reserved scrollbar. */
+.iris-chat-static-gutter {
+  padding-left: var(--iris-chat-gutter, 1.25rem);
+  padding-right: calc(var(--iris-chat-gutter, 1.25rem) + var(--iris-chat-scrollbar, 7px));
+}
+
+/* ============================================================================
+ * Settings view
+ * ============================================================================ */
+.iris-settings-surface {
+  background: var(--glass-ambient), var(--bg);
+  background-attachment: fixed;
+}
