@@ -55,6 +55,7 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
           orderBy: 'updated',
           orderDirection: 'desc',
           density: 'comfortable',
+          projectOrder: [],
         },
       },
     };
