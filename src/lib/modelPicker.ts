@@ -162,3 +162,127 @@ export function resolveFavorites(
     };
   });
 }
+
+/** What a picker reports when a model row is chosen. */
+export interface ModelPickerSelection {
+  provider: string;
+  model: string;
+  /** Only sent by pickers that show the reasoning effort control. */
+  reasoningEffort?: string;
+}
+
+/** The row offered when a surface allows "no specific model" (for example the agent default). */
+export interface PickerDefaultOption {
+  label: string;
+  /** Short explanation shown under the label. */
+  hint?: string;
+}
+
+/**
+ * The model a picker marks as chosen. A surface with a no-selection row has nothing marked
+ * in the list while no model is chosen; a surface without one (a running session) falls
+ * back to the gateway default, which is what the session actually uses.
+ */
+export function resolvePickerSelection(
+  currentModel: string | null | undefined,
+  currentProvider: string | null | undefined,
+  options: ModelOptionsResponse | null,
+  hasDefaultOption: boolean,
+): ActiveModel {
+  if (hasDefaultOption) {
+    return currentModel
+      ? { model: currentModel, provider: currentProvider ?? null }
+      : { model: null, provider: null };
+  }
+  return resolveActiveModel(currentModel, currentProvider, options);
+}
+
+export interface PickerTriggerText {
+  primary: string;
+  /** Provider display name for a chosen model, when known. */
+  secondary: string | null;
+  /** True when the text names the no-selection choice or a placeholder, not a model. */
+  isPlaceholder: boolean;
+}
+
+/** What a picker's trigger button says for the current choice. */
+export function describePickerSelection(
+  currentModel: string | null | undefined,
+  currentProvider: string | null | undefined,
+  options: ModelOptionsResponse | null,
+  defaultOption: PickerDefaultOption | null,
+): PickerTriggerText {
+  if (!currentModel) {
+    return {
+      primary: defaultOption?.label ?? 'Choose a model',
+      secondary: null,
+      isPlaceholder: true,
+    };
+  }
+  const providerName = currentProvider
+    ? (options?.providers.find((p) => p.slug === currentProvider)?.name ?? currentProvider)
+    : null;
+  return { primary: currentModel, secondary: providerName, isPlaceholder: false };
+}
+
+export type PopoverSide = 'above' | 'below';
+
+export interface PopoverPlacement {
+  side: PopoverSide;
+  left: number;
+  width: number;
+  maxHeight: number;
+  /** Distance from the window top; set when the popover opens below its trigger. */
+  top: number | null;
+  /** Distance from the window bottom; set when the popover opens above its trigger. */
+  bottom: number | null;
+}
+
+export const POPOVER_EDGE_GAP = 8;
+export const POPOVER_ANCHOR_GAP = 6;
+export const POPOVER_MAX_WIDTH = 448;
+export const POPOVER_MAX_HEIGHT = 560;
+/** Below this much room on the preferred side, the roomier side is used instead. */
+export const POPOVER_COMFORTABLE_HEIGHT = 320;
+
+/**
+ * Where the picker popover goes, in window coordinates (`position: fixed`).
+ *
+ * It opens on the preferred side of its trigger and flips to the other side when the
+ * preferred side has less than a comfortable height and the other side has more room.
+ * Width and height are clamped to the window, so the popover is always fully visible and
+ * scrolls internally. Without an anchor it sits at the window edge.
+ */
+export function computePopoverPlacement(
+  anchor: { left: number; top: number; bottom: number } | null,
+  viewport: { width: number; height: number },
+  prefer: PopoverSide,
+): PopoverPlacement {
+  const { width: vw, height: vh } = viewport;
+  const width = Math.min(POPOVER_MAX_WIDTH, vw - POPOVER_EDGE_GAP * 2);
+  const rect = anchor ?? {
+    left: POPOVER_EDGE_GAP,
+    top: vh - POPOVER_EDGE_GAP,
+    bottom: vh - POPOVER_EDGE_GAP,
+  };
+  const left = Math.max(POPOVER_EDGE_GAP, Math.min(rect.left, vw - width - POPOVER_EDGE_GAP));
+
+  const room: Record<PopoverSide, number> = {
+    above: rect.top - POPOVER_ANCHOR_GAP - POPOVER_EDGE_GAP,
+    below: vh - rect.bottom - POPOVER_ANCHOR_GAP - POPOVER_EDGE_GAP,
+  };
+  const other: PopoverSide = prefer === 'above' ? 'below' : 'above';
+  const side =
+    room[prefer] < POPOVER_COMFORTABLE_HEIGHT && room[other] > room[prefer] ? other : prefer;
+
+  // Never let the popover leave the window, even if the trigger is scrolled away.
+  const farLimit = vh - 160;
+  if (side === 'above') {
+    const bottom = Math.max(POPOVER_EDGE_GAP, Math.min(vh - rect.top + POPOVER_ANCHOR_GAP, farLimit));
+    const maxHeight = Math.max(120, Math.min(POPOVER_MAX_HEIGHT, vh - bottom - POPOVER_EDGE_GAP));
+    return { side, left, width, maxHeight, top: null, bottom };
+  }
+  const top = Math.max(POPOVER_EDGE_GAP, Math.min(rect.bottom + POPOVER_ANCHOR_GAP, farLimit));
+  const maxHeight = Math.max(120, Math.min(POPOVER_MAX_HEIGHT, vh - top - POPOVER_EDGE_GAP));
+  return { side, left, width, maxHeight, top, bottom: null };
+}

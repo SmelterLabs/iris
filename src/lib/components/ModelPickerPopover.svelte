@@ -1,45 +1,72 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
+  import { portal } from '../menuKeys';
   import {
     buildProviderGroups,
+    computePopoverPlacement,
     isActiveModel,
     isFavorite,
-    resolveActiveModel,
     resolveFavorites,
+    resolvePickerSelection,
+    type ModelPickerSelection,
+    type PickerDefaultOption,
+    type PopoverPlacement,
+    type PopoverSide,
   } from '../modelPicker';
   import { matchesShortcut } from '../shortcuts';
   import type { FavoriteModel, ModelOptionsResponse } from '../types';
 
+  /**
+   * The popover half of the shared model picker. Surfaces do not use it directly: they
+   * render `ModelPicker.svelte`, which pairs it with its trigger button.
+   */
   interface Props {
     open: boolean;
-    /** The composer trigger the popover is anchored to; it opens upward above it. */
+    /** The trigger the popover is anchored to. */
     anchor: HTMLElement | null;
+    /** Side of the trigger to open on when both sides have room. */
+    prefer: PopoverSide;
+    title: string;
+    /** Word that marks the chosen model: "active" for a session, "selected" elsewhere. */
+    activeLabel: string;
+    /** One line under the title saying whose models are listed. */
+    sourceNote: string | null;
+    showReasoning: boolean;
+    /** First row for "no specific model"; null when a model must be chosen. */
+    defaultOption: PickerDefaultOption | null;
     currentModel: string | null;
     currentProvider: string | null;
     options: ModelOptionsResponse | null;
     favorites: FavoriteModel[];
     loading: boolean;
+    /** Why the model list could not be loaded, when it could not. */
+    loadError: string | null;
     saving: boolean;
     error: string | null;
     /** `restoreFocus` is true when the picker was dismissed from the keyboard or by a pick. */
     onClose: (restoreFocus: boolean) => void;
-    onRefresh: () => void;
+    /** Reload the model list; the refresh and retry buttons are hidden without it. */
+    onRefresh: (() => void) | null;
     onToggleFavorite: (fav: FavoriteModel) => void;
-    onSelect: (selection: {
-      provider: string;
-      model: string;
-      reasoningEffort?: string;
-    }) => Promise<void>;
+    /** `null` means the no-selection row was chosen. */
+    onSelect: (selection: ModelPickerSelection | null) => Promise<void> | void;
   }
 
   let {
     open,
     anchor,
+    prefer,
+    title,
+    activeLabel,
+    sourceNote,
+    showReasoning,
+    defaultOption,
     currentModel,
     currentProvider,
     options,
     favorites,
     loading,
+    loadError,
     saving,
     error,
     onClose,
@@ -56,44 +83,40 @@
     { value: 'high', label: 'High' },
   ];
 
-  const EDGE_GAP = 8;
-  const ANCHOR_GAP = 6;
-  const MAX_WIDTH = 448;
-  const MAX_HEIGHT = 560;
-
   let search = $state('');
   let reasoningEffort = $state<string>('');
   let expanded = $state<Set<string>>(new Set());
   let panelEl = $state<HTMLDivElement | null>(null);
   let searchEl = $state<HTMLInputElement | null>(null);
-  let placement = $state({ left: EDGE_GAP, bottom: EDGE_GAP, width: MAX_WIDTH, maxHeight: MAX_HEIGHT });
+  let placement = $state<PopoverPlacement>(
+    computePopoverPlacement(null, { width: 1024, height: 768 }, 'above'),
+  );
 
-  const active = $derived(resolveActiveModel(currentModel, currentProvider, options));
+  const active = $derived(
+    resolvePickerSelection(currentModel, currentProvider, options, defaultOption !== null),
+  );
+  const noSelection = $derived(defaultOption !== null && !active.model);
   const searching = $derived(search.trim().length > 0);
   const groups = $derived(buildProviderGroups(options, search, expanded, active));
   const resolvedFavorites = $derived(resolveFavorites(favorites, options));
 
-  /** Keep the popover inside the window: anchored above the trigger, clamped to the edges. */
+  /** Keep the popover inside the window: beside the trigger, flipped and clamped as needed. */
   function reposition() {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const width = Math.min(MAX_WIDTH, vw - EDGE_GAP * 2);
-    const rect = anchor?.getBoundingClientRect();
-    const anchorLeft = rect?.left ?? EDGE_GAP;
-    const anchorTop = rect?.top ?? vh - EDGE_GAP;
-    const left = Math.max(EDGE_GAP, Math.min(anchorLeft, vw - width - EDGE_GAP));
-    // Never let the bottom edge leave the window, even if the trigger is scrolled away.
-    const bottom = Math.max(EDGE_GAP, Math.min(vh - anchorTop + ANCHOR_GAP, vh - 160));
-    const maxHeight = Math.max(120, Math.min(MAX_HEIGHT, vh - bottom - EDGE_GAP));
-    placement = { left, bottom, width, maxHeight };
+    placement = computePopoverPlacement(
+      anchor?.getBoundingClientRect() ?? null,
+      { width: window.innerWidth, height: window.innerHeight },
+      prefer,
+    );
   }
 
   // Every open starts from a clean slate: no search, all providers collapsed, search focused.
   $effect(() => {
     if (!open) return;
-    search = '';
-    expanded = new Set();
-    reposition();
+    untrack(() => {
+      search = '';
+      expanded = new Set();
+      reposition();
+    });
     void tick().then(() => searchEl?.focus());
   });
 
@@ -114,13 +137,22 @@
       }
     };
 
+    // The trigger may sit in a scrolling pane (Settings); follow it while it moves.
+    const handleScroll = (e: Event) => {
+      if (panelEl?.contains(e.target as Node | null)) return;
+      reposition();
+    };
+
+    // Captured on the window, so Esc closes only the picker and not a dialog underneath it.
     document.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleKeydown, true);
     window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', handleScroll, true);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown, true);
       window.removeEventListener('keydown', handleKeydown, true);
       window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', handleScroll, true);
     };
   });
 
@@ -131,14 +163,19 @@
     expanded = next;
   }
 
-  async function pick(providerSlug: string, modelId: string) {
+  /** Choose a model, or the no-selection row when called without one. */
+  async function pick(providerSlug?: string, modelId?: string) {
     if (saving) return;
     try {
-      await onSelect({
-        provider: providerSlug,
-        model: modelId,
-        reasoningEffort: reasoningEffort || undefined,
-      });
+      await onSelect(
+        providerSlug && modelId
+          ? {
+              provider: providerSlug,
+              model: modelId,
+              reasoningEffort: showReasoning ? reasoningEffort || undefined : undefined,
+            }
+          : null,
+      );
     } catch {
       // The caller surfaces the failure through `error`; stay open so it can be read.
       return;
@@ -168,7 +205,7 @@
 {#snippet star(provider: string, model: string, starred: boolean)}
   <button
     type="button"
-    class="iris-wash-hover shrink-0 rounded px-1.5 py-1 text-xs leading-none focus:outline-none {starred
+    class="iris-wash-hover shrink-0 rounded px-1.5 py-1 text-xs leading-none iris-focus-ring focus:outline-none {starred
       ? ''
       : 'iris-dim'}"
     style={starred ? 'color: var(--warn);' : ''}
@@ -190,32 +227,46 @@
     role="dialog"
     aria-label="Model picker"
     tabindex="-1"
-    class="iris-float fixed z-50 flex flex-col overflow-hidden"
-    style="left: {placement.left}px; bottom: {placement.bottom}px; width: {placement.width}px; max-height: {placement.maxHeight}px;"
+    use:portal
+    data-side={placement.side}
+    class="iris-float fixed z-[60] flex flex-col overflow-hidden"
+    style="left: {placement.left}px; {placement.top === null
+      ? `bottom: ${placement.bottom}px`
+      : `top: ${placement.top}px`}; width: {placement.width}px; max-height: {placement.maxHeight}px;"
     onkeydown={handlePanelKeydown}
   >
     <!-- Header -->
     <div class="iris-hairline-b flex shrink-0 items-center justify-between gap-2 px-3 py-2">
       <div class="min-w-0">
-        <h3 class="text-xs font-semibold iris-ink">Session Model &amp; Provider</h3>
+        <h3 class="text-xs font-semibold iris-ink">{title}</h3>
         <p class="truncate text-[11px] iris-dim">
-          Active: <span class="font-mono iris-text">{active.model ?? 'default'}</span>
-          {#if active.provider}
-            <span class="iris-dim">({active.provider})</span>
+          <span class="capitalize">{activeLabel}</span>:
+          {#if noSelection}
+            <span class="iris-text">{defaultOption?.label}</span>
+          {:else}
+            <span class="font-mono iris-text">{active.model ?? 'default'}</span>
+            {#if active.provider}
+              <span class="iris-dim">({active.provider})</span>
+            {/if}
           {/if}
         </p>
+        {#if sourceNote}
+          <p class="truncate text-[10px] iris-dim" title={sourceNote}>{sourceNote}</p>
+        {/if}
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
-          onclick={onRefresh}
-          disabled={loading}
-          aria-label="Refresh providers and models"
-          title="Refresh providers and models"
-        >
-          {loading ? '…' : '↻'}
-        </button>
+        {#if onRefresh}
+          <button
+            type="button"
+            class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
+            onclick={onRefresh}
+            disabled={loading}
+            aria-label="Refresh providers and models"
+            title="Refresh providers and models"
+          >
+            {loading ? '…' : '↻'}
+          </button>
+        {/if}
         <button
           type="button"
           class="iris-wash-hover rounded px-1.5 py-0.5 text-sm iris-dim"
@@ -240,21 +291,23 @@
         class="iris-input w-full px-2.5 py-1.5 text-xs"
       />
 
-      <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Reasoning effort">
-        <span class="text-[10px] uppercase tracking-wider iris-dim">Reasoning:</span>
-        {#each EFFORT_LEVELS as lvl (lvl.value)}
-          <button
-            type="button"
-            aria-pressed={reasoningEffort === lvl.value}
-            class="px-2 py-0.5 text-[10px] {reasoningEffort === lvl.value
-              ? 'iris-pill-active font-medium'
-              : 'iris-pill'}"
-            onclick={() => (reasoningEffort = lvl.value)}
-          >
-            {lvl.label}
-          </button>
-        {/each}
-      </div>
+      {#if showReasoning}
+        <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Reasoning effort">
+          <span class="text-[10px] uppercase tracking-wider iris-dim">Reasoning:</span>
+          {#each EFFORT_LEVELS as lvl (lvl.value)}
+            <button
+              type="button"
+              aria-pressed={reasoningEffort === lvl.value}
+              class="px-2 py-0.5 text-[10px] {reasoningEffort === lvl.value
+                ? 'iris-pill-active font-medium'
+                : 'iris-pill'}"
+              onclick={() => (reasoningEffort = lvl.value)}
+            >
+              {lvl.label}
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
 
     {#if error}
@@ -265,6 +318,34 @@
 
     <!-- Favorites + Provider list (scrolls internally) -->
     <div class="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+      {#if defaultOption}
+        <div class="iris-hairline-b mb-2 pb-2">
+          <div class={noSelection ? 'iris-row-selected' : 'iris-row'}>
+            <button
+              type="button"
+              data-nav
+              data-picker-default
+              disabled={saving}
+              aria-pressed={noSelection}
+              class="flex w-full min-w-0 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:opacity-50"
+              onclick={() => pick()}
+            >
+              <span class="min-w-0">
+                <span class="block truncate text-[11px] font-medium {noSelection ? 'iris-ink' : 'iris-text'}">
+                  {defaultOption.label}
+                </span>
+                {#if defaultOption.hint}
+                  <span class="block truncate text-[10px] iris-dim">{defaultOption.hint}</span>
+                {/if}
+              </span>
+              {#if noSelection}
+                <span class="shrink-0 text-[10px] iris-accent-ink">{activeLabel}</span>
+              {/if}
+            </button>
+          </div>
+        </div>
+      {/if}
+
       <section aria-label="Favorites" class="iris-hairline-b mb-2 pb-2">
         <div class="mb-1 flex items-center gap-1.5 px-1.5 text-[10px] font-semibold uppercase tracking-wider iris-dim">
           <span style="color: var(--warn);">★</span>
@@ -287,7 +368,7 @@
                   type="button"
                   data-nav
                   disabled={saving || !fav.available}
-                  class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left focus:outline-none disabled:cursor-not-allowed {fav.available
+                  class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:cursor-not-allowed {fav.available
                     ? 'disabled:opacity-50'
                     : ''}"
                   title={fav.available ? `${fav.model} (${fav.providerName})` : 'No longer offered by the gateway'}
@@ -310,7 +391,7 @@
                       unavailable
                     </span>
                   {:else if favActive}
-                    <span class="shrink-0 text-[10px] iris-accent-ink">active</span>
+                    <span class="shrink-0 text-[10px] iris-accent-ink">{activeLabel}</span>
                   {/if}
                 </button>
                 {@render star(fav.provider, fav.model, true)}
@@ -321,11 +402,18 @@
       </section>
 
       {#if loading && !options}
-        <p class="p-4 text-center text-xs iris-dim">Loading available providers…</p>
+        <p class="p-4 text-center text-xs iris-dim" role="status">Loading available providers…</p>
       {:else if !options}
-        <p class="p-4 text-center text-xs iris-dim">
-          Providers could not be loaded. Use ↻ to try again.
-        </p>
+        <div class="space-y-2 p-4 text-center text-xs iris-dim" role="status">
+          <p class="select-text">
+            {loadError ?? `Providers could not be loaded.${onRefresh ? ' Use ↻ to try again.' : ''}`}
+          </p>
+          {#if loadError && onRefresh}
+            <button type="button" data-nav class="iris-control iris-focus-ring px-2.5 py-1 text-[11px]" onclick={onRefresh}>
+              Try again
+            </button>
+          {/if}
+        </div>
       {:else if groups.length === 0}
         <p class="p-4 text-center text-xs iris-dim">
           {searching ? 'No matching models found.' : 'The gateway returned no providers.'}
@@ -340,7 +428,7 @@
                 data-nav
                 aria-expanded={group.expanded}
                 aria-controls={listId}
-                class="iris-wash-hover flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left focus:outline-none disabled:cursor-default"
+                class="iris-wash-hover flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left iris-focus-ring focus:outline-none disabled:cursor-default"
                 onclick={() => toggleProvider(group.provider.slug)}
                 disabled={searching}
                 title={searching ? 'Clear the search to collapse providers' : undefined}
@@ -360,10 +448,10 @@
                   {#if group.containsActive}
                     <span
                       class="iris-tint-accent inline-flex items-center gap-1 rounded-full px-1.5 py-0.5"
-                      title="The active model is in this provider"
+                      title="The {activeLabel} model is in this provider"
                     >
                       <span class="iris-dot-accent h-1.5 w-1.5 rounded-full"></span>
-                      active
+                      {activeLabel}
                     </span>
                   {/if}
                   {#if group.provider.isCurrent}
@@ -409,12 +497,12 @@
                         type="button"
                         data-nav
                         disabled={saving}
-                        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left focus:outline-none disabled:opacity-50"
+                        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:opacity-50"
                         onclick={() => pick(group.provider.slug, modelId)}
                       >
                         <span class="truncate font-mono text-[11px]">{modelId}</span>
                         {#if isActive}
-                          <span class="shrink-0 text-[10px] iris-accent-ink">active</span>
+                          <span class="shrink-0 text-[10px] iris-accent-ink">{activeLabel}</span>
                         {/if}
                       </button>
                       {@render star(
