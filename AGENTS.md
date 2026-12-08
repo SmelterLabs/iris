@@ -14,13 +14,14 @@ Before making changes in any session:
 
 ## Modes of Work
 
-- **Direct desktop session** in the project root: read startup files, implement, verify with tests and live UI inspection, update docs, and commit cleanly.
-- **Delegated / task-copy session**: stay strictly within the assigned slice; never commit git-ignored working-record files or personal/local environment configuration.
+- **Direct desktop session** in the project root: read startup files, implement on a feature or fix branch, verify with tests and live UI inspection, update docs, and open a Pull Request.
+- **Delegated / task-copy session**: stay strictly within the assigned slice on a branch; never commit git-ignored working-record files or personal/local environment configuration.
 
-## Product-Only Repository Rule
+## Pull Request & Product-Only Repository Rule
 
-Every tracked file, test fixture, commit message, and pull request must be written for an external developer or user who installs, configures, or contributes to Iris:
-- Never hardcode personal names, private hostnames, Tailscale URLs, local machine paths, credentials, or private agent names.
+Every change to `main` must go through a branch and Pull Request (never push directly to `main`), and every tracked file, test fixture, commit message, PR title, PR description, and release/update note must be written for an external developer or user who installs, configures, or contributes to Iris:
+- Never hardcode or mention personal names, private hostnames, Tailscale URLs, local machine paths, credentials, or private agent names in code, commits, PRs, or update notes.
+- Write PR summaries and update notes from an external user's perspective (what changed, why it matters, and how it behaves in Iris), not as internal scratchpad notes.
 - All host URLs, agent rosters, project roots, and secrets come from user runtime configuration (`%APPDATA%\Iris\config.json` on Windows / XDG config on Linux/macOS) and the OS credential store.
 - Test fixtures use invented generic data (e.g., `host-local`, `agent-alpha`, `/workspace/demo-app`).
 
