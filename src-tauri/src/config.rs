@@ -35,6 +35,8 @@ pub struct HostConfig {
     pub name: String,
     pub base_url: String,
     pub secret_ref: String,
+    #[serde(default)]
+    pub hermes_home: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,6 +114,7 @@ impl Default for IrisConfig {
                 name: "Local Gateway".to_string(),
                 base_url: "http://127.0.0.1:8642".to_string(),
                 secret_ref: "iris:host:local".to_string(),
+                hermes_home: None,
             }],
             agents: vec![AgentConfig {
                 id: "local-root".to_string(),

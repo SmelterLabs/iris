@@ -3,7 +3,9 @@ pub mod gateway;
 pub mod secrets;
 pub mod switcher;
 
-use config::{default_config_path, load_or_init_config, save_config, IrisConfig, UiPreferences};
+use config::{
+    default_config_path, load_or_init_config, save_config, IrisConfig, ProjectConfig, UiPreferences,
+};
 use gateway::{
     AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient, HostHealthStatus,
     ModelOptionsResponse, NormalizedSession, PatchSessionRequest, SessionListPage,
@@ -91,6 +93,77 @@ fn save_ui_preferences(
         *guard = cfg;
     }
     Ok(ui)
+}
+
+#[tauri::command]
+fn add_project(
+    state: State<'_, AppState>,
+    name: String,
+    path: String,
+) -> Result<Vec<ProjectConfig>, String> {
+    let trimmed_path = path.trim();
+    if trimmed_path.is_empty() {
+        return Err("Project folder path cannot be empty.".to_string());
+    }
+    let trimmed_name = name.trim();
+    let effective_name = if trimmed_name.is_empty() {
+        std::path::Path::new(trimmed_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(trimmed_path)
+            .to_string()
+    } else {
+        trimmed_name.to_string()
+    };
+
+    let mut cfg = state.snapshot_config()?;
+    let norm_new = trimmed_path.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    if let Some(existing) = cfg.projects.iter_mut().find(|p| {
+        p.path.replace('\\', "/").trim_end_matches('/').to_lowercase() == norm_new
+    }) {
+        existing.name = effective_name;
+    } else {
+        let slug: String = effective_name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let id = format!(
+            "{}-{}",
+            slug.trim_matches('-'),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() % 100_000)
+                .unwrap_or(1)
+        );
+        cfg.projects.push(ProjectConfig {
+            id,
+            name: effective_name,
+            path: trimmed_path.to_string(),
+        });
+    }
+
+    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
+    let updated = cfg.projects.clone();
+    if let Ok(mut guard) = state.config.write() {
+        *guard = cfg;
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+fn remove_project(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<ProjectConfig>, String> {
+    let mut cfg = state.snapshot_config()?;
+    cfg.projects.retain(|p| p.id != project_id);
+    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
+    let updated = cfg.projects.clone();
+    if let Ok(mut guard) = state.config.write() {
+        *guard = cfg;
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -590,6 +663,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
+            add_project,
+            remove_project,
             set_host_secret,
             delete_host_secret,
             check_host_secret,

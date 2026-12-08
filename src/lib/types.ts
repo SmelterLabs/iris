@@ -9,6 +9,7 @@ export interface HostConfig {
   name: string;
   baseUrl: string;
   secretRef: string;
+  hermesHome?: string | null;
 }
 
 export interface AgentConfig {

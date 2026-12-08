@@ -12,6 +12,7 @@
     HostConfig,
     OrderByDial,
     OrderDirection,
+    ProjectConfig,
     SessionDensity,
     SessionSummary,
   } from '../types';
@@ -19,6 +20,7 @@
   interface Props {
     hosts: HostConfig[];
     agents: AgentConfig[];
+    projects: ProjectConfig[];
     sessions: SessionSummary[];
     errors: AgentFetchError[];
     loading: boolean;
@@ -31,6 +33,7 @@
     searchInput?: HTMLInputElement | null;
     onSelectSession: (session: SessionSummary) => void;
     onNewSession: (preset?: { agentId?: string; projectPath?: string }) => void;
+    onAddProject: (name: string, path: string) => Promise<void>;
     onRefresh: () => void;
     onHostFilterChange: (hostId: string | null) => void;
     onDialsChange: (next: {
@@ -49,6 +52,7 @@
   let {
     hosts,
     agents,
+    projects,
     sessions,
     errors,
     loading,
@@ -61,6 +65,7 @@
     searchInput = $bindable(null),
     onSelectSession,
     onNewSession,
+    onAddProject,
     onRefresh,
     onHostFilterChange,
     onDialsChange,
@@ -71,13 +76,20 @@
     onDelete,
   }: Props = $props();
 
-  const GROUP_PREVIEW_LIMIT = 6;
+  const GROUP_PREVIEW_LIMIT = 8;
 
   let agentFilter = $state<string | null>(null);
   let search = $state('');
   let showArchived = $state(false);
   let hideAutomated = $state(true);
-  let viewMenuOpen = $state(false);
+  let optionsOpen = $state(false);
+
+  // Add Project inline form
+  let addingProject = $state(false);
+  let newProjectPath = $state('');
+  let newProjectName = $state('');
+  let savingProject = $state(false);
+  let projectError = $state<string | null>(null);
 
   let collapsedGroups = $state<Record<string, boolean>>({});
   let expandedGroups = $state<Record<string, boolean>>({});
@@ -100,13 +112,13 @@
     }),
   );
 
-  // Zone 1: Active / Needs Attention (running or waiting for approval) — always floats to top
+  // Zone 1: Active / Needs Attention (running or waiting for approval) — floats to top
   const activeSessions = $derived(
     filtered.filter((s) => s.status === 'needs_approval' || s.status === 'running'),
   );
   const activeKeys = $derived(new Set(activeSessions.map((s) => sessionKey(s))));
 
-  // Zone 2: Pinned — always visible together at the top, never buried in folders
+  // Zone 2: Pinned — always visible together at the top, matching Hermes Desktop
   const pinnedSessions = $derived(
     filtered.filter((s) => s.pinned && !activeKeys.has(sessionKey(s))),
   );
@@ -117,17 +129,35 @@
     filtered.filter((s) => !activeKeys.has(sessionKey(s)) && !pinnedKeys.has(sessionKey(s))),
   );
 
-  const groups = $derived(
-    organizeSessions(remainingSessions, {
+  const groups = $derived.by(() => {
+    const base = organizeSessions(remainingSessions, {
       groupBy,
       orderBy,
       direction: orderDirection,
-    }),
-  );
+    });
 
-  const hasCustomView = $derived(
-    Boolean(hostFilter || showArchived || !hideAutomated || groupBy !== 'project' || orderBy !== 'updated' || orderDirection !== 'desc'),
-  );
+    // When grouped by Project and not searching, ensure every configured Project folder
+    // appears in the PROJECTS tree even if it has 0 sessions yet (exact Hermes parity).
+    if (groupBy === 'project' && !search.trim() && !agentFilter) {
+      const existingKeys = new Set(base.map((g) => g.key));
+      const extras = projects
+        .filter((p) => !existingKeys.has(p.name.trim().toLowerCase()))
+        .map((p) => ({
+          key: p.name.trim().toLowerCase(),
+          label: p.name,
+          sessions: [] as SessionSummary[],
+        }));
+      if (extras.length > 0) {
+        // Insert empty configured projects right before "Unassigned"
+        const unassignedIdx = base.findIndex((g) => g.key === 'unassigned');
+        if (unassignedIdx >= 0) {
+          return [...base.slice(0, unassignedIdx), ...extras, ...base.slice(unassignedIdx)];
+        }
+        return [...base, ...extras];
+      }
+    }
+    return base;
+  });
 
   function sessionKey(s: SessionSummary): string {
     return `${s.agentId}:${s.id}`;
@@ -185,7 +215,7 @@
 
   function openContextMenu(e: MouseEvent, session: SessionSummary) {
     e.preventDefault();
-    viewMenuOpen = false;
+    optionsOpen = false;
     contextMenu = {
       x: Math.min(e.clientX, window.innerWidth - 170),
       y: Math.min(e.clientY, window.innerHeight - 190),
@@ -208,13 +238,42 @@
     }
   }
 
-  function quickNewForGroup(groupKey: string, sample: SessionSummary | undefined) {
+  function projectPathForGroup(groupLabel: string, sample: SessionSummary | undefined): string | undefined {
+    const configured = projects.find(
+      (p) => p.name.trim().toLowerCase() === groupLabel.trim().toLowerCase(),
+    );
+    return configured?.path ?? sample?.cwd ?? undefined;
+  }
+
+  function quickNewForGroup(groupLabel: string, sample: SessionSummary | undefined) {
     if (groupBy === 'agent' && sample) {
       onNewSession({ agentId: sample.agentId });
-    } else if (groupBy === 'project' && sample?.cwd) {
-      onNewSession({ projectPath: sample.cwd, agentId: agentFilter ?? undefined });
+    } else if (groupBy === 'project') {
+      const path = projectPathForGroup(groupLabel, sample);
+      onNewSession({ projectPath: path, agentId: agentFilter ?? undefined });
     } else {
       onNewSession({ agentId: agentFilter ?? undefined });
+    }
+  }
+
+  async function submitAddProject(e: SubmitEvent) {
+    e.preventDefault();
+    const p = newProjectPath.trim();
+    if (!p) {
+      projectError = 'Enter a folder path (e.g., C:\\dev\\MyProject).';
+      return;
+    }
+    savingProject = true;
+    projectError = null;
+    try {
+      await onAddProject(newProjectName.trim(), p);
+      newProjectPath = '';
+      newProjectName = '';
+      addingProject = false;
+    } catch (err) {
+      projectError = err instanceof Error ? err.message : String(err);
+    } finally {
+      savingProject = false;
     }
   }
 
@@ -229,7 +288,7 @@
 <svelte:window
   onclick={() => {
     contextMenu = null;
-    viewMenuOpen = false;
+    optionsOpen = false;
   }}
 />
 
@@ -250,7 +309,6 @@
     onclick={() => onSelectSession(s)}
     oncontextmenu={(e) => openContextMenu(e, s)}
   >
-    <!-- Line 1: Status dot + Title + Time / Hover actions -->
     <div class="flex items-center gap-1.5">
       <span
         class="h-1.5 w-1.5 shrink-0 rounded-full {statusDotClass(s.status)}"
@@ -283,7 +341,6 @@
         {formatRelativeTime(s.updatedAt)}
       </span>
 
-      <!-- Hover Quick Actions -->
       <div
         class="hidden shrink-0 items-center gap-0.5 group-hover:flex"
         onclick={(e) => e.stopPropagation()}
@@ -315,7 +372,6 @@
       </div>
     </div>
 
-    <!-- Line 2 (quiet metadata, hidden in compact mode; omits redundant group label) -->
     {#if density === 'comfortable'}
       <div class="mt-0.5 flex items-center gap-1.5 truncate pl-3 text-[10.5px] text-zinc-500">
         {#if !(omitGroupMeta && groupBy === 'agent')}
@@ -343,17 +399,17 @@
   </div>
 {/snippet}
 
-<aside class="flex w-[310px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950">
-  <!-- Lean 2-Row Top Bar (~76px) -->
+<aside class="flex w-[320px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950">
+  <!-- Clean Hermes-style Header -->
   <div class="relative space-y-2 border-b border-zinc-800/80 p-2.5">
-    <!-- Row 1: Search + View Popover + New -->
+    <!-- Row 1: Search + New Session -->
     <div class="flex items-center gap-1.5">
       <div class="relative min-w-0 flex-1">
         <input
           bind:this={searchInput}
           bind:value={search}
           type="text"
-          placeholder="Search… (Ctrl+K)"
+          placeholder="Search sessions… (Ctrl+K)"
           class="w-full rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 pr-6 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
         />
         {#if search}
@@ -368,24 +424,6 @@
         {/if}
       </div>
 
-      <!-- Single Linear-style View/Display Popover Trigger -->
-      <button
-        type="button"
-        class="relative shrink-0 rounded-md border px-2 py-1.5 text-xs transition {viewMenuOpen
-          ? 'border-indigo-500/70 bg-indigo-950/50 text-indigo-200'
-          : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'}"
-        onclick={(e) => {
-          e.stopPropagation();
-          viewMenuOpen = !viewMenuOpen;
-        }}
-        title="Group, sort, and filter options"
-      >
-        View
-        {#if hasCustomView}
-          <span class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-indigo-400"></span>
-        {/if}
-      </button>
-
       <button
         type="button"
         class="shrink-0 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
@@ -396,7 +434,7 @@
       </button>
     </div>
 
-    <!-- Row 2: 1-Click Agent Scope Bar -->
+    <!-- Row 2: 1-Click Agent Bar (all agents) -->
     <div class="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px] [scrollbar-width:none]">
       <button
         type="button"
@@ -421,169 +459,105 @@
       {/each}
     </div>
 
-    <!-- Single Clean View Popover (Group / Sort / Host / Display) -->
-    {#if viewMenuOpen}
+    <!-- Row 3: Direct, Unmistakable Group + Sort Bar -->
+    <div class="flex items-center gap-1 text-[11px]">
+      <select
+        value={groupBy}
+        onchange={(e) =>
+          updateView({ groupBy: (e.currentTarget as HTMLSelectElement).value as GroupByDial })}
+        class="min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-200 focus:border-indigo-500 focus:outline-none"
+        title="Group sessions by"
+      >
+        <option value="project">Group: Project</option>
+        <option value="agent">Group: Agent</option>
+        <option value="updated">Group: Date</option>
+        <option value="status">Group: Status</option>
+        <option value="none">Group: Flat</option>
+      </select>
+
+      <select
+        value={orderBy}
+        onchange={(e) =>
+          updateView({ orderBy: (e.currentTarget as HTMLSelectElement).value as OrderByDial })}
+        class="min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-200 focus:border-indigo-500 focus:outline-none"
+        title="Sort sessions by"
+      >
+        <option value="updated">Sort: Updated</option>
+        <option value="created">Sort: Created</option>
+        <option value="status">Sort: Status</option>
+        <option value="agent">Sort: Agent</option>
+        <option value="project">Sort: Project</option>
+        <option value="title">Sort: Title</option>
+      </select>
+
+      <button
+        type="button"
+        class="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+        onclick={() => updateView({ orderDirection: orderDirection === 'desc' ? 'asc' : 'desc' })}
+        title={orderDirection === 'desc' ? 'Descending (newest first)' : 'Ascending (oldest / A–Z)'}
+      >
+        {orderDirection === 'desc' ? '↓' : '↑'}
+      </button>
+
+      <button
+        type="button"
+        class="rounded border px-1.5 py-1 text-[11px] transition {optionsOpen
+          ? 'border-indigo-500/70 bg-indigo-950/50 text-indigo-200'
+          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'}"
+        onclick={(e) => {
+          e.stopPropagation();
+          optionsOpen = !optionsOpen;
+        }}
+        title="Display options (Archived, Bots, Compact, Refresh)"
+      >
+        ⚙
+      </button>
+    </div>
+
+    <!-- Compact Display Options Popover -->
+    {#if optionsOpen}
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
-        class="absolute left-2.5 right-2.5 top-12 z-40 space-y-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs shadow-2xl"
+        class="absolute right-2.5 top-[106px] z-40 w-56 space-y-2 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs shadow-2xl"
         onclick={(e) => e.stopPropagation()}
       >
-        <!-- Group by -->
-        <div class="space-y-1">
-          <div class="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-            Group by
-          </div>
-          <div class="grid grid-cols-4 gap-1">
-            {#each [
-              { id: 'project', label: 'Project' },
-              { id: 'agent', label: 'Agent' },
-              { id: 'updated', label: 'Date' },
-              { id: 'none', label: 'Flat' },
-            ] as opt}
-              <button
-                type="button"
-                class="rounded py-1 text-[11px] transition {groupBy === opt.id
-                  ? 'bg-indigo-600 font-medium text-white'
-                  : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'}"
-                onclick={() => updateView({ groupBy: opt.id as GroupByDial })}
-              >
-                {opt.label}
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        <!-- Sort by -->
-        <div class="space-y-1">
-          <div class="flex items-center justify-between">
-            <span class="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-              Sort by
-            </span>
-            <button
-              type="button"
-              class="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
-              onclick={() =>
-                updateView({ orderDirection: orderDirection === 'desc' ? 'asc' : 'desc' })}
-            >
-              {orderDirection === 'desc' ? 'Newest / Z→A ↓' : 'Oldest / A→Z ↑'}
-            </button>
-          </div>
-          <div class="grid grid-cols-3 gap-1">
-            {#each [
-              { id: 'updated', label: 'Updated' },
-              { id: 'created', label: 'Created' },
-              { id: 'title', label: 'Title' },
-            ] as opt}
-              <button
-                type="button"
-                class="rounded py-1 text-[11px] transition {orderBy === opt.id
-                  ? 'bg-indigo-600 font-medium text-white'
-                  : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'}"
-                onclick={() => updateView({ orderBy: opt.id as OrderByDial })}
-              >
-                {opt.label}
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        <!-- Host scope -->
-        {#if hosts.length > 1}
-          <div class="space-y-1">
-            <div class="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-              Host
-            </div>
-            <div class="flex flex-wrap gap-1">
-              <button
-                type="button"
-                class="rounded px-2 py-0.5 text-[11px] transition {hostFilter === null
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'}"
-                onclick={() => onHostFilterChange(null)}
-              >
-                All
-              </button>
-              {#each hosts as h}
-                <button
-                  type="button"
-                  class="rounded px-2 py-0.5 text-[11px] transition {hostFilter === h.id
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'}"
-                  onclick={() => {
-                    onHostFilterChange(hostFilter === h.id ? null : h.id);
-                    if (agentFilter && !agents.some((a) => a.id === agentFilter && a.hostId === h.id)) {
-                      agentFilter = null;
-                    }
-                  }}
-                >
-                  {h.name}
-                </button>
-              {/each}
-            </div>
-          </div>
-        {/if}
-
-        <!-- Display Toggles -->
-        <div class="space-y-1.5 border-t border-zinc-800/80 pt-2 text-[11px] text-zinc-300">
-          <label class="flex cursor-pointer items-center justify-between">
-            <span>Compact 1-line rows</span>
-            <input
-              type="checkbox"
-              checked={density === 'compact'}
-              onchange={(e) =>
-                updateView({
-                  density: (e.currentTarget as HTMLInputElement).checked
-                    ? 'compact'
-                    : 'comfortable',
-                })}
-              class="accent-indigo-500"
-            />
-          </label>
-          <label class="flex cursor-pointer items-center justify-between">
-            <span>Show archived</span>
-            <input type="checkbox" bind:checked={showArchived} class="accent-indigo-500" />
-          </label>
-          <label class="flex cursor-pointer items-center justify-between">
-            <span>Show bot / cron sessions</span>
-            <input
-              type="checkbox"
-              checked={!hideAutomated}
-              onchange={(e) => (hideAutomated = !(e.currentTarget as HTMLInputElement).checked)}
-              class="accent-indigo-500"
-            />
-          </label>
-        </div>
-
-        <div class="flex items-center justify-between border-t border-zinc-800/80 pt-2">
+        <label class="flex cursor-pointer items-center justify-between text-[11px] text-zinc-300">
+          <span>Compact 1-line rows</span>
+          <input
+            type="checkbox"
+            checked={density === 'compact'}
+            onchange={(e) =>
+              updateView({
+                density: (e.currentTarget as HTMLInputElement).checked ? 'compact' : 'comfortable',
+              })}
+            class="accent-indigo-500"
+          />
+        </label>
+        <label class="flex cursor-pointer items-center justify-between text-[11px] text-zinc-300">
+          <span>Show archived</span>
+          <input type="checkbox" bind:checked={showArchived} class="accent-indigo-500" />
+        </label>
+        <label class="flex cursor-pointer items-center justify-between text-[11px] text-zinc-300">
+          <span>Show bot / cron sessions</span>
+          <input
+            type="checkbox"
+            checked={!hideAutomated}
+            onchange={(e) => (hideAutomated = !(e.currentTarget as HTMLInputElement).checked)}
+            class="accent-indigo-500"
+          />
+        </label>
+        <div class="border-t border-zinc-800/80 pt-2">
           <button
             type="button"
-            class="text-[11px] text-zinc-400 hover:text-zinc-200"
+            class="w-full rounded bg-zinc-900 px-2 py-1 text-left text-[11px] text-zinc-300 hover:bg-zinc-800"
             onclick={() => {
               onRefresh();
-              viewMenuOpen = false;
+              optionsOpen = false;
             }}
           >
             ↻ Refresh all hosts
           </button>
-          {#if hasCustomView}
-            <button
-              type="button"
-              class="text-[11px] text-indigo-400 hover:text-indigo-300"
-              onclick={() => {
-                onHostFilterChange(null);
-                showArchived = false;
-                hideAutomated = true;
-                updateView({
-                  groupBy: 'project',
-                  orderBy: 'updated',
-                  orderDirection: 'desc',
-                });
-              }}
-            >
-              Reset defaults
-            </button>
-          {/if}
         </div>
       </div>
     {/if}
@@ -603,7 +577,7 @@
     </div>
   {/if}
 
-  <!-- 4-Zone Scrollable Session List -->
+  <!-- Hermes-Style Scrollable Tree -->
   <div class="flex-1 overflow-y-auto px-2 py-2">
     {#if loading && sessions.length === 0}
       <div class="space-y-1.5 p-1">
@@ -611,31 +585,9 @@
           <div class="h-10 animate-pulse rounded-md bg-zinc-900/70"></div>
         {/each}
       </div>
-    {:else if filtered.length === 0}
-      <div class="rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-4 text-center text-xs text-zinc-400">
-        <p class="font-medium text-zinc-300">No matching sessions</p>
-        <p class="mt-1 text-[11px] text-zinc-500">
-          {sessions.length > 0
-            ? 'Clear search or switch back to All agents.'
-            : 'Click + New to start a session.'}
-        </p>
-        {#if search || agentFilter || hostFilter}
-          <button
-            type="button"
-            class="mt-2 rounded bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
-            onclick={() => {
-              search = '';
-              agentFilter = null;
-              onHostFilterChange(null);
-            }}
-          >
-            Show all
-          </button>
-        {/if}
-      </div>
     {:else}
       <div class="space-y-3.5">
-        <!-- ZONE 1: Active / Needs Attention (auto-hides when empty) -->
+        <!-- ZONE 1: ACTIVE / NEEDS ATTENTION -->
         {#if activeSessions.length > 0}
           <div>
             <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-400/90">
@@ -650,7 +602,7 @@
           </div>
         {/if}
 
-        <!-- ZONE 2: Pinned (always at top) -->
+        <!-- ZONE 2: PINNED -->
         {#if pinnedSessions.length > 0}
           <div>
             <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
@@ -665,64 +617,145 @@
           </div>
         {/if}
 
-        <!-- ZONE 3 & 4: Workspace Groups + Quiet History Shelf -->
-        {#each groups as group (group.key)}
-          {@const visible = visibleSlice(group.key, group.sessions)}
-          {@const hiddenCount = group.sessions.length - visible.length}
-          <div>
-            {#if groupBy !== 'none'}
-              <div class="group/hdr mb-0.5 flex items-center justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900/60">
-                <button
-                  type="button"
-                  class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-200"
-                  onclick={() => toggleGroup(group.key)}
-                >
-                  <span class="text-[9px] text-zinc-500">
-                    {collapsedGroups[group.key] ? '▸' : '▾'}
-                  </span>
-                  <span class="truncate">{group.label}</span>
-                  <span class="font-mono text-[10px] font-normal text-zinc-600">
-                    {group.sessions.length}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  class="hidden rounded px-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 group-hover/hdr:block"
-                  title="New session in {group.label}"
-                  onclick={() => quickNewForGroup(group.key, group.sessions[0])}
-                >
-                  +
-                </button>
-              </div>
+        <!-- ZONE 3: PROJECTS / AGENTS / DATES / FLAT -->
+        <div>
+          {#if groupBy === 'project'}
+            <div class="mb-1.5 flex items-center justify-between px-1.5">
+              <span class="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Projects
+              </span>
+              <button
+                type="button"
+                class="rounded px-1.5 py-0.5 text-[10.5px] text-indigo-400 hover:bg-zinc-900 hover:text-indigo-300"
+                onclick={() => {
+                  addingProject = !addingProject;
+                  projectError = null;
+                }}
+              >
+                {addingProject ? 'Cancel' : '+ Add project'}
+              </button>
+            </div>
+
+            {#if addingProject}
+              <form
+                class="mb-2.5 space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs"
+                onsubmit={submitAddProject}
+              >
+                <!-- svelte-ignore a11y_autofocus -->
+                <input
+                  autofocus
+                  bind:value={newProjectPath}
+                  type="text"
+                  placeholder="Folder path (e.g. C:\dev\MyProject)"
+                  class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                />
+                <input
+                  bind:value={newProjectName}
+                  type="text"
+                  placeholder="Display name (optional)"
+                  class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                />
+                {#if projectError}
+                  <p class="text-[10.5px] text-red-400">{projectError}</p>
+                {/if}
+                <div class="flex justify-end gap-1.5 pt-0.5">
+                  <button
+                    type="submit"
+                    disabled={savingProject}
+                    class="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    {savingProject ? 'Adding…' : 'Add Project'}
+                  </button>
+                </div>
+              </form>
             {/if}
+          {/if}
 
-            {#if !collapsedGroups[group.key]}
-              <div class="space-y-0.5">
-                {#each visible as s (sessionKey(s))}
-                  {@render sessionRow(s, true)}
-                {/each}
-              </div>
-
-              {#if hiddenCount > 0}
+          {#if groups.length === 0 && filtered.length === 0}
+            <div class="rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-4 text-center text-xs text-zinc-400">
+              <p class="font-medium text-zinc-300">No matching sessions</p>
+              {#if search || agentFilter || hostFilter}
                 <button
                   type="button"
-                  class="mt-1 w-full rounded px-2 py-1 text-left text-[11px] text-zinc-500 hover:bg-zinc-900/60 hover:text-zinc-300"
-                  onclick={() => expandGroupAll(group.key)}
+                  class="mt-2 rounded bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                  onclick={() => {
+                    search = '';
+                    agentFilter = null;
+                    onHostFilterChange(null);
+                  }}
                 >
-                  Show {hiddenCount} older…
-                </button>
-              {:else if expandedGroups[group.key] && group.sessions.length > GROUP_PREVIEW_LIMIT && !search.trim()}
-                <button
-                  type="button"
-                  class="mt-1 w-full rounded px-2 py-1 text-left text-[11px] text-zinc-500 hover:bg-zinc-900/60 hover:text-zinc-300"
-                  onclick={() => expandGroupAll(group.key)}
-                >
-                  Show less
+                  Show all
                 </button>
               {/if}
-            {/if}
-          </div>
-        {/each}
+            </div>
+          {:else}
+            <div class="space-y-2.5">
+              {#each groups as group (group.key)}
+                {@const visible = visibleSlice(group.key, group.sessions)}
+                {@const hiddenCount = group.sessions.length - visible.length}
+                <div>
+                  {#if groupBy !== 'none'}
+                    <div class="group/hdr mb-0.5 flex items-center justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900/70">
+                      <button
+                        type="button"
+                        class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-semibold text-zinc-300 hover:text-white"
+                        onclick={() => toggleGroup(group.key)}
+                      >
+                        <span class="text-[9px] text-zinc-500">
+                          {collapsedGroups[group.key] ? '▸' : '▾'}
+                        </span>
+                        <span class="truncate">{group.label}</span>
+                        <span class="font-mono text-[10px] font-normal text-zinc-600">
+                          {group.sessions.length}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        class="hidden rounded px-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 group-hover/hdr:block"
+                        title="New session in {group.label}"
+                        onclick={() => quickNewForGroup(group.label, group.sessions[0])}
+                      >
+                        +
+                      </button>
+                    </div>
+                  {/if}
+
+                  {#if !collapsedGroups[group.key]}
+                    {#if visible.length === 0}
+                      <div class="pl-5 py-1 text-[11px] text-zinc-600">
+                        No sessions yet — hover header and click +
+                      </div>
+                    {:else}
+                      <div class="space-y-0.5">
+                        {#each visible as s (sessionKey(s))}
+                          {@render sessionRow(s, true)}
+                        {/each}
+                      </div>
+                    {/if}
+
+                    {#if hiddenCount > 0}
+                      <button
+                        type="button"
+                        class="mt-0.5 w-full rounded px-2 py-1 text-left text-[11px] text-zinc-500 hover:bg-zinc-900/60 hover:text-zinc-300"
+                        onclick={() => expandGroupAll(group.key)}
+                      >
+                        Show {hiddenCount} older…
+                      </button>
+                    {:else if expandedGroups[group.key] && group.sessions.length > GROUP_PREVIEW_LIMIT && !search.trim()}
+                      <button
+                        type="button"
+                        class="mt-0.5 w-full rounded px-2 py-1 text-left text-[11px] text-zinc-500 hover:bg-zinc-900/60 hover:text-zinc-300"
+                        onclick={() => expandGroupAll(group.key)}
+                      >
+                        Show less
+                      </button>
+                    {/if}
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
     {/if}
   </div>
