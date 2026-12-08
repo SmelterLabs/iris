@@ -13,6 +13,7 @@
   import type {
     ActiveRunState,
     ChatAttachment,
+    FavoriteModel,
     ModelOptionsResponse,
     PersistedMessage,
     RunUsage,
@@ -48,6 +49,8 @@
       reasoningEffort?: string;
     }) => Promise<void>;
     onRefreshModels: () => void;
+    favoriteModels: FavoriteModel[];
+    onToggleFavoriteModel: (fav: FavoriteModel) => Promise<void>;
     onNewSession: () => void;
     onForkSession: () => Promise<void>;
     onRenameSession: (title: string) => Promise<void>;
@@ -75,6 +78,8 @@
     onDismissRun,
     onSelectModel,
     onRefreshModels,
+    favoriteModels,
+    onToggleFavoriteModel,
     onNewSession,
     onForkSession,
     onRenameSession,
@@ -88,6 +93,7 @@
   let modelPickerOpen = $state(false);
   let savingModel = $state(false);
   let modelError = $state<string | null>(null);
+  let modelTriggerEl = $state<HTMLButtonElement | null>(null);
 
   let sending = $state(false);
   let steering = $state(false);
@@ -436,6 +442,22 @@
     }
   }
 
+  async function handleToggleFavorite(fav: FavoriteModel) {
+    modelError = null;
+    try {
+      await onToggleFavoriteModel(fav);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      modelError = `Could not save favorites: ${reason}`;
+    }
+  }
+
+  function closeModelPicker(restoreFocus: boolean) {
+    modelPickerOpen = false;
+    modelError = null;
+    if (restoreFocus) textareaEl?.focus();
+  }
+
   function handleComposerKeydown(e: KeyboardEvent) {
     if (showSlashPalette && slashItems.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -524,17 +546,6 @@
             {session.gitBranch}
           </span>
         {/if}
-
-        <!-- Interactive Per-Session Model Picker Trigger -->
-        <button
-          type="button"
-          class="inline-flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900/90 px-2 py-0.5 font-mono text-[10.5px] text-zinc-200 transition hover:border-indigo-500/60 hover:text-white"
-          onclick={() => (modelPickerOpen = true)}
-          title="Change model or reasoning effort for this session (/model)"
-        >
-          <span>{formatModelBadge(activeRun?.servedModel ?? session.model) ?? 'Default model'}</span>
-          <span class="text-[9px] text-zinc-500">▾</span>
-        </button>
       </div>
     </div>
 
@@ -952,7 +963,24 @@
             >
               + Attach
             </button>
-            <span class="hidden text-[10px] text-zinc-500 sm:inline">
+
+            <!-- Per-session model picker trigger; the popover opens upward from here -->
+            <button
+              bind:this={modelTriggerEl}
+              type="button"
+              class="inline-flex max-w-[220px] items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition {modelPickerOpen
+                ? 'border-indigo-500/70 bg-zinc-900 text-white'
+                : 'border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:border-indigo-500/60 hover:text-white'}"
+              onclick={() => (modelPickerOpen ? closeModelPicker(false) : (modelPickerOpen = true))}
+              aria-haspopup="dialog"
+              aria-expanded={modelPickerOpen}
+              aria-label="Session model: {activeRun?.servedModel ?? session.model ?? 'default'}. Change model"
+              title="Change model or reasoning effort for this session (/model)"
+            >
+              <span class="truncate">{formatModelBadge(activeRun?.servedModel ?? session.model) ?? 'Default model'}</span>
+              <span class="shrink-0 text-[9px] text-zinc-500">{modelPickerOpen ? '▾' : '▴'}</span>
+            </button>
+            <span class="hidden text-[10px] text-zinc-500 md:inline">
               /skills · /model · /fork · /stop
             </span>
           </div>
@@ -996,16 +1024,16 @@
 
 <ModelPickerPopover
   open={modelPickerOpen}
+  anchor={modelTriggerEl}
   currentModel={activeRun?.servedModel ?? session.model}
   currentProvider={activeRun?.servedProvider ?? session.provider}
   options={modelOptions}
+  favorites={favoriteModels}
   loading={loadingModelOptions}
   saving={savingModel}
   error={modelError}
-  onClose={() => {
-    modelPickerOpen = false;
-    modelError = null;
-  }}
+  onClose={closeModelPicker}
   onRefresh={onRefreshModels}
+  onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
   onSelect={handleModelSelection}
 />

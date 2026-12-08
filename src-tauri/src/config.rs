@@ -60,11 +60,21 @@ pub struct ProjectConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct FavoriteModel {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct UiPreferences {
     pub group_by: String,
     pub order_by: String,
     pub order_direction: String,
     pub density: String,
+    /// Models starred in the model picker (non-secret UI state).
+    #[serde(default)]
+    pub favorite_models: Vec<FavoriteModel>,
 }
 
 impl Default for UiPreferences {
@@ -74,6 +84,7 @@ impl Default for UiPreferences {
             order_by: "updated".to_string(),
             order_direction: "desc".to_string(),
             density: "comfortable".to_string(),
+            favorite_models: Vec::new(),
         }
     }
 }
@@ -218,6 +229,33 @@ mod tests {
         assert_eq!(cfg.version, 1);
         assert_eq!(cfg.hosts.len(), 1);
         assert_eq!(cfg.agents.len(), 1);
+    }
+
+    #[test]
+    fn favorite_models_round_trip_through_config_file() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.favorite_models = vec![FavoriteModel {
+            provider: "provider-alpha".to_string(),
+            model: "alpha-large".to_string(),
+        }];
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"favoriteModels\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui.favorite_models, cfg.ui.favorite_models);
+    }
+
+    #[test]
+    fn ui_preferences_without_favorites_still_parse() {
+        let ui: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"title","orderDirection":"asc","density":"compact"}"#,
+        )
+        .expect("parse ui preferences");
+        assert_eq!(ui.group_by, "agent");
+        assert!(ui.favorite_models.is_empty());
     }
 
     #[test]
