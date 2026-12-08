@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyProjectOrder,
+  buildCreateSessionRequest,
   collectUniqueProjects,
+  deriveSessionProject,
   filterSessions,
   formatModelBadge,
   formatRelativeTime,
+  getProjectBadgeInfo,
   isWritableApiSession,
+  moveItem,
   organizeSessions,
+  reorderProjectKeys,
+  resolveProjectPathForSession,
 } from './sessions';
-import type { SessionSummary } from './types';
+import type { AgentConfig, ProjectConfig, SessionSummary } from './types';
 
 function makeSession(overrides: Partial<SessionSummary>): SessionSummary {
   return {
@@ -141,5 +148,226 @@ describe('filterSessions and formatting helpers', () => {
     expect(isWritableApiSession({ source: 'bot_room' })).toBe(true);
     expect(isWritableApiSession({ source: 'local' })).toBe(false);
     expect(isWritableApiSession({ source: 'telegram' })).toBe(false);
+  });
+});
+
+describe('new session cwd resolution and inferred project badges', () => {
+  const projects: ProjectConfig[] = [
+    { id: 'demo-app', name: 'Demo App', path: '/workspace/demo-app' },
+    { id: 'worker-proj', name: 'Worker Proj', path: '/workspace/worker-proj' },
+  ];
+
+  const agentWithDefault: AgentConfig = {
+    id: 'agent-alpha',
+    hostId: 'host-local',
+    profile: null,
+    name: 'Alpha',
+    color: '#6366f1',
+    defaultProject: '/workspace/worker-proj',
+  };
+
+  const agentWithoutDefault: AgentConfig = {
+    id: 'agent-beta',
+    hostId: 'host-local',
+    profile: 'beta',
+    name: 'Beta',
+    color: '#10b981',
+    defaultProject: null,
+  };
+
+  it('builds create-session request with selected project, agent default, or neither', () => {
+    // 1. Selected project overrides agent default.
+    const withSelected = buildCreateSessionRequest({
+      title: 'Feature work',
+      selectedProjectPath: '/workspace/demo-app',
+      agent: agentWithDefault,
+    });
+    expect(withSelected.cwd).toBe('/workspace/demo-app');
+    expect(withSelected.title).toBe('Feature work');
+
+    // 2. Only agent default available -> falls back to agent.defaultProject.
+    const withAgentDefault = buildCreateSessionRequest({
+      selectedProjectPath: '',
+      customCwd: '',
+      agent: agentWithDefault,
+    });
+    expect(withAgentDefault.cwd).toBe('/workspace/worker-proj');
+
+    // 3. Neither selected project nor agent default -> cwd omitted (unassigned).
+    const withNeither = buildCreateSessionRequest({
+      selectedProjectPath: '',
+      customCwd: '',
+      agent: agentWithoutDefault,
+    });
+    expect(withNeither.cwd).toBeUndefined();
+  });
+
+  it('resolves project path from the session currently in view', () => {
+    const recorded = makeSession({ cwd: '/workspace/demo-app', agentId: 'agent-beta' });
+    expect(resolveProjectPathForSession(recorded, projects, [agentWithoutDefault])).toBe(
+      '/workspace/demo-app',
+    );
+
+    const inferred = makeSession({
+      cwd: null,
+      projectName: 'Worker Proj',
+      projectInferred: true,
+      agentId: 'agent-alpha',
+    });
+    expect(resolveProjectPathForSession(inferred, projects, [agentWithDefault])).toBe(
+      '/workspace/worker-proj',
+    );
+
+    const unassigned = makeSession({
+      cwd: null,
+      projectName: 'Unassigned',
+      projectInferred: false,
+      agentId: 'agent-beta',
+    });
+    expect(resolveProjectPathForSession(unassigned, projects, [agentWithoutDefault])).toBeUndefined();
+  });
+
+  it('derives inferred project badge when folderless with agent default and Unassigned without', () => {
+    const withDefault = deriveSessionProject(
+      { cwd: null, gitRepoRoot: null, agentDefaultProject: '/workspace/worker-proj' },
+      projects,
+    );
+    expect(withDefault).toEqual({ projectName: 'Worker Proj', projectInferred: true });
+
+    const inferredBadge = getProjectBadgeInfo({
+      projectName: withDefault.projectName,
+      projectInferred: withDefault.projectInferred,
+      cwd: null,
+    });
+    expect(inferredBadge.inferred).toBe(true);
+    expect(inferredBadge.label).toBe('Worker Proj (inferred)');
+    expect(inferredBadge.tooltip).toContain('Inferred');
+
+    const withoutDefault = deriveSessionProject(
+      { cwd: null, gitRepoRoot: null, agentDefaultProject: null },
+      projects,
+    );
+    expect(withoutDefault).toEqual({ projectName: 'Unassigned', projectInferred: false });
+
+    const unassignedBadge = getProjectBadgeInfo({
+      projectName: withoutDefault.projectName,
+      projectInferred: withoutDefault.projectInferred,
+      cwd: null,
+    });
+    expect(unassignedBadge.inferred).toBe(false);
+    expect(unassignedBadge.label).toBe('Unassigned');
+
+    // Inferred sessions group under their inferred project rather than Unassigned.
+    const grouped = organizeSessions(
+      [
+        makeSession({
+          id: 'inferred-1',
+          cwd: null,
+          projectName: 'Worker Proj',
+          projectInferred: true,
+        }),
+        makeSession({
+          id: 'unassigned-1',
+          cwd: null,
+          projectName: 'Unassigned',
+          projectInferred: false,
+        }),
+      ],
+      { groupBy: 'project', orderBy: 'updated', direction: 'desc', nowSec: 1_700_500_000 },
+    );
+    expect(grouped.map((g) => g.label)).toEqual(['Worker Proj', 'Unassigned']);
+    expect(grouped[0].sessions[0].projectInferred).toBe(true);
+  });
+});
+
+describe('custom project order', () => {
+  // Automatic order as produced by organizeSessions, with the fixed Unassigned group last.
+  const auto = ['gamma', 'alpha', 'beta', 'unassigned'].map((key) => ({ key }));
+  const keys = (groups: { key: string }[]) => groups.map((g) => g.key);
+
+  it('applies the saved order to project groups', () => {
+    expect(keys(applyProjectOrder(auto, ['beta', 'gamma', 'alpha']))).toEqual([
+      'beta',
+      'gamma',
+      'alpha',
+      'unassigned',
+    ]);
+  });
+
+  it('appends projects missing from the saved order in automatic order', () => {
+    expect(keys(applyProjectOrder(auto, ['beta']))).toEqual([
+      'beta',
+      'gamma',
+      'alpha',
+      'unassigned',
+    ]);
+  });
+
+  it('ignores stale and duplicate saved keys without creating empty groups', () => {
+    const result = applyProjectOrder(auto, ['removed-project', 'alpha', 'alpha', 'gone']);
+    expect(keys(result)).toEqual(['alpha', 'gamma', 'beta', 'unassigned']);
+    expect(result).toHaveLength(auto.length);
+  });
+
+  it('keeps the Unassigned group in its fixed position even if it is in the saved list', () => {
+    expect(keys(applyProjectOrder(auto, ['unassigned', 'beta']))).toEqual([
+      'beta',
+      'gamma',
+      'alpha',
+      'unassigned',
+    ]);
+  });
+
+  it('returns the automatic order when the saved order is reset to empty', () => {
+    expect(applyProjectOrder(auto, [])).toBe(auto);
+  });
+
+  it('keeps sessions inside a moved group in their existing order', () => {
+    const now = 1_700_500_000;
+    const groups = organizeSessions(
+      [
+        makeSession({ id: 'a1', projectName: 'Alpha', updatedAt: now - 10 }),
+        makeSession({ id: 'a2', projectName: 'Alpha', updatedAt: now - 20 }),
+        makeSession({ id: 'b1', projectName: 'Beta', updatedAt: now - 5 }),
+      ],
+      { groupBy: 'project', orderBy: 'updated', direction: 'desc', nowSec: now },
+    );
+    expect(groups.map((g) => g.label)).toEqual(['Beta', 'Alpha']);
+    const reordered = applyProjectOrder(groups, ['alpha', 'beta']);
+    expect(reordered.map((g) => g.label)).toEqual(['Alpha', 'Beta']);
+    expect(reordered[0].sessions.map((s) => s.id)).toEqual(['a1', 'a2']);
+  });
+
+  it('moves a key up and down and clamps at the boundaries', () => {
+    const list = ['a', 'b', 'c'];
+    expect(moveItem(list, 1, 0)).toEqual(['b', 'a', 'c']);
+    expect(moveItem(list, 1, 2)).toEqual(['a', 'c', 'b']);
+    expect(moveItem(list, 0, -1)).toEqual(['a', 'b', 'c']);
+    expect(moveItem(list, 2, 3)).toEqual(['a', 'b', 'c']);
+    expect(moveItem(list, 5, 0)).toEqual(['a', 'b', 'c']);
+    expect(list).toEqual(['a', 'b', 'c']);
+  });
+
+  it('builds the saved order from the visible order after a move', () => {
+    expect(reorderProjectKeys([], ['a', 'b', 'c'], 'c', 0)).toEqual(['c', 'a', 'b']);
+    expect(reorderProjectKeys(['c', 'a', 'b'], ['c', 'a', 'b'], 'c', 1)).toEqual(['a', 'c', 'b']);
+    // Boundary moves leave the order unchanged.
+    expect(reorderProjectKeys([], ['a', 'b', 'c'], 'a', -1)).toEqual(['a', 'b', 'c']);
+    expect(reorderProjectKeys([], ['a', 'b', 'c'], 'c', 3)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('keeps saved keys that are not currently visible next to their saved neighbour', () => {
+    // 'b' is saved but has no visible group right now; 'd' is a new project.
+    expect(reorderProjectKeys(['a', 'b', 'c'], ['a', 'c', 'd'], 'd', 0)).toEqual([
+      'd',
+      'a',
+      'b',
+      'c',
+    ]);
+    expect(reorderProjectKeys(['b', 'a'], ['a', 'c'], 'c', 0)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('leaves the saved order alone when the moved key is not visible', () => {
+    expect(reorderProjectKeys(['a', 'b'], ['a', 'b'], 'missing', 0)).toEqual(['a', 'b']);
   });
 });

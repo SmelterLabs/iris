@@ -4,9 +4,13 @@ Optional companion plugin for **Hermes Agent** gateways (`:8642`).
 
 ## Why It Exists
 
-Hermes's SQLite `sessions` table already records each session's working directory (`cwd`), `git_branch`, `git_repo_root`, `billing_provider`, and `last_activity_at`, but stock `GET /api/sessions` omits those fields. Installing this plugin surfaces them in the `:8642` JSON payload so Iris can group and sort multi-project sessions accurately without maintaining a Hermes core fork.
+Hermes's SQLite `sessions` table already stores each session's working directory (`cwd`), `git_branch`, `git_repo_root`, `billing_provider`, and `last_activity_at`, but stock `:8642` has two gaps:
+1. `GET /api/sessions` omits those columns from its JSON payload.
+2. `POST /api/sessions` ignores any `cwd` supplied in the request body, leaving newly created API sessions with `cwd = NULL` until a terminal tool runs.
 
-Iris works without this plugin installed (falling back to each agent's configured default project folder).
+Installing this plugin surfaces those fields on read and persists an optional `cwd` on `POST /api/sessions`, without maintaining a Hermes core fork.
+
+Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured.
 
 ## Installation
 

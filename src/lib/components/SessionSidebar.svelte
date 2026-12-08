@@ -1,9 +1,14 @@
 <script lang="ts">
+  import { onDestroy, tick } from 'svelte';
   import {
+    applyProjectOrder,
     filterSessions,
     formatModelBadge,
     formatRelativeTime,
+    getProjectBadgeInfo,
+    isReorderableProjectKey,
     organizeSessions,
+    reorderProjectKeys,
   } from '../sessions';
   import type {
     AgentConfig,
@@ -30,6 +35,7 @@
     orderBy: OrderByDial;
     orderDirection: OrderDirection;
     density: SessionDensity;
+    projectOrder: string[];
     searchInput?: HTMLInputElement | null;
     onSelectSession: (session: SessionSummary) => void;
     onNewSession: (preset?: { agentId?: string; projectPath?: string }) => void;
@@ -42,6 +48,7 @@
       orderDirection: OrderDirection;
       density: SessionDensity;
     }) => void;
+    onProjectOrderChange: (order: string[]) => void;
     onPinToggle: (session: SessionSummary) => Promise<void>;
     onRename: (session: SessionSummary, title: string) => Promise<void>;
     onFork: (session: SessionSummary) => Promise<void>;
@@ -62,6 +69,7 @@
     orderBy,
     orderDirection,
     density,
+    projectOrder,
     searchInput = $bindable(null),
     onSelectSession,
     onNewSession,
@@ -69,6 +77,7 @@
     onRefresh,
     onHostFilterChange,
     onDialsChange,
+    onProjectOrderChange,
     onPinToggle,
     onRename,
     onFork,
@@ -129,7 +138,20 @@
     filtered.filter((s) => !activeKeys.has(sessionKey(s)) && !pinnedKeys.has(sessionKey(s))),
   );
 
-  const groups = $derived.by(() => {
+  // Project groups can be reordered only on the full, unfiltered project view: a search
+  // or agent filter shows a partial list, so a drag there would save a misleading order.
+  const reorderEnabled = $derived(groupBy === 'project' && !search.trim() && !agentFilter);
+
+  const groups = $derived(
+    groupBy === 'project' ? applyProjectOrder(automaticGroups(), projectOrder) : automaticGroups(),
+  );
+
+  // Keys of the project groups that can be moved, in displayed order (excludes Unassigned).
+  const reorderableKeys = $derived(
+    reorderEnabled ? groups.map((g) => g.key).filter(isReorderableProjectKey) : [],
+  );
+
+  function automaticGroups() {
     const base = organizeSessions(remainingSessions, {
       groupBy,
       orderBy,
@@ -157,7 +179,190 @@
       }
     }
     return base;
-  });
+  }
+
+  // ---- Drag-to-reorder project groups (pointer events; no HTML5 drag and drop) ----
+
+  const DRAG_THRESHOLD_PX = 5;
+  const AUTOSCROLL_EDGE_PX = 44;
+  const AUTOSCROLL_MAX_STEP_PX = 16;
+
+  let scrollEl: HTMLDivElement | null = null;
+  // `slot` is the insertion position among reorderableKeys (0 = before the first group,
+  // reorderableKeys.length = after the last one).
+  let drag = $state<{ key: string; slot: number } | null>(null);
+  let reorderAnnouncement = $state('');
+  let endActiveDrag: (() => void) | null = null;
+
+  function commitMove(key: string, label: string, toIndex: number): boolean {
+    const keys = reorderableKeys;
+    const from = keys.indexOf(key);
+    if (from < 0 || toIndex < 0 || toIndex >= keys.length || toIndex === from) return false;
+    onProjectOrderChange(reorderProjectKeys(projectOrder, keys, key, toIndex));
+    reorderAnnouncement = `${label} moved to position ${toIndex + 1} of ${keys.length}.`;
+    return true;
+  }
+
+  function resetProjectOrder() {
+    onProjectOrderChange([]);
+    reorderAnnouncement = 'Project order reset to automatic.';
+  }
+
+  // Swallow the click that follows a drag so the header does not expand or collapse.
+  function swallowClickUntilRelease(alreadyReleased: boolean) {
+    const swallow = (ev: MouseEvent) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    };
+    window.addEventListener('click', swallow, true);
+    const stop = () => {
+      window.removeEventListener('pointerup', stop, true);
+      window.removeEventListener('pointercancel', stop, true);
+      // The click (if any) is dispatched right after pointerup, before this timer runs.
+      setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+    };
+    if (alreadyReleased) {
+      stop();
+    } else {
+      window.addEventListener('pointerup', stop, true);
+      window.addEventListener('pointercancel', stop, true);
+    }
+  }
+
+  function handleHeaderPointerDown(e: PointerEvent, key: string, label: string) {
+    if (!reorderEnabled || e.button !== 0 || !isReorderableProjectKey(key)) return;
+    if ((e.target as HTMLElement).closest('[data-no-drag]')) return;
+
+    endActiveDrag?.();
+
+    const headerEl = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let pointerY = startY;
+    let active = false;
+    let frame = 0;
+
+    const updateSlot = () => {
+      if (!scrollEl || !drag) return;
+      let slot = 0;
+      for (const el of scrollEl.querySelectorAll<HTMLElement>('[data-reorder-group]')) {
+        const rect = el.getBoundingClientRect();
+        if (pointerY > rect.top + rect.height / 2) slot += 1;
+      }
+      if (slot !== drag.slot) drag = { key, slot };
+    };
+
+    // Runs only while the pointer sits in an edge zone and the list can still scroll.
+    const autoScroll = () => {
+      frame = 0;
+      if (!active || !scrollEl) return;
+      const rect = scrollEl.getBoundingClientRect();
+      const over = Math.max(
+        rect.top + AUTOSCROLL_EDGE_PX - pointerY,
+        pointerY - (rect.bottom - AUTOSCROLL_EDGE_PX),
+      );
+      if (over <= 0) return;
+      const step = Math.min(AUTOSCROLL_MAX_STEP_PX, 2 + over / 3);
+      const before = scrollEl.scrollTop;
+      scrollEl.scrollTop += pointerY < rect.top + AUTOSCROLL_EDGE_PX ? -step : step;
+      if (scrollEl.scrollTop === before) return;
+      updateSlot();
+      frame = requestAnimationFrame(autoScroll);
+    };
+
+    const stopListening = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      window.removeEventListener('keydown', onKeydown, true);
+      window.removeEventListener('blur', onCancel);
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      if (active) {
+        document.body.style.cursor = '';
+        if (headerEl.hasPointerCapture(pointerId)) headerEl.releasePointerCapture(pointerId);
+      }
+      endActiveDrag = null;
+    };
+
+    const finish = (commit: boolean, released: boolean) => {
+      const finished = drag;
+      const wasActive = active;
+      stopListening();
+      active = false;
+      drag = null;
+      if (!wasActive) return;
+      swallowClickUntilRelease(released);
+      if (commit && finished) {
+        const from = reorderableKeys.indexOf(key);
+        commitMove(key, label, finished.slot > from ? finished.slot - 1 : finished.slot);
+      }
+    };
+
+    function onMove(ev: PointerEvent) {
+      if (ev.pointerId !== pointerId) return;
+      pointerY = ev.clientY;
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+        active = true;
+        drag = { key, slot: reorderableKeys.indexOf(key) };
+        document.body.style.cursor = 'grabbing';
+        // Keep receiving moves and the release even when the pointer leaves the window.
+        headerEl.setPointerCapture(pointerId);
+      }
+      ev.preventDefault();
+      updateSlot();
+      if (!frame) frame = requestAnimationFrame(autoScroll);
+    }
+    function onUp(ev: PointerEvent) {
+      if (ev.pointerId === pointerId) finish(true, true);
+    }
+    function onCancel() {
+      finish(false, true);
+    }
+    function onKeydown(ev: KeyboardEvent) {
+      if (ev.key !== 'Escape') return;
+      if (active) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      finish(false, false);
+    }
+
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('keydown', onKeydown, true);
+    window.addEventListener('blur', onCancel);
+    endActiveDrag = () => finish(false, true);
+  }
+
+  async function handleHeaderKeydown(e: KeyboardEvent, key: string, label: string) {
+    if (!reorderEnabled || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    if (!isReorderableProjectKey(key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const from = reorderableKeys.indexOf(key);
+    const to = from + (e.key === 'ArrowUp' ? -1 : 1);
+    if (!commitMove(key, label, to)) {
+      reorderAnnouncement = `${label} is already ${e.key === 'ArrowUp' ? 'first' : 'last'}.`;
+      return;
+    }
+    // Moving the group's DOM node can drop focus; put it back on the same header.
+    await tick();
+    for (const el of scrollEl?.querySelectorAll<HTMLElement>('[data-reorder-toggle]') ?? []) {
+      if (el.dataset.reorderToggle === key) {
+        el.focus();
+        el.scrollIntoView({ block: 'nearest' });
+        break;
+      }
+    }
+  }
+
+  onDestroy(() => endActiveDrag?.());
 
   function sessionKey(s: SessionSummary): string {
     return `${s.agentId}:${s.id}`;
@@ -242,7 +447,13 @@
     const configured = projects.find(
       (p) => p.name.trim().toLowerCase() === groupLabel.trim().toLowerCase(),
     );
-    return configured?.path ?? sample?.cwd ?? undefined;
+    if (configured?.path) return configured.path;
+    if (sample?.cwd) return sample.cwd;
+    if (sample) {
+      const agentDefault = agents.find((a) => a.id === sample.agentId)?.defaultProject?.trim();
+      if (agentDefault) return agentDefault;
+    }
+    return undefined;
   }
 
   function quickNewForGroup(groupLabel: string, sample: SessionSummary | undefined) {
@@ -296,6 +507,7 @@
   {@const key = sessionKey(s)}
   {@const isSelected = selectedSessionKey === key}
   {@const modelBadge = formatModelBadge(s.model)}
+  {@const projectBadge = getProjectBadgeInfo(s)}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -334,6 +546,15 @@
           title={s.title}
         >
           {s.title}
+        </span>
+      {/if}
+
+      {#if density === 'compact' && projectBadge.inferred}
+        <span
+          class="shrink-0 rounded border border-dashed border-zinc-700/80 px-1 text-[9px] italic text-zinc-500 group-hover:hidden"
+          title={projectBadge.tooltip}
+        >
+          inferred
         </span>
       {/if}
 
@@ -382,7 +603,21 @@
         {/if}
 
         {#if !(omitGroupMeta && groupBy === 'project') && s.projectName}
-          <span class="truncate text-zinc-400">{s.projectName}</span>
+          <span
+            class="truncate {projectBadge.inferred ? 'text-zinc-500' : 'text-zinc-400'}"
+            title={projectBadge.tooltip}
+          >
+            {projectBadge.name}
+          </span>
+        {/if}
+
+        {#if projectBadge.inferred}
+          <span
+            class="shrink-0 rounded border border-dashed border-zinc-700/80 px-1 text-[9px] italic text-zinc-500"
+            title={projectBadge.tooltip}
+          >
+            inferred
+          </span>
         {/if}
 
         {#if s.gitBranch}
@@ -400,6 +635,7 @@
 {/snippet}
 
 <aside class="flex w-[320px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950">
+  <div class="sr-only" aria-live="polite">{reorderAnnouncement}</div>
   <!-- Clean Hermes-style Header -->
   <div class="relative space-y-2 border-b border-zinc-800/80 p-2.5">
     <!-- Row 1: Search + New Session -->
@@ -514,6 +750,16 @@
       </button>
     </div>
 
+    {#if projectOrder.length > 0}
+      <button
+        type="button"
+        class="text-[10px] text-zinc-500 underline-offset-2 hover:text-zinc-200 hover:underline"
+        onclick={resetProjectOrder}
+      >
+        Reset project order
+      </button>
+    {/if}
+
     <!-- Compact Display Options Popover -->
     {#if optionsOpen}
       <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -578,7 +824,7 @@
   {/if}
 
   <!-- Hermes-Style Scrollable Tree -->
-  <div class="flex-1 overflow-y-auto px-2 py-2">
+  <div class="flex-1 overflow-y-auto px-2 py-2" bind:this={scrollEl}>
     {#if loading && sessions.length === 0}
       <div class="space-y-1.5 p-1">
         {#each [1, 2, 3, 4, 5, 6] as _}
@@ -693,14 +939,40 @@
               {#each groups as group (group.key)}
                 {@const visible = visibleSlice(group.key, group.sessions)}
                 {@const hiddenCount = group.sessions.length - visible.length}
-                <div>
+                {@const movable = reorderEnabled && isReorderableProjectKey(group.key)}
+                {@const moveIndex = movable ? reorderableKeys.indexOf(group.key) : -1}
+                <div class="relative {drag?.key === group.key ? 'opacity-60' : ''}">
+                  {#if drag && movable && drag.slot === moveIndex}
+                    <div
+                      class="pointer-events-none absolute inset-x-1 -top-1.5 z-10 h-0.5 rounded-full bg-indigo-400"
+                      aria-hidden="true"
+                    ></div>
+                  {/if}
                   {#if groupBy !== 'none'}
-                    <div class="group/hdr mb-0.5 flex items-center justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900/70">
+                    <div
+                      class="group/hdr mb-0.5 flex items-center justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900/70 {movable
+                        ? 'cursor-grab'
+                        : ''}"
+                      data-reorder-group={movable ? group.key : undefined}
+                    >
                       <button
                         type="button"
+                        data-reorder-toggle={group.key}
                         class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-semibold text-zinc-300 hover:text-white"
                         onclick={() => toggleGroup(group.key)}
+                        onpointerdown={(e) => handleHeaderPointerDown(e, group.key, group.label)}
+                        onkeydown={(e) => handleHeaderKeydown(e, group.key, group.label)}
+                        aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                        aria-label={movable
+                          ? `${group.label}, ${collapsedGroups[group.key] ? 'collapsed' : 'expanded'}, ${group.sessions.length} sessions. Alt plus arrow up or arrow down moves this project group.`
+                          : undefined}
                       >
+                        {#if movable}
+                          <span
+                            class="w-3 shrink-0 select-none text-center text-[10px] leading-none tracking-tighter text-zinc-500 opacity-0 group-hover/hdr:opacity-100 group-focus-within/hdr:opacity-100"
+                            aria-hidden="true"
+                          >⋮⋮</span>
+                        {/if}
                         <span class="text-[9px] text-zinc-500">
                           {collapsedGroups[group.key] ? '▸' : '▾'}
                         </span>
@@ -711,6 +983,7 @@
                       </button>
                       <button
                         type="button"
+                        data-no-drag
                         class="hidden rounded px-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 group-hover/hdr:block"
                         title="New session in {group.label}"
                         onclick={() => quickNewForGroup(group.label, group.sessions[0])}
@@ -750,6 +1023,12 @@
                         Show less
                       </button>
                     {/if}
+                  {/if}
+                  {#if drag && movable && drag.slot === reorderableKeys.length && moveIndex === reorderableKeys.length - 1}
+                    <div
+                      class="pointer-events-none absolute inset-x-1 -bottom-1.5 z-10 h-0.5 rounded-full bg-indigo-400"
+                      aria-hidden="true"
+                    ></div>
                   {/if}
                 </div>
               {/each}

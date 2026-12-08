@@ -71,6 +71,8 @@ pub struct NormalizedSession {
     pub agent_name: String,
     pub agent_color: String,
     pub project_name: String,
+    #[serde(default)]
+    pub project_inferred: bool,
     pub cwd: Option<String>,
     pub git_branch: Option<String>,
     pub model: Option<String>,
@@ -627,8 +629,9 @@ impl GatewayClient {
         if let Some(provider) = &body.provider {
             payload.insert("provider".to_string(), Value::String(provider.clone()));
         }
-        if let Some(cwd) = &body.cwd {
-            payload.insert("cwd".to_string(), Value::String(cwd.clone()));
+        let effective_cwd = resolve_create_session_cwd(body.cwd.as_deref(), agent);
+        if let Some(cwd) = effective_cwd {
+            payload.insert("cwd".to_string(), Value::String(cwd));
         }
         if let Some(sp) = &body.system_prompt {
             payload.insert("system_prompt".to_string(), Value::String(sp.clone()));
@@ -1171,18 +1174,38 @@ fn read_local_session_metadata(
     map
 }
 
+fn resolve_create_session_cwd(requested_cwd: Option<&str>, agent: &AgentConfig) -> Option<String> {
+    requested_cwd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            agent
+                .default_project
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(ToString::to_string)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DerivedProject {
+    name: String,
+    inferred: bool,
+}
+
 fn normalize_session(raw: RawSession, agent: &AgentConfig, cfg: &IrisConfig) -> NormalizedSession {
-    // Only use real session cwd/git_repo_root — never silently misfile unassigned sessions
-    // into an unrelated default project folder.
+    // Keep `cwd` strictly to what the gateway / read-only state.db actually recorded.
     let cwd = raw
         .cwd
         .clone()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| raw.git_repo_root.clone().filter(|s| !s.trim().is_empty()));
 
-    let project_name = derive_project_name(
+    let derived = derive_project(
         raw.git_repo_root.as_deref(),
         cwd.as_deref(),
+        agent.default_project.as_deref(),
         cfg,
     );
 
@@ -1220,7 +1243,8 @@ fn normalize_session(raw: RawSession, agent: &AgentConfig, cfg: &IrisConfig) -> 
         agent_id: agent.id.clone(),
         agent_name: agent.name.clone(),
         agent_color: agent.color.clone(),
-        project_name,
+        project_name: derived.name,
+        project_inferred: derived.inferred,
         cwd,
         git_branch: raw.git_branch,
         model: raw.model,
@@ -1235,19 +1259,41 @@ fn normalize_session(raw: RawSession, agent: &AgentConfig, cfg: &IrisConfig) -> 
     }
 }
 
-fn derive_project_name(
+fn derive_project(
     git_repo_root: Option<&str>,
     cwd: Option<&str>,
+    agent_default_project: Option<&str>,
     cfg: &IrisConfig,
-) -> String {
-    let candidate = git_repo_root
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| cwd.filter(|s| !s.trim().is_empty()));
+) -> DerivedProject {
+    let recorded = git_repo_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| cwd.map(str::trim).filter(|s| !s.is_empty()));
 
-    let Some(path_str) = candidate else {
-        return "Unassigned".to_string();
-    };
+    if let Some(path_str) = recorded {
+        return DerivedProject {
+            name: derive_project_name_for_path(path_str, cfg),
+            inferred: false,
+        };
+    }
 
+    if let Some(default_path) = agent_default_project
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return DerivedProject {
+            name: derive_project_name_for_path(default_path, cfg),
+            inferred: true,
+        };
+    }
+
+    DerivedProject {
+        name: "Unassigned".to_string(),
+        inferred: false,
+    }
+}
+
+fn derive_project_name_for_path(path_str: &str, cfg: &IrisConfig) -> String {
     let norm = normalize_path_key(path_str);
     // Match longest configured project root first so nested repos resolve accurately.
     if let Some(project) = cfg
@@ -1529,12 +1575,15 @@ mod tests {
 
         let root_sess = all.sessions.iter().find(|s| s.id == "sess-1").unwrap();
         assert_eq!(root_sess.project_name, "Demo App");
+        assert!(!root_sess.project_inferred);
         assert_eq!(root_sess.git_branch.as_deref(), Some("main"));
         assert!(root_sess.pinned);
 
         let worker_sess = all.sessions.iter().find(|s| s.id == "sess-2").unwrap();
         assert_eq!(worker_sess.title, "Worker preview text");
-        assert_eq!(worker_sess.project_name, "Unassigned");
+        assert_eq!(worker_sess.project_name, "worker-proj");
+        assert!(worker_sess.project_inferred);
+        assert_eq!(worker_sess.cwd, None);
 
         // Skills, models, jobs
         let skills = client.list_skills(&cfg, "agent-root").await.unwrap();
@@ -1637,6 +1686,178 @@ mod tests {
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].event.as_deref(), Some("delta"));
         assert_eq!(frames[0].data, "{\"text\":\"hi\"}");
+    }
+
+    #[test]
+    fn derive_project_handles_recorded_inferred_and_unassigned_sessions() {
+        let cfg = test_config("http://127.0.0.1:8642".to_string());
+
+        // Recorded cwd wins over agent default and is not marked inferred.
+        let recorded = derive_project(
+            None,
+            Some("/workspace/demo-app"),
+            Some("/workspace/other-default"),
+            &cfg,
+        );
+        assert_eq!(
+            recorded,
+            DerivedProject {
+                name: "Demo App".to_string(),
+                inferred: false,
+            }
+        );
+
+        // Folderless session with an agent default matching a configured project is marked inferred.
+        let inferred_configured =
+            derive_project(None, None, Some("/workspace/demo-app"), &cfg);
+        assert_eq!(
+            inferred_configured,
+            DerivedProject {
+                name: "Demo App".to_string(),
+                inferred: true,
+            }
+        );
+
+        // Folderless session with an agent default not in projects uses folder basename and is inferred.
+        let inferred_basename =
+            derive_project(None, None, Some("/workspace/worker-proj"), &cfg);
+        assert_eq!(
+            inferred_basename,
+            DerivedProject {
+                name: "worker-proj".to_string(),
+                inferred: true,
+            }
+        );
+
+        // Folderless session without an agent default stays Unassigned (not inferred).
+        let unassigned = derive_project(None, None, None, &cfg);
+        assert_eq!(
+            unassigned,
+            DerivedProject {
+                name: "Unassigned".to_string(),
+                inferred: false,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn create_session_sends_selected_cwd_or_agent_default_or_omits_when_neither() {
+        use std::sync::Mutex;
+
+        let captured: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = Arc::clone(&captured);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let captured_conn = Arc::clone(&captured_srv);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("{}");
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    captured_conn.lock().unwrap().push(parsed.clone());
+
+                    let cwd_val = parsed.get("cwd").cloned().unwrap_or(Value::Null);
+                    let resp_body = serde_json::json!({
+                        "session": {
+                            "id": "sess-created",
+                            "title": parsed.get("title").cloned().unwrap_or(Value::Null),
+                            "cwd": cwd_val,
+                            "source": "api_server"
+                        }
+                    })
+                    .to_string();
+                    let response = format!(
+                        "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let mut cfg = test_config(format!("http://{addr}"));
+        cfg.agents.push(AgentConfig {
+            id: "agent-nodefault".to_string(),
+            host_id: "host-local".to_string(),
+            profile: None,
+            name: "Delta".to_string(),
+            color: "#ec4899".to_string(),
+            default_project: None,
+        });
+
+        let secrets = Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret-123456"),
+        );
+        let client = GatewayClient::new(secrets);
+
+        // 1. Create with a selected project -> sends selected cwd, overrides agent default.
+        let with_selected = client
+            .create_session(
+                &cfg,
+                "agent-root",
+                &CreateSessionRequest {
+                    title: Some("Selected project".to_string()),
+                    cwd: Some("/workspace/demo-app".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("create with selected project");
+        assert_eq!(with_selected.project_name, "Demo App");
+        assert!(!with_selected.project_inferred);
+        assert_eq!(with_selected.cwd.as_deref(), Some("/workspace/demo-app"));
+
+        // 2. Create with only an agent default -> falls back to agent.default_project.
+        let with_default = client
+            .create_session(
+                &cfg,
+                "agent-worker",
+                &CreateSessionRequest {
+                    title: Some("Agent default".to_string()),
+                    cwd: None,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("create with agent default");
+        assert_eq!(with_default.project_name, "worker-proj");
+        assert!(!with_default.project_inferred);
+        assert_eq!(with_default.cwd.as_deref(), Some("/workspace/worker-proj"));
+
+        // 3. Create with neither selected project nor agent default -> omits cwd, stays Unassigned.
+        let with_neither = client
+            .create_session(
+                &cfg,
+                "agent-nodefault",
+                &CreateSessionRequest {
+                    title: Some("No folder".to_string()),
+                    cwd: None,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("create with neither");
+        assert_eq!(with_neither.project_name, "Unassigned");
+        assert!(!with_neither.project_inferred);
+        assert_eq!(with_neither.cwd, None);
+
+        let sent = captured.lock().unwrap().clone();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0]["cwd"].as_str(), Some("/workspace/demo-app"));
+        assert_eq!(sent[1]["cwd"].as_str(), Some("/workspace/worker-proj"));
+        assert!(sent[2].get("cwd").is_none());
+
+        handle.abort();
     }
 
     /// Read-only live integration smoke test against the user's configured `:8642` gateways.
