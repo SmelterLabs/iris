@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -369,6 +369,10 @@ pub struct GatewayClient {
     http: Client,
     stream_http: Client,
     secrets: Arc<dyn SecretStore>,
+    /// Remembers the working folder a session was created with when a gateway does not
+    /// echo or persist `cwd` on `POST /api/sessions`. Real gateway or local `state.db`
+    /// values always take precedence over this fallback.
+    session_cwds: RwLock<HashMap<(String, String), String>>,
 }
 
 impl GatewayClient {
@@ -390,6 +394,51 @@ impl GatewayClient {
             http,
             stream_http,
             secrets,
+            session_cwds: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn remember_session_cwd(&self, agent_id: &str, session_id: &str, cwd: &str) {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty() || session_id.trim().is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.session_cwds.write() {
+            guard.insert(
+                (agent_id.to_string(), session_id.to_string()),
+                trimmed.to_string(),
+            );
+        }
+    }
+
+    fn cached_session_cwd(&self, agent_id: &str, session_id: &str) -> Option<String> {
+        self.session_cwds
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(&(agent_id.to_string(), session_id.to_string())).cloned())
+    }
+
+    fn forget_session_cwd(&self, agent_id: &str, session_id: &str) {
+        if let Ok(mut guard) = self.session_cwds.write() {
+            guard.remove(&(agent_id.to_string(), session_id.to_string()));
+        }
+    }
+
+    fn apply_cached_cwd(&self, agent_id: &str, raw: &mut RawSession) {
+        let has_cwd = raw
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let has_repo = raw
+            .git_repo_root
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !has_cwd && !has_repo {
+            if let Some(cached) = self.cached_session_cwd(agent_id, &raw.id) {
+                raw.cwd = Some(cached);
+            }
         }
     }
 
@@ -615,6 +664,7 @@ impl GatewayClient {
                 if let Some(meta) = local_meta.get(&s.id) {
                     apply_local_meta(&mut s, meta);
                 }
+                self.apply_cached_cwd(&agent.id, &mut s);
                 normalize_session(s, agent, cfg)
             })
             .collect();
@@ -684,8 +734,8 @@ impl GatewayClient {
             payload.insert("provider".to_string(), Value::String(provider.clone()));
         }
         let effective_cwd = resolve_create_session_cwd(body.cwd.as_deref(), agent);
-        if let Some(cwd) = effective_cwd {
-            payload.insert("cwd".to_string(), Value::String(cwd));
+        if let Some(cwd) = &effective_cwd {
+            payload.insert("cwd".to_string(), Value::String(cwd.clone()));
         }
         if let Some(sp) = &body.system_prompt {
             payload.insert("system_prompt".to_string(), Value::String(sp.clone()));
@@ -695,7 +745,20 @@ impl GatewayClient {
             .authed_request(&self.http, Method::POST, &url, host)?
             .header(CONTENT_TYPE, "application/json")
             .json(&payload);
-        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        let mut env: RawSessionEnvelope = Self::send_json(req).await?;
+        if let Some(cwd) = effective_cwd {
+            self.remember_session_cwd(&agent.id, &env.session.id, &cwd);
+            if env
+                .session
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                env.session.cwd = Some(cwd);
+            }
+        }
         Ok(normalize_session(env.session, agent, cfg))
     }
 
@@ -714,6 +777,7 @@ impl GatewayClient {
         if let Some(meta) = local_meta.get(&raw.id) {
             apply_local_meta(&mut raw, meta);
         }
+        self.apply_cached_cwd(&agent.id, &mut raw);
         Ok(normalize_session(raw, agent, cfg))
     }
 
@@ -741,7 +805,13 @@ impl GatewayClient {
             .header(CONTENT_TYPE, "application/json")
             .json(&payload);
         let env: RawSessionEnvelope = Self::send_json(req).await?;
-        Ok(normalize_session(env.session, agent, cfg))
+        let mut raw = env.session;
+        let local_meta = read_local_session_metadata(host, agent);
+        if let Some(meta) = local_meta.get(&raw.id) {
+            apply_local_meta(&mut raw, meta);
+        }
+        self.apply_cached_cwd(&agent.id, &mut raw);
+        Ok(normalize_session(raw, agent, cfg))
     }
 
     pub async fn delete_session(
@@ -762,6 +832,7 @@ impl GatewayClient {
                 message: extract_error_message(&bytes, status),
             });
         }
+        self.forget_session_cwd(agent_id, session_id);
         Ok(())
     }
 
@@ -777,7 +848,25 @@ impl GatewayClient {
             .authed_request(&self.http, Method::POST, &url, host)?
             .header(CONTENT_TYPE, "application/json")
             .json(&serde_json::json!({}));
-        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        let mut env: RawSessionEnvelope = Self::send_json(req).await?;
+        let has_cwd = env
+            .session
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let has_repo = env
+            .session
+            .git_repo_root
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !has_cwd && !has_repo {
+            if let Some(parent_cwd) = self.cached_session_cwd(&agent.id, session_id) {
+                self.remember_session_cwd(&agent.id, &env.session.id, &parent_cwd);
+                env.session.cwd = Some(parent_cwd);
+            }
+        }
         Ok(normalize_session(env.session, agent, cfg))
     }
 
@@ -2133,5 +2222,138 @@ mod tests {
 
         assert!(saw_completed, "expected run.completed frame from live gateway");
         assert!(!streamed_text.trim().is_empty(), "expected non-empty output");
+    }
+
+    #[tokio::test]
+    async fn create_session_preserves_requested_cwd_when_gateway_omits_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("/");
+
+                    // Simulates a stock gateway that ignores `cwd` on POST /api/sessions
+                    // and omits `cwd` on GET/PATCH/fork responses.
+                    let (status, body) = match (method, path) {
+                        ("POST", "/api/sessions") => (
+                            "201 Created",
+                            r#"{"session":{"id":"sess-created","title":"Project work","started_at":1700000100.0,"last_active":1700000100.0,"message_count":0,"pinned":false,"archived":false}}"#,
+                        ),
+                        ("GET", p) if p.starts_with("/api/sessions/sess-created") => (
+                            "200 OK",
+                            r#"{"session":{"id":"sess-created","title":"Project work","started_at":1700000100.0,"last_active":1700000100.0,"message_count":0,"pinned":false,"archived":false}}"#,
+                        ),
+                        ("GET", p) if p.starts_with("/api/sessions") => (
+                            "200 OK",
+                            r#"{"object":"list","data":[{"id":"sess-created","title":"Project work","started_at":1700000100.0,"last_active":1700000100.0,"message_count":0,"pinned":false,"archived":false},{"id":"sess-recorded","title":"Real cwd","started_at":1700000200.0,"last_active":1700000200.0,"message_count":1,"pinned":false,"archived":false,"cwd":"/workspace/demo-app"}],"limit":50,"offset":0,"has_more":false}"#,
+                        ),
+                        ("PATCH", "/api/sessions/sess-created") => (
+                            "200 OK",
+                            r#"{"session":{"id":"sess-created","title":"Renamed","started_at":1700000100.0,"last_active":1700000150.0,"message_count":0,"pinned":true,"archived":false}}"#,
+                        ),
+                        ("POST", "/api/sessions/sess-created/fork") => (
+                            "201 Created",
+                            r#"{"session":{"id":"sess-forked","title":"Project work (fork)","started_at":1700000200.0,"last_active":1700000200.0,"message_count":0,"pinned":false,"archived":false}}"#,
+                        ),
+                        ("DELETE", "/api/sessions/sess-created") => ("200 OK", r#"{"deleted":true}"#),
+                        _ => ("404 Not Found", r#"{"error":{"message":"Not found"}}"#),
+                    };
+
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let cfg = test_config(format!("http://{addr}"));
+        let secrets = Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret"),
+        );
+        let client = GatewayClient::new(secrets);
+
+        // Agent's default_project is "/workspace/default", but we create the session in "/workspace/demo-app".
+        let created = client
+            .create_session(
+                &cfg,
+                "agent-root",
+                &CreateSessionRequest {
+                    title: Some("Project work".to_string()),
+                    cwd: Some("/workspace/demo-app".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("create_session");
+
+        assert_eq!(created.project_name, "Demo App");
+        assert!(!created.project_inferred);
+        assert_eq!(created.cwd.as_deref(), Some("/workspace/demo-app"));
+
+        // Subsequent list, get, patch, and fork calls keep the created folder instead of reverting
+        // to the agent's default project.
+        let listed = client
+            .list_sessions(&cfg, "agent-root", &SessionListQuery::default())
+            .await
+            .expect("list_sessions");
+        let found = listed.sessions.iter().find(|s| s.id == "sess-created").unwrap();
+        assert_eq!(found.project_name, "Demo App");
+        assert!(!found.project_inferred);
+        assert_eq!(found.cwd.as_deref(), Some("/workspace/demo-app"));
+
+        let fetched = client
+            .get_session(&cfg, "agent-root", "sess-created")
+            .await
+            .expect("get_session");
+        assert_eq!(fetched.project_name, "Demo App");
+        assert!(!fetched.project_inferred);
+
+        let patched = client
+            .patch_session(
+                &cfg,
+                "agent-root",
+                "sess-created",
+                &PatchSessionRequest {
+                    title: Some("Renamed".to_string()),
+                    pinned: Some(true),
+                    archived: None,
+                },
+            )
+            .await
+            .expect("patch_session");
+        assert_eq!(patched.project_name, "Demo App");
+        assert!(!patched.project_inferred);
+
+        let forked = client
+            .fork_session(&cfg, "agent-root", "sess-created")
+            .await
+            .expect("fork_session");
+        assert_eq!(forked.project_name, "Demo App");
+        assert!(!forked.project_inferred);
+        assert_eq!(forked.cwd.as_deref(), Some("/workspace/demo-app"));
+
+        // Deleting removes the cached folder entry.
+        client
+            .delete_session(&cfg, "agent-root", "sess-created")
+            .await
+            .expect("delete_session");
+        assert!(client.cached_session_cwd("agent-root", "sess-created").is_none());
+
+        handle.abort();
     }
 }

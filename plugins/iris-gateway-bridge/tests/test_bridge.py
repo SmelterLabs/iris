@@ -156,3 +156,63 @@ def test_create_session_patch_ignores_blank_cwd():
 
     row = conn.execute("SELECT cwd FROM sessions WHERE id = 'sess_blank'").fetchone()
     assert row == (None,)
+
+
+def test_create_session_route_table_patch_persists_cwd_for_any_handler_name():
+    plugin = _load_plugin()
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT)")
+    conn.execute("INSERT INTO sessions (id, cwd) VALUES ('sess_route', NULL)")
+    conn.commit()
+
+    class FakeResponse:
+        def __init__(self, payload: dict, status: int = 201):
+            self.status = status
+            self.body = json.dumps(payload).encode("utf-8")
+
+    class FakeRequest:
+        def __init__(self, payload: dict):
+            self._payload = payload
+
+        async def json(self):
+            return self._payload
+
+    class FakeAdapter:
+        def __init__(self):
+            self._db = SimpleNamespace(_conn=conn)
+
+        @staticmethod
+        def _session_response(session: dict) -> dict:
+            return {"id": session["id"]}
+
+        def _http_route_table(self):
+            return [
+                ("POST", "/api/sessions", self._custom_session_create),
+                ("GET", "/api/sessions", self._list_sessions),
+            ]
+
+        async def _custom_session_create(self, request):
+            await request.json()
+            return FakeResponse({"session": {"id": "sess_route"}}, status=201)
+
+        async def _list_sessions(self, request):
+            return FakeResponse({"data": []}, status=200)
+
+    fake_api = SimpleNamespace(
+        _session_row=lambda s, entry=None: {"id": s.session_id},
+        APIServerAdapter=FakeAdapter,
+    )
+    assert plugin.apply_api_server_patches(fake_api) is True
+    # Re-applying stays idempotent.
+    assert plugin.apply_api_server_patches(fake_api) is True
+
+    adapter = FakeAdapter()
+    routes = adapter._http_route_table()
+    post_handler = next(h for m, p, h in routes if m == "POST" and p == "/api/sessions")
+    resp = asyncio.run(post_handler(FakeRequest({"cwd": "/workspace/target-proj"})))
+    parsed = json.loads(resp.body.decode("utf-8"))
+    assert parsed["session"]["cwd"] == "/workspace/target-proj"
+
+    row = conn.execute("SELECT cwd FROM sessions WHERE id = 'sess_route'").fetchone()
+    assert row == ("/workspace/target-proj",)

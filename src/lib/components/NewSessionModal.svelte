@@ -48,6 +48,8 @@
   let error = $state<string | null>(null);
   /** The model value filled in from the saved default, so an agent change can withdraw it. */
   let autoAppliedModel = '';
+  /** True when the folder was auto-filled from the agent's default (not from a project click or user choice). */
+  let folderFromAgentDefault = false;
 
   const selectedAgent = $derived(agents.find((a) => a.id === selectedAgentId) ?? null);
 
@@ -82,10 +84,13 @@
       const agent = agents.find((a) => a.id === initialAgent);
       if (defaultProjectPath?.trim()) {
         applyFolderSelection(defaultProjectPath, true);
+        folderFromAgentDefault = false;
       } else if (agent?.defaultProject?.trim()) {
         applyFolderSelection(agent.defaultProject, false);
+        folderFromAgentDefault = true;
       } else {
         selectedProjectPath = '';
+        folderFromAgentDefault = true;
       }
     }
   });
@@ -201,7 +206,7 @@
           <select
             bind:value={selectedAgentId}
             onchange={() => {
-              if (!customCwd.trim()) {
+              if (folderFromAgentDefault && !customCwd.trim()) {
                 const a = agents.find((x) => x.id === selectedAgentId);
                 applyFolderSelection(a?.defaultProject, false);
               }
@@ -231,6 +236,9 @@
           <select
             id="iris-new-project"
             bind:value={selectedProjectPath}
+            onchange={() => {
+              folderFromAgentDefault = selectedProjectPath === '';
+            }}
             class="iris-input w-full px-2.5 py-2 text-xs"
           >
             <option value="">
@@ -244,6 +252,9 @@
           </select>
           <input
             bind:value={customCwd}
+            oninput={() => {
+              if (customCwd.trim()) folderFromAgentDefault = false;
+            }}
             type="text"
             placeholder="Or enter a custom folder path…"
             class="iris-input mt-1 w-full px-2.5 py-1.5 font-mono text-[11px]"

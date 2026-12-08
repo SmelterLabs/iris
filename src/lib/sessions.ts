@@ -562,6 +562,37 @@ export function resolveProjectPathForSession(
   return undefined;
 }
 
+/**
+ * Resolve the folder path for a sidebar project group when starting a new session from its `+`
+ * button. Never falls back to an agent default for the `Unassigned` group.
+ */
+export function resolveProjectPathForGroup(
+  groupKey: string,
+  groupLabel: string,
+  groupSessions: readonly Pick<SessionSummary, 'cwd' | 'agentId'>[],
+  projects: readonly ProjectConfig[],
+  agents: readonly AgentConfig[],
+): string | undefined {
+  if (groupKey === UNASSIGNED_GROUP_KEY) return undefined;
+
+  const labelKey = groupLabel.trim().toLowerCase();
+  if (labelKey && labelKey !== UNASSIGNED_GROUP_KEY) {
+    const configured = projects.find((p) => p.name.trim().toLowerCase() === labelKey);
+    if (configured?.path.trim()) return configured.path.trim();
+  }
+
+  const recorded = groupSessions.find((s) => s.cwd?.trim())?.cwd?.trim();
+  if (recorded) return recorded;
+
+  const sample = groupSessions[0];
+  if (sample) {
+    const agentDefault = agents.find((a) => a.id === sample.agentId)?.defaultProject?.trim();
+    if (agentDefault) return agentDefault;
+  }
+
+  return undefined;
+}
+
 export interface ResolveNewSessionCwdInput {
   customCwd?: string | null;
   selectedProjectPath?: string | null;
