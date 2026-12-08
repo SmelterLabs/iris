@@ -1,6 +1,8 @@
 import type { Component } from 'svelte';
 import AboutSection from './sections/AboutSection.svelte';
 import AppearanceSection from './sections/AppearanceSection.svelte';
+import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte';
+import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
 import type { SettingsSectionProps } from './types';
 
@@ -32,6 +34,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: 'Sidebar',
     summary: 'How sessions are grouped and sorted.',
     component: SidebarSection,
+  },
+  {
+    id: 'new-session',
+    label: 'New session defaults',
+    summary: 'What the New Session dialog opens with, and your favorite models.',
+    component: NewSessionDefaultsSection,
+  },
+  {
+    id: 'shortcuts',
+    label: 'Keyboard shortcuts',
+    summary: 'Every keyboard shortcut, by area.',
+    // Takes no props; the ones every section is given are simply unused.
+    component: KeyboardShortcutsSection as unknown as Component<SettingsSectionProps>,
   },
   {
     id: 'about',

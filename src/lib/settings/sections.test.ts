@@ -15,9 +15,21 @@ import {
 } from './options';
 
 describe('settings section registry', () => {
-  it('lists Appearance, Sidebar and About in display order', () => {
-    expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual(['appearance', 'sidebar', 'about']);
-    expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual(['Appearance', 'Sidebar', 'About']);
+  it('lists the sections in display order, with About last', () => {
+    expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual([
+      'appearance',
+      'sidebar',
+      'new-session',
+      'shortcuts',
+      'about',
+    ]);
+    expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual([
+      'Appearance',
+      'Sidebar',
+      'New session defaults',
+      'Keyboard shortcuts',
+      'About',
+    ]);
   });
 
   it('gives every section a unique id, a label, a summary and a component', () => {
@@ -52,6 +64,7 @@ describe('settings section registry', () => {
     expect(neighbourSettingsSectionId('appearance', 1)).toBe('sidebar');
     expect(neighbourSettingsSectionId('about', 1)).toBe('appearance');
     expect(neighbourSettingsSectionId('appearance', -1)).toBe('about');
+    expect(neighbourSettingsSectionId('sidebar', 1)).toBe('new-session');
     expect(neighbourSettingsSectionId('no-such-section', 1)).toBe('sidebar');
   });
 });

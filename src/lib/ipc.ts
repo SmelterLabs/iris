@@ -9,6 +9,7 @@ import type {
   DeployStatus,
   HostHealthStatus,
   ModelOptionsResponse,
+  NewSessionDefaults,
   PatchSessionRequest,
   ProjectConfig,
   RunStreamPayload,
@@ -55,12 +56,15 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
         ],
         projects: [],
         ui: {
-          groupBy: 'project',
+          groupBy: 'updated',
           orderBy: 'updated',
           orderDirection: 'desc',
           density: 'comfortable',
           projectOrder: [],
           chatWidth: 'comfortable',
+          sidebarWidth: 320,
+          sidebarCollapsed: false,
+          collapsedGroups: [],
         },
       },
     };
@@ -79,6 +83,13 @@ export async function openConfigFolder(): Promise<void> {
     throw new Error('Opening the config folder requires the native Iris desktop app.');
   }
   return invoke<void>('open_config_folder');
+}
+
+export async function saveNewSessionDefaults(
+  defaults: NewSessionDefaults,
+): Promise<NewSessionDefaults> {
+  if (!isTauriRuntime()) return defaults;
+  return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
 }
 
 export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {

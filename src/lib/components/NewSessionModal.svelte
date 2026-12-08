@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { getModelOptions } from '../ipc';
+  import { modelSelectValue, resolveDefaultModel } from '../sessionDefaults';
   import { buildCreateSessionRequest, findMatchingProject } from '../sessions';
   import type {
     AgentConfig,
     CreateSessionRequest,
+    FavoriteModel,
     HostConfig,
     ModelOptionsResponse,
     ProjectConfig,
@@ -16,6 +19,8 @@
     projects: ProjectConfig[];
     defaultAgentId?: string | null;
     defaultProjectPath?: string | null;
+    /** Pre-selected once the agent's models load, if that gateway offers it. */
+    defaultModel?: FavoriteModel | null;
     onClose: () => void;
     onCreate: (agentId: string, req: CreateSessionRequest) => Promise<void>;
   }
@@ -27,6 +32,7 @@
     projects,
     defaultAgentId = null,
     defaultProjectPath = null,
+    defaultModel = null,
     onClose,
     onCreate,
   }: Props = $props();
@@ -40,6 +46,8 @@
   let loadingModels = $state(false);
   let submitting = $state(false);
   let error = $state<string | null>(null);
+  /** The model value filled in from the saved default, so an agent change can withdraw it. */
+  let autoAppliedModel = '';
 
   const selectedAgent = $derived(agents.find((a) => a.id === selectedAgentId) ?? null);
 
@@ -85,12 +93,25 @@
   $effect(() => {
     if (!open || !selectedAgentId) return;
     let cancelled = false;
+    // A default applied for the previous agent does not carry over to another gateway.
+    untrack(() => {
+      if (autoAppliedModel && selectedModel === autoAppliedModel) selectedModel = '';
+    });
+    autoAppliedModel = '';
     loadingModels = true;
     modelOptions = null;
     getModelOptions(selectedAgentId)
       .then((res) => {
         if (!cancelled) {
           modelOptions = res;
+          // Apply the saved default model unless a model was already chosen by hand.
+          const preferred = defaultModel
+            ? resolveDefaultModel({ hostId: null, agentId: null, projectId: null, model: defaultModel }, res)
+            : null;
+          if (preferred && !selectedModel) {
+            autoAppliedModel = modelSelectValue(preferred);
+            selectedModel = autoAppliedModel;
+          }
         }
       })
       .catch(() => {
@@ -116,6 +137,12 @@
       for (const m of list) {
         out.push({ value: `${p.slug}::${m}`, label: `${m} (${p.name})`, provider: p.slug });
       }
+    }
+    // The short list above may leave out the saved default model; keep it selectable.
+    if (selectedModel && !out.some((m) => m.value === selectedModel)) {
+      const [slug, model] = selectedModel.split('::', 2);
+      const name = modelOptions.providers.find((p) => p.slug === slug)?.name ?? slug;
+      out.unshift({ value: selectedModel, label: `${model} (${name})`, provider: slug });
     }
     return out;
   });
