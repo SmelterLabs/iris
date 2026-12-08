@@ -1,13 +1,18 @@
-"""Optional Hermes gateway plugin exposing session project/git metadata over :8642.
+"""Optional Hermes gateway plugin exposing and persisting session project/git metadata over :8642.
 
 Applies clean, idempotent wrappers to ``gateway.platforms.api_server`` at plugin load time:
 - Includes ``cwd``, ``git_branch``, ``git_repo_root``, ``billing_provider``, and
   ``last_activity_at`` in session rows and ``_session_response`` payloads.
+- Persists an optional ``cwd`` supplied to ``POST /api/sessions`` into the session store
+  and includes it in the create-session JSON response so newly created API sessions record
+  their working folder immediately instead of staying NULL until a terminal tool runs.
 - Fails open with a warning if upstream renames internal helpers.
 """
 
 from __future__ import annotations
 
+import functools
+import json
 import logging
 from typing import Any
 
@@ -19,6 +24,12 @@ EXTRA_SESSION_FIELDS: tuple[str, ...] = (
     "git_repo_root",
     "billing_provider",
     "last_activity_at",
+)
+
+CREATE_SESSION_HANDLER_NAMES: tuple[str, ...] = (
+    "_handle_create_session",
+    "_handle_sessions_create",
+    "handle_create_session",
 )
 
 
@@ -40,8 +51,153 @@ def enrich_session_response(payload: dict[str, Any], session: dict[str, Any]) ->
     return enriched
 
 
+def extract_requested_cwd(payload: Any) -> str | None:
+    """Return a trimmed non-empty ``cwd`` string from a create-session request payload."""
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("cwd")
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+def persist_session_cwd(adapter: Any, session_id: str, cwd: str) -> bool:
+    """Persist ``cwd`` for ``session_id`` on the adapter's session store without forking Hermes."""
+    cleaned = cwd.strip()
+    if not session_id or not cleaned:
+        return False
+
+    store = None
+    for attr in ("_db", "db", "_session_db", "session_db", "_session_store", "session_store"):
+        candidate = getattr(adapter, attr, None)
+        if candidate is not None:
+            store = candidate
+            break
+
+    if store is None:
+        return False
+
+    for method_name in ("update_session_cwd", "set_session_cwd"):
+        fn = getattr(store, method_name, None)
+        if callable(fn):
+            fn(session_id, cleaned)
+            return True
+
+    update_fn = getattr(store, "update_session", None)
+    if callable(update_fn):
+        try:
+            update_fn(session_id, cwd=cleaned)
+            return True
+        except TypeError:
+            pass
+
+    conn = getattr(store, "_conn", None) or getattr(store, "conn", None)
+    if conn is not None and callable(getattr(conn, "execute", None)):
+        conn.execute(
+            "UPDATE sessions SET cwd = ? WHERE id = ? AND (cwd IS NULL OR TRIM(cwd) = '')",
+            (cleaned, session_id),
+        )
+        commit = getattr(conn, "commit", None)
+        if callable(commit):
+            commit()
+        return True
+
+    return False
+
+
+def _inject_cwd_into_response(response: Any, cwd: str) -> str | None:
+    """Extract the created ``session.id`` from a JSON response and fill in ``session.cwd`` if blank."""
+    body_bytes = getattr(response, "body", None)
+    text_body = getattr(response, "text", None)
+    raw_text: str | None = None
+    if isinstance(body_bytes, (bytes, bytearray)):
+        try:
+            raw_text = body_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    elif isinstance(text_body, str):
+        raw_text = text_body
+    if not raw_text:
+        return None
+
+    try:
+        data = json.loads(raw_text)
+    except Exception:
+        return None
+
+    if not isinstance(data, dict):
+        return None
+
+    session_obj = data.get("session") if isinstance(data.get("session"), dict) else data
+    session_id = session_obj.get("id")
+    if not isinstance(session_id, str) or not session_id.strip():
+        return None
+
+    existing_cwd = session_obj.get("cwd")
+    if not isinstance(existing_cwd, str) or not existing_cwd.strip():
+        session_obj["cwd"] = cwd
+        encoded = json.dumps(data).encode("utf-8")
+        if hasattr(response, "body"):
+            try:
+                response.body = encoded
+            except Exception:
+                pass
+        elif hasattr(response, "text"):
+            try:
+                response.text = encoded.decode("utf-8")
+            except Exception:
+                pass
+
+    return session_id
+
+
+def patch_create_session_handler(adapter_cls: Any) -> bool:
+    """Wrap the adapter's ``POST /api/sessions`` handler idempotently so ``cwd`` is persisted."""
+    for name in CREATE_SESSION_HANDLER_NAMES:
+        orig_handler = adapter_cls.__dict__.get(name)
+        if not callable(orig_handler):
+            continue
+        if getattr(orig_handler, "_iris_bridge_patched", False):
+            return True
+
+        @functools.wraps(orig_handler)
+        async def _wrapped_create_session(
+            self: Any, request: Any, *args: Any, __orig: Any = orig_handler, **kwargs: Any
+        ) -> Any:
+            requested_cwd: str | None = None
+            json_fn = getattr(request, "json", None)
+            if callable(json_fn):
+                try:
+                    payload = await json_fn()
+                    requested_cwd = extract_requested_cwd(payload)
+                except Exception:
+                    requested_cwd = None
+
+            response = await __orig(self, request, *args, **kwargs)
+            status = getattr(response, "status", 200)
+            if requested_cwd and isinstance(status, int) and 200 <= status < 300:
+                session_id = _inject_cwd_into_response(response, requested_cwd)
+                if session_id:
+                    try:
+                        persist_session_cwd(self, session_id, requested_cwd)
+                    except Exception as exc:
+                        logger.warning(
+                            "iris-gateway-bridge: failed persisting cwd for session %s: %s",
+                            session_id,
+                            exc,
+                        )
+            return response
+
+        _wrapped_create_session._iris_bridge_patched = True  # type: ignore[attr-defined]
+        setattr(adapter_cls, name, _wrapped_create_session)
+        return True
+
+    return False
+
+
 def apply_api_server_patches(api_server_module: Any) -> bool:
-    """Wrap ``_session_row`` and ``APIServerAdapter._session_response`` idempotently."""
+    """Wrap ``_session_row``, ``_session_response``, and create-session handler idempotently."""
     orig_row = getattr(api_server_module, "_session_row", None)
     adapter_cls = getattr(api_server_module, "APIServerAdapter", None)
     if not callable(orig_row) or adapter_cls is None:
@@ -69,6 +225,9 @@ def apply_api_server_patches(api_server_module: Any) -> bool:
 
         _wrapped_session_response._iris_bridge_patched = True  # type: ignore[attr-defined]
         adapter_cls._session_response = staticmethod(_wrapped_session_response)
+
+    if not patch_create_session_handler(adapter_cls):
+        logger.debug("iris-gateway-bridge: no create-session handler found on APIServerAdapter")
 
     return True
 

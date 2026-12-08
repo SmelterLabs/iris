@@ -44,9 +44,11 @@ pub struct HostConfig {
 pub struct AgentConfig {
     pub id: String,
     pub host_id: String,
+    #[serde(default)]
     pub profile: Option<String>,
     pub name: String,
     pub color: String,
+    #[serde(default)]
     pub default_project: Option<String>,
 }
 
