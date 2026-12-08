@@ -1,7 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { getModelOptions } from '../ipc';
-  import { modelSelectValue, resolveDefaultModel } from '../sessionDefaults';
+  import type { ModelPickerSelection } from '../modelPicker';
+  import { modelSelectValue, parseModelSelectValue, resolveDefaultModel } from '../sessionDefaults';
   import { buildCreateSessionRequest, findMatchingProject } from '../sessions';
   import type {
     AgentConfig,
@@ -11,6 +12,7 @@
     ModelOptionsResponse,
     ProjectConfig,
   } from '../types';
+  import ModelPicker from './ModelPicker.svelte';
 
   interface Props {
     open: boolean;
@@ -21,6 +23,9 @@
     defaultProjectPath?: string | null;
     /** Pre-selected once the agent's models load, if that gateway offers it. */
     defaultModel?: FavoriteModel | null;
+    /** The shared favorites list; a star set here shows in every other model picker. */
+    favoriteModels: FavoriteModel[];
+    onToggleFavoriteModel: (fav: FavoriteModel) => Promise<void>;
     onClose: () => void;
     onCreate: (agentId: string, req: CreateSessionRequest) => Promise<void>;
   }
@@ -33,6 +38,8 @@
     defaultAgentId = null,
     defaultProjectPath = null,
     defaultModel = null,
+    favoriteModels,
+    onToggleFavoriteModel,
     onClose,
     onCreate,
   }: Props = $props();
@@ -44,12 +51,19 @@
   let selectedModel = $state('');
   let modelOptions = $state<ModelOptionsResponse | null>(null);
   let loadingModels = $state(false);
+  let modelsError = $state<string | null>(null);
+  let modelsReloadTick = $state(0);
+  let pickerError = $state<string | null>(null);
   let submitting = $state(false);
   let error = $state<string | null>(null);
   /** The model value filled in from the saved default, so an agent change can withdraw it. */
   let autoAppliedModel = '';
 
   const selectedAgent = $derived(agents.find((a) => a.id === selectedAgentId) ?? null);
+  const selectedAgentHost = $derived(
+    selectedAgent ? (hosts.find((h) => h.id === selectedAgent.hostId)?.name ?? selectedAgent.hostId) : null,
+  );
+  const pickedModel = $derived(parseModelSelectValue(selectedModel));
 
   function applyFolderSelection(candidatePath: string | null | undefined, allowCustomFallback: boolean) {
     const trimmed = candidatePath?.trim();
@@ -73,6 +87,7 @@
   $effect(() => {
     if (open) {
       error = null;
+      pickerError = null;
       title = '';
       customCwd = '';
       selectedModel = '';
@@ -90,7 +105,10 @@
     }
   });
 
+  // The model list always belongs to the agent chosen above: it is asked for again when
+  // that agent changes and when the picker's refresh button is used.
   $effect(() => {
+    void modelsReloadTick;
     if (!open || !selectedAgentId) return;
     let cancelled = false;
     // A default applied for the previous agent does not carry over to another gateway.
@@ -100,6 +118,7 @@
     autoAppliedModel = '';
     loadingModels = true;
     modelOptions = null;
+    modelsError = null;
     getModelOptions(selectedAgentId)
       .then((res) => {
         if (!cancelled) {
@@ -114,9 +133,10 @@
           }
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
           modelOptions = null;
+          modelsError = `Models could not be loaded: ${err instanceof Error ? err.message : String(err)}`;
         }
       })
       .finally(() => {
@@ -128,24 +148,18 @@
     };
   });
 
-  const flattenedModels = $derived.by(() => {
-    if (!modelOptions) return [] as Array<{ value: string; label: string; provider: string }>;
-    const out: Array<{ value: string; label: string; provider: string }> = [];
-    for (const p of modelOptions.providers) {
-      if (p.authenticated === false) continue;
-      const list = p.featuredModels.length > 0 ? p.featuredModels : p.models.slice(0, 12);
-      for (const m of list) {
-        out.push({ value: `${p.slug}::${m}`, label: `${m} (${p.name})`, provider: p.slug });
-      }
+  function handlePickModel(selection: ModelPickerSelection | null) {
+    selectedModel = selection ? modelSelectValue(selection) : '';
+  }
+
+  async function handleToggleFavorite(fav: FavoriteModel) {
+    pickerError = null;
+    try {
+      await onToggleFavoriteModel(fav);
+    } catch (err) {
+      pickerError = `Could not save favorites: ${err instanceof Error ? err.message : String(err)}`;
     }
-    // The short list above may leave out the saved default model; keep it selectable.
-    if (selectedModel && !out.some((m) => m.value === selectedModel)) {
-      const [slug, model] = selectedModel.split('::', 2);
-      const name = modelOptions.providers.find((p) => p.slug === slug)?.name ?? slug;
-      out.unshift({ value: selectedModel, label: `${model} (${name})`, provider: slug });
-    }
-    return out;
-  });
+  }
 
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault();
@@ -261,23 +275,37 @@
           />
         </label>
 
-        <!-- Optional Starting Model -->
-        <label class="block space-y-1">
-          <span class="text-[11px] font-medium iris-muted">
+        <!-- Optional Starting Model: the shared picker, listing the chosen agent's models -->
+        <div class="space-y-1">
+          <label class="block text-[11px] font-medium iris-muted" for="iris-new-model">
             Starting Model {loadingModels ? '(loading…)' : '(optional)'}
-          </span>
-          <select
-            bind:value={selectedModel}
-            class="iris-input w-full px-2.5 py-2 text-xs"
-          >
-            <option value="">
-              Agent default{modelOptions?.model ? ` (${modelOptions.model})` : ''}
-            </option>
-            {#each flattenedModels as m}
-              <option value={m.value}>{m.label}</option>
-            {/each}
-          </select>
-        </label>
+          </label>
+          <ModelPicker
+            triggerId="iris-new-model"
+            title="Starting Model"
+            sourceNote={selectedAgent
+              ? `Models offered by ${selectedAgent.name} on ${selectedAgentHost}`
+              : null}
+            defaultOption={{
+              label: `Agent default${modelOptions?.model ? ` (${modelOptions.model})` : ''}`,
+              hint: 'Start on the model the agent is configured to use.',
+            }}
+            currentModel={pickedModel?.model ?? null}
+            currentProvider={pickedModel?.provider ?? null}
+            options={modelOptions}
+            loading={loadingModels}
+            loadError={modelsError}
+            favorites={favoriteModels}
+            error={pickerError}
+            triggerAriaLabel={pickedModel
+              ? `Starting model: ${pickedModel.model}. Change model`
+              : 'Starting model: agent default. Change model'}
+            onClose={() => (pickerError = null)}
+            onRefresh={() => (modelsReloadTick += 1)}
+            onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
+            onSelect={handlePickModel}
+          />
+        </div>
 
         {#if error}
           <div class="iris-tint-err rounded-lg px-3 py-2 text-[11px]">

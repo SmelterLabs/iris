@@ -1,11 +1,11 @@
 <script lang="ts">
+  import ModelPicker from '../../components/ModelPicker.svelte';
   import { getModelOptions } from '../../ipc';
-  import { isProviderConnected, providerModels, resolveFavorites, sortProviders } from '../../modelPicker';
+  import { resolveFavorites, toggleFavorite } from '../../modelPicker';
   import {
     describeNewSessionDefaults,
     modelSelectValue,
     moveFavorite,
-    parseModelSelectValue,
     removeFavoriteAt,
     resolveDefaultAgent,
     withDefaultHost,
@@ -40,6 +40,7 @@
   let modelOptions = $state<ModelOptionsResponse | null>(null);
   let loadingModels = $state(false);
   let modelsFailed = $state(false);
+  let modelsError = $state<string | null>(null);
   let reloadTick = $state(0);
   let saveError = $state<string | null>(null);
 
@@ -52,6 +53,7 @@
     void reloadTick;
     modelOptions = null;
     modelsFailed = false;
+    modelsError = null;
     if (!probeAgentId) return;
     let cancelled = false;
     loadingModels = true;
@@ -59,8 +61,10 @@
       .then((res) => {
         if (!cancelled) modelOptions = res;
       })
-      .catch(() => {
-        if (!cancelled) modelsFailed = true;
+      .catch((err) => {
+        if (cancelled) return;
+        modelsFailed = true;
+        modelsError = `Models could not be loaded: ${err instanceof Error ? err.message : String(err)}`;
       })
       .finally(() => {
         if (!cancelled) loadingModels = false;
@@ -76,23 +80,6 @@
     defaultHost ? config.agents.filter((a) => a.hostId === defaultHost.id) : config.agents,
   );
   const resolvedFavorites = $derived(resolveFavorites(favorites, modelOptions));
-  const modelProviders = $derived(
-    modelOptions
-      ? sortProviders(modelOptions.providers).filter(
-          (p) => isProviderConnected(p) && providerModels(p).length > 0,
-        )
-      : [],
-  );
-  const modelValue = $derived(defaults.model ? modelSelectValue(defaults.model) : '');
-  const availableFavorites = $derived(resolvedFavorites.filter((f) => f.available));
-  /** False when the saved default is not among the options below and needs its own entry. */
-  const modelListed = $derived(
-    !defaults.model ||
-      availableFavorites.some((f) => modelSelectValue(f) === modelValue) ||
-      modelProviders.some(
-        (p) => p.slug === defaults.model?.provider && providerModels(p).includes(defaults.model.model),
-      ),
-  );
 
   function agentLabel(agent: AgentConfig): string {
     return `${agent.name}${agent.profile ? ` (/p/${agent.profile})` : ' (root)'}`;
@@ -247,47 +234,36 @@
       gateway does not offer it, the session starts on the agent's own default.
     </p>
   </div>
-  <div class="flex min-w-0 max-w-full items-center gap-1.5">
-    <select
-      id="settings-default-model"
-      class="iris-control min-w-0 max-w-[18rem] px-2.5 py-1.5 text-xs"
-      value={modelValue}
-      onchange={(e) =>
-        setDefaults({ ...defaults, model: parseModelSelectValue(e.currentTarget.value) })}
-    >
-      <option value="">The agent's own default</option>
-      {#if defaults.model && (!modelListed || status.model === 'missing')}
-        <option value={modelValue}>
-          {defaults.model.model} ({defaults.model.provider}){status.model === 'missing'
-            ? ' (no longer available)'
-            : ''}
-        </option>
-      {/if}
-      {#if availableFavorites.length > 0}
-        <optgroup label="Favorites">
-          {#each availableFavorites as fav (modelSelectValue(fav))}
-            <option value={modelSelectValue(fav)}>{fav.model} ({fav.providerName})</option>
-          {/each}
-        </optgroup>
-      {/if}
-      {#each modelProviders as provider (provider.slug)}
-        <optgroup label={provider.name}>
-          {#each providerModels(provider) as model (model)}
-            <option value={modelSelectValue({ provider: provider.slug, model })}>{model}</option>
-          {/each}
-        </optgroup>
-      {/each}
-    </select>
-    <button
-      type="button"
-      class="iris-control px-2 py-1.5 text-xs disabled:opacity-50"
-      disabled={loadingModels || !probeAgentId}
-      aria-label="Reload the model list"
-      title="Reload the model list"
-      onclick={() => (reloadTick += 1)}
-    >
-      {loadingModels ? '…' : '↻'}
-    </button>
+  <!-- The shared picker, listing the models of the agent new sessions would start on -->
+  <div class="min-w-0 max-w-full">
+    <ModelPicker
+      triggerId="settings-default-model"
+      title="Default Model"
+      sourceNote={probeAgent
+        ? `Models offered by ${probeAgent.name} on ${hostName(probeAgent.hostId)}`
+        : null}
+      defaultOption={{
+        label: "The agent's own default",
+        hint: 'New sessions start on the model each agent is configured to use.',
+      }}
+      currentModel={defaults.model?.model ?? null}
+      currentProvider={defaults.model?.provider ?? null}
+      options={modelOptions}
+      loading={loadingModels}
+      loadError={probeAgent ? modelsError : 'Add an agent to list its models.'}
+      {favorites}
+      triggerClass="iris-control flex min-w-0 max-w-[22rem] items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
+      triggerAriaLabel={defaults.model
+        ? `Default model: ${defaults.model.model}. Change model`
+        : "Default model: the agent's own default. Change model"}
+      onRefresh={probeAgentId ? () => (reloadTick += 1) : null}
+      onToggleFavorite={(fav) => void apply({ favoriteModels: toggleFavorite(favorites, fav) })}
+      onSelect={(selection) =>
+        setDefaults({
+          ...defaults,
+          model: selection ? { provider: selection.provider, model: selection.model } : null,
+        })}
+    />
   </div>
   <p class="w-full text-[11px] iris-dim" aria-live="polite">
     {#if !probeAgent}

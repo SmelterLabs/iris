@@ -27,7 +27,8 @@
     SkillInfo,
   } from '../types';
   import ApprovalCard from './ApprovalCard.svelte';
-  import ModelPickerPopover from './ModelPickerPopover.svelte';
+  import type { ModelPickerSelection } from '../modelPicker';
+  import ModelPicker from './ModelPicker.svelte';
   import SlashPalette from './SlashPalette.svelte';
 
   interface Props {
@@ -99,7 +100,6 @@
   let modelPickerOpen = $state(false);
   let savingModel = $state(false);
   let modelError = $state<string | null>(null);
-  let modelTriggerEl = $state<HTMLButtonElement | null>(null);
 
   let sending = $state(false);
   let pendingSend = $state<{
@@ -501,11 +501,9 @@
     }
   }
 
-  async function handleModelSelection(selection: {
-    provider: string;
-    model: string;
-    reasoningEffort?: string;
-  }) {
+  async function handleModelSelection(selection: ModelPickerSelection | null) {
+    // A session always has a model, so its picker offers no "no selection" row.
+    if (!selection) return;
     savingModel = true;
     modelError = null;
     try {
@@ -526,12 +524,6 @@
       const reason = err instanceof Error ? err.message : String(err);
       modelError = `Could not save favorites: ${reason}`;
     }
-  }
-
-  function closeModelPicker(restoreFocus: boolean) {
-    modelPickerOpen = false;
-    modelError = null;
-    if (restoreFocus) textareaEl?.focus();
   }
 
   function handleComposerKeydown(e: KeyboardEvent) {
@@ -1113,22 +1105,31 @@
             >
               + Attach
             </button>
-            <!-- Per-session model picker trigger; the popover opens upward from here -->
-            <button
-              bind:this={modelTriggerEl}
-              type="button"
-              class="inline-flex max-w-[220px] items-center gap-1 px-2 py-1 font-mono text-[11px] {modelPickerOpen
-                ? 'iris-control-active'
-                : 'iris-control'}"
-              onclick={() => (modelPickerOpen ? closeModelPicker(false) : (modelPickerOpen = true))}
-              aria-haspopup="dialog"
-              aria-expanded={modelPickerOpen}
-              aria-label="Session model: {activeRun?.servedModel ?? session.model ?? 'default'}. Change model"
-              title="Change model or reasoning effort for this session (/model)"
-            >
-              <span class="truncate">{formatModelBadge(activeRun?.servedModel ?? session.model) ?? 'Default model'}</span>
-              <span class="shrink-0 text-[9px] iris-dim">{modelPickerOpen ? '▾' : '▴'}</span>
-            </button>
+            <!-- Per-session model picker; the popover opens upward from its trigger -->
+            <ModelPicker
+              bind:open={modelPickerOpen}
+              title="Session Model & Provider"
+              activeLabel="active"
+              showReasoning
+              prefer="above"
+              currentModel={activeRun?.servedModel ?? session.model}
+              currentProvider={activeRun?.servedProvider ?? session.provider}
+              options={modelOptions}
+              favorites={favoriteModels}
+              loading={loadingModelOptions}
+              saving={savingModel}
+              error={modelError}
+              triggerLabel={formatModelBadge(activeRun?.servedModel ?? session.model) ?? 'Default model'}
+              triggerClass="iris-control inline-flex max-w-[220px] items-center gap-1 px-2 py-1 font-mono text-[11px]"
+              triggerOpenClass="iris-control-active inline-flex max-w-[220px] items-center gap-1 px-2 py-1 font-mono text-[11px]"
+              triggerAriaLabel="Session model: {activeRun?.servedModel ?? session.model ?? 'default'}. Change model"
+              triggerTitle="Change model or reasoning effort for this session (/model)"
+              focusOnClose={() => textareaEl}
+              onClose={() => (modelError = null)}
+              onRefresh={onRefreshModels}
+              onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
+              onSelect={handleModelSelection}
+            />
             <span class="hidden text-[10px] iris-dim md:inline">
               /skills · /model · /fork · /stop
             </span>
@@ -1170,19 +1171,3 @@
     </div>
   </div>
 </div>
-
-<ModelPickerPopover
-  open={modelPickerOpen}
-  anchor={modelTriggerEl}
-  currentModel={activeRun?.servedModel ?? session.model}
-  currentProvider={activeRun?.servedProvider ?? session.provider}
-  options={modelOptions}
-  favorites={favoriteModels}
-  loading={loadingModelOptions}
-  saving={savingModel}
-  error={modelError}
-  onClose={closeModelPicker}
-  onRefresh={onRefreshModels}
-  onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
-  onSelect={handleModelSelection}
-/>

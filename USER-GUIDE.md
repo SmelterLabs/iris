@@ -79,13 +79,13 @@ Every change applies at once and is saved to your config file. There is no Save 
 - **Default host:** new sessions start on this host. If you do not also pick a default agent, the first agent on that host is used.
 - **Default agent:** the agent that is pre-selected. Choosing a host narrows this list to that host's agents.
 - **Default project:** the project folder that is pre-selected. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
-- **Default model:** the starting model that is pre-selected, or **The agent's own default**. The list shows your favorites first, then every model the default agent's gateway offers. If that gateway cannot be reached the list is shorter and Iris says so; your saved choice is kept.
+- **Default model:** the starting model that is pre-selected. Click the button to open the model picker (see **One model picker everywhere** below); it lists the models of the agent new sessions would start on. **The agent's own default**, the first row, clears the setting. If that agent's gateway cannot be reached, the picker says why and offers **Try again**; your saved choice is kept.
 
 The defaults only pre-fill the dialog; you can still change anything before creating the session. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
 
 If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, the dialog simply opens as if that default were not set. A default model is checked against whichever agent you pick in the dialog, so it is used for agents that offer it and skipped for those that do not.
 
-**Favorite models** on the same page lists the models you starred in the model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. The model picker shows favorites in this order, and stars you add or remove in the picker appear here.
+**Favorite models** on the same page lists the models you starred in any model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. Every model picker shows favorites in this order, and stars you add or remove in a picker appear here.
 
 Host tokens are normally set in **Settings → Hosts & gateways**. To store one from a terminal instead, without writing it to shell history or disk:
 ```powershell
@@ -136,6 +136,13 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
   - **Search:** Type in the search box to see matching models across all providers, with their providers expanded automatically. Clear the search to return to the collapsed list.
   - **Favorites:** Click the star next to any model to pin it to the **Favorites** section at the top of the picker; click the star again to remove it. Favorites are saved with your UI preferences and survive restarts. A favorite your gateway no longer offers stays listed as **unavailable** until you unstar it.
   - **Keyboard:** The search box is focused when the picker opens; `Tab` or the `↑`/`↓` arrow keys move through providers, models and stars, and `Enter` activates the focused item.
+- **One model picker everywhere:** Every place where you choose a model uses this same picker: the composer bar, **Starting Model** in the New Session dialog, and **Default model** in **Settings → New session defaults**. Each is a button showing the current choice; clicking it opens the picker next to the button, above or below depending on where there is room.
+  - **Same list, same favorites:** Providers are collapsed, search expands matches, unconnected providers come last, and the **Favorites** section is one shared list. A model you star in one picker is starred in all of them.
+  - **Whose models:** The picker lists the models of the agent it is about, named under its title. In the New Session dialog that is the agent chosen in the dialog, and the list is loaded again when you choose another agent. Use **↻** to reload it.
+  - **No specific model:** Where a model is optional, the first row says so (**Agent default** in the New Session dialog, **The agent's own default** in Settings). Pick it to go back to no specific model.
+  - **Loading and errors:** While the list is loading the picker says so. If the gateway cannot be reached it shows the reason and a **Try again** button; favorites and the first row stay usable.
+  - **Esc:** Closes the picker only. The dialog or Settings page underneath stays open, and focus returns to the button. Press `Esc` again to close the dialog.
+  - **Reasoning effort** is offered only in the composer picker, because it applies to a running session.
 - **Attachments:** Paste screenshots (`Ctrl+V`), drag-and-drop images or text/code files onto the chat window, or click **+ Attach**.
 
 ## Keyboard Shortcuts
