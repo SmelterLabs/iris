@@ -142,7 +142,13 @@ User configuration is stored outside the repository at the OS app-config directo
     "projectOrder": ["demo-app", "docs-site"],
     "favoriteModels": [
       { "provider": "provider-alpha", "model": "alpha-large" }
-    ]
+    ],
+    "newSessionDefaults": {
+      "hostId": "local",
+      "agentId": "local-root",
+      "projectId": "demo-app",
+      "model": { "provider": "provider-alpha", "model": "alpha-large" }
+    }
   }
 }
 ```
@@ -150,6 +156,10 @@ User configuration is stored outside the repository at the OS app-config directo
 `ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
 
 `ui.projectOrder` is the saved order of sidebar project groups, using the same project key as grouping (the trimmed project name, lowercased). An empty list means automatic order. Groups named in the list come first, in that order; projects that are not listed follow in automatic order; saved keys that match no current group are ignored. The Unassigned group is not part of this order and keeps its fixed position. The field is optional and defaults to an empty list, so older config files load unchanged. The sidebar only edits it while grouped by project with no search text and no agent filter.
+
+`ui.newSessionDefaults` holds what the new-session dialog is pre-filled with (see §6). The object and each of its four fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
+
+**Unknown `ui` keys are preserved.** `UiPreferences` collects any `ui` key it does not define into `extra` (`#[serde(flatten)]`) and writes it back on save, and `save_ui_preferences` carries those keys over when the webview replaces the section (`UiPreferences::carrying_over`). An Iris build that predates a setting therefore does not delete it from the file. This covers the `ui` section only; unknown keys elsewhere in the file (top level, hosts, agents, projects) are still dropped on save.
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
 
@@ -194,11 +204,36 @@ Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewa
 
 ---
 
-## 6. Build, Test, and Verification
+## 6. New Session Defaults
+
+- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId, model }`, each optional (`config.rs` `NewSessionDefaults`). `projectId` is a `projects[].id`; `model` is a `{ provider, model }` pair like a favorite. Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
+- **Saving:** the dedicated command `save_new_session_defaults` writes only this object, through the same `save_config` path as every other setting (temp file plus rename). It trims ids and drops blank or half-filled values. `save_ui_preferences` still replaces the rest of the `ui` section, and treats a payload without `newSessionDefaults` as "not sent": `UiPreferences::carrying_over` keeps the stored value. A caller that saves sidebar dials or favorites therefore never has to know about this field.
+- **Logic module:** `src/lib/sessionDefaults.ts` is plain TypeScript (tests in `sessionDefaults.test.ts`). `resolveNewSessionPrefill` decides what the dialog opens with. For each field the order is: the explicit context of the click (the `+` on a sidebar group, an agent filter, `/new` in a chat), then the saved default, then the behavior that existed before defaults (agent and project of the session in view, then the first agent). The project in view is only carried over when the new session stays on the same agent. `App.svelte` calls it and passes the result to `NewSessionModal.svelte`.
+- **Missing values fall back silently:** a default naming a removed host, agent or project resolves to nothing and the next step in the order applies. `describeNewSessionDefaults` reports each field as `unset`, `ok`, `missing`, or (model only) `unknown`, and the Settings section shows `missing` as "No longer available".
+- **Default host and agent:** the default agent wins when it exists; otherwise the first agent on the default host. Choosing a host in Settings clears a default agent that lives on another host (`withDefaultHost`).
+- **Default model:** it cannot be validated until an agent's `GET /api/model/options` answer is known, so the dialog applies it after that answer arrives, and only if the gateway offers that provider and model (`resolveDefaultModel`). Changing the agent in the dialog withdraws a default that was applied automatically and re-evaluates it for the new agent; a model picked by hand is left alone. When the request fails, the dialog stays on the agent's own default.
+- **Settings section (`src/lib/settings/sections/NewSessionDefaultsSection.svelte`):** asks one agent's gateway for its models (the agent new sessions would start on) when the section is shown, when that agent changes, and on the reload button. There is no timer, and nothing runs while Settings is closed. If the gateway is unreachable the model status is `unknown`, not `missing`, and the saved value is kept.
+- **Favorites:** the same section lists `ui.favoriteModels` with move up, move down and remove (`moveFavorite`, `removeFavoriteAt`). It edits the list `App.svelte` owns, the same list the model picker stars write to, so both views always agree.
+- **Dev check:** `pnpm run dev`, then open `/dev-checks/settings-sections.html` (add `?missing=1` for defaults that no longer exist). It mounts both sections below and the real new-session dialog over an invented roster with a faked backend, one agent of which is offline. It is not part of the production build.
+
+---
+
+## 7. Keyboard Shortcut Registry
+
+- **One source:** `src/lib/shortcuts.ts` defines every shortcut as `{ id, description, area, scope, when?, keys, kind }`. Keydown handlers do not compare keys themselves; they call `matchesShortcut(event, id)`. The Keyboard shortcuts section of Settings (`src/lib/settings/sections/KeyboardShortcutsSection.svelte`) renders `buildShortcutGroups` from the same list, so the reference cannot drift from behavior. To add a shortcut, add one entry and call `matchesShortcut` with its id in the handler.
+- **Chords:** a `KeyChord` is `{ key, mod?, shift?, alt? }`. `key` is compared with `KeyboardEvent.key`, case-insensitively. `mod` is the primary modifier: Ctrl or Cmd both satisfy it on every platform. A modifier that is `true` must be held, `false` must not be held, and one that is left out is not checked.
+- **Where handlers live:** global shortcuts and the new-session dialog's `Esc` in `App.svelte` (`handleKeydown`); composer and slash palette keys in `ChatWorkspace.svelte` (`handleComposerKeydown`); project move, drag cancel and rename keys in `SessionSidebar.svelte`; close and row navigation in `ModelPickerPopover.svelte`. `scope` records this, and the registry test rejects two shortcuts with the same keys in one scope.
+- **`kind: 'builtin'`:** behavior Iris does not intercept (`Shift+Enter` for a new line, `/` opening the palette as the draft starts with it). These entries are listed for reference and are never dispatched or overridden.
+- **Labels:** `shortcutLabel(id)` and `chordParts` produce platform-correct text (`Ctrl`/`Alt` on Windows and Linux, `Cmd`/`Option` on macOS) from `detectPlatform()`. Use them rather than writing a key name into markup.
+- **Rebinding (not offered yet):** handlers and labels both read keys through `shortcutKeys(id)`, which returns an entry from the overrides map set by `setShortcutOverrides` before falling back to the default. Adding rebinding means: store a map of shortcut id to chords in the `ui` section of the config, call `setShortcutOverrides` with it at startup and after each change, and add an editor to the Settings section that rejects a chord already used in the same scope. No handler needs to change.
+
+---
+
+## 8. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites).
+- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites, new-session defaults, the shortcut registry).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
@@ -207,7 +242,7 @@ Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewa
 
 ---
 
-## 7. Known Limitations & Planned Extensions
+## 9. Known Limitations & Planned Extensions
 
 - **Current milestone:** **V1 complete (M0–M5)** — Rust multi-host `:8642` HTTP/SSE client + OS keyring secrets, unified two-dial session pane with quick presets, durable `/v1/runs` streaming with `Last-Event-ID` resume, inline tool approvals + desktop alerts, mid-turn steer/stop, `/` skill & command palette, per-session model switcher, header Account Switcher pill with reconnect, and unified cross-host Crons manager.
 - **Phase 2 hooks:** Modular sidebar/header slots are designed from day one to host optional extensions (standalone voice service button, lazy-loaded external workspace tab, cross-session FTS search) with zero coupling to the core chat engine.

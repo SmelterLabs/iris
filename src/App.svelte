@@ -22,6 +22,7 @@
     listSkills,
     listenRunEvents,
     patchSession,
+    saveNewSessionDefaults,
     saveUiPreferences,
     setSessionModel,
     startRun,
@@ -38,6 +39,12 @@
     isRunTerminal,
   } from './lib/runs';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
+  import {
+    EMPTY_NEW_SESSION_DEFAULTS,
+    parseNewSessionDefaults,
+    resolveNewSessionPrefill,
+  } from './lib/sessionDefaults';
+  import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
   import type {
     ActiveRunState,
@@ -49,6 +56,7 @@
     GroupByDial,
     HostHealthStatus,
     ModelOptionsResponse,
+    NewSessionDefaults,
     OrderByDial,
     OrderDirection,
     RunStreamPayload,
@@ -81,6 +89,7 @@
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
+  let newSessionDefaults = $state<NewSessionDefaults>({ ...EMPTY_NEW_SESSION_DEFAULTS });
 
   // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
   // never drops active streams, tool approvals, drafts, or attachments.
@@ -131,19 +140,22 @@
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
 
-  const modalDefaultProjectPath = $derived.by(() => {
-    if (newSessionPreset?.projectPath) return newSessionPreset.projectPath;
-    if (!selectedSession || !bootstrap) return null;
-    if (newSessionPreset?.agentId && newSessionPreset.agentId !== selectedSession.agentId) {
-      return null;
-    }
-    return (
-      resolveProjectPathForSession(
-        selectedSession,
-        bootstrap.config.projects,
-        bootstrap.config.agents,
-      ) ?? null
-    );
+  // What the new-session dialog opens with: the context of the click, then the saved
+  // defaults, then the session in view.
+  const newSessionPrefill = $derived.by(() => {
+    if (!bootstrap) return { agentId: null, projectPath: null };
+    const { hosts, agents, projects } = bootstrap.config;
+    return resolveNewSessionPrefill({
+      preset: newSessionPreset,
+      defaults: newSessionDefaults,
+      roster: { hosts, agents, projects },
+      inView: selectedSession
+        ? {
+            agentId: selectedSession.agentId,
+            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
+          }
+        : null,
+    });
   });
 
   const pendingApprovalsCount = $derived(
@@ -387,6 +399,7 @@
       density = data.config.ui.density;
       projectOrder = data.config.ui.projectOrder ?? [];
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
+      newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -402,30 +415,28 @@
   });
 
   function handleKeydown(e: KeyboardEvent) {
-    const mod = e.ctrlKey || e.metaKey;
-    const key = e.key.toLowerCase();
-    if (mod && key === 'k') {
+    if (matchesShortcut(e, 'app.focusSearch')) {
       e.preventDefault();
       activeView = 'sessions';
       searchInput?.focus();
       searchInput?.select();
-    } else if (mod && key === 'n') {
+    } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       newSessionPreset = null;
       showNewModal = true;
-    } else if (mod && e.shiftKey && key === 'a') {
+    } else if (matchesShortcut(e, 'app.nextApproval')) {
       e.preventDefault();
       jumpToNextApproval();
-    } else if (mod && key === '1') {
+    } else if (matchesShortcut(e, 'app.showSessions')) {
       e.preventDefault();
       activeView = 'sessions';
-    } else if (mod && key === '2') {
+    } else if (matchesShortcut(e, 'app.showCrons')) {
       e.preventDefault();
       activeView = 'crons';
-    } else if (mod && key === 'r') {
+    } else if (matchesShortcut(e, 'app.refresh')) {
       e.preventDefault();
       void refreshAll();
-    } else if (e.key === 'Escape' && showNewModal) {
+    } else if (matchesShortcut(e, 'newSession.close') && showNewModal) {
       showNewModal = false;
     }
   }
@@ -464,6 +475,29 @@
       await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder, favoriteModels });
     } catch (err) {
       favoriteModels = previous;
+      throw err;
+    }
+  }
+
+  /** Replace the favorites list (remove or reorder from Settings); persists like a star toggle. */
+  async function handleFavoriteModelsChange(next: FavoriteModel[]) {
+    const previous = favoriteModels;
+    favoriteModels = next;
+    try {
+      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder, favoriteModels: next });
+    } catch (err) {
+      favoriteModels = previous;
+      throw err;
+    }
+  }
+
+  async function handleNewSessionDefaultsChange(next: NewSessionDefaults) {
+    const previous = newSessionDefaults;
+    newSessionDefaults = next;
+    try {
+      newSessionDefaults = parseNewSessionDefaults(await saveNewSessionDefaults(next));
+    } catch (err) {
+      newSessionDefaults = previous;
       throw err;
     }
   }
@@ -863,7 +897,7 @@
             <h1 class="text-xl font-semibold tracking-tight iris-ink">Iris Workspace</h1>
             <p class="text-xs leading-relaxed iris-muted">
               Select any session on the left to chat, or press
-              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">Ctrl+N</kbd>
+              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{shortcutLabel('app.newSession')}</kbd>
               to start a new session on any host and agent.
             </p>
             {#if bootstrap}
@@ -884,8 +918,9 @@
     hosts={bootstrap.config.hosts}
     agents={bootstrap.config.agents}
     projects={bootstrap.config.projects}
-    defaultAgentId={newSessionPreset?.agentId ?? selectedSession?.agentId ?? bootstrap.config.agents[0]?.id ?? null}
-    defaultProjectPath={modalDefaultProjectPath}
+    defaultAgentId={newSessionPrefill.agentId}
+    defaultProjectPath={newSessionPrefill.projectPath}
+    defaultModel={newSessionDefaults.model}
     onClose={() => {
       showNewModal = false;
       newSessionPreset = null;

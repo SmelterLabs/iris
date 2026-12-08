@@ -1,0 +1,385 @@
+/**
+ * The single registry of keyboard shortcuts.
+ *
+ * Every keydown handler in the app asks `matchesShortcut(event, id)` instead of comparing
+ * keys itself, and the Keyboard shortcuts section of Settings renders this same list, so
+ * the reference cannot drift from what the app does.
+ *
+ * Plain TypeScript with no Svelte or DOM dependency.
+ */
+
+/** One key combination. A modifier left `undefined` is not checked at all. */
+export interface KeyChord {
+  /** `KeyboardEvent.key`, compared case-insensitively (`'k'`, `'Enter'`, `'ArrowUp'`). */
+  key: string;
+  /** The platform's primary modifier: Ctrl on Windows and Linux, Cmd (or Ctrl) on macOS. */
+  mod?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+}
+
+export const SHORTCUT_AREAS = ['General', 'Sessions sidebar', 'Composer', 'Model picker'] as const;
+export type ShortcutArea = (typeof SHORTCUT_AREAS)[number];
+
+/** Where the shortcut is listened for. */
+export type ShortcutScope =
+  | 'global'
+  | 'new-session-dialog'
+  | 'sidebar-project-header'
+  | 'sidebar-rename'
+  | 'composer'
+  | 'slash-palette'
+  | 'model-picker';
+
+interface ShortcutSpec {
+  id: string;
+  description: string;
+  area: ShortcutArea;
+  scope: ShortcutScope;
+  /** Extra condition shown next to the description, e.g. "while the palette is open". */
+  when?: string;
+  keys: readonly KeyChord[];
+  /**
+   * `handler` (default): an Iris keydown handler dispatches on it through
+   * `matchesShortcut`. `builtin`: behavior of the text field itself that Iris does not
+   * intercept; listed for reference only and not a candidate for rebinding.
+   */
+  kind?: 'handler' | 'builtin';
+}
+
+const SHORTCUT_LIST = [
+  // General
+  {
+    id: 'app.focusSearch',
+    description: 'Focus the session search box',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: 'k', mod: true }],
+  },
+  {
+    id: 'app.newSession',
+    description: 'Open the new session dialog',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: 'n', mod: true }],
+  },
+  {
+    id: 'app.openSettings',
+    description: 'Open Settings',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: ',', mod: true }],
+  },
+  {
+    id: 'app.nextApproval',
+    description: 'Jump to the next session waiting for approval',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: 'a', mod: true, shift: true }],
+  },
+  {
+    id: 'app.showSessions',
+    description: 'Switch to the Sessions view',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: '1', mod: true }],
+  },
+  {
+    id: 'app.showCrons',
+    description: 'Switch to the Crons view',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: '2', mod: true }],
+  },
+  {
+    id: 'app.refresh',
+    description: 'Refresh hosts and sessions',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: 'r', mod: true }],
+  },
+  {
+    id: 'newSession.close',
+    description: 'Close the new session dialog',
+    area: 'General',
+    scope: 'new-session-dialog',
+    when: 'while the dialog is open',
+    keys: [{ key: 'Escape' }],
+  },
+
+  // Sessions sidebar
+  {
+    id: 'sidebar.moveProjectUp',
+    description: 'Move the focused project group up',
+    area: 'Sessions sidebar',
+    scope: 'sidebar-project-header',
+    when: 'grouped by project, with no search or agent filter',
+    keys: [{ key: 'ArrowUp', alt: true, mod: false, shift: false }],
+  },
+  {
+    id: 'sidebar.moveProjectDown',
+    description: 'Move the focused project group down',
+    area: 'Sessions sidebar',
+    scope: 'sidebar-project-header',
+    when: 'grouped by project, with no search or agent filter',
+    keys: [{ key: 'ArrowDown', alt: true, mod: false, shift: false }],
+  },
+  {
+    id: 'sidebar.cancelProjectDrag',
+    description: 'Cancel dragging a project group',
+    area: 'Sessions sidebar',
+    scope: 'sidebar-project-header',
+    when: 'while dragging',
+    keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'sidebar.commitRename',
+    description: 'Save the new session title',
+    area: 'Sessions sidebar',
+    scope: 'sidebar-rename',
+    when: 'while renaming a session',
+    keys: [{ key: 'Enter' }],
+  },
+  {
+    id: 'sidebar.cancelRename',
+    description: 'Cancel renaming a session',
+    area: 'Sessions sidebar',
+    scope: 'sidebar-rename',
+    when: 'while renaming a session',
+    keys: [{ key: 'Escape' }],
+  },
+
+  // Composer
+  {
+    id: 'composer.send',
+    description: 'Send the message (or steer the running turn)',
+    area: 'Composer',
+    scope: 'composer',
+    keys: [{ key: 'Enter', shift: false }],
+  },
+  {
+    id: 'composer.newline',
+    description: 'Insert a new line',
+    area: 'Composer',
+    scope: 'composer',
+    keys: [{ key: 'Enter', shift: true }],
+    kind: 'builtin',
+  },
+  {
+    id: 'composer.openSlashPalette',
+    description: 'Open the skill and command palette',
+    area: 'Composer',
+    scope: 'composer',
+    when: 'as the first character of the message',
+    keys: [{ key: '/' }],
+    kind: 'builtin',
+  },
+  {
+    id: 'slash.next',
+    description: 'Highlight the next palette item',
+    area: 'Composer',
+    scope: 'slash-palette',
+    when: 'while the palette is open',
+    keys: [{ key: 'ArrowDown' }],
+  },
+  {
+    id: 'slash.previous',
+    description: 'Highlight the previous palette item',
+    area: 'Composer',
+    scope: 'slash-palette',
+    when: 'while the palette is open',
+    keys: [{ key: 'ArrowUp' }],
+  },
+  {
+    id: 'slash.complete',
+    description: 'Insert the highlighted palette item',
+    area: 'Composer',
+    scope: 'slash-palette',
+    when: 'while the palette is open',
+    keys: [{ key: 'Tab' }],
+  },
+  {
+    id: 'slash.accept',
+    description: 'Insert the highlighted palette item, or run a fully typed built-in command',
+    area: 'Composer',
+    scope: 'slash-palette',
+    when: 'while the palette is open',
+    keys: [{ key: 'Enter', shift: false }],
+  },
+  {
+    id: 'slash.dismiss',
+    description: 'Close the palette and clear the typed command',
+    area: 'Composer',
+    scope: 'slash-palette',
+    when: 'while the palette is open',
+    keys: [{ key: 'Escape' }],
+  },
+
+  // Model picker
+  {
+    id: 'modelPicker.close',
+    description: 'Close the model picker',
+    area: 'Model picker',
+    scope: 'model-picker',
+    keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'modelPicker.next',
+    description: 'Move to the next row',
+    area: 'Model picker',
+    scope: 'model-picker',
+    keys: [{ key: 'ArrowDown' }],
+  },
+  {
+    id: 'modelPicker.previous',
+    description: 'Move to the previous row',
+    area: 'Model picker',
+    scope: 'model-picker',
+    keys: [{ key: 'ArrowUp' }],
+  },
+] as const satisfies readonly ShortcutSpec[];
+
+export type ShortcutId = (typeof SHORTCUT_LIST)[number]['id'];
+
+export interface ShortcutDefinition extends Omit<ShortcutSpec, 'id' | 'kind'> {
+  id: ShortcutId;
+  kind: 'handler' | 'builtin';
+}
+
+/** Every shortcut, in display order. */
+export const SHORTCUTS: readonly ShortcutDefinition[] = SHORTCUT_LIST.map(
+  (spec: ShortcutSpec) => ({ ...spec, kind: spec.kind ?? 'handler' }) as ShortcutDefinition,
+);
+
+const BY_ID = new Map<ShortcutId, ShortcutDefinition>(SHORTCUTS.map((s) => [s.id, s]));
+
+/**
+ * Per-user key overrides, keyed by shortcut id. Nothing sets these yet: rebinding is not
+ * offered. Handlers and labels both go through `shortcutKeys`, so loading a saved map
+ * here is all it takes for an override to apply everywhere.
+ */
+export type ShortcutOverrides = Partial<Record<ShortcutId, readonly KeyChord[]>>;
+
+let activeOverrides: ShortcutOverrides = {};
+
+export function setShortcutOverrides(overrides: ShortcutOverrides | null | undefined): void {
+  activeOverrides = overrides ?? {};
+}
+
+export function getShortcut(id: ShortcutId): ShortcutDefinition {
+  const def = BY_ID.get(id);
+  if (!def) throw new Error(`Unknown shortcut: ${id}`);
+  return def;
+}
+
+/** The keys in effect for a shortcut: the user's override if any, else the default. */
+export function shortcutKeys(id: ShortcutId): readonly KeyChord[] {
+  const def = getShortcut(id);
+  if (def.kind === 'builtin') return def.keys;
+  return activeOverrides[id] ?? def.keys;
+}
+
+export type KeyEventLike = Pick<
+  KeyboardEvent,
+  'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'
+>;
+
+export function matchesChord(e: KeyEventLike, chord: KeyChord): boolean {
+  if (e.key.toLowerCase() !== chord.key.toLowerCase()) return false;
+  if (chord.mod !== undefined && (e.ctrlKey || e.metaKey) !== chord.mod) return false;
+  if (chord.shift !== undefined && e.shiftKey !== chord.shift) return false;
+  if (chord.alt !== undefined && e.altKey !== chord.alt) return false;
+  return true;
+}
+
+/** True when the event is one of the key combinations in effect for the shortcut. */
+export function matchesShortcut(e: KeyEventLike, id: ShortcutId): boolean {
+  return shortcutKeys(id).some((chord) => matchesChord(e, chord));
+}
+
+export type ShortcutPlatform = 'mac' | 'other';
+
+/** Classify a platform string such as `navigator.platform` or `userAgentData.platform`. */
+export function platformFromString(raw: string | null | undefined): ShortcutPlatform {
+  return /mac|iphone|ipad|ipod/i.test(raw ?? '') ? 'mac' : 'other';
+}
+
+export function detectPlatform(): ShortcutPlatform {
+  if (typeof navigator === 'undefined') return 'other';
+  const uaData = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
+  return platformFromString(uaData?.platform || navigator.platform || navigator.userAgent);
+}
+
+const KEY_LABELS: Record<string, string> = {
+  arrowup: 'Up',
+  arrowdown: 'Down',
+  arrowleft: 'Left',
+  arrowright: 'Right',
+  escape: 'Esc',
+  ' ': 'Space',
+};
+
+/** The key caps of one chord, modifiers first: `['Ctrl', 'Shift', 'A']`. */
+export function chordParts(chord: KeyChord, platform: ShortcutPlatform): string[] {
+  const parts: string[] = [];
+  if (chord.mod) parts.push(platform === 'mac' ? 'Cmd' : 'Ctrl');
+  if (chord.alt) parts.push(platform === 'mac' ? 'Option' : 'Alt');
+  if (chord.shift) parts.push('Shift');
+  const named = KEY_LABELS[chord.key.toLowerCase()];
+  parts.push(named ?? (chord.key.length === 1 ? chord.key.toUpperCase() : chord.key));
+  return parts;
+}
+
+export function formatChord(chord: KeyChord, platform: ShortcutPlatform): string {
+  return chordParts(chord, platform).join('+');
+}
+
+/** Label for a shortcut's keys in effect, e.g. `Ctrl+N`; alternatives are joined by " / ". */
+export function shortcutLabel(id: ShortcutId, platform: ShortcutPlatform = detectPlatform()): string {
+  return shortcutKeys(id)
+    .map((chord) => formatChord(chord, platform))
+    .join(' / ');
+}
+
+export interface ShortcutRow {
+  id: ShortcutId;
+  description: string;
+  when: string | null;
+  /** One entry per alternative key combination, each a list of key caps. */
+  keys: string[][];
+  label: string;
+}
+
+export interface ShortcutGroup {
+  area: ShortcutArea;
+  rows: ShortcutRow[];
+}
+
+/**
+ * The reference shown in Settings: shortcuts grouped by area in registry order, narrowed
+ * to those whose description, condition, area or key label contains every word of `query`.
+ * Areas with no match are left out.
+ */
+export function buildShortcutGroups(query: string, platform: ShortcutPlatform): ShortcutGroup[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const groups: ShortcutGroup[] = [];
+  for (const area of SHORTCUT_AREAS) {
+    const rows: ShortcutRow[] = [];
+    for (const def of SHORTCUTS) {
+      if (def.area !== area) continue;
+      const chords = shortcutKeys(def.id);
+      const label = chords.map((c) => formatChord(c, platform)).join(' / ');
+      const haystack = `${def.description} ${def.when ?? ''} ${area} ${label}`.toLowerCase();
+      if (!words.every((w) => haystack.includes(w))) continue;
+      rows.push({
+        id: def.id,
+        description: def.description,
+        when: def.when ?? null,
+        keys: chords.map((c) => chordParts(c, platform)),
+        label,
+      });
+    }
+    if (rows.length > 0) groups.push({ area, rows });
+  }
+  return groups;
+}

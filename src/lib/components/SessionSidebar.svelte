@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import { matchesShortcut } from '../shortcuts';
   import {
     applyProjectOrder,
     filterSessions,
@@ -322,7 +323,7 @@
       finish(false, true);
     }
     function onKeydown(ev: KeyboardEvent) {
-      if (ev.key !== 'Escape') return;
+      if (!matchesShortcut(ev, 'sidebar.cancelProjectDrag')) return;
       if (active) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -339,16 +340,16 @@
   }
 
   async function handleHeaderKeydown(e: KeyboardEvent, key: string, label: string) {
-    if (!reorderEnabled || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const up = matchesShortcut(e, 'sidebar.moveProjectUp');
+    if (!reorderEnabled || (!up && !matchesShortcut(e, 'sidebar.moveProjectDown'))) return;
     if (!isReorderableProjectKey(key)) return;
     e.preventDefault();
     e.stopPropagation();
 
     const from = reorderableKeys.indexOf(key);
-    const to = from + (e.key === 'ArrowUp' ? -1 : 1);
+    const to = from + (up ? -1 : 1);
     if (!commitMove(key, label, to)) {
-      reorderAnnouncement = `${label} is already ${e.key === 'ArrowUp' ? 'first' : 'last'}.`;
+      reorderAnnouncement = `${label} is already ${up ? 'first' : 'last'}.`;
       return;
     }
     // Moving the group's DOM node can drop focus; put it back on the same header.
@@ -534,8 +535,8 @@
           onclick={(e) => e.stopPropagation()}
           onblur={() => commitRename(s)}
           onkeydown={(e) => {
-            if (e.key === 'Enter') commitRename(s);
-            if (e.key === 'Escape') renamingKey = null;
+            if (matchesShortcut(e, 'sidebar.commitRename')) commitRename(s);
+            if (matchesShortcut(e, 'sidebar.cancelRename')) renamingKey = null;
           }}
         />
       {:else}

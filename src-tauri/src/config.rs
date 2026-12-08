@@ -72,6 +72,45 @@ pub struct FavoriteModel {
     pub model: String,
 }
 
+/// What the new-session dialog is pre-filled with. Every field is optional: an unset
+/// field (or one naming something that no longer exists) keeps the built-in behavior.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NewSessionDefaults {
+    #[serde(default)]
+    pub host_id: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// `projects[].id`; unset means the agent's own default project.
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// Unset means the agent's own default model.
+    #[serde(default)]
+    pub model: Option<FavoriteModel>,
+}
+
+impl NewSessionDefaults {
+    /// Trim ids and drop blank or half-filled values so the file never stores noise.
+    pub fn normalized(self) -> Self {
+        fn clean(value: Option<String>) -> Option<String> {
+            value
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        }
+        Self {
+            host_id: clean(self.host_id),
+            agent_id: clean(self.agent_id),
+            project_id: clean(self.project_id),
+            model: self.model.and_then(|m| {
+                let provider = m.provider.trim().to_string();
+                let model = m.model.trim().to_string();
+                (!provider.is_empty() && !model.is_empty())
+                    .then_some(FavoriteModel { provider, model })
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UiPreferences {
@@ -85,6 +124,30 @@ pub struct UiPreferences {
     /// Models starred in the model picker (non-secret UI state).
     #[serde(default)]
     pub favorite_models: Vec<FavoriteModel>,
+    /// Pre-fill for the new-session dialog. `None` in a `save_ui_preferences` payload
+    /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_session_defaults: Option<NewSessionDefaults>,
+    /// `ui` keys this build does not know (written by a newer or differently built
+    /// Iris). They are kept and written back so a save never deletes them.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl UiPreferences {
+    /// Keep what the caller did not send when it replaces the `ui` section: settings
+    /// that have their own save command, and keys this build does not know.
+    pub fn carrying_over(mut self, previous: &UiPreferences) -> Self {
+        if self.new_session_defaults.is_none() {
+            self.new_session_defaults = previous.new_session_defaults.clone();
+        }
+        for (key, value) in &previous.extra {
+            if !self.extra.contains_key(key) {
+                self.extra.insert(key.clone(), value.clone());
+            }
+        }
+        self
+    }
 }
 
 impl Default for UiPreferences {
@@ -96,6 +159,8 @@ impl Default for UiPreferences {
             density: "comfortable".to_string(),
             project_order: Vec::new(),
             favorite_models: Vec::new(),
+            new_session_defaults: None,
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -311,6 +376,132 @@ mod tests {
         assert_eq!(ui.group_by, "agent");
         assert!(ui.favorite_models.is_empty());
         assert!(ui.project_order.is_empty());
+    }
+
+    #[test]
+    fn config_without_new_session_defaults_loads_and_does_not_gain_the_key() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let cfg = IrisConfig::default();
+        save_config(&path, &cfg).expect("save config");
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(!raw.contains("newSessionDefaults"));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui.new_session_defaults, None);
+    }
+
+    #[test]
+    fn new_session_defaults_round_trip_and_tolerate_partial_objects() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.new_session_defaults = Some(NewSessionDefaults {
+            host_id: Some("host-local".to_string()),
+            agent_id: Some("agent-alpha".to_string()),
+            project_id: Some("demo-app".to_string()),
+            model: Some(FavoriteModel {
+                provider: "provider-alpha".to_string(),
+                model: "alpha-large".to_string(),
+            }),
+        });
+        save_config(&path, &cfg).expect("save config");
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui.new_session_defaults, cfg.ui.new_session_defaults);
+
+        let ui: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"title","orderDirection":"asc","density":"compact",
+                "newSessionDefaults":{"agentId":"agent-alpha"}}"#,
+        )
+        .expect("parse partial defaults");
+        let defaults = ui.new_session_defaults.expect("defaults present");
+        assert_eq!(defaults.agent_id.as_deref(), Some("agent-alpha"));
+        assert_eq!(defaults.host_id, None);
+        assert_eq!(defaults.model, None);
+    }
+
+    #[test]
+    fn normalizing_defaults_drops_blank_and_half_filled_values() {
+        let cleaned = NewSessionDefaults {
+            host_id: Some("  ".to_string()),
+            agent_id: Some(" agent-alpha ".to_string()),
+            project_id: None,
+            model: Some(FavoriteModel {
+                provider: "provider-alpha".to_string(),
+                model: " ".to_string(),
+            }),
+        }
+        .normalized();
+        assert_eq!(cleaned.host_id, None);
+        assert_eq!(cleaned.agent_id.as_deref(), Some("agent-alpha"));
+        assert_eq!(cleaned.model, None);
+    }
+
+    #[test]
+    fn replacing_ui_preferences_keeps_defaults_the_caller_did_not_send() {
+        let mut saved = UiPreferences::default();
+        saved.new_session_defaults = Some(NewSessionDefaults {
+            agent_id: Some("agent-alpha".to_string()),
+            ..NewSessionDefaults::default()
+        });
+
+        let incoming = UiPreferences {
+            density: "compact".to_string(),
+            ..UiPreferences::default()
+        };
+        let merged = incoming.carrying_over(&saved);
+        assert_eq!(merged.density, "compact");
+        assert_eq!(merged.new_session_defaults, saved.new_session_defaults);
+
+        let explicit = UiPreferences {
+            new_session_defaults: Some(NewSessionDefaults::default()),
+            ..UiPreferences::default()
+        };
+        assert_eq!(
+            explicit.carrying_over(&saved).new_session_defaults,
+            Some(NewSessionDefaults::default())
+        );
+    }
+
+    #[test]
+    fn ui_keys_from_another_build_survive_load_save_and_a_ui_replace() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "version": 1,
+                "hosts": [],
+                "agents": [],
+                "projects": [],
+                "ui": {
+                    "groupBy": "agent",
+                    "orderBy": "updated",
+                    "orderDirection": "desc",
+                    "density": "compact",
+                    "futurePanelWidth": 412,
+                    "futureCollapsed": ["demo-app"]
+                }
+            }"#,
+        )
+        .expect("write config");
+
+        let mut cfg = load_or_init_config(&path).expect("load config");
+        assert_eq!(cfg.ui.extra["futurePanelWidth"], 412);
+
+        // The webview replaces the section with only the fields it knows.
+        let incoming: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"project","orderBy":"title","orderDirection":"asc","density":"comfortable"}"#,
+        )
+        .expect("parse incoming");
+        assert!(incoming.extra.is_empty());
+        cfg.ui = incoming.carrying_over(&cfg.ui);
+        save_config(&path, &cfg).expect("save config");
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(raw["ui"]["groupBy"], "project");
+        assert_eq!(raw["ui"]["futurePanelWidth"], 412);
+        assert_eq!(raw["ui"]["futureCollapsed"][0], "demo-app");
     }
 
     #[test]

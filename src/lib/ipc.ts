@@ -9,6 +9,7 @@ import type {
   DeployStatus,
   HostHealthStatus,
   ModelOptionsResponse,
+  NewSessionDefaults,
   PatchSessionRequest,
   ProjectConfig,
   RunStreamPayload,
@@ -68,6 +69,13 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
 export async function saveUiPreferences(ui: UiPreferences): Promise<UiPreferences> {
   if (!isTauriRuntime()) return ui;
   return invoke<UiPreferences>('save_ui_preferences', { ui });
+}
+
+export async function saveNewSessionDefaults(
+  defaults: NewSessionDefaults,
+): Promise<NewSessionDefaults> {
+  if (!isTauriRuntime()) return defaults;
+  return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
 }
 
 export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {
