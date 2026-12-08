@@ -166,9 +166,10 @@
 {#snippet star(provider: string, model: string, starred: boolean)}
   <button
     type="button"
-    class="shrink-0 rounded px-1.5 py-1 text-xs leading-none transition focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500 {starred
-      ? 'text-amber-400 hover:text-amber-300'
-      : 'text-zinc-600 hover:text-zinc-300'}"
+    class="iris-wash-hover shrink-0 rounded px-1.5 py-1 text-xs leading-none focus:outline-none {starred
+      ? ''
+      : 'iris-dim'}"
+    style={starred ? 'color: var(--warn);' : ''}
     aria-pressed={starred}
     aria-label={starred
       ? `Remove ${model} (${provider}) from favorites`
@@ -187,25 +188,25 @@
     role="dialog"
     aria-label="Model picker"
     tabindex="-1"
-    class="fixed z-50 flex flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-2xl"
+    class="iris-float fixed z-50 flex flex-col overflow-hidden"
     style="left: {placement.left}px; bottom: {placement.bottom}px; width: {placement.width}px; max-height: {placement.maxHeight}px;"
     onkeydown={handlePanelKeydown}
   >
     <!-- Header -->
-    <div class="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 px-3 py-2">
+    <div class="iris-hairline-b flex shrink-0 items-center justify-between gap-2 px-3 py-2">
       <div class="min-w-0">
-        <h3 class="text-xs font-semibold text-zinc-100">Session Model &amp; Provider</h3>
-        <p class="truncate text-[11px] text-zinc-500">
-          Active: <span class="font-mono text-zinc-300">{active.model ?? 'default'}</span>
+        <h3 class="text-xs font-semibold iris-ink">Session Model &amp; Provider</h3>
+        <p class="truncate text-[11px] iris-dim">
+          Active: <span class="font-mono iris-text">{active.model ?? 'default'}</span>
           {#if active.provider}
-            <span class="text-zinc-500">({active.provider})</span>
+            <span class="iris-dim">({active.provider})</span>
           {/if}
         </p>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
-          class="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-50"
+          class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
           onclick={onRefresh}
           disabled={loading}
           aria-label="Refresh providers and models"
@@ -215,7 +216,7 @@
         </button>
         <button
           type="button"
-          class="rounded px-1.5 py-0.5 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+          class="iris-wash-hover rounded px-1.5 py-0.5 text-sm iris-dim"
           onclick={() => onClose(true)}
           aria-label="Close model picker"
           title="Close (Esc)"
@@ -226,7 +227,7 @@
     </div>
 
     <!-- Search + Reasoning Effort -->
-    <div class="shrink-0 space-y-2 border-b border-zinc-800/80 px-3 py-2">
+    <div class="iris-hairline-b shrink-0 space-y-2 px-3 py-2">
       <input
         bind:this={searchEl}
         bind:value={search}
@@ -234,18 +235,18 @@
         type="text"
         placeholder="Search models or providers…"
         aria-label="Search models or providers"
-        class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+        class="iris-input w-full px-2.5 py-1.5 text-xs"
       />
 
       <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Reasoning effort">
-        <span class="text-[10px] uppercase tracking-wider text-zinc-500">Reasoning:</span>
+        <span class="text-[10px] uppercase tracking-wider iris-dim">Reasoning:</span>
         {#each EFFORT_LEVELS as lvl (lvl.value)}
           <button
             type="button"
             aria-pressed={reasoningEffort === lvl.value}
-            class="rounded px-1.5 py-0.5 text-[10px] transition {reasoningEffort === lvl.value
-              ? 'bg-indigo-600 text-white'
-              : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'}"
+            class="px-2 py-0.5 text-[10px] {reasoningEffort === lvl.value
+              ? 'iris-pill-active font-medium'
+              : 'iris-pill'}"
             onclick={() => (reasoningEffort = lvl.value)}
           >
             {lvl.label}
@@ -255,36 +256,36 @@
     </div>
 
     {#if error}
-      <div class="shrink-0 border-b border-red-500/30 bg-red-950/40 px-3 py-2 text-[11px] text-red-200" role="alert">
+      <div class="iris-tint-err shrink-0 px-3 py-2 text-[11px]" role="alert">
         {error}
       </div>
     {/if}
 
     <!-- Favorites + Provider list (scrolls internally) -->
     <div class="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-      <section aria-label="Favorites" class="mb-2 border-b border-zinc-800/80 pb-2">
-        <div class="mb-1 flex items-center gap-1.5 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-          <span class="text-amber-400">★</span>
+      <section aria-label="Favorites" class="iris-hairline-b mb-2 pb-2">
+        <div class="mb-1 flex items-center gap-1.5 px-1.5 text-[10px] font-semibold uppercase tracking-wider iris-dim">
+          <span style="color: var(--warn);">★</span>
           <span>Favorites</span>
         </div>
         {#if resolvedFavorites.length === 0}
-          <p class="px-1.5 py-1 text-[11px] text-zinc-500">Star a model to pin it here.</p>
+          <p class="px-1.5 py-1 text-[11px] iris-dim">Star a model to pin it here.</p>
         {:else}
           <div class="space-y-0.5">
             {#each resolvedFavorites as fav (fav.provider + ':' + fav.model)}
               {@const favActive = fav.available && isActiveModel(active, fav.provider, fav.model)}
               <div
-                class="flex items-center rounded-md {favActive
-                  ? 'bg-indigo-600/25 ring-1 ring-indigo-500/50'
+                class="flex items-center {favActive
+                  ? 'iris-row-selected'
                   : fav.available
-                    ? 'hover:bg-zinc-900'
+                    ? 'iris-row'
                     : ''}"
               >
                 <button
                   type="button"
                   data-nav
                   disabled={saving || !fav.available}
-                  class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500 disabled:cursor-not-allowed {fav.available
+                  class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left focus:outline-none disabled:cursor-not-allowed {fav.available
                     ? 'disabled:opacity-50'
                     : ''}"
                   title={fav.available ? `${fav.model} (${fav.providerName})` : 'No longer offered by the gateway'}
@@ -293,21 +294,21 @@
                   <span class="flex min-w-0 items-baseline gap-1.5">
                     <span
                       class="truncate font-mono text-[11px] {favActive
-                        ? 'text-indigo-200'
+                        ? 'iris-ink'
                         : fav.available
-                          ? 'text-zinc-200'
-                          : 'text-zinc-500 line-through'}"
+                          ? 'iris-text'
+                          : 'iris-dim line-through'}"
                     >
                       {fav.model}
                     </span>
-                    <span class="shrink-0 text-[10px] text-zinc-500">{fav.providerName}</span>
+                    <span class="shrink-0 text-[10px] iris-dim">{fav.providerName}</span>
                   </span>
                   {#if !fav.available}
-                    <span class="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                    <span class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim">
                       unavailable
                     </span>
                   {:else if favActive}
-                    <span class="shrink-0 text-[10px] text-indigo-300">active</span>
+                    <span class="shrink-0 text-[10px] iris-accent-ink">active</span>
                   {/if}
                 </button>
                 {@render star(fav.provider, fav.model, true)}
@@ -318,13 +319,13 @@
       </section>
 
       {#if loading && !options}
-        <p class="p-4 text-center text-xs text-zinc-500">Loading available providers…</p>
+        <p class="p-4 text-center text-xs iris-dim">Loading available providers…</p>
       {:else if !options}
-        <p class="p-4 text-center text-xs text-zinc-500">
+        <p class="p-4 text-center text-xs iris-dim">
           Providers could not be loaded. Use ↻ to try again.
         </p>
       {:else if groups.length === 0}
-        <p class="p-4 text-center text-xs text-zinc-500">
+        <p class="p-4 text-center text-xs iris-dim">
           {searching ? 'No matching models found.' : 'The gateway returned no providers.'}
         </p>
       {:else}
@@ -337,44 +338,44 @@
                 data-nav
                 aria-expanded={group.expanded}
                 aria-controls={listId}
-                class="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left transition hover:bg-zinc-900 focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500 disabled:cursor-default"
+                class="iris-wash-hover flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left focus:outline-none disabled:cursor-default"
                 onclick={() => toggleProvider(group.provider.slug)}
                 disabled={searching}
                 title={searching ? 'Clear the search to collapse providers' : undefined}
               >
                 <span class="flex min-w-0 items-center gap-1.5">
-                  <span class="w-3 shrink-0 text-center text-[10px] text-zinc-500" aria-hidden="true">
+                  <span class="w-3 shrink-0 text-center text-[10px] iris-dim" aria-hidden="true">
                     {group.expanded ? '▾' : '▸'}
                   </span>
-                  <span class="truncate text-[11px] font-semibold {group.connected ? 'text-zinc-200' : 'text-zinc-400'}">
+                  <span class="truncate text-[11px] font-semibold {group.connected ? 'iris-ink' : 'iris-muted'}">
                     {group.provider.name}
                   </span>
                   {#if group.provider.slug !== group.provider.name}
-                    <span class="truncate font-mono text-[10px] text-zinc-500">{group.provider.slug}</span>
+                    <span class="truncate font-mono text-[10px] iris-dim">{group.provider.slug}</span>
                   {/if}
                 </span>
                 <span class="flex shrink-0 items-center gap-1 text-[10px]">
                   {#if group.containsActive}
                     <span
-                      class="inline-flex items-center gap-1 rounded bg-indigo-600/25 px-1.5 py-0.5 text-indigo-200 ring-1 ring-indigo-500/50"
+                      class="iris-tint-accent inline-flex items-center gap-1 rounded-full px-1.5 py-0.5"
                       title="The active model is in this provider"
                     >
-                      <span class="h-1.5 w-1.5 rounded-full bg-indigo-400"></span>
+                      <span class="iris-dot-accent h-1.5 w-1.5 rounded-full"></span>
                       active
                     </span>
                   {/if}
                   {#if group.provider.isCurrent}
-                    <span class="rounded bg-indigo-500/20 px-1.5 py-0.5 text-indigo-300">default</span>
+                    <span class="iris-tint-accent rounded-full px-1.5 py-0.5">default</span>
                   {/if}
                   {#if group.provider.authenticated === true}
-                    <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">connected</span>
+                    <span class="iris-tint-ok rounded-full px-1.5 py-0.5">connected</span>
                   {:else if group.provider.isUserDefined}
-                    <span class="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-300">custom</span>
+                    <span class="iris-tint-info rounded-full px-1.5 py-0.5">custom</span>
                   {:else}
-                    <span class="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">not connected</span>
+                    <span class="iris-pill px-1.5 py-0.5 iris-dim">not connected</span>
                   {/if}
                   <span
-                    class="min-w-6 text-right font-mono text-zinc-500"
+                    class="min-w-6 text-right font-mono iris-dim"
                     title={searching
                       ? `${group.models.length} of ${group.totalCount} models match`
                       : `${group.totalCount} models`}
@@ -387,29 +388,31 @@
               </button>
 
               {#if group.expanded}
-                <div id={listId} class="mb-1 ml-3 space-y-0.5 border-l border-zinc-800/80 pl-1.5">
+                <div
+                  id={listId}
+                  class="mb-1 ml-3 space-y-0.5 pl-1.5"
+                  style="border-left: 1px solid var(--glass-hairline);"
+                >
                   {#if group.models.length === 0}
-                    <p class="px-2 py-1 text-[11px] text-zinc-500">This provider lists no models.</p>
+                    <p class="px-2 py-1 text-[11px] iris-dim">This provider lists no models.</p>
                   {/if}
                   {#each group.models as modelId (modelId)}
                     {@const isActive = isActiveModel(active, group.provider.slug, modelId)}
                     <div
-                      class="flex items-center rounded-md transition {isActive
-                        ? 'bg-indigo-600/25 ring-1 ring-indigo-500/50'
-                        : 'hover:bg-zinc-900'}"
+                      class="flex items-center {isActive
+                        ? 'iris-row-selected'
+                        : 'iris-row'}"
                     >
                       <button
                         type="button"
                         data-nav
                         disabled={saving}
-                        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500 disabled:opacity-50 {isActive
-                          ? 'text-indigo-200'
-                          : 'text-zinc-300 hover:text-zinc-100'}"
+                        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left focus:outline-none disabled:opacity-50"
                         onclick={() => pick(group.provider.slug, modelId)}
                       >
                         <span class="truncate font-mono text-[11px]">{modelId}</span>
                         {#if isActive}
-                          <span class="shrink-0 text-[10px] text-indigo-300">active</span>
+                          <span class="shrink-0 text-[10px] iris-accent-ink">active</span>
                         {/if}
                       </button>
                       {@render star(

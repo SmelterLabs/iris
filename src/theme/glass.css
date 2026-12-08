@@ -1,0 +1,513 @@
+/* Dusk to Morning Glass — Material & Surface Rules
+ *
+ * STRICT RULE: Zero literal color values in this file.
+ * Every color MUST reference a CSS custom property from dusk.css.
+ */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "ss03";
+  background: var(--glass-ambient), var(--bg);
+  background-attachment: fixed;
+  color: var(--text);
+}
+
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+}
+
+::selection {
+  background: var(--accent-selection);
+  color: var(--ink);
+}
+
+/* Native <select> option popups on dark glass */
+select option,
+select optgroup {
+  background-color: var(--glass-option-bg);
+  color: var(--ink);
+}
+
+/* Slim glass scrollbars */
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--glass-scrollbar);
+  border-radius: var(--g-radius-pill);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--glass-scrollbar-hover);
+}
+
+/* Text Utility Tokens */
+.iris-ink {
+  color: var(--ink);
+}
+
+.iris-text {
+  color: var(--text);
+}
+
+.iris-muted {
+  color: var(--text-muted);
+}
+
+.iris-dim {
+  color: var(--text-dim);
+}
+
+.iris-accent-ink {
+  color: var(--accent-ink);
+}
+
+.iris-hairline-b {
+  border-bottom: 1px solid var(--glass-hairline);
+}
+
+.iris-hairline-t {
+  border-top: 1px solid var(--glass-hairline);
+}
+
+/* ============================================================================
+ * Structural Glass Panes (Header, Sidebar, Workspace Header)
+ * ============================================================================ */
+
+.iris-topbar {
+  background: var(--glass-panel);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border-bottom: 1px solid var(--glass-hairline);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+}
+
+.iris-sidebar {
+  background: var(--glass-panel);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border-right: 1px solid var(--glass-hairline);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+}
+
+.iris-chat-header {
+  background: var(--glass-panel);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border-bottom: 1px solid var(--glass-hairline);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+}
+
+/* Sleek, clean top-level view tabs (not heavy glass pills) */
+.iris-tab {
+  position: relative;
+  color: var(--text-dim);
+  transition: color var(--g-ease), background var(--g-ease);
+}
+
+.iris-tab:hover {
+  color: var(--text);
+  background: var(--glass-wash);
+}
+
+.iris-tab-active {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.iris-tab-active::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -6px;
+  height: 2px;
+  border-radius: var(--g-radius-pill);
+  background: var(--accent);
+}
+
+/* ============================================================================
+ * Heavy Glass Cards & Composer
+ * ============================================================================ */
+
+.iris-card {
+  background: var(--glass-card);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border-radius: var(--g-radius-card);
+  box-shadow: var(--g-pane);
+  transition: background var(--g-ease), box-shadow var(--g-ease);
+}
+
+.iris-card-hover:hover {
+  background: var(--glass-card-hover);
+}
+
+.iris-card-user {
+  background: var(--glass-card-user);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border-radius: var(--g-radius-card);
+  box-shadow:
+    var(--g-selected-shadow),
+    0 10px 24px -16px var(--glass-lift);
+}
+
+.iris-card-streaming {
+  background: var(--glass-panel-strong);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border-radius: var(--g-radius-card);
+  box-shadow:
+    var(--g-selected-shadow),
+    0 12px 28px -18px var(--glass-lift);
+}
+
+.iris-card-subtle {
+  background: var(--glass-wash);
+  border-radius: var(--g-radius-row);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-hairline),
+    inset 0 1px 0 var(--glass-edge);
+}
+
+.iris-composer {
+  background: var(--glass-card);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border-radius: var(--g-radius-card);
+  box-shadow: var(--g-pane);
+  transition: background var(--g-ease), box-shadow var(--g-ease);
+}
+
+.iris-composer:focus-within {
+  background: var(--glass-panel-strong);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-input-focus),
+    inset 0 1px 0 var(--glass-sheen),
+    0 14px 32px -16px var(--glass-lift);
+}
+
+/* ============================================================================
+ * Heavy Glass Pills, Controls, Inputs & Rows
+ * ============================================================================ */
+
+.iris-pill {
+  background: var(--glass-pill);
+  backdrop-filter: var(--g-blur-pill);
+  -webkit-backdrop-filter: var(--g-blur-pill);
+  border-radius: var(--g-radius-pill);
+  box-shadow: var(--g-pill-shadow);
+  color: var(--text);
+  transition: background var(--g-ease), box-shadow var(--g-ease), color var(--g-ease);
+}
+
+.iris-pill:hover {
+  background: var(--glass-pill-hover);
+  color: var(--ink);
+}
+
+.iris-pill-active {
+  background: var(--glass-selected);
+  backdrop-filter: var(--g-blur-pill);
+  -webkit-backdrop-filter: var(--g-blur-pill);
+  border-radius: var(--g-radius-pill);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+}
+
+.iris-pill-active:hover {
+  background: var(--glass-selected);
+  color: var(--ink);
+}
+
+.iris-control {
+  background: var(--glass-pill);
+  backdrop-filter: var(--g-blur-pill);
+  -webkit-backdrop-filter: var(--g-blur-pill);
+  border-radius: var(--g-radius-row);
+  box-shadow: var(--g-pill-shadow);
+  color: var(--text);
+  transition: background var(--g-ease), box-shadow var(--g-ease), color var(--g-ease);
+}
+
+.iris-control:hover:not(:disabled) {
+  background: var(--glass-pill-hover);
+  color: var(--ink);
+}
+
+.iris-control:focus {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--glass-input-focus),
+    inset 0 1px 0 var(--glass-sheen);
+}
+
+.iris-control-active {
+  background: var(--glass-selected);
+  backdrop-filter: var(--g-blur-pill);
+  -webkit-backdrop-filter: var(--g-blur-pill);
+  border-radius: var(--g-radius-row);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+}
+
+.iris-input {
+  background: var(--glass-input);
+  backdrop-filter: var(--g-blur-pill);
+  -webkit-backdrop-filter: var(--g-blur-pill);
+  border-radius: var(--g-radius-row);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-hairline-strong),
+    inset 0 1px 0 var(--glass-edge);
+  color: var(--ink);
+  transition: background var(--g-ease), box-shadow var(--g-ease);
+}
+
+.iris-input::placeholder {
+  color: var(--text-dim);
+}
+
+.iris-input:focus {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--glass-input-focus),
+    inset 0 1px 0 var(--glass-sheen);
+}
+
+.iris-row {
+  border-radius: var(--g-radius-row);
+  color: var(--text-muted);
+  transition: background var(--g-ease), box-shadow var(--g-ease), color var(--g-ease);
+}
+
+.iris-row:hover {
+  background: var(--glass-wash-hover);
+  color: var(--ink);
+}
+
+.iris-row-selected {
+  border-radius: var(--g-radius-row);
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+}
+
+.iris-wash-hover {
+  transition: background var(--g-ease), color var(--g-ease);
+}
+
+.iris-wash-hover:hover {
+  background: var(--glass-wash-hover);
+  color: var(--ink);
+}
+
+/* ============================================================================
+ * Floating Surfaces (Modals, Popovers, Context Menus, Slash Palette)
+ * ============================================================================ */
+
+.iris-float {
+  background: var(--glass-float);
+  backdrop-filter: var(--g-blur-float);
+  -webkit-backdrop-filter: var(--g-blur-float);
+  border-radius: var(--g-radius-pane);
+  box-shadow: var(--g-float-shadow);
+}
+
+.iris-modal-backdrop {
+  background: var(--glass-backdrop);
+  backdrop-filter: var(--g-blur-pill);
+  -webkit-backdrop-filter: var(--g-blur-pill);
+}
+
+.iris-drag-overlay {
+  background: var(--glass-drag-overlay);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border: 2px dashed var(--accent);
+  color: var(--ink);
+}
+
+/* ============================================================================
+ * Primary CTA & Semantic Soft Tints
+ * ============================================================================ */
+
+.iris-btn-primary {
+  background: var(--accent);
+  color: var(--accent-on-fill);
+  font-weight: 600;
+  border-radius: var(--g-radius-row);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+  transition: background var(--g-ease), opacity var(--g-ease);
+}
+
+.iris-btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.iris-btn-danger {
+  background: var(--err-soft);
+  color: var(--err-ink);
+  border-radius: var(--g-radius-row);
+  box-shadow:
+    inset 0 0 0 1px var(--err-edge),
+    inset 0 1px 0 var(--glass-edge);
+  transition: background var(--g-ease), opacity var(--g-ease);
+}
+
+.iris-btn-danger:hover:not(:disabled) {
+  background: var(--err-edge);
+  color: var(--ink);
+}
+
+.iris-btn-warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  border-radius: var(--g-radius-row);
+  box-shadow:
+    inset 0 0 0 1px var(--warn-edge),
+    inset 0 1px 0 var(--glass-edge);
+  transition: background var(--g-ease), opacity var(--g-ease);
+}
+
+.iris-btn-warn:hover:not(:disabled) {
+  background: var(--warn-edge);
+  color: var(--ink);
+}
+
+.iris-btn-warn-solid {
+  background: var(--warn);
+  color: var(--accent-on-fill);
+  font-weight: 600;
+  border-radius: var(--g-radius-row);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+  transition: opacity var(--g-ease);
+}
+
+.iris-btn-warn-solid:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.iris-btn-ok {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+  border-radius: var(--g-radius-row);
+  box-shadow:
+    inset 0 0 0 1px var(--ok-edge),
+    inset 0 1px 0 var(--glass-edge);
+  transition: background var(--g-ease), opacity var(--g-ease);
+}
+
+.iris-btn-ok:hover:not(:disabled) {
+  background: var(--ok-edge);
+  color: var(--ink);
+}
+
+.iris-btn-info {
+  background: var(--info-soft);
+  color: var(--info-ink);
+  border-radius: var(--g-radius-row);
+  box-shadow:
+    inset 0 0 0 1px var(--info-edge),
+    inset 0 1px 0 var(--glass-edge);
+  transition: background var(--g-ease), opacity var(--g-ease);
+}
+
+.iris-btn-info:hover:not(:disabled) {
+  background: var(--info-edge);
+  color: var(--ink);
+}
+
+/* Semantic Status Pills & Banners */
+.iris-tint-ok {
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+  box-shadow: inset 0 0 0 1px var(--ok-edge), inset 0 1px 0 var(--glass-edge);
+}
+
+.iris-tint-warn {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  box-shadow: inset 0 0 0 1px var(--warn-edge), inset 0 1px 0 var(--glass-edge);
+}
+
+.iris-tint-err {
+  background: var(--err-soft);
+  color: var(--err-ink);
+  box-shadow: inset 0 0 0 1px var(--err-edge), inset 0 1px 0 var(--glass-edge);
+}
+
+.iris-tint-info {
+  background: var(--info-soft);
+  color: var(--info-ink);
+  box-shadow: inset 0 0 0 1px var(--info-edge), inset 0 1px 0 var(--glass-edge);
+}
+
+.iris-tint-accent {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  box-shadow: inset 0 0 0 1px var(--glass-selected-edge), inset 0 1px 0 var(--glass-edge);
+}
+
+.iris-approval-card {
+  background: var(--warn-soft);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border-radius: var(--g-radius-card);
+  box-shadow:
+    inset 0 0 0 1px var(--warn-edge),
+    inset 0 1px 0 var(--glass-sheen),
+    0 12px 28px -18px var(--glass-lift);
+}
+
+.iris-dot-ok {
+  background-color: var(--ok);
+}
+
+.iris-dot-warn {
+  background-color: var(--warn);
+}
+
+.iris-dot-warn-glow {
+  background-color: var(--warn);
+  box-shadow: 0 0 7px var(--warn-glow);
+}
+
+.iris-dot-err {
+  background-color: var(--err);
+}
+
+.iris-dot-accent {
+  background-color: var(--accent);
+}
+
+.iris-dot-dim {
+  background-color: var(--text-dim);
+}
+
+.iris-brand-dot {
+  background: var(--brand-gradient);
+}
+
+.iris-skeleton {
+  background: var(--glass-wash);
+}

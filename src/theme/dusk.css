@@ -1,0 +1,131 @@
+/* Dusk to Morning Glass — Color & Material Tokens for Iris
+ *
+ * Deep indigo-charcoal canvas (#15141d) lit by a violet/purple upper-left glow
+ * and a cool morning-blue bottom-right glow (with a faint orchid upper-right kiss).
+ * All literal colors live here; glass.css references only custom properties.
+ */
+
+:root,
+:root[data-theme="dusk"] {
+  color-scheme: dark;
+
+  /* Typography */
+  --font-ui: "Inter Variable", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", "Cascadia Code", "JetBrains Mono", ui-monospace, monospace;
+
+  /* Canvas & Dual-Light Ambient Glow */
+  --bg: #15141d;
+  --glass-ambient:
+    radial-gradient(95% 120% at 0% 0%, rgb(144 128 248 / 0.24), transparent 72%),
+    radial-gradient(85% 100% at 100% 100%, rgb(111 155 255 / 0.19), transparent 72%),
+    radial-gradient(55% 70% at 78% 0%, rgb(205 120 230 / 0.10), transparent 75%);
+
+  /* Text Hierarchy */
+  --text: #e4e2ee;
+  --ink: #f4f3fa;
+  --text-muted: #c0bdd3;
+  --text-dim: #9693ad;
+
+  /* Primary Violet Accent */
+  --accent: #9080f8;
+  --accent-hover: #a596ff;
+  --accent-ink: #c4baff;
+  --accent-on-fill: #15141d;
+  --accent-soft: rgb(144 128 248 / 0.18);
+  --accent-selection: rgb(144 128 248 / 0.32);
+  --brand-gradient: linear-gradient(135deg, #a596ff, #7466e0);
+
+  /* Semantic Tints (soft translucent washes behind matching ink) */
+  --ok: #5fd39a;
+  --ok-ink: #86e3b6;
+  --ok-soft: rgb(95 211 154 / 0.14);
+  --ok-edge: rgb(95 211 154 / 0.34);
+
+  --warn: #ebb565;
+  --warn-ink: #f3cb8c;
+  --warn-soft: rgb(235 181 101 / 0.15);
+  --warn-edge: rgb(235 181 101 / 0.40);
+  --warn-glow: rgb(235 181 101 / 0.78);
+
+  --err: #f2738c;
+  --err-ink: #f9a0b1;
+  --err-soft: rgb(242 115 140 / 0.16);
+  --err-edge: rgb(242 115 140 / 0.38);
+
+  --info: #6f9bff;
+  --info-ink: #a8c4ff;
+  --info-soft: rgb(111 155 255 / 0.16);
+  --info-edge: rgb(111 155 255 / 0.38);
+
+  /* Heavy Glass Surface Layers */
+  --glass-panel: rgb(255 255 255 / 0.042);
+  --glass-panel-strong: rgb(236 232 255 / 0.065);
+  --glass-card: rgb(236 232 255 / 0.06);
+  --glass-card-hover: rgb(236 232 255 / 0.095);
+  --glass-card-user: rgb(144 128 248 / 0.15);
+  --glass-pill: rgb(236 232 255 / 0.07);
+  --glass-pill-hover: rgb(236 232 255 / 0.115);
+  --glass-wash: rgb(255 255 255 / 0.045);
+  --glass-wash-hover: rgb(255 255 255 / 0.085);
+  --glass-wash-active: rgb(255 255 255 / 0.125);
+  --glass-selected: rgb(144 128 248 / 0.22);
+  --glass-selected-edge: rgb(144 128 248 / 0.38);
+  --glass-float: rgb(26 24 40 / 0.64);
+  --glass-backdrop: rgb(12 11 19 / 0.56);
+  --glass-input: rgb(20 18 32 / 0.46);
+  --glass-input-focus: rgb(144 128 248 / 0.55);
+  --glass-code-bg: rgb(15 14 23 / 0.62);
+  --glass-code-header: rgb(236 232 255 / 0.055);
+  --glass-option-bg: #1c1a28;
+  --glass-drag-overlay: rgb(26 24 44 / 0.72);
+
+  /* Specular Rim, Top Sheen & Lift */
+  --glass-edge: rgb(255 255 255 / 0.075);
+  --glass-sheen: rgb(255 255 255 / 0.14);
+  --glass-hairline: rgb(255 255 255 / 0.07);
+  --glass-hairline-strong: rgb(255 255 255 / 0.12);
+  --glass-shadow: rgb(0 0 0 / 0.55);
+  --glass-lift: rgb(0 0 0 / 0.42);
+  --glass-lift-near: rgb(0 0 0 / 0.14);
+  --glass-scrollbar: rgb(255 255 255 / 0.14);
+  --glass-scrollbar-hover: rgb(255 255 255 / 0.24);
+
+  /* Syntax Highlighting */
+  --hljs-comment: #85819e;
+  --hljs-keyword: #c4baff;
+  --hljs-string: #86e3b6;
+  --hljs-number: #f3cb8c;
+  --hljs-title: #a8c4ff;
+  --hljs-attr: #8ce5f2;
+  --hljs-deletion: #f9a0b1;
+
+  /* Blur, Radii & Motion */
+  --g-blur-pane: blur(18px) saturate(1.45);
+  --g-blur-float: blur(24px) saturate(1.65);
+  --g-blur-pill: blur(12px) saturate(1.35);
+  --g-radius-pane: 14px;
+  --g-radius-card: 13px;
+  --g-radius-row: 8px;
+  --g-radius-pill: 999px;
+  --g-ease: 160ms ease;
+
+  /* Glass Elevation & Specular Rim Recipes */
+  --g-pane:
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 1px 0 var(--glass-sheen),
+    0 12px 28px -18px var(--glass-lift),
+    0 1px 2px var(--glass-lift-near);
+
+  --g-pill-shadow:
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 1px 0 var(--glass-sheen),
+    0 4px 12px -6px var(--glass-lift);
+
+  --g-selected-shadow:
+    inset 0 0 0 1px var(--glass-selected-edge),
+    inset 0 1px 0 var(--glass-sheen);
+
+  --g-float-shadow:
+    var(--g-pane),
+    0 24px 60px -20px var(--glass-shadow);
+}

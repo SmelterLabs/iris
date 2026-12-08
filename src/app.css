@@ -1,26 +1,12 @@
 @import "tailwindcss";
-
-:root {
-  color-scheme: dark;
-  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-}
-
-html,
-body,
-#app {
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background-color: #09090b;
-  color: #f4f4f5;
-}
+@import "./theme/dusk.css";
+@import "./theme/glass.css";
 
 /* Rich GFM Markdown inside chat transcripts */
 .iris-md {
   line-height: 1.6;
   word-wrap: break-word;
+  color: var(--text);
 }
 
 .iris-md > :first-child {
@@ -40,7 +26,7 @@ body,
 .iris-md h3,
 .iris-md h4 {
   font-weight: 600;
-  color: #fafafa;
+  color: var(--ink);
   margin: 1em 0 0.4em;
   line-height: 1.3;
 }
@@ -62,41 +48,41 @@ body,
 .iris-md blockquote {
   margin: 0.6em 0;
   padding: 0.25em 0.85em;
-  border-left: 3px solid #3f3f46;
-  color: #a1a1aa;
+  border-left: 3px solid var(--glass-selected-edge);
+  color: var(--text-muted);
 }
 
 .iris-md a {
-  color: #818cf8;
+  color: var(--accent-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .iris-md a:hover {
-  color: #a5b4fc;
+  color: var(--ink);
 }
 
 .iris-md hr {
   border: 0;
-  border-top: 1px solid #27272a;
+  border-top: 1px solid var(--glass-hairline);
   margin: 0.9em 0;
 }
 
 .iris-md :not(pre) > code {
-  background-color: #18181b;
-  border: 1px solid #27272a;
+  background-color: var(--glass-code-bg);
+  border: 1px solid var(--glass-hairline-strong);
   border-radius: 4px;
   padding: 0.1em 0.35em;
-  font-family: "Cascadia Code", "JetBrains Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 0.9em;
-  color: #e4e4e7;
+  color: var(--ink);
 }
 
 .iris-md img {
   max-width: 100%;
   max-height: 420px;
-  border-radius: 8px;
-  border: 1px solid #27272a;
+  border-radius: var(--g-radius-row);
+  border: 1px solid var(--glass-hairline-strong);
   margin: 0.5em 0;
 }
 
@@ -104,8 +90,9 @@ body,
 .iris-md .iris-table-wrap {
   margin: 0.75em 0;
   overflow-x: auto;
-  border: 1px solid #27272a;
-  border-radius: 8px;
+  border: 1px solid var(--glass-hairline-strong);
+  border-radius: var(--g-radius-row);
+  background-color: var(--glass-wash);
 }
 
 .iris-md table {
@@ -117,8 +104,8 @@ body,
 .iris-md th,
 .iris-md td {
   padding: 0.45em 0.7em;
-  border-bottom: 1px solid #27272a;
-  border-right: 1px solid #27272a;
+  border-bottom: 1px solid var(--glass-hairline);
+  border-right: 1px solid var(--glass-hairline);
   text-align: left;
   vertical-align: top;
 }
@@ -133,18 +120,18 @@ body,
 }
 
 .iris-md th {
-  background-color: #18181b;
-  color: #e4e4e7;
+  background-color: var(--glass-code-header);
+  color: var(--ink);
   font-weight: 600;
 }
 
 /* Code blocks with header + 1-click Copy */
 .iris-md .iris-code-block {
   margin: 0.7em 0;
-  border: 1px solid #27272a;
-  border-radius: 8px;
+  border: 1px solid var(--glass-hairline-strong);
+  border-radius: var(--g-radius-row);
   overflow: hidden;
-  background-color: #0c0c0f;
+  background-color: var(--glass-code-bg);
 }
 
 .iris-md .iris-code-header {
@@ -152,43 +139,44 @@ body,
   align-items: center;
   justify-content: space-between;
   padding: 0.3em 0.7em;
-  background-color: #141418;
-  border-bottom: 1px solid #27272a;
-  font-family: "Cascadia Code", "JetBrains Mono", ui-monospace, monospace;
+  background-color: var(--glass-code-header);
+  border-bottom: 1px solid var(--glass-hairline);
+  font-family: var(--font-mono);
   font-size: 10.5px;
-  color: #a1a1aa;
+  color: var(--text-dim);
 }
 
 .iris-md .iris-code-copy {
   cursor: pointer;
-  border: 1px solid #27272a;
-  background-color: #18181b;
-  color: #d4d4d8;
+  border: 1px solid var(--glass-hairline-strong);
+  background-color: var(--glass-pill);
+  color: var(--text);
   border-radius: 4px;
   padding: 1px 7px;
   font-size: 10px;
+  transition: background var(--g-ease), color var(--g-ease);
 }
 
 .iris-md .iris-code-copy:hover {
-  background-color: #27272a;
-  color: #fafafa;
+  background-color: var(--glass-pill-hover);
+  color: var(--ink);
 }
 
 .iris-md pre {
   margin: 0;
   padding: 0.75em 0.9em;
   overflow-x: auto;
-  font-family: "Cascadia Code", "JetBrains Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
 }
 
-/* Lean dark highlight.js theme */
-.hljs { color: #e4e4e7; }
-.hljs-comment, .hljs-quote { color: #71717a; font-style: italic; }
-.hljs-keyword, .hljs-selector-tag, .hljs-literal { color: #c084fc; }
-.hljs-string, .hljs-regexp, .hljs-addition { color: #86efac; }
-.hljs-number, .hljs-built_in, .hljs-type { color: #fbbf24; }
-.hljs-title, .hljs-section, .hljs-function { color: #60a5fa; }
-.hljs-attr, .hljs-attribute, .hljs-variable { color: #67e8f9; }
-.hljs-deletion { color: #f87171; }
+/* Dusk Glass highlight.js theme */
+.hljs { color: var(--text); }
+.hljs-comment, .hljs-quote { color: var(--hljs-comment); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal { color: var(--hljs-keyword); }
+.hljs-string, .hljs-regexp, .hljs-addition { color: var(--hljs-string); }
+.hljs-number, .hljs-built_in, .hljs-type { color: var(--hljs-number); }
+.hljs-title, .hljs-section, .hljs-function { color: var(--hljs-title); }
+.hljs-attr, .hljs-attribute, .hljs-variable { color: var(--hljs-attr); }
+.hljs-deletion { color: var(--hljs-deletion); }

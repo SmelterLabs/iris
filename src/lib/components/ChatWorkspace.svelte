@@ -516,57 +516,66 @@
   ondrop={handleDrop}
 >
   {#if dragActive}
-    <div class="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-indigo-400 bg-indigo-950/75 text-sm font-medium text-indigo-100 backdrop-blur-xs">
+    <div class="iris-drag-overlay pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-xl text-sm font-medium">
       Drop images or text/code files to attach
     </div>
   {/if}
 
   <!-- Session Top Header Bar -->
-  <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-950/95 px-4 py-2">
+  <div class="iris-chat-header flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2">
     <div class="min-w-0 flex-1">
       <div class="flex items-center gap-2">
-        <h1 class="truncate text-sm font-semibold text-zinc-100">{session.title}</h1>
+        <h1 class="truncate text-sm font-semibold iris-ink">{session.title}</h1>
         {#if session.pinned}
-          <span class="text-xs text-amber-400" title="Pinned">★</span>
+          <span class="text-xs" style="color: var(--warn);" title="Pinned">★</span>
         {/if}
         {#if isRunning}
-          <span class="inline-flex items-center gap-1 rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
-            <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-400"></span>
+          <span
+            class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {activeRun?.status === 'waiting_for_approval'
+              ? 'iris-tint-warn'
+              : 'iris-tint-accent'}"
+          >
+            <span
+              class="h-1.5 w-1.5 animate-pulse rounded-full {activeRun?.status === 'waiting_for_approval'
+                ? 'iris-dot-warn-glow'
+                : 'iris-dot-accent'}"
+            ></span>
             {activeRun?.status === 'waiting_for_approval' ? 'Needs Approval' : 'Streaming'}
           </span>
         {/if}
       </div>
-      <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+      <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] iris-muted">
         <span
-          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium"
-          style="background-color: {session.agentColor}22; color: {session.agentColor};"
+          class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium"
+          style="background-color: {session.agentColor}24; color: {session.agentColor}; box-shadow: inset 0 0 0 1px {session.agentColor}44;"
         >
           {session.agentName}
         </span>
-        <span class="rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400">{hostName}</span>
+        <span class="iris-pill px-2 py-0.5 text-[10.5px] iris-muted">{hostName}</span>
         <span
-          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 {projectBadge.inferred
-            ? 'border border-dashed border-zinc-700 bg-zinc-900/70 text-zinc-400'
-            : 'bg-zinc-900 text-zinc-300'}"
+          class="iris-pill inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] {projectBadge.inferred
+            ? 'iris-muted opacity-85'
+            : 'iris-text'}"
+          style={projectBadge.inferred ? 'border: 1px dashed var(--glass-hairline-strong);' : ''}
           title={projectBadge.tooltip}
         >
           <span>{projectBadge.name}</span>
           {#if projectBadge.inferred}
-            <span class="text-[9.5px] italic text-zinc-500">inferred</span>
+            <span class="text-[9.5px] italic iris-dim">inferred</span>
           {/if}
         </span>
         {#if session.gitBranch}
-          <span class="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-zinc-400">
+          <span class="iris-pill px-2 py-0.5 font-mono text-[10.5px] iris-muted">
             {session.gitBranch}
           </span>
         {/if}
       </div>
     </div>
 
-    <div class="flex items-center gap-2 text-[11px] text-zinc-500">
+    <div class="flex items-center gap-2 text-[11px] iris-dim">
       {#if displayUsage && (displayUsage.total_tokens || displayUsage.input_tokens)}
         <div
-          class="rounded border border-zinc-800/80 bg-zinc-900/60 px-2 py-1 font-mono text-[10px] text-zinc-400"
+          class="iris-pill px-2.5 py-0.5 font-mono text-[10px] iris-muted"
           title="Last turn tokens (input / output / cache read)"
         >
           {formatTokens(displayUsage.input_tokens)} in · {formatTokens(displayUsage.output_tokens)} out
@@ -578,13 +587,13 @@
 
       <button
         type="button"
-        class="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+        class="iris-control px-2.5 py-1 text-[11px]"
         onclick={() => void onForkSession()}
         title="Fork session (/fork)"
       >
         Fork
       </button>
-      <div class="text-right font-mono text-[10px] text-zinc-500">
+      <div class="text-right font-mono text-[10px] iris-dim">
         <div>{session.messageCount} msgs</div>
         <div>{formatRelativeTime(session.updatedAt)}</div>
       </div>
@@ -595,25 +604,25 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div
     bind:this={transcriptEl}
-    class="relative flex-1 overflow-y-auto px-5 py-4"
+    class="relative flex-1 overflow-y-auto bg-transparent px-5 py-4"
     onscroll={handleTranscriptScroll}
     onclick={handleTranscriptClick}
   >
     {#if loadingHistory && messages.length === 0}
       <div class="mx-auto max-w-3xl space-y-3">
         {#each [1, 2, 3] as _}
-          <div class="h-16 animate-pulse rounded-xl bg-zinc-900/70"></div>
+          <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>
         {/each}
       </div>
     {:else if historyError}
-      <div class="mx-auto max-w-3xl rounded-lg border border-red-500/40 bg-red-950/40 p-3 text-xs text-red-200">
+      <div class="iris-tint-err mx-auto max-w-3xl rounded-xl p-3 text-xs">
         Failed to load messages: {historyError}
       </div>
     {:else if messages.length === 0 && !activeRun}
-      <div class="mx-auto mt-12 max-w-md rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-6 text-center text-xs text-zinc-400">
-        <p class="font-medium text-zinc-200">Fresh session with {session.agentName}</p>
-        <p class="mt-1.5 leading-relaxed text-zinc-500">
-          Send a message below, type <code class="text-zinc-300">/</code> for this agent's skills and commands, or paste/drop screenshots directly into the composer.
+      <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
+        <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
+        <p class="mt-1.5 leading-relaxed iris-dim">
+          Send a message below, type <code class="iris-accent-ink">/</code> for this agent's skills and commands, or paste/drop screenshots directly into the composer.
         </p>
       </div>
     {:else}
@@ -624,15 +633,15 @@
           {@const reasoning = msg.reasoning || msg.reasoning_content}
 
           {#if role === 'tool'}
-            <details class="rounded-lg border border-zinc-800/70 bg-zinc-900/40 px-3 py-1.5 text-xs text-zinc-400">
-              <summary class="cursor-pointer select-none font-mono text-[11px] text-zinc-400 hover:text-zinc-200">
-                Tool result · <span class="text-zinc-300">{msg.tool_name ?? 'tool'}</span>
+            <details class="iris-card-subtle px-3 py-1.5 text-xs iris-muted">
+              <summary class="cursor-pointer select-none font-mono text-[11px] iris-dim hover:opacity-100">
+                Tool result · <span class="iris-text">{msg.tool_name ?? 'tool'}</span>
               </summary>
-              <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-zinc-300">{parts.text}</pre>
+              <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] iris-text">{parts.text}</pre>
             </details>
           {:else if role === 'user'}
-            <div class="ml-10 rounded-xl border border-indigo-500/30 bg-indigo-950/25 px-4 py-3 text-[13px] text-zinc-100">
-              <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-indigo-300/70">
+            <div class="iris-card-user ml-10 px-4 py-3 text-[13px] iris-ink">
+              <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
                 You
               </div>
               {#if parts.images.length > 0}
@@ -641,7 +650,8 @@
                     <img
                       src={imgUrl}
                       alt="User attachment"
-                      class="max-h-48 rounded-lg border border-zinc-700/80 object-contain"
+                      class="max-h-48 rounded-lg object-contain"
+                      style="border: 1px solid var(--glass-hairline-strong);"
                     />
                   {/each}
                 </div>
@@ -651,20 +661,20 @@
               {/if}
             </div>
           {:else}
-            <div class="mr-6 rounded-xl border border-zinc-800/80 bg-zinc-900/55 px-4 py-3 text-[13px] text-zinc-200">
-              <div class="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            <div class="iris-card mr-6 px-4 py-3 text-[13px] iris-text">
+              <div class="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider iris-dim">
                 <span>{role === 'assistant' ? session.agentName : role}</span>
                 {#if msg.token_count}
-                  <span class="font-mono font-normal text-zinc-600">{msg.token_count} tok</span>
+                  <span class="font-mono font-normal iris-dim">{msg.token_count} tok</span>
                 {/if}
               </div>
 
               {#if reasoning}
-                <details class="mb-2.5 rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-3 py-1.5 text-xs">
-                  <summary class="cursor-pointer select-none text-[11px] text-zinc-400 hover:text-zinc-200">
+                <details class="iris-card-subtle mb-2.5 px-3 py-1.5 text-xs">
+                  <summary class="cursor-pointer select-none text-[11px] iris-muted">
                     Thinking / Reasoning
                   </summary>
-                  <div class="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-zinc-400">
+                  <div class="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed iris-dim">
                     {reasoning}
                   </div>
                 </details>
@@ -675,12 +685,12 @@
                   {#each msg.tool_calls as tc, tcIdx (tc.id ?? tcIdx)}
                     {@const tcName = tc.function?.name ?? tc.name ?? 'tool_call'}
                     {@const tcArgs = tc.function?.arguments ?? (tc.arguments ? JSON.stringify(tc.arguments) : '')}
-                    <details class="rounded-md border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-1 text-[11px]">
-                      <summary class="cursor-pointer select-none font-mono text-zinc-300">
+                    <details class="iris-card-subtle px-2.5 py-1 text-[11px]">
+                      <summary class="cursor-pointer select-none font-mono iris-text">
                         ⚡ {tcName}
                       </summary>
                       {#if tcArgs}
-                        <pre class="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[10.5px] text-zinc-400">{tcArgs}</pre>
+                        <pre class="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[10.5px] iris-dim">{tcArgs}</pre>
                       {/if}
                     </details>
                   {/each}
@@ -699,7 +709,8 @@
                     <img
                       src={imgUrl}
                       alt="Assistant attachment"
-                      class="max-h-72 rounded-lg border border-zinc-800 object-contain"
+                      class="max-h-72 rounded-lg object-contain"
+                      style="border: 1px solid var(--glass-hairline-strong);"
                     />
                   {/each}
                 </div>
@@ -711,8 +722,8 @@
         <!-- Live Durable Run Overlay (survives session switches!) -->
         {#if activeRun}
           <!-- Optimistic User Turn -->
-          <div class="ml-10 rounded-xl border border-indigo-500/35 bg-indigo-950/30 px-4 py-3 text-[13px] text-zinc-100">
-            <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider text-indigo-300/70">
+          <div class="iris-card-user ml-10 px-4 py-3 text-[13px] iris-ink">
+            <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
               You
             </div>
             {#if activeRun.attachments.length > 0}
@@ -722,10 +733,11 @@
                     <img
                       src={att.data}
                       alt={att.name}
-                      class="max-h-36 rounded-lg border border-zinc-700 object-contain"
+                      class="max-h-36 rounded-lg object-contain"
+                      style="border: 1px solid var(--glass-hairline-strong);"
                     />
                   {:else}
-                    <span class="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[10.5px] text-zinc-300">
+                    <span class="iris-pill px-2 py-0.5 font-mono text-[10.5px]">
                       📄 {att.name}
                     </span>
                   {/if}
@@ -739,8 +751,8 @@
 
           <!-- Sent mid-turn steers -->
           {#each activeRun.steers as steerText}
-            <div class="ml-16 rounded-lg border border-sky-500/35 bg-sky-950/25 px-3 py-1.5 text-xs text-sky-200">
-              <span class="mr-1.5 text-[10px] font-semibold uppercase tracking-wider text-sky-400">
+            <div class="iris-tint-info ml-16 rounded-lg px-3 py-1.5 text-xs">
+              <span class="mr-1.5 text-[10px] font-semibold uppercase tracking-wider">
                 Steer
               </span>
               {steerText}
@@ -748,11 +760,11 @@
           {/each}
 
           <!-- Live Streaming Assistant Card -->
-          <div class="mr-6 rounded-xl border border-indigo-500/35 bg-zinc-900/75 px-4 py-3 text-[13px] text-zinc-100">
+          <div class="iris-card-streaming mr-6 px-4 py-3 text-[13px] iris-text">
             <div class="mb-2 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider">
-              <span class="flex items-center gap-1.5 text-indigo-300">
+              <span class="flex items-center gap-1.5 iris-accent-ink">
                 {#if !isRunTerminal(activeRun.status)}
-                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-400"></span>
+                  <span class="iris-dot-accent h-1.5 w-1.5 animate-pulse rounded-full"></span>
                 {/if}
                 {session.agentName} · {activeRun.status.replaceAll('_', ' ')}
               </span>
@@ -760,7 +772,7 @@
               {#if isRunTerminal(activeRun.status)}
                 <button
                   type="button"
-                  class="rounded px-1.5 py-0.5 text-[10px] font-normal text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                  class="iris-wash-hover rounded px-1.5 py-0.5 text-[10px] font-normal iris-dim"
                   onclick={onDismissRun}
                 >
                   Dismiss
@@ -770,11 +782,11 @@
 
             <!-- Streaming Reasoning -->
             {#if activeRun.reasoning}
-              <details class="mb-2.5 rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-3 py-1.5 text-xs">
-                <summary class="cursor-pointer select-none text-[11px] text-zinc-400 hover:text-zinc-200">
+              <details class="iris-card-subtle mb-2.5 px-3 py-1.5 text-xs">
+                <summary class="cursor-pointer select-none text-[11px] iris-muted">
                   Thinking…
                 </summary>
-                <div class="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] text-zinc-400">
+                <div class="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] iris-dim">
                   {activeRun.reasoning}
                 </div>
               </details>
@@ -784,27 +796,27 @@
             {#if activeRun.toolCalls.length > 0}
               <div class="mb-2.5 space-y-1">
                 {#each activeRun.toolCalls as tc (tc.id)}
-                  <details class="rounded-lg border border-zinc-800/80 bg-zinc-950/75 px-2.5 py-1.5 text-xs">
+                  <details class="iris-card-subtle px-2.5 py-1.5 text-xs">
                     <summary class="flex cursor-pointer list-none items-center justify-between gap-2 font-mono text-[11px]">
                       <span class="flex min-w-0 items-center gap-1.5">
                         {#if tc.status === 'running'}
-                          <span class="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo-400"></span>
+                          <span class="iris-dot-accent h-1.5 w-1.5 shrink-0 animate-pulse rounded-full"></span>
                         {:else if tc.status === 'error'}
-                          <span class="shrink-0 text-red-400">✕</span>
+                          <span class="shrink-0" style="color: var(--err-ink);">✕</span>
                         {:else}
-                          <span class="shrink-0 text-emerald-400">✓</span>
+                          <span class="shrink-0" style="color: var(--ok-ink);">✓</span>
                         {/if}
-                        <span class="shrink-0 text-zinc-200">{tc.tool}</span>
+                        <span class="shrink-0 iris-ink">{tc.tool}</span>
                         {#if tc.preview}
-                          <span class="truncate text-zinc-500">{tc.preview}</span>
+                          <span class="truncate iris-dim">{tc.preview}</span>
                         {/if}
                       </span>
                       {#if tc.duration !== undefined}
-                        <span class="shrink-0 text-[10px] text-zinc-500">{tc.duration.toFixed(1)}s</span>
+                        <span class="shrink-0 text-[10px] iris-dim">{tc.duration.toFixed(1)}s</span>
                       {/if}
                     </summary>
                     {#if tc.resultPreview}
-                      <pre class="mt-1.5 max-h-44 overflow-auto whitespace-pre-wrap break-words font-mono text-[10.5px] text-zinc-400">{tc.resultPreview}</pre>
+                      <pre class="mt-1.5 max-h-44 overflow-auto whitespace-pre-wrap break-words font-mono text-[10.5px] iris-dim">{tc.resultPreview}</pre>
                     {/if}
                   </details>
                 {/each}
@@ -813,7 +825,10 @@
 
             <!-- Interim commentary -->
             {#each activeRun.interim as note}
-              <div class="mb-2 border-l-2 border-zinc-700 pl-2.5 text-xs italic text-zinc-400">
+              <div
+                class="mb-2 pl-2.5 text-xs italic iris-muted"
+                style="border-left: 2px solid var(--glass-selected-edge);"
+              >
                 {note}
               </div>
             {/each}
@@ -824,25 +839,25 @@
                 {@html renderMarkdown(activeRun.content)}
               </div>
             {:else if !isRunTerminal(activeRun.status) && activeRun.toolCalls.length === 0 && !activeRun.pendingApproval}
-              <div class="flex items-center gap-2 text-xs text-zinc-400">
-                <span class="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-400"></span>
+              <div class="flex items-center gap-2 text-xs iris-muted">
+                <span class="iris-dot-accent h-1.5 w-1.5 animate-bounce rounded-full"></span>
                 <span>Waiting for response…</span>
               </div>
             {/if}
 
             <!-- Error / Cancelled Banner -->
             {#if activeRun.error}
-              <div class="mt-2.5 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+              <div class="iris-tint-err mt-2.5 rounded-lg px-3 py-2 text-xs">
                 {activeRun.error}
               </div>
             {/if}
 
             {#if activeRun.pendingSteer}
-              <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-950/30 px-3 py-1.5 text-xs text-amber-200">
+              <div class="iris-tint-warn mt-2 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-xs">
                 <span class="truncate">Undelivered steer: "{activeRun.pendingSteer}"</span>
                 <button
                   type="button"
-                  class="shrink-0 rounded bg-amber-500/20 px-2 py-0.5 text-[11px] hover:bg-amber-500/30"
+                  class="iris-btn-warn shrink-0 px-2 py-0.5 text-[11px]"
                   onclick={() => {
                     onDraftChange(activeRun.pendingSteer ?? '');
                     textareaEl?.focus();
@@ -860,7 +875,7 @@
     {#if !pinnedToBottom}
       <button
         type="button"
-        class="sticky bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-zinc-700 bg-zinc-900/95 px-3 py-1 text-[11px] text-zinc-200 shadow-lg hover:bg-zinc-800"
+        class="iris-pill sticky bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 text-[11px]"
         onclick={() => {
           pinnedToBottom = true;
           scrollToBottom(true);
@@ -881,7 +896,7 @@
   {/if}
 
   <!-- Composer Area -->
-  <div class="shrink-0 border-t border-zinc-800/80 bg-zinc-950 px-4 py-3">
+  <div class="shrink-0 bg-transparent px-4 pb-3.5 pt-2">
     <div class="relative mx-auto max-w-3xl">
       {#if showSlashPalette}
         <SlashPalette
@@ -894,19 +909,19 @@
       {/if}
 
       {#if needsAutoFork && !isRunning}
-        <div class="mb-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-[11px] text-zinc-400">
+        <div class="iris-card-subtle mb-2 flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] iris-muted">
           <span>
-            Originated in <code class="text-zinc-200">{session.source}</code> (read-only over :8642) — sending a message will automatically fork it into an Iris session with full history.
+            Originated in <code class="iris-ink">{session.source}</code> (read-only over :8642) — sending a message will automatically fork it into an Iris session with full history.
           </span>
         </div>
       {/if}
 
       {#if composerError}
-        <div class="mb-2 flex items-center justify-between rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-1.5 text-xs text-red-200">
+        <div class="iris-tint-err mb-2 flex items-center justify-between rounded-lg px-3 py-1.5 text-xs">
           <span>{composerError}</span>
           <button
             type="button"
-            class="text-red-300 hover:text-red-100"
+            class="iris-wash-hover rounded px-1.5"
             onclick={() => (composerError = null)}
           >
             ×
@@ -918,16 +933,16 @@
       {#if attachments.length > 0}
         <div class="mb-2 flex flex-wrap gap-2">
           {#each attachments as att (att.id)}
-            <div class="relative flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs">
+            <div class="iris-pill relative flex items-center gap-1.5 px-2.5 py-1 text-xs">
               {#if att.kind === 'image'}
-                <img src={att.data} alt={att.name} class="h-8 w-8 rounded object-cover" />
+                <img src={att.data} alt={att.name} class="h-7 w-7 rounded object-cover" />
               {:else}
-                <span class="text-zinc-400">📄</span>
+                <span class="iris-dim">📄</span>
               {/if}
-              <span class="max-w-[140px] truncate text-[11px] text-zinc-300">{att.name}</span>
+              <span class="max-w-[140px] truncate text-[11px] iris-text">{att.name}</span>
               <button
                 type="button"
-                class="rounded px-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                class="iris-wash-hover rounded px-1 iris-dim"
                 onclick={() => removeAttachment(att.id)}
                 title="Remove attachment"
               >
@@ -938,7 +953,7 @@
         </div>
       {/if}
 
-      <div class="rounded-xl border border-zinc-800 bg-zinc-900/75 p-2 focus-within:border-indigo-500/70">
+      <div class="iris-composer p-2">
         <textarea
           bind:this={textareaEl}
           value={draft}
@@ -949,10 +964,10 @@
           placeholder={isRunning
             ? 'Type course-correction and press Enter to steer this run…'
             : `Message ${session.agentName}… (type / for skills & commands, paste or drop images)`}
-          class="max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+          class="max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
         ></textarea>
 
-        <div class="mt-1 flex items-center justify-between gap-2 border-t border-zinc-800/60 pt-1.5">
+        <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5">
           <div class="flex items-center gap-1.5">
             <input
               bind:this={fileInputEl}
@@ -970,21 +985,20 @@
             />
             <button
               type="button"
-              class="rounded-md border border-zinc-800 bg-zinc-950/70 px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              class="iris-control px-2 py-1 text-[11px] disabled:opacity-45"
               onclick={() => fileInputEl?.click()}
               disabled={isRunning}
               title="Attach image or text file"
             >
               + Attach
             </button>
-
             <!-- Per-session model picker trigger; the popover opens upward from here -->
             <button
               bind:this={modelTriggerEl}
               type="button"
-              class="inline-flex max-w-[220px] items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition {modelPickerOpen
-                ? 'border-indigo-500/70 bg-zinc-900 text-white'
-                : 'border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:border-indigo-500/60 hover:text-white'}"
+              class="inline-flex max-w-[220px] items-center gap-1 px-2 py-1 font-mono text-[11px] {modelPickerOpen
+                ? 'iris-control-active'
+                : 'iris-control'}"
               onclick={() => (modelPickerOpen ? closeModelPicker(false) : (modelPickerOpen = true))}
               aria-haspopup="dialog"
               aria-expanded={modelPickerOpen}
@@ -992,9 +1006,9 @@
               title="Change model or reasoning effort for this session (/model)"
             >
               <span class="truncate">{formatModelBadge(activeRun?.servedModel ?? session.model) ?? 'Default model'}</span>
-              <span class="shrink-0 text-[9px] text-zinc-500">{modelPickerOpen ? '▾' : '▴'}</span>
+              <span class="shrink-0 text-[9px] iris-dim">{modelPickerOpen ? '▾' : '▴'}</span>
             </button>
-            <span class="hidden text-[10px] text-zinc-500 md:inline">
+            <span class="hidden text-[10px] iris-dim md:inline">
               /skills · /model · /fork · /stop
             </span>
           </div>
@@ -1004,7 +1018,7 @@
               <button
                 type="button"
                 disabled={steering || !draft.trim()}
-                class="rounded-md border border-sky-500/50 bg-sky-950/60 px-3 py-1 text-xs font-medium text-sky-200 hover:bg-sky-900/70 disabled:opacity-40"
+                class="iris-btn-info px-3 py-1 text-xs font-medium disabled:opacity-40"
                 onclick={() => void handleSubmit()}
                 title="Inject steering guidance mid-turn"
               >
@@ -1013,7 +1027,7 @@
               <button
                 type="button"
                 disabled={stopping}
-                class="rounded-md bg-red-600 px-3 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                class="iris-btn-danger px-3 py-1 text-xs font-medium disabled:opacity-50"
                 onclick={() => void handleStop()}
                 title="Stop active run (/stop)"
               >
@@ -1023,7 +1037,7 @@
               <button
                 type="button"
                 disabled={sending || (!draft.trim() && attachments.length === 0)}
-                class="rounded-md bg-indigo-600 px-3.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                class="iris-btn-primary px-3.5 py-1 text-xs disabled:opacity-40"
                 onclick={() => void handleSubmit()}
               >
                 {sending ? 'Sending…' : needsAutoFork ? 'Fork & Send' : 'Send'}
