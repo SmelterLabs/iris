@@ -1,0 +1,2031 @@
+//! Settings commands for hosts, gateway access tokens, agents and projects.
+//!
+//! The editing rules live in plain functions over `IrisConfig` so they can be tested without a
+//! running app. The Tauri commands at the bottom only load, apply, save and announce the change.
+//! Access tokens are written to the OS credential store here and are never returned to the webview.
+
+use crate::config::{save_config, AgentConfig, HostConfig, IrisConfig, ProjectConfig};
+use crate::deploy::{is_local_base_url, resolve_hermes_home};
+use crate::secrets::SecretStore;
+use crate::AppState;
+use reqwest::header::AUTHORIZATION;
+use reqwest::{Client, StatusCode, Url};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::Path;
+use std::sync::RwLock;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, State};
+
+/// Emitted with the complete new configuration after every successful settings change.
+pub const CONFIG_CHANGED_EVENT: &str = "iris://config-changed";
+
+pub const MIN_RESTART_TIMEOUT_SECS: u64 = 30;
+pub const MAX_RESTART_TIMEOUT_SECS: u64 = 3600;
+const MAX_NAME_CHARS: usize = 60;
+const MAX_PROFILE_CHARS: usize = 64;
+
+// --- Errors ---------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FieldError {
+    pub field: String,
+    pub message: String,
+}
+
+/// Error returned to the settings UI. `fields` carries messages to show next to a form field.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SettingsError {
+    pub message: String,
+    pub fields: Vec<FieldError>,
+}
+
+impl SettingsError {
+    pub fn general(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            fields: Vec::new(),
+        }
+    }
+
+    pub fn field(field: &str, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self {
+            message: message.clone(),
+            fields: vec![FieldError {
+                field: field.to_string(),
+                message,
+            }],
+        }
+    }
+
+    fn from_fields(fields: Vec<FieldError>) -> Self {
+        Self {
+            message: fields
+                .first()
+                .map(|f| f.message.clone())
+                .unwrap_or_else(|| "Some values are not valid.".to_string()),
+            fields,
+        }
+    }
+}
+
+fn push_field(errors: &mut Vec<FieldError>, field: &str, message: impl Into<String>) {
+    errors.push(FieldError {
+        field: field.to_string(),
+        message: message.into(),
+    });
+}
+
+// --- Inputs ---------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostInput {
+    pub name: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub hermes_home: Option<String>,
+    #[serde(default)]
+    pub gateway_restart_command: Option<String>,
+    #[serde(default)]
+    pub gateway_restart_timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInput {
+    pub name: String,
+    pub color: String,
+    pub host_id: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub default_project: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInput {
+    pub name: String,
+    pub path: String,
+}
+
+/// What to do with the agents of a host that is being removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostAgentsDisposition {
+    /// Refuse to remove a host that still has agents.
+    Block,
+    /// Remove the host's agents together with it.
+    Remove,
+    /// Move the host's agents to another host.
+    Reassign(String),
+}
+
+/// What to do with agents whose default project is the project being removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultProjectDisposition {
+    Clear,
+    /// Point those agents at another configured project (by project id).
+    Reassign(String),
+}
+
+// --- Small helpers --------------------------------------------------------------------------
+
+fn clean_optional(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+pub fn normalize_path_key(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+/// Sidebar project group key for a project name (see `ui.projectOrder`).
+pub fn project_order_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+fn folder_basename(path: &str) -> String {
+    let cleaned = path.trim().replace('\\', "/");
+    cleaned
+        .trim_end_matches('/')
+        .rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(path.trim())
+        .to_string()
+}
+
+fn slugify(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let trimmed: String = slug.trim_matches('-').chars().take(40).collect();
+    trimmed.trim_matches('-').to_string()
+}
+
+/// Generate an id from a display name that does not collide with `taken`.
+/// Ids are assigned once and never change when the item is renamed.
+pub fn unique_id(name: &str, fallback: &str, taken: &[&str]) -> String {
+    let base = match slugify(name) {
+        s if s.is_empty() => fallback.to_string(),
+        s => s,
+    };
+    if !taken.contains(&base.as_str()) {
+        return base;
+    }
+    (2u32..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|candidate| !taken.contains(&candidate.as_str()))
+        .expect("an unused id exists")
+}
+
+/// Validate a gateway base URL and return it trimmed, without a trailing slash.
+pub fn validate_base_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter the gateway address, for example http://127.0.0.1:8642.".to_string());
+    }
+    let needs_scheme = "Enter a full address that starts with http:// or https://.";
+    let url = Url::parse(trimmed).map_err(|_| needs_scheme.to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(needs_scheme.to_string());
+    }
+    if url.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err("The address is missing a host name.".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(
+            "Do not put a user name or password in the address. Use the access token instead."
+                .to_string(),
+        );
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("The address cannot contain a query string or fragment.".to_string());
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+fn normalize_color(raw: &str) -> Option<String> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        6 => Some(format!("#{}", hex.to_lowercase())),
+        3 => Some(format!(
+            "#{}",
+            hex.chars()
+                .flat_map(|c| [c.to_ascii_lowercase(), c.to_ascii_lowercase()])
+                .collect::<String>()
+        )),
+        _ => None,
+    }
+}
+
+fn validate_name(errors: &mut Vec<FieldError>, raw: &str) -> String {
+    let name = raw.trim().to_string();
+    if name.is_empty() {
+        push_field(errors, "name", "Enter a name.");
+    } else if name.chars().count() > MAX_NAME_CHARS {
+        push_field(
+            errors,
+            "name",
+            format!("Use a name of at most {MAX_NAME_CHARS} characters."),
+        );
+    }
+    name
+}
+
+// --- Hosts ----------------------------------------------------------------------------------
+
+struct CleanHost {
+    name: String,
+    base_url: String,
+    hermes_home: Option<String>,
+    gateway_restart_command: Option<String>,
+    gateway_restart_timeout_secs: Option<u64>,
+}
+
+fn clean_host_input(
+    cfg: &IrisConfig,
+    editing_id: Option<&str>,
+    input: &HostInput,
+) -> Result<CleanHost, SettingsError> {
+    let mut errors = Vec::new();
+    let name = validate_name(&mut errors, &input.name);
+    let others = || cfg.hosts.iter().filter(|h| Some(h.id.as_str()) != editing_id);
+
+    if !name.is_empty() && others().any(|h| h.name.trim().eq_ignore_ascii_case(&name)) {
+        push_field(&mut errors, "name", "Another host already uses this name.");
+    }
+
+    let base_url = match validate_base_url(&input.base_url) {
+        Ok(url) => {
+            if others().any(|h| h.base_url.trim_end_matches('/').eq_ignore_ascii_case(&url)) {
+                push_field(&mut errors, "baseUrl", "Another host already uses this address.");
+            }
+            url
+        }
+        Err(message) => {
+            push_field(&mut errors, "baseUrl", message);
+            String::new()
+        }
+    };
+
+    if let Some(secs) = input.gateway_restart_timeout_secs {
+        if !(MIN_RESTART_TIMEOUT_SECS..=MAX_RESTART_TIMEOUT_SECS).contains(&secs) {
+            push_field(
+                &mut errors,
+                "gatewayRestartTimeoutSecs",
+                format!(
+                    "Enter a time between {MIN_RESTART_TIMEOUT_SECS} and {MAX_RESTART_TIMEOUT_SECS} seconds, or leave it empty for the default."
+                ),
+            );
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(SettingsError::from_fields(errors));
+    }
+    Ok(CleanHost {
+        name,
+        base_url,
+        hermes_home: clean_optional(input.hermes_home.as_deref()),
+        gateway_restart_command: clean_optional(input.gateway_restart_command.as_deref()),
+        gateway_restart_timeout_secs: input.gateway_restart_timeout_secs,
+    })
+}
+
+/// Add a host and return its generated id.
+pub fn create_host(cfg: &mut IrisConfig, input: &HostInput) -> Result<String, SettingsError> {
+    let clean = clean_host_input(cfg, None, input)?;
+    let taken: Vec<&str> = cfg.hosts.iter().map(|h| h.id.as_str()).collect();
+    let id = unique_id(&clean.name, "host", &taken);
+    cfg.hosts.push(HostConfig {
+        secret_ref: format!("iris:host:{id}"),
+        id: id.clone(),
+        name: clean.name,
+        base_url: clean.base_url,
+        hermes_home: clean.hermes_home,
+        gateway_restart_command: clean.gateway_restart_command,
+        gateway_restart_timeout_secs: clean.gateway_restart_timeout_secs,
+    });
+    Ok(id)
+}
+
+/// Edit a host in place. Its id and credential reference never change.
+pub fn update_host(
+    cfg: &mut IrisConfig,
+    host_id: &str,
+    input: &HostInput,
+) -> Result<(), SettingsError> {
+    if !cfg.hosts.iter().any(|h| h.id == host_id) {
+        return Err(SettingsError::general("This host no longer exists."));
+    }
+    let clean = clean_host_input(cfg, Some(host_id), input)?;
+    let host = cfg
+        .hosts
+        .iter_mut()
+        .find(|h| h.id == host_id)
+        .expect("host checked above");
+    host.name = clean.name;
+    host.base_url = clean.base_url;
+    host.hermes_home = clean.hermes_home;
+    host.gateway_restart_command = clean.gateway_restart_command;
+    host.gateway_restart_timeout_secs = clean.gateway_restart_timeout_secs;
+    Ok(())
+}
+
+fn profile_key(profile: Option<&str>) -> String {
+    profile.map(str::trim).unwrap_or("").to_string()
+}
+
+/// Remove a host. Agents that reference it are removed or moved according to `agents`;
+/// with `Block` the removal is refused while any agent still references the host.
+pub fn remove_host(
+    cfg: &mut IrisConfig,
+    host_id: &str,
+    agents: &HostAgentsDisposition,
+) -> Result<HostConfig, SettingsError> {
+    let Some(index) = cfg.hosts.iter().position(|h| h.id == host_id) else {
+        return Err(SettingsError::general("This host no longer exists."));
+    };
+    let dependents: Vec<String> = cfg
+        .agents
+        .iter()
+        .filter(|a| a.host_id == host_id)
+        .map(|a| a.name.clone())
+        .collect();
+
+    if !dependents.is_empty() {
+        match agents {
+            HostAgentsDisposition::Block => {
+                return Err(SettingsError::general(format!(
+                    "This host is used by {}: {}. Move or remove those agents first.",
+                    plural(dependents.len(), "agent"),
+                    dependents.join(", ")
+                )));
+            }
+            HostAgentsDisposition::Remove => cfg.agents.retain(|a| a.host_id != host_id),
+            HostAgentsDisposition::Reassign(target_id) => {
+                if target_id == host_id {
+                    return Err(SettingsError::field(
+                        "reassignTo",
+                        "Choose a different host to move the agents to.",
+                    ));
+                }
+                let Some(target) = cfg.hosts.iter().find(|h| &h.id == target_id) else {
+                    return Err(SettingsError::field(
+                        "reassignTo",
+                        "The host to move the agents to no longer exists.",
+                    ));
+                };
+                let target_name = target.name.clone();
+                for moving in cfg.agents.iter().filter(|a| a.host_id == host_id) {
+                    if let Some(existing) = cfg.agents.iter().find(|a| {
+                        &a.host_id == target_id
+                            && profile_key(a.profile.as_deref())
+                                == profile_key(moving.profile.as_deref())
+                    }) {
+                        return Err(SettingsError::field(
+                            "reassignTo",
+                            format!(
+                                "Agent \"{}\" would use the same profile on {} as agent \"{}\". Change or remove one of them first.",
+                                moving.name, target_name, existing.name
+                            ),
+                        ));
+                    }
+                }
+                for agent in cfg.agents.iter_mut().filter(|a| a.host_id == host_id) {
+                    agent.host_id = target_id.clone();
+                }
+            }
+        }
+    }
+
+    if let Some(switcher) = cfg.account_switcher.as_mut() {
+        if switcher.host_id.as_deref() == Some(host_id) {
+            switcher.host_id = None;
+        }
+    }
+    Ok(cfg.hosts.remove(index))
+}
+
+fn plural(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+// --- Agents ---------------------------------------------------------------------------------
+
+struct CleanAgent {
+    name: String,
+    color: String,
+    host_id: String,
+    profile: Option<String>,
+    default_project: Option<String>,
+}
+
+fn clean_agent_input(
+    cfg: &IrisConfig,
+    editing_id: Option<&str>,
+    input: &AgentInput,
+) -> Result<CleanAgent, SettingsError> {
+    let mut errors = Vec::new();
+    let name = validate_name(&mut errors, &input.name);
+
+    let color = normalize_color(&input.color).unwrap_or_else(|| {
+        push_field(
+            &mut errors,
+            "color",
+            "Enter a color as a hex value such as #6366f1.",
+        );
+        String::new()
+    });
+
+    let host_id = input.host_id.trim().to_string();
+    let host_exists = cfg.hosts.iter().any(|h| h.id == host_id);
+    if !host_exists {
+        push_field(&mut errors, "hostId", "Choose a host for this agent.");
+    }
+
+    let profile = clean_optional(input.profile.as_deref());
+    let mut profile_ok = true;
+    if let Some(p) = &profile {
+        if p.chars().count() > MAX_PROFILE_CHARS
+            || !p
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            profile_ok = false;
+            push_field(
+                &mut errors,
+                "profile",
+                "A profile name can contain letters, digits, hyphens, underscores and dots only.",
+            );
+        }
+    }
+    if host_exists && profile_ok {
+        if let Some(existing) = cfg.agents.iter().find(|a| {
+            Some(a.id.as_str()) != editing_id
+                && a.host_id == host_id
+                && profile_key(a.profile.as_deref()) == profile_key(profile.as_deref())
+        }) {
+            push_field(
+                &mut errors,
+                "profile",
+                format!(
+                    "Agent \"{}\" already uses this host and profile.",
+                    existing.name
+                ),
+            );
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(SettingsError::from_fields(errors));
+    }
+    Ok(CleanAgent {
+        name,
+        color,
+        host_id,
+        profile,
+        default_project: clean_optional(input.default_project.as_deref()),
+    })
+}
+
+/// Add an agent and return its generated id.
+pub fn create_agent(cfg: &mut IrisConfig, input: &AgentInput) -> Result<String, SettingsError> {
+    let clean = clean_agent_input(cfg, None, input)?;
+    let taken: Vec<&str> = cfg.agents.iter().map(|a| a.id.as_str()).collect();
+    let id = unique_id(&clean.name, "agent", &taken);
+    cfg.agents.push(AgentConfig {
+        id: id.clone(),
+        host_id: clean.host_id,
+        profile: clean.profile,
+        name: clean.name,
+        color: clean.color,
+        default_project: clean.default_project,
+    });
+    Ok(id)
+}
+
+pub fn update_agent(
+    cfg: &mut IrisConfig,
+    agent_id: &str,
+    input: &AgentInput,
+) -> Result<(), SettingsError> {
+    if !cfg.agents.iter().any(|a| a.id == agent_id) {
+        return Err(SettingsError::general("This agent no longer exists."));
+    }
+    let clean = clean_agent_input(cfg, Some(agent_id), input)?;
+    let agent = cfg
+        .agents
+        .iter_mut()
+        .find(|a| a.id == agent_id)
+        .expect("agent checked above");
+    agent.name = clean.name;
+    agent.color = clean.color;
+    agent.host_id = clean.host_id;
+    agent.profile = clean.profile;
+    agent.default_project = clean.default_project;
+    Ok(())
+}
+
+/// Remove an agent from Iris. Its sessions stay on the gateway; no saved preference refers to an
+/// agent id, so nothing else has to be rewritten.
+pub fn remove_agent(cfg: &mut IrisConfig, agent_id: &str) -> Result<AgentConfig, SettingsError> {
+    let Some(index) = cfg.agents.iter().position(|a| a.id == agent_id) else {
+        return Err(SettingsError::general("This agent no longer exists."));
+    };
+    Ok(cfg.agents.remove(index))
+}
+
+// --- Projects -------------------------------------------------------------------------------
+
+struct CleanProject {
+    name: String,
+    path: String,
+}
+
+fn clean_project_input(
+    cfg: &IrisConfig,
+    editing_id: Option<&str>,
+    input: &ProjectInput,
+) -> Result<CleanProject, SettingsError> {
+    let mut errors = Vec::new();
+    let path = input.path.trim().to_string();
+    let others = || {
+        cfg.projects
+            .iter()
+            .filter(|p| Some(p.id.as_str()) != editing_id)
+    };
+
+    if path.is_empty() {
+        push_field(
+            &mut errors,
+            "path",
+            "Enter the project folder as it is on the gateway host.",
+        );
+    } else if let Some(existing) =
+        others().find(|p| normalize_path_key(&p.path) == normalize_path_key(&path))
+    {
+        push_field(
+            &mut errors,
+            "path",
+            format!("Project \"{}\" already uses this folder.", existing.name),
+        );
+    }
+
+    let mut name = input.name.trim().to_string();
+    if name.is_empty() && !path.is_empty() {
+        name = folder_basename(&path);
+    }
+    if name.is_empty() {
+        push_field(&mut errors, "name", "Enter a name.");
+    } else if name.chars().count() > MAX_NAME_CHARS {
+        push_field(
+            &mut errors,
+            "name",
+            format!("Use a name of at most {MAX_NAME_CHARS} characters."),
+        );
+    } else if others().any(|p| project_order_key(&p.name) == project_order_key(&name)) {
+        push_field(&mut errors, "name", "Another project already uses this name.");
+    }
+
+    if !errors.is_empty() {
+        return Err(SettingsError::from_fields(errors));
+    }
+    Ok(CleanProject { name, path })
+}
+
+/// Add a project and return its generated id.
+pub fn create_project(
+    cfg: &mut IrisConfig,
+    input: &ProjectInput,
+) -> Result<String, SettingsError> {
+    let clean = clean_project_input(cfg, None, input)?;
+    let taken: Vec<&str> = cfg.projects.iter().map(|p| p.id.as_str()).collect();
+    let id = unique_id(&clean.name, "project", &taken);
+    cfg.projects.push(ProjectConfig {
+        id: id.clone(),
+        name: clean.name,
+        path: clean.path,
+    });
+    Ok(id)
+}
+
+/// Edit a project. A new name carries its place in the saved sidebar order with it, and a new
+/// folder is followed by every agent that had the old folder as its default project.
+pub fn update_project(
+    cfg: &mut IrisConfig,
+    project_id: &str,
+    input: &ProjectInput,
+) -> Result<(), SettingsError> {
+    let Some(current) = cfg.projects.iter().find(|p| p.id == project_id).cloned() else {
+        return Err(SettingsError::general("This project no longer exists."));
+    };
+    let clean = clean_project_input(cfg, Some(project_id), input)?;
+
+    let old_key = project_order_key(&current.name);
+    let new_key = project_order_key(&clean.name);
+    if old_key != new_key {
+        let already_listed = cfg.ui.project_order.contains(&new_key);
+        let mut next = Vec::with_capacity(cfg.ui.project_order.len());
+        for key in cfg.ui.project_order.drain(..) {
+            if key != old_key {
+                next.push(key);
+            } else if !already_listed {
+                next.push(new_key.clone());
+            }
+        }
+        cfg.ui.project_order = next;
+    }
+
+    let old_path = normalize_path_key(&current.path);
+    if old_path != normalize_path_key(&clean.path) {
+        for agent in cfg.agents.iter_mut() {
+            if agent
+                .default_project
+                .as_deref()
+                .is_some_and(|p| normalize_path_key(p) == old_path)
+            {
+                agent.default_project = Some(clean.path.clone());
+            }
+        }
+    }
+
+    let project = cfg
+        .projects
+        .iter_mut()
+        .find(|p| p.id == project_id)
+        .expect("project checked above");
+    project.name = clean.name;
+    project.path = clean.path;
+    Ok(())
+}
+
+/// Remove a project, clear or reassign the default project of agents that pointed at its folder,
+/// and drop it from the saved sidebar project order.
+pub fn remove_project(
+    cfg: &mut IrisConfig,
+    project_id: &str,
+    default_project: &DefaultProjectDisposition,
+) -> Result<ProjectConfig, SettingsError> {
+    let Some(index) = cfg.projects.iter().position(|p| p.id == project_id) else {
+        return Err(SettingsError::general("This project no longer exists."));
+    };
+
+    let replacement = match default_project {
+        DefaultProjectDisposition::Clear => None,
+        DefaultProjectDisposition::Reassign(target_id) => {
+            if target_id == project_id {
+                return Err(SettingsError::field(
+                    "reassignTo",
+                    "Choose a different project.",
+                ));
+            }
+            let Some(target) = cfg.projects.iter().find(|p| &p.id == target_id) else {
+                return Err(SettingsError::field(
+                    "reassignTo",
+                    "The project to switch to no longer exists.",
+                ));
+            };
+            Some(target.path.clone())
+        }
+    };
+
+    let removed = cfg.projects.remove(index);
+    let removed_path = normalize_path_key(&removed.path);
+    for agent in cfg.agents.iter_mut() {
+        if agent
+            .default_project
+            .as_deref()
+            .is_some_and(|p| normalize_path_key(p) == removed_path)
+        {
+            agent.default_project = replacement.clone();
+        }
+    }
+
+    let key = project_order_key(&removed.name);
+    cfg.ui.project_order.retain(|k| k != &key);
+    Ok(removed)
+}
+
+// --- Views sent to the webview --------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostView {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub hermes_home: Option<String>,
+    pub gateway_restart_command: Option<String>,
+    pub gateway_restart_timeout_secs: Option<u64>,
+    /// The address is a loopback address, so the gateway runs on this computer.
+    pub is_local: bool,
+    /// Whether an access token is stored. The token itself is never sent to the webview.
+    pub token_set: bool,
+    /// Name of the environment variable the token is read from, when the host is configured
+    /// with an `env:` reference instead of the OS credential store.
+    pub token_env_var: Option<String>,
+    pub token_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSnapshot {
+    pub hosts: Vec<HostView>,
+    pub agents: Vec<AgentConfig>,
+    pub projects: Vec<ProjectConfig>,
+}
+
+fn env_var_of(secret_ref: &str) -> Option<String> {
+    secret_ref
+        .trim()
+        .strip_prefix("env:")
+        .map(|v| v.trim().to_string())
+}
+
+pub fn build_snapshot(cfg: &IrisConfig, secrets: &dyn SecretStore) -> WorkspaceSnapshot {
+    let hosts = cfg
+        .hosts
+        .iter()
+        .map(|h| {
+            let (token_set, token_error) = match secrets.has_secret(&h.secret_ref) {
+                Ok(set) => (set, None),
+                Err(err) => (false, Some(err.to_string())),
+            };
+            HostView {
+                id: h.id.clone(),
+                name: h.name.clone(),
+                base_url: h.base_url.clone(),
+                hermes_home: h.hermes_home.clone(),
+                gateway_restart_command: h.gateway_restart_command.clone(),
+                gateway_restart_timeout_secs: h.gateway_restart_timeout_secs,
+                is_local: is_local_base_url(&h.base_url),
+                token_set,
+                token_env_var: env_var_of(&h.secret_ref),
+                token_error,
+            }
+        })
+        .collect();
+    WorkspaceSnapshot {
+        hosts,
+        agents: cfg.agents.clone(),
+        projects: cfg.projects.clone(),
+    }
+}
+
+// --- Connection test ------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionOutcome {
+    /// The address is not a usable gateway URL.
+    InvalidUrl,
+    /// Nothing answered at the address.
+    Unreachable,
+    /// Something answered, but not like a Hermes gateway.
+    NotAGateway,
+    /// The gateway answered and refused the access token.
+    TokenRejected,
+    /// The gateway answered and needs an access token, but none was given.
+    TokenRequired,
+    /// The gateway answered and accepted the token, but reports a problem.
+    Degraded,
+    Healthy,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTestResult {
+    pub outcome: ConnectionOutcome,
+    pub message: String,
+    pub latency_ms: Option<u64>,
+    pub version: Option<String>,
+    pub status: Option<String>,
+    /// True when the gateway confirmed the access token (not merely answered without one).
+    pub token_checked: bool,
+}
+
+impl ConnectionTestResult {
+    fn new(outcome: ConnectionOutcome, message: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            message: message.into(),
+            latency_ms: None,
+            version: None,
+            status: None,
+            token_checked: false,
+        }
+    }
+}
+
+fn describe_request_error(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        return "The gateway did not answer in time.".to_string();
+    }
+    let mut cause: Option<String> = None;
+    let mut current = std::error::Error::source(err);
+    while let Some(src) = current {
+        cause = Some(src.to_string());
+        current = src.source();
+    }
+    match cause {
+        Some(cause) => format!("Could not connect: {cause}."),
+        None => "Could not connect.".to_string(),
+    }
+}
+
+fn status_reports_problem(status: &str) -> bool {
+    let lower = status.to_lowercase();
+    ["degraded", "error", "fail", "unhealthy", "down"]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
+fn is_auth_failure(status: StatusCode) -> bool {
+    status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN
+}
+
+/// Check a gateway address and optional access token without saving anything.
+///
+/// `/health` (no token needed) tells whether a gateway is there; `/health/detailed` tells whether
+/// the token is accepted. Gateways without `/health/detailed` are checked through the session list.
+pub async fn probe_connection(
+    client: &Client,
+    base_url: &str,
+    token: Option<&str>,
+) -> ConnectionTestResult {
+    let base = match validate_base_url(base_url) {
+        Ok(base) => base,
+        Err(message) => return ConnectionTestResult::new(ConnectionOutcome::InvalidUrl, message),
+    };
+    let token = token.map(str::trim).filter(|t| !t.is_empty());
+    let started = Instant::now();
+
+    let basic = match client.get(format!("{base}/health")).send().await {
+        Ok(resp) => resp,
+        Err(err) => {
+            return ConnectionTestResult::new(
+                ConnectionOutcome::Unreachable,
+                describe_request_error(&err),
+            )
+        }
+    };
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let basic_status = basic.status();
+    if !basic_status.is_success() {
+        let mut result = ConnectionTestResult::new(
+            ConnectionOutcome::NotAGateway,
+            format!(
+                "Something answered at this address, but /health returned HTTP {}. Check the address and port.",
+                basic_status.as_u16()
+            ),
+        );
+        result.latency_ms = Some(latency_ms);
+        return result;
+    }
+    let Ok(basic_body) = basic.json::<Value>().await else {
+        let mut result = ConnectionTestResult::new(
+            ConnectionOutcome::NotAGateway,
+            "Something answered at this address, but not like a Hermes gateway. Check the address and port.",
+        );
+        result.latency_ms = Some(latency_ms);
+        return result;
+    };
+    let mut version = basic_body
+        .get("version")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let mut status = basic_body
+        .get("status")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+
+    let finish = |outcome: ConnectionOutcome,
+                  message: String,
+                  token_checked: bool,
+                  version: Option<String>,
+                  status: Option<String>| ConnectionTestResult {
+        outcome,
+        message,
+        latency_ms: Some(latency_ms),
+        version,
+        status,
+        token_checked,
+    };
+
+    let mut detailed_req = client.get(format!("{base}/health/detailed"));
+    if let Some(tok) = token {
+        detailed_req = detailed_req.header(AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let detailed = match detailed_req.send().await {
+        Ok(resp) => resp,
+        Err(err) => {
+            return finish(
+                ConnectionOutcome::Degraded,
+                format!(
+                    "The gateway answered, but its detailed health check failed. {}",
+                    describe_request_error(&err)
+                ),
+                false,
+                version,
+                status,
+            )
+        }
+    };
+    let code = detailed.status();
+
+    if is_auth_failure(code) {
+        return if token.is_some() {
+            finish(
+                ConnectionOutcome::TokenRejected,
+                "The gateway is reachable, but it rejected the access token.".to_string(),
+                true,
+                version,
+                status,
+            )
+        } else {
+            finish(
+                ConnectionOutcome::TokenRequired,
+                "The gateway is reachable and needs an access token. None is set.".to_string(),
+                false,
+                version,
+                status,
+            )
+        };
+    }
+
+    if code == StatusCode::NOT_FOUND || code == StatusCode::METHOD_NOT_ALLOWED {
+        // Older gateway without /health/detailed: confirm the token through the session list.
+        let Some(tok) = token else {
+            return finish(
+                ConnectionOutcome::Healthy,
+                "The gateway is reachable. No access token was given, so access was not checked."
+                    .to_string(),
+                false,
+                version,
+                status,
+            );
+        };
+        let sessions = client
+            .get(format!("{base}/api/sessions?limit=1"))
+            .header(AUTHORIZATION, format!("Bearer {tok}"))
+            .send()
+            .await;
+        return match sessions {
+            Ok(resp) if is_auth_failure(resp.status()) => finish(
+                ConnectionOutcome::TokenRejected,
+                "The gateway is reachable, but it rejected the access token.".to_string(),
+                true,
+                version,
+                status,
+            ),
+            Ok(resp) if resp.status().is_success() => finish(
+                ConnectionOutcome::Healthy,
+                "The gateway is reachable and accepted the access token.".to_string(),
+                true,
+                version,
+                status,
+            ),
+            _ => finish(
+                ConnectionOutcome::Healthy,
+                "The gateway is reachable, but this gateway version gave no way to check the access token."
+                    .to_string(),
+                false,
+                version,
+                status,
+            ),
+        };
+    }
+
+    if !code.is_success() {
+        return finish(
+            ConnectionOutcome::Degraded,
+            format!(
+                "The gateway is reachable, but its detailed health check returned HTTP {}.",
+                code.as_u16()
+            ),
+            false,
+            version,
+            status,
+        );
+    }
+
+    if let Ok(body) = detailed.json::<Value>().await {
+        if let Some(v) = body.get("version").and_then(Value::as_str) {
+            version = Some(v.to_string());
+        }
+        if let Some(s) = body.get("status").and_then(Value::as_str) {
+            status = Some(s.to_string());
+        }
+    }
+    let token_checked = token.is_some();
+    if let Some(problem) = status.clone().filter(|s| status_reports_problem(s)) {
+        return finish(
+            ConnectionOutcome::Degraded,
+            format!("The gateway is reachable, but it reports status \"{problem}\"."),
+            token_checked,
+            version,
+            status,
+        );
+    }
+    let message = if token_checked {
+        "The gateway is healthy and accepted the access token."
+    } else {
+        "The gateway is healthy. It answered without an access token."
+    };
+    finish(
+        ConnectionOutcome::Healthy,
+        message.to_string(),
+        token_checked,
+        version,
+        status,
+    )
+}
+
+fn probe_client() -> Client {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(8))
+        .build()
+        .expect("reqwest client builds")
+}
+
+// --- Profile suggestions --------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileSuggestions {
+    pub profiles: Vec<String>,
+    /// `local` when read from the Hermes home on this computer, `none` when nothing is known.
+    pub source: String,
+}
+
+/// Profile names found under `<hermes home>/profiles`. The directory is only listed, never
+/// written. A missing or unreadable directory gives an empty list.
+pub fn local_profile_names(hermes_home: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(hermes_home.join("profiles")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
+/// The gateway API has no endpoint that lists profiles, so suggestions exist only for a gateway
+/// on this computer, where the Hermes home can be read. Remote hosts get an empty list and the
+/// UI falls back to free text.
+pub fn profile_suggestions(host: &HostConfig) -> ProfileSuggestions {
+    let none = || ProfileSuggestions {
+        profiles: Vec::new(),
+        source: "none".to_string(),
+    };
+    let explicit_home = clean_optional(host.hermes_home.as_deref()).is_some();
+    if !explicit_home && !is_local_base_url(&host.base_url) {
+        return none();
+    }
+    let Some(home) = resolve_hermes_home(host.hermes_home.as_deref()) else {
+        return none();
+    };
+    let profiles = local_profile_names(&home);
+    if profiles.is_empty() {
+        return none();
+    }
+    ProfileSuggestions {
+        profiles,
+        source: "local".to_string(),
+    }
+}
+
+// --- Persistence ----------------------------------------------------------------------------
+
+/// Apply a change to a copy of the configuration, write it with the shared atomic save path, and
+/// only then replace the in-memory configuration. The lock is held throughout so two settings
+/// changes cannot overwrite each other. On any error nothing changes.
+pub fn apply_and_save<T>(
+    config_path: &Path,
+    config: &RwLock<IrisConfig>,
+    change: impl FnOnce(&mut IrisConfig) -> Result<T, SettingsError>,
+) -> Result<(T, IrisConfig), SettingsError> {
+    let mut guard = config
+        .write()
+        .map_err(|_| SettingsError::general("config lock poisoned"))?;
+    let mut next = guard.clone();
+    let out = change(&mut next)?;
+    save_config(config_path, &next).map_err(|e| SettingsError::general(e.to_string()))?;
+    *guard = next.clone();
+    Ok((out, next))
+}
+
+fn commit<T>(
+    app: &AppHandle,
+    state: &AppState,
+    change: impl FnOnce(&mut IrisConfig) -> Result<T, SettingsError>,
+) -> Result<(T, WorkspaceSnapshot), SettingsError> {
+    let (out, cfg) = apply_and_save(&state.config_path, &state.config, change)?;
+    let _ = app.emit(CONFIG_CHANGED_EVENT, &cfg);
+    let snapshot = build_snapshot(&cfg, state.gateway.secret_store().as_ref());
+    Ok((out, snapshot))
+}
+
+fn current_config(state: &AppState) -> Result<IrisConfig, SettingsError> {
+    state
+        .config
+        .read()
+        .map(|c| c.clone())
+        .map_err(|_| SettingsError::general("config lock poisoned"))
+}
+
+fn find_host(cfg: &IrisConfig, host_id: &str) -> Result<HostConfig, SettingsError> {
+    cfg.hosts
+        .iter()
+        .find(|h| h.id == host_id)
+        .cloned()
+        .ok_or_else(|| SettingsError::general("This host no longer exists."))
+}
+
+/// Store an access token for a host. Hosts that read their token from an environment variable
+/// cannot be written from Iris.
+pub fn store_host_token(
+    secrets: &dyn SecretStore,
+    host: &HostConfig,
+    token: &str,
+) -> Result<(), SettingsError> {
+    if token.trim().is_empty() {
+        return Err(SettingsError::field("token", "Enter an access token."));
+    }
+    if let Some(var) = env_var_of(&host.secret_ref) {
+        return Err(SettingsError::field(
+            "token",
+            format!("This host reads its token from the environment variable {var}. Change it there."),
+        ));
+    }
+    secrets
+        .set_secret(&host.secret_ref, token)
+        .map_err(|e| SettingsError::field("token", e.to_string()))
+}
+
+/// Delete a removed host's stored token, unless it is an `env:` reference or another host still
+/// uses the same credential entry.
+pub fn forget_host_token(secrets: &dyn SecretStore, cfg: &IrisConfig, removed: &HostConfig) {
+    if env_var_of(&removed.secret_ref).is_some()
+        || cfg.hosts.iter().any(|h| h.secret_ref == removed.secret_ref)
+    {
+        return;
+    }
+    let _ = secrets.delete_secret(&removed.secret_ref);
+}
+
+// --- Tauri commands -------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn settings_get_workspace(state: State<'_, AppState>) -> Result<WorkspaceSnapshot, SettingsError> {
+    let cfg = current_config(&state)?;
+    Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
+}
+
+#[tauri::command]
+pub fn settings_create_host(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: HostInput,
+    token: Option<String>,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let secrets = state.gateway.secret_store().clone();
+    let token = token.filter(|t| !t.trim().is_empty());
+    let (_, snapshot) = commit(&app, &state, |cfg| {
+        let id = create_host(cfg, &input)?;
+        // Store the token before the config is written, so a credential store failure leaves
+        // no half-configured host behind.
+        if let Some(tok) = &token {
+            let host = cfg.hosts.iter().find(|h| h.id == id).expect("host just added");
+            store_host_token(secrets.as_ref(), host, tok)?;
+        }
+        Ok(id)
+    })?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn settings_update_host(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_id: String,
+    input: HostInput,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let (_, snapshot) = commit(&app, &state, |cfg| update_host(cfg, &host_id, &input))?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn settings_remove_host(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_id: String,
+    agents: Option<String>,
+    reassign_to: Option<String>,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let disposition = match agents.as_deref() {
+        Some("remove") => HostAgentsDisposition::Remove,
+        Some("reassign") => HostAgentsDisposition::Reassign(reassign_to.unwrap_or_default()),
+        _ => HostAgentsDisposition::Block,
+    };
+    let secrets = state.gateway.secret_store().clone();
+    let (_, snapshot) = commit(&app, &state, |cfg| {
+        let removed = remove_host(cfg, &host_id, &disposition)?;
+        Ok(removed)
+    })
+    .map(|(removed, snapshot)| {
+        if let Ok(cfg) = current_config(&state) {
+            forget_host_token(secrets.as_ref(), &cfg, &removed);
+        }
+        ((), snapshot)
+    })?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn settings_set_host_token(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_id: String,
+    token: String,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let cfg = current_config(&state)?;
+    let host = find_host(&cfg, &host_id)?;
+    store_host_token(state.gateway.secret_store().as_ref(), &host, &token)?;
+    let _ = app.emit(CONFIG_CHANGED_EVENT, &cfg);
+    Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
+}
+
+#[tauri::command]
+pub fn settings_clear_host_token(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_id: String,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let cfg = current_config(&state)?;
+    let host = find_host(&cfg, &host_id)?;
+    if let Some(var) = env_var_of(&host.secret_ref) {
+        return Err(SettingsError::general(format!(
+            "This host reads its token from the environment variable {var}. Change it there."
+        )));
+    }
+    state
+        .gateway
+        .secret_store()
+        .delete_secret(&host.secret_ref)
+        .map_err(|e| SettingsError::general(e.to_string()))?;
+    let _ = app.emit(CONFIG_CHANGED_EVENT, &cfg);
+    Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
+}
+
+/// Test an address and token before saving. With no token entered, the token already stored for
+/// `host_id` (if any) is used, so an existing host can be re-tested without retyping it.
+#[tauri::command]
+pub async fn settings_test_host_connection(
+    state: State<'_, AppState>,
+    base_url: String,
+    token: Option<String>,
+    host_id: Option<String>,
+) -> Result<ConnectionTestResult, SettingsError> {
+    let entered = token.filter(|t| !t.trim().is_empty());
+    let effective = match (entered, host_id) {
+        (Some(tok), _) => Some(tok),
+        (None, Some(id)) => {
+            let cfg = current_config(&state)?;
+            cfg.hosts.iter().find(|h| h.id == id).and_then(|h| {
+                state
+                    .gateway
+                    .secret_store()
+                    .get_secret(&h.secret_ref)
+                    .ok()
+                    .flatten()
+            })
+        }
+        (None, None) => None,
+    };
+    Ok(probe_connection(&probe_client(), &base_url, effective.as_deref()).await)
+}
+
+#[tauri::command]
+pub fn settings_list_host_profiles(
+    state: State<'_, AppState>,
+    host_id: String,
+) -> Result<ProfileSuggestions, SettingsError> {
+    let cfg = current_config(&state)?;
+    let host = find_host(&cfg, &host_id)?;
+    Ok(profile_suggestions(&host))
+}
+
+#[tauri::command]
+pub fn settings_create_agent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: AgentInput,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let (_, snapshot) = commit(&app, &state, |cfg| create_agent(cfg, &input))?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn settings_update_agent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    input: AgentInput,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let (_, snapshot) = commit(&app, &state, |cfg| update_agent(cfg, &agent_id, &input))?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn settings_remove_agent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let (_, snapshot) = commit(&app, &state, |cfg| remove_agent(cfg, &agent_id))?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn settings_create_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: ProjectInput,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let (_, snapshot) = commit(&app, &state, |cfg| create_project(cfg, &input))?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn settings_update_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    input: ProjectInput,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let (_, snapshot) = commit(&app, &state, |cfg| update_project(cfg, &project_id, &input))?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn settings_remove_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    reassign_to: Option<String>,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let disposition = match reassign_to.filter(|id| !id.trim().is_empty()) {
+        Some(id) => DefaultProjectDisposition::Reassign(id),
+        None => DefaultProjectDisposition::Clear,
+    };
+    let (_, snapshot) = commit(&app, &state, |cfg| {
+        remove_project(cfg, &project_id, &disposition)
+    })?;
+    Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{load_or_init_config, AccountSwitcherConfig, FavoriteModel};
+    use crate::secrets::MemorySecretStore;
+    use tempfile::tempdir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn host_input(name: &str, url: &str) -> HostInput {
+        HostInput {
+            name: name.to_string(),
+            base_url: url.to_string(),
+            ..HostInput::default()
+        }
+    }
+
+    fn agent_input(name: &str, host_id: &str, profile: Option<&str>) -> AgentInput {
+        AgentInput {
+            name: name.to_string(),
+            color: "#10B981".to_string(),
+            host_id: host_id.to_string(),
+            profile: profile.map(ToString::to_string),
+            default_project: None,
+        }
+    }
+
+    fn project_input(name: &str, path: &str) -> ProjectInput {
+        ProjectInput {
+            name: name.to_string(),
+            path: path.to_string(),
+        }
+    }
+
+    /// Default config (host `local`, agent `local-root`) plus a second host with one agent.
+    fn two_host_config() -> IrisConfig {
+        let mut cfg = IrisConfig::default();
+        let remote = create_host(&mut cfg, &host_input("Host Remote", "https://gateway.example.test:8642"))
+            .expect("create host");
+        create_agent(&mut cfg, &agent_input("Agent Alpha", &remote, Some("alpha"))).expect("create agent");
+        cfg
+    }
+
+    fn field_of(err: &SettingsError) -> Vec<&str> {
+        err.fields.iter().map(|f| f.field.as_str()).collect()
+    }
+
+    #[test]
+    fn base_url_validation_accepts_http_and_https_and_trims() {
+        assert_eq!(
+            validate_base_url("  http://127.0.0.1:8642/  ").unwrap(),
+            "http://127.0.0.1:8642"
+        );
+        assert_eq!(
+            validate_base_url("https://gateway.example.test/hermes").unwrap(),
+            "https://gateway.example.test/hermes"
+        );
+        assert_eq!(validate_base_url("http://[::1]:8642").unwrap(), "http://[::1]:8642");
+    }
+
+    #[test]
+    fn base_url_validation_rejects_unusable_addresses() {
+        for bad in [
+            "",
+            "   ",
+            "127.0.0.1:8642",
+            "localhost:8642",
+            "ftp://gateway.example.test",
+            "http://",
+            "http://user:secret@gateway.example.test:8642",
+            "http://gateway.example.test:8642/?key=value",
+            "http://gateway.example.test:8642/#frag",
+        ] {
+            assert!(validate_base_url(bad).is_err(), "expected '{bad}' to be rejected");
+        }
+    }
+
+    #[test]
+    fn ids_are_generated_from_names_and_stay_unique() {
+        assert_eq!(unique_id("Build Server #2", "host", &[]), "build-server-2");
+        assert_eq!(unique_id("  ***  ", "host", &[]), "host");
+        assert_eq!(unique_id("Demo App", "project", &["demo-app"]), "demo-app-2");
+        assert_eq!(
+            unique_id("Demo App", "project", &["demo-app", "demo-app-2"]),
+            "demo-app-3"
+        );
+    }
+
+    #[test]
+    fn create_host_generates_id_and_credential_reference() {
+        let mut cfg = IrisConfig::default();
+        let mut input = host_input("  Host Remote ", "https://gateway.example.test:8642/");
+        input.hermes_home = Some("   ".to_string());
+        input.gateway_restart_timeout_secs = Some(120);
+        let id = create_host(&mut cfg, &input).expect("create host");
+
+        let host = cfg.hosts.iter().find(|h| h.id == id).expect("host stored");
+        assert_eq!(id, "host-remote");
+        assert_eq!(host.name, "Host Remote");
+        assert_eq!(host.base_url, "https://gateway.example.test:8642");
+        assert_eq!(host.secret_ref, "iris:host:host-remote");
+        assert_eq!(host.hermes_home, None);
+        assert_eq!(host.gateway_restart_timeout_secs, Some(120));
+    }
+
+    #[test]
+    fn host_validation_reports_each_field() {
+        let mut cfg = IrisConfig::default();
+        let mut input = host_input("", "gateway.example.test");
+        input.gateway_restart_timeout_secs = Some(5);
+        let err = create_host(&mut cfg, &input).unwrap_err();
+        assert_eq!(
+            field_of(&err),
+            vec!["name", "baseUrl", "gatewayRestartTimeoutSecs"]
+        );
+        assert_eq!(cfg.hosts.len(), 1, "nothing is added when validation fails");
+
+        let dup_name = create_host(&mut cfg, &host_input("local gateway", "http://127.0.0.1:9000"))
+            .unwrap_err();
+        assert_eq!(field_of(&dup_name), vec!["name"]);
+        let dup_url = create_host(&mut cfg, &host_input("Second", "http://127.0.0.1:8642/"))
+            .unwrap_err();
+        assert_eq!(field_of(&dup_url), vec!["baseUrl"]);
+    }
+
+    #[test]
+    fn renaming_a_host_keeps_its_id_credential_reference_and_agents() {
+        let mut cfg = two_host_config();
+        let before = cfg.hosts[1].clone();
+        update_host(
+            &mut cfg,
+            "host-remote",
+            &host_input("Renamed Host", "https://gateway.example.test:9443"),
+        )
+        .expect("update host");
+
+        let after = &cfg.hosts[1];
+        assert_eq!(after.id, before.id);
+        assert_eq!(after.secret_ref, before.secret_ref);
+        assert_eq!(after.name, "Renamed Host");
+        assert_eq!(after.base_url, "https://gateway.example.test:9443");
+        assert_eq!(cfg.agents[1].host_id, "host-remote");
+        // Saving a host under its own name and address is not a duplicate.
+        update_host(
+            &mut cfg,
+            "host-remote",
+            &host_input("Renamed Host", "https://gateway.example.test:9443"),
+        )
+        .expect("unchanged update");
+    }
+
+    #[test]
+    fn removing_a_host_with_agents_is_blocked_by_default() {
+        let mut cfg = two_host_config();
+        let before = cfg.clone();
+        let err = remove_host(&mut cfg, "host-remote", &HostAgentsDisposition::Block).unwrap_err();
+        assert!(err.message.contains("Agent Alpha"));
+        assert_eq!(cfg, before);
+    }
+
+    #[test]
+    fn removing_a_host_can_remove_its_agents() {
+        let mut cfg = two_host_config();
+        cfg.account_switcher = Some(AccountSwitcherConfig {
+            enabled: true,
+            python_path: "python".to_string(),
+            dashboard_dir: "/workspace/dashboard".to_string(),
+            host_id: Some("host-remote".to_string()),
+        });
+        let removed =
+            remove_host(&mut cfg, "host-remote", &HostAgentsDisposition::Remove).expect("remove");
+
+        assert_eq!(removed.id, "host-remote");
+        assert_eq!(cfg.hosts.len(), 1);
+        assert!(cfg.agents.iter().all(|a| a.host_id == "local"));
+        assert_eq!(cfg.account_switcher.as_ref().unwrap().host_id, None);
+    }
+
+    #[test]
+    fn removing_a_host_can_move_its_agents_to_another_host() {
+        let mut cfg = two_host_config();
+        remove_host(
+            &mut cfg,
+            "host-remote",
+            &HostAgentsDisposition::Reassign("local".to_string()),
+        )
+        .expect("remove with reassign");
+
+        assert_eq!(cfg.agents.len(), 2);
+        assert!(cfg.agents.iter().all(|a| a.host_id == "local"));
+        for agent in &cfg.agents {
+            assert!(cfg.host_for_agent(&agent.id).is_some(), "no dangling host reference");
+        }
+    }
+
+    #[test]
+    fn moving_agents_is_refused_when_it_would_duplicate_a_profile() {
+        let mut cfg = two_host_config();
+        create_agent(&mut cfg, &agent_input("Agent Beta", "local", Some("alpha"))).expect("agent");
+        let before = cfg.clone();
+
+        let err = remove_host(
+            &mut cfg,
+            "host-remote",
+            &HostAgentsDisposition::Reassign("local".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(field_of(&err), vec!["reassignTo"]);
+        assert_eq!(cfg, before);
+
+        let missing = remove_host(
+            &mut cfg,
+            "host-remote",
+            &HostAgentsDisposition::Reassign("nowhere".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(field_of(&missing), vec!["reassignTo"]);
+    }
+
+    #[test]
+    fn agent_validation_and_normalization() {
+        let mut cfg = IrisConfig::default();
+        let mut input = agent_input(" Agent Alpha ", "local", Some("  alpha "));
+        input.default_project = Some("  /workspace/demo-app ".to_string());
+        let id = create_agent(&mut cfg, &input).expect("create agent");
+        let agent = cfg.agents.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(id, "agent-alpha");
+        assert_eq!(agent.name, "Agent Alpha");
+        assert_eq!(agent.color, "#10b981");
+        assert_eq!(agent.profile.as_deref(), Some("alpha"));
+        assert_eq!(agent.default_project.as_deref(), Some("/workspace/demo-app"));
+
+        let bad = AgentInput {
+            name: String::new(),
+            color: "green".to_string(),
+            host_id: "missing".to_string(),
+            profile: Some("a/b".to_string()),
+            default_project: None,
+        };
+        let err = create_agent(&mut cfg, &bad).unwrap_err();
+        assert_eq!(field_of(&err), vec!["name", "color", "hostId", "profile"]);
+
+        // The default agent already uses the root profile of host `local`.
+        let dup_root = create_agent(&mut cfg, &agent_input("Second Root", "local", None)).unwrap_err();
+        assert_eq!(field_of(&dup_root), vec!["profile"]);
+        let dup_named =
+            create_agent(&mut cfg, &agent_input("Second Alpha", "local", Some("alpha"))).unwrap_err();
+        assert_eq!(field_of(&dup_named), vec!["profile"]);
+
+        let short = AgentInput {
+            color: "#abc".to_string(),
+            ..agent_input("Agent Beta", "local", Some("beta"))
+        };
+        let beta = create_agent(&mut cfg, &short).expect("short hex color");
+        assert_eq!(cfg.agents.iter().find(|a| a.id == beta).unwrap().color, "#aabbcc");
+    }
+
+    #[test]
+    fn editing_an_agent_keeps_its_id() {
+        let mut cfg = two_host_config();
+        let mut input = agent_input("Renamed Agent", "local", Some("worker"));
+        input.default_project = Some("/workspace/docs-site".to_string());
+        update_agent(&mut cfg, "agent-alpha", &input).expect("update agent");
+
+        let agent = cfg.agents.iter().find(|a| a.id == "agent-alpha").unwrap();
+        assert_eq!(agent.name, "Renamed Agent");
+        assert_eq!(agent.host_id, "local");
+        assert_eq!(agent.profile.as_deref(), Some("worker"));
+        assert_eq!(
+            cfg.agent_base_url("agent-alpha").as_deref(),
+            Some("http://127.0.0.1:8642/p/worker")
+        );
+
+        remove_agent(&mut cfg, "agent-alpha").expect("remove agent");
+        assert!(remove_agent(&mut cfg, "agent-alpha").is_err());
+    }
+
+    #[test]
+    fn project_validation_defaults_name_and_rejects_duplicates() {
+        let mut cfg = IrisConfig::default();
+        let id = create_project(&mut cfg, &project_input("", "/workspace/demo-app/"))
+            .expect("create project");
+        assert_eq!(id, "demo-app");
+        assert_eq!(cfg.projects[0].name, "demo-app");
+
+        let windows = create_project(&mut cfg, &project_input("", "D:\\work\\docs-site"))
+            .expect("windows path");
+        assert_eq!(cfg.projects.iter().find(|p| p.id == windows).unwrap().name, "docs-site");
+
+        let dup_path =
+            create_project(&mut cfg, &project_input("Other", "/WORKSPACE/demo-app")).unwrap_err();
+        assert_eq!(field_of(&dup_path), vec!["path"]);
+        let dup_name =
+            create_project(&mut cfg, &project_input("Demo-App", "/workspace/other")).unwrap_err();
+        assert_eq!(field_of(&dup_name), vec!["name"]);
+        let empty = create_project(&mut cfg, &project_input("", "  ")).unwrap_err();
+        assert_eq!(field_of(&empty), vec!["path", "name"]);
+    }
+
+    fn project_config() -> IrisConfig {
+        let mut cfg = two_host_config();
+        create_project(&mut cfg, &project_input("Demo App", "/workspace/demo-app")).unwrap();
+        create_project(&mut cfg, &project_input("Docs Site", "/workspace/docs-site")).unwrap();
+        cfg.agents[0].default_project = Some("/workspace/demo-app".to_string());
+        cfg.agents[1].default_project = Some("/workspace/Demo-App/".to_string());
+        cfg.ui.project_order = vec!["docs site".to_string(), "demo app".to_string()];
+        cfg
+    }
+
+    #[test]
+    fn renaming_a_project_keeps_its_place_in_the_sidebar_order() {
+        let mut cfg = project_config();
+        update_project(&mut cfg, "demo-app", &project_input("Demo Two", "/workspace/demo-app"))
+            .expect("rename");
+        assert_eq!(cfg.projects[0].id, "demo-app");
+        assert_eq!(cfg.ui.project_order, vec!["docs site", "demo two"]);
+        assert_eq!(
+            cfg.agents[0].default_project.as_deref(),
+            Some("/workspace/demo-app"),
+            "an unchanged folder leaves agent defaults alone"
+        );
+    }
+
+    #[test]
+    fn moving_a_project_folder_is_followed_by_agent_defaults() {
+        let mut cfg = project_config();
+        update_project(&mut cfg, "demo-app", &project_input("Demo App", "/workspace/demo-next"))
+            .expect("move");
+        assert_eq!(cfg.agents[0].default_project.as_deref(), Some("/workspace/demo-next"));
+        assert_eq!(cfg.agents[1].default_project.as_deref(), Some("/workspace/demo-next"));
+        assert_eq!(cfg.ui.project_order, vec!["docs site", "demo app"]);
+    }
+
+    #[test]
+    fn removing_a_project_clears_agent_defaults_and_sidebar_order() {
+        let mut cfg = project_config();
+        remove_project(&mut cfg, "demo-app", &DefaultProjectDisposition::Clear).expect("remove");
+        assert_eq!(cfg.projects.len(), 1);
+        assert!(cfg.agents.iter().all(|a| a.default_project.is_none()));
+        assert_eq!(cfg.ui.project_order, vec!["docs site"]);
+    }
+
+    #[test]
+    fn removing_a_project_can_reassign_agent_defaults() {
+        let mut cfg = project_config();
+        remove_project(
+            &mut cfg,
+            "demo-app",
+            &DefaultProjectDisposition::Reassign("docs-site".to_string()),
+        )
+        .expect("remove");
+        assert!(cfg
+            .agents
+            .iter()
+            .all(|a| a.default_project.as_deref() == Some("/workspace/docs-site")));
+
+        let mut cfg = project_config();
+        let before = cfg.clone();
+        let err = remove_project(
+            &mut cfg,
+            "demo-app",
+            &DefaultProjectDisposition::Reassign("gone".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(field_of(&err), vec!["reassignTo"]);
+        assert_eq!(cfg, before);
+    }
+
+    #[test]
+    fn snapshot_reports_token_state_without_the_token() {
+        let mut cfg = two_host_config();
+        cfg.hosts[1].secret_ref = "env:IRIS_TEST_UNSET_TOKEN_VARIABLE".to_string();
+        let secrets = MemorySecretStore::new().with_secret("iris:host:local", "test-bearer-token");
+        let snapshot = build_snapshot(&cfg, &secrets);
+
+        assert!(snapshot.hosts[0].token_set);
+        assert!(snapshot.hosts[0].is_local);
+        assert_eq!(snapshot.hosts[0].token_env_var, None);
+        assert!(!snapshot.hosts[1].token_set);
+        assert!(!snapshot.hosts[1].is_local);
+        assert_eq!(
+            snapshot.hosts[1].token_env_var.as_deref(),
+            Some("IRIS_TEST_UNSET_TOKEN_VARIABLE")
+        );
+
+        let json = serde_json::to_string(&snapshot).expect("snapshot serializes");
+        assert!(!json.contains("test-bearer-token"));
+        assert!(!json.contains("secretRef"));
+    }
+
+    #[test]
+    fn tokens_are_stored_cleared_and_refused_for_env_references() {
+        let mut cfg = two_host_config();
+        let secrets = MemorySecretStore::new();
+        let local = cfg.hosts[0].clone();
+
+        let empty = store_host_token(&secrets, &local, "   ").unwrap_err();
+        assert_eq!(field_of(&empty), vec!["token"]);
+        store_host_token(&secrets, &local, " test-bearer-token ").expect("store");
+        assert_eq!(
+            secrets.get_secret("iris:host:local").unwrap().as_deref(),
+            Some("test-bearer-token")
+        );
+
+        cfg.hosts[1].secret_ref = "env:IRIS_TEST_TOKEN".to_string();
+        let err = store_host_token(&secrets, &cfg.hosts[1], "value").unwrap_err();
+        assert!(err.message.contains("IRIS_TEST_TOKEN"));
+
+        // Removing the host forgets its token; a token shared with a remaining host is kept.
+        let removed = remove_host(&mut cfg, "local", &HostAgentsDisposition::Remove).unwrap();
+        forget_host_token(&secrets, &cfg, &removed);
+        assert!(!secrets.has_secret("iris:host:local").unwrap());
+
+        let mut shared = two_host_config();
+        shared.hosts[1].secret_ref = "iris:host:local".to_string();
+        let secrets = MemorySecretStore::new().with_secret("iris:host:local", "test-bearer-token");
+        let removed = remove_host(&mut shared, "host-remote", &HostAgentsDisposition::Remove).unwrap();
+        forget_host_token(&secrets, &shared, &removed);
+        assert!(secrets.has_secret("iris:host:local").unwrap());
+    }
+
+    #[test]
+    fn apply_and_save_writes_the_file_and_keeps_unrelated_settings() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut initial = two_host_config();
+        initial.hosts[0].hermes_home = Some("/workspace/hermes-home".to_string());
+        initial.ui.density = "compact".to_string();
+        initial.ui.favorite_models = vec![FavoriteModel {
+            provider: "provider-alpha".to_string(),
+            model: "alpha-large".to_string(),
+        }];
+        initial.account_switcher = Some(AccountSwitcherConfig {
+            enabled: true,
+            python_path: "python".to_string(),
+            dashboard_dir: "/workspace/dashboard".to_string(),
+            host_id: Some("local".to_string()),
+        });
+        let lock = RwLock::new(initial.clone());
+
+        let (id, saved) = apply_and_save(&path, &lock, |cfg| {
+            create_project(cfg, &project_input("Demo App", "/workspace/demo-app"))
+        })
+        .expect("apply");
+        assert_eq!(id, "demo-app");
+
+        let on_disk = load_or_init_config(&path).expect("reload");
+        assert_eq!(on_disk, saved);
+        assert_eq!(*lock.read().unwrap(), saved);
+        assert_eq!(on_disk.ui, initial.ui);
+        assert_eq!(on_disk.account_switcher, initial.account_switcher);
+        assert_eq!(on_disk.hosts, initial.hosts);
+        assert_eq!(on_disk.agents, initial.agents);
+        assert!(!dir.path().join("config.json.tmp").exists(), "temp file is renamed away");
+    }
+
+    #[test]
+    fn apply_and_save_changes_nothing_when_the_change_fails() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let initial = two_host_config();
+        let lock = RwLock::new(initial.clone());
+
+        let err = apply_and_save(&path, &lock, |cfg| {
+            cfg.hosts.clear();
+            remove_agent(cfg, "missing")
+        })
+        .unwrap_err();
+        assert!(err.message.contains("no longer exists"));
+        assert_eq!(*lock.read().unwrap(), initial);
+        assert!(!path.exists(), "nothing is written on failure");
+    }
+
+    #[test]
+    fn local_profiles_are_listed_from_the_hermes_home() {
+        let dir = tempdir().expect("tempdir");
+        assert!(local_profile_names(dir.path()).is_empty());
+
+        let profiles = dir.path().join("profiles");
+        std::fs::create_dir_all(profiles.join("worker")).unwrap();
+        std::fs::create_dir_all(profiles.join("Alpha")).unwrap();
+        std::fs::create_dir_all(profiles.join(".cache")).unwrap();
+        std::fs::write(profiles.join("notes.txt"), "not a profile").unwrap();
+        assert_eq!(local_profile_names(dir.path()), vec!["Alpha", "worker"]);
+
+        let mut host = IrisConfig::default().hosts.remove(0);
+        host.hermes_home = Some(dir.path().display().to_string());
+        let found = profile_suggestions(&host);
+        assert_eq!(found.source, "local");
+        assert_eq!(found.profiles, vec!["Alpha", "worker"]);
+
+        // A remote host without a Hermes home has nothing to list.
+        host.hermes_home = None;
+        host.base_url = "https://gateway.example.test:8642".to_string();
+        let remote = profile_suggestions(&host);
+        assert_eq!(remote.source, "none");
+        assert!(remote.profiles.is_empty());
+    }
+
+    /// Minimal gateway double. `token` is the accepted bearer token; `detailed` selects how
+    /// `/health/detailed` behaves.
+    async fn spawn_gateway(token: &'static str, detailed: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let authed = request
+                        .to_lowercase()
+                        .contains(&format!("authorization: bearer {token}"));
+                    let (code, body) = if path == "/health" {
+                        if detailed == "not_gateway" {
+                            ("200 OK", "<html>hello</html>".to_string())
+                        } else {
+                            ("200 OK", r#"{"status":"ok","version":"1.2.3"}"#.to_string())
+                        }
+                    } else if path == "/health/detailed" {
+                        match detailed {
+                            "absent" => ("404 Not Found", "{}".to_string()),
+                            "open" => ("200 OK", r#"{"status":"ok","version":"1.2.4"}"#.to_string()),
+                            _ if !authed => ("401 Unauthorized", r#"{"error":"bad key"}"#.to_string()),
+                            "degraded" => ("200 OK", r#"{"status":"degraded"}"#.to_string()),
+                            _ => ("200 OK", r#"{"status":"ok","version":"1.2.4"}"#.to_string()),
+                        }
+                    } else if path.starts_with("/api/sessions") {
+                        if authed {
+                            ("200 OK", r#"{"sessions":[]}"#.to_string())
+                        } else {
+                            ("401 Unauthorized", "{}".to_string())
+                        }
+                    } else {
+                        ("404 Not Found", "{}".to_string())
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {code}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn connection_test_reports_healthy_rejected_and_required() {
+        let base = spawn_gateway("good-token", "auth").await;
+        let client = probe_client();
+
+        let healthy = probe_connection(&client, &base, Some("good-token")).await;
+        assert_eq!(healthy.outcome, ConnectionOutcome::Healthy);
+        assert!(healthy.token_checked);
+        assert_eq!(healthy.version.as_deref(), Some("1.2.4"));
+        assert!(healthy.latency_ms.is_some());
+
+        let rejected = probe_connection(&client, &base, Some("wrong-token")).await;
+        assert_eq!(rejected.outcome, ConnectionOutcome::TokenRejected);
+        assert_eq!(rejected.version.as_deref(), Some("1.2.3"));
+
+        let required = probe_connection(&client, &base, None).await;
+        assert_eq!(required.outcome, ConnectionOutcome::TokenRequired);
+        let blank = probe_connection(&client, &base, Some("   ")).await;
+        assert_eq!(blank.outcome, ConnectionOutcome::TokenRequired);
+    }
+
+    #[tokio::test]
+    async fn connection_test_reports_unreachable_and_invalid_addresses() {
+        let client = probe_client();
+        // Bind and drop a listener to get a port with nothing listening on it.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        drop(listener);
+
+        let unreachable = probe_connection(&client, &format!("http://{addr}"), Some("t")).await;
+        assert_eq!(unreachable.outcome, ConnectionOutcome::Unreachable);
+        assert!(unreachable.latency_ms.is_none());
+
+        let invalid = probe_connection(&client, "gateway.example.test", None).await;
+        assert_eq!(invalid.outcome, ConnectionOutcome::InvalidUrl);
+    }
+
+    #[tokio::test]
+    async fn connection_test_handles_other_gateway_shapes() {
+        let client = probe_client();
+
+        let not_gateway = spawn_gateway("good-token", "not_gateway").await;
+        let result = probe_connection(&client, &not_gateway, Some("good-token")).await;
+        assert_eq!(result.outcome, ConnectionOutcome::NotAGateway);
+
+        let degraded = spawn_gateway("good-token", "degraded").await;
+        let result = probe_connection(&client, &degraded, Some("good-token")).await;
+        assert_eq!(result.outcome, ConnectionOutcome::Degraded);
+        assert_eq!(result.status.as_deref(), Some("degraded"));
+
+        let open = spawn_gateway("good-token", "open").await;
+        let result = probe_connection(&client, &open, None).await;
+        assert_eq!(result.outcome, ConnectionOutcome::Healthy);
+        assert!(!result.token_checked);
+
+        // Gateway without /health/detailed: the token is checked through the session list.
+        let old = spawn_gateway("good-token", "absent").await;
+        let accepted = probe_connection(&client, &old, Some("good-token")).await;
+        assert_eq!(accepted.outcome, ConnectionOutcome::Healthy);
+        assert!(accepted.token_checked);
+        let rejected = probe_connection(&client, &old, Some("wrong-token")).await;
+        assert_eq!(rejected.outcome, ConnectionOutcome::TokenRejected);
+        let unchecked = probe_connection(&client, &old, None).await;
+        assert_eq!(unchecked.outcome, ConnectionOutcome::Healthy);
+        assert!(!unchecked.token_checked);
+    }
+}

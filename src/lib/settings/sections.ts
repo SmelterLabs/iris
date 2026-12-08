@@ -1,7 +1,9 @@
 import type { Component } from 'svelte';
 import AboutSection from './sections/AboutSection.svelte';
 import AccountsSection from './sections/AccountsSection.svelte';
+import AgentsProjectsSection from './sections/AgentsProjectsSection.svelte';
 import AppearanceSection from './sections/AppearanceSection.svelte';
+import HostsGatewaysSection from './sections/HostsGatewaysSection.svelte';
 import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte';
 import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
 import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svelte';
@@ -36,6 +38,18 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: 'Sidebar',
     summary: 'How sessions are grouped and sorted.',
     component: SidebarSection,
+  },
+  {
+    id: 'hosts',
+    label: 'Hosts & gateways',
+    summary: 'The gateways Iris connects to, their status and access tokens.',
+    component: HostsGatewaysSection,
+  },
+  {
+    id: 'agents',
+    label: 'Agents & projects',
+    summary: 'The agents Iris shows and the project folders sessions are grouped under.',
+    component: AgentsProjectsSection,
   },
   {
     id: 'new-session',

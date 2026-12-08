@@ -25,7 +25,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 Iris stores your hosts, agents, project roots, and UI preferences in `%APPDATA%\iris\Iris\config\config.json` (Windows) / XDG config (Linux/macOS). Gateway API bearer tokens are stored in your OS credential manager (Windows Credential Manager, macOS Keychain, or Linux Secret Service) under service `dev.iris.desktop` — never in plain-text config files.
 
-The full path of the config file on your computer is shown in **Settings → About**, with a button that opens its folder.
+The full path of the config file on your computer is shown in **Settings → About**, with a button that opens its folder. You do not need to edit it by hand: hosts, access tokens, agents and projects are managed in **Settings**, and every change takes effect at once, without restarting Iris.
 
 ## Settings
 
@@ -48,10 +48,27 @@ Every change applies at once and is saved to your config file. There is no Save 
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
 - **Keyboard shortcuts:** every shortcut, grouped by area, with a search box.
 - **About:** the Iris version, the commit and date of the build you are running, and the location of your config file with **Open containing folder**.
+- **Hosts & gateways** and **Agents & projects:** add, edit and remove hosts, access tokens, agents and projects. Both are described below. These are records rather than single switches, so each form has its own **Add** or **Save** button; the change is written and applied the moment you press it.
+
+### Hosts & Gateways
+
+**Settings → Hosts & gateways** lists every host with its live status (online or offline, response time and gateway version), whether an access token is set, and how many agents use it. The status refreshes while the section is open.
+
+- **Add or edit a host:** give it a name and the gateway address, for example `http://127.0.0.1:8642`. Iris warns when an address on another computer uses plain `http`, because the token and your chats would travel unencrypted; you can still save it. For a gateway on this computer you can also set the Hermes home folder, the command Iris runs to restart the gateway, and how long a restart may take (30 to 3600 seconds, default 300).
+- **Access token:** Iris only shows whether a token is **Set** or **Not set**. Type the gateway's API key and choose **Set** (or **Replace**); **Clear** deletes it after you confirm. The token goes straight to your system credential store, the field is emptied as soon as you submit it, and the token is never shown again. A host that reads its token from an environment variable shows the variable's name and cannot be changed here.
+- **Test connection:** checks the address and token you have typed, before you save. The result says which case applies: the address is unreachable, something answers that is not a Hermes gateway, the gateway is reachable but rejected the token, it is reachable and needs a token, it is reachable but reports a problem, or it is healthy. When you edit an existing host and leave the token field empty, the stored token is used.
+- **Remove a host:** removing a host also deletes its stored token. If agents use the host, Iris asks you to either move them to another host or remove them too; it never leaves an agent pointing at a host that is gone.
+
+### Agents & Projects
+
+**Settings → Agents & projects** manages the agents Iris shows and the project folders sessions are grouped under.
+
+- **Agents:** an agent is one Hermes profile on one host. Set its name, color (one of the theme colors, or **Custom** for any color), host, optional profile (leave empty for the host's main profile), and optional default project. For a gateway on this computer, Iris suggests the profiles it finds in the Hermes home; for any host you can type the profile name. Two agents cannot use the same host and profile. Removing an agent only removes it from Iris: its sessions stay on the gateway and return if you add the agent again.
+- **Projects:** a project is a name for a folder. Type the folder path as it is on the gateway host, which may be another computer; leave the name empty to use the folder's own name. Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
 
 ### Project Folders, Inferred Badges & `Unassigned`
 
-- **Per-agent default folder (`defaultProject`):** Each agent entry in `config.json` accepts an optional `defaultProject` folder path. When you click **+ New** (`Ctrl+N`), Iris uses the project you selected or currently have in view, and otherwise falls back to that agent's `defaultProject`.
+- **Per-agent default folder (`defaultProject`):** Each agent can have a default project (**Settings → Agents & projects**), stored as the `defaultProject` folder path in `config.json`. When you click **+ New** (`Ctrl+N`), Iris uses the project you selected or currently have in view, and otherwise falls back to that agent's `defaultProject`.
 - **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
 - **Unassigned:** **Unassigned** means no working folder was recorded for the session and the session's agent has no `defaultProject` configured.
 
@@ -70,7 +87,7 @@ If a default points at a host, agent or project that has since been removed, or 
 
 **Favorite models** on the same page lists the models you starred in the model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. The model picker shows favorites in this order, and stars you add or remove in the picker appear here.
 
-To store a host token from a terminal without writing it to shell history or disk:
+Host tokens are normally set in **Settings → Hosts & gateways**. To store one from a terminal instead, without writing it to shell history or disk:
 ```powershell
 $env:IRIS_SECRET_REF = "iris:host:local"
 $env:IRIS_SECRET_VALUE = "<your-api-server-key>"

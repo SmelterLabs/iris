@@ -1,0 +1,411 @@
+import { describe, expect, it } from 'vitest';
+import type { AgentConfig, HostHealthStatus, ProjectConfig } from '../types';
+import {
+  AGENT_COLOR_PALETTE,
+  agentFormFrom,
+  agentsOnHost,
+  agentsUsingProject,
+  baseUrlWarning,
+  countLabel,
+  describeConnectionTest,
+  describeHostHealth,
+  effectiveProjectName,
+  emptyHostForm,
+  hostFormFrom,
+  isLocalBaseUrl,
+  isPaletteColor,
+  normalizeHexColor,
+  parseCommandError,
+  profileChoices,
+  projectIdForPath,
+  reassignConflict,
+  showsLocalHostFields,
+  suggestAgentColor,
+  toAgentInput,
+  toHostInput,
+  toProjectInput,
+  validateAgentForm,
+  validateBaseUrl,
+  validateHostForm,
+  validateProjectForm,
+  type ConnectionTestResult,
+  type HostView,
+} from './workspace';
+
+const hostLocal: HostView = {
+  id: 'host-local',
+  name: 'Host Local',
+  baseUrl: 'http://127.0.0.1:8642',
+  hermesHome: null,
+  gatewayRestartCommand: null,
+  gatewayRestartTimeoutSecs: null,
+  isLocal: true,
+  tokenSet: true,
+  tokenEnvVar: null,
+  tokenError: null,
+};
+
+const hostRemote: HostView = {
+  ...hostLocal,
+  id: 'host-remote',
+  name: 'Host Remote',
+  baseUrl: 'https://gateway.example.test:8642',
+  isLocal: false,
+  tokenSet: false,
+};
+
+const hosts = [hostLocal, hostRemote];
+
+function agent(overrides: Partial<AgentConfig>): AgentConfig {
+  return {
+    id: 'agent-alpha',
+    hostId: 'host-local',
+    profile: null,
+    name: 'Agent Alpha',
+    color: '#6366f1',
+    defaultProject: null,
+    ...overrides,
+  };
+}
+
+const agents: AgentConfig[] = [
+  agent({ defaultProject: '/workspace/demo-app' }),
+  agent({ id: 'agent-beta', name: 'Agent Beta', profile: 'beta', color: '#5fd39a' }),
+  agent({
+    id: 'agent-gamma',
+    name: 'Agent Gamma',
+    hostId: 'host-remote',
+    profile: 'beta',
+    defaultProject: 'D:\\Work\\Demo-App\\',
+  }),
+];
+
+const projects: ProjectConfig[] = [
+  { id: 'demo-app', name: 'Demo App', path: '/workspace/demo-app' },
+  { id: 'docs-site', name: 'Docs Site', path: '/workspace/docs-site' },
+];
+
+describe('gateway addresses', () => {
+  it('recognizes loopback addresses as local', () => {
+    expect(isLocalBaseUrl('http://127.0.0.1:8642')).toBe(true);
+    expect(isLocalBaseUrl(' http://LOCALHOST:8642/ ')).toBe(true);
+    expect(isLocalBaseUrl('http://[::1]:8642')).toBe(true);
+    expect(isLocalBaseUrl('https://gateway.example.test')).toBe(false);
+    expect(isLocalBaseUrl('http://192.168.10.20:8642')).toBe(false);
+    expect(isLocalBaseUrl('not a url')).toBe(false);
+  });
+
+  it('accepts http and https addresses', () => {
+    expect(validateBaseUrl('http://127.0.0.1:8642')).toBeNull();
+    expect(validateBaseUrl('  https://gateway.example.test/hermes/  ')).toBeNull();
+  });
+
+  it('rejects addresses a gateway cannot be reached at', () => {
+    for (const bad of [
+      '',
+      '   ',
+      '127.0.0.1:8642',
+      'localhost:8642',
+      'ftp://gateway.example.test',
+      'http://user:secret@gateway.example.test',
+      'https://gateway.example.test/?a=1',
+      'https://gateway.example.test/#top',
+    ]) {
+      expect(validateBaseUrl(bad), bad).not.toBeNull();
+    }
+  });
+
+  it('warns about plain http only for non-local addresses', () => {
+    expect(baseUrlWarning('http://gateway.example.test:8642')).toContain('plain http');
+    expect(baseUrlWarning('http://192.168.10.20:8642')).not.toBeNull();
+    expect(baseUrlWarning('http://127.0.0.1:8642')).toBeNull();
+    expect(baseUrlWarning('http://localhost:8642')).toBeNull();
+    expect(baseUrlWarning('https://gateway.example.test')).toBeNull();
+    expect(baseUrlWarning('gateway')).toBeNull();
+  });
+});
+
+describe('host form', () => {
+  it('round-trips a host through the form', () => {
+    const view: HostView = {
+      ...hostLocal,
+      hermesHome: '/workspace/hermes-home',
+      gatewayRestartCommand: 'hermes gateway restart',
+      gatewayRestartTimeoutSecs: 120,
+    };
+    expect(toHostInput(hostFormFrom(view))).toEqual({
+      name: 'Host Local',
+      baseUrl: 'http://127.0.0.1:8642',
+      hermesHome: '/workspace/hermes-home',
+      gatewayRestartCommand: 'hermes gateway restart',
+      gatewayRestartTimeoutSecs: 120,
+    });
+  });
+
+  it('sends empty optional fields as null', () => {
+    const form = { ...emptyHostForm(), name: ' Host New ', baseUrl: ' https://new.example.test ' };
+    expect(toHostInput(form)).toEqual({
+      name: 'Host New',
+      baseUrl: 'https://new.example.test',
+      hermesHome: null,
+      gatewayRestartCommand: null,
+      gatewayRestartTimeoutSecs: null,
+    });
+  });
+
+  it('reports each invalid field', () => {
+    const errors = validateHostForm(
+      { ...emptyHostForm(), baseUrl: 'gateway', gatewayRestartTimeoutSecs: '5' },
+      hosts,
+      null,
+    );
+    expect(Object.keys(errors).sort()).toEqual(['baseUrl', 'gatewayRestartTimeoutSecs', 'name']);
+    expect(
+      validateHostForm(
+        { ...emptyHostForm(), name: 'x', baseUrl: 'http://127.0.0.1:1', gatewayRestartTimeoutSecs: '1.5' },
+        hosts,
+        null,
+      ).gatewayRestartTimeoutSecs,
+    ).toBeDefined();
+    expect(
+      validateHostForm(
+        { ...emptyHostForm(), name: 'x', baseUrl: 'http://127.0.0.1:1', gatewayRestartTimeoutSecs: '9000' },
+        hosts,
+        null,
+      ).gatewayRestartTimeoutSecs,
+    ).toBeDefined();
+  });
+
+  it('rejects a name or address another host uses, but not its own', () => {
+    const form = { ...emptyHostForm(), name: 'host remote', baseUrl: 'HTTP://127.0.0.1:8642/' };
+    expect(validateHostForm(form, hosts, null)).toEqual({
+      name: 'Another host already uses this name.',
+      baseUrl: 'Another host already uses this address.',
+    });
+    expect(validateHostForm(hostFormFrom(hostRemote), hosts, 'host-remote')).toEqual({});
+  });
+
+  it('shows local-only fields for a local address or when one is already filled in', () => {
+    expect(showsLocalHostFields(hostFormFrom(hostLocal))).toBe(true);
+    expect(showsLocalHostFields(hostFormFrom(hostRemote))).toBe(false);
+    expect(
+      showsLocalHostFields({ ...hostFormFrom(hostRemote), hermesHome: '/workspace/hermes-home' }),
+    ).toBe(true);
+  });
+});
+
+describe('host removal', () => {
+  it('lists the agents that reference a host', () => {
+    expect(agentsOnHost(agents, 'host-local').map((a) => a.id)).toEqual(['agent-alpha', 'agent-beta']);
+    expect(agentsOnHost(agents, 'host-none')).toEqual([]);
+  });
+
+  it('detects a move that would put two agents on one profile', () => {
+    expect(reassignConflict(agents, 'host-remote', 'host-local')).toContain('Agent Gamma');
+    const noClash = agents.filter((a) => a.id !== 'agent-beta');
+    expect(reassignConflict(noClash, 'host-remote', 'host-local')).toBeNull();
+  });
+});
+
+describe('host status wording', () => {
+  const base: HostHealthStatus = {
+    hostId: 'host-local',
+    name: 'Host Local',
+    baseUrl: 'http://127.0.0.1:8642',
+    online: true,
+    status: 'ok',
+    version: '1.2.3',
+    gatewayState: 'running',
+    activeRuns: 0,
+    latencyMs: 12,
+    hasSecret: true,
+    error: null,
+  };
+
+  it('describes each live state', () => {
+    expect(describeHostHealth(undefined)).toEqual({ tone: 'dim', label: 'Checking…', detail: '' });
+    expect(describeHostHealth(base)).toEqual({ tone: 'ok', label: 'Online', detail: '12 ms · v1.2.3' });
+    expect(describeHostHealth({ ...base, version: null }).detail).toBe('12 ms');
+    expect(describeHostHealth({ ...base, status: 'auth_error' })).toMatchObject({
+      tone: 'warn',
+      label: 'Token rejected',
+    });
+    expect(describeHostHealth({ ...base, status: 'degraded' }).label).toBe('Online, degraded');
+    expect(describeHostHealth({ ...base, online: false, error: 'connection refused' })).toEqual({
+      tone: 'err',
+      label: 'Offline',
+      detail: 'connection refused',
+    });
+  });
+
+  it('gives every connection test outcome a distinct heading', () => {
+    const result = (outcome: ConnectionTestResult['outcome'], tokenChecked = false) =>
+      describeConnectionTest({
+        outcome,
+        message: '',
+        latencyMs: null,
+        version: null,
+        status: null,
+        tokenChecked,
+      });
+    expect(result('healthy', true)).toEqual({ tone: 'ok', title: 'Healthy' });
+    expect(result('healthy', false)).toEqual({ tone: 'ok', title: 'Reachable' });
+    expect(result('unreachable')).toEqual({ tone: 'err', title: 'Unreachable' });
+    expect(result('token_rejected')).toEqual({ tone: 'err', title: 'Reachable, token rejected' });
+    expect(result('token_required').tone).toBe('warn');
+    expect(result('degraded').tone).toBe('warn');
+    expect(result('not_a_gateway').tone).toBe('err');
+    expect(result('invalid_url').tone).toBe('err');
+  });
+});
+
+describe('agent colors', () => {
+  it('normalizes hex colors', () => {
+    expect(normalizeHexColor('#6366F1')).toBe('#6366f1');
+    expect(normalizeHexColor(' #AbC ')).toBe('#aabbcc');
+    expect(normalizeHexColor('6366f1')).toBeNull();
+    expect(normalizeHexColor('#12345')).toBeNull();
+    expect(normalizeHexColor('green')).toBeNull();
+  });
+
+  it('knows which colors are in the palette', () => {
+    expect(AGENT_COLOR_PALETTE.every((c) => normalizeHexColor(c.value) === c.value)).toBe(true);
+    expect(new Set(AGENT_COLOR_PALETTE.map((c) => c.value)).size).toBe(AGENT_COLOR_PALETTE.length);
+    expect(isPaletteColor('#6366F1')).toBe(true);
+    expect(isPaletteColor('#123456')).toBe(false);
+  });
+
+  it('suggests a palette color no agent uses yet', () => {
+    expect(suggestAgentColor([])).toBe(AGENT_COLOR_PALETTE[0].value);
+    const next = suggestAgentColor(agents);
+    expect(agents.map((a) => a.color)).not.toContain(next);
+    const all = AGENT_COLOR_PALETTE.map((c) => ({ color: c.value }));
+    expect(isPaletteColor(suggestAgentColor(all))).toBe(true);
+  });
+});
+
+describe('agent form', () => {
+  it('round-trips an agent through the form', () => {
+    expect(toAgentInput(agentFormFrom(agents[2]))).toEqual({
+      name: 'Agent Gamma',
+      color: '#6366f1',
+      hostId: 'host-remote',
+      profile: 'beta',
+      defaultProject: 'D:\\Work\\Demo-App\\',
+    });
+    expect(toAgentInput({ ...agentFormFrom(agents[0]), profile: '  ', defaultProject: ' ' })).toMatchObject({
+      profile: null,
+      defaultProject: null,
+    });
+  });
+
+  it('reports each invalid field', () => {
+    const errors = validateAgentForm(
+      { name: ' ', color: 'green', hostId: 'missing', profile: 'a/b', defaultProject: '' },
+      agents,
+      hosts,
+      null,
+    );
+    expect(Object.keys(errors).sort()).toEqual(['color', 'hostId', 'name', 'profile']);
+  });
+
+  it('refuses a second agent on the same host and profile', () => {
+    const rootClash = validateAgentForm(
+      { name: 'New', color: '#6366f1', hostId: 'host-local', profile: '', defaultProject: '' },
+      agents,
+      hosts,
+      null,
+    );
+    expect(rootClash.profile).toContain('Agent Alpha');
+    const namedClash = validateAgentForm(
+      { name: 'New', color: '#6366f1', hostId: 'host-local', profile: ' beta ', defaultProject: '' },
+      agents,
+      hosts,
+      null,
+    );
+    expect(namedClash.profile).toContain('Agent Beta');
+    // The same profile name on another host is a different agent.
+    expect(
+      validateAgentForm(
+        { name: 'New', color: '#6366f1', hostId: 'host-remote', profile: '', defaultProject: '' },
+        agents,
+        hosts,
+        null,
+      ),
+    ).toEqual({});
+    expect(validateAgentForm(agentFormFrom(agents[1]), agents, hosts, 'agent-beta')).toEqual({});
+  });
+
+  it('offers reported profiles together with the ones agents already name', () => {
+    expect(profileChoices(['worker', 'Beta'], agents, 'host-local')).toEqual(['Beta', 'worker']);
+    expect(profileChoices([], agents, 'host-remote')).toEqual(['beta']);
+    expect(profileChoices([], agents, 'host-none')).toEqual([]);
+  });
+
+  it('matches a default project path to a configured project', () => {
+    expect(projectIdForPath('/workspace/demo-app/', projects)).toBe('demo-app');
+    expect(projectIdForPath('/WORKSPACE/Docs-Site', projects)).toBe('docs-site');
+    expect(projectIdForPath('/workspace/demo-app/sub', projects)).toBeNull();
+    expect(projectIdForPath('', projects)).toBeNull();
+    expect(projectIdForPath(null, projects)).toBeNull();
+  });
+});
+
+describe('project form', () => {
+  it('names a project after its folder when no name is typed', () => {
+    expect(effectiveProjectName({ name: '', path: '/workspace/demo-app/' })).toBe('demo-app');
+    expect(effectiveProjectName({ name: '', path: 'D:\\work\\docs-site' })).toBe('docs-site');
+    expect(effectiveProjectName({ name: ' Typed ', path: '/workspace/demo-app' })).toBe('Typed');
+    expect(toProjectInput({ name: ' Typed ', path: ' /workspace/x ' })).toEqual({
+      name: 'Typed',
+      path: '/workspace/x',
+    });
+  });
+
+  it('reports an empty path and duplicate folders or names', () => {
+    expect(Object.keys(validateProjectForm({ name: '', path: ' ' }, projects, null)).sort()).toEqual([
+      'name',
+      'path',
+    ]);
+    expect(validateProjectForm({ name: 'Other', path: '/WORKSPACE/demo-app/' }, projects, null).path).toContain(
+      'Demo App',
+    );
+    expect(validateProjectForm({ name: 'docs site', path: '/workspace/new' }, projects, null).name).toBeDefined();
+    expect(validateProjectForm({ name: 'Demo App', path: '/workspace/demo-app' }, projects, 'demo-app')).toEqual({});
+  });
+
+  it('finds the agents whose default project is a project folder', () => {
+    expect(agentsUsingProject(agents, projects[0]).map((a) => a.id)).toEqual(['agent-alpha']);
+    expect(agentsUsingProject(agents, { path: 'd:/work/demo-app' }).map((a) => a.id)).toEqual(['agent-gamma']);
+    expect(agentsUsingProject(agents, projects[1])).toEqual([]);
+  });
+});
+
+describe('command errors', () => {
+  it('reads field errors from a settings command rejection', () => {
+    expect(
+      parseCommandError({
+        message: 'Enter a name.',
+        fields: [
+          { field: 'name', message: 'Enter a name.' },
+          { field: 'name', message: 'ignored duplicate' },
+          { field: 'baseUrl', message: 'Bad address.' },
+        ],
+      }),
+    ).toEqual({ message: 'Enter a name.', fields: { name: 'Enter a name.', baseUrl: 'Bad address.' } });
+  });
+
+  it('falls back to a plain message', () => {
+    expect(parseCommandError('disk full')).toEqual({ message: 'disk full', fields: {} });
+    expect(parseCommandError(undefined).message).toBe('The change could not be saved.');
+    expect(parseCommandError({ fields: 'nope' }).fields).toEqual({});
+  });
+});
+
+describe('countLabel', () => {
+  it('pluralizes', () => {
+    expect(countLabel(1, 'agent')).toBe('1 agent');
+    expect(countLabel(3, 'agent')).toBe('3 agents');
+    expect(countLabel(0, 'agent')).toBe('0 agents');
+  });
+});

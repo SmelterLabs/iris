@@ -19,6 +19,8 @@ describe('settings section registry', () => {
     expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual([
       'appearance',
       'sidebar',
+      'hosts',
+      'agents',
       'new-session',
       'models-providers',
       'accounts',
@@ -28,6 +30,8 @@ describe('settings section registry', () => {
     expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual([
       'Appearance',
       'Sidebar',
+      'Hosts & gateways',
+      'Agents & projects',
       'New session defaults',
       'Models & providers',
       'Accounts',
@@ -68,7 +72,8 @@ describe('settings section registry', () => {
     expect(neighbourSettingsSectionId('appearance', 1)).toBe('sidebar');
     expect(neighbourSettingsSectionId('about', 1)).toBe('appearance');
     expect(neighbourSettingsSectionId('appearance', -1)).toBe('about');
-    expect(neighbourSettingsSectionId('sidebar', 1)).toBe('new-session');
+    expect(neighbourSettingsSectionId('sidebar', 1)).toBe('hosts');
+    expect(neighbourSettingsSectionId('agents', 1)).toBe('new-session');
     expect(neighbourSettingsSectionId('no-such-section', 1)).toBe('sidebar');
   });
 });

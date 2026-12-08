@@ -5,6 +5,7 @@ pub mod provider_auth;
 pub mod secrets;
 pub mod switcher;
 pub mod switcher_settings;
+pub mod workspace_settings;
 
 use config::{
     default_config_path, load_or_init_config, save_config, IrisConfig, NewSessionDefaults,
@@ -843,6 +844,20 @@ pub fn run() {
             switcher_settings::validate_account_switcher_config,
             switcher_settings::save_account_switcher_config,
             switcher_settings::remove_account_switcher_config,
+            workspace_settings::settings_get_workspace,
+            workspace_settings::settings_create_host,
+            workspace_settings::settings_update_host,
+            workspace_settings::settings_remove_host,
+            workspace_settings::settings_set_host_token,
+            workspace_settings::settings_clear_host_token,
+            workspace_settings::settings_test_host_connection,
+            workspace_settings::settings_list_host_profiles,
+            workspace_settings::settings_create_agent,
+            workspace_settings::settings_update_agent,
+            workspace_settings::settings_remove_agent,
+            workspace_settings::settings_create_project,
+            workspace_settings::settings_update_project,
+            workspace_settings::settings_remove_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Iris application");

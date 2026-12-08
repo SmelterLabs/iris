@@ -1010,7 +1010,7 @@ fn configured_hermes_home(configured: Option<&str>) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn resolve_hermes_home(configured: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn resolve_hermes_home(configured: Option<&str>) -> Option<PathBuf> {
     if let Some(explicit) = configured_hermes_home(configured) {
         return Some(explicit);
     }
