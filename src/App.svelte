@@ -30,6 +30,7 @@
     subscribeRunEvents,
   } from './lib/ipc';
   import {
+    appendRunSteer,
     applyPolledRunStatus,
     applyRunStreamPayload,
     buildRunInputPayload,
@@ -610,7 +611,7 @@
     await steerRun(s.agentId, run.runId, { input: text });
     activeRuns = {
       ...activeRuns,
-      [key]: { ...run, steers: [...run.steers, text] },
+      [key]: appendRunSteer(run, text),
     };
   }
 

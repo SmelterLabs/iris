@@ -99,8 +99,10 @@ const markedInstance = new Marked({
 
 const ALLOWED_URI_REGEXP = /^(?:(?:https?|mailto|file):|data:image\/(?:png|jpeg|jpg|gif|webp);base64,)/i;
 
-export function renderMarkdown(source: string): string {
-  if (!source) return '';
+const RENDER_CACHE_LIMIT = 400;
+const renderCache = new Map<string, string>();
+
+function renderUncached(source: string): string {
   const rawHtml = markedInstance.parse(source, { async: false }) as string;
   if (typeof window === 'undefined' || typeof DOMPurify.sanitize !== 'function') {
     return rawHtml;
@@ -109,4 +111,53 @@ export function renderMarkdown(source: string): string {
     ADD_ATTR: ['target', 'rel', 'data-copy-code'],
     ALLOWED_URI_REGEXP,
   });
+}
+
+/**
+ * Renders Markdown to sanitized HTML. Results are kept in a small bounded cache so
+ * re-rendering an unchanged message or block (history reloads, session switches,
+ * settled blocks of a streaming reply) costs a map lookup. Pass `cache: false` for
+ * text that is still growing, so intermediate states do not fill the cache.
+ */
+export function renderMarkdown(source: string, options: { cache?: boolean } = {}): string {
+  if (!source) return '';
+  if (options.cache === false) return renderUncached(source);
+  const hit = renderCache.get(source);
+  if (hit !== undefined) {
+    // Refresh recency so long-lived entries survive eviction.
+    renderCache.delete(source);
+    renderCache.set(source, hit);
+    return hit;
+  }
+  const html = renderUncached(source);
+  renderCache.set(source, html);
+  if (renderCache.size > RENDER_CACHE_LIMIT) {
+    const oldest = renderCache.keys().next().value;
+    if (oldest !== undefined) renderCache.delete(oldest);
+  }
+  return html;
+}
+
+/**
+ * Splits Markdown into its top-level blocks (paragraphs, lists, fenced code, tables,
+ * and so on), each returned as source text. While a reply streams, only the last
+ * block can still change, so rendering block by block keeps the work per update
+ * proportional to that block instead of the whole reply.
+ *
+ * Sources with reference-style link definitions are returned as a single block,
+ * because a definition can apply to any other block.
+ */
+export function splitMarkdownBlocks(source: string): string[] {
+  if (!source) return [];
+  const tokens = markedInstance.lexer(source);
+  const blocks: string[] = [];
+  for (const token of tokens) {
+    if (token.type === 'def') return [source];
+    if (token.type === 'space') {
+      if (blocks.length > 0) blocks[blocks.length - 1] += token.raw;
+      continue;
+    }
+    blocks.push(token.raw);
+  }
+  return blocks;
 }
