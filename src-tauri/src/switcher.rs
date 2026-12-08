@@ -32,7 +32,7 @@ pub struct SwitcherAccount {
     pub label: String,
     pub email: String,
     #[serde(default)]
-    pub logged_in: bool,
+    pub logged_in: Option<bool>,
     #[serde(default)]
     pub unreadable: bool,
 }
@@ -303,7 +303,7 @@ fn parse_provider(val: &Value) -> SwitcherProviderState {
                         key: row.get("key")?.as_str()?.to_string(),
                         label: row.get("label")?.as_str()?.to_string(),
                         email: row.get("email")?.as_str()?.to_string(),
-                        logged_in: row.get("logged_in").and_then(Value::as_bool).unwrap_or(false),
+                        logged_in: row.get("logged_in").and_then(Value::as_bool),
                         unreadable: row
                             .get("unreadable")
                             .and_then(Value::as_bool)
@@ -459,7 +459,10 @@ mod tests {
             "scope": "All profiles on host",
             "codex": {
                 "selected": "acct-a",
-                "accounts": [{"key": "acct-a", "label": "Primary", "email": "a@example.com", "logged_in": true}],
+                "accounts": [
+                    {"key": "acct-a", "label": "Primary", "email": "a@example.com"},
+                    {"key": "acct-c", "label": "Signed Out", "email": "c@example.com", "logged_in": false}
+                ],
                 "warnings": []
             },
             "claude": {
@@ -480,7 +483,10 @@ mod tests {
         let parsed = parse_status_payload(&raw_status, Some("local".to_string()));
         assert!(parsed.configured);
         assert_eq!(parsed.codex.selected.as_deref(), Some("acct-a"));
+        assert_eq!(parsed.codex.accounts[0].logged_in, None);
+        assert_eq!(parsed.codex.accounts[1].logged_in, Some(false));
         assert_eq!(parsed.claude.selected.as_deref(), Some("acct-b"));
+        assert_eq!(parsed.claude.accounts[0].logged_in, Some(true));
         assert_eq!(
             parsed.last_operation.as_ref().and_then(|o| o.state.as_deref()),
             Some("complete")
