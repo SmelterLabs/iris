@@ -67,6 +67,7 @@
   let selectedSessionKey = $state<string | null>(null);
   let hostFilter = $state<string | null>(null);
   let showNewModal = $state(false);
+  let newSessionPreset = $state<{ agentId?: string; projectPath?: string } | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
 
   let groupBy = $state<GroupByDial>('project');
@@ -236,23 +237,24 @@
     // Refresh session metadata (updated title, message count, updatedAt)
     try {
       const fresh = await getSession(run.agentId, run.sessionId);
-      replaceSession(fresh);
+      replaceSession({
+        ...fresh,
+        updatedAt: Math.max(fresh.updatedAt, Math.floor(Date.now() / 1000)),
+      });
     } catch {
       // Non-fatal
     }
+    // Note: completed activeRun overlay is cleared only after ChatWorkspace finishes
+    // reloading persisted messages (handleHistoryLoaded), so a turn can never vanish.
+  }
 
-    // For cleanly completed runs with no undelivered steer, drop the transient overlay
-    // once the persisted transcript reloads so the turn isn't shown twice.
-    if (run.status === 'completed' && !run.pendingSteer) {
-      setTimeout(() => {
-        const current = activeRuns[key];
-        if (current && current.runId === run.runId && current.status === 'completed') {
-          const next = { ...activeRuns };
-          delete next[key];
-          activeRuns = next;
-          runIdToSessionKey.delete(run.runId);
-        }
-      }, 350);
+  function handleHistoryLoaded(key: string) {
+    const current = activeRuns[key];
+    if (current && current.status === 'completed' && !current.pendingSteer) {
+      const next = { ...activeRuns };
+      delete next[key];
+      activeRuns = next;
+      runIdToSessionKey.delete(current.runId);
     }
   }
 
@@ -474,12 +476,24 @@
   }
 
   async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
+    const nowSec = Math.floor(Date.now() / 1000);
     let target = s;
     if (!isWritableApiSession(target)) {
+      const oldKey = sessionKey(target);
       const forked = await forkSession(target.agentId, target.id);
-      sessions = [forked, ...sessions];
-      selectedSessionKey = sessionKey(forked);
-      target = forked;
+      const mergedFork: SessionSummary = {
+        ...forked,
+        projectName: forked.projectName || target.projectName,
+        cwd: forked.cwd ?? target.cwd,
+        pinned: target.pinned || forked.pinned,
+        updatedAt: nowSec,
+      };
+      // Replace the ended/branched parent row in-place so no duplicate ghost session appears
+      sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      selectedSessionKey = sessionKey(mergedFork);
+      target = mergedFork;
+    } else {
+      replaceSession({ ...target, updatedAt: nowSec });
     }
 
     const key = sessionKey(target);
@@ -678,7 +692,10 @@
           selectedSessionKey = sessionKey(s);
           activeView = 'sessions';
         }}
-        onNewSession={() => (showNewModal = true)}
+        onNewSession={(preset) => {
+          newSessionPreset = preset ?? null;
+          showNewModal = true;
+        }}
         onRefresh={refreshAll}
         onHostFilterChange={(id) => (hostFilter = id)}
         onDialsChange={handleDialsChange}
@@ -737,9 +754,13 @@
           }}
           onSelectModel={(sel) => handleSelectModel(selectedSession, sel)}
           onRefreshModels={() => void ensureAgentMetadata(selectedSession.agentId, true)}
-          onNewSession={() => (showNewModal = true)}
+          onNewSession={() => {
+            newSessionPreset = { agentId: selectedSession.agentId, projectPath: selectedSession.cwd ?? undefined };
+            showNewModal = true;
+          }}
           onForkSession={() => handleFork(selectedSession)}
           onRenameSession={(title) => handleRename(selectedSession, title)}
+          onHistoryLoaded={() => handleHistoryLoaded(selKey)}
         />
       {:else}
         <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
@@ -768,8 +789,12 @@
     hosts={bootstrap.config.hosts}
     agents={bootstrap.config.agents}
     projects={bootstrap.config.projects}
-    defaultAgentId={selectedSession?.agentId ?? bootstrap.config.agents[0]?.id ?? null}
-    onClose={() => (showNewModal = false)}
+    defaultAgentId={newSessionPreset?.agentId ?? selectedSession?.agentId ?? bootstrap.config.agents[0]?.id ?? null}
+    defaultProjectPath={newSessionPreset?.projectPath ?? null}
+    onClose={() => {
+      showNewModal = false;
+      newSessionPreset = null;
+    }}
     onCreate={handleCreateSession}
   />
 {/if}

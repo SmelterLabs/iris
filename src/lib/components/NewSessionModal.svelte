@@ -14,11 +14,21 @@
     agents: AgentConfig[];
     projects: ProjectConfig[];
     defaultAgentId?: string | null;
+    defaultProjectPath?: string | null;
     onClose: () => void;
     onCreate: (agentId: string, req: CreateSessionRequest) => Promise<void>;
   }
 
-  let { open, hosts, agents, projects, defaultAgentId = null, onClose, onCreate }: Props = $props();
+  let {
+    open,
+    hosts,
+    agents,
+    projects,
+    defaultAgentId = null,
+    defaultProjectPath = null,
+    onClose,
+    onCreate,
+  }: Props = $props();
 
   let selectedAgentId = $state('');
   let selectedProjectPath = $state('');
@@ -40,7 +50,7 @@
         agents.find((a) => a.id === defaultAgentId)?.id ?? agents[0]?.id ?? '';
       selectedAgentId = initialAgent;
       const agent = agents.find((a) => a.id === initialAgent);
-      selectedProjectPath = agent?.defaultProject ?? projects[0]?.path ?? '';
+      selectedProjectPath = defaultProjectPath ?? agent?.defaultProject ?? projects[0]?.path ?? '';
     }
   });
 

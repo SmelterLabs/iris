@@ -722,16 +722,16 @@ impl GatewayClient {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/api/sessions/{session_id}/messages");
         let mut req = self.authed_request(&self.http, Method::GET, &url, host)?;
-        let mut params: Vec<(&str, String)> = Vec::new();
+        let mut params: Vec<(&str, String)> = vec![("order", "latest".to_string())];
         if let Some(l) = limit {
             params.push(("limit", l.to_string()));
         }
         if let Some(o) = offset {
-            params.push(("offset", o.to_string()));
+            if o > 0 {
+                params.push(("offset", o.to_string()));
+            }
         }
-        if !params.is_empty() {
-            req = req.query(&params);
-        }
+        req = req.query(&params);
         Self::send_json(req).await
     }
 
