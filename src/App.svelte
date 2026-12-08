@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
+  import ChatArea from './lib/components/ChatArea.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
@@ -37,13 +38,16 @@
     createInitialRunState,
     isRunTerminal,
   } from './lib/runs';
+  import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
+  import type { SettingsUiState } from './lib/settings/types';
   import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
   import type {
     ActiveRunState,
     AgentFetchError,
     AppBootstrap,
     ChatAttachment,
+    ChatWidthMode,
     CreateSessionRequest,
     FavoriteModel,
     GroupByDial,
@@ -57,6 +61,7 @@
     SessionStatus,
     SessionSummary,
     SkillInfo,
+    UiPreferences,
   } from './lib/types';
 
   let bootstrap = $state<AppBootstrap | null>(null);
@@ -81,6 +86,32 @@
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
+  let chatWidth = $state<ChatWidthMode>('comfortable');
+
+  // The Settings view is mounted only while open; the last section is remembered.
+  let settingsOpen = $state(false);
+  let settingsSectionId = $state('appearance');
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+  const settingsShortcut = isMac ? '⌘,' : 'Ctrl+,';
+  let focusBeforeSettings: HTMLElement | null = null;
+
+  /** Open or close Settings. Closing hands focus back to where it was before opening. */
+  function setSettingsOpen(open: boolean) {
+    if (open === settingsOpen || (open && !bootstrap)) return;
+    if (open) {
+      focusBeforeSettings =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      settingsOpen = true;
+      return;
+    }
+    settingsOpen = false;
+    const target = focusBeforeSettings;
+    focusBeforeSettings = null;
+    // After the update, so the workspace underneath is no longer inert.
+    void tick().then(() => {
+      if (target?.isConnected) target.focus();
+    });
+  }
 
   // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
   // never drops active streams, tool approvals, drafts, or attachments.
@@ -179,6 +210,7 @@
         const n = new Notification(title, { body, tag: `iris-approval-${run.runId}` });
         n.onclick = () => {
           window.focus();
+          setSettingsOpen(false);
           selectedSessionKey = run.sessionKey;
           activeView = 'sessions';
         };
@@ -387,6 +419,7 @@
       density = data.config.ui.density;
       projectOrder = data.config.ui.projectOrder ?? [];
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
+      chatWidth = parseChatWidth(data.config.ui.chatWidth);
       await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -404,11 +437,21 @@
   function handleKeydown(e: KeyboardEvent) {
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
-    if (mod && key === 'k') {
+    if (mod && !e.shiftKey && !e.altKey && e.key === ',') {
       e.preventDefault();
+      setSettingsOpen(!settingsOpen);
+    } else if (mod && e.shiftKey && key === 'w') {
+      e.preventDefault();
+      if (bootstrap) void handleSettingsChange({ chatWidth: nextChatWidth(chatWidth) });
+    } else if (mod && key === 'k') {
+      e.preventDefault();
+      setSettingsOpen(false);
       activeView = 'sessions';
-      searchInput?.focus();
-      searchInput?.select();
+      // Wait one update: while Settings is closing, the workspace cannot take focus yet.
+      void tick().then(() => {
+        searchInput?.focus();
+        searchInput?.select();
+      });
     } else if (mod && key === 'n') {
       e.preventDefault();
       newSessionPreset = null;
@@ -418,15 +461,41 @@
       jumpToNextApproval();
     } else if (mod && key === '1') {
       e.preventDefault();
+      setSettingsOpen(false);
       activeView = 'sessions';
     } else if (mod && key === '2') {
       e.preventDefault();
+      setSettingsOpen(false);
       activeView = 'crons';
     } else if (mod && key === 'r') {
       e.preventDefault();
       void refreshAll();
     } else if (e.key === 'Escape' && showNewModal) {
       showNewModal = false;
+    } else if (e.key === 'Escape' && settingsOpen) {
+      e.preventDefault();
+      setSettingsOpen(false);
+    }
+  }
+
+  /** The complete `ui` section as it should be written to the config file. */
+  function uiSnapshot(): UiPreferences {
+    return { groupBy, orderBy, orderDirection, density, projectOrder, favoriteModels, chatWidth };
+  }
+
+  /** Apply a change from the Settings view (or a shortcut) at once and persist it. */
+  async function handleSettingsChange(patch: Partial<SettingsUiState>) {
+    if (patch.chatWidth !== undefined) chatWidth = patch.chatWidth;
+    if (patch.density !== undefined) density = patch.density;
+    if (patch.groupBy !== undefined) groupBy = patch.groupBy;
+    if (patch.orderBy !== undefined) orderBy = patch.orderBy;
+    if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
+    if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
+    try {
+      await saveUiPreferences(uiSnapshot());
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      actionError = `Could not save settings: ${reason}`;
     }
   }
 
@@ -441,7 +510,7 @@
     orderDirection = next.orderDirection;
     density = next.density;
     try {
-      await saveUiPreferences({ ...next, projectOrder, favoriteModels });
+      await saveUiPreferences(uiSnapshot());
     } catch {
       // Non-fatal UI pref write error
     }
@@ -450,7 +519,7 @@
   async function handleProjectOrderChange(next: string[]) {
     projectOrder = next;
     try {
-      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder: next, favoriteModels });
+      await saveUiPreferences(uiSnapshot());
     } catch {
       // Non-fatal UI pref write error
     }
@@ -461,7 +530,7 @@
     const previous = favoriteModels;
     favoriteModels = toggleFavorite(previous, fav);
     try {
-      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder, favoriteModels });
+      await saveUiPreferences(uiSnapshot());
     } catch (err) {
       favoriteModels = previous;
       throw err;
@@ -551,6 +620,7 @@
     const created = await createSession(agentId, req);
     sessions = [created, ...sessions];
     selectedSessionKey = sessionKey(created);
+    setSettingsOpen(false);
     activeView = 'sessions';
   }
 
@@ -656,6 +726,7 @@
   function jumpToNextApproval() {
     const waiting = Object.values(activeRuns).find((r) => r.status === 'waiting_for_approval');
     if (waiting) {
+      setSettingsOpen(false);
       selectedSessionKey = waiting.sessionKey;
       activeView = 'sessions';
     }
@@ -691,13 +762,19 @@
       <nav class="ml-2 flex items-center gap-1 text-xs">
         <button
           class="iris-tab rounded-md px-2.5 py-1 {activeView === 'sessions' ? 'iris-tab-active' : ''}"
-          onclick={() => (activeView = 'sessions')}
+          onclick={() => {
+            setSettingsOpen(false);
+            activeView = 'sessions';
+          }}
         >
           Sessions
         </button>
         <button
           class="iris-tab rounded-md px-2.5 py-1 {activeView === 'crons' ? 'iris-tab-active' : ''}"
-          onclick={() => (activeView = 'crons')}
+          onclick={() => {
+            setSettingsOpen(false);
+            activeView = 'crons';
+          }}
         >
           Crons
         </button>
@@ -742,6 +819,34 @@
       {/if}
 
       <AccountSwitcherPill onReconnected={refreshAll} />
+
+      <button
+        type="button"
+        class="inline-flex h-6 w-6 items-center justify-center {settingsOpen
+          ? 'iris-pill-active'
+          : 'iris-pill'}"
+        disabled={!bootstrap}
+        aria-label="Settings"
+        aria-pressed={settingsOpen}
+        title="Settings ({settingsShortcut})"
+        onclick={() => setSettingsOpen(!settingsOpen)}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          class="h-3.5 w-3.5"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="3" />
+          <path
+            d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+          />
+        </svg>
+      </button>
     </div>
   </header>
 
@@ -754,8 +859,10 @@
     </div>
   {/if}
 
-  <!-- Main Workspace -->
-  <div class="flex min-h-0 flex-1">
+  <!-- Main Workspace. The Settings view covers this row while open; the workspace stays
+       mounted (and inert) underneath so the open session keeps its scroll position. -->
+  <div class="relative flex min-h-0 flex-1">
+   <div class="flex min-h-0 min-w-0 flex-1" inert={settingsOpen}>
     {#if bootstrap}
       <SessionSidebar
         hosts={bootstrap.config.hosts}
@@ -811,6 +918,9 @@
         {/if}
       {:else if selectedSession}
         {@const selKey = sessionKey(selectedSession)}
+        <!-- ChatArea is the box the chat width is measured in. A side panel belongs next
+             to it, as a sibling; nothing inside the chat needs to know about it. -->
+        <ChatArea {chatWidth}>
         <ChatWorkspace
           session={selectedSession}
           hostName={hostNameFor(selectedSession.hostId)}
@@ -857,6 +967,7 @@
           onRenameSession={(title) => handleRename(selectedSession, title)}
           onHistoryLoaded={() => handleHistoryLoaded(selKey)}
         />
+        </ChatArea>
       {:else}
         <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <div class="iris-card max-w-md space-y-3 p-6">
@@ -866,15 +977,36 @@
               <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">Ctrl+N</kbd>
               to start a new session on any host and agent.
             </p>
-            {#if bootstrap}
-              <p class="iris-card-subtle break-all px-3 py-2 font-mono text-[11px] iris-dim">
-                Config: {bootstrap.configPath}
-              </p>
-            {/if}
+            <p class="text-xs leading-relaxed iris-muted">
+              Press
+              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{settingsShortcut}</kbd>
+              for Settings.
+            </p>
           </div>
         </div>
       {/if}
     </main>
+   </div>
+
+    {#if settingsOpen && bootstrap}
+      {@const about = bootstrap}
+      {#await import('./lib/settings/SettingsView.svelte') then { default: SettingsView }}
+        <SettingsView
+          sectionId={settingsSectionId}
+          ui={{ chatWidth, density, groupBy, orderBy, orderDirection, projectOrder }}
+          app={{
+            appVersion: about.appVersion,
+            buildSha: about.buildSha,
+            buildDate: about.buildDate,
+            configPath: about.configPath,
+          }}
+          shortcutLabel={settingsShortcut}
+          onSectionChange={(id) => (settingsSectionId = id)}
+          onUiChange={(patch) => void handleSettingsChange(patch)}
+          onClose={() => setSettingsOpen(false)}
+        />
+      {/await}
+    {/if}
   </div>
 </div>
 

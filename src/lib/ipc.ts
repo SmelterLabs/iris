@@ -30,6 +30,8 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
   if (!isTauriRuntime()) {
     return {
       appVersion: '0.1.0-preview',
+      buildSha: 'preview',
+      buildDate: '',
       configPath: '(browser preview — run `pnpm run tauri dev` for native Rust backend)',
       config: {
         version: 1,
@@ -58,6 +60,7 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
           orderDirection: 'desc',
           density: 'comfortable',
           projectOrder: [],
+          chatWidth: 'comfortable',
         },
       },
     };
@@ -68,6 +71,14 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
 export async function saveUiPreferences(ui: UiPreferences): Promise<UiPreferences> {
   if (!isTauriRuntime()) return ui;
   return invoke<UiPreferences>('save_ui_preferences', { ui });
+}
+
+/** Show the folder that holds the Iris config file in the system file manager. */
+export async function openConfigFolder(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error('Opening the config folder requires the native Iris desktop app.');
+  }
+  return invoke<void>('open_config_folder');
 }
 
 export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {

@@ -1,0 +1,39 @@
+<script lang="ts">
+  import { CHAT_WIDTH_OPTIONS, chatWidthOption } from '../../chatWidth';
+  import ChoiceGroup from '../ChoiceGroup.svelte';
+  import { DENSITY_OPTIONS } from '../options';
+  import SettingRow from '../SettingRow.svelte';
+  import type { SettingsSectionProps } from '../types';
+
+  let { ui, onUiChange }: SettingsSectionProps = $props();
+
+  const widthChoices = CHAT_WIDTH_OPTIONS.map((option) => ({
+    value: option.id,
+    label: option.label,
+    title: option.description,
+  }));
+</script>
+
+<SettingRow
+  label="Chat width"
+  description="{chatWidthOption(ui.chatWidth).description} The transcript and the message box share this width. It is measured inside the chat area, so a wide sidebar or a small window narrows it."
+>
+  <ChoiceGroup
+    label="Chat width"
+    value={ui.chatWidth}
+    choices={widthChoices}
+    onChange={(chatWidth) => onUiChange({ chatWidth })}
+  />
+</SettingRow>
+
+<SettingRow
+  label="Session list density"
+  description="Comfortable shows two lines for each session. Compact shows one."
+>
+  <ChoiceGroup
+    label="Session list density"
+    value={ui.density}
+    choices={DENSITY_OPTIONS}
+    onChange={(density) => onUiChange({ density })}
+  />
+</SettingRow>
