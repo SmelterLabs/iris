@@ -1,7 +1,9 @@
 import type { Component } from 'svelte';
 import AboutSection from './sections/AboutSection.svelte';
+import AccountsSection from './sections/AccountsSection.svelte';
 import AppearanceSection from './sections/AppearanceSection.svelte';
 import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte';
+import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
 import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
 import type { SettingsSectionProps } from './types';
@@ -40,6 +42,18 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: 'New session defaults',
     summary: 'What the New Session dialog opens with, and your favorite models.',
     component: NewSessionDefaultsSection,
+  },
+  {
+    id: 'models-providers',
+    label: 'Models & providers',
+    summary: 'Which providers each host is signed in to, their models, and how to sign in.',
+    component: ModelsProvidersSection,
+  },
+  {
+    id: 'accounts',
+    label: 'Accounts',
+    summary: 'The optional account switcher: its setup, the active accounts, and switching.',
+    component: AccountsSection,
   },
   {
     id: 'shortcuts',

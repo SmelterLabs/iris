@@ -71,11 +71,14 @@ C:\Dev\Iris\
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
-│       └── switcher.rs             # Optional local account-switcher bridge
+│       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
+│       ├── switcher.rs             # Optional local account-switcher bridge
+│       └── switcher_settings.rs    # Account-switcher configuration: validation and save
 └── plugins/
     └── iris-gateway-bridge/        # Optional Hermes :8642 metadata plugin
         ├── plugin.yaml
         ├── __init__.py
+        ├── provider_auth.py        # Provider sign-in status and sign-in routes
         ├── README.md
         └── tests/
 ```
@@ -102,6 +105,7 @@ Endpoints Iris consumes:
 | Skills catalog | `GET /v1/skills` | Per-profile installed skills for `/` autocomplete |
 | Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock |
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
+| Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
 
 ---
 
@@ -267,7 +271,7 @@ Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewa
   `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
-- **Sections today:** Appearance, Sidebar, New session defaults (§6), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
+- **Sections today:** Appearance, Sidebar, New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
 
@@ -283,11 +287,54 @@ Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewa
 
 ---
 
+## 8a. Provider Sign-in and Account Settings
+
+Two sections of the Settings view (§8): **Models & providers** and **Accounts**. Each is one component under `src/lib/settings/sections/`, registered in `SETTINGS_SECTIONS`. They take no values from `SettingsSectionProps`: each loads its own data when shown, and because the view is mounted only while open, nothing here runs while Settings is closed.
+
+### What Hermes offers, and what Iris does with it
+
+| Question | Finding | Consequence in Iris |
+|---|---|---|
+| What does stock `:8642` say about providers? | `GET /api/model/options` lists every canonical provider with `authenticated`, `models`, `total_models`, and for providers that are not connected `auth_type`, `key_env` (a variable name) and a one-line `warning`. `?refresh=true` re-probes every catalog. There is no account label, no expiry, no error reason, and no endpoint that starts a sign-in or stores a key. | Without the plugin the section shows signed in / not signed in / unknown and a command to run on the host. |
+| How do providers authenticate? | API key in the Hermes `.env` (most providers); OAuth device code (a code plus a verification page, then token polling); OAuth with a pasted callback code; an external CLI that owns the login; cloud SDK credential chains. | The sign-in method is per provider and comes from the gateway, never from a list in Iris. |
+| Which flows can run over HTTP? | Hermes implements device-code sign-in as start / poll / cancel helpers for its own local dashboard server, which is a different listener from `:8642`. API keys are saved through one Hermes helper that also updates the live process. Some logins are deliberately terminal-only in Hermes (it marks them `external`), including subscription logins whose provider does not permit a scriptable sign-in. | The plugin serves the device-code helpers and the key save on `:8642`. It never turns an `external` login into an HTTP one. |
+| What is impossible for a remote host? | Running an interactive `hermes auth add ...` there. Reading its credential files. | Iris shows the exact command and a re-check button, and says that it can only show status. |
+
+### Bridge plugin routes (`plugins/iris-gateway-bridge/provider_auth.py`)
+
+The plugin wraps `APIServerAdapter._http_route_table`, so the gateway registers each route natively and under `/p/<profile>`; the profile prefix middleware scopes them like its own routes. Every handler first runs the gateway's own bearer check (`_check_auth`) and refuses with 503 if that method is missing.
+
+- `GET /api/iris/providers/auth` → `{ bridge: { version, device_login, api_key_write }, providers: [...] }`. Each provider row: `id`, `name`, `auth_type`, `flow` (`device_code`, `pkce`, `api_key`, `external`), `account_card`, `key_env`, `cli_command`, `docs_url`, `can_device_login`, `can_set_api_key`, and `status` (`logged_in`, `source_label`, `expires_at`, `has_refresh_token`, `error`, `inherited`). Status dicts from Hermes are rebuilt from that allow-list: `api_key`, `access_token`, token previews and every other field are dropped, and free text goes through Hermes's redactor. Reading status never refreshes a token.
+- `POST /api/iris/providers/{id}/login` starts a device-code flow and returns `session_id`, `user_code`, `verification_url`, `expires_in`, `poll_interval`. Refused with 400 for a provider whose flow is not `device_code`.
+- `GET` / `DELETE /api/iris/providers/{id}/login/{session}` poll or cancel. Sessions live in gateway memory for 15 minutes and are lost on a gateway restart; Iris reports a missing session as expired.
+- `PUT /api/iris/providers/{id}/api-key` with `{ "api_key": "..." }` stores the key in the environment variable the Hermes provider registry names for that provider. The client cannot choose the variable. Error responses never contain the key or the underlying exception text.
+
+Each Hermes helper is imported lazily. If one is missing (older or newer Hermes), the matching `bridge` capability is `false` and Iris stops offering that action; the rest keeps working. The tokens a sign-in produces are saved by Hermes on the gateway host and never appear in a response.
+
+### Rust (`provider_auth.rs`) and frontend (`src/lib/settings/providerAuth.ts`)
+
+- `get_provider_auth(agentId)` returns `ProviderAuthSnapshot`. HTTP 404, 405 or 501 means the plugin is absent and yields `bridgeAvailable: false`, not an error; an offline host, a missing gateway key or a 401 is an error. Rows are rebuilt from an allow-list a second time in Rust, so an unexpected field from a gateway cannot reach the webview.
+- `refresh_model_options(agentId)` is `GET /api/model/options?refresh=true` with a 90 second timeout; the model picker keeps using the cached form.
+- `start_provider_login`, `poll_provider_login`, `cancel_provider_login`: provider and session ids are restricted to `[A-Za-z0-9._-]` because they become URL path segments. A verification link that is not `https` is rejected.
+- `set_provider_api_key(agentId, providerId, apiKey)`: the key is validated, sent once in the request body, and not logged, stored or echoed. The webview holds it only in the password field until it is sent.
+- `open_external_url(url)` opens an `https` link with the operating system's URL handler, passing the link as a single argument (no shell).
+- `providerAuth.ts` is plain TypeScript (tests in `providerAuth.test.ts`). `buildProviderViews` merges the model catalog with the plugin rows into one row per provider, decides the status, and decides which action is offered. A sign-in action is offered only when the gateway row sets `can_device_login` or `can_set_api_key`; otherwise the row carries the command and a sentence saying Iris can only show status. When the catalog serves a provider that its account card calls signed out, the provider counts as signed in, because another credential is serving it.
+- `ProviderHostCard.svelte` loads one host on mount and on request. `ProviderRow.svelte` polls only while a device-code sign-in started in that row is pending, and stops when the row is destroyed.
+
+### Accounts (`switcher_settings.rs`, `accountSwitcherStore.svelte.ts`)
+
+- Configuration commands: `get_account_switcher_config`, `validate_account_switcher_config` (never writes), `save_account_switcher_config`, `remove_account_switcher_config`. A save loads the current config, replaces only `accountSwitcher`, and writes through `save_config` (temp file, then rename). An enabled switcher is stored only when validation finds nothing; a disabled one may be stored incomplete.
+- Validation (`validate_with`, filesystem access injected for tests): the interpreter is a bare command name or an existing file; the folder exists and contains the switcher; the host id, when set, is a configured host.
+- Status, preflight and switching still use `get_account_switcher_status`, `run_account_switcher_preflight` and `start_account_switch` in `switcher.rs`.
+- `accountSwitcherStore.svelte.ts` exports one `accountSwitcher` object holding status, preflight, the selected accounts and switch progress. `AccountSwitcherPill.svelte` and `AccountsSection.svelte` both render it through `AccountSwitchPanel.svelte`, which is why they cannot disagree. The pure decisions (which providers to switch, when a switch counts as finished) are in `accountSwitcher.ts` with tests. A completed switch is reported only after the target host answers `/health` again; the store polls every 2 seconds, and only while a switch it started is running.
+
+---
+
 ## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites, new-session defaults, the shortcut registry, chat width modes, settings section registry).
+- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites, new-session defaults, the shortcut registry, chat width modes, settings section registry, provider sign-in status, account switching).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
