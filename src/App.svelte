@@ -4,6 +4,7 @@
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
+  import DeployBanner from './lib/components/DeployBanner.svelte';
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import {
@@ -146,6 +147,10 @@
 
   const pendingApprovalsCount = $derived(
     Object.values(activeRuns).filter((r) => r.status === 'waiting_for_approval').length,
+  );
+
+  const inFlightRunsCount = $derived(
+    Object.values(activeRuns).filter((r) => !isRunTerminal(r.status)).length,
   );
 
   // Reflect pending approvals in the window title so the taskbar flags background attention
@@ -654,7 +659,11 @@
   <header class="iris-topbar flex h-11 shrink-0 items-center justify-between px-3">
     <div class="flex items-center gap-3">
       <div class="flex items-center gap-2">
-        <span class="iris-brand-dot inline-block h-2.5 w-2.5 rounded-full"></span>
+        <img
+          src="/iris-icon.png"
+          alt="Iris"
+          class="h-5 w-5 rounded-[5px] object-cover"
+        />
         <span class="text-sm font-semibold tracking-tight iris-ink">Iris</span>
         {#if bootstrap}
           <span class="iris-pill px-1.5 py-0.5 text-[10.5px] iris-dim">
@@ -719,6 +728,8 @@
       <AccountSwitcherPill onReconnected={refreshAll} />
     </div>
   </header>
+
+  <DeployBanner activeRunsCount={inFlightRunsCount} onGatewayRestarted={refreshAll} />
 
   {#if actionError}
     <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs">

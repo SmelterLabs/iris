@@ -10,6 +10,7 @@ export interface HostConfig {
   baseUrl: string;
   secretRef: string;
   hermesHome?: string | null;
+  gatewayRestartCommand?: string | null;
 }
 
 export interface AgentConfig {
@@ -352,4 +353,38 @@ export interface SwitchAccountsRequest {
 export interface SwitchAccepted {
   accepted: boolean;
   operationId: string;
+}
+
+export interface DeployStatus {
+  runningBuildSha: string;
+  runningBuildDate: string;
+  repoHeadSha: string | null;
+  isDevMode: boolean;
+  repoAvailable: boolean;
+  appStale: boolean;
+  uiOnlyStale: boolean;
+  rustStale: boolean;
+  binaryNewerOnDisk: boolean;
+  pluginStale: boolean;
+  gatewayNeedsRestart: boolean;
+  localGatewayHostId: string | null;
+  localGatewayOnline: boolean;
+  localGatewayStatus: string | null;
+  buildingApp: boolean;
+  restartingGateway: boolean;
+  buildStage: string | null;
+  lastError: string | null;
+  activeRuns: number;
+}
+
+export interface DeployActionResult {
+  action:
+    | 'reload_webview'
+    | 'building_and_restarting'
+    | 'restarting_app'
+    | 'restarting_gateway'
+    | 'already_in_progress'
+    | 'noop'
+    | string;
+  message: string;
 }

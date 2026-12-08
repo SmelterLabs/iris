@@ -65,6 +65,7 @@ C:\Dev\Iris\
 │       ├── main.rs
 │       ├── lib.rs                  # Tauri IPC commands & SSE stream emitter
 │       ├── config.rs               # User config schema (hosts, agents, projects)
+│       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 │       └── switcher.rs             # Optional local account-switcher bridge
@@ -152,11 +153,19 @@ User configuration is stored outside the repository at the OS app-config directo
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
 
+Hosts may optionally specify `hermesHome` (local Hermes data directory) and `gatewayRestartCommand` (custom shell command for restarting a local Hermes `:8642` gateway; defaults to `hermes gateway restart`).
+
 ### Session Project Resolution & `Unassigned`
 
 - **New sessions (`+ New` / `Ctrl+N` / `/new`):** Iris resolves `cwd` in order: explicitly selected/custom folder → project currently in view → `agent.defaultProject` → omitted (unassigned). Both the frontend request builder and Rust `GatewayClient::create_session` enforce the `agent.defaultProject` fallback.
 - **Existing sessions & read-only `state.db`:** Iris reads local `state.db` strictly in read-only mode (`SQLITE_OPEN_READ_ONLY`) and never mutates it. When a session has recorded `git_repo_root` or `cwd`, Iris maps it to the longest matching `projects[].path` (or folder basename) with `projectInferred: false`. When both are empty and `agent.defaultProject` is set, Iris derives the project from `agent.defaultProject` and sets `projectInferred: true` so the sidebar and header visibly mark it as inferred.
 - **What `Unassigned` means:** A session shows **Unassigned** when Hermes recorded no working folder (`cwd` and `git_repo_root` are both empty) and the session's agent has no `defaultProject` configured in `config.json`.
+
+### Deploy / Reload Banner (`build.rs`, `deploy.rs`, `DeployBanner.svelte`)
+
+- **Build-time stamping (`src-tauri/build.rs`):** Stamps `IRIS_BUILD_SHA`, `IRIS_BUILD_DATE`, `IRIS_UI_SOURCE_SHA`, `IRIS_RUST_SOURCE_SHA`, `IRIS_PLUGIN_SOURCE_SHA`, and `IRIS_REPO_DIR` into the compiled binary (falling back to `"unstamped"` when git is unavailable) with targeted `.git/HEAD` rerun hints.
+- **Backend status & actions (`src-tauri/src/deploy.rs`):** Exposed via `get_deploy_status`, `reload_or_restart_app`, `restart_local_gateway`, and `dismiss_deploy_error`. Compares stamped SHAs against the local checkout, checks whether a newer release binary exists on disk, detects `plugins/iris-gateway-bridge/` drift or local gateway health issues, and tracks in-flight active runs. Packaged binaries without a local checkout degrade cleanly to all-false.
+- **Top banner (`src/lib/components/DeployBanner.svelte` + `src/lib/deploy.ts`):** Polls lazily (pausing when hidden), warns when runs are active with inline confirmation, reloads the WebView directly for UI-only dev changes, runs `pnpm run tauri build --no-bundle` and relaunches for release/Rust updates, and syncs `iris-gateway-bridge` + restarts the local gateway in one click.
 
 ---
 
