@@ -1,4 +1,4 @@
 name: iris-gateway-bridge
-version: 0.1.0
-description: Exposes session workspace metadata (cwd, git_branch, git_repo_root, billing_provider, last_activity_at) on Hermes :8642 session responses for Iris without patching Hermes core.
+version: 0.2.0
+description: Exposes session workspace metadata (cwd, git_branch, git_repo_root, billing_provider, last_activity_at) on Hermes :8642 session responses, and serves provider sign-in status and sign-in routes, for Iris without patching Hermes core.
 author: Iris Contributors

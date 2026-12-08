@@ -1,8 +1,10 @@
 pub mod config;
 pub mod deploy;
 pub mod gateway;
+pub mod provider_auth;
 pub mod secrets;
 pub mod switcher;
+pub mod switcher_settings;
 
 use config::{
     default_config_path, load_or_init_config, save_config, IrisConfig, ProjectConfig, UiPreferences,
@@ -794,6 +796,17 @@ pub fn run() {
             reload_or_restart_app,
             restart_local_gateway,
             dismiss_deploy_error,
+            provider_auth::get_provider_auth,
+            provider_auth::refresh_model_options,
+            provider_auth::start_provider_login,
+            provider_auth::poll_provider_login,
+            provider_auth::cancel_provider_login,
+            provider_auth::set_provider_api_key,
+            provider_auth::open_external_url,
+            switcher_settings::get_account_switcher_config,
+            switcher_settings::validate_account_switcher_config,
+            switcher_settings::save_account_switcher_config,
+            switcher_settings::remove_account_switcher_config,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Iris application");

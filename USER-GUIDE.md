@@ -45,6 +45,8 @@ Every change applies at once and is saved to your config file. There is no Save 
     The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the controls at the top of the sidebar change; use whichever is closer.
+- **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
+- **Accounts:** the optional account switcher. See **Settings: Accounts** below.
 - **About:** the Iris version, the commit and date of the build you are running, and the location of your config file with **Open containing folder**.
 
 The small gear inside the sidebar is a different control: it opens the session list's display options (compact rows, archived sessions, bot and cron sessions, refresh).
@@ -89,7 +91,7 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 
 ## Account Switcher & Crons
 
-- **Account Switcher pill (Header):** When `accountSwitcher` is configured in `config.json`, Iris displays the active Claude and Codex accounts in the top bar. Click the pill to run a live preflight check, pick target accounts, and switch—Iris stays open through any gateway restart and reconnects automatically when `/health` returns `200`.
+- **Account Switcher pill (Header):** When the account switcher is turned on (see **Settings: Accounts** below), Iris displays the active Claude and Codex accounts in the top bar. Click the pill to run a live preflight check, pick target accounts, and switch—Iris stays open through any gateway restart and reconnects automatically when `/health` returns `200`.
 - **Crons tab:** Click **Crons** in the top bar (`Ctrl+2`) to view, search, and filter scheduled jobs across all connected hosts and agents, or create, edit, pause, resume, delete, and **Run Now** from one screen.
 - **Background Approval Alerts:** When an unselected session (or unfocused window) pauses for tool approval, Iris flags the window title and raises a native desktop notification so you can jump straight to the approval card.
 - **Deploy / Reload Banner:** When running from a local Iris checkout, a top banner appears automatically whenever Iris (UI or Rust backend) has newer commits or a newly compiled binary on disk, or when the `iris-gateway-bridge` plugin or local Hermes gateway needs a restart. Click **Reload UI**, **Rebuild & Restart**, or **Sync & Restart Gateway** directly from the banner (with an inline safeguard whenever agent runs are active).
@@ -97,3 +99,52 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
   - **If it takes longer than 5 minutes:** the banner changes to **Local gateway is still starting**. Nothing has failed; Iris keeps watching and clears the banner by itself when the gateway answers. Do not restart the gateway again while it is starting, because that stops the boot and begins it again. If the gateway really did not come up, dismiss the banner (**×**) and the **Restart Gateway** button is offered again. To allow more time, set `gatewayRestartTimeoutSecs` (in seconds) on the local host in `config.json`.
   - **Real failures:** if the restart command itself fails (for example, `hermes` is not on your `PATH`), the banner turns red and shows the end of the command's output.
   - **When the banner asks for a gateway restart:** only when the local gateway is offline or reports a degraded state, or when the installed `iris-gateway-bridge` files differ from the ones in your Iris checkout. A rejected gateway API key shows on the host pill in the header but does not ask for a restart, because restarting does not fix a key.
+
+## Settings: Models & Providers
+
+Open **Settings** and choose **Models & providers**.
+
+Hermes on each host owns its model providers, logins and API keys. This page shows what each gateway reports and lets you sign in where the gateway allows it. Iris never stores a provider credential.
+
+- **One card per host.** Each card lists every provider the gateway knows, with the number of models it offers and one status:
+  - **Signed in**: the provider is usable. Where the gateway reports it, you also see where the login comes from (an account label, or the name of the environment variable that holds the key). Keys and tokens are never shown.
+  - **Not signed in**: no credential is configured.
+  - **Expired**: a login that has run out and cannot renew itself.
+  - **Error**: the gateway tried the login and it failed; the reason is shown under the provider.
+  - **Unknown**: the gateway could not tell.
+- **Agent profiles.** Each agent profile on a host has its own provider logins. When a host has more than one agent, choose which one to look at with the selector on the card.
+- **Refresh** asks the gateway to check every provider and its models again. This can take up to a minute. Nothing on this page is checked in the background: the list is read when you open the page, when you choose **Refresh** or **Re-check**, and after a sign-in.
+- **Providers that are not signed in** are folded away under **Show N providers that are not signed in**.
+
+### Signing in
+
+Open **Sign in**, **Re-authenticate** or **Fix sign-in** on a provider. Iris offers the best method that gateway supports and says which one it is:
+
+1. **One-time code.** Choose **Get a sign-in code**. Iris shows a code and a button that opens the provider's page in your browser. Enter the code there. The gateway finishes the login and saves it on its own host; the page updates when it is approved. **Cancel** stops a sign-in that is waiting. If you close Settings while a code is waiting, the sign-in continues on the gateway and shows up at the next refresh.
+2. **API key.** Paste the key and choose **Send to gateway**. The key goes from the field straight to the gateway, which writes it to its Hermes environment file under the variable shown. Iris does not save the key, and it cannot be read back. If the provider is already signed in, Iris asks you to confirm before replacing the stored key.
+3. **Command to run on the host.** Some sign-ins only work in an interactive terminal on the gateway host (for example subscription logins that Hermes does not allow to be started over the network). Iris shows the exact command with a **Copy** button. Run it on that host, then choose **Re-check**.
+
+Methods 1 and 2 need the optional `iris-gateway-bridge` plugin on that gateway (see **Deploy / Reload Banner** above for keeping it in sync on the local host). Without the plugin, or with an older copy, the card says so and Iris shows status and the command to run only. Status then comes from the model list alone, so it cannot tell **Expired** or **Error** from **Not signed in**, and shows no account hint.
+
+For a remote host, remember that the command in method 3 must be run on that host (for example over SSH), not on the computer Iris runs on.
+
+If a host is offline or rejects its gateway key, its card shows the error and a **Try again** button; other hosts are not affected.
+
+## Settings: Accounts
+
+Open **Settings** and choose **Accounts**.
+
+The account switcher is optional. It connects Iris to an account switcher installed on the same computer as Iris, which changes the Claude and Codex account the local Hermes gateway uses.
+
+- **Account switcher: On / Off.** Off hides the accounts from the header pill and stops Iris from calling the switcher.
+- **Where the switcher is.** Three fields, each checked and saved when you leave it:
+  - **Python interpreter**: `python`, or the full path of the interpreter the switcher runs with.
+  - **Switcher folder**: the folder that contains the account switcher.
+  - **Gateway host it controls**: the host Iris waits for after a switch. Leave it on **Any host that is online** if you only have one.
+  A problem is shown under the field it belongs to. The switcher cannot be turned on while a field has a problem, and while it is on a change that would break it is not saved.
+- **Remove configuration…** deletes these settings from the Iris configuration after you confirm. The switcher and its accounts are not touched.
+- **Current accounts** shows the active Claude and Codex account, runs the switcher's preflight check, and lets you pick other accounts and choose **Switch accounts**.
+
+Switching can restart the gateway. Iris stays open and shows each step: the switch itself, then **Waiting for the gateway to come back online**, then the result. A turn that is running on that gateway is interrupted by a restart.
+
+The header pill is the quick way to do the same thing. The pill and this page share one state: an account you pick, a switch in progress, or the result appears in both.

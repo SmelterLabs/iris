@@ -1,6 +1,8 @@
 import type { Component } from 'svelte';
 import AboutSection from './sections/AboutSection.svelte';
+import AccountsSection from './sections/AccountsSection.svelte';
 import AppearanceSection from './sections/AppearanceSection.svelte';
+import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
 import type { SettingsSectionProps } from './types';
 
@@ -32,6 +34,18 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: 'Sidebar',
     summary: 'How sessions are grouped and sorted.',
     component: SidebarSection,
+  },
+  {
+    id: 'models-providers',
+    label: 'Models & providers',
+    summary: 'Which providers each host is signed in to, their models, and how to sign in.',
+    component: ModelsProvidersSection,
+  },
+  {
+    id: 'accounts',
+    label: 'Accounts',
+    summary: 'The optional account switcher: its setup, the active accounts, and switching.',
+    component: AccountsSection,
   },
   {
     id: 'about',

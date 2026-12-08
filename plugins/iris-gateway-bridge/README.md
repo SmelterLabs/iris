@@ -10,7 +10,24 @@ Hermes's SQLite `sessions` table already stores each session's working directory
 
 Installing this plugin surfaces those fields on read and persists an optional `cwd` on `POST /api/sessions`, without maintaining a Hermes core fork.
 
-Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured.
+## Provider Sign-in Routes
+
+The plugin also adds routes under `/api/iris/providers` (and `/p/<profile>/api/iris/providers`) that let Iris show provider sign-in status and sign in from its Settings screen:
+
+| Route | Purpose |
+|---|---|
+| `GET /api/iris/providers/auth` | Sign-in status per provider. Read-only. |
+| `POST /api/iris/providers/{id}/login` | Start a device-code sign-in; returns the code and the verification link. |
+| `GET` / `DELETE /api/iris/providers/{id}/login/{session}` | Poll or cancel that sign-in. |
+| `PUT /api/iris/providers/{id}/api-key` | Store an API key in the Hermes environment file. |
+
+- Every route requires the gateway's API key, checked by the gateway's own code.
+- Nothing here implements a login. Status, device-code flows and key storage call Hermes's own helpers; if a helper is missing in your Hermes version, that capability is reported as unavailable and the rest keeps working.
+- Responses never contain a token, a key, or a key preview. Tokens from a sign-in are saved by Hermes on the gateway host.
+- A key can only be written to the variable Hermes's provider registry names for that provider.
+- Sign-ins that Hermes marks as terminal-only are refused; Iris shows the command to run instead.
+
+Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, and its provider settings show connection status and the sign-in command to run on the host.
 
 ## Installation
 

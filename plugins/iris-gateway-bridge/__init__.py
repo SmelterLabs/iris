@@ -242,3 +242,11 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         apply_api_server_patches(api_server)
     except Exception as exc:
         logger.warning("iris-gateway-bridge: patch failed: %s", exc)
+    try:
+        # Provider sign-in status and sign-in helpers (see provider_auth.py); independent of the
+        # session patches above so either can degrade alone.
+        from . import provider_auth
+
+        provider_auth.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: provider auth routes unavailable: %s", exc)
