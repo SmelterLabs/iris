@@ -72,6 +72,9 @@ pub struct UiPreferences {
     pub order_by: String,
     pub order_direction: String,
     pub density: String,
+    /// Custom order of project group keys in the sidebar; empty means automatic order.
+    #[serde(default)]
+    pub project_order: Vec<String>,
     /// Models starred in the model picker (non-secret UI state).
     #[serde(default)]
     pub favorite_models: Vec<FavoriteModel>,
@@ -84,6 +87,7 @@ impl Default for UiPreferences {
             order_by: "updated".to_string(),
             order_direction: "desc".to_string(),
             density: "comfortable".to_string(),
+            project_order: Vec::new(),
             favorite_models: Vec::new(),
         }
     }
@@ -232,6 +236,47 @@ mod tests {
     }
 
     #[test]
+    fn loads_ui_section_written_before_project_order_existed() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "version": 1,
+                "hosts": [],
+                "agents": [],
+                "projects": [],
+                "ui": {
+                    "groupBy": "agent",
+                    "orderBy": "updated",
+                    "orderDirection": "desc",
+                    "density": "compact"
+                }
+            }"#,
+        )
+        .expect("write config");
+
+        let cfg = load_or_init_config(&path).expect("load config");
+        assert_eq!(cfg.ui.group_by, "agent");
+        assert!(cfg.ui.project_order.is_empty());
+        assert!(cfg.ui.favorite_models.is_empty());
+    }
+
+    #[test]
+    fn round_trips_project_order() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.project_order = vec!["demo-app".to_string(), "docs-site".to_string()];
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"projectOrder\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui.project_order, cfg.ui.project_order);
+    }
+
+    #[test]
     fn favorite_models_round_trip_through_config_file() {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("config.json");
@@ -256,6 +301,7 @@ mod tests {
         .expect("parse ui preferences");
         assert_eq!(ui.group_by, "agent");
         assert!(ui.favorite_models.is_empty());
+        assert!(ui.project_order.is_empty());
     }
 
     #[test]

@@ -6,7 +6,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 - **One instant window for all your agents and servers:** Switch between agents on your local computer and remote servers in milliseconds over Hermes's `:8642` gateway API.
 - **Two-dial session organization:** Organize conversations across all your projects and agents using two independent controls:
-  - **Group by:** Project, Agent, Last Updated, Status, or Flat list
+  - **Group by:** Project, Agent, Last Updated, Status, or Flat list. With Group by set to Project, and with the search box empty and no agent selected, drag a project header to reorder the project groups. Alt+Arrow Up and Alt+Arrow Down do the same while a project header is focused. Sessions inside a group keep their order, and the Unassigned group stays where it is. The order is remembered the next time Iris opens. **Reset project order**, under the Group by control, puts the groups back into automatic order.
   - **Order by:** Last Updated, Created, Status, Agent, Project, or Title
 - **Full `/skill` autocomplete:** Type `/` in any chat to see and run that agent's installed skills, plus quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`).
 - **Every model & subscription:** Pick any model from any provider your Hermes gateway reports (subscription providers and local models) per session, and star the ones you use most.
