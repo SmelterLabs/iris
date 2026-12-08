@@ -24,13 +24,51 @@ pub enum GatewayError {
     #[error("secret resolution failed: {0}")]
     Secret(#[from] SecretError),
     #[error("HTTP request failed: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(String),
     #[error("gateway returned HTTP {status}: {message}")]
     Api { status: u16, message: String },
     #[error("invalid JSON response from gateway: {0}")]
     Parse(#[from] serde_json::Error),
     #[error("SSE stream error: {0}")]
     Stream(String),
+}
+
+impl From<reqwest::Error> for GatewayError {
+    fn from(err: reqwest::Error) -> Self {
+        Self::Http(format_reqwest_error(&err))
+    }
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let url = err
+        .url()
+        .map(|u| u.as_str())
+        .unwrap_or("gateway");
+    let mut root_cause: Option<String> = None;
+    let mut current: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(src) = current {
+        root_cause = Some(src.to_string());
+        current = src.source();
+    }
+
+    if err.is_timeout() {
+        return format!(
+            "request timed out ({url}) — the gateway may be busy admitting another turn"
+        );
+    }
+    if err.is_connect() {
+        if let Some(cause) = root_cause {
+            return format!("could not connect to {url}: {cause}");
+        }
+        return format!("could not connect to {url}");
+    }
+    if let Some(cause) = root_cause {
+        let base = err.to_string();
+        if !base.contains(&cause) {
+            return format!("{base}: {cause}");
+        }
+    }
+    err.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -908,8 +946,11 @@ impl GatewayClient {
     ) -> Result<Value, GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/v1/runs");
+        // Admission on a busy gateway with serialized session writes + media staging can take
+        // well over 20s; use a generous per-request timeout so we never strand an admitted run.
         let mut req = self
-            .authed_request(&self.http, Method::POST, &url, host)?
+            .authed_request(&self.stream_http, Method::POST, &url, host)?
+            .timeout(Duration::from_secs(180))
             .header(CONTENT_TYPE, "application/json");
         if let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) {
             req = req.header("Idempotency-Key", key.trim());
@@ -940,7 +981,8 @@ impl GatewayClient {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/v1/runs/{run_id}/{action}");
         let req = self
-            .authed_request(&self.http, Method::POST, &url, host)?
+            .authed_request(&self.stream_http, Method::POST, &url, host)?
+            .timeout(Duration::from_secs(45))
             .header(CONTENT_TYPE, "application/json")
             .json(body);
         Self::send_json(req).await
