@@ -27,7 +27,7 @@ flowchart LR
 | Frontend framework | **Svelte 5 + Tailwind CSS v4** | Compiled reactivity with zero virtual-DOM overhead, small bundle, minimal heap footprint, and fast streaming token updates. |
 | Gateway transport | **HTTP/SSE against `:8642` (`/api/*`, `/v1/*`)** | Multiplexed gateways already serve every profile (`/p/<profile>`) without spawning per-profile backend processes. Switching agents or hosts is a URL prefix change (~50 ms), and gateway restarts require no desktop restart. |
 | Secret handling | **Rust-only credential injection** | Gateway bearer tokens are resolved by Rust (OS Credential Manager / keyring or configured secret command) and never leave Rust memory. The webview never holds raw gateway keys. |
-| Session `cwd` / git metadata | **Optional companion plugin (`plugins/iris-gateway-bridge/`)** | Hermes's SQLite `sessions` schema stores `cwd`, `git_branch`, `git_repo_root`, `billing_provider`, and `last_activity_at`, but stock `GET /api/sessions` omits them. A tiny plugin surfaces them without maintaining a Hermes core fork, and Iris degrades cleanly to configured default folders when the plugin is absent. |
+| Session `cwd` / git metadata | **Optional companion plugin (`plugins/iris-gateway-bridge/`)** | Hermes's SQLite `sessions` schema stores `cwd`, `git_branch`, `git_repo_root`, `billing_provider`, and `last_activity_at`, but stock `GET /api/sessions` omits them and stock `POST /api/sessions` ignores `cwd` (leaving `cwd` `NULL` until a tool such as the terminal tool writes it). The companion plugin surfaces these fields on read and persists `cwd` on create without forking Hermes core; when absent or on older folderless sessions, Iris falls back to `agent.defaultProject` (marked `projectInferred: true`) or `Unassigned`. |
 
 ### Rejected Alternatives
 - **Forking and stripping Hermes:** Rejected because deleting upstream features guarantees heavy merge conflicts on every provider/security update.
@@ -89,7 +89,7 @@ Endpoints Iris consumes:
 |---|---|---|
 | Host health | `GET /health`, `GET /health/detailed` | Used for status indicators and auto-reconnect after gateway restarts |
 | Session list | `GET /api/sessions` | Supports `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children` |
-| Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete |
+| Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete. `POST /api/sessions` carries `cwd` (selected/in-view project, else `agent.defaultProject`, else omitted). Stock Hermes ignores `cwd` on create; `iris-gateway-bridge` persists it to the session store. |
 | Messages | `GET /api/sessions/{id}/messages` | Full message history with tool calls & reasoning |
 | Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches |
 | Mid-turn control | `POST /v1/runs/{id}/approval`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/stop` | Inline tool approvals, steering, cancellation |
@@ -142,6 +142,12 @@ User configuration is stored outside the repository at the OS app-config directo
 ```
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
+
+### Session Project Resolution & `Unassigned`
+
+- **New sessions (`+ New` / `Ctrl+N` / `/new`):** Iris resolves `cwd` in order: explicitly selected/custom folder → project currently in view → `agent.defaultProject` → omitted (unassigned). Both the frontend request builder and Rust `GatewayClient::create_session` enforce the `agent.defaultProject` fallback.
+- **Existing sessions & read-only `state.db`:** Iris reads local `state.db` strictly in read-only mode (`SQLITE_OPEN_READ_ONLY`) and never mutates it. When a session has recorded `git_repo_root` or `cwd`, Iris maps it to the longest matching `projects[].path` (or folder basename) with `projectInferred: false`. When both are empty and `agent.defaultProject` is set, Iris derives the project from `agent.defaultProject` and sets `projectInferred: true` so the sidebar and header visibly mark it as inferred.
+- **What `Unassigned` means:** A session shows **Unassigned** when Hermes recorded no working folder (`cwd` and `git_repo_root` are both empty) and the session's agent has no `defaultProject` configured in `config.json`.
 
 ---
 

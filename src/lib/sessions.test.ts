@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildCreateSessionRequest,
   collectUniqueProjects,
+  deriveSessionProject,
   filterSessions,
   formatModelBadge,
   formatRelativeTime,
+  getProjectBadgeInfo,
   isWritableApiSession,
   organizeSessions,
+  resolveProjectPathForSession,
 } from './sessions';
-import type { SessionSummary } from './types';
+import type { AgentConfig, ProjectConfig, SessionSummary } from './types';
 
 function makeSession(overrides: Partial<SessionSummary>): SessionSummary {
   return {
@@ -141,5 +145,134 @@ describe('filterSessions and formatting helpers', () => {
     expect(isWritableApiSession({ source: 'bot_room' })).toBe(true);
     expect(isWritableApiSession({ source: 'local' })).toBe(false);
     expect(isWritableApiSession({ source: 'telegram' })).toBe(false);
+  });
+});
+
+describe('new session cwd resolution and inferred project badges', () => {
+  const projects: ProjectConfig[] = [
+    { id: 'demo-app', name: 'Demo App', path: '/workspace/demo-app' },
+    { id: 'worker-proj', name: 'Worker Proj', path: '/workspace/worker-proj' },
+  ];
+
+  const agentWithDefault: AgentConfig = {
+    id: 'agent-alpha',
+    hostId: 'host-local',
+    profile: null,
+    name: 'Alpha',
+    color: '#6366f1',
+    defaultProject: '/workspace/worker-proj',
+  };
+
+  const agentWithoutDefault: AgentConfig = {
+    id: 'agent-beta',
+    hostId: 'host-local',
+    profile: 'beta',
+    name: 'Beta',
+    color: '#10b981',
+    defaultProject: null,
+  };
+
+  it('builds create-session request with selected project, agent default, or neither', () => {
+    // 1. Selected project overrides agent default.
+    const withSelected = buildCreateSessionRequest({
+      title: 'Feature work',
+      selectedProjectPath: '/workspace/demo-app',
+      agent: agentWithDefault,
+    });
+    expect(withSelected.cwd).toBe('/workspace/demo-app');
+    expect(withSelected.title).toBe('Feature work');
+
+    // 2. Only agent default available -> falls back to agent.defaultProject.
+    const withAgentDefault = buildCreateSessionRequest({
+      selectedProjectPath: '',
+      customCwd: '',
+      agent: agentWithDefault,
+    });
+    expect(withAgentDefault.cwd).toBe('/workspace/worker-proj');
+
+    // 3. Neither selected project nor agent default -> cwd omitted (unassigned).
+    const withNeither = buildCreateSessionRequest({
+      selectedProjectPath: '',
+      customCwd: '',
+      agent: agentWithoutDefault,
+    });
+    expect(withNeither.cwd).toBeUndefined();
+  });
+
+  it('resolves project path from the session currently in view', () => {
+    const recorded = makeSession({ cwd: '/workspace/demo-app', agentId: 'agent-beta' });
+    expect(resolveProjectPathForSession(recorded, projects, [agentWithoutDefault])).toBe(
+      '/workspace/demo-app',
+    );
+
+    const inferred = makeSession({
+      cwd: null,
+      projectName: 'Worker Proj',
+      projectInferred: true,
+      agentId: 'agent-alpha',
+    });
+    expect(resolveProjectPathForSession(inferred, projects, [agentWithDefault])).toBe(
+      '/workspace/worker-proj',
+    );
+
+    const unassigned = makeSession({
+      cwd: null,
+      projectName: 'Unassigned',
+      projectInferred: false,
+      agentId: 'agent-beta',
+    });
+    expect(resolveProjectPathForSession(unassigned, projects, [agentWithoutDefault])).toBeUndefined();
+  });
+
+  it('derives inferred project badge when folderless with agent default and Unassigned without', () => {
+    const withDefault = deriveSessionProject(
+      { cwd: null, gitRepoRoot: null, agentDefaultProject: '/workspace/worker-proj' },
+      projects,
+    );
+    expect(withDefault).toEqual({ projectName: 'Worker Proj', projectInferred: true });
+
+    const inferredBadge = getProjectBadgeInfo({
+      projectName: withDefault.projectName,
+      projectInferred: withDefault.projectInferred,
+      cwd: null,
+    });
+    expect(inferredBadge.inferred).toBe(true);
+    expect(inferredBadge.label).toBe('Worker Proj (inferred)');
+    expect(inferredBadge.tooltip).toContain('Inferred');
+
+    const withoutDefault = deriveSessionProject(
+      { cwd: null, gitRepoRoot: null, agentDefaultProject: null },
+      projects,
+    );
+    expect(withoutDefault).toEqual({ projectName: 'Unassigned', projectInferred: false });
+
+    const unassignedBadge = getProjectBadgeInfo({
+      projectName: withoutDefault.projectName,
+      projectInferred: withoutDefault.projectInferred,
+      cwd: null,
+    });
+    expect(unassignedBadge.inferred).toBe(false);
+    expect(unassignedBadge.label).toBe('Unassigned');
+
+    // Inferred sessions group under their inferred project rather than Unassigned.
+    const grouped = organizeSessions(
+      [
+        makeSession({
+          id: 'inferred-1',
+          cwd: null,
+          projectName: 'Worker Proj',
+          projectInferred: true,
+        }),
+        makeSession({
+          id: 'unassigned-1',
+          cwd: null,
+          projectName: 'Unassigned',
+          projectInferred: false,
+        }),
+      ],
+      { groupBy: 'project', orderBy: 'updated', direction: 'desc', nowSec: 1_700_500_000 },
+    );
+    expect(grouped.map((g) => g.label)).toEqual(['Worker Proj', 'Unassigned']);
+    expect(grouped[0].sessions[0].projectInferred).toBe(true);
   });
 });

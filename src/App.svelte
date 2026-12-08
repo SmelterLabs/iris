@@ -35,7 +35,7 @@
     createInitialRunState,
     isRunTerminal,
   } from './lib/runs';
-  import { isWritableApiSession } from './lib/sessions';
+  import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
   import type {
     ActiveRunState,
     AgentFetchError,
@@ -124,6 +124,21 @@
   const selectedSession = $derived(
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
+
+  const modalDefaultProjectPath = $derived.by(() => {
+    if (newSessionPreset?.projectPath) return newSessionPreset.projectPath;
+    if (!selectedSession || !bootstrap) return null;
+    if (newSessionPreset?.agentId && newSessionPreset.agentId !== selectedSession.agentId) {
+      return null;
+    }
+    return (
+      resolveProjectPathForSession(
+        selectedSession,
+        bootstrap.config.projects,
+        bootstrap.config.agents,
+      ) ?? null
+    );
+  });
 
   const pendingApprovalsCount = $derived(
     Object.values(activeRuns).filter((r) => r.status === 'waiting_for_approval').length,
@@ -369,6 +384,7 @@
       searchInput?.select();
     } else if (mod && key === 'n') {
       e.preventDefault();
+      newSessionPreset = null;
       showNewModal = true;
     } else if (mod && e.shiftKey && key === 'a') {
       e.preventDefault();
@@ -499,6 +515,7 @@
       const mergedFork: SessionSummary = {
         ...forked,
         projectName: forked.projectName || target.projectName,
+        projectInferred: forked.cwd ? false : (forked.projectInferred ?? target.projectInferred),
         cwd: forked.cwd ?? target.cwd,
         pinned: target.pinned || forked.pinned,
         updatedAt: nowSec,
@@ -772,7 +789,14 @@
           onSelectModel={(sel) => handleSelectModel(selectedSession, sel)}
           onRefreshModels={() => void ensureAgentMetadata(selectedSession.agentId, true)}
           onNewSession={() => {
-            newSessionPreset = { agentId: selectedSession.agentId, projectPath: selectedSession.cwd ?? undefined };
+            newSessionPreset = {
+              agentId: selectedSession.agentId,
+              projectPath: resolveProjectPathForSession(
+                selectedSession,
+                bootstrap?.config.projects ?? [],
+                bootstrap?.config.agents ?? [],
+              ),
+            };
             showNewModal = true;
           }}
           onForkSession={() => handleFork(selectedSession)}
@@ -807,7 +831,7 @@
     agents={bootstrap.config.agents}
     projects={bootstrap.config.projects}
     defaultAgentId={newSessionPreset?.agentId ?? selectedSession?.agentId ?? bootstrap.config.agents[0]?.id ?? null}
-    defaultProjectPath={newSessionPreset?.projectPath ?? null}
+    defaultProjectPath={modalDefaultProjectPath}
     onClose={() => {
       showNewModal = false;
       newSessionPreset = null;

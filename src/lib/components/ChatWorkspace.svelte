@@ -3,7 +3,12 @@
   import { getSessionMessages } from '../ipc';
   import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
-  import { formatModelBadge, formatRelativeTime, isWritableApiSession } from '../sessions';
+  import {
+    formatModelBadge,
+    formatRelativeTime,
+    getProjectBadgeInfo,
+    isWritableApiSession,
+  } from '../sessions';
   import {
     extractSlashQuery,
     filterSlashItems,
@@ -104,6 +109,7 @@
 
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
   const needsAutoFork = $derived(!isWritableApiSession(session));
+  const projectBadge = $derived(getProjectBadgeInfo(session));
 
   const slashQuery = $derived(extractSlashQuery(draft));
   const slashItems = $derived(
@@ -516,8 +522,16 @@
           {session.agentName}
         </span>
         <span class="rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-400">{hostName}</span>
-        <span class="rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-300" title={session.cwd ?? ''}>
-          {session.projectName}
+        <span
+          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 {projectBadge.inferred
+            ? 'border border-dashed border-zinc-700 bg-zinc-900/70 text-zinc-400'
+            : 'bg-zinc-900 text-zinc-300'}"
+          title={projectBadge.tooltip}
+        >
+          <span>{projectBadge.name}</span>
+          {#if projectBadge.inferred}
+            <span class="text-[9.5px] italic text-zinc-500">inferred</span>
+          {/if}
         </span>
         {#if session.gitBranch}
           <span class="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-zinc-400">

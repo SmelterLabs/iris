@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -52,3 +55,104 @@ def test_apply_api_server_patches_exposes_project_metadata_idempotently():
     assert resp["git_branch"] == "feat/demo"
     assert resp["git_repo_root"] == "/workspace/demo-app"
     assert resp["last_activity_at"] == 1700000123.0
+
+
+def test_create_session_patch_persists_cwd_and_updates_response():
+    plugin = _load_plugin()
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT)")
+    conn.execute("INSERT INTO sessions (id, cwd) VALUES ('sess_new', NULL)")
+    conn.commit()
+
+    class FakeResponse:
+        def __init__(self, payload: dict, status: int = 201):
+            self.status = status
+            self.body = json.dumps(payload).encode("utf-8")
+
+    class FakeRequest:
+        def __init__(self, payload: dict):
+            self._payload = payload
+
+        async def json(self):
+            return self._payload
+
+    class FakeAdapter:
+        def __init__(self):
+            self._db = SimpleNamespace(_conn=conn)
+
+        @staticmethod
+        def _session_response(session: dict) -> dict:
+            return {"id": session["id"], "title": session.get("title")}
+
+        async def _handle_create_session(self, request):
+            # Simulates stock Hermes ignoring `cwd` on POST /api/sessions.
+            body = await request.json()
+            return FakeResponse(
+                {"session": {"id": "sess_new", "title": body.get("title")}},
+                status=201,
+            )
+
+    def fake_session_row(session, entry=None):
+        return {"id": session.session_id, "title": session.title}
+
+    fake_api = SimpleNamespace(_session_row=fake_session_row, APIServerAdapter=FakeAdapter)
+    assert plugin.apply_api_server_patches(fake_api) is True
+    # Re-applying stays idempotent.
+    assert plugin.apply_api_server_patches(fake_api) is True
+
+    adapter = FakeAdapter()
+    resp = asyncio.run(
+        adapter._handle_create_session(
+            FakeRequest({"title": "Demo", "cwd": "/workspace/demo-app"})
+        )
+    )
+    parsed = json.loads(resp.body.decode("utf-8"))
+    assert parsed["session"]["cwd"] == "/workspace/demo-app"
+
+    row = conn.execute("SELECT cwd FROM sessions WHERE id = 'sess_new'").fetchone()
+    assert row == ("/workspace/demo-app",)
+
+
+def test_create_session_patch_ignores_blank_cwd():
+    plugin = _load_plugin()
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT)")
+    conn.execute("INSERT INTO sessions (id, cwd) VALUES ('sess_blank', NULL)")
+    conn.commit()
+
+    class FakeResponse:
+        def __init__(self, payload: dict, status: int = 201):
+            self.status = status
+            self.body = json.dumps(payload).encode("utf-8")
+
+    class FakeRequest:
+        async def json(self):
+            return {"title": "No folder", "cwd": "   "}
+
+    class FakeAdapter:
+        def __init__(self):
+            self._db = SimpleNamespace(_conn=conn)
+
+        @staticmethod
+        def _session_response(session: dict) -> dict:
+            return {"id": session["id"]}
+
+        async def _handle_create_session(self, request):
+            await request.json()
+            return FakeResponse({"session": {"id": "sess_blank"}}, status=201)
+
+    fake_api = SimpleNamespace(
+        _session_row=lambda s, entry=None: {"id": s.session_id},
+        APIServerAdapter=FakeAdapter,
+    )
+    assert plugin.apply_api_server_patches(fake_api) is True
+
+    adapter = FakeAdapter()
+    resp = asyncio.run(adapter._handle_create_session(FakeRequest()))
+    parsed = json.loads(resp.body.decode("utf-8"))
+    assert "cwd" not in parsed["session"]
+
+    row = conn.execute("SELECT cwd FROM sessions WHERE id = 'sess_blank'").fetchone()
+    assert row == (None,)

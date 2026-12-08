@@ -88,6 +88,7 @@ export interface SessionSummary {
   agentName: string;
   agentColor: string;
   projectName: string;
+  projectInferred?: boolean;
   cwd: string | null;
   gitBranch: string | null;
   model: string | null;

@@ -3,6 +3,7 @@
     filterSessions,
     formatModelBadge,
     formatRelativeTime,
+    getProjectBadgeInfo,
     organizeSessions,
   } from '../sessions';
   import type {
@@ -242,7 +243,13 @@
     const configured = projects.find(
       (p) => p.name.trim().toLowerCase() === groupLabel.trim().toLowerCase(),
     );
-    return configured?.path ?? sample?.cwd ?? undefined;
+    if (configured?.path) return configured.path;
+    if (sample?.cwd) return sample.cwd;
+    if (sample) {
+      const agentDefault = agents.find((a) => a.id === sample.agentId)?.defaultProject?.trim();
+      if (agentDefault) return agentDefault;
+    }
+    return undefined;
   }
 
   function quickNewForGroup(groupLabel: string, sample: SessionSummary | undefined) {
@@ -296,6 +303,7 @@
   {@const key = sessionKey(s)}
   {@const isSelected = selectedSessionKey === key}
   {@const modelBadge = formatModelBadge(s.model)}
+  {@const projectBadge = getProjectBadgeInfo(s)}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -334,6 +342,15 @@
           title={s.title}
         >
           {s.title}
+        </span>
+      {/if}
+
+      {#if density === 'compact' && projectBadge.inferred}
+        <span
+          class="shrink-0 rounded border border-dashed border-zinc-700/80 px-1 text-[9px] italic text-zinc-500 group-hover:hidden"
+          title={projectBadge.tooltip}
+        >
+          inferred
         </span>
       {/if}
 
@@ -382,7 +399,21 @@
         {/if}
 
         {#if !(omitGroupMeta && groupBy === 'project') && s.projectName}
-          <span class="truncate text-zinc-400">{s.projectName}</span>
+          <span
+            class="truncate {projectBadge.inferred ? 'text-zinc-500' : 'text-zinc-400'}"
+            title={projectBadge.tooltip}
+          >
+            {projectBadge.name}
+          </span>
+        {/if}
+
+        {#if projectBadge.inferred}
+          <span
+            class="shrink-0 rounded border border-dashed border-zinc-700/80 px-1 text-[9px] italic text-zinc-500"
+            title={projectBadge.tooltip}
+          >
+            inferred
+          </span>
         {/if}
 
         {#if s.gitBranch}
