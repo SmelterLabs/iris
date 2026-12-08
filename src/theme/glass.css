@@ -342,6 +342,21 @@ select optgroup {
   color: var(--ink);
 }
 
+/* Insertion line shown while a project group is dragged to a new position. */
+.iris-drop-line {
+  background: var(--accent);
+}
+
+/* Keyboard focus ring for sidebar rows, headers and menu items. */
+.iris-focus-ring:focus {
+  outline: none;
+}
+
+.iris-focus-ring:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
 .iris-wash-hover {
   transition: background var(--g-ease), color var(--g-ease);
 }
@@ -361,6 +376,30 @@ select optgroup {
   -webkit-backdrop-filter: var(--g-blur-float);
   border-radius: var(--g-radius-pane);
   box-shadow: var(--g-float-shadow);
+}
+
+/* One row of a popup menu (session actions, sidebar view menu). */
+.iris-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--g-radius-row);
+  text-align: left;
+  color: var(--text);
+  transition: background var(--g-ease), color var(--g-ease);
+}
+
+.iris-menu-item:hover:not(:disabled),
+.iris-menu-item:focus-visible {
+  outline: none;
+  background: var(--glass-wash-hover);
+  color: var(--ink);
+}
+
+.iris-menu-item:focus {
+  outline: none;
 }
 
 .iris-modal-backdrop {

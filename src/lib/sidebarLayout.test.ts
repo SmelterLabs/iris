@@ -9,6 +9,7 @@ import {
   collapsedGroupId,
   parseCollapsedGroups,
   parseSidebarWidth,
+  setCollapsedGroups,
   sidebarMaxWidthFor,
   toggleCollapsedGroup,
 } from './sidebarLayout';
@@ -75,6 +76,19 @@ describe('collapsed groups', () => {
     expect(collapsed).toEqual(['project:demo-app', 'project:docs-site']);
     expect(toggleCollapsedGroup(collapsed, 'project:demo-app')).toEqual(['project:docs-site']);
     expect(start).toEqual(['project:demo-app']);
+  });
+
+  it('collapses or expands several groups in one step', () => {
+    const start = ['section:pinned', 'project:demo-app'];
+    const all = ['project:demo-app', 'project:docs-site'];
+
+    expect(setCollapsedGroups(start, all, true)).toEqual([
+      'section:pinned',
+      'project:demo-app',
+      'project:docs-site',
+    ]);
+    expect(setCollapsedGroups(start, all, false)).toEqual(['section:pinned']);
+    expect(start).toEqual(['section:pinned', 'project:demo-app']);
   });
 
   it('reads a saved list, dropping duplicates and malformed entries', () => {

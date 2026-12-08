@@ -103,7 +103,7 @@ fn default_sidebar_width() -> u32 {
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
-            group_by: "project".to_string(),
+            group_by: "updated".to_string(),
             order_by: "updated".to_string(),
             order_direction: "desc".to_string(),
             density: "comfortable".to_string(),

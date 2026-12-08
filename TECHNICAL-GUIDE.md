@@ -135,7 +135,7 @@ User configuration is stored outside the repository at the OS app-config directo
     }
   ],
   "ui": {
-    "groupBy": "project",
+    "groupBy": "updated",
     "orderBy": "updated",
     "orderDirection": "desc",
     "density": "comfortable",
@@ -150,11 +150,23 @@ User configuration is stored outside the repository at the OS app-config directo
 }
 ```
 
+`ui.groupBy` is one of `updated` (the default for a new config file), `project`, `status`, `agent` or `none`; `ui.orderBy` is one of `updated`, `created`, `status`, `title`, `project` or `agent`; `ui.orderDirection` is `desc` or `asc`; `ui.density` is `comfortable` (two-line rows) or `compact`. An existing config file keeps whatever it already stores.
+
 `ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
 
 `ui.projectOrder` is the saved order of sidebar project groups, using the same project key as grouping (the trimmed project name, lowercased). An empty list means automatic order. Groups named in the list come first, in that order; projects that are not listed follow in automatic order; saved keys that match no current group are ignored. The Unassigned group is not part of this order and keeps its fixed position. The field is optional and defaults to an empty list, so older config files load unchanged. The sidebar only edits it while grouped by project with no search text and no agent filter.
 
-`ui.sidebarWidth` (whole pixels, default 320), `ui.sidebarCollapsed` (default `false`) and `ui.collapsedGroups` (default empty) hold the sidebar pane layout. All three are optional, so older config files load unchanged. Rust stores the values as given; the limits live in `src/lib/sidebarLayout.ts` (plain TypeScript, tests in `sidebarLayout.test.ts`): a saved width is clamped to 240–560 when read, and the width shown is clamped again to the window so the main pane always keeps 360 pixels, without rewriting the saved value. Each `collapsedGroups` entry is `<groupBy>:<group key>`, so collapse state is separate per grouping mode; the list is capped at 200 entries, oldest dropped first. `src/lib/components/SidebarFrame.svelte` owns the pane width, the drag handle and its keyboard control. During a drag the width is applied at most once per animation frame and saved once on release. `App.svelte` owns all `ui` state and writes the complete `ui` object on every save (`currentUi()`), so no preference drops another.
+`ui.sidebarWidth` (whole pixels, default 320), `ui.sidebarCollapsed` (default `false`) and `ui.collapsedGroups` (default empty) hold the sidebar pane layout. All three are optional, so older config files load unchanged. Rust stores the values as given; the limits live in `src/lib/sidebarLayout.ts` (plain TypeScript, tests in `sidebarLayout.test.ts`): a saved width is clamped to 240–560 when read, and the width shown is clamped again to the window so the main pane always keeps 360 pixels, without rewriting the saved value. Each `collapsedGroups` entry is `<groupBy>:<group key>` for a group, or `section:pinned` / `section:sessions` for the two section headers, so collapse state is separate per grouping mode; the list is capped at 200 entries, oldest dropped first. `App.svelte` owns all `ui` state and writes the complete `ui` object on every save (`currentUi()`), so no preference drops another.
+
+### Session Sidebar Structure
+
+- **Components:** `SidebarFrame.svelte` owns the pane width, the drag handle (pointer capture, keyboard control, double-click reset) and hiding; during a drag the width is applied at most once per animation frame and saved once on release. A hidden sidebar stays mounted, so search text and filters survive. `SessionSidebar.svelte` hosts the search box, agent chips, the Pinned and Sessions sections, group headers, project drag-to-reorder and the session actions menu. `SidebarSessionRow.svelte` is one session row, `SidebarViewMenu.svelte` the grouping/ordering/filter menu, and `SidebarIcon.svelte` the inline icons.
+- **Grouping logic (`src/lib/sessions.ts`, tests in `sessions.test.ts`):** `organizeSessions` sorts with `compareSessions` and returns groups in display order. A group marked `headless` is listed without a header and cannot be collapsed.
+  - *Updated:* `recentRunCutoff` finds the unlabelled run of most recent sessions (ended at a pause of at least 30 minutes, never spanning a gap over 8 hours, aiming for about five sessions); everything older goes into `calendarBucket` ranges. Ranges always follow the calendar; the chosen ordering applies inside each range. The first range on screen is always `headless`. The first day of the week comes from the locale (`localeWeekStartDay`).
+  - *Project / Agent:* groups are ordered by most recent activity, or by name when the ordering is Name or matches the grouping. The sidebar shows `GROUP_PREVIEW_COUNT` sessions per group until expanded, adds configured projects that have no sessions, and applies the saved `projectOrder`.
+  - *Status:* `isWorkingStatus` splits sessions into Working and Done.
+- **Pinned and search:** pinned sessions are removed from the groups and listed in the Pinned section in the current ordering. A search replaces both sections with one flat list in the current ordering.
+- **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. `moveMenuFocus` provides arrow-key navigation.
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
 

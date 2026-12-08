@@ -1,0 +1,229 @@
+<script lang="ts">
+  import { formatModelBadge, formatRelativeTime, getProjectBadgeInfo } from '../sessions';
+  import type { SessionDensity, SessionSummary } from '../types';
+  import SidebarIcon from './SidebarIcon.svelte';
+
+  interface Props {
+    session: SessionSummary;
+    selected: boolean;
+    busy: boolean;
+    density: SessionDensity;
+    /** Show the agent on the detail line; off when the group header already names it. */
+    showAgent: boolean;
+    /** Show the project on the detail line; off when the group header already names it. */
+    showProject: boolean;
+    renaming: boolean;
+    onSelect: () => void;
+    onPinToggle: () => void;
+    /** Open the session's action menu at a window position. */
+    onOpenMenu: (at: { x: number; y: number }, viaKeyboard: boolean) => void;
+    onCommitRename: (title: string) => void;
+    onCancelRename: () => void;
+  }
+
+  let {
+    session,
+    selected,
+    busy,
+    density,
+    showAgent,
+    showProject,
+    renaming,
+    onSelect,
+    onPinToggle,
+    onOpenMenu,
+    onCommitRename,
+    onCancelRename,
+  }: Props = $props();
+
+  let renameDraft = $state('');
+  let renameSettled = false;
+
+  $effect(() => {
+    if (renaming) {
+      renameDraft = session.title;
+      renameSettled = false;
+    }
+  });
+
+  const modelBadge = $derived(formatModelBadge(session.model));
+  const projectBadge = $derived(getProjectBadgeInfo(session));
+  const comfortable = $derived(density === 'comfortable');
+
+  const tooltip = $derived(
+    [
+      session.title,
+      [
+        session.agentName,
+        projectBadge.label,
+        session.gitBranch,
+        modelBadge,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    ].join('\n'),
+  );
+
+  const statusLabel = $derived.by(() => {
+    switch (session.status) {
+      case 'needs_approval':
+        return 'Needs approval';
+      case 'running':
+        return 'Running';
+      case 'error':
+        return 'Error';
+      default:
+        return null;
+    }
+  });
+
+  function handleClick(e: MouseEvent) {
+    // Shift-click pins or unpins without opening the session.
+    if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      onPinToggle();
+      return;
+    }
+    onSelect();
+  }
+
+  function openMenuFromButton(e: MouseEvent) {
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    // `detail` is 0 when the click came from the keyboard.
+    onOpenMenu({ x: rect.left, y: rect.bottom + 4 }, e.detail === 0);
+  }
+
+  function settleRename(save: boolean) {
+    if (renameSettled) return;
+    renameSettled = true;
+    if (save) onCommitRename(renameDraft);
+    else onCancelRename();
+  }
+</script>
+
+{#snippet lead()}
+  <span class="grid size-3.5 shrink-0 place-items-center">
+    {#if session.archived || session.status === 'archived'}
+      <SidebarIcon name="archive" size={12} class="iris-dim opacity-70" />
+    {:else if session.status === 'needs_approval'}
+      <span class="iris-dot-warn-glow size-1.5 rounded-full" role="status" aria-label={statusLabel}></span>
+    {:else if session.status === 'running'}
+      <span class="iris-dot-accent size-1.5 animate-pulse rounded-full" role="status" aria-label={statusLabel}></span>
+    {:else if session.status === 'error'}
+      <span class="iris-dot-err size-1.5 rounded-full" role="status" aria-label={statusLabel}></span>
+    {:else}
+      <!-- Settled: the dot carries the agent's color. -->
+      <span class="size-1.5 rounded-full" style="background-color: {session.agentColor};"></span>
+    {/if}
+  </span>
+{/snippet}
+
+{#snippet details()}
+  {#if comfortable}
+    <span class="mt-0.5 flex min-w-0 items-center gap-1 text-[10px] leading-[1.35] iris-dim">
+      {#if showAgent}
+        <span
+          class="inline-flex min-w-0 max-w-[45%] shrink-0 items-center gap-1"
+          style="color: {session.agentColor};"
+        >
+          <span class="size-1 shrink-0 rounded-full" style="background-color: {session.agentColor};"></span>
+          <span class="truncate">{session.agentName}</span>
+        </span>
+      {/if}
+      <span class="min-w-0 flex-1 truncate">
+        {#if showProject && session.projectName}
+          <span title={projectBadge.tooltip}>{projectBadge.name}</span>
+        {/if}
+        {#if projectBadge.inferred}
+          <span class="italic" title={projectBadge.tooltip}>
+            {showProject && session.projectName ? '(inferred)' : 'inferred'}
+          </span>
+        {/if}
+        {#if session.gitBranch}
+          <span class="font-mono">
+            {(showProject && session.projectName) || projectBadge.inferred ? '· ' : ''}{session.gitBranch}
+          </span>
+        {/if}
+      </span>
+      {#if modelBadge}
+        <span class="max-w-[50%] shrink-0 truncate font-mono text-[9.5px]">{modelBadge}</span>
+      {/if}
+    </span>
+  {/if}
+{/snippet}
+
+<div
+  class="group/row relative grid grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1.5 {comfortable
+    ? 'min-h-[44px]'
+    : 'min-h-[26px]'} {selected ? 'iris-row-selected' : 'iris-row'} {busy ? 'opacity-50' : ''}"
+  role="presentation"
+  oncontextmenu={(e) => {
+    e.preventDefault();
+    onOpenMenu({ x: e.clientX, y: e.clientY }, false);
+  }}
+>
+  {#if renaming}
+    <div class="flex min-w-0 items-center gap-1.5 py-0.5 pl-2 pr-1.5">
+      {@render lead()}
+      <span class="min-w-0 flex-1">
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          autofocus
+          bind:value={renameDraft}
+          aria-label="Session title"
+          class="iris-input block w-full px-1.5 py-0.5 text-xs"
+          onblur={() => settleRename(true)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') settleRename(true);
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              settleRename(false);
+            }
+          }}
+        />
+        {@render details()}
+      </span>
+    </div>
+  {:else}
+    <button
+      type="button"
+      class="iris-focus-ring flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[inherit] py-0.5 pl-2 pr-1.5 text-left"
+      title={tooltip}
+      aria-current={selected ? 'true' : undefined}
+      onclick={handleClick}
+    >
+      {@render lead()}
+      <span class="min-w-0 flex-1">
+        <span
+          class="block truncate text-[13px] leading-[1.35] {selected
+            ? 'font-medium iris-ink'
+            : 'iris-text'}"
+        >
+          {session.title}
+        </span>
+        {@render details()}
+      </span>
+    </button>
+  {/if}
+
+  <!-- The age and the actions button share one slot: hover or keyboard focus swaps them,
+       so the row's width never changes. -->
+  <div class="relative flex min-w-5 shrink-0 items-center justify-end">
+    <span
+      class="whitespace-nowrap text-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0"
+    >
+      {formatRelativeTime(session.updatedAt)}
+    </span>
+    <button
+      type="button"
+      class="iris-focus-ring iris-wash-hover absolute right-0 grid size-5 place-items-center rounded iris-dim opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100"
+      aria-label="Session actions"
+      aria-haspopup="menu"
+      title="Session actions"
+      onclick={openMenuFromButton}
+    >
+      <SidebarIcon name="kebab" />
+    </button>
+  </div>
+</div>

@@ -81,7 +81,7 @@
   let newSessionPreset = $state<{ agentId?: string; projectPath?: string } | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
 
-  let groupBy = $state<GroupByDial>('project');
+  let groupBy = $state<GroupByDial>('updated');
   let orderBy = $state<OrderByDial>('updated');
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');

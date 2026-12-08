@@ -53,7 +53,7 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
         ],
         projects: [],
         ui: {
-          groupBy: 'project',
+          groupBy: 'updated',
           orderBy: 'updated',
           orderDirection: 'desc',
           density: 'comfortable',

@@ -62,6 +62,17 @@ export function parseCollapsedGroups(raw: unknown): string[] {
   return [...seen].slice(-COLLAPSED_GROUPS_LIMIT);
 }
 
+/** Collapse or expand several groups in one step ("Collapse all"). Returns a new list. */
+export function setCollapsedGroups(
+  collapsed: readonly string[],
+  ids: readonly string[],
+  collapse: boolean,
+): string[] {
+  const target = new Set(ids);
+  const kept = collapsed.filter((item) => !target.has(item));
+  return collapse ? [...kept, ...target].slice(-COLLAPSED_GROUPS_LIMIT) : kept;
+}
+
 /** Collapse an expanded group or expand a collapsed one. Returns a new list. */
 export function toggleCollapsedGroup(collapsed: readonly string[], id: string): string[] {
   if (collapsed.includes(id)) return collapsed.filter((item) => item !== id);

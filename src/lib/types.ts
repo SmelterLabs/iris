@@ -211,6 +211,8 @@ export interface SessionGroup {
   key: string;
   label: string;
   sessions: SessionSummary[];
+  /** The group is listed without a header and cannot be collapsed. */
+  headless?: boolean;
 }
 
 export interface ChatAttachment {
