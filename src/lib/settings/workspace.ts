@@ -1,0 +1,533 @@
+/**
+ * Pure logic for the "Hosts & gateways" and "Agents & projects" settings sections:
+ * form validation, reference checks before a removal, and how results are worded.
+ * No Svelte, DOM or IPC here. The Rust commands repeat every validation and are authoritative;
+ * these checks exist so an error shows next to its field before a round trip.
+ */
+import { normalizePathKey } from '../sessions';
+import type { AgentConfig, HostHealthStatus, ProjectConfig } from '../types';
+
+// --- Types shared with the Rust commands --------------------------------------------------
+
+/** A host as the settings UI sees it. The access token itself is never part of this. */
+export interface HostView {
+  id: string;
+  name: string;
+  baseUrl: string;
+  hermesHome: string | null;
+  gatewayRestartCommand: string | null;
+  gatewayRestartTimeoutSecs: number | null;
+  isLocal: boolean;
+  tokenSet: boolean;
+  /** Set when the token comes from an environment variable and cannot be edited in Iris. */
+  tokenEnvVar: string | null;
+  tokenError: string | null;
+}
+
+export interface WorkspaceSnapshot {
+  hosts: HostView[];
+  agents: AgentConfig[];
+  projects: ProjectConfig[];
+}
+
+export interface HostInput {
+  name: string;
+  baseUrl: string;
+  hermesHome: string | null;
+  gatewayRestartCommand: string | null;
+  gatewayRestartTimeoutSecs: number | null;
+}
+
+export interface AgentInput {
+  name: string;
+  color: string;
+  hostId: string;
+  profile: string | null;
+  defaultProject: string | null;
+}
+
+export interface ProjectInput {
+  name: string;
+  path: string;
+}
+
+export type ConnectionOutcome =
+  | 'invalid_url'
+  | 'unreachable'
+  | 'not_a_gateway'
+  | 'token_rejected'
+  | 'token_required'
+  | 'degraded'
+  | 'healthy';
+
+export interface ConnectionTestResult {
+  outcome: ConnectionOutcome;
+  message: string;
+  latencyMs: number | null;
+  version: string | null;
+  status: string | null;
+  tokenChecked: boolean;
+}
+
+export interface ProfileSuggestions {
+  profiles: string[];
+  source: 'local' | 'none';
+}
+
+/** Messages keyed by form field name. An empty object means the form is valid. */
+export type FieldErrors = Record<string, string>;
+
+export type Tone = 'ok' | 'warn' | 'err' | 'dim';
+
+export const MIN_RESTART_TIMEOUT_SECS = 30;
+export const MAX_RESTART_TIMEOUT_SECS = 3600;
+export const DEFAULT_RESTART_TIMEOUT_SECS = 300;
+const MAX_NAME_CHARS = 60;
+const MAX_PROFILE_CHARS = 64;
+
+// --- Errors from commands -----------------------------------------------------------------
+
+export interface CommandFailure {
+  message: string;
+  fields: FieldErrors;
+}
+
+/** Turn whatever a settings command rejected with into a message plus per-field messages. */
+export function parseCommandError(err: unknown): CommandFailure {
+  if (err && typeof err === 'object') {
+    const obj = err as { message?: unknown; fields?: unknown };
+    const fields: FieldErrors = {};
+    if (Array.isArray(obj.fields)) {
+      for (const item of obj.fields) {
+        const f = item as { field?: unknown; message?: unknown };
+        if (typeof f?.field === 'string' && typeof f?.message === 'string' && !(f.field in fields)) {
+          fields[f.field] = f.message;
+        }
+      }
+    }
+    if (typeof obj.message === 'string' && obj.message.trim()) {
+      return { message: obj.message, fields };
+    }
+  }
+  if (typeof err === 'string' && err.trim()) return { message: err, fields: {} };
+  return { message: 'The change could not be saved.', fields: {} };
+}
+
+// --- Addresses ----------------------------------------------------------------------------
+
+function parseHttpUrl(raw: string): URL | null {
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when the address is a loopback address, so the gateway runs on this computer. */
+export function isLocalBaseUrl(raw: string): boolean {
+  const url = parseHttpUrl(raw);
+  if (!url) return false;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+}
+
+/** Error message for a gateway address, or null when it is usable. */
+export function validateBaseUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Enter the gateway address, for example http://127.0.0.1:8642.';
+  const url = parseHttpUrl(trimmed);
+  if (!url) return 'Enter a full address that starts with http:// or https://.';
+  if (!url.hostname) return 'The address is missing a host name.';
+  if (url.username || url.password) {
+    return 'Do not put a user name or password in the address. Use the access token instead.';
+  }
+  if (url.search || url.hash) return 'The address cannot contain a query string or fragment.';
+  return null;
+}
+
+/**
+ * Warning (not an error) for an address that would send the access token unencrypted over a
+ * network. Loopback addresses are fine over plain http.
+ */
+export function baseUrlWarning(raw: string): string | null {
+  const url = parseHttpUrl(raw);
+  if (!url || url.protocol !== 'http:' || isLocalBaseUrl(raw)) return null;
+  return 'This address uses plain http, so the access token and your chats travel unencrypted. Use https, or only use it on a network you trust.';
+}
+
+function trimmedBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '').toLowerCase();
+}
+
+// --- Hosts --------------------------------------------------------------------------------
+
+export interface HostForm {
+  name: string;
+  baseUrl: string;
+  hermesHome: string;
+  gatewayRestartCommand: string;
+  /** Kept as text so an empty field means "use the default". */
+  gatewayRestartTimeoutSecs: string;
+}
+
+export function emptyHostForm(): HostForm {
+  return {
+    name: '',
+    baseUrl: '',
+    hermesHome: '',
+    gatewayRestartCommand: '',
+    gatewayRestartTimeoutSecs: '',
+  };
+}
+
+export function hostFormFrom(host: HostView): HostForm {
+  return {
+    name: host.name,
+    baseUrl: host.baseUrl,
+    hermesHome: host.hermesHome ?? '',
+    gatewayRestartCommand: host.gatewayRestartCommand ?? '',
+    gatewayRestartTimeoutSecs:
+      host.gatewayRestartTimeoutSecs == null ? '' : String(host.gatewayRestartTimeoutSecs),
+  };
+}
+
+/**
+ * The Hermes home, restart command and restart timeout only mean something for a gateway on
+ * this computer. They are also shown when already filled in, so they can always be seen and
+ * cleared.
+ */
+export function showsLocalHostFields(form: HostForm): boolean {
+  return (
+    isLocalBaseUrl(form.baseUrl) ||
+    Boolean(
+      form.hermesHome.trim() ||
+        form.gatewayRestartCommand.trim() ||
+        form.gatewayRestartTimeoutSecs.trim(),
+    )
+  );
+}
+
+function validateName(raw: string): string | null {
+  const name = raw.trim();
+  if (!name) return 'Enter a name.';
+  if ([...name].length > MAX_NAME_CHARS) return `Use a name of at most ${MAX_NAME_CHARS} characters.`;
+  return null;
+}
+
+function parseTimeout(raw: string): { value: number | null; error: string | null } {
+  const text = raw.trim();
+  if (!text) return { value: null, error: null };
+  const value = Number(text);
+  if (
+    !/^\d+$/.test(text) ||
+    value < MIN_RESTART_TIMEOUT_SECS ||
+    value > MAX_RESTART_TIMEOUT_SECS
+  ) {
+    return {
+      value: null,
+      error: `Enter a time between ${MIN_RESTART_TIMEOUT_SECS} and ${MAX_RESTART_TIMEOUT_SECS} seconds, or leave it empty for the default.`,
+    };
+  }
+  return { value, error: null };
+}
+
+export function validateHostForm(
+  form: HostForm,
+  hosts: readonly Pick<HostView, 'id' | 'name' | 'baseUrl'>[],
+  editingId: string | null,
+): FieldErrors {
+  const errors: FieldErrors = {};
+  const others = hosts.filter((h) => h.id !== editingId);
+
+  const nameError = validateName(form.name);
+  if (nameError) errors.name = nameError;
+  else if (others.some((h) => h.name.trim().toLowerCase() === form.name.trim().toLowerCase())) {
+    errors.name = 'Another host already uses this name.';
+  }
+
+  const urlError = validateBaseUrl(form.baseUrl);
+  if (urlError) errors.baseUrl = urlError;
+  else if (others.some((h) => trimmedBaseUrl(h.baseUrl) === trimmedBaseUrl(form.baseUrl))) {
+    errors.baseUrl = 'Another host already uses this address.';
+  }
+
+  const timeout = parseTimeout(form.gatewayRestartTimeoutSecs);
+  if (timeout.error) errors.gatewayRestartTimeoutSecs = timeout.error;
+  return errors;
+}
+
+function orNull(raw: string): string | null {
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
+}
+
+export function toHostInput(form: HostForm): HostInput {
+  return {
+    name: form.name.trim(),
+    baseUrl: form.baseUrl.trim(),
+    hermesHome: orNull(form.hermesHome),
+    gatewayRestartCommand: orNull(form.gatewayRestartCommand),
+    gatewayRestartTimeoutSecs: parseTimeout(form.gatewayRestartTimeoutSecs).value,
+  };
+}
+
+export function agentsOnHost(agents: readonly AgentConfig[], hostId: string): AgentConfig[] {
+  return agents.filter((a) => a.hostId === hostId);
+}
+
+function profileKey(profile: string | null | undefined): string {
+  return profile?.trim() ?? '';
+}
+
+/**
+ * Why the agents of `fromHostId` cannot simply be moved to `toHostId`: an agent there already
+ * uses the same profile. Null when the move is fine.
+ */
+export function reassignConflict(
+  agents: readonly AgentConfig[],
+  fromHostId: string,
+  toHostId: string,
+): string | null {
+  for (const moving of agentsOnHost(agents, fromHostId)) {
+    const clash = agents.find(
+      (a) => a.hostId === toHostId && profileKey(a.profile) === profileKey(moving.profile),
+    );
+    if (clash) {
+      return `Agent "${moving.name}" would use the same profile there as agent "${clash.name}". Change or remove one of them first.`;
+    }
+  }
+  return null;
+}
+
+/** One-line live status for a host row. */
+export function describeHostHealth(health: HostHealthStatus | undefined): {
+  tone: Tone;
+  label: string;
+  detail: string;
+} {
+  if (!health) return { tone: 'dim', label: 'Checking…', detail: '' };
+  if (!health.online) {
+    return { tone: 'err', label: 'Offline', detail: health.error ?? '' };
+  }
+  const version = health.version ? `v${health.version}` : '';
+  const facts = [`${health.latencyMs} ms`, version].filter(Boolean).join(' · ');
+  if (health.status === 'auth_error') {
+    return { tone: 'warn', label: 'Token rejected', detail: facts };
+  }
+  if (health.status === 'ok') return { tone: 'ok', label: 'Online', detail: facts };
+  return {
+    tone: 'warn',
+    label: `Online, ${health.status}`,
+    detail: [facts, health.error ?? ''].filter(Boolean).join(' · '),
+  };
+}
+
+/** Heading and tone for a connection test result; the result's own message gives the detail. */
+export function describeConnectionTest(result: ConnectionTestResult): { tone: Tone; title: string } {
+  switch (result.outcome) {
+    case 'healthy':
+      return { tone: 'ok', title: result.tokenChecked ? 'Healthy' : 'Reachable' };
+    case 'degraded':
+      return { tone: 'warn', title: 'Reachable, with a problem' };
+    case 'token_required':
+      return { tone: 'warn', title: 'Reachable, token needed' };
+    case 'token_rejected':
+      return { tone: 'err', title: 'Reachable, token rejected' };
+    case 'not_a_gateway':
+      return { tone: 'err', title: 'Not a Hermes gateway' };
+    case 'invalid_url':
+      return { tone: 'err', title: 'Address not valid' };
+    case 'unreachable':
+    default:
+      return { tone: 'err', title: 'Unreachable' };
+  }
+}
+
+// --- Agents -------------------------------------------------------------------------------
+
+/**
+ * Agent colors offered by the picker. These are the accent and status hues of the Iris theme
+ * (`src/theme/dusk.css`) plus the color new agents get by default.
+ */
+export const AGENT_COLOR_PALETTE: readonly { value: string; label: string }[] = [
+  { value: '#9080f8', label: 'Violet' },
+  { value: '#6366f1', label: 'Indigo' },
+  { value: '#6f9bff', label: 'Blue' },
+  { value: '#8ce5f2', label: 'Cyan' },
+  { value: '#5fd39a', label: 'Green' },
+  { value: '#ebb565', label: 'Amber' },
+  { value: '#f2738c', label: 'Rose' },
+  { value: '#c4baff', label: 'Lavender' },
+];
+
+export const DEFAULT_AGENT_COLOR = '#6366f1';
+
+/** `#rrggbb` in lower case for `#rgb` or `#rrggbb` input; null for anything else. */
+export function normalizeHexColor(raw: string): string | null {
+  const hex = raw.trim().replace(/^#/, '');
+  if (raw.trim()[0] !== '#' || !/^[0-9a-fA-F]+$/.test(hex)) return null;
+  if (hex.length === 6) return `#${hex.toLowerCase()}`;
+  if (hex.length === 3) {
+    return `#${[...hex].map((c) => c + c).join('').toLowerCase()}`;
+  }
+  return null;
+}
+
+export function isPaletteColor(raw: string): boolean {
+  const color = normalizeHexColor(raw);
+  return color !== null && AGENT_COLOR_PALETTE.some((c) => c.value === color);
+}
+
+/** First palette color no agent uses yet, so a new agent is easy to tell apart. */
+export function suggestAgentColor(agents: readonly Pick<AgentConfig, 'color'>[]): string {
+  const used = new Set(agents.map((a) => normalizeHexColor(a.color)));
+  return AGENT_COLOR_PALETTE.find((c) => !used.has(c.value))?.value ?? DEFAULT_AGENT_COLOR;
+}
+
+export interface AgentForm {
+  name: string;
+  color: string;
+  hostId: string;
+  profile: string;
+  defaultProject: string;
+}
+
+export function agentFormFrom(agent: AgentConfig): AgentForm {
+  return {
+    name: agent.name,
+    color: normalizeHexColor(agent.color) ?? agent.color,
+    hostId: agent.hostId,
+    profile: agent.profile ?? '',
+    defaultProject: agent.defaultProject ?? '',
+  };
+}
+
+export function validateAgentForm(
+  form: AgentForm,
+  agents: readonly AgentConfig[],
+  hosts: readonly Pick<HostView, 'id'>[],
+  editingId: string | null,
+): FieldErrors {
+  const errors: FieldErrors = {};
+  const nameError = validateName(form.name);
+  if (nameError) errors.name = nameError;
+
+  if (!normalizeHexColor(form.color)) {
+    errors.color = 'Enter a color as a hex value such as #6366f1.';
+  }
+
+  const hostExists = hosts.some((h) => h.id === form.hostId);
+  if (!hostExists) errors.hostId = 'Choose a host for this agent.';
+
+  const profile = form.profile.trim();
+  if (profile && (profile.length > MAX_PROFILE_CHARS || !/^[A-Za-z0-9._-]+$/.test(profile))) {
+    errors.profile =
+      'A profile name can contain letters, digits, hyphens, underscores and dots only.';
+  } else if (hostExists) {
+    const clash = agents.find(
+      (a) => a.id !== editingId && a.hostId === form.hostId && profileKey(a.profile) === profile,
+    );
+    if (clash) errors.profile = `Agent "${clash.name}" already uses this host and profile.`;
+  }
+  return errors;
+}
+
+export function toAgentInput(form: AgentForm): AgentInput {
+  return {
+    name: form.name.trim(),
+    color: normalizeHexColor(form.color) ?? form.color.trim(),
+    hostId: form.hostId,
+    profile: orNull(form.profile),
+    defaultProject: orNull(form.defaultProject),
+  };
+}
+
+/**
+ * Profile names to offer for an agent on `hostId`: the ones the host reported plus the ones
+ * other agents on that host already name, without duplicates, sorted.
+ */
+export function profileChoices(
+  suggested: readonly string[],
+  agents: readonly AgentConfig[],
+  hostId: string,
+): string[] {
+  const seen = new Map<string, string>();
+  const add = (name: string | null | undefined) => {
+    const trimmed = name?.trim();
+    if (trimmed && !seen.has(trimmed.toLowerCase())) seen.set(trimmed.toLowerCase(), trimmed);
+  };
+  suggested.forEach(add);
+  agentsOnHost(agents, hostId).forEach((a) => add(a.profile));
+  return [...seen.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+/** Id of the configured project whose folder is exactly this path, if any. */
+export function projectIdForPath(
+  path: string | null | undefined,
+  projects: readonly ProjectConfig[],
+): string | null {
+  const key = path?.trim() ? normalizePathKey(path) : '';
+  if (!key) return null;
+  return projects.find((p) => normalizePathKey(p.path) === key)?.id ?? null;
+}
+
+// --- Projects -----------------------------------------------------------------------------
+
+export interface ProjectForm {
+  name: string;
+  path: string;
+}
+
+function folderBasename(path: string): string {
+  const parts = path.trim().replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts[parts.length - 1] ?? '';
+}
+
+/** The name a project gets: the one typed, or the folder's own name when left empty. */
+export function effectiveProjectName(form: ProjectForm): string {
+  return form.name.trim() || folderBasename(form.path);
+}
+
+export function validateProjectForm(
+  form: ProjectForm,
+  projects: readonly ProjectConfig[],
+  editingId: string | null,
+): FieldErrors {
+  const errors: FieldErrors = {};
+  const others = projects.filter((p) => p.id !== editingId);
+  const path = form.path.trim();
+
+  if (!path) {
+    errors.path = 'Enter the project folder as it is on the gateway host.';
+  } else {
+    const clash = others.find((p) => normalizePathKey(p.path) === normalizePathKey(path));
+    if (clash) errors.path = `Project "${clash.name}" already uses this folder.`;
+  }
+
+  const name = effectiveProjectName(form);
+  const nameError = validateName(name);
+  if (nameError) errors.name = nameError;
+  else if (others.some((p) => p.name.trim().toLowerCase() === name.toLowerCase())) {
+    errors.name = 'Another project already uses this name.';
+  }
+  return errors;
+}
+
+export function toProjectInput(form: ProjectForm): ProjectInput {
+  return { name: form.name.trim(), path: form.path.trim() };
+}
+
+/** Agents whose default project is exactly this project's folder. */
+export function agentsUsingProject(
+  agents: readonly AgentConfig[],
+  project: Pick<ProjectConfig, 'path'>,
+): AgentConfig[] {
+  const key = normalizePathKey(project.path);
+  return agents.filter((a) => a.defaultProject?.trim() && normalizePathKey(a.defaultProject) === key);
+}
+
+/** "1 agent" / "3 agents". */
+export function countLabel(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}

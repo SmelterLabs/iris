@@ -1,5 +1,6 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -266,6 +267,50 @@ impl IrisConfig {
     }
 }
 
+/// Copy fields that this version of Iris does not know about from the file already on disk
+/// into the value about to be written, so saving never drops them (for example settings written
+/// by a newer version).
+///
+/// Only the fixed-shape parts of the file are merged: the top level, `ui`, `accountSwitcher`,
+/// and the entries of `hosts`, `agents` and `projects` (matched by `id`). Values inside those are
+/// never merged, so a field that holds a free-form map can still have keys removed. Every field
+/// Iris knows is always serialized, so a key missing from `next` is an unknown one.
+fn keep_unknown_fields(next: &mut Value, existing: &Value) {
+    fn copy_missing_keys(next: &mut Value, existing: &Value) {
+        if let (Value::Object(next_map), Value::Object(existing_map)) = (next, existing) {
+            for (key, old) in existing_map {
+                if !next_map.contains_key(key) {
+                    next_map.insert(key.clone(), old.clone());
+                }
+            }
+        }
+    }
+
+    copy_missing_keys(next, existing);
+    for section in ["ui", "accountSwitcher"] {
+        if let (Some(new), Some(old)) = (next.get_mut(section), existing.get(section)) {
+            copy_missing_keys(new, old);
+        }
+    }
+    for list in ["hosts", "agents", "projects"] {
+        let (Some(Value::Array(items)), Some(Value::Array(old_items))) =
+            (next.get_mut(list), existing.get(list))
+        else {
+            continue;
+        };
+        for item in items.iter_mut() {
+            let id = item.get("id").and_then(Value::as_str).map(str::to_owned);
+            if let Some(old) = old_items
+                .iter()
+                .find(|o| id.is_some() && o.get("id").and_then(Value::as_str) == id.as_deref())
+            {
+                copy_missing_keys(item, old);
+            }
+        }
+    }
+}
+
+/// Write the configuration atomically (temp file, then rename), keeping unknown fields.
 pub fn save_config(path: &Path, cfg: &IrisConfig) -> Result<(), ConfigError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
@@ -273,7 +318,16 @@ pub fn save_config(path: &Path, cfg: &IrisConfig) -> Result<(), ConfigError> {
             source,
         })?;
     }
-    let body = serde_json::to_string_pretty(cfg).expect("config serializes");
+    // serde_json keeps insertion order (`preserve_order`), so known fields stay in the documented
+    // order and unknown ones follow them.
+    let mut value = serde_json::to_value(cfg).expect("config serializes");
+    if let Some(existing) = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
+    {
+        keep_unknown_fields(&mut value, &existing);
+    }
+    let body = serde_json::to_string_pretty(&value).expect("config serializes");
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, &body).map_err(|source| ConfigError::Write {
         path: tmp.clone(),
@@ -285,7 +339,21 @@ pub fn save_config(path: &Path, cfg: &IrisConfig) -> Result<(), ConfigError> {
     })
 }
 
+/// Environment variable naming a config file to use instead of the platform default. Meant for
+/// development and testing, so a test window never edits your real hosts and agents.
+pub const CONFIG_PATH_ENV: &str = "IRIS_CONFIG_PATH";
+
+fn config_path_override(value: Option<String>) -> Option<PathBuf> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 pub fn default_config_path() -> Result<PathBuf, ConfigError> {
+    if let Some(path) = config_path_override(std::env::var(CONFIG_PATH_ENV).ok()) {
+        return Ok(path);
+    }
     let dirs = ProjectDirs::from("dev", "iris", "Iris").ok_or(ConfigError::NoConfigDir)?;
     Ok(dirs.config_dir().join("config.json"))
 }
@@ -597,6 +665,79 @@ mod tests {
         assert!(raw.contains("\"chatWidth\": \"wide\""));
         let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui, cfg.ui);
+    }
+
+    #[test]
+    fn config_path_override_ignores_empty_values() {
+        assert_eq!(config_path_override(None), None);
+        assert_eq!(config_path_override(Some("   ".to_string())), None);
+        assert_eq!(
+            config_path_override(Some(" /workspace/scratch/config.json ".to_string())),
+            Some(PathBuf::from("/workspace/scratch/config.json"))
+        );
+    }
+
+    #[test]
+    fn saving_without_unknown_fields_keeps_the_struct_field_order() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let cfg = IrisConfig::default();
+        save_config(&path, &cfg).expect("first save");
+        save_config(&path, &cfg).expect("second save over an existing file");
+        let raw = fs::read_to_string(&path).expect("read");
+        assert_eq!(raw, serde_json::to_string_pretty(&cfg).expect("serialize"));
+        assert!(raw.find("\"version\"").unwrap() < raw.find("\"hosts\"").unwrap());
+    }
+
+    #[test]
+    fn saving_keeps_fields_this_version_does_not_know() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "version": 1,
+                "futureSection": { "enabled": true },
+                "hosts": [
+                    { "id": "host-local", "name": "Host Local", "baseUrl": "http://127.0.0.1:8642",
+                      "secretRef": "iris:host:host-local", "futureHostField": 7 },
+                    { "id": "host-gone", "name": "Host Gone", "baseUrl": "http://127.0.0.1:9000",
+                      "secretRef": "iris:host:host-gone", "futureHostField": 9 }
+                ],
+                "agents": [],
+                "projects": [],
+                "ui": { "groupBy": "agent", "orderBy": "updated", "orderDirection": "desc",
+                        "density": "compact", "futureUiField": "kept",
+                        "projectOrder": ["demo-app"] }
+            }"#,
+        )
+        .expect("write config");
+
+        let mut cfg = load_or_init_config(&path).expect("load config");
+        cfg.hosts[0].name = "Renamed".to_string();
+        cfg.hosts.remove(1);
+        cfg.ui.project_order.clear();
+        save_config(&path, &cfg).expect("save config");
+
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(saved["futureSection"]["enabled"], Value::Bool(true));
+        assert_eq!(saved["ui"]["futureUiField"], "kept");
+        assert_eq!(saved["ui"]["groupBy"], "agent");
+        assert_eq!(saved["ui"]["projectOrder"], serde_json::json!([]), "known values are replaced");
+        let hosts = saved["hosts"].as_array().expect("hosts");
+        assert_eq!(hosts.len(), 1, "a removed entry is not brought back");
+        assert_eq!(hosts[0]["name"], "Renamed");
+        assert_eq!(hosts[0]["futureHostField"], 7);
+        assert_eq!(load_or_init_config(&path).expect("reload"), cfg);
+
+        // Known fields keep their documented order; unknown ones come after them.
+        let raw = fs::read_to_string(&path).expect("read");
+        let at = |key: &str| raw.find(&format!("\"{key}\"")).expect(key);
+        assert!(at("version") < at("hosts"));
+        assert!(at("hosts") < at("agents"));
+        assert!(at("ui") < at("futureSection"));
+        assert!(at("baseUrl") < at("futureHostField"));
     }
 
     #[test]
