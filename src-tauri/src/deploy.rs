@@ -114,12 +114,21 @@ struct DeployRuntimeState {
 pub struct DeployManager {
     stamps: BuildStamps,
     process_started_at: SystemTime,
+    /// Modification time of this process's own executable image, captured at startup.
+    /// It must not be re-read later: once a rebuild moves the running executable aside,
+    /// the original path names the freshly built binary instead of the running one.
+    running_exe_mtime: Option<SystemTime>,
     runtime: Mutex<DeployRuntimeState>,
 }
 
 impl Default for DeployManager {
     fn default() -> Self {
-        Self::new(BuildStamps::compiled())
+        let mgr = Self::new(BuildStamps::compiled());
+        // Best-effort: remove executables that earlier in-app rebuilds moved aside.
+        if let Some(repo_dir) = mgr.effective_repo_dir() {
+            cleanup_stale_aside_binaries(&release_binary_path(&repo_dir));
+        }
+        mgr
     }
 }
 
@@ -128,6 +137,10 @@ impl DeployManager {
         Self {
             stamps,
             process_started_at: SystemTime::now(),
+            running_exe_mtime: std::env::current_exe()
+                .ok()
+                .and_then(|p| fs::metadata(p).ok())
+                .and_then(|m| m.modified().ok()),
             runtime: Mutex::new(DeployRuntimeState::default()),
         }
     }
@@ -157,7 +170,8 @@ impl DeployManager {
     ) -> DeployStatus {
         let stamps = self.stamps.clone();
         let repo_dir = self.effective_repo_dir();
-        let started_at = self.process_started_at;
+        // Baseline for "newer binary on disk": the running image's own mtime when known.
+        let binary_baseline = self.running_exe_mtime.unwrap_or(self.process_started_at);
         let local_host = find_local_host(cfg).cloned();
 
         // Check local gateway health (only if a local host is configured).
@@ -198,7 +212,7 @@ impl DeployManager {
                     return (RepoShas::default(), false, false);
                 };
                 let shas = read_repo_shas(dir);
-                let newer_bin = is_release_binary_newer(dir, started_at);
+                let newer_bin = is_release_binary_newer(dir, binary_baseline);
                 let plugin_diff = hermes_home
                     .as_deref()
                     .map(|home| installed_plugin_differs_from_repo(dir, home))
@@ -324,7 +338,8 @@ impl DeployManager {
         let mgr = Arc::clone(self);
         tokio::spawn(async move {
             let build_dir = repo_dir.clone();
-            let build_res = tokio::task::spawn_blocking(move || run_tauri_build(&build_dir)).await;
+            let build_res =
+                tokio::task::spawn_blocking(move || rebuild_release_binary(&build_dir)).await;
 
             match build_res {
                 Ok(Ok(())) => {
@@ -638,7 +653,9 @@ pub fn release_binary_path(repo_dir: &Path) -> PathBuf {
         .join(bin_name)
 }
 
-fn is_release_binary_newer(repo_dir: &Path, process_started_at: SystemTime) -> bool {
+/// Whether the release binary on disk is newer than `baseline` (the running executable's
+/// mtime captured at startup, or the process start time when that is unavailable).
+fn is_release_binary_newer(repo_dir: &Path, baseline: SystemTime) -> bool {
     let release_bin = release_binary_path(repo_dir);
     let Ok(release_meta) = fs::metadata(&release_bin) else {
         return false;
@@ -646,13 +663,6 @@ fn is_release_binary_newer(repo_dir: &Path, process_started_at: SystemTime) -> b
     let Ok(release_mtime) = release_meta.modified() else {
         return false;
     };
-
-    // Compare against the running executable's mtime when available; fall back to process_started_at.
-    let baseline = std::env::current_exe()
-        .ok()
-        .and_then(|p| fs::metadata(p).ok())
-        .and_then(|m| m.modified().ok())
-        .unwrap_or(process_started_at);
 
     // Require a 2-second lead so clock granularity or self-startup never false-triggers.
     release_mtime
@@ -737,6 +747,165 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
         copied += 1;
     }
     Ok(copied)
+}
+
+/// Whether two paths name the same existing file. Both are canonicalized, and the
+/// comparison ignores case on Windows. Returns `false` when either cannot be resolved.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (fs::canonicalize(a), fs::canonicalize(b)) else {
+        return false;
+    };
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+/// Prefix (`iris.old-`) and suffix (`.exe` or empty) of moved-aside copies of `release_bin`.
+fn aside_name_parts(release_bin: &Path) -> (String, String) {
+    let stem = release_bin
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("iris");
+    let suffix = release_bin
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|ext| format!(".{ext}"))
+        .unwrap_or_default();
+    (format!("{stem}.old-"), suffix)
+}
+
+/// Sibling path a running release binary is moved to, e.g. `iris.old-<tag>.exe`.
+fn aside_binary_path(release_bin: &Path, tag: &str) -> PathBuf {
+    let (prefix, suffix) = aside_name_parts(release_bin);
+    release_bin.with_file_name(format!("{prefix}{tag}{suffix}"))
+}
+
+fn is_aside_binary_name(file_name: &str, release_bin: &Path) -> bool {
+    let (prefix, suffix) = aside_name_parts(release_bin);
+    file_name
+        .strip_prefix(prefix.as_str())
+        .and_then(|rest| rest.strip_suffix(suffix.as_str()))
+        .is_some_and(|tag| !tag.is_empty())
+}
+
+/// Best-effort removal of moved-aside binaries left next to `release_bin` by earlier
+/// rebuilds. Errors are ignored: an old instance that is still running holds its file.
+/// Returns the number of files removed.
+fn cleanup_stale_aside_binaries(release_bin: &Path) -> usize {
+    let Some(dir) = release_bin.parent() else {
+        return 0;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_aside = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| is_aside_binary_name(name, release_bin));
+        if is_aside && path.is_file() && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// A running release binary that was renamed out of the build's way. Unless `keep_aside`
+/// is called, dropping it renames the file back, provided no new binary took its place.
+struct AsideBinary {
+    release_bin: PathBuf,
+    aside: PathBuf,
+    restore_on_drop: bool,
+}
+
+impl AsideBinary {
+    fn keep_aside(mut self) {
+        self.restore_on_drop = false;
+    }
+}
+
+impl Drop for AsideBinary {
+    fn drop(&mut self) {
+        if self.restore_on_drop && !self.release_bin.exists() {
+            let _ = fs::rename(&self.aside, &self.release_bin);
+        }
+    }
+}
+
+/// If `running_exe` is the release binary itself, rename it to a sibling so the build can
+/// write a fresh one. The OS refuses to delete or overwrite a running executable on
+/// Windows but allows renaming it within the same volume. Returns `None` when the running
+/// executable is some other file and nothing needs to move.
+fn move_running_binary_aside(
+    release_bin: &Path,
+    running_exe: Option<&Path>,
+    tag: &str,
+) -> Result<Option<AsideBinary>, String> {
+    let Some(running_exe) = running_exe else {
+        return Ok(None);
+    };
+    if !is_same_file(running_exe, release_bin) {
+        return Ok(None);
+    }
+    let aside = aside_binary_path(release_bin, tag);
+    fs::rename(release_bin, &aside).map_err(|e| {
+        format!(
+            "Cannot rebuild while Iris is running from {}: moving the running executable aside to {} failed ({e}). \
+             Close any other Iris window or program using that file and try again, \
+             or quit Iris and run `pnpm run tauri build --no-bundle` from the checkout.",
+            release_bin.display(),
+            aside.display()
+        )
+    })?;
+    Ok(Some(AsideBinary {
+        release_bin: release_bin.to_path_buf(),
+        aside,
+        restore_on_drop: true,
+    }))
+}
+
+/// Run `build` with the running release binary (if that is what `running_exe` is) moved
+/// aside. On success with a new binary in place, the old one stays aside for later
+/// cleanup. On any failure it is renamed back so the checkout stays launchable, and the
+/// build's own error is returned.
+fn build_with_running_binary_aside(
+    release_bin: &Path,
+    running_exe: Option<&Path>,
+    tag: &str,
+    build: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    cleanup_stale_aside_binaries(release_bin);
+    let aside = move_running_binary_aside(release_bin, running_exe, tag)?;
+    build()?;
+    if !release_bin.is_file() {
+        return Err(format!(
+            "Build succeeded, but compiled binary was not found at {}",
+            release_bin.display()
+        ));
+    }
+    if let Some(aside) = aside {
+        aside.keep_aside();
+    }
+    Ok(())
+}
+
+/// Full in-app rebuild: `pnpm run tauri build --no-bundle`, safe to run from the release
+/// binary it replaces.
+fn rebuild_release_binary(repo_dir: &Path) -> Result<(), String> {
+    let release_bin = release_binary_path(repo_dir);
+    let running_exe = std::env::current_exe().ok();
+    let secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let tag = format!("{}-{secs}", std::process::id());
+    build_with_running_binary_aside(&release_bin, running_exe.as_deref(), &tag, || {
+        run_tauri_build(repo_dir)
+    })
 }
 
 fn run_tauri_build(repo_dir: &Path) -> Result<(), String> {
@@ -1036,5 +1205,193 @@ mod tests {
         let count = sync_plugin_dir(&src, &dst).expect("sync plugin");
         assert_eq!(count, 2);
         assert!(!installed_plugin_differs_from_repo(&repo, &home));
+    }
+
+    /// Creates `<tmp>/release/<binary name>` and returns its path.
+    fn fake_release_binary(root: &Path) -> PathBuf {
+        let release_dir = root.join("release");
+        fs::create_dir_all(&release_dir).unwrap();
+        let name = if cfg!(windows) { "iris.exe" } else { "iris" };
+        let bin = release_dir.join(name);
+        fs::write(&bin, "old build").unwrap();
+        bin
+    }
+
+    #[test]
+    fn same_file_detection_normalizes_paths() {
+        let dir = tempdir().expect("tempdir");
+        let bin = fake_release_binary(dir.path());
+        let other = dir.path().join("release").join("other-binary");
+        fs::write(&other, "x").unwrap();
+
+        assert!(is_same_file(&bin, &bin));
+        let indirect = dir
+            .path()
+            .join("release")
+            .join("..")
+            .join("release")
+            .join(bin.file_name().unwrap());
+        assert!(is_same_file(&bin, &indirect));
+        assert!(!is_same_file(&bin, &other));
+        assert!(!is_same_file(&bin, &dir.path().join("release").join("missing")));
+
+        #[cfg(windows)]
+        assert!(is_same_file(&bin, &dir.path().join("RELEASE").join("IRIS.EXE")));
+    }
+
+    #[test]
+    fn aside_names_round_trip_and_reject_unrelated_files() {
+        let exe = Path::new("release").join("iris.exe");
+        let aside = aside_binary_path(&exe, "1234-5678");
+        assert_eq!(aside, Path::new("release").join("iris.old-1234-5678.exe"));
+        assert!(is_aside_binary_name("iris.old-1234-5678.exe", &exe));
+        assert!(!is_aside_binary_name("iris.exe", &exe));
+        assert!(!is_aside_binary_name("iris.old-.exe", &exe));
+        assert!(!is_aside_binary_name("iris.old-1234.pdb", &exe));
+        assert!(!is_aside_binary_name("other.old-1234.exe", &exe));
+
+        let unix = Path::new("release").join("iris");
+        assert_eq!(
+            aside_binary_path(&unix, "42"),
+            Path::new("release").join("iris.old-42")
+        );
+        assert!(is_aside_binary_name("iris.old-42", &unix));
+        assert!(!is_aside_binary_name("iris", &unix));
+    }
+
+    #[test]
+    fn failed_build_restores_the_moved_binary_and_keeps_the_build_error() {
+        let dir = tempdir().expect("tempdir");
+        let bin = fake_release_binary(dir.path());
+        let aside = aside_binary_path(&bin, "t1");
+
+        let result = build_with_running_binary_aside(&bin, Some(&bin), "t1", || {
+            assert!(!bin.exists(), "binary must be out of the build's way");
+            assert!(aside.is_file());
+            Err("Build failed: compile error".to_string())
+        });
+
+        assert_eq!(result.unwrap_err(), "Build failed: compile error");
+        assert_eq!(fs::read_to_string(&bin).unwrap(), "old build");
+        assert!(!aside.exists());
+    }
+
+    #[test]
+    fn build_that_produces_no_binary_restores_the_moved_one() {
+        let dir = tempdir().expect("tempdir");
+        let bin = fake_release_binary(dir.path());
+
+        let result = build_with_running_binary_aside(&bin, Some(&bin), "t1", || Ok(()));
+
+        assert!(result.unwrap_err().contains("was not found"));
+        assert_eq!(fs::read_to_string(&bin).unwrap(), "old build");
+        assert!(!aside_binary_path(&bin, "t1").exists());
+    }
+
+    #[test]
+    fn failed_build_does_not_clobber_a_newly_produced_binary() {
+        let dir = tempdir().expect("tempdir");
+        let bin = fake_release_binary(dir.path());
+
+        let result = build_with_running_binary_aside(&bin, Some(&bin), "t1", || {
+            fs::write(&bin, "new build").unwrap();
+            Err("Build failed: late step".to_string())
+        });
+
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&bin).unwrap(), "new build");
+        assert!(aside_binary_path(&bin, "t1").is_file());
+    }
+
+    #[test]
+    fn successful_build_leaves_new_binary_and_next_build_cleans_the_old_one() {
+        let dir = tempdir().expect("tempdir");
+        let bin = fake_release_binary(dir.path());
+        let aside = aside_binary_path(&bin, "t1");
+
+        build_with_running_binary_aside(&bin, Some(&bin), "t1", || {
+            fs::write(&bin, "new build").map_err(|e| e.to_string())
+        })
+        .expect("build");
+        assert_eq!(fs::read_to_string(&bin).unwrap(), "new build");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "old build");
+
+        // A later rebuild from some other executable moves nothing and sweeps the leftover.
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, "x").unwrap();
+        build_with_running_binary_aside(&bin, Some(&elsewhere), "t2", || {
+            assert!(bin.is_file(), "binary must stay when it is not the running one");
+            Ok(())
+        })
+        .expect("build");
+        assert!(!aside.exists());
+        assert!(!aside_binary_path(&bin, "t2").exists());
+    }
+
+    #[test]
+    fn rename_failure_is_reported_without_running_the_build() {
+        let dir = tempdir().expect("tempdir");
+        let bin = fake_release_binary(dir.path());
+        // A non-empty directory at the aside path makes the rename fail on every platform.
+        let blocker = aside_binary_path(&bin, "t1");
+        fs::create_dir_all(blocker.join("occupied")).unwrap();
+
+        let mut build_ran = false;
+        let result = build_with_running_binary_aside(&bin, Some(&bin), "t1", || {
+            build_ran = true;
+            Ok(())
+        });
+
+        let err = result.unwrap_err();
+        assert!(err.contains("moving the running executable aside"), "{err}");
+        assert!(!build_ran);
+        assert_eq!(fs::read_to_string(&bin).unwrap(), "old build");
+    }
+
+    #[test]
+    fn cleanup_removes_only_stale_aside_binaries() {
+        let dir = tempdir().expect("tempdir");
+        let bin = fake_release_binary(dir.path());
+        let release_dir = bin.parent().unwrap();
+        let stale_a = aside_binary_path(&bin, "100-1");
+        let stale_b = aside_binary_path(&bin, "200-2");
+        let unrelated = release_dir.join("iris.d");
+        let aside_dir = aside_binary_path(&bin, "300-3");
+        fs::write(&stale_a, "a").unwrap();
+        fs::write(&stale_b, "b").unwrap();
+        fs::write(&unrelated, "d").unwrap();
+        fs::create_dir_all(&aside_dir).unwrap();
+
+        assert_eq!(cleanup_stale_aside_binaries(&bin), 2);
+        assert!(!stale_a.exists());
+        assert!(!stale_b.exists());
+        assert!(bin.is_file());
+        assert!(unrelated.is_file());
+        assert!(aside_dir.is_dir());
+
+        // A missing release directory is not an error.
+        assert_eq!(
+            cleanup_stale_aside_binaries(&dir.path().join("absent").join("iris")),
+            0
+        );
+    }
+
+    #[test]
+    fn release_binary_newer_compares_against_the_startup_baseline() {
+        let dir = tempdir().expect("tempdir");
+        let repo = dir.path();
+        let bin = release_binary_path(repo);
+        let now = SystemTime::now();
+
+        // No binary on disk (e.g. mid-rebuild, after the running one was moved aside).
+        assert!(!is_release_binary_newer(repo, now));
+
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "build").unwrap();
+        assert!(is_release_binary_newer(repo, now - Duration::from_secs(60)));
+        assert!(!is_release_binary_newer(repo, now + Duration::from_secs(60)));
+        // Inside the 2-second guard band the binary does not count as newer.
+        let mtime = fs::metadata(&bin).unwrap().modified().unwrap();
+        assert!(!is_release_binary_newer(repo, mtime));
     }
 }
