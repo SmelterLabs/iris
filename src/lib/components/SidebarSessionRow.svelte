@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { matchesShortcut } from '../shortcuts';
   import { formatModelBadge, formatRelativeTime, getProjectBadgeInfo } from '../sessions';
   import type { SessionDensity, SessionSummary } from '../types';
   import SidebarIcon from './SidebarIcon.svelte';
@@ -175,8 +176,8 @@
           class="iris-input block w-full px-1.5 py-0.5 text-xs"
           onblur={() => settleRename(true)}
           onkeydown={(e) => {
-            if (e.key === 'Enter') settleRename(true);
-            if (e.key === 'Escape') {
+            if (matchesShortcut(e, 'sidebar.commitRename')) settleRename(true);
+            if (matchesShortcut(e, 'sidebar.cancelRename')) {
               e.stopPropagation();
               settleRename(false);
             }

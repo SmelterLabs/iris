@@ -49,6 +49,21 @@ export interface UiPreferences {
   sidebarCollapsed?: boolean;
   /** Collapsed sidebar groups, each as `<groupBy>:<group key>`. */
   collapsedGroups?: string[];
+  /**
+   * Pre-fill for the new-session dialog. Saved through its own command; omit it when
+   * saving the rest of the preferences and the stored value is kept.
+   */
+  newSessionDefaults?: NewSessionDefaults | null;
+}
+
+/** Each field is optional; null keeps the built-in behavior for that field. */
+export interface NewSessionDefaults {
+  hostId: string | null;
+  agentId: string | null;
+  /** `projects[].id`; null means automatic (see `resolveNewSessionPrefill`). */
+  projectId: string | null;
+  /** null means the agent's own default model. */
+  model: FavoriteModel | null;
 }
 
 export interface AccountSwitcherConfig {
@@ -275,6 +290,18 @@ export interface RunApprovalRequest {
   choices: string[];
 }
 
+/**
+ * One entry of a live run's ordered timeline. Text, reasoning and tool activity are
+ * recorded in arrival order so a turn can be rendered as one continuous flow.
+ * A `tool` part refers to the entry of `toolCalls` with the same id.
+ */
+export type RunPart =
+  | { kind: 'text'; id: string; text: string }
+  | { kind: 'reasoning'; id: string; text: string }
+  | { kind: 'note'; id: string; text: string }
+  | { kind: 'steer'; id: string; text: string }
+  | { kind: 'tool'; id: string };
+
 export type ActiveRunStatus =
   | 'queued'
   | 'running'
@@ -296,6 +323,8 @@ export interface ActiveRunState {
   interim: string[];
   reasoning: string;
   toolCalls: RunToolCall[];
+  /** Ordered timeline of everything streamed so far (see `RunPart`). */
+  parts: RunPart[];
   pendingApproval: RunApprovalRequest | null;
   steers: string[];
   pendingSteer: string | null;

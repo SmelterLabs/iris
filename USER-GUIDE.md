@@ -31,6 +31,21 @@ Iris stores your hosts, agents, project roots, and UI preferences in `%APPDATA%\
 - **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
 - **Unassigned:** **Unassigned** means no working folder was recorded for the session and the session's agent has no `defaultProject` configured.
 
+### New Session Defaults
+
+**Settings → New session defaults** chooses what the New Session dialog opens with when you press `Ctrl+N` or click **+ New**. Changes are saved as you make them.
+
+- **Default host:** new sessions start on this host. If you do not also pick a default agent, the first agent on that host is used.
+- **Default agent:** the agent that is pre-selected. Choosing a host narrows this list to that host's agents.
+- **Default project:** the project folder that is pre-selected. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
+- **Default model:** the starting model that is pre-selected, or **The agent's own default**. The list shows your favorites first, then every model the default agent's gateway offers. If that gateway cannot be reached the list is shorter and Iris says so; your saved choice is kept.
+
+The defaults only pre-fill the dialog; you can still change anything before creating the session. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
+
+If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, the dialog simply opens as if that default were not set. A default model is checked against whichever agent you pick in the dialog, so it is used for agents that offer it and skipped for those that do not.
+
+**Favorite models** on the same page lists the models you starred in the model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. The model picker shows favorites in this order, and stars you add or remove in the picker appear here.
+
 To store a host token from a terminal without writing it to shell history or disk:
 ```powershell
 $env:IRIS_SECRET_REF = "iris:host:local"
@@ -84,14 +99,34 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 ## Keyboard Shortcuts
 
-- `Ctrl+K` — Focus session search/filter bar (shows the sidebar first if it is hidden)
+**Settings → Keyboard shortcuts** lists every shortcut, grouped by area, with a search box that matches descriptions and keys (try `esc` or `ctrl+n`). On macOS the list shows `Cmd` where Windows and Linux show `Ctrl`, and `Option` for `Alt`. Shortcuts cannot be changed yet.
+
+General:
+- `Ctrl+K` — Focus the session search box (shows the sidebar first if it is hidden)
 - `Ctrl+B` — Hide or show the session sidebar
-- `Ctrl+N` — Open the New Session modal (pick Host/Agent, Project Folder, optional Title & Model)
-- `Ctrl+Shift+A` — Jump directly to the next session waiting for tool approval
-- `Ctrl+1` / `Ctrl+2` — Switch between **Sessions** and **Crons** views
+- `Ctrl+N` — Open the New Session dialog (pre-filled from **New session defaults**)
+- `Ctrl+,` — Open Settings
+- `Ctrl+Shift+A` — Jump to the next session waiting for tool approval
+- `Ctrl+1` / `Ctrl+2` — Switch between the **Sessions** and **Crons** views
 - `Ctrl+R` — Refresh hosts and sessions without reloading the window
+- `Esc` — Close the New Session dialog
+
+Sessions sidebar:
+- `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search or agent filter)
+- `Esc` — Cancel dragging a project group
+- `Enter` / `Esc` — Save or cancel while renaming a session
 - `Right-click` on any session row — Pin/Unpin, Rename, Fork, Archive/Unarchive, or Delete
 - `Shift+click` on any session row — Pin or unpin it
+
+Composer:
+- `Enter` — Send the message, or steer the running turn
+- `Shift+Enter` — Insert a new line
+- `/` as the first character — Open the skill and command palette
+- `Up` / `Down`, `Tab` or `Enter`, `Esc` — In the palette: move the highlight, insert the highlighted item, or close the palette and clear what you typed
+
+Model picker:
+- `Up` / `Down` — Move through the rows
+- `Esc` — Close the picker
 
 ## Account Switcher & Crons
 

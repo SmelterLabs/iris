@@ -5,7 +5,8 @@ pub mod secrets;
 pub mod switcher;
 
 use config::{
-    default_config_path, load_or_init_config, save_config, IrisConfig, ProjectConfig, UiPreferences,
+    default_config_path, load_or_init_config, save_config, IrisConfig, NewSessionDefaults,
+    ProjectConfig, UiPreferences,
 };
 use deploy::{DeployActionResult, DeployManager, DeployStatus};
 use gateway::{
@@ -98,12 +99,29 @@ fn save_ui_preferences(
     ui: UiPreferences,
 ) -> Result<UiPreferences, String> {
     let mut cfg = state.snapshot_config()?;
+    let ui = ui.carrying_over(&cfg.ui);
     cfg.ui = ui.clone();
     save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
     if let Ok(mut guard) = state.config.write() {
         *guard = cfg;
     }
     Ok(ui)
+}
+
+/// Save only the new-session defaults, leaving every other setting as it is on record.
+#[tauri::command]
+fn save_new_session_defaults(
+    state: State<'_, AppState>,
+    defaults: NewSessionDefaults,
+) -> Result<NewSessionDefaults, String> {
+    let mut cfg = state.snapshot_config()?;
+    let defaults = defaults.normalized();
+    cfg.ui.new_session_defaults = Some(defaults.clone());
+    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.config.write() {
+        *guard = cfg;
+    }
+    Ok(defaults)
 }
 
 #[tauri::command]
@@ -712,11 +730,29 @@ fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::load().expect("failed to initialize Iris state");
-    tauri::Builder::default()
+    let allow_multi = std::env::var("IRIS_ALLOW_MULTI_INSTANCE")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+
+    let mut builder = tauri::Builder::default();
+    if !allow_multi {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+
+    builder
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
+            save_new_session_defaults,
             add_project,
             remove_project,
             set_host_secret,
