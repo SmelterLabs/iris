@@ -1506,6 +1506,8 @@
     defaultAgentId={newSessionPrefill.agentId}
     defaultProjectPath={newSessionPrefill.projectPath}
     defaultModel={newSessionDefaults.model}
+    {favoriteModels}
+    onToggleFavoriteModel={handleToggleFavoriteModel}
     onClose={() => {
       showNewModal = false;
       newSessionPreset = null;

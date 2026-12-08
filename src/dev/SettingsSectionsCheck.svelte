@@ -1,6 +1,7 @@
 <script lang="ts">
   import NewSessionModal from '../lib/components/NewSessionModal.svelte';
   import { saveNewSessionDefaults } from '../lib/ipc';
+  import { toggleFavorite } from '../lib/modelPicker';
   import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from '../lib/sessionDefaults';
   import KeyboardShortcutsSection from '../lib/settings/sections/KeyboardShortcutsSection.svelte';
   import NewSessionDefaultsSection from '../lib/settings/sections/NewSessionDefaultsSection.svelte';
@@ -73,6 +74,10 @@
   defaultAgentId={prefill.agentId}
   defaultProjectPath={prefill.projectPath}
   defaultModel={newSessionDefaults.model}
+  {favoriteModels}
+  onToggleFavoriteModel={async (fav) => {
+    favoriteModels = toggleFavorite(favoriteModels, fav);
+  }}
   onClose={() => (dialogOpen = false)}
   onCreate={handleCreate}
 />
