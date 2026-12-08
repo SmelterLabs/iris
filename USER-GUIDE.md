@@ -25,6 +25,28 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 Iris stores your hosts, agents, project roots, and UI preferences in `%APPDATA%\iris\Iris\config\config.json` (Windows) / XDG config (Linux/macOS). Gateway API bearer tokens are stored in your OS credential manager (Windows Credential Manager, macOS Keychain, or Linux Secret Service) under service `dev.iris.desktop` — never in plain-text config files.
 
+The full path of the config file on your computer is shown in **Settings → About**, with a button that opens its folder.
+
+## Settings
+
+Click the gear button at the right end of the top bar, or press `Ctrl+,` (`Cmd+,` on macOS), to open Settings. Settings fills the window below the top bar, with the sections on the left. Press `Esc`, click **Close**, or click the gear again to return to exactly where you were: the open session and your place in its transcript are kept, and a running agent keeps streaming while Settings is open.
+
+Every change applies at once and is saved to your config file. There is no Save button.
+
+- **Appearance**
+  - **Chat width:** how wide the transcript and the message box are. They always share one width.
+    - **Narrow:** a short line length that is easy to read.
+    - **Comfortable:** the standard width (default).
+    - **Wide:** more room for tables, code and tool output.
+    - **Full:** from one edge of the chat area to the other.
+
+    The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
+  - **Session list density:** Comfortable shows two lines for each session, Compact shows one.
+- **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
+- **New session defaults:** what the New Session dialog opens with, and your favorite models (described below).
+- **Keyboard shortcuts:** every shortcut, grouped by area, with a search box.
+- **About:** the Iris version, the commit and date of the build you are running, and the location of your config file with **Open containing folder**.
+
 ### Project Folders, Inferred Badges & `Unassigned`
 
 - **Per-agent default folder (`defaultProject`):** Each agent entry in `config.json` accepts an optional `defaultProject` folder path. When you click **+ New** (`Ctrl+N`), Iris uses the project you selected or currently have in view, and otherwise falls back to that agent's `defaultProject`.
@@ -105,11 +127,12 @@ General:
 - `Ctrl+K` — Focus the session search box (shows the sidebar first if it is hidden)
 - `Ctrl+B` — Hide or show the session sidebar
 - `Ctrl+N` — Open the New Session dialog (pre-filled from **New session defaults**)
-- `Ctrl+,` — Open Settings
+- `Ctrl+,` — Open or close Settings
 - `Ctrl+Shift+A` — Jump to the next session waiting for tool approval
 - `Ctrl+1` / `Ctrl+2` — Switch between the **Sessions** and **Crons** views
 - `Ctrl+R` — Refresh hosts and sessions without reloading the window
-- `Esc` — Close the New Session dialog
+- `Ctrl+Shift+W` — Step through the chat widths (Narrow, Comfortable, Wide, Full)
+- `Esc` — Close the New Session dialog, or Settings
 
 Sessions sidebar:
 - `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search or agent filter)

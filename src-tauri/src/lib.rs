@@ -8,7 +8,7 @@ use config::{
     default_config_path, load_or_init_config, save_config, IrisConfig, NewSessionDefaults,
     ProjectConfig, UiPreferences,
 };
-use deploy::{DeployActionResult, DeployManager, DeployStatus};
+use deploy::{BuildStamps, DeployActionResult, DeployManager, DeployStatus};
 use gateway::{
     AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient, HostHealthStatus,
     ModelOptionsResponse, NormalizedSession, PatchSessionRequest, SessionListPage,
@@ -20,7 +20,8 @@ use switcher::{SwitchAccepted, SwitchAccountsRequest, SwitcherPreflight, Switche
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Emitter, State};
 use tokio::task::AbortHandle;
@@ -66,6 +67,10 @@ impl AppState {
 #[serde(rename_all = "camelCase")]
 pub struct AppBootstrap {
     pub app_version: String,
+    /// Commit the running binary was built from (`unstamped` when git was unavailable).
+    pub build_sha: String,
+    /// Build date stamped into the running binary (`unstamped` when unavailable).
+    pub build_date: String,
     pub config_path: String,
     pub config: IrisConfig,
 }
@@ -86,8 +91,11 @@ fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String>
     if let Ok(mut guard) = state.config.write() {
         *guard = cfg.clone();
     }
+    let stamps = BuildStamps::compiled();
     Ok(AppBootstrap {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        build_sha: stamps.build_sha,
+        build_date: stamps.build_date,
         config_path: state.config_path.display().to_string(),
         config: cfg,
     })
@@ -106,6 +114,36 @@ fn save_ui_preferences(
         *guard = cfg;
     }
     Ok(ui)
+}
+
+/// Program and arguments that show `config_path` in the platform file manager.
+///
+/// The path always comes from `AppState`, never from the webview, so this cannot be
+/// used to open an arbitrary location.
+fn reveal_in_file_manager_command(config_path: &Path) -> (&'static str, Vec<OsString>) {
+    let folder = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(config_path);
+    let program = if cfg!(target_os = "windows") {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    (program, vec![folder.as_os_str().to_os_string()])
+}
+
+/// Open the folder that holds the Iris config file in the platform file manager.
+#[tauri::command]
+fn open_config_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let (program, args) = reveal_in_file_manager_command(&state.config_path);
+    std::process::Command::new(program)
+        .args(&args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open the config folder with {program}: {e}"))
 }
 
 /// Save only the new-session defaults, leaving every other setting as it is on record.
@@ -752,6 +790,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
+            open_config_folder,
             save_new_session_defaults,
             add_project,
             remove_project,
@@ -794,4 +833,41 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Iris application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reveal_command_targets_the_folder_that_holds_the_config_file() {
+        let path = Path::new("workspace").join("iris-config").join("config.json");
+        let (program, args) = reveal_in_file_manager_command(&path);
+        assert!(!program.is_empty());
+        assert_eq!(
+            args,
+            vec![Path::new("workspace").join("iris-config").into_os_string()]
+        );
+    }
+
+    #[test]
+    fn reveal_command_falls_back_to_the_path_itself_without_a_parent() {
+        let (_, args) = reveal_in_file_manager_command(Path::new("config.json"));
+        assert_eq!(args, vec![OsString::from("config.json")]);
+    }
+
+    #[test]
+    fn bootstrap_serializes_build_stamps_in_camel_case() {
+        let boot = AppBootstrap {
+            app_version: "0.1.0".to_string(),
+            build_sha: "aaaa1111bbbb".to_string(),
+            build_date: "2026-01-01T00:00:00Z".to_string(),
+            config_path: "/workspace/iris-config/config.json".to_string(),
+            config: IrisConfig::default(),
+        };
+        let json = serde_json::to_value(&boot).expect("serialize bootstrap");
+        assert_eq!(json["buildSha"], "aaaa1111bbbb");
+        assert_eq!(json["buildDate"], "2026-01-01T00:00:00Z");
+        assert_eq!(json["config"]["ui"]["chatWidth"], "comfortable");
+    }
 }

@@ -124,6 +124,10 @@ pub struct UiPreferences {
     /// Models starred in the model picker (non-secret UI state).
     #[serde(default)]
     pub favorite_models: Vec<FavoriteModel>,
+    /// Width of the chat column inside the chat area: `narrow`, `comfortable`, `wide` or
+    /// `full`. The UI treats any other value as `comfortable`.
+    #[serde(default = "default_chat_width")]
+    pub chat_width: String,
     /// Sidebar width in pixels. The UI clamps it to its own limits and to the window.
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
@@ -163,6 +167,10 @@ fn default_sidebar_width() -> u32 {
     320
 }
 
+fn default_chat_width() -> String {
+    "comfortable".to_string()
+}
+
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
@@ -172,6 +180,7 @@ impl Default for UiPreferences {
             density: "comfortable".to_string(),
             project_order: Vec::new(),
             favorite_models: Vec::new(),
+            chat_width: default_chat_width(),
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             collapsed_groups: Vec::new(),
@@ -539,6 +548,55 @@ mod tests {
         assert_eq!(raw["ui"]["groupBy"], "project");
         assert_eq!(raw["ui"]["futurePanelWidth"], 412);
         assert_eq!(raw["ui"]["futureCollapsed"][0], "demo-app");
+    }
+
+    #[test]
+    fn chat_width_defaults_to_comfortable() {
+        assert_eq!(UiPreferences::default().chat_width, "comfortable");
+        assert_eq!(IrisConfig::default().ui.chat_width, "comfortable");
+    }
+
+    #[test]
+    fn config_file_written_before_chat_width_existed_loads_with_default() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "version": 1,
+                "hosts": [],
+                "agents": [],
+                "projects": [],
+                "ui": {
+                    "groupBy": "agent",
+                    "orderBy": "title",
+                    "orderDirection": "asc",
+                    "density": "compact",
+                    "projectOrder": ["demo-app"]
+                }
+            }"#,
+        )
+        .expect("write config");
+
+        let cfg = load_or_init_config(&path).expect("load config");
+        assert_eq!(cfg.ui.chat_width, "comfortable");
+        assert_eq!(cfg.ui.group_by, "agent");
+        assert_eq!(cfg.ui.density, "compact");
+        assert_eq!(cfg.ui.project_order, vec!["demo-app".to_string()]);
+    }
+
+    #[test]
+    fn chat_width_round_trips_through_config_file() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.chat_width = "wide".to_string();
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"chatWidth\": \"wide\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui, cfg.ui);
     }
 
     #[test]
