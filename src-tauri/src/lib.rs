@@ -712,7 +712,24 @@ fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::load().expect("failed to initialize Iris state");
-    tauri::Builder::default()
+    let allow_multi = std::env::var("IRIS_ALLOW_MULTI_INSTANCE")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+
+    let mut builder = tauri::Builder::default();
+    if !allow_multi {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+
+    builder
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_app_bootstrap,
