@@ -3,7 +3,7 @@ use crate::gateway::{GatewayClient, HostHealthStatus};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tauri::AppHandle;
@@ -790,33 +790,75 @@ fn run_gateway_restart_command(custom_command: Option<&str>) -> Result<(), Strin
         .filter(|s| !s.is_empty())
         .unwrap_or("hermes gateway restart");
 
+    // Redirect stdout/stderr to a temp file instead of pipes (`cmd.output()`), because on Windows
+    // `hermes gateway restart` spawns a long-lived background daemon that inherits pipe handles
+    // and would otherwise cause `cmd.output()` to block forever waiting for pipe EOF.
+    let log_path = std::env::temp_dir().join(format!(
+        "iris-gw-restart-{}.log",
+        std::process::id()
+    ));
+    let log_file = fs::File::create(&log_path)
+        .map_err(|e| format!("Failed creating restart log file: {e}"))?;
+    let log_file_err = log_file
+        .try_clone()
+        .map_err(|e| format!("Failed cloning restart log handle: {e}"))?;
+
     #[cfg(windows)]
-    let output = {
+    let mut child = {
         let mut cmd = Command::new("cmd");
         cmd.args(["/C", command_str])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_file_err))
             .creation_flags(CREATE_NO_WINDOW);
-        cmd.output()
+        cmd.spawn()
             .map_err(|e| format!("Failed running gateway restart command: {e}"))?
     };
 
     #[cfg(not(windows))]
-    let output = Command::new("sh")
-        .args(["-c", command_str])
-        .output()
-        .map_err(|e| format!("Failed running gateway restart command: {e}"))?;
+    let mut child = {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", command_str])
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_file_err));
+        cmd.spawn()
+            .map_err(|e| format!("Failed running gateway restart command: {e}"))?
+    };
 
-    if output.status.success() {
-        return Ok(());
+    let deadline = std::time::Instant::now() + Duration::from_secs(25);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&log_path);
+                return Err(format!("Failed waiting on gateway restart command: {e}"));
+            }
+        }
+    };
+
+    let output_text = fs::read_to_string(&log_path).unwrap_or_default();
+    let _ = fs::remove_file(&log_path);
+
+    match status {
+        Some(st) if st.success() => Ok(()),
+        Some(st) => {
+            let msg = output_text.trim();
+            Err(if msg.is_empty() {
+                format!("Gateway restart failed (exit status {st})")
+            } else {
+                format!("Gateway restart failed: {msg}")
+            })
+        }
+        None => Err("Gateway restart command timed out after 25s.".to_string()),
     }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let msg = if !stderr.is_empty() { stderr } else { stdout };
-    Err(if msg.is_empty() {
-        format!("Gateway restart failed (exit status {})", output.status)
-    } else {
-        format!("Gateway restart failed: {msg}")
-    })
 }
 
 fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<(), String> {
