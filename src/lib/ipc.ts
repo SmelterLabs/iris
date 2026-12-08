@@ -5,6 +5,8 @@ import type {
   AllSessionsResponse,
   AppBootstrap,
   CreateSessionRequest,
+  DeployActionResult,
+  DeployStatus,
   HostHealthStatus,
   ModelOptionsResponse,
   PatchSessionRequest,
@@ -278,4 +280,50 @@ export async function listenRunEvents(
   return listen<RunStreamPayload>('iris://run-event', (event) => {
     handler(event.payload);
   });
+}
+
+export async function getDeployStatus(): Promise<DeployStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      runningBuildSha: 'preview',
+      runningBuildDate: '',
+      repoHeadSha: null,
+      isDevMode: true,
+      repoAvailable: false,
+      appStale: false,
+      uiOnlyStale: false,
+      rustStale: false,
+      binaryNewerOnDisk: false,
+      pluginStale: false,
+      gatewayNeedsRestart: false,
+      localGatewayHostId: null,
+      localGatewayOnline: true,
+      localGatewayStatus: 'ok',
+      buildingApp: false,
+      restartingGateway: false,
+      buildStage: null,
+      lastError: null,
+      activeRuns: 0,
+    };
+  }
+  return invoke<DeployStatus>('get_deploy_status');
+}
+
+export async function reloadOrRestartApp(): Promise<DeployActionResult> {
+  if (!isTauriRuntime()) {
+    return { action: 'reload_webview', message: 'Reloading browser preview…' };
+  }
+  return invoke<DeployActionResult>('reload_or_restart_app');
+}
+
+export async function restartLocalGateway(): Promise<DeployActionResult> {
+  if (!isTauriRuntime()) {
+    return { action: 'noop', message: 'Gateway restart requires the native Iris desktop app.' };
+  }
+  return invoke<DeployActionResult>('restart_local_gateway');
+}
+
+export async function dismissDeployError(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('dismiss_deploy_error');
 }
