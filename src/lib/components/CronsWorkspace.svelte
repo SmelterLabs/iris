@@ -191,12 +191,12 @@
   });
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col bg-zinc-950">
+<div class="flex min-h-0 flex-1 flex-col bg-transparent">
   <!-- Header & Filter Strip -->
-  <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 px-5 py-3">
+  <div class="iris-chat-header flex shrink-0 flex-wrap items-center justify-between gap-2 px-5 py-3">
     <div>
-      <h1 class="text-sm font-semibold text-zinc-100">Scheduled Jobs (All Hosts)</h1>
-      <p class="text-[11px] text-zinc-500">
+      <h1 class="text-sm font-semibold iris-ink">Scheduled Jobs (All Hosts)</h1>
+      <p class="text-[11px] iris-dim">
         {filteredJobs.length} of {jobs.length} job{jobs.length === 1 ? '' : 's'} across {hosts.length} host{hosts.length === 1 ? '' : 's'}
       </p>
     </div>
@@ -206,7 +206,7 @@
         bind:value={search}
         type="text"
         placeholder="Search jobs…"
-        class="w-44 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+        class="iris-input w-44 px-2.5 py-1 text-xs"
       />
 
       <select
@@ -216,7 +216,7 @@
             agentFilter = '';
           }
         }}
-        class="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 focus:border-indigo-500 focus:outline-none"
+        class="iris-control px-2 py-1 text-xs"
       >
         <option value="">All hosts</option>
         {#each hosts as h}
@@ -226,7 +226,7 @@
 
       <select
         bind:value={agentFilter}
-        class="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 focus:border-indigo-500 focus:outline-none"
+        class="iris-control px-2 py-1 text-xs"
       >
         <option value="">All agents</option>
         {#each visibleAgents as a}
@@ -236,7 +236,7 @@
 
       <select
         bind:value={statusFilter}
-        class="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 focus:border-indigo-500 focus:outline-none"
+        class="iris-control px-2 py-1 text-xs"
       >
         <option value="all">All states</option>
         <option value="active">Active</option>
@@ -245,7 +245,7 @@
 
       <button
         type="button"
-        class="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+        class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
         onclick={() => void refreshJobs()}
         disabled={loading}
       >
@@ -254,7 +254,7 @@
 
       <button
         type="button"
-        class="rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+        class="iris-btn-primary px-3 py-1 text-xs"
         onclick={openCreateModal}
       >
         + New Job
@@ -264,17 +264,17 @@
 
   {#if feedback}
     <div
-      class="flex items-center justify-between border-b px-5 py-1.5 text-xs {feedback.kind === 'ok'
-        ? 'border-emerald-500/30 bg-emerald-950/35 text-emerald-200'
-        : 'border-red-500/30 bg-red-950/40 text-red-200'}"
+      class="flex items-center justify-between px-5 py-1.5 text-xs {feedback.kind === 'ok'
+        ? 'iris-tint-ok'
+        : 'iris-tint-err'}"
     >
       <span>{feedback.text}</span>
-      <button type="button" onclick={() => (feedback = null)}>×</button>
+      <button type="button" class="iris-wash-hover rounded px-1.5" onclick={() => (feedback = null)}>×</button>
     </div>
   {/if}
 
   {#if errors.length > 0}
-    <div class="border-b border-amber-500/30 bg-amber-950/30 px-5 py-1.5 text-[11px] text-amber-200">
+    <div class="iris-tint-warn px-5 py-1.5 text-[11px]">
       Could not read jobs from {errors.length} agent{errors.length === 1 ? '' : 's'}: {errors.map((e) => e.agentName).join(', ')}
     </div>
   {/if}
@@ -284,78 +284,76 @@
     {#if loading && jobs.length === 0}
       <div class="space-y-2">
         {#each [1, 2, 3, 4] as _}
-          <div class="h-16 animate-pulse rounded-xl bg-zinc-900/70"></div>
+          <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>
         {/each}
       </div>
     {:else if filteredJobs.length === 0}
-      <div class="mx-auto mt-12 max-w-md rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-6 text-center text-xs text-zinc-400">
-        <p class="font-medium text-zinc-200">No matching scheduled jobs</p>
-        <p class="mt-1 text-zinc-500">
+      <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
+        <p class="font-medium iris-ink">No matching scheduled jobs</p>
+        <p class="mt-1 iris-dim">
           {jobs.length > 0 ? 'Adjust your filters to see other jobs.' : 'Create a new scheduled job for any connected agent.'}
         </p>
       </div>
     {:else}
-      <div class="space-y-2">
+      <div class="space-y-2.5">
         {#each filteredJobs as job (jobKey(job))}
           {@const paused = isJobPaused(job)}
           {@const isBusy = busyKey === jobKey(job)}
           {@const color = agentColorFor(job.agentId)}
           <div
-            class="rounded-xl border border-zinc-800/80 bg-zinc-900/45 p-3.5 transition hover:border-zinc-700/80 {isBusy
-              ? 'opacity-60'
-              : ''}"
+            class="iris-card iris-card-hover p-3.5 {isBusy ? 'opacity-60' : ''}"
           >
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span
                     class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {paused
-                      ? 'bg-amber-500/15 text-amber-300'
-                      : 'bg-emerald-500/15 text-emerald-300'}"
+                      ? 'iris-tint-warn'
+                      : 'iris-tint-ok'}"
                   >
                     <span
-                      class="h-1.5 w-1.5 rounded-full {paused ? 'bg-amber-400' : 'bg-emerald-400'}"
+                      class="h-1.5 w-1.5 rounded-full {paused ? 'iris-dot-warn' : 'iris-dot-ok'}"
                     ></span>
                     {paused ? 'Paused' : job.state || 'Scheduled'}
                   </span>
 
-                  <span class="text-xs font-semibold text-zinc-100">
+                  <span class="text-xs font-semibold iris-ink">
                     {job.name || job.id}
                   </span>
 
                   <span
-                    class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium"
-                    style="background-color: {color}22; color: {color};"
+                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    style="background-color: {color}24; color: {color}; box-shadow: inset 0 0 0 1px {color}44;"
                   >
                     {job.agentName}
                   </span>
 
-                  <span class="rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                  <span class="iris-pill px-2 py-0.5 text-[10px] iris-muted">
                     {hostNameFor(job.hostId)}
                   </span>
 
-                  <span class="rounded border border-zinc-800 bg-zinc-950/70 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                  <span class="iris-pill px-2 py-0.5 font-mono text-[10px] iris-text">
                     {job.scheduleDisplay || extractScheduleExpr(job) || '—'}
                   </span>
                 </div>
 
                 {#if job.prompt}
-                  <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-400">
+                  <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed iris-muted">
                     {job.prompt}
                   </p>
                 {/if}
 
                 {#if paused && job.pausedReason}
-                  <p class="mt-1 text-[11px] text-amber-300/80">
+                  <p class="mt-1 text-[11px]" style="color: var(--warn-ink);">
                     Paused reason: {job.pausedReason}
                   </p>
                 {/if}
 
-                <div class="mt-2 flex flex-wrap items-center gap-4 font-mono text-[10.5px] text-zinc-500">
-                  <span>Next: <span class="text-zinc-300">{formatIsoShort(job.nextRunAt)}</span></span>
-                  <span>Last: <span class="text-zinc-400">{formatIsoShort(job.lastRunAt)}</span></span>
+                <div class="mt-2 flex flex-wrap items-center gap-4 font-mono text-[10.5px] iris-dim">
+                  <span>Next: <span class="iris-text">{formatIsoShort(job.nextRunAt)}</span></span>
+                  <span>Last: <span class="iris-muted">{formatIsoShort(job.lastRunAt)}</span></span>
                   {#if job.model}
-                    <span>Model: <span class="text-zinc-400">{job.model}</span></span>
+                    <span>Model: <span class="iris-muted">{job.model}</span></span>
                   {/if}
                 </div>
               </div>
@@ -365,7 +363,7 @@
                 <button
                   type="button"
                   disabled={isBusy}
-                  class="rounded-md border border-indigo-500/40 bg-indigo-950/50 px-2.5 py-1 text-indigo-200 hover:bg-indigo-900/60 disabled:opacity-50"
+                  class="iris-tint-accent rounded-lg px-2.5 py-1 transition hover:opacity-90 disabled:opacity-50"
                   onclick={() =>
                     void runAction(job, 'Triggered run', () => runJobNow(job.agentId, job.id))}
                 >
@@ -376,7 +374,7 @@
                   <button
                     type="button"
                     disabled={isBusy}
-                    class="rounded-md border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1 text-emerald-200 hover:bg-emerald-900/50 disabled:opacity-50"
+                    class="iris-btn-ok px-2.5 py-1 disabled:opacity-50"
                     onclick={() =>
                       void runAction(job, 'Resumed', () => resumeJob(job.agentId, job.id))}
                   >
@@ -386,7 +384,7 @@
                   <button
                     type="button"
                     disabled={isBusy}
-                    class="rounded-md border border-amber-500/40 bg-amber-950/40 px-2.5 py-1 text-amber-200 hover:bg-amber-900/50 disabled:opacity-50"
+                    class="iris-btn-warn px-2.5 py-1 disabled:opacity-50"
                     onclick={() =>
                       void runAction(job, 'Paused', () => pauseJob(job.agentId, job.id))}
                   >
@@ -397,7 +395,7 @@
                 <button
                   type="button"
                   disabled={isBusy}
-                  class="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                  class="iris-control px-2 py-1 disabled:opacity-50"
                   onclick={() => openEditModal(job)}
                 >
                   Edit
@@ -406,7 +404,7 @@
                 <button
                   type="button"
                   disabled={isBusy}
-                  class="rounded-md border border-red-500/30 bg-red-950/40 px-2 py-1 text-red-300 hover:bg-red-900/60 disabled:opacity-50"
+                  class="iris-btn-danger px-2 py-1 disabled:opacity-50"
                   onclick={() => {
                     if (window.confirm(`Delete scheduled job "${job.name ?? job.id}"?`)) {
                       void runAction(job, 'Deleted', () => deleteJob(job.agentId, job.id));
@@ -429,20 +427,20 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+    class="iris-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
     onclick={() => (modalOpen = false)}
   >
     <div
-      class="w-full max-w-lg rounded-xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl"
+      class="iris-float w-full max-w-lg p-5"
       onclick={(e) => e.stopPropagation()}
     >
       <div class="mb-4 flex items-center justify-between">
-        <h2 class="text-sm font-semibold text-zinc-100">
+        <h2 class="text-sm font-semibold iris-ink">
           {editingJob ? 'Edit Scheduled Job' : 'New Scheduled Job'}
         </h2>
         <button
           type="button"
-          class="rounded px-1.5 py-0.5 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+          class="iris-wash-hover rounded px-1.5 py-0.5 text-sm iris-dim"
           onclick={() => (modalOpen = false)}
         >
           ×
@@ -451,11 +449,11 @@
 
       <form class="space-y-3 text-xs" onsubmit={handleSaveModal}>
         <label class="block space-y-1">
-          <span class="text-[11px] font-medium text-zinc-400">Target Agent</span>
+          <span class="text-[11px] font-medium iris-muted">Target Agent</span>
           <select
             bind:value={formAgentId}
             disabled={editingJob !== null}
-            class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
+            class="iris-input w-full px-2.5 py-2 text-xs disabled:opacity-60"
           >
             {#each hosts as h}
               {@const hAgents = agents.filter((a) => a.hostId === h.id)}
@@ -471,49 +469,49 @@
         </label>
 
         <label class="block space-y-1">
-          <span class="text-[11px] font-medium text-zinc-400">Name</span>
+          <span class="text-[11px] font-medium iris-muted">Name</span>
           <input
             bind:value={formName}
             type="text"
             placeholder="Daily morning brief"
-            class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+            class="iris-input w-full px-2.5 py-2 text-xs"
           />
         </label>
 
         <div class="grid grid-cols-2 gap-2">
           <label class="block space-y-1">
-            <span class="text-[11px] font-medium text-zinc-400">Schedule (cron or interval)</span>
+            <span class="text-[11px] font-medium iris-muted">Schedule (cron or interval)</span>
             <input
               bind:value={formSchedule}
               type="text"
               placeholder="0 9 * * 1-5"
-              class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+              class="iris-input w-full px-2.5 py-2 font-mono text-xs"
             />
           </label>
 
           <label class="block space-y-1">
-            <span class="text-[11px] font-medium text-zinc-400">Timezone (optional)</span>
+            <span class="text-[11px] font-medium iris-muted">Timezone (optional)</span>
             <input
               bind:value={formTimezone}
               type="text"
               placeholder="America/Chicago"
-              class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+              class="iris-input w-full px-2.5 py-2 font-mono text-xs"
             />
           </label>
         </div>
 
         <label class="block space-y-1">
-          <span class="text-[11px] font-medium text-zinc-400">Prompt</span>
+          <span class="text-[11px] font-medium iris-muted">Prompt</span>
           <textarea
             bind:value={formPrompt}
             rows="4"
             placeholder="Instructions the agent will execute on each run…"
-            class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+            class="iris-input w-full px-2.5 py-2 text-xs leading-relaxed"
           ></textarea>
         </label>
 
         {#if formError}
-          <div class="rounded-md border border-red-500/40 bg-red-950/40 px-3 py-2 text-[11px] text-red-200">
+          <div class="iris-tint-err rounded-lg px-3 py-2 text-[11px]">
             {formError}
           </div>
         {/if}
@@ -521,7 +519,7 @@
         <div class="flex items-center justify-end gap-2 pt-2">
           <button
             type="button"
-            class="rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+            class="iris-control px-3 py-1.5 text-xs"
             onclick={() => (modalOpen = false)}
           >
             Cancel
@@ -529,7 +527,7 @@
           <button
             type="submit"
             disabled={formSaving}
-            class="rounded-md bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            class="iris-btn-primary px-3.5 py-1.5 text-xs disabled:opacity-50"
           >
             {formSaving ? 'Saving…' : editingJob ? 'Save Changes' : 'Create Job'}
           </button>

@@ -597,41 +597,37 @@
   }
 
   function hostDotClass(h: HostHealthStatus): string {
-    if (!h.online) return 'bg-red-500';
-    if (h.status === 'ok') return 'bg-emerald-400';
-    return 'bg-amber-400';
+    if (!h.online) return 'iris-dot-err';
+    if (h.status === 'ok') return 'iris-dot-ok';
+    return 'iris-dot-warn';
   }
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div class="flex h-screen w-screen flex-col bg-zinc-950 text-zinc-100">
+<div class="flex h-screen w-screen flex-col bg-transparent iris-text">
   <!-- Top Header Bar -->
-  <header class="flex h-11 shrink-0 items-center justify-between border-b border-zinc-800/80 bg-zinc-950/95 px-3">
+  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between px-3">
     <div class="flex items-center gap-3">
       <div class="flex items-center gap-2">
-        <span class="inline-block h-2.5 w-2.5 rounded-full bg-indigo-400"></span>
-        <span class="text-sm font-semibold tracking-tight text-zinc-100">Iris</span>
+        <span class="iris-brand-dot inline-block h-2.5 w-2.5 rounded-full"></span>
+        <span class="text-sm font-semibold tracking-tight iris-ink">Iris</span>
         {#if bootstrap}
-          <span class="rounded bg-zinc-900 px-1.5 py-0.5 text-[11px] text-zinc-400">
+          <span class="iris-pill px-1.5 py-0.5 text-[10.5px] iris-dim">
             v{bootstrap.appVersion}
           </span>
         {/if}
       </div>
 
-      <nav class="ml-2 flex items-center gap-1 rounded-md bg-zinc-900/90 p-0.5 text-xs">
+      <nav class="ml-2 flex items-center gap-1 text-xs">
         <button
-          class="rounded px-2.5 py-1 transition {activeView === 'sessions'
-            ? 'bg-zinc-800 text-zinc-100'
-            : 'text-zinc-400 hover:text-zinc-200'}"
+          class="iris-tab rounded-md px-2.5 py-1 {activeView === 'sessions' ? 'iris-tab-active' : ''}"
           onclick={() => (activeView = 'sessions')}
         >
           Sessions
         </button>
         <button
-          class="rounded px-2.5 py-1 transition {activeView === 'crons'
-            ? 'bg-zinc-800 text-zinc-100'
-            : 'text-zinc-400 hover:text-zinc-200'}"
+          class="iris-tab rounded-md px-2.5 py-1 {activeView === 'crons' ? 'iris-tab-active' : ''}"
           onclick={() => (activeView = 'crons')}
         >
           Crons
@@ -641,10 +637,10 @@
       {#if pendingApprovalsCount > 0}
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/50 bg-amber-950/60 px-2.5 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-900/60"
+          class="iris-tint-warn inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90"
           onclick={jumpToNextApproval}
         >
-          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400"></span>
+          <span class="iris-dot-warn-glow h-1.5 w-1.5 animate-pulse rounded-full"></span>
           {pendingApprovalsCount} Approval{pendingApprovalsCount === 1 ? '' : 's'} Pending
         </button>
       {/if}
@@ -654,24 +650,24 @@
     <div class="flex items-center gap-1.5 text-[11px]">
       {#each hostHealth as h (h.hostId)}
         <button
-          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 transition {hostFilter === h.hostId
-            ? 'border-indigo-500/70 bg-indigo-950/60 text-indigo-200'
-            : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'}"
+          class="inline-flex items-center gap-1.5 px-2.5 py-0.5 {hostFilter === h.hostId
+            ? 'iris-pill-active'
+            : 'iris-pill'}"
           onclick={() => (hostFilter = hostFilter === h.hostId ? null : h.hostId)}
           title="{h.name} ({h.baseUrl}) — {h.status}{h.version ? ` v${h.version}` : ''}{h.error ? ` · ${h.error}` : ''}"
         >
           <span class="h-1.5 w-1.5 rounded-full {hostDotClass(h)}"></span>
           <span>{h.name}</span>
           {#if h.online}
-            <span class="font-mono text-[10px] text-zinc-500">{h.latencyMs}ms</span>
+            <span class="font-mono text-[10px] iris-dim">{h.latencyMs}ms</span>
           {:else}
-            <span class="text-[10px] text-red-400">offline</span>
+            <span class="text-[10px]" style="color: var(--err-ink);">offline</span>
           {/if}
         </button>
       {/each}
 
       {#if hostHealth.length === 0 && bootstrap}
-        <span class="rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-0.5 text-zinc-400">
+        <span class="iris-pill px-2.5 py-0.5 iris-dim">
           Hosts: {bootstrap.config.hosts.length}
         </span>
       {/if}
@@ -681,9 +677,9 @@
   </header>
 
   {#if actionError}
-    <div class="flex items-center justify-between border-b border-red-500/30 bg-red-950/40 px-3 py-1.5 text-xs text-red-200">
+    <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs">
       <span>{actionError}</span>
-      <button class="text-red-300 hover:text-red-100" onclick={() => (actionError = null)}>×</button>
+      <button class="iris-wash-hover rounded px-1.5" onclick={() => (actionError = null)}>×</button>
     </div>
   {/if}
 
@@ -723,9 +719,9 @@
         onDelete={handleDelete}
       />
     {:else}
-      <aside class="flex w-[340px] shrink-0 items-center justify-center border-r border-zinc-800/80 bg-zinc-950 p-4 text-xs text-zinc-500">
+      <aside class="iris-sidebar flex w-[320px] shrink-0 items-center justify-center p-4 text-xs iris-dim">
         {#if error}
-          <div class="rounded-md border border-red-500/40 bg-red-950/40 p-3 text-red-200">
+          <div class="iris-tint-err rounded-lg p-3">
             Bootstrap error: {error}
           </div>
         {:else}
@@ -735,7 +731,7 @@
     {/if}
 
     <!-- Main Content Surface -->
-    <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950">
+    <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
       {#if activeView === 'crons'}
         {#if bootstrap}
           <CronsWorkspace hosts={bootstrap.config.hosts} agents={bootstrap.config.agents} />
@@ -781,15 +777,15 @@
         />
       {:else}
         <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <div class="max-w-md space-y-3">
-            <h1 class="text-xl font-semibold tracking-tight text-zinc-100">Iris Workspace</h1>
-            <p class="text-xs leading-relaxed text-zinc-400">
+          <div class="iris-card max-w-md space-y-3 p-6">
+            <h1 class="text-xl font-semibold tracking-tight iris-ink">Iris Workspace</h1>
+            <p class="text-xs leading-relaxed iris-muted">
               Select any session on the left to chat, or press
-              <kbd class="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">Ctrl+N</kbd>
+              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">Ctrl+N</kbd>
               to start a new session on any host and agent.
             </p>
             {#if bootstrap}
-              <p class="break-all rounded-md border border-zinc-800/80 bg-zinc-900/50 px-3 py-2 font-mono text-[11px] text-zinc-400">
+              <p class="iris-card-subtle break-all px-3 py-2 font-mono text-[11px] iris-dim">
                 Config: {bootstrap.configPath}
               </p>
             {/if}

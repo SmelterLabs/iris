@@ -226,15 +226,15 @@
   function statusDotClass(status: SessionSummary['status']): string {
     switch (status) {
       case 'needs_approval':
-        return 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]';
+        return 'iris-dot-warn-glow';
       case 'running':
-        return 'bg-indigo-400 animate-pulse';
+        return 'iris-dot-accent animate-pulse';
       case 'error':
-        return 'bg-red-500';
+        return 'iris-dot-err';
       case 'archived':
-        return 'bg-zinc-600';
+        return 'iris-dot-dim opacity-50';
       default:
-        return 'bg-zinc-600/60';
+        return 'iris-dot-dim opacity-45';
     }
   }
 
@@ -299,11 +299,9 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="group relative cursor-pointer rounded-md px-2 transition {density === 'compact'
+    class="group relative cursor-pointer px-2 {density === 'compact'
       ? 'py-1'
-      : 'py-1.5'} {isSelected
-      ? 'bg-indigo-500/20 text-zinc-50 ring-1 ring-inset ring-indigo-500/40'
-      : 'text-zinc-300 hover:bg-zinc-900/90 hover:text-zinc-100'} {busyKey === key
+      : 'py-1.5'} {isSelected ? 'iris-row-selected' : 'iris-row'} {busyKey === key
       ? 'opacity-50'
       : ''}"
     onclick={() => onSelectSession(s)}
@@ -320,7 +318,7 @@
         <input
           autofocus
           bind:value={renameDraft}
-          class="min-w-0 flex-1 rounded border border-indigo-500 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-100 focus:outline-none"
+          class="iris-input min-w-0 flex-1 px-1.5 py-0.5 text-xs"
           onclick={(e) => e.stopPropagation()}
           onblur={() => commitRename(s)}
           onkeydown={(e) => {
@@ -330,14 +328,14 @@
         />
       {:else}
         <span
-          class="min-w-0 flex-1 truncate text-[12.5px] {isSelected ? 'font-medium text-white' : 'text-zinc-200'}"
+          class="min-w-0 flex-1 truncate text-[12.5px] {isSelected ? 'font-medium iris-ink' : 'iris-text'}"
           title={s.title}
         >
           {s.title}
         </span>
       {/if}
 
-      <span class="shrink-0 font-mono text-[10px] text-zinc-500 group-hover:hidden">
+      <span class="shrink-0 font-mono text-[10px] iris-dim group-hover:hidden">
         {formatRelativeTime(s.updatedAt)}
       </span>
 
@@ -347,7 +345,7 @@
       >
         <button
           type="button"
-          class="rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-amber-300"
+          class="iris-wash-hover rounded px-1 text-[11px] iris-dim"
           title={s.pinned ? 'Unpin' : 'Pin'}
           onclick={() => runAction(s, () => onPinToggle(s))}
         >
@@ -355,7 +353,7 @@
         </button>
         <button
           type="button"
-          class="rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          class="iris-wash-hover rounded px-1 text-[11px] iris-dim"
           title={s.archived ? 'Unarchive' : 'Archive'}
           onclick={() => runAction(s, () => onArchiveToggle(s))}
         >
@@ -363,7 +361,7 @@
         </button>
         <button
           type="button"
-          class="rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          class="iris-wash-hover rounded px-1 text-[11px] iris-dim"
           title="More actions"
           onclick={(e) => openContextMenu(e, s)}
         >
@@ -373,7 +371,7 @@
     </div>
 
     {#if density === 'comfortable'}
-      <div class="mt-0.5 flex items-center gap-1.5 truncate pl-3 text-[10.5px] text-zinc-500">
+      <div class="mt-0.5 flex items-center gap-1.5 truncate pl-3 text-[10.5px] iris-dim">
         {#if !(omitGroupMeta && groupBy === 'agent')}
           <span class="inline-flex shrink-0 items-center gap-1" style="color: {s.agentColor};">
             <span class="h-1.5 w-1.5 rounded-full" style="background-color: {s.agentColor};"></span>
@@ -382,15 +380,15 @@
         {/if}
 
         {#if !(omitGroupMeta && groupBy === 'project') && s.projectName}
-          <span class="truncate text-zinc-400">{s.projectName}</span>
+          <span class="truncate iris-muted">{s.projectName}</span>
         {/if}
 
         {#if s.gitBranch}
-          <span class="truncate font-mono text-[10px] text-zinc-500">· {s.gitBranch}</span>
+          <span class="truncate font-mono text-[10px] iris-dim">· {s.gitBranch}</span>
         {/if}
 
         {#if modelBadge}
-          <span class="ml-auto shrink-0 truncate font-mono text-[9.5px] text-zinc-500">
+          <span class="ml-auto shrink-0 truncate font-mono text-[9.5px] iris-dim">
             {modelBadge}
           </span>
         {/if}
@@ -399,9 +397,9 @@
   </div>
 {/snippet}
 
-<aside class="flex w-[320px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950">
+<aside class="iris-sidebar flex w-[320px] shrink-0 flex-col">
   <!-- Clean Hermes-style Header -->
-  <div class="relative space-y-2 border-b border-zinc-800/80 p-2.5">
+  <div class="iris-hairline-b relative space-y-2 p-2.5">
     <!-- Row 1: Search + New Session -->
     <div class="flex items-center gap-1.5">
       <div class="relative min-w-0 flex-1">
@@ -410,12 +408,12 @@
           bind:value={search}
           type="text"
           placeholder="Search sessions… (Ctrl+K)"
-          class="w-full rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 pr-6 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+          class="iris-input w-full px-2.5 py-1.5 pr-6 text-xs"
         />
         {#if search}
           <button
             type="button"
-            class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-xs text-zinc-400 hover:text-zinc-200"
+            class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-xs iris-dim hover:opacity-100"
             onclick={() => (search = '')}
             title="Clear search"
           >
@@ -426,7 +424,7 @@
 
       <button
         type="button"
-        class="shrink-0 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+        class="iris-btn-primary shrink-0 px-2.5 py-1.5 text-xs"
         onclick={() => onNewSession({ agentId: agentFilter ?? undefined })}
         title="New session (Ctrl+N)"
       >
@@ -438,9 +436,9 @@
     <div class="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px] [scrollbar-width:none]">
       <button
         type="button"
-        class="shrink-0 rounded-full px-2 py-0.5 transition {agentFilter === null
-          ? 'bg-zinc-800 font-medium text-zinc-100'
-          : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}"
+        class="shrink-0 px-2.5 py-0.5 {agentFilter === null
+          ? 'iris-pill-active font-medium'
+          : 'iris-pill'}"
         onclick={() => (agentFilter = null)}
       >
         All
@@ -448,9 +446,9 @@
       {#each visibleAgents as a (a.id)}
         <button
           type="button"
-          class="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 transition {agentFilter === a.id
-            ? 'bg-zinc-800 font-medium text-zinc-100 ring-1 ring-zinc-700'
-            : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}"
+          class="inline-flex shrink-0 items-center gap-1 px-2.5 py-0.5 {agentFilter === a.id
+            ? 'iris-pill-active font-medium'
+            : 'iris-pill'}"
           onclick={() => (agentFilter = agentFilter === a.id ? null : a.id)}
         >
           <span class="h-1.5 w-1.5 rounded-full" style="background-color: {a.color};"></span>
@@ -465,7 +463,7 @@
         value={groupBy}
         onchange={(e) =>
           updateView({ groupBy: (e.currentTarget as HTMLSelectElement).value as GroupByDial })}
-        class="min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-200 focus:border-indigo-500 focus:outline-none"
+        class="iris-control min-w-0 flex-1 px-1.5 py-1 text-[11px]"
         title="Group sessions by"
       >
         <option value="project">Group: Project</option>
@@ -479,7 +477,7 @@
         value={orderBy}
         onchange={(e) =>
           updateView({ orderBy: (e.currentTarget as HTMLSelectElement).value as OrderByDial })}
-        class="min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-200 focus:border-indigo-500 focus:outline-none"
+        class="iris-control min-w-0 flex-1 px-1.5 py-1 text-[11px]"
         title="Sort sessions by"
       >
         <option value="updated">Sort: Updated</option>
@@ -492,7 +490,7 @@
 
       <button
         type="button"
-        class="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+        class="iris-control px-1.5 py-1 text-[11px]"
         onclick={() => updateView({ orderDirection: orderDirection === 'desc' ? 'asc' : 'desc' })}
         title={orderDirection === 'desc' ? 'Descending (newest first)' : 'Ascending (oldest / A–Z)'}
       >
@@ -501,9 +499,7 @@
 
       <button
         type="button"
-        class="rounded border px-1.5 py-1 text-[11px] transition {optionsOpen
-          ? 'border-indigo-500/70 bg-indigo-950/50 text-indigo-200'
-          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'}"
+        class="px-1.5 py-1 text-[11px] {optionsOpen ? 'iris-control-active' : 'iris-control'}"
         onclick={(e) => {
           e.stopPropagation();
           optionsOpen = !optionsOpen;
@@ -519,10 +515,10 @@
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
-        class="absolute right-2.5 top-[106px] z-40 w-56 space-y-2 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs shadow-2xl"
+        class="iris-float absolute right-2.5 top-[106px] z-40 w-56 space-y-2 p-3 text-xs"
         onclick={(e) => e.stopPropagation()}
       >
-        <label class="flex cursor-pointer items-center justify-between text-[11px] text-zinc-300">
+        <label class="flex cursor-pointer items-center justify-between text-[11px] iris-text">
           <span>Compact 1-line rows</span>
           <input
             type="checkbox"
@@ -531,26 +527,26 @@
               updateView({
                 density: (e.currentTarget as HTMLInputElement).checked ? 'compact' : 'comfortable',
               })}
-            class="accent-indigo-500"
+            style="accent-color: var(--accent);"
           />
         </label>
-        <label class="flex cursor-pointer items-center justify-between text-[11px] text-zinc-300">
+        <label class="flex cursor-pointer items-center justify-between text-[11px] iris-text">
           <span>Show archived</span>
-          <input type="checkbox" bind:checked={showArchived} class="accent-indigo-500" />
+          <input type="checkbox" bind:checked={showArchived} style="accent-color: var(--accent);" />
         </label>
-        <label class="flex cursor-pointer items-center justify-between text-[11px] text-zinc-300">
+        <label class="flex cursor-pointer items-center justify-between text-[11px] iris-text">
           <span>Show bot / cron sessions</span>
           <input
             type="checkbox"
             checked={!hideAutomated}
             onchange={(e) => (hideAutomated = !(e.currentTarget as HTMLInputElement).checked)}
-            class="accent-indigo-500"
+            style="accent-color: var(--accent);"
           />
         </label>
-        <div class="border-t border-zinc-800/80 pt-2">
+        <div class="iris-hairline-t pt-2">
           <button
             type="button"
-            class="w-full rounded bg-zinc-900 px-2 py-1 text-left text-[11px] text-zinc-300 hover:bg-zinc-800"
+            class="iris-control w-full px-2 py-1 text-left text-[11px]"
             onclick={() => {
               onRefresh();
               optionsOpen = false;
@@ -565,12 +561,12 @@
 
   <!-- Non-blocking Unreachable Agent Banner -->
   {#if errors.length > 0}
-    <div class="border-b border-amber-500/30 bg-amber-950/30 px-2.5 py-1 text-[11px] text-amber-200/90">
+    <div class="iris-tint-warn px-2.5 py-1 text-[11px]">
       <div class="flex items-center justify-between gap-2">
         <span class="truncate">
           {errors.length} offline ({errors.map((e) => e.agentName).join(', ')})
         </span>
-        <button type="button" class="shrink-0 underline hover:text-amber-100" onclick={onRefresh}>
+        <button type="button" class="shrink-0 underline hover:opacity-80" onclick={onRefresh}>
           Retry
         </button>
       </div>
@@ -582,7 +578,7 @@
     {#if loading && sessions.length === 0}
       <div class="space-y-1.5 p-1">
         {#each [1, 2, 3, 4, 5, 6] as _}
-          <div class="h-10 animate-pulse rounded-md bg-zinc-900/70"></div>
+          <div class="iris-skeleton h-10 animate-pulse rounded-lg"></div>
         {/each}
       </div>
     {:else}
@@ -590,7 +586,7 @@
         <!-- ZONE 1: ACTIVE / NEEDS ATTENTION -->
         {#if activeSessions.length > 0}
           <div>
-            <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-400/90">
+            <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider" style="color: var(--warn-ink);">
               <span>Active</span>
               <span class="font-mono">{activeSessions.length}</span>
             </div>
@@ -605,7 +601,7 @@
         <!-- ZONE 2: PINNED -->
         {#if pinnedSessions.length > 0}
           <div>
-            <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider iris-dim">
               <span>Pinned</span>
               <span class="font-mono">{pinnedSessions.length}</span>
             </div>
@@ -621,12 +617,12 @@
         <div>
           {#if groupBy === 'project'}
             <div class="mb-1.5 flex items-center justify-between px-1.5">
-              <span class="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              <span class="text-[10px] font-semibold uppercase tracking-wider iris-dim">
                 Projects
               </span>
               <button
                 type="button"
-                class="rounded px-1.5 py-0.5 text-[10.5px] text-indigo-400 hover:bg-zinc-900 hover:text-indigo-300"
+                class="iris-pill px-2 py-0.5 text-[10.5px] iris-accent-ink"
                 onclick={() => {
                   addingProject = !addingProject;
                   projectError = null;
@@ -638,7 +634,7 @@
 
             {#if addingProject}
               <form
-                class="mb-2.5 space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs"
+                class="iris-card-subtle mb-2.5 space-y-1.5 p-2 text-xs"
                 onsubmit={submitAddProject}
               >
                 <!-- svelte-ignore a11y_autofocus -->
@@ -647,22 +643,22 @@
                   bind:value={newProjectPath}
                   type="text"
                   placeholder="Folder path (e.g. C:\dev\MyProject)"
-                  class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                  class="iris-input w-full px-2 py-1 font-mono text-[11px]"
                 />
                 <input
                   bind:value={newProjectName}
                   type="text"
                   placeholder="Display name (optional)"
-                  class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                  class="iris-input w-full px-2 py-1 text-[11px]"
                 />
                 {#if projectError}
-                  <p class="text-[10.5px] text-red-400">{projectError}</p>
+                  <p class="text-[10.5px]" style="color: var(--err-ink);">{projectError}</p>
                 {/if}
                 <div class="flex justify-end gap-1.5 pt-0.5">
                   <button
                     type="submit"
                     disabled={savingProject}
-                    class="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                    class="iris-btn-primary px-2.5 py-1 text-[11px] disabled:opacity-50"
                   >
                     {savingProject ? 'Adding…' : 'Add Project'}
                   </button>
@@ -672,12 +668,12 @@
           {/if}
 
           {#if groups.length === 0 && filtered.length === 0}
-            <div class="rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-4 text-center text-xs text-zinc-400">
-              <p class="font-medium text-zinc-300">No matching sessions</p>
+            <div class="iris-card p-4 text-center text-xs iris-muted">
+              <p class="font-medium iris-ink">No matching sessions</p>
               {#if search || agentFilter || hostFilter}
                 <button
                   type="button"
-                  class="mt-2 rounded bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
+                  class="iris-control mt-2 px-2.5 py-1 text-[11px]"
                   onclick={() => {
                     search = '';
                     agentFilter = null;
@@ -695,23 +691,23 @@
                 {@const hiddenCount = group.sessions.length - visible.length}
                 <div>
                   {#if groupBy !== 'none'}
-                    <div class="group/hdr mb-0.5 flex items-center justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900/70">
+                    <div class="iris-wash-hover group/hdr mb-0.5 flex items-center justify-between rounded-md px-1.5 py-0.5">
                       <button
                         type="button"
-                        class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-semibold text-zinc-300 hover:text-white"
+                        class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-semibold iris-muted hover:opacity-100"
                         onclick={() => toggleGroup(group.key)}
                       >
-                        <span class="text-[9px] text-zinc-500">
+                        <span class="text-[9px] iris-dim">
                           {collapsedGroups[group.key] ? '▸' : '▾'}
                         </span>
                         <span class="truncate">{group.label}</span>
-                        <span class="font-mono text-[10px] font-normal text-zinc-600">
+                        <span class="font-mono text-[10px] font-normal iris-dim">
                           {group.sessions.length}
                         </span>
                       </button>
                       <button
                         type="button"
-                        class="hidden rounded px-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 group-hover/hdr:block"
+                        class="iris-wash-hover hidden rounded px-1.5 text-xs iris-dim group-hover/hdr:block"
                         title="New session in {group.label}"
                         onclick={() => quickNewForGroup(group.label, group.sessions[0])}
                       >
@@ -722,7 +718,7 @@
 
                   {#if !collapsedGroups[group.key]}
                     {#if visible.length === 0}
-                      <div class="pl-5 py-1 text-[11px] text-zinc-600">
+                      <div class="pl-5 py-1 text-[11px] iris-dim opacity-75">
                         No sessions yet — hover header and click +
                       </div>
                     {:else}
@@ -736,7 +732,7 @@
                     {#if hiddenCount > 0}
                       <button
                         type="button"
-                        class="mt-0.5 w-full rounded px-2 py-1 text-left text-[11px] text-zinc-500 hover:bg-zinc-900/60 hover:text-zinc-300"
+                        class="iris-wash-hover mt-0.5 w-full rounded-md px-2 py-1 text-left text-[11px] iris-dim"
                         onclick={() => expandGroupAll(group.key)}
                       >
                         Show {hiddenCount} older…
@@ -744,7 +740,7 @@
                     {:else if expandedGroups[group.key] && group.sessions.length > GROUP_PREVIEW_LIMIT && !search.trim()}
                       <button
                         type="button"
-                        class="mt-0.5 w-full rounded px-2 py-1 text-left text-[11px] text-zinc-500 hover:bg-zinc-900/60 hover:text-zinc-300"
+                        class="iris-wash-hover mt-0.5 w-full rounded-md px-2 py-1 text-left text-[11px] iris-dim"
                         onclick={() => expandGroupAll(group.key)}
                       >
                         Show less
@@ -767,46 +763,46 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="fixed z-50 w-40 rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-xs shadow-xl"
+    class="iris-float fixed z-50 w-40 p-1 text-xs"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
     onclick={(e) => e.stopPropagation()}
   >
     <button
       type="button"
-      class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
+      class="iris-wash-hover flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left iris-text"
       onclick={() => runAction(s, () => onPinToggle(s))}
     >
       <span>{s.pinned ? 'Unpin' : 'Pin'}</span>
-      <span class="text-zinc-500">★</span>
+      <span class="iris-dim">★</span>
     </button>
     <button
       type="button"
-      class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
+      class="iris-wash-hover flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left iris-text"
       onclick={() => beginRename(s)}
     >
       <span>Rename</span>
-      <span class="text-zinc-500">✎</span>
+      <span class="iris-dim">✎</span>
     </button>
     <button
       type="button"
-      class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
+      class="iris-wash-hover flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left iris-text"
       onclick={() => runAction(s, () => onFork(s))}
     >
       <span>Fork session</span>
-      <span class="text-zinc-500">⑂</span>
+      <span class="iris-dim">⑂</span>
     </button>
     <button
       type="button"
-      class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
+      class="iris-wash-hover flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left iris-text"
       onclick={() => runAction(s, () => onArchiveToggle(s))}
     >
       <span>{s.archived ? 'Unarchive' : 'Archive'}</span>
-      <span class="text-zinc-500">▤</span>
+      <span class="iris-dim">▤</span>
     </button>
-    <div class="my-1 border-t border-zinc-800"></div>
+    <div class="iris-hairline-t my-1"></div>
     <button
       type="button"
-      class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-red-400 hover:bg-red-950/60"
+      class="iris-btn-danger flex w-full items-center justify-between px-2.5 py-1.5 text-left"
       onclick={() => {
         if (window.confirm(`Delete session "${s.title}"?`)) {
           runAction(s, () => onDelete(s));

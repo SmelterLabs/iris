@@ -102,34 +102,34 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-16 backdrop-blur-xs"
+    class="iris-modal-backdrop fixed inset-0 z-50 flex items-start justify-center pt-16"
     onclick={onClose}
   >
     <div
-      class="flex max-h-[72vh] w-full max-w-lg flex-col rounded-xl border border-zinc-800 bg-zinc-950 shadow-2xl"
+      class="iris-float flex max-h-[72vh] w-full max-w-lg flex-col"
       onclick={(e) => e.stopPropagation()}
     >
       <!-- Header -->
-      <div class="flex items-center justify-between border-b border-zinc-800/80 px-4 py-2.5">
+      <div class="iris-hairline-b flex items-center justify-between px-4 py-2.5">
         <div>
-          <h3 class="text-xs font-semibold text-zinc-100">Session Model &amp; Provider</h3>
-          <p class="text-[11px] text-zinc-500">
-            Active: <span class="font-mono text-zinc-300">{currentModel ?? options?.model ?? 'default'}</span>
+          <h3 class="text-xs font-semibold iris-ink">Session Model &amp; Provider</h3>
+          <p class="text-[11px] iris-dim">
+            Active: <span class="font-mono iris-text">{currentModel ?? options?.model ?? 'default'}</span>
             {#if currentProvider || options?.provider}
-              <span class="text-zinc-500">({currentProvider ?? options?.provider})</span>
+              <span class="iris-dim">({currentProvider ?? options?.provider})</span>
             {/if}
           </p>
         </div>
         <div class="flex items-center gap-1.5">
           <button
-            class="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            class="iris-control px-2 py-1 text-[11px]"
             onclick={onRefresh}
             disabled={loading}
           >
             {loading ? '…' : '↻'}
           </button>
           <button
-            class="rounded px-1.5 py-0.5 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            class="iris-wash-hover rounded px-1.5 py-0.5 text-sm iris-dim"
             onclick={onClose}
           >
             ×
@@ -138,25 +138,25 @@
       </div>
 
       <!-- Search + Reasoning Effort Controls -->
-      <div class="space-y-2 border-b border-zinc-800/80 px-4 py-2.5">
+      <div class="iris-hairline-b space-y-2 px-4 py-2.5">
         <!-- svelte-ignore a11y_autofocus -->
         <input
           autofocus
           bind:value={search}
           type="text"
           placeholder="Search models or providers (Claude, Codex, Antigravity, Gemini, Qwen)…"
-          class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+          class="iris-input w-full px-2.5 py-1.5 text-xs"
         />
 
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div class="flex items-center gap-1">
-            <span class="text-[10px] uppercase tracking-wider text-zinc-500">Reasoning:</span>
+            <span class="text-[10px] uppercase tracking-wider iris-dim">Reasoning:</span>
             {#each EFFORT_LEVELS as lvl}
               <button
                 type="button"
-                class="rounded px-1.5 py-0.5 text-[10px] transition {reasoningEffort === lvl.value
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'}"
+                class="px-2 py-0.5 text-[10px] {reasoningEffort === lvl.value
+                  ? 'iris-pill-active font-medium'
+                  : 'iris-pill'}"
                 onclick={() => (reasoningEffort = lvl.value)}
               >
                 {lvl.label}
@@ -164,11 +164,11 @@
             {/each}
           </div>
 
-          <label class="flex cursor-pointer items-center gap-1.5 text-[10px] text-zinc-400">
+          <label class="flex cursor-pointer items-center gap-1.5 text-[10px] iris-muted">
             <input
               type="checkbox"
               bind:checked={showUnauthenticated}
-              class="accent-indigo-500"
+              style="accent-color: var(--accent);"
             />
             Show unconfigured
           </label>
@@ -176,7 +176,7 @@
       </div>
 
       {#if error}
-        <div class="border-b border-red-500/30 bg-red-950/40 px-4 py-2 text-[11px] text-red-200">
+        <div class="iris-tint-err px-4 py-2 text-[11px]">
           {error}
         </div>
       {/if}
@@ -184,32 +184,32 @@
       <!-- Provider & Model List -->
       <div class="flex-1 overflow-y-auto px-3 py-2">
         {#if loading && !options}
-          <p class="p-4 text-center text-xs text-zinc-500">Loading available providers…</p>
+          <p class="p-4 text-center text-xs iris-dim">Loading available providers…</p>
         {:else if filteredProviders.length === 0}
-          <p class="p-4 text-center text-xs text-zinc-500">No matching models found.</p>
+          <p class="p-4 text-center text-xs iris-dim">No matching models found.</p>
         {:else}
           <div class="space-y-3">
             {#each filteredProviders as group (group.provider.slug)}
               <div>
                 <div class="mb-1 flex items-center justify-between px-1.5">
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[11px] font-semibold text-zinc-300">
+                    <span class="text-[11px] font-semibold iris-ink">
                       {group.provider.name}
                     </span>
-                    <span class="font-mono text-[10px] text-zinc-500">{group.provider.slug}</span>
+                    <span class="font-mono text-[10px] iris-dim">{group.provider.slug}</span>
                   </div>
                   <div class="flex items-center gap-1 text-[10px]">
                     {#if group.provider.isCurrent}
-                      <span class="rounded bg-indigo-500/20 px-1.5 py-0.5 text-indigo-300">
+                      <span class="iris-tint-accent rounded-full px-1.5 py-0.5">
                         default
                       </span>
                     {/if}
                     {#if group.provider.authenticated === true}
-                      <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                      <span class="iris-tint-ok rounded-full px-1.5 py-0.5">
                         connected
                       </span>
                     {:else if group.provider.isUserDefined}
-                      <span class="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-300">
+                      <span class="iris-tint-info rounded-full px-1.5 py-0.5">
                         custom
                       </span>
                     {/if}
@@ -224,14 +224,14 @@
                     <button
                       type="button"
                       disabled={saving}
-                      class="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs transition {isActive
-                        ? 'bg-indigo-600/25 text-indigo-200 ring-1 ring-indigo-500/50'
-                        : 'text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100'} disabled:opacity-50"
+                      class="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs {isActive
+                        ? 'iris-row-selected'
+                        : 'iris-row'} disabled:opacity-50"
                       onclick={() => pick(group.provider.slug, modelId)}
                     >
                       <span class="truncate font-mono text-[11px]">{modelId}</span>
                       {#if isActive}
-                        <span class="ml-2 shrink-0 text-[10px] text-indigo-300">active</span>
+                        <span class="ml-2 shrink-0 text-[10px] iris-accent-ink">active</span>
                       {/if}
                     </button>
                   {/each}

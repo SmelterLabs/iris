@@ -128,17 +128,17 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+    class="iris-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
     onclick={onClose}
   >
     <div
-      class="w-full max-w-md rounded-xl border border-zinc-800 bg-zinc-950 p-5 shadow-2xl"
+      class="iris-float w-full max-w-md p-5"
       onclick={(e) => e.stopPropagation()}
     >
       <div class="mb-4 flex items-center justify-between">
-        <h2 class="text-sm font-semibold text-zinc-100">New Session</h2>
+        <h2 class="text-sm font-semibold iris-ink">New Session</h2>
         <button
-          class="rounded px-1.5 py-0.5 text-sm text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+          class="iris-wash-hover rounded px-1.5 py-0.5 text-sm iris-dim"
           onclick={onClose}
         >
           ×
@@ -148,14 +148,14 @@
       <form class="space-y-3.5 text-xs" onsubmit={handleSubmit}>
         <!-- Agent Picker (grouped by Host) -->
         <label class="block space-y-1">
-          <span class="text-[11px] font-medium text-zinc-400">Agent</span>
+          <span class="text-[11px] font-medium iris-muted">Agent</span>
           <select
             bind:value={selectedAgentId}
             onchange={() => {
               const a = agents.find((x) => x.id === selectedAgentId);
               if (a?.defaultProject) selectedProjectPath = a.defaultProject;
             }}
-            class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+            class="iris-input w-full px-2.5 py-2 text-xs"
           >
             {#each hosts as host}
               {@const hostAgents = agents.filter((a) => a.hostId === host.id)}
@@ -174,13 +174,13 @@
 
         <!-- Project Picker -->
         <div class="space-y-1">
-          <label class="block text-[11px] font-medium text-zinc-400" for="iris-new-project">
+          <label class="block text-[11px] font-medium iris-muted" for="iris-new-project">
             Project Folder
           </label>
           <select
             id="iris-new-project"
             bind:value={selectedProjectPath}
-            class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+            class="iris-input w-full px-2.5 py-2 text-xs"
           >
             <option value="">Agent default folder</option>
             {#each projects as p}
@@ -191,29 +191,29 @@
             bind:value={customCwd}
             type="text"
             placeholder="Or enter a custom folder path…"
-            class="mt-1 w-full rounded-md border border-zinc-800 bg-zinc-900/70 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+            class="iris-input mt-1 w-full px-2.5 py-1.5 font-mono text-[11px]"
           />
         </div>
 
         <!-- Optional Title -->
         <label class="block space-y-1">
-          <span class="text-[11px] font-medium text-zinc-400">Title (optional)</span>
+          <span class="text-[11px] font-medium iris-muted">Title (optional)</span>
           <input
             bind:value={title}
             type="text"
             placeholder="Leave blank to auto-title from first message"
-            class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+            class="iris-input w-full px-2.5 py-2 text-xs"
           />
         </label>
 
         <!-- Optional Starting Model -->
         <label class="block space-y-1">
-          <span class="text-[11px] font-medium text-zinc-400">
+          <span class="text-[11px] font-medium iris-muted">
             Starting Model {loadingModels ? '(loading…)' : '(optional)'}
           </span>
           <select
             bind:value={selectedModel}
-            class="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+            class="iris-input w-full px-2.5 py-2 text-xs"
           >
             <option value="">
               Agent default{modelOptions?.model ? ` (${modelOptions.model})` : ''}
@@ -225,7 +225,7 @@
         </label>
 
         {#if error}
-          <div class="rounded-md border border-red-500/40 bg-red-950/40 px-3 py-2 text-[11px] text-red-200">
+          <div class="iris-tint-err rounded-lg px-3 py-2 text-[11px]">
             {error}
           </div>
         {/if}
@@ -233,7 +233,7 @@
         <div class="flex items-center justify-end gap-2 pt-2">
           <button
             type="button"
-            class="rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+            class="iris-control px-3 py-1.5 text-xs"
             onclick={onClose}
           >
             Cancel
@@ -241,7 +241,7 @@
           <button
             type="submit"
             disabled={submitting}
-            class="rounded-md bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            class="iris-btn-primary px-3.5 py-1.5 text-xs disabled:opacity-50"
           >
             {submitting ? 'Creating…' : 'Create Session'}
           </button>

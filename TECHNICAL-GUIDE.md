@@ -53,6 +53,7 @@ C:\Dev\Iris\
 │   ├── main.ts
 │   ├── app.css
 │   ├── App.svelte
+│   ├── theme/                      # Dusk to Morning Glass tokens (dusk.css) & surfaces (glass.css)
 │   └── lib/                        # Types, IPC wrappers, stores, components
 ├── src-tauri/                      # Rust Tauri 2 backend
 │   ├── Cargo.toml
