@@ -43,6 +43,21 @@ export interface UiPreferences {
   /** Custom order of project group keys; empty means automatic order. */
   projectOrder: string[];
   favoriteModels?: FavoriteModel[];
+  /**
+   * Pre-fill for the new-session dialog. Saved through its own command; omit it when
+   * saving the rest of the preferences and the stored value is kept.
+   */
+  newSessionDefaults?: NewSessionDefaults | null;
+}
+
+/** Each field is optional; null keeps the built-in behavior for that field. */
+export interface NewSessionDefaults {
+  hostId: string | null;
+  agentId: string | null;
+  /** `projects[].id`; null means automatic (see `resolveNewSessionPrefill`). */
+  projectId: string | null;
+  /** null means the agent's own default model. */
+  model: FavoriteModel | null;
 }
 
 export interface AccountSwitcherConfig {

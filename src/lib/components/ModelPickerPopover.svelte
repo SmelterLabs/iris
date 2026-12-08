@@ -7,6 +7,7 @@
     resolveActiveModel,
     resolveFavorites,
   } from '../modelPicker';
+  import { matchesShortcut } from '../shortcuts';
   import type { FavoriteModel, ModelOptionsResponse } from '../types';
 
   interface Props {
@@ -106,7 +107,7 @@
       onClose(false);
     };
     const handleKeydown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (matchesShortcut(e, 'modelPicker.close')) {
         e.preventDefault();
         e.stopPropagation();
         onClose(true);
@@ -147,13 +148,14 @@
 
   /** Arrow keys walk the search box, provider rows, model rows and stars in visual order. */
   function handlePanelKeydown(e: KeyboardEvent) {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const down = matchesShortcut(e, 'modelPicker.next');
+    if (!down && !matchesShortcut(e, 'modelPicker.previous')) return;
     if (!panelEl) return;
     const stops = Array.from(panelEl.querySelectorAll<HTMLElement>('[data-nav]:not(:disabled)'));
     if (stops.length === 0) return;
     const idx = stops.indexOf(document.activeElement as HTMLElement);
     const nextIdx =
-      e.key === 'ArrowDown'
+      down
         ? Math.min(stops.length - 1, idx + 1)
         : idx <= 0
           ? 0
