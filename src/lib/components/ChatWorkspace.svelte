@@ -3,7 +3,7 @@
   import { getSessionMessages } from '../ipc';
   import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
-  import { formatModelBadge, formatRelativeTime } from '../sessions';
+  import { formatModelBadge, formatRelativeTime, isWritableApiSession } from '../sessions';
   import {
     extractSlashQuery,
     filterSlashItems,
@@ -101,6 +101,7 @@
   let pinnedToBottom = $state(true);
 
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
+  const needsAutoFork = $derived(!isWritableApiSession(session));
 
   const slashQuery = $derived(extractSlashQuery(draft));
   const slashItems = $derived(
@@ -864,6 +865,14 @@
         />
       {/if}
 
+      {#if needsAutoFork && !isRunning}
+        <div class="mb-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-[11px] text-zinc-400">
+          <span>
+            Originated in <code class="text-zinc-200">{session.source}</code> (read-only over :8642) — sending a message will automatically fork it into an Iris session with full history.
+          </span>
+        </div>
+      {/if}
+
       {#if composerError}
         <div class="mb-2 flex items-center justify-between rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-1.5 text-xs text-red-200">
           <span>{composerError}</span>
@@ -972,7 +981,7 @@
                 class="rounded-md bg-indigo-600 px-3.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
                 onclick={() => void handleSubmit()}
               >
-                {sending ? 'Sending…' : 'Send'}
+                {sending ? 'Sending…' : needsAutoFork ? 'Fork & Send' : 'Send'}
               </button>
             {/if}
           </div>

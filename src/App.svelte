@@ -34,6 +34,7 @@
     createInitialRunState,
     isRunTerminal,
   } from './lib/runs';
+  import { isWritableApiSession } from './lib/sessions';
   import type {
     ActiveRunState,
     AgentFetchError,
@@ -473,15 +474,23 @@
   }
 
   async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
-    const key = sessionKey(s);
+    let target = s;
+    if (!isWritableApiSession(target)) {
+      const forked = await forkSession(target.agentId, target.id);
+      sessions = [forked, ...sessions];
+      selectedSessionKey = sessionKey(forked);
+      target = forked;
+    }
+
+    const key = sessionKey(target);
     const input = buildRunInputPayload(text, attachments);
     const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const body: Record<string, unknown> = {
-      session_id: s.id,
+      session_id: target.id,
       input,
     };
 
-    const res = await startRun(s.agentId, body, idempotencyKey);
+    const res = await startRun(target.agentId, body, idempotencyKey);
     const runId = res.run_id;
     if (!runId) {
       throw new Error('Gateway did not return a run_id.');
@@ -489,15 +498,15 @@
 
     const initial = createInitialRunState({
       runId,
-      agentId: s.agentId,
-      sessionId: s.id,
+      agentId: target.agentId,
+      sessionId: target.id,
       userText: text,
       attachments,
     });
     runIdToSessionKey.set(runId, key);
     activeRuns = { ...activeRuns, [key]: initial };
 
-    await subscribeRunEvents(s.agentId, runId, null);
+    await subscribeRunEvents(target.agentId, runId, null);
   }
 
   async function handleSteerTurn(s: SessionSummary, text: string) {
