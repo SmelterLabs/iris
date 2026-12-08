@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_SESSION_VIEW,
   applyProjectOrder,
   buildCreateSessionRequest,
+  calendarBucket,
+  isSessionViewCustomized,
+  isWorkingStatus,
+  recentRunCutoff,
   collectUniqueProjects,
   deriveSessionProject,
   filterSessions,
@@ -63,23 +68,197 @@ describe('organizeSessions', () => {
     expect(groups[1].sessions.map((s) => s.id)).toEqual(['b', 'a']);
   });
 
-  it('groups by updated recency buckets in chronological order', () => {
+  it('orders project groups by name when ordering by project or title', () => {
     const items = [
-      makeSession({ id: 'old', updatedAt: now - 86_400 * 14 }),
-      makeSession({ id: 'today', updatedAt: now - 600 }),
-      makeSession({ id: 'week', updatedAt: now - 86_400 * 4 }),
-      makeSession({ id: 'yesterday', updatedAt: now - 86_400 * 1.5 }),
+      makeSession({ id: 'a', projectName: 'Alpha', updatedAt: now - 500 }),
+      makeSession({ id: 'b', projectName: 'Beta', updatedAt: now - 5 }),
+      makeSession({ id: 'c', projectName: 'Unassigned', cwd: null, updatedAt: now - 1 }),
+    ];
+    const labels = (orderBy: 'project' | 'title' | 'updated', direction: 'asc' | 'desc') =>
+      organizeSessions(items, { groupBy: 'project', orderBy, direction, nowSec: now }).map(
+        (g) => g.label,
+      );
+
+    expect(labels('project', 'asc')).toEqual(['Alpha', 'Beta', 'Unassigned']);
+    expect(labels('project', 'desc')).toEqual(['Beta', 'Alpha', 'Unassigned']);
+    expect(labels('title', 'asc')).toEqual(['Alpha', 'Beta', 'Unassigned']);
+    // Any other ordering lists the most recently active project first.
+    expect(labels('updated', 'desc')).toEqual(['Beta', 'Alpha', 'Unassigned']);
+  });
+
+  it('groups by status into Working and Done', () => {
+    const items = [
+      makeSession({ id: 'idle', status: 'idle', updatedAt: now }),
+      makeSession({ id: 'run', status: 'running', updatedAt: now - 50 }),
+      makeSession({ id: 'err', status: 'error', updatedAt: now - 60 }),
+      makeSession({ id: 'wait', status: 'needs_approval', updatedAt: now - 200 }),
     ];
 
     const groups = organizeSessions(items, {
-      groupBy: 'updated',
+      groupBy: 'status',
       orderBy: 'updated',
       direction: 'desc',
       nowSec: now,
     });
 
-    expect(groups.map((g) => g.label)).toEqual(['Today', 'Yesterday', 'This Week', 'Older']);
+    expect(groups.map((g) => `${g.label}:${g.sessions.map((s) => s.id).join(',')}`)).toEqual([
+      'Working:run,wait',
+      'Done:idle,err',
+    ]);
+    expect(groups.every((g) => !g.headless)).toBe(true);
   });
+
+  it('lists a flat group without a header when grouping is off', () => {
+    const groups = organizeSessions([makeSession({ id: 'a' })], {
+      groupBy: 'none',
+      orderBy: 'updated',
+      direction: 'desc',
+      nowSec: now,
+    });
+    expect(groups).toHaveLength(1);
+    expect(groups[0].headless).toBe(true);
+  });
+});
+
+describe('Updated grouping', () => {
+  // Wednesday 17 June 2026, 15:00 local time; weeks start on Monday in these tests.
+  const at = (month: number, day: number, hour = 10, minute = 0, year = 2026) =>
+    Math.floor(new Date(year, month - 1, day, hour, minute).getTime() / 1000);
+  const now = at(6, 17, 15);
+  const monthLabel = (ts: number, withYear: boolean) =>
+    new Intl.DateTimeFormat(
+      undefined,
+      withYear ? { month: 'long', year: 'numeric' } : { month: 'long' },
+    ).format(new Date(ts * 1000));
+
+  it('names calendar ranges from earlier today back to other years', () => {
+    const label = (ts: number) => calendarBucket(ts, now, 1).label;
+    expect(label(at(6, 17, 9))).toBe('Earlier today');
+    expect(label(at(6, 16, 23))).toBe('Yesterday');
+    expect(label(at(6, 15))).toBe('Earlier this week');
+    expect(label(at(6, 14))).toBe('Last week');
+    expect(label(at(6, 8))).toBe('Last week');
+    expect(label(at(6, 7))).toBe('Earlier this month');
+    expect(label(at(5, 31))).toBe(monthLabel(at(5, 31), false));
+    expect(label(at(12, 5, 10, 0, 2025))).toBe(monthLabel(at(12, 5, 10, 0, 2025), true));
+  });
+
+  it('moves the week boundary with the first day of the week', () => {
+    // With Sunday-first weeks, Sunday 14 June belongs to the current week.
+    expect(calendarBucket(at(6, 14), now, 0).label).toBe('Earlier this week');
+    expect(calendarBucket(at(6, 13), now, 0).label).toBe('Last week');
+  });
+
+  it('ranks ranges newest first', () => {
+    const ranks = [at(6, 17, 9), at(6, 16), at(6, 15), at(6, 10), at(6, 2), at(5, 5), at(1, 5), at(12, 5, 10, 0, 2025)].map(
+      (ts) => calendarBucket(ts, now, 1).rank,
+    );
+    expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
+    expect(new Set(ranks).size).toBe(ranks.length);
+  });
+
+  it('ends the most recent run at a real pause, close to five sessions', () => {
+    // Three sessions this afternoon and morning, then nothing until yesterday.
+    const times = [at(6, 17, 14, 50), at(6, 17, 14, 40), at(6, 17, 9), at(6, 16, 10), at(6, 15, 10)];
+    expect(recentRunCutoff(times, now, 1)).toBe(at(6, 17, 9));
+  });
+
+  it('keeps an unbroken burst together as one run', () => {
+    const times = [0, 5, 10, 15, 20, 25, 28].map((min) => at(6, 17, 14, 30) - min * 60);
+    expect(recentRunCutoff(times, now, 1)).toBe(Number.NEGATIVE_INFINITY);
+    expect(recentRunCutoff([], now, 1)).toBe(Number.NEGATIVE_INFINITY);
+  });
+
+  it('has no separate run when it would only repeat the first calendar range', () => {
+    const late = at(6, 17, 23);
+    expect(recentRunCutoff([at(6, 17, 22, 50), at(6, 17, 9)], late, 1)).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+  });
+
+  it('lists the recent run without a header, then one group per calendar range', () => {
+    const stamps: Record<string, number> = {
+      a: at(6, 17, 14, 50),
+      b: at(6, 17, 14, 40),
+      c: at(6, 17, 9),
+      yesterday: at(6, 16, 10),
+      week: at(6, 15, 10),
+      lastWeek: at(6, 10),
+      month: at(6, 2),
+      may: at(5, 5),
+      lastYear: at(12, 5, 10, 0, 2025),
+    };
+    const items = Object.entries(stamps).map(([id, updatedAt]) => makeSession({ id, updatedAt }));
+
+    const groups = organizeSessions(items.reverse(), {
+      groupBy: 'updated',
+      orderBy: 'updated',
+      direction: 'desc',
+      nowSec: now,
+      weekStartsOn: 1,
+    });
+
+    expect(groups.map((g) => g.label)).toEqual([
+      'Recent',
+      'Yesterday',
+      'Earlier this week',
+      'Last week',
+      'Earlier this month',
+      monthLabel(stamps.may, false),
+      monthLabel(stamps.lastYear, true),
+    ]);
+    expect(groups[0].sessions.map((s) => s.id)).toEqual(['a', 'b', 'c']);
+    expect(groups.map((g) => Boolean(g.headless))).toEqual([true, false, false, false, false, false, false]);
+  });
+
+  it('keeps date ranges in place and applies the ordering inside each range', () => {
+    const items = [
+      makeSession({ id: 'y-b', title: 'Bravo', updatedAt: at(6, 16, 12) }),
+      makeSession({ id: 'y-a', title: 'Alpha', updatedAt: at(6, 16, 11) }),
+      makeSession({ id: 'w-z', title: 'Zulu', updatedAt: at(6, 15, 12) }),
+      makeSession({ id: 'w-c', title: 'Charlie', updatedAt: at(6, 15, 11) }),
+    ];
+    const groups = organizeSessions(items, {
+      groupBy: 'updated',
+      orderBy: 'title',
+      direction: 'asc',
+      nowSec: now,
+      weekStartsOn: 1,
+    });
+
+    expect(groups.map((g) => g.sessions.map((s) => s.id))).toEqual([
+      ['y-a', 'y-b'],
+      ['w-c', 'w-z'],
+    ]);
+    // The first range on screen is never labelled.
+    expect(groups.map((g) => Boolean(g.headless))).toEqual([true, false]);
+  });
+});
+
+describe('session view defaults', () => {
+  it('starts grouped and ordered by last update, newest first', () => {
+    expect(DEFAULT_SESSION_VIEW).toEqual({
+      groupBy: 'updated',
+      orderBy: 'updated',
+      orderDirection: 'desc',
+    });
+    expect(isSessionViewCustomized(DEFAULT_SESSION_VIEW)).toBe(false);
+    expect(isSessionViewCustomized({ ...DEFAULT_SESSION_VIEW, groupBy: 'project' })).toBe(true);
+    expect(isSessionViewCustomized({ ...DEFAULT_SESSION_VIEW, orderBy: 'title' })).toBe(true);
+    expect(isSessionViewCustomized({ ...DEFAULT_SESSION_VIEW, orderDirection: 'asc' })).toBe(true);
+  });
+
+  it('treats running and waiting sessions as working', () => {
+    expect(isWorkingStatus('running')).toBe(true);
+    expect(isWorkingStatus('needs_approval')).toBe(true);
+    expect(isWorkingStatus('idle')).toBe(false);
+    expect(isWorkingStatus('error')).toBe(false);
+    expect(isWorkingStatus('archived')).toBe(false);
+  });
+});
+
+describe('organizeSessions ordering', () => {
+  const now = 1_700_500_000;
 
   it('surfaces needs_approval before running and idle when ordering by status', () => {
     const items = [

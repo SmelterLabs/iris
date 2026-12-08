@@ -1,15 +1,22 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import { clampPopupPosition, moveMenuFocus } from '../menuKeys';
+  import { matchesShortcut } from '../shortcuts';
   import {
+    DEFAULT_SESSION_VIEW,
+    GROUP_PREVIEW_COUNT,
+    UNASSIGNED_GROUP_KEY,
     applyProjectOrder,
     filterSessions,
-    formatModelBadge,
-    formatRelativeTime,
-    getProjectBadgeInfo,
     isReorderableProjectKey,
+    isSessionViewCustomized,
     organizeSessions,
     reorderProjectKeys,
   } from '../sessions';
+  import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
+  import SidebarIcon from './SidebarIcon.svelte';
+  import SidebarSessionRow from './SidebarSessionRow.svelte';
+  import SidebarViewMenu from './SidebarViewMenu.svelte';
   import type {
     AgentConfig,
     AgentFetchError,
@@ -19,6 +26,7 @@
     OrderDirection,
     ProjectConfig,
     SessionDensity,
+    SessionGroup,
     SessionSummary,
   } from '../types';
 
@@ -36,6 +44,9 @@
     orderDirection: OrderDirection;
     density: SessionDensity;
     projectOrder: string[];
+    /** Remembered collapsed groups, each as `<groupBy>:<group key>`. */
+    collapsedGroups: string[];
+    onCollapsedGroupsChange: (next: string[]) => void;
     searchInput?: HTMLInputElement | null;
     onSelectSession: (session: SessionSummary) => void;
     onNewSession: (preset?: { agentId?: string; projectPath?: string }) => void;
@@ -70,6 +81,8 @@
     orderDirection,
     density,
     projectOrder,
+    collapsedGroups,
+    onCollapsedGroupsChange,
     searchInput = $bindable(null),
     onSelectSession,
     onNewSession,
@@ -85,13 +98,14 @@
     onDelete,
   }: Props = $props();
 
-  const GROUP_PREVIEW_LIMIT = 8;
+  // Identifiers under which the two section headers remember their collapsed state.
+  const PINNED_SECTION_ID = 'section:pinned';
+  const SESSIONS_SECTION_ID = 'section:sessions';
 
   let agentFilter = $state<string | null>(null);
   let search = $state('');
   let showArchived = $state(false);
   let hideAutomated = $state(true);
-  let optionsOpen = $state(false);
 
   // Add Project inline form
   let addingProject = $state(false);
@@ -100,12 +114,11 @@
   let savingProject = $state(false);
   let projectError = $state<string | null>(null);
 
-  let collapsedGroups = $state<Record<string, boolean>>({});
   let expandedGroups = $state<Record<string, boolean>>({});
   let renamingKey = $state<string | null>(null);
-  let renameDraft = $state('');
   let busyKey = $state<string | null>(null);
   let contextMenu = $state<{ x: number; y: number; session: SessionSummary } | null>(null);
+  let contextMenuEl = $state<HTMLDivElement | null>(null);
 
   const visibleAgents = $derived(
     hostFilter ? agents.filter((a) => a.hostId === hostFilter) : agents,
@@ -121,26 +134,25 @@
     }),
   );
 
-  // Zone 1: Active / Needs Attention (running or waiting for approval) — floats to top
-  const activeSessions = $derived(
-    filtered.filter((s) => s.status === 'needs_approval' || s.status === 'running'),
-  );
-  const activeKeys = $derived(new Set(activeSessions.map((s) => sessionKey(s))));
+  const searching = $derived(search.trim().length > 0);
 
-  // Zone 2: Pinned — always visible together at the top, matching Hermes Desktop
-  const pinnedSessions = $derived(
-    filtered.filter((s) => s.pinned && !activeKeys.has(sessionKey(s))),
-  );
-  const pinnedKeys = $derived(new Set(pinnedSessions.map((s) => sessionKey(s))));
+  function inCurrentOrder(list: SessionSummary[]): SessionSummary[] {
+    return (
+      organizeSessions(list, { groupBy: 'none', orderBy, direction: orderDirection })[0]?.sessions ??
+      []
+    );
+  }
 
-  // Zone 3: Workspace groups (everything not already surfaced in Active or Pinned)
-  const remainingSessions = $derived(
-    filtered.filter((s) => !activeKeys.has(sessionKey(s)) && !pinnedKeys.has(sessionKey(s))),
-  );
+  // A search replaces the sections with one flat list of matches.
+  const searchResults = $derived(searching ? inCurrentOrder(filtered) : []);
+
+  // Pinned sessions get their own section at the top and leave their group.
+  const pinnedSessions = $derived(inCurrentOrder(filtered.filter((s) => s.pinned)));
+  const remainingSessions = $derived(filtered.filter((s) => !s.pinned));
 
   // Project groups can be reordered only on the full, unfiltered project view: a search
   // or agent filter shows a partial list, so a drag there would save a misleading order.
-  const reorderEnabled = $derived(groupBy === 'project' && !search.trim() && !agentFilter);
+  const reorderEnabled = $derived(groupBy === 'project' && !searching && !agentFilter);
 
   const groups = $derived(
     groupBy === 'project' ? applyProjectOrder(automaticGroups(), projectOrder) : automaticGroups(),
@@ -151,16 +163,16 @@
     reorderEnabled ? groups.map((g) => g.key).filter(isReorderableProjectKey) : [],
   );
 
-  function automaticGroups() {
+  function automaticGroups(): SessionGroup[] {
     const base = organizeSessions(remainingSessions, {
       groupBy,
       orderBy,
       direction: orderDirection,
     });
 
-    // When grouped by Project and not searching, ensure every configured Project folder
-    // appears in the PROJECTS tree even if it has 0 sessions yet (exact Hermes parity).
-    if (groupBy === 'project' && !search.trim() && !agentFilter) {
+    // When grouped by Project with no agent filter, every configured project folder is
+    // listed, even one with no sessions yet.
+    if (groupBy === 'project' && !agentFilter) {
       const existingKeys = new Set(base.map((g) => g.key));
       const extras = projects
         .filter((p) => !existingKeys.has(p.name.trim().toLowerCase()))
@@ -322,7 +334,7 @@
       finish(false, true);
     }
     function onKeydown(ev: KeyboardEvent) {
-      if (ev.key !== 'Escape') return;
+      if (!matchesShortcut(ev, 'sidebar.cancelProjectDrag')) return;
       if (active) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -339,16 +351,16 @@
   }
 
   async function handleHeaderKeydown(e: KeyboardEvent, key: string, label: string) {
-    if (!reorderEnabled || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const up = matchesShortcut(e, 'sidebar.moveProjectUp');
+    if (!reorderEnabled || (!up && !matchesShortcut(e, 'sidebar.moveProjectDown'))) return;
     if (!isReorderableProjectKey(key)) return;
     e.preventDefault();
     e.stopPropagation();
 
     const from = reorderableKeys.indexOf(key);
-    const to = from + (e.key === 'ArrowUp' ? -1 : 1);
+    const to = from + (up ? -1 : 1);
     if (!commitMove(key, label, to)) {
-      reorderAnnouncement = `${label} is already ${e.key === 'ArrowUp' ? 'first' : 'last'}.`;
+      reorderAnnouncement = `${label} is already ${up ? 'first' : 'last'}.`;
       return;
     }
     // Moving the group's DOM node can drop focus; put it back on the same header.
@@ -382,8 +394,36 @@
     });
   }
 
+  const collapsedSet = $derived(new Set(collapsedGroups));
+
+  // Project and agent groups hang their sessions under a row-shaped header and show a
+  // short preview; date and status ranges are separated by a caption and list everything.
+  const nestedGroups = $derived(groupBy === 'project' || groupBy === 'agent');
+
+  function isCollapsed(key: string): boolean {
+    return collapsedSet.has(collapsedGroupId(groupBy, key));
+  }
+
   function toggleGroup(key: string) {
-    collapsedGroups = { ...collapsedGroups, [key]: !collapsedGroups[key] };
+    onCollapsedGroupsChange(toggleCollapsedGroup(collapsedGroups, collapsedGroupId(groupBy, key)));
+  }
+
+  function toggleSection(id: string) {
+    onCollapsedGroupsChange(toggleCollapsedGroup(collapsedGroups, id));
+  }
+
+  // Groups "Collapse all" acts on: every group with a header and something under it.
+  const foldIds = $derived(
+    groups
+      .filter((g) => !g.headless && g.sessions.length > 0)
+      .map((g) => collapsedGroupId(groupBy, g.key)),
+  );
+  const allCollapsed = $derived(foldIds.length > 0 && foldIds.every((id) => collapsedSet.has(id)));
+
+  function resetView() {
+    showArchived = false;
+    hideAutomated = true;
+    onDialsChange({ ...DEFAULT_SESSION_VIEW, density: 'comfortable' });
   }
 
   function expandGroupAll(key: string) {
@@ -393,11 +433,10 @@
   function beginRename(session: SessionSummary) {
     contextMenu = null;
     renamingKey = sessionKey(session);
-    renameDraft = session.title;
   }
 
-  async function commitRename(session: SessionSummary) {
-    const trimmed = renameDraft.trim();
+  async function commitRename(session: SessionSummary, title: string) {
+    const trimmed = title.trim();
     renamingKey = null;
     if (!trimmed || trimmed === session.title) return;
     busyKey = sessionKey(session);
@@ -418,29 +457,35 @@
     }
   }
 
-  function openContextMenu(e: MouseEvent, session: SessionSummary) {
-    e.preventDefault();
-    optionsOpen = false;
+  const CONTEXT_MENU_SIZE = { width: 160, height: 190 };
+
+  async function openContextMenu(
+    session: SessionSummary,
+    at: { x: number; y: number },
+    viaKeyboard: boolean,
+  ) {
     contextMenu = {
-      x: Math.min(e.clientX, window.innerWidth - 170),
-      y: Math.min(e.clientY, window.innerHeight - 190),
+      ...clampPopupPosition(at, CONTEXT_MENU_SIZE, {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }),
       session,
     };
+    if (viaKeyboard) {
+      await tick();
+      contextMenuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    }
   }
 
-  function statusDotClass(status: SessionSummary['status']): string {
-    switch (status) {
-      case 'needs_approval':
-        return 'iris-dot-warn-glow';
-      case 'running':
-        return 'iris-dot-accent animate-pulse';
-      case 'error':
-        return 'iris-dot-err';
-      case 'archived':
-        return 'iris-dot-dim opacity-50';
-      default:
-        return 'iris-dot-dim opacity-45';
+  function handleContextMenuKeydown(e: KeyboardEvent) {
+    if (!contextMenuEl) return;
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      contextMenu = null;
+      return;
     }
+    moveMenuFocus(contextMenuEl, e);
   }
 
   function projectPathForGroup(groupLabel: string, sample: SessionSummary | undefined): string | undefined {
@@ -489,170 +534,273 @@
   }
 
   function visibleSlice(groupKey: string, list: SessionSummary[]): SessionSummary[] {
-    if (search.trim() || groupBy === 'none' || expandedGroups[groupKey]) {
-      return list;
-    }
-    return list.slice(0, GROUP_PREVIEW_LIMIT);
+    if (!nestedGroups || expandedGroups[groupKey]) return list;
+    return list.slice(0, GROUP_PREVIEW_COUNT);
+  }
+
+  function agentColorForGroup(sample: SessionSummary | undefined): string | undefined {
+    return sample?.agentColor;
   }
 </script>
 
 <svelte:window
   onclick={() => {
     contextMenu = null;
-    optionsOpen = false;
+  }}
+  onblur={() => {
+    contextMenu = null;
   }}
 />
 
-{#snippet sessionRow(s: SessionSummary, omitGroupMeta: boolean)}
+{#snippet sessionRow(s: SessionSummary, underGroupHeader: boolean)}
   {@const key = sessionKey(s)}
-  {@const isSelected = selectedSessionKey === key}
-  {@const modelBadge = formatModelBadge(s.model)}
-  {@const projectBadge = getProjectBadgeInfo(s)}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="group relative cursor-pointer px-2 {density === 'compact'
-      ? 'py-1'
-      : 'py-1.5'} {isSelected ? 'iris-row-selected' : 'iris-row'} {busyKey === key
-      ? 'opacity-50'
-      : ''}"
-    onclick={() => onSelectSession(s)}
-    oncontextmenu={(e) => openContextMenu(e, s)}
-  >
-    <div class="flex items-center gap-1.5">
-      <span
-        class="h-1.5 w-1.5 shrink-0 rounded-full {statusDotClass(s.status)}"
-        title={s.status}
-      ></span>
+  <SidebarSessionRow
+    session={s}
+    selected={selectedSessionKey === key}
+    busy={busyKey === key}
+    {density}
+    showAgent={!(underGroupHeader && groupBy === 'agent')}
+    showProject={!(underGroupHeader && groupBy === 'project')}
+    renaming={renamingKey === key}
+    onSelect={() => onSelectSession(s)}
+    onPinToggle={() => runAction(s, () => onPinToggle(s))}
+    onOpenMenu={(at, viaKeyboard) => openContextMenu(s, at, viaKeyboard)}
+    onCommitRename={(title) => commitRename(s, title)}
+    onCancelRename={() => (renamingKey = null)}
+  />
+{/snippet}
 
-      {#if renamingKey === key}
-        <!-- svelte-ignore a11y_autofocus -->
-        <input
-          autofocus
-          bind:value={renameDraft}
-          class="iris-input min-w-0 flex-1 px-1.5 py-0.5 text-xs"
-          onclick={(e) => e.stopPropagation()}
-          onblur={() => commitRename(s)}
-          onkeydown={(e) => {
-            if (e.key === 'Enter') commitRename(s);
-            if (e.key === 'Escape') renamingKey = null;
-          }}
-        />
-      {:else}
-        <span
-          class="min-w-0 flex-1 truncate text-[12.5px] {isSelected ? 'font-medium iris-ink' : 'iris-text'}"
-          title={s.title}
-        >
-          {s.title}
-        </span>
-      {/if}
+{#snippet caret(open: boolean, revealClass: string)}
+  <SidebarIcon
+    name="chevron"
+    size={11}
+    class="iris-dim opacity-0 transition {open ? 'rotate-90' : ''} {revealClass}"
+  />
+{/snippet}
 
-      {#if density === 'compact' && projectBadge.inferred}
-        <span
-          class="shrink-0 rounded px-1 text-[9px] italic iris-dim group-hover:hidden"
-          style="border: 1px dashed var(--glass-hairline-strong);"
-          title={projectBadge.tooltip}
-        >
-          inferred
-        </span>
-      {/if}
-
-      <span class="shrink-0 font-mono text-[10px] iris-dim group-hover:hidden">
-        {formatRelativeTime(s.updatedAt)}
-      </span>
-
-      <div
-        class="hidden shrink-0 items-center gap-0.5 group-hover:flex"
-        onclick={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          class="iris-wash-hover rounded px-1 text-[11px] iris-dim"
-          title={s.pinned ? 'Unpin' : 'Pin'}
-          onclick={() => runAction(s, () => onPinToggle(s))}
-        >
-          {s.pinned ? '★' : '☆'}
-        </button>
-        <button
-          type="button"
-          class="iris-wash-hover rounded px-1 text-[11px] iris-dim"
-          title={s.archived ? 'Unarchive' : 'Archive'}
-          onclick={() => runAction(s, () => onArchiveToggle(s))}
-        >
-          ▤
-        </button>
-        <button
-          type="button"
-          class="iris-wash-hover rounded px-1 text-[11px] iris-dim"
-          title="More actions"
-          onclick={(e) => openContextMenu(e, s)}
-        >
-          ⋯
-        </button>
-      </div>
-    </div>
-
-    {#if density === 'comfortable'}
-      <div class="mt-0.5 flex items-center gap-1.5 truncate pl-3 text-[10.5px] iris-dim">
-        {#if !(omitGroupMeta && groupBy === 'agent')}
-          <span class="inline-flex shrink-0 items-center gap-1" style="color: {s.agentColor};">
-            <span class="h-1.5 w-1.5 rounded-full" style="background-color: {s.agentColor};"></span>
-            {s.agentName}
-          </span>
-        {/if}
-
-        {#if !(omitGroupMeta && groupBy === 'project') && s.projectName}
-          <span
-            class="truncate {projectBadge.inferred ? 'iris-dim' : 'iris-muted'}"
-            title={projectBadge.tooltip}
-          >
-            {projectBadge.name}
-          </span>
-        {/if}
-
-        {#if projectBadge.inferred}
-          <span
-            class="shrink-0 rounded px-1 text-[9px] italic iris-dim"
-            style="border: 1px dashed var(--glass-hairline-strong);"
-            title={projectBadge.tooltip}
-          >
-            inferred
-          </span>
-        {/if}
-
-        {#if s.gitBranch}
-          <span class="truncate font-mono text-[10px] iris-dim">· {s.gitBranch}</span>
-        {/if}
-
-        {#if modelBadge}
-          <span class="ml-auto shrink-0 truncate font-mono text-[9.5px] iris-dim">
-            {modelBadge}
-          </span>
-        {/if}
-      </div>
+<!-- Header of a top-level section ("Pinned", "Sessions"): label, caret on hover, actions. -->
+{#snippet sectionHeader(id: string, label: string, actions?: import('svelte').Snippet)}
+  {@const open = !collapsedSet.has(id)}
+  <div class="group/section flex shrink-0 items-center justify-between gap-1 pb-1 pl-2 pr-1 pt-1.5">
+    <button
+      type="button"
+      class="iris-focus-ring group/label flex min-w-0 items-center gap-1 rounded-sm text-left"
+      aria-expanded={open}
+      onclick={() => toggleSection(id)}
+    >
+      <span class="truncate text-[11px] font-medium leading-none iris-dim">{label}</span>
+      {@render caret(
+        open,
+        'group-hover/label:opacity-100 group-focus-visible/label:opacity-100',
+      )}
+    </button>
+    {#if actions}
+      <div class="flex shrink-0 items-center gap-0.5">{@render actions()}</div>
     {/if}
   </div>
 {/snippet}
 
-<aside class="iris-sidebar flex w-[320px] shrink-0 flex-col">
+{#snippet sessionsHeaderActions()}
+  <button
+    type="button"
+    class="iris-focus-ring iris-wash-hover grid size-6 place-items-center rounded-md iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/section:opacity-100 {addingProject
+      ? 'opacity-100'
+      : ''}"
+    aria-label={groupBy === 'project' ? 'New project' : 'New session'}
+    title={groupBy === 'project' ? 'New project' : 'New session (Ctrl+N)'}
+    onclick={() => {
+      if (groupBy === 'project') {
+        addingProject = !addingProject;
+        projectError = null;
+        if (addingProject && collapsedSet.has(SESSIONS_SECTION_ID)) {
+          toggleSection(SESSIONS_SECTION_ID);
+        }
+      } else {
+        onNewSession({ agentId: agentFilter ?? undefined });
+      }
+    }}
+  >
+    <SidebarIcon name="plus" size={12} />
+  </button>
+  <SidebarViewMenu
+    {groupBy}
+    {orderBy}
+    {orderDirection}
+    {density}
+    {showArchived}
+    showAutomated={!hideAutomated}
+    customized={isSessionViewCustomized({ groupBy, orderBy, orderDirection }) ||
+      density !== 'comfortable' ||
+      showArchived ||
+      !hideAutomated}
+    canFold={foldIds.length > 0}
+    {allCollapsed}
+    hasProjectOrder={groupBy === 'project' && projectOrder.length > 0}
+    onViewChange={updateView}
+    onShowArchivedChange={(show) => (showArchived = show)}
+    onShowAutomatedChange={(show) => (hideAutomated = !show)}
+    onResetView={resetView}
+    onFoldAll={(collapse) =>
+      onCollapsedGroupsChange(setCollapsedGroups(collapsedGroups, foldIds, collapse))}
+    onResetProjectOrder={resetProjectOrder}
+    {onRefresh}
+  />
+{/snippet}
+
+<!-- Row-shaped header of a project or agent group; its sessions hang underneath. -->
+{#snippet groupRowHeader(group: { key: string; label: string; sessions: SessionSummary[] }, movable: boolean)}
+  {@const collapsed = isCollapsed(group.key)}
+  {@const hasSessions = group.sessions.length > 0}
+  <div
+    class="iris-row group/hdr grid min-h-[26px] grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1 {movable
+      ? 'cursor-grab'
+      : ''}"
+    data-reorder-group={movable ? group.key : undefined}
+  >
+    <button
+      type="button"
+      data-reorder-toggle={group.key}
+      class="iris-focus-ring flex min-w-0 items-center gap-1.5 rounded-[inherit] py-0.5 pl-2 pr-1.5 text-left"
+      onclick={() => hasSessions && toggleGroup(group.key)}
+      onpointerdown={(e) => handleHeaderPointerDown(e, group.key, group.label)}
+      onkeydown={(e) => handleHeaderKeydown(e, group.key, group.label)}
+      aria-expanded={hasSessions ? !collapsed : undefined}
+      aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+      aria-label={movable
+        ? `${group.label}, ${hasSessions ? (collapsed ? 'collapsed' : 'expanded') : 'empty'}, ${group.sessions.length} sessions. Alt plus arrow up or arrow down moves this project group.`
+        : `${group.label}, ${group.sessions.length} sessions`}
+    >
+      <!-- Lead cell: the group's glyph, swapped for a grip while a movable header is hovered. -->
+      <span class="relative grid size-3.5 shrink-0 place-items-center iris-dim">
+        <span
+          class="grid place-items-center transition-opacity {movable
+            ? 'group-hover/hdr:opacity-0 group-has-[:focus-visible]/hdr:opacity-0'
+            : ''}"
+        >
+          {#if groupBy === 'agent'}
+            <span
+              class="size-1.5 rounded-full"
+              style="background-color: {agentColorForGroup(group.sessions[0]) ?? 'currentColor'};"
+            ></span>
+          {:else}
+            <SidebarIcon name={group.key === UNASSIGNED_GROUP_KEY ? 'home' : 'folder'} />
+          {/if}
+        </span>
+        {#if movable}
+          <SidebarIcon
+            name="grabber"
+            size={12}
+            class="absolute opacity-0 transition-opacity group-hover/hdr:opacity-80 group-has-[:focus-visible]/hdr:opacity-80"
+          />
+        {/if}
+      </span>
+      <span class="min-w-0 truncate text-[13px] leading-[1.35]" title={group.label}>{group.label}</span>
+      {#if hasSessions}
+        {@render caret(
+          !collapsed,
+          'group-hover/hdr:opacity-100 group-has-[:focus-visible]/hdr:opacity-100',
+        )}
+      {/if}
+    </button>
+    <div class="flex shrink-0 items-center">
+      <button
+        type="button"
+        data-no-drag
+        class="iris-focus-ring iris-wash-hover grid size-5 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100"
+        aria-label="New session in {group.label}"
+        title="New session in {group.label}"
+        onclick={() => quickNewForGroup(group.label, group.sessions[0])}
+      >
+        <SidebarIcon name="plus" size={12} />
+      </button>
+    </div>
+  </div>
+{/snippet}
+
+<!-- Caption separating date or status ranges: small label, hairline, caret and "+" on hover. -->
+{#snippet groupCaption(group: { key: string; label: string; sessions: SessionSummary[] })}
+  {@const collapsed = isCollapsed(group.key)}
+  <div class="group/hdr flex select-none items-center gap-2 pb-0.5 pl-2 pr-1 pt-2">
+    <button
+      type="button"
+      class="iris-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left"
+      aria-expanded={!collapsed}
+      aria-label="{collapsed ? 'Show' : 'Hide'} {group.label} sessions"
+      onclick={() => toggleGroup(group.key)}
+    >
+      <span class="shrink-0 truncate text-[10px] font-semibold uppercase tracking-[0.12em] iris-dim">
+        {group.label}
+      </span>
+      {@render caret(
+        !collapsed,
+        'group-hover/hdr:opacity-100 group-has-[:focus-visible]/hdr:opacity-100',
+      )}
+      <span class="iris-hairline-t h-0 min-w-4 flex-1" aria-hidden="true"></span>
+    </button>
+    {#if groupBy === 'updated'}
+      <button
+        type="button"
+        class="iris-focus-ring iris-wash-hover grid size-5 shrink-0 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100"
+        aria-label="New session"
+        title="New session"
+        onclick={() => onNewSession({ agentId: agentFilter ?? undefined })}
+      >
+        <SidebarIcon name="plus" size={12} />
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet emptyNote(text: string)}
+  <div class="grid min-h-16 place-items-center rounded-lg px-2 text-center text-xs iris-dim">
+    <div>
+      <p class="[overflow-wrap:anywhere]">{text}</p>
+      {#if agentFilter || hostFilter}
+        <button
+          type="button"
+          class="iris-control mt-2 px-2.5 py-1 text-[11px]"
+          onclick={() => {
+            search = '';
+            agentFilter = null;
+            onHostFilterChange(null);
+          }}
+        >
+          Show all
+        </button>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
+<aside class="iris-sidebar flex w-full min-w-0 flex-col">
   <div class="sr-only" aria-live="polite">{reorderAnnouncement}</div>
-  <!-- Clean Hermes-style Header -->
-  <div class="iris-hairline-b relative space-y-2 p-2.5">
-    <!-- Row 1: Search + New Session -->
+
+  <div class="shrink-0 space-y-1.5 px-2 pb-1 pt-2">
+    <!-- Search + new session -->
     <div class="flex items-center gap-1.5">
       <div class="relative min-w-0 flex-1">
         <input
           bind:this={searchInput}
           bind:value={search}
           type="text"
-          placeholder="Search sessions… (Ctrl+K)"
+          placeholder="Search sessions…"
+          aria-label="Search sessions"
+          aria-keyshortcuts="Control+K"
+          title="Search sessions (Ctrl+K)"
           class="iris-input w-full px-2.5 py-1.5 pr-6 text-xs"
+          onkeydown={(e) => {
+            if (e.key === 'Escape' && search) {
+              e.stopPropagation();
+              search = '';
+            }
+          }}
         />
         {#if search}
           <button
             type="button"
             class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-xs iris-dim hover:opacity-100"
             onclick={() => (search = '')}
+            aria-label="Clear search"
             title="Clear search"
           >
             ×
@@ -662,7 +810,7 @@
 
       <button
         type="button"
-        class="iris-btn-primary shrink-0 px-2.5 py-1.5 text-xs"
+        class="iris-btn-primary shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs"
         onclick={() => onNewSession({ agentId: agentFilter ?? undefined })}
         title="New session (Ctrl+N)"
       >
@@ -670,13 +818,14 @@
       </button>
     </div>
 
-    <!-- Row 2: 1-Click Agent Bar (all agents) -->
+    <!-- Agent filter chips -->
     <div class="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px] [scrollbar-width:none]">
       <button
         type="button"
         class="shrink-0 px-2.5 py-0.5 {agentFilter === null
           ? 'iris-pill-active font-medium'
           : 'iris-pill'}"
+        aria-pressed={agentFilter === null}
         onclick={() => (agentFilter = null)}
       >
         All
@@ -687,6 +836,7 @@
           class="inline-flex shrink-0 items-center gap-1 px-2.5 py-0.5 {agentFilter === a.id
             ? 'iris-pill-active font-medium'
             : 'iris-pill'}"
+          aria-pressed={agentFilter === a.id}
           onclick={() => (agentFilter = agentFilter === a.id ? null : a.id)}
         >
           <span class="h-1.5 w-1.5 rounded-full" style="background-color: {a.color};"></span>
@@ -694,122 +844,11 @@
         </button>
       {/each}
     </div>
-
-    <!-- Row 3: Direct, Unmistakable Group + Sort Bar -->
-    <div class="flex items-center gap-1 text-[11px]">
-      <select
-        value={groupBy}
-        onchange={(e) =>
-          updateView({ groupBy: (e.currentTarget as HTMLSelectElement).value as GroupByDial })}
-        class="iris-control min-w-0 flex-1 px-1.5 py-1 text-[11px]"
-        title="Group sessions by"
-      >
-        <option value="project">Group: Project</option>
-        <option value="agent">Group: Agent</option>
-        <option value="updated">Group: Date</option>
-        <option value="status">Group: Status</option>
-        <option value="none">Group: Flat</option>
-      </select>
-
-      <select
-        value={orderBy}
-        onchange={(e) =>
-          updateView({ orderBy: (e.currentTarget as HTMLSelectElement).value as OrderByDial })}
-        class="iris-control min-w-0 flex-1 px-1.5 py-1 text-[11px]"
-        title="Sort sessions by"
-      >
-        <option value="updated">Sort: Updated</option>
-        <option value="created">Sort: Created</option>
-        <option value="status">Sort: Status</option>
-        <option value="agent">Sort: Agent</option>
-        <option value="project">Sort: Project</option>
-        <option value="title">Sort: Title</option>
-      </select>
-
-      <button
-        type="button"
-        class="iris-control px-1.5 py-1 text-[11px]"
-        onclick={() => updateView({ orderDirection: orderDirection === 'desc' ? 'asc' : 'desc' })}
-        title={orderDirection === 'desc' ? 'Descending (newest first)' : 'Ascending (oldest / A–Z)'}
-      >
-        {orderDirection === 'desc' ? '↓' : '↑'}
-      </button>
-
-      <button
-        type="button"
-        class="px-1.5 py-1 text-[11px] {optionsOpen ? 'iris-control-active' : 'iris-control'}"
-        onclick={(e) => {
-          e.stopPropagation();
-          optionsOpen = !optionsOpen;
-        }}
-        title="Display options (Archived, Bots, Compact, Refresh)"
-      >
-        ⚙
-      </button>
-    </div>
-
-    {#if projectOrder.length > 0}
-      <button
-        type="button"
-        class="text-[10px] text-zinc-500 underline-offset-2 hover:text-zinc-200 hover:underline"
-        onclick={resetProjectOrder}
-      >
-        Reset project order
-      </button>
-    {/if}
-
-    <!-- Compact Display Options Popover -->
-    {#if optionsOpen}
-      <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        class="iris-float absolute right-2.5 top-[106px] z-40 w-56 space-y-2 p-3 text-xs"
-        onclick={(e) => e.stopPropagation()}
-      >
-        <label class="flex cursor-pointer items-center justify-between text-[11px] iris-text">
-          <span>Compact 1-line rows</span>
-          <input
-            type="checkbox"
-            checked={density === 'compact'}
-            onchange={(e) =>
-              updateView({
-                density: (e.currentTarget as HTMLInputElement).checked ? 'compact' : 'comfortable',
-              })}
-            style="accent-color: var(--accent);"
-          />
-        </label>
-        <label class="flex cursor-pointer items-center justify-between text-[11px] iris-text">
-          <span>Show archived</span>
-          <input type="checkbox" bind:checked={showArchived} style="accent-color: var(--accent);" />
-        </label>
-        <label class="flex cursor-pointer items-center justify-between text-[11px] iris-text">
-          <span>Show bot / cron sessions</span>
-          <input
-            type="checkbox"
-            checked={!hideAutomated}
-            onchange={(e) => (hideAutomated = !(e.currentTarget as HTMLInputElement).checked)}
-            style="accent-color: var(--accent);"
-          />
-        </label>
-        <div class="iris-hairline-t pt-2">
-          <button
-            type="button"
-            class="iris-control w-full px-2 py-1 text-left text-[11px]"
-            onclick={() => {
-              onRefresh();
-              optionsOpen = false;
-            }}
-          >
-            ↻ Refresh all hosts
-          </button>
-        </div>
-      </div>
-    {/if}
   </div>
 
   <!-- Non-blocking Unreachable Agent Banner -->
   {#if errors.length > 0}
-    <div class="iris-tint-warn px-2.5 py-1 text-[11px]">
+    <div class="iris-tint-warn shrink-0 px-2.5 py-1 text-[11px]">
       <div class="flex items-center justify-between gap-2">
         <span class="truncate">
           {errors.length} offline ({errors.map((e) => e.agentName).join(', ')})
@@ -821,252 +860,197 @@
     </div>
   {/if}
 
-  <!-- Hermes-Style Scrollable Tree -->
-  <div class="flex-1 overflow-y-auto px-2 py-2" bind:this={scrollEl}>
+  <div class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2" bind:this={scrollEl}>
     {#if loading && sessions.length === 0}
-      <div class="space-y-1.5 p-1">
+      <div class="space-y-px p-1">
         {#each [1, 2, 3, 4, 5, 6] as _}
-          <div class="iris-skeleton h-10 animate-pulse rounded-lg"></div>
+          <div class="iris-skeleton h-[26px] animate-pulse rounded-lg"></div>
         {/each}
       </div>
+    {:else if searching}
+      <!-- A search replaces the sections with one flat list of matches. -->
+      <div class="flex shrink-0 items-center pb-1 pl-2 pt-1.5">
+        <span class="text-[11px] font-medium leading-none iris-dim">Results</span>
+      </div>
+      {#if searchResults.length === 0}
+        {@render emptyNote(`No sessions match “${search.trim()}”.`)}
+      {:else}
+        <div class="grid grid-cols-[minmax(0,1fr)] gap-px">
+          {#each searchResults as s (sessionKey(s))}
+            {@render sessionRow(s, false)}
+          {/each}
+        </div>
+      {/if}
     {:else}
-      <div class="space-y-3.5">
-        <!-- ZONE 1: ACTIVE / NEEDS ATTENTION -->
-        {#if activeSessions.length > 0}
-          <div>
-            <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider" style="color: var(--warn-ink);">
-              <span>Active</span>
-              <span class="font-mono">{activeSessions.length}</span>
-            </div>
-            <div class="space-y-0.5">
-              {#each activeSessions as s (sessionKey(s))}
-                {@render sessionRow(s, false)}
-              {/each}
-            </div>
-          </div>
-        {/if}
-
-        <!-- ZONE 2: PINNED -->
-        {#if pinnedSessions.length > 0}
-          <div>
-            <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider iris-dim">
-              <span>Pinned</span>
-              <span class="font-mono">{pinnedSessions.length}</span>
-            </div>
-            <div class="space-y-0.5">
-              {#each pinnedSessions as s (sessionKey(s))}
-                {@render sessionRow(s, false)}
-              {/each}
-            </div>
-          </div>
-        {/if}
-
-        <!-- ZONE 3: PROJECTS / AGENTS / DATES / FLAT -->
-        <div>
-          {#if groupBy === 'project'}
-            <div class="mb-1.5 flex items-center justify-between px-1.5">
-              <span class="text-[10px] font-semibold uppercase tracking-wider iris-dim">
-                Projects
+      <!-- PINNED -->
+      {@render sectionHeader(PINNED_SECTION_ID, 'Pinned')}
+      {#if !collapsedSet.has(PINNED_SECTION_ID)}
+        <div class="grid grid-cols-[minmax(0,1fr)] gap-px pb-1">
+          {#each pinnedSessions as s (sessionKey(s))}
+            {@render sessionRow(s, false)}
+          {:else}
+            <div class="flex min-h-7 items-center gap-1.5 pl-2 text-xs iris-dim">
+              <span class="grid size-3.5 shrink-0 place-items-center opacity-70">
+                <SidebarIcon name="pin" size={12} />
               </span>
+              <span class="truncate">Shift-click a session to pin</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      <!-- SESSIONS / PROJECTS -->
+      {@render sectionHeader(
+        SESSIONS_SECTION_ID,
+        groupBy === 'project' ? 'Projects' : 'Sessions',
+        sessionsHeaderActions,
+      )}
+      {#if !collapsedSet.has(SESSIONS_SECTION_ID)}
+        {#if groupBy === 'project' && addingProject}
+          <form class="iris-card-subtle mb-2 space-y-1.5 p-2 text-xs" onsubmit={submitAddProject}>
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+              autofocus
+              bind:value={newProjectPath}
+              type="text"
+              placeholder="Folder path"
+              aria-label="Project folder path"
+              class="iris-input w-full px-2 py-1 font-mono text-[11px]"
+              onkeydown={(e) => {
+                if (e.key === 'Escape') addingProject = false;
+              }}
+            />
+            <input
+              bind:value={newProjectName}
+              type="text"
+              placeholder="Display name (optional)"
+              aria-label="Project display name"
+              class="iris-input w-full px-2 py-1 text-[11px]"
+            />
+            {#if projectError}
+              <p class="text-[10.5px]" style="color: var(--err-ink);">{projectError}</p>
+            {/if}
+            <div class="flex justify-end gap-1.5 pt-0.5">
               <button
                 type="button"
-                class="iris-pill px-2 py-0.5 text-[10.5px] iris-accent-ink"
-                onclick={() => {
-                  addingProject = !addingProject;
-                  projectError = null;
-                }}
+                class="iris-control px-2.5 py-1 text-[11px]"
+                onclick={() => (addingProject = false)}
               >
-                {addingProject ? 'Cancel' : '+ Add project'}
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingProject}
+                class="iris-btn-primary px-2.5 py-1 text-[11px] disabled:opacity-50"
+              >
+                {savingProject ? 'Adding…' : 'Add project'}
               </button>
             </div>
+          </form>
+        {/if}
 
-            {#if addingProject}
-              <form
-                class="iris-card-subtle mb-2.5 space-y-1.5 p-2 text-xs"
-                onsubmit={submitAddProject}
-              >
-                <!-- svelte-ignore a11y_autofocus -->
-                <input
-                  autofocus
-                  bind:value={newProjectPath}
-                  type="text"
-                  placeholder="Folder path (e.g. C:\dev\MyProject)"
-                  class="iris-input w-full px-2 py-1 font-mono text-[11px]"
-                />
-                <input
-                  bind:value={newProjectName}
-                  type="text"
-                  placeholder="Display name (optional)"
-                  class="iris-input w-full px-2 py-1 text-[11px]"
-                />
-                {#if projectError}
-                  <p class="text-[10.5px]" style="color: var(--err-ink);">{projectError}</p>
+        {#if groups.every((g) => g.sessions.length === 0) && (groupBy !== 'project' || groups.length === 0)}
+          {@render emptyNote(
+            agentFilter || hostFilter
+              ? 'No sessions match these filters'
+              : pinnedSessions.length > 0
+                ? 'Everything here is pinned. Unpin a session to show it here.'
+                : 'No sessions yet',
+          )}
+        {:else}
+          <div class="grid grid-cols-[minmax(0,1fr)] gap-px">
+            {#each groups as group (group.key)}
+              {@const visible = visibleSlice(group.key, group.sessions)}
+              {@const hiddenCount = group.sessions.length - visible.length}
+              {@const movable = reorderEnabled && isReorderableProjectKey(group.key)}
+              {@const moveIndex = movable ? reorderableKeys.indexOf(group.key) : -1}
+              {@const collapsed = !group.headless && isCollapsed(group.key)}
+              <div class="relative {drag?.key === group.key ? 'opacity-60' : ''}">
+                {#if drag && movable && drag.slot === moveIndex}
+                  <div
+                    class="iris-drop-line pointer-events-none absolute inset-x-1 -top-px z-10 h-0.5 rounded-full"
+                    aria-hidden="true"
+                  ></div>
                 {/if}
-                <div class="flex justify-end gap-1.5 pt-0.5">
-                  <button
-                    type="submit"
-                    disabled={savingProject}
-                    class="iris-btn-primary px-2.5 py-1 text-[11px] disabled:opacity-50"
-                  >
-                    {savingProject ? 'Adding…' : 'Add Project'}
-                  </button>
-                </div>
-              </form>
-            {/if}
-          {/if}
 
-          {#if groups.length === 0 && filtered.length === 0}
-            <div class="iris-card p-4 text-center text-xs iris-muted">
-              <p class="font-medium iris-ink">No matching sessions</p>
-              {#if search || agentFilter || hostFilter}
-                <button
-                  type="button"
-                  class="iris-control mt-2 px-2.5 py-1 text-[11px]"
-                  onclick={() => {
-                    search = '';
-                    agentFilter = null;
-                    onHostFilterChange(null);
-                  }}
-                >
-                  Show all
-                </button>
-              {/if}
-            </div>
-          {:else}
-            <div class="space-y-2.5">
-              {#each groups as group (group.key)}
-                {@const visible = visibleSlice(group.key, group.sessions)}
-                {@const hiddenCount = group.sessions.length - visible.length}
-                {@const movable = reorderEnabled && isReorderableProjectKey(group.key)}
-                {@const moveIndex = movable ? reorderableKeys.indexOf(group.key) : -1}
-                <div class="relative {drag?.key === group.key ? 'opacity-60' : ''}">
-                  {#if drag && movable && drag.slot === moveIndex}
-                    <div
-                      class="pointer-events-none absolute inset-x-1 -top-1.5 z-10 h-0.5 rounded-full bg-indigo-400"
-                      aria-hidden="true"
-                    ></div>
-                  {/if}
-                  {#if groupBy !== 'none'}
-                    <div
-                      class="iris-wash-hover group/hdr mb-0.5 flex items-center justify-between rounded-md px-1.5 py-0.5 {movable
-                        ? 'cursor-grab'
-                        : ''}"
-                      data-reorder-group={movable ? group.key : undefined}
-                    >
-                      <button
-                        type="button"
-                        data-reorder-toggle={group.key}
-                        class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-semibold iris-muted hover:opacity-100"
-                        onclick={() => toggleGroup(group.key)}
-                        onpointerdown={(e) => handleHeaderPointerDown(e, group.key, group.label)}
-                        onkeydown={(e) => handleHeaderKeydown(e, group.key, group.label)}
-                        aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
-                        aria-label={movable
-                          ? `${group.label}, ${collapsedGroups[group.key] ? 'collapsed' : 'expanded'}, ${group.sessions.length} sessions. Alt plus arrow up or arrow down moves this project group.`
-                          : undefined}
-                      >
-                        {#if movable}
-                          <span
-                            class="w-3 shrink-0 select-none text-center text-[10px] leading-none tracking-tighter iris-dim opacity-0 group-hover/hdr:opacity-100 group-focus-within/hdr:opacity-100"
-                            aria-hidden="true"
-                          >⋮⋮</span>
-                        {/if}
-                        <span class="text-[9px] iris-dim">
-                          {collapsedGroups[group.key] ? '▸' : '▾'}
-                        </span>
-                        <span class="truncate">{group.label}</span>
-                        <span class="font-mono text-[10px] font-normal iris-dim">
-                          {group.sessions.length}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        data-no-drag
-                        class="iris-wash-hover hidden rounded px-1.5 text-xs iris-dim group-hover/hdr:block"
-                        title="New session in {group.label}"
-                        onclick={() => quickNewForGroup(group.label, group.sessions[0])}
-                      >
-                        +
-                      </button>
-                    </div>
-                  {/if}
+                {#if nestedGroups}
+                  {@render groupRowHeader(group, movable)}
+                {:else if !group.headless}
+                  {@render groupCaption(group)}
+                {/if}
 
-                  {#if !collapsedGroups[group.key]}
-                    {#if visible.length === 0}
-                      <div class="pl-5 py-1 text-[11px] iris-dim opacity-75">
-                        No sessions yet — hover header and click +
-                      </div>
-                    {:else}
-                      <div class="space-y-0.5">
-                        {#each visible as s (sessionKey(s))}
-                          {@render sessionRow(s, true)}
-                        {/each}
-                      </div>
-                    {/if}
+                {#if !collapsed && group.sessions.length > 0}
+                  <div class="grid grid-cols-[minmax(0,1fr)] gap-px {nestedGroups ? 'pb-1 pl-2' : ''}">
+                    {#each visible as s (sessionKey(s))}
+                      {@render sessionRow(s, nestedGroups)}
+                    {/each}
 
                     {#if hiddenCount > 0}
                       <button
                         type="button"
-                        class="iris-wash-hover mt-0.5 w-full rounded-md px-2 py-1 text-left text-[11px] iris-dim"
+                        class="iris-row iris-focus-ring min-h-[26px] truncate px-2 py-0.5 pl-[30px] text-left text-xs iris-dim"
                         onclick={() => expandGroupAll(group.key)}
                       >
-                        Show {hiddenCount} older…
+                        Show all {group.sessions.length} sessions
                       </button>
-                    {:else if expandedGroups[group.key] && group.sessions.length > GROUP_PREVIEW_LIMIT && !search.trim()}
+                    {:else if nestedGroups && expandedGroups[group.key] && group.sessions.length > GROUP_PREVIEW_COUNT}
                       <button
                         type="button"
-                        class="iris-wash-hover mt-0.5 w-full rounded-md px-2 py-1 text-left text-[11px] iris-dim"
+                        class="iris-row iris-focus-ring min-h-[26px] truncate px-2 py-0.5 pl-[30px] text-left text-xs iris-dim"
                         onclick={() => expandGroupAll(group.key)}
                       >
-                        Show less
+                        Show fewer
                       </button>
                     {/if}
-                  {/if}
-                  {#if drag && movable && drag.slot === reorderableKeys.length && moveIndex === reorderableKeys.length - 1}
-                    <div
-                      class="pointer-events-none absolute inset-x-1 -bottom-1.5 z-10 h-0.5 rounded-full bg-indigo-400"
-                      aria-hidden="true"
-                    ></div>
-                  {/if}
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      </div>
+                  </div>
+                {/if}
+
+                {#if drag && movable && drag.slot === reorderableKeys.length && moveIndex === reorderableKeys.length - 1}
+                  <div
+                    class="iris-drop-line pointer-events-none absolute inset-x-1 -bottom-px z-10 h-0.5 rounded-full"
+                    aria-hidden="true"
+                  ></div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/if}
     {/if}
   </div>
 </aside>
 
-<!-- Right-click Context Menu -->
+<!-- Session actions menu (right-click, or the row's actions button) -->
 {#if contextMenu}
   {@const s = contextMenu.session}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
+    bind:this={contextMenuEl}
     class="iris-float fixed z-50 w-40 p-1 text-xs"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
+    role="menu"
+    aria-label="Session actions"
+    tabindex="-1"
     onclick={(e) => e.stopPropagation()}
+    onkeydown={handleContextMenuKeydown}
   >
     <button
       type="button"
-      class="iris-wash-hover flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left iris-text"
+      role="menuitem"
+      class="iris-menu-item justify-between"
       onclick={() => runAction(s, () => onPinToggle(s))}
     >
       <span>{s.pinned ? 'Unpin' : 'Pin'}</span>
-      <span class="iris-dim">★</span>
+      <SidebarIcon name="pin" size={12} class="iris-dim" />
     </button>
-    <button
-      type="button"
-      class="iris-wash-hover flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left iris-text"
-      onclick={() => beginRename(s)}
-    >
+    <button type="button" role="menuitem" class="iris-menu-item justify-between" onclick={() => beginRename(s)}>
       <span>Rename</span>
       <span class="iris-dim">✎</span>
     </button>
     <button
       type="button"
-      class="iris-wash-hover flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left iris-text"
+      role="menuitem"
+      class="iris-menu-item justify-between"
       onclick={() => runAction(s, () => onFork(s))}
     >
       <span>Fork session</span>
@@ -1074,15 +1058,17 @@
     </button>
     <button
       type="button"
-      class="iris-wash-hover flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left iris-text"
+      role="menuitem"
+      class="iris-menu-item justify-between"
       onclick={() => runAction(s, () => onArchiveToggle(s))}
     >
       <span>{s.archived ? 'Unarchive' : 'Archive'}</span>
-      <span class="iris-dim">▤</span>
+      <SidebarIcon name="archive" size={12} class="iris-dim" />
     </button>
-    <div class="iris-hairline-t my-1"></div>
+    <div class="iris-hairline-t my-1" role="separator"></div>
     <button
       type="button"
+      role="menuitem"
       class="iris-btn-danger flex w-full items-center justify-between px-2.5 py-1.5 text-left"
       onclick={() => {
         if (window.confirm(`Delete session "${s.title}"?`)) {

@@ -47,6 +47,27 @@ export interface UiPreferences {
   favoriteModels?: FavoriteModel[];
   /** Chat column width; missing in config files written before the setting existed. */
   chatWidth?: ChatWidthMode;
+  /** Sidebar width in pixels; clamped by the UI when read and when shown. */
+  sidebarWidth?: number;
+  /** Whether the sidebar is hidden. */
+  sidebarCollapsed?: boolean;
+  /** Collapsed sidebar groups, each as `<groupBy>:<group key>`. */
+  collapsedGroups?: string[];
+  /**
+   * Pre-fill for the new-session dialog. Saved through its own command; omit it when
+   * saving the rest of the preferences and the stored value is kept.
+   */
+  newSessionDefaults?: NewSessionDefaults | null;
+}
+
+/** Each field is optional; null keeps the built-in behavior for that field. */
+export interface NewSessionDefaults {
+  hostId: string | null;
+  agentId: string | null;
+  /** `projects[].id`; null means automatic (see `resolveNewSessionPrefill`). */
+  projectId: string | null;
+  /** null means the agent's own default model. */
+  model: FavoriteModel | null;
 }
 
 export interface AccountSwitcherConfig {
@@ -221,6 +242,8 @@ export interface SessionGroup {
   key: string;
   label: string;
   sessions: SessionSummary[];
+  /** The group is listed without a header and cannot be collapsed. */
+  headless?: boolean;
 }
 
 export interface ChatAttachment {

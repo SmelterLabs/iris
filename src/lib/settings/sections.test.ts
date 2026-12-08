@@ -15,19 +15,23 @@ import {
 } from './options';
 
 describe('settings section registry', () => {
-  it('lists every section in display order, with About last', () => {
+  it('lists the sections in display order, with About last', () => {
     expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual([
       'appearance',
       'sidebar',
+      'new-session',
       'models-providers',
       'accounts',
+      'shortcuts',
       'about',
     ]);
     expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual([
       'Appearance',
       'Sidebar',
+      'New session defaults',
       'Models & providers',
       'Accounts',
+      'Keyboard shortcuts',
       'About',
     ]);
   });
@@ -64,6 +68,7 @@ describe('settings section registry', () => {
     expect(neighbourSettingsSectionId('appearance', 1)).toBe('sidebar');
     expect(neighbourSettingsSectionId('about', 1)).toBe('appearance');
     expect(neighbourSettingsSectionId('appearance', -1)).toBe('about');
+    expect(neighbourSettingsSectionId('sidebar', 1)).toBe('new-session');
     expect(neighbourSettingsSectionId('no-such-section', 1)).toBe('sidebar');
   });
 });

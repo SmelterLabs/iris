@@ -5,7 +5,7 @@
     findSettingsSection,
     neighbourSettingsSectionId,
   } from './sections';
-  import type { SettingsAppInfo, SettingsUiState } from './types';
+  import type { SettingsAppInfo, SettingsConfigInfo, SettingsUiState } from './types';
 
   /**
    * Full-window settings view: section list on the left, the selected section on the right.
@@ -16,13 +16,14 @@
     sectionId: string;
     ui: SettingsUiState;
     app: SettingsAppInfo;
+    config: SettingsConfigInfo;
     shortcutLabel: string;
     onSectionChange: (id: string) => void;
-    onUiChange: (patch: Partial<SettingsUiState>) => void;
+    onUiChange: (patch: Partial<SettingsUiState>) => void | Promise<void>;
     onClose: () => void;
   }
 
-  let { sectionId, ui, app, shortcutLabel, onSectionChange, onUiChange, onClose }: Props = $props();
+  let { sectionId, ui, app, config, shortcutLabel, onSectionChange, onUiChange, onClose }: Props = $props();
 
   const active = $derived(findSettingsSection(sectionId));
   const ActiveSection = $derived(active.component);
@@ -100,7 +101,7 @@
 
     <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
       <div class="mx-auto w-full max-w-2xl space-y-3">
-        <ActiveSection {ui} {app} {onUiChange} />
+        <ActiveSection {ui} {app} {config} {onUiChange} />
       </div>
     </div>
   </div>

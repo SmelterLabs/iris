@@ -5,9 +5,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 ## What Iris Does
 
 - **One instant window for all your agents and servers:** Switch between agents on your local computer and remote servers in milliseconds over Hermes's `:8642` gateway API.
-- **Two-dial session organization:** Organize conversations across all your projects and agents using two independent controls:
-  - **Group by:** Project, Agent, Last Updated, Status, or Flat list. With Group by set to Project, and with the search box empty and no agent selected, drag a project header to reorder the project groups. Alt+Arrow Up and Alt+Arrow Down do the same while a project header is focused. Sessions inside a group keep their order, and the Unassigned group stays where it is. The order is remembered the next time Iris opens. **Reset project order**, under the Group by control, puts the groups back into automatic order.
-  - **Order by:** Last Updated, Created, Status, Agent, Project, or Title
+- **A session sidebar you can organize your way:** Group and order conversations across all your projects and agents, pin the ones you return to, and resize or hide the pane. See [Session Sidebar](#session-sidebar).
 - **Full `/skill` autocomplete:** Type `/` in any chat to see and run that agent's installed skills, plus quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`).
 - **Every model & subscription:** Pick any model from any provider your Hermes gateway reports (subscription providers and local models) per session, and star the ones you use most.
 - **Approvals, steering, and crons:** Approve tool calls inline, steer or stop a running turn mid-stream, and pause/resume/run scheduled jobs across all connected hosts.
@@ -44,18 +42,33 @@ Every change applies at once and is saved to your config file. There is no Save 
 
     The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one.
-- **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the controls at the top of the sidebar change; use whichever is closer.
+- **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
+- **New session defaults:** what the New Session dialog opens with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
+- **Keyboard shortcuts:** every shortcut, grouped by area, with a search box.
 - **About:** the Iris version, the commit and date of the build you are running, and the location of your config file with **Open containing folder**.
-
-The small gear inside the sidebar is a different control: it opens the session list's display options (compact rows, archived sessions, bot and cron sessions, refresh).
 
 ### Project Folders, Inferred Badges & `Unassigned`
 
 - **Per-agent default folder (`defaultProject`):** Each agent entry in `config.json` accepts an optional `defaultProject` folder path. When you click **+ New** (`Ctrl+N`), Iris uses the project you selected or currently have in view, and otherwise falls back to that agent's `defaultProject`.
 - **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
 - **Unassigned:** **Unassigned** means no working folder was recorded for the session and the session's agent has no `defaultProject` configured.
+
+### New Session Defaults
+
+**Settings → New session defaults** chooses what the New Session dialog opens with when you press `Ctrl+N` or click **+ New**. Changes are saved as you make them.
+
+- **Default host:** new sessions start on this host. If you do not also pick a default agent, the first agent on that host is used.
+- **Default agent:** the agent that is pre-selected. Choosing a host narrows this list to that host's agents.
+- **Default project:** the project folder that is pre-selected. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
+- **Default model:** the starting model that is pre-selected, or **The agent's own default**. The list shows your favorites first, then every model the default agent's gateway offers. If that gateway cannot be reached the list is shorter and Iris says so; your saved choice is kept.
+
+The defaults only pre-fill the dialog; you can still change anything before creating the session. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
+
+If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, the dialog simply opens as if that default were not set. A default model is checked against whichever agent you pick in the dialog, so it is used for agents that offer it and skipped for those that do not.
+
+**Favorite models** on the same page lists the models you starred in the model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. The model picker shows favorites in this order, and stars you add or remove in the picker appear here.
 
 To store a host token from a terminal without writing it to shell history or disk:
 ```powershell
@@ -64,6 +77,36 @@ $env:IRIS_SECRET_VALUE = "<your-api-server-key>"
 cargo run --manifest-path src-tauri/Cargo.toml --example set_secret
 Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 ```
+
+## Session Sidebar
+
+The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
+
+1. **Search** (`Ctrl+K`) with **+ New** beside it. Typing replaces the list with one flat **Results** list of matching sessions; `Esc` or **×** clears it.
+2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent.
+3. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click any session to pin or unpin it, or use **Pin** in its menu.
+4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**; the filter button next to it opens the view menu.
+
+**View menu** (the filter button in the Sessions header). Choices apply immediately and the menu stays open, so you can set up a whole view in one pass. With the keyboard: `Enter` opens it, the arrow keys move, `→` and `←` open and close **Grouping** and **Ordering**, `Esc` closes.
+
+- **Grouping**
+  - **Updated** (the default): one list by last activity. The most recent run of sessions comes first without a caption, then captions for **Earlier today**, **Yesterday**, **Earlier this week**, **Last week**, **Earlier this month**, and one per earlier month.
+  - **Project:** one row per project with its three most recent sessions underneath; **Show all N sessions** lists the rest. Configured projects appear even before they have a session. Sessions without a project are under **Unassigned**, always last.
+  - **Status:** **Working** (running or waiting for approval) above **Done**.
+  - **Agent:** one row per agent, with the same three-session preview.
+  - **None:** a plain list.
+- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
+- **Compact rows:** one line per session instead of two.
+- **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
+- **Collapse all / Expand all**, **Reset project order** (when you have reordered projects) and **Refresh all hosts**.
+
+**Session rows.** The first line has a status dot, the title and the time since the last activity. The dot is amber when the session waits for your approval, pulses in the accent color while it runs, is red after an error, and otherwise carries the agent's color. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model; hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+
+**Collapsing.** Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it; a small arrow appears on hover. Collapsed groups are remembered separately for each grouping and stay collapsed after a restart.
+
+**Reordering projects.** With **Grouping** set to **Project** and no agent chip selected, drag a project row to move it, or focus it and press `Alt+↑` / `Alt+↓`. Sessions inside a project keep their order, **Unassigned** stays last, and the order is remembered.
+
+**Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
 
 ## Chat Workspace & Slash Commands
 
@@ -80,14 +123,35 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 
 ## Keyboard Shortcuts
 
-- `Ctrl+K` — Focus session search/filter bar
-- `Ctrl+N` — Open the New Session modal (pick Host/Agent, Project Folder, optional Title & Model)
-- `Ctrl+Shift+A` — Jump directly to the next session waiting for tool approval
-- `Ctrl+1` / `Ctrl+2` — Switch between **Sessions** and **Crons** views
+**Settings → Keyboard shortcuts** lists every shortcut, grouped by area, with a search box that matches descriptions and keys (try `esc` or `ctrl+n`). On macOS the list shows `Cmd` where Windows and Linux show `Ctrl`, and `Option` for `Alt`. Shortcuts cannot be changed yet.
+
+General:
+- `Ctrl+K` — Focus the session search box (shows the sidebar first if it is hidden)
+- `Ctrl+B` — Hide or show the session sidebar
+- `Ctrl+N` — Open the New Session dialog (pre-filled from **New session defaults**)
+- `Ctrl+,` — Open or close Settings
+- `Ctrl+Shift+A` — Jump to the next session waiting for tool approval
+- `Ctrl+1` / `Ctrl+2` — Switch between the **Sessions** and **Crons** views
 - `Ctrl+R` — Refresh hosts and sessions without reloading the window
-- `Ctrl+,` (`Cmd+,` on macOS) — Open or close Settings; `Esc` also closes it
 - `Ctrl+Shift+W` — Step through the chat widths (Narrow, Comfortable, Wide, Full)
+- `Esc` — Close the New Session dialog, or Settings
+
+Sessions sidebar:
+- `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search or agent filter)
+- `Esc` — Cancel dragging a project group
+- `Enter` / `Esc` — Save or cancel while renaming a session
 - `Right-click` on any session row — Pin/Unpin, Rename, Fork, Archive/Unarchive, or Delete
+- `Shift+click` on any session row — Pin or unpin it
+
+Composer:
+- `Enter` — Send the message, or steer the running turn
+- `Shift+Enter` — Insert a new line
+- `/` as the first character — Open the skill and command palette
+- `Up` / `Down`, `Tab` or `Enter`, `Esc` — In the palette: move the highlight, insert the highlighted item, or close the palette and clear what you typed
+
+Model picker:
+- `Up` / `Down` — Move through the rows
+- `Esc` — Close the picker
 
 ## Account Switcher & Crons
 
