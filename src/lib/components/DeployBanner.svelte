@@ -112,9 +112,15 @@
   });
 
   function needsRunConfirmation(action: DeployBannerAction): boolean {
-    if (totalActiveRuns <= 0) return false;
-    // Instant dev WebView reload still interrupts streaming UI, and app/gateway restarts definitely do.
-    return action.kind === 'reload_app' || action.kind === 'restart_gateway';
+    if (action.kind === 'restart_gateway') {
+      return totalActiveRuns > 0;
+    }
+    if (action.kind === 'reload_app') {
+      // Rebuilding or reloading Iris does not stop the local Hermes gateway, so only warn
+      // when this Iris window itself has an active streaming run.
+      return activeRunsCount > 0;
+    }
+    return false;
   }
 
   async function executeAction(action: DeployBannerAction) {
