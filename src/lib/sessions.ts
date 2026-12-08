@@ -569,7 +569,7 @@ export function resolveProjectPathForSession(
 export function resolveProjectPathForGroup(
   groupKey: string,
   groupLabel: string,
-  groupSessions: readonly Pick<SessionSummary, 'cwd' | 'agentId'>[],
+  groupSessions: readonly Pick<SessionSummary, 'cwd' | 'gitRepoRoot' | 'agentId'>[],
   projects: readonly ProjectConfig[],
   agents: readonly AgentConfig[],
 ): string | undefined {
@@ -580,6 +580,9 @@ export function resolveProjectPathForGroup(
     const configured = projects.find((p) => p.name.trim().toLowerCase() === labelKey);
     if (configured?.path.trim()) return configured.path.trim();
   }
+
+  const repoRoot = groupSessions.find((s) => s.gitRepoRoot?.trim())?.gitRepoRoot?.trim();
+  if (repoRoot) return repoRoot;
 
   const recorded = groupSessions.find((s) => s.cwd?.trim())?.cwd?.trim();
   if (recorded) return recorded;

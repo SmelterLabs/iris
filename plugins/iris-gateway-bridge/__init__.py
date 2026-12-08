@@ -12,6 +12,7 @@ Applies clean, idempotent wrappers to ``gateway.platforms.api_server`` at plugin
 from __future__ import annotations
 
 import functools
+import inspect
 import json
 import logging
 from typing import Any
@@ -62,8 +63,19 @@ def extract_requested_cwd(payload: Any) -> str | None:
     return cleaned or None
 
 
+def _is_usable_session_store(candidate: Any) -> bool:
+    """Return True when ``candidate`` exposes a known session-cwd update method or DB connection."""
+    if candidate is None or inspect.isawaitable(candidate):
+        return False
+    for method_name in ("update_session_cwd", "set_session_cwd", "update_session"):
+        if callable(getattr(candidate, method_name, None)):
+            return True
+    conn = getattr(candidate, "_conn", None) or getattr(candidate, "conn", None)
+    return conn is not None and callable(getattr(conn, "execute", None))
+
+
 def _resolve_session_store(adapter: Any, request: Any = None) -> Any:
-    """Find the session store for ``adapter`` (preferring a request-scoped resolver if present)."""
+    """Find the session store for ``adapter`` (preferring a request-scoped resolver if usable)."""
     if request is not None:
         for getter_name in ("_session_db_for_request", "_get_session_db", "_resolve_session_db"):
             getter = getattr(adapter, getter_name, None)
@@ -77,12 +89,16 @@ def _resolve_session_store(adapter: Any, request: Any = None) -> Any:
                         candidate = None
                 except Exception:
                     candidate = None
-                if candidate is not None:
+                if inspect.isawaitable(candidate):
+                    if inspect.iscoroutine(candidate):
+                        candidate.close()
+                    continue
+                if _is_usable_session_store(candidate):
                     return candidate
 
     for attr in ("_db", "db", "_session_db", "session_db", "_session_store", "session_store"):
         candidate = getattr(adapter, attr, None)
-        if candidate is not None:
+        if _is_usable_session_store(candidate):
             return candidate
     return None
 

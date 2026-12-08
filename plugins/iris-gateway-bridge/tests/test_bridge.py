@@ -216,3 +216,27 @@ def test_create_session_route_table_patch_persists_cwd_for_any_handler_name():
 
     row = conn.execute("SELECT cwd FROM sessions WHERE id = 'sess_route'").fetchone()
     assert row == ("/workspace/target-proj",)
+
+
+def test_persist_session_cwd_skips_async_or_unusable_getter_and_falls_back_to_db():
+    plugin = _load_plugin()
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT)")
+    conn.execute("INSERT INTO sessions (id, cwd) VALUES ('sess_async', NULL)")
+    conn.commit()
+
+    class AdapterWithAsyncGetter:
+        def __init__(self):
+            self._db = SimpleNamespace(_conn=conn)
+
+        async def _get_session_db(self, request):
+            return self._db
+
+        def _resolve_session_db(self, request):
+            return object()
+
+    adapter = AdapterWithAsyncGetter()
+    assert plugin.persist_session_cwd(adapter, "sess_async", "/workspace/fallback", request=object()) is True
+    row = conn.execute("SELECT cwd FROM sessions WHERE id = 'sess_async'").fetchone()
+    assert row == ("/workspace/fallback",)

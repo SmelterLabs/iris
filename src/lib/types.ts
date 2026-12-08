@@ -131,6 +131,7 @@ export interface SessionSummary {
   projectInferred?: boolean;
   cwd: string | null;
   gitBranch: string | null;
+  gitRepoRoot?: string | null;
   model: string | null;
   provider: string | null;
   status: SessionStatus;

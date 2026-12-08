@@ -413,14 +413,29 @@ describe('new session cwd resolution and inferred project badges', () => {
       resolveProjectPathForGroup('demo app', 'Demo App', [], projects, [agentWithDefault]),
     ).toBe('/workspace/demo-app');
 
-    // 2. Unconfigured project group finds the first session with a recorded cwd.
+    // 2. Unconfigured project group prefers gitRepoRoot over a subfolder cwd.
     const noCwd = makeSession({ id: 's1', cwd: null, agentId: 'agent-alpha' });
-    const withCwd = makeSession({ id: 's2', cwd: '/workspace/ad-hoc', agentId: 'agent-alpha' });
+    const withSubfolder = makeSession({
+      id: 's2',
+      cwd: '/workspace/ad-hoc/packages/web',
+      gitRepoRoot: '/workspace/ad-hoc',
+      agentId: 'agent-alpha',
+    });
     expect(
-      resolveProjectPathForGroup('ad-hoc', 'ad-hoc', [noCwd, withCwd], projects, [agentWithDefault]),
+      resolveProjectPathForGroup('ad-hoc', 'ad-hoc', [noCwd, withSubfolder], projects, [
+        agentWithDefault,
+      ]),
     ).toBe('/workspace/ad-hoc');
 
-    // 3. Unassigned group never falls back to an agent default project.
+    // 3. Falls back to recorded cwd when no gitRepoRoot is present.
+    const withCwdOnly = makeSession({ id: 's3', cwd: '/workspace/plain-dir', agentId: 'agent-alpha' });
+    expect(
+      resolveProjectPathForGroup('plain-dir', 'plain-dir', [noCwd, withCwdOnly], projects, [
+        agentWithDefault,
+      ]),
+    ).toBe('/workspace/plain-dir');
+
+    // 4. Unassigned group never falls back to an agent default project.
     expect(
       resolveProjectPathForGroup('unassigned', 'Unassigned', [noCwd], projects, [agentWithDefault]),
     ).toBeUndefined();
