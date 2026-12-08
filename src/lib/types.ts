@@ -47,6 +47,27 @@ export interface UiPreferences {
   favoriteModels?: FavoriteModel[];
   /** Chat column width; missing in config files written before the setting existed. */
   chatWidth?: ChatWidthMode;
+  /** Sidebar width in pixels; clamped by the UI when read and when shown. */
+  sidebarWidth?: number;
+  /** Whether the sidebar is hidden. */
+  sidebarCollapsed?: boolean;
+  /** Collapsed sidebar groups, each as `<groupBy>:<group key>`. */
+  collapsedGroups?: string[];
+  /**
+   * Pre-fill for the new-session dialog. Saved through its own command; omit it when
+   * saving the rest of the preferences and the stored value is kept.
+   */
+  newSessionDefaults?: NewSessionDefaults | null;
+}
+
+/** Each field is optional; null keeps the built-in behavior for that field. */
+export interface NewSessionDefaults {
+  hostId: string | null;
+  agentId: string | null;
+  /** `projects[].id`; null means automatic (see `resolveNewSessionPrefill`). */
+  projectId: string | null;
+  /** null means the agent's own default model. */
+  model: FavoriteModel | null;
 }
 
 export interface AccountSwitcherConfig {
@@ -163,6 +184,14 @@ export interface ModelProviderOption {
   models: string[];
   featuredModels: string[];
   capabilities?: Record<string, unknown> | null;
+  /** How the provider signs in (`api_key`, `oauth_device_code`, ...), when the gateway says. */
+  authType?: string | null;
+  /** Name of the environment variable that holds the API key. A name, never a value. */
+  keyEnv?: string | null;
+  /** The gateway's own setup hint for a provider that is not connected. */
+  warning?: string | null;
+  /** Model count reported by the gateway; may exceed `models.length`. */
+  totalModels?: number | null;
 }
 
 export interface ModelOptionsResponse {
@@ -213,6 +242,8 @@ export interface SessionGroup {
   key: string;
   label: string;
   sessions: SessionSummary[];
+  /** The group is listed without a header and cannot be collapsed. */
+  headless?: boolean;
 }
 
 export interface ChatAttachment {
@@ -415,5 +446,56 @@ export interface DeployActionResult {
     | 'already_in_progress'
     | 'noop'
     | string;
+  message: string;
+}
+
+// --- Provider sign-in (Settings: Models & providers) ---
+
+/** One provider's sign-in facts from the optional gateway bridge plugin. Never holds a secret. */
+export interface ProviderAuthRow {
+  id: string;
+  name: string;
+  authType: string | null;
+  /** `external` means sign-in is only possible from a terminal on the gateway host. */
+  flow: 'device_code' | 'pkce' | 'api_key' | 'external';
+  accountCard: boolean;
+  keyEnv: string | null;
+  cliCommand: string | null;
+  docsUrl: string | null;
+  canDeviceLogin: boolean;
+  canSetApiKey: boolean;
+  loggedIn: boolean | null;
+  sourceLabel: string | null;
+  expiresAt: string | number | null;
+  hasRefreshToken: boolean | null;
+  error: string | null;
+}
+
+export interface ProviderAuthSnapshot {
+  /** False when the gateway does not have the bridge plugin's provider routes. */
+  bridgeAvailable: boolean;
+  deviceLogin: boolean;
+  apiKeyWrite: boolean;
+  providers: ProviderAuthRow[];
+}
+
+export interface DeviceLoginStart {
+  sessionId: string;
+  userCode: string;
+  verificationUrl: string;
+  expiresIn: number;
+  pollInterval: number;
+}
+
+export interface DeviceLoginStatus {
+  status: 'pending' | 'approved' | 'denied' | 'expired' | 'cancelled' | 'error';
+  errorMessage: string | null;
+  accountEmail: string | null;
+}
+
+// --- Account switcher configuration (Settings: Accounts) ---
+
+export interface SwitcherConfigIssue {
+  field: 'pythonPath' | 'dashboardDir' | 'hostId';
   message: string;
 }

@@ -194,6 +194,18 @@ pub struct ModelProviderOption {
     pub featured_models: Vec<String>,
     #[serde(default)]
     pub capabilities: Option<Value>,
+    /// How the provider signs in (`api_key`, `oauth_device_code`, ...), when the gateway says.
+    #[serde(default)]
+    pub auth_type: Option<String>,
+    /// Name of the environment variable holding the provider's API key (a name, never a value).
+    #[serde(default)]
+    pub key_env: Option<String>,
+    /// The gateway's own one-line setup hint for a provider that is not connected.
+    #[serde(default)]
+    pub warning: Option<String>,
+    /// Model count reported by the gateway; may exceed `models.len()` when the list is capped.
+    #[serde(default)]
+    pub total_models: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -316,6 +328,10 @@ struct RawModelProvider {
     #[serde(default)]
     featured_models: Vec<String>,
     capabilities: Option<Value>,
+    auth_type: Option<String>,
+    key_env: Option<String>,
+    warning: Option<String>,
+    total_models: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -814,9 +830,27 @@ impl GatewayClient {
         cfg: &IrisConfig,
         agent_id: &str,
     ) -> Result<ModelOptionsResponse, GatewayError> {
+        self.get_model_options_with(cfg, agent_id, false).await
+    }
+
+    /// `refresh` asks the gateway to re-probe every provider catalog instead of answering from
+    /// its cache; that can take much longer, so it gets its own timeout.
+    pub async fn get_model_options_with(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        refresh: bool,
+    ) -> Result<ModelOptionsResponse, GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/api/model/options");
-        let req = self.authed_request(&self.http, Method::GET, &url, host)?;
+        let url = if refresh {
+            format!("{base_url}/api/model/options?refresh=true")
+        } else {
+            format!("{base_url}/api/model/options")
+        };
+        let mut req = self.authed_request(&self.http, Method::GET, &url, host)?;
+        if refresh {
+            req = req.timeout(Duration::from_secs(90));
+        }
         let raw: RawModelOptions = Self::send_json(req).await?;
         Ok(ModelOptionsResponse {
             model: raw.model,
@@ -833,9 +867,34 @@ impl GatewayClient {
                     models: p.models,
                     featured_models: p.featured_models,
                     capabilities: p.capabilities,
+                    auth_type: p.auth_type,
+                    key_env: p.key_env,
+                    warning: p.warning,
+                    total_models: p.total_models,
                 })
                 .collect(),
         })
+    }
+
+    /// One JSON call against an agent's base URL, for optional gateway extensions whose payloads
+    /// are normalized by their own module. The bearer token is attached here and never returned.
+    pub(crate) async fn agent_json(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}{path}");
+        let mut req = self.authed_request(&self.http, method, &url, host)?;
+        if let Some(payload) = body {
+            req = req
+                .header(CONTENT_TYPE, "application/json")
+                .json(payload);
+        }
+        Self::send_json(req).await
     }
 
     pub async fn set_session_model(

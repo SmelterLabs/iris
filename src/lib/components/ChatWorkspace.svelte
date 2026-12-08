@@ -3,6 +3,7 @@
   import { getSessionMessages } from '../ipc';
   import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
+  import { matchesShortcut } from '../shortcuts';
   import {
     formatModelBadge,
     formatRelativeTime,
@@ -535,22 +536,22 @@
 
   function handleComposerKeydown(e: KeyboardEvent) {
     if (showSlashPalette && slashItems.length > 0) {
-      if (e.key === 'ArrowDown') {
+      if (matchesShortcut(e, 'slash.next')) {
         e.preventDefault();
         slashIndex = (slashIndex + 1) % slashItems.length;
         return;
       }
-      if (e.key === 'ArrowUp') {
+      if (matchesShortcut(e, 'slash.previous')) {
         e.preventDefault();
         slashIndex = (slashIndex - 1 + slashItems.length) % slashItems.length;
         return;
       }
-      if (e.key === 'Tab') {
+      if (matchesShortcut(e, 'slash.complete')) {
         e.preventDefault();
         applySlashItem(slashItems[slashIndex]);
         return;
       }
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (matchesShortcut(e, 'slash.accept')) {
         // If user typed an exact built-in command like `/model`, let submit run it; otherwise pick highlighted item
         if (!parseBuiltinCommand(draft)) {
           e.preventDefault();
@@ -558,14 +559,14 @@
           return;
         }
       }
-      if (e.key === 'Escape') {
+      if (matchesShortcut(e, 'slash.dismiss')) {
         e.preventDefault();
         onDraftChange('');
         return;
       }
     }
 
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (matchesShortcut(e, 'composer.send')) {
       e.preventDefault();
       void handleSubmit();
     }

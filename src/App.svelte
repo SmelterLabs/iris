@@ -8,6 +8,7 @@
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
+  import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import {
     addProject,
     approveRun,
@@ -23,6 +24,7 @@
     listSkills,
     listenRunEvents,
     patchSession,
+    saveNewSessionDefaults,
     saveUiPreferences,
     setSessionModel,
     startRun,
@@ -41,8 +43,19 @@
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import type { SettingsUiState } from './lib/settings/types';
+  import {
+    EMPTY_NEW_SESSION_DEFAULTS,
+    parseNewSessionDefaults,
+    resolveNewSessionPrefill,
+  } from './lib/sessionDefaults';
+  import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
+  import {
+    SIDEBAR_DEFAULT_WIDTH,
+    parseCollapsedGroups,
+    parseSidebarWidth,
+  } from './lib/sidebarLayout';
   import type {
     ActiveRunState,
     AgentFetchError,
@@ -55,6 +68,7 @@
     HostHealthStatus,
     IrisConfig,
     ModelOptionsResponse,
+    NewSessionDefaults,
     OrderByDial,
     OrderDirection,
     RunStreamPayload,
@@ -82,19 +96,46 @@
   let newSessionPreset = $state<{ agentId?: string; projectPath?: string } | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
 
-  let groupBy = $state<GroupByDial>('project');
+  let groupBy = $state<GroupByDial>('updated');
   let orderBy = $state<OrderByDial>('updated');
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
+  let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
+  let sidebarCollapsed = $state(false);
+  let collapsedGroups = $state<string[]>([]);
+
+  /** The complete `ui` section as it stands now; every save writes all of it. */
+  function currentUi(): UiPreferences {
+    return {
+      groupBy,
+      orderBy,
+      orderDirection,
+      density,
+      projectOrder,
+      favoriteModels,
+      chatWidth,
+      sidebarWidth,
+      sidebarCollapsed,
+      collapsedGroups,
+    };
+  }
+
+  async function persistUiQuietly() {
+    try {
+      await saveUiPreferences(currentUi());
+    } catch {
+      // Non-fatal UI pref write error
+    }
+  }
+  let newSessionDefaults = $state<NewSessionDefaults>({ ...EMPTY_NEW_SESSION_DEFAULTS });
 
   // The Settings view is mounted only while open; the last section is remembered.
   let settingsOpen = $state(false);
   let settingsSectionId = $state('appearance');
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
-  const settingsShortcut = isMac ? '⌘,' : 'Ctrl+,';
+  const settingsShortcut = shortcutLabel('app.openSettings');
   let focusBeforeSettings: HTMLElement | null = null;
 
   /** Open or close Settings. Closing hands focus back to where it was before opening. */
@@ -165,19 +206,22 @@
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
 
-  const modalDefaultProjectPath = $derived.by(() => {
-    if (newSessionPreset?.projectPath) return newSessionPreset.projectPath;
-    if (!selectedSession || !bootstrap) return null;
-    if (newSessionPreset?.agentId && newSessionPreset.agentId !== selectedSession.agentId) {
-      return null;
-    }
-    return (
-      resolveProjectPathForSession(
-        selectedSession,
-        bootstrap.config.projects,
-        bootstrap.config.agents,
-      ) ?? null
-    );
+  // What the new-session dialog opens with: the context of the click, then the saved
+  // defaults, then the session in view.
+  const newSessionPrefill = $derived.by(() => {
+    if (!bootstrap) return { agentId: null, projectPath: null };
+    const { hosts, agents, projects } = bootstrap.config;
+    return resolveNewSessionPrefill({
+      preset: newSessionPreset,
+      defaults: newSessionDefaults,
+      roster: { hosts, agents, projects },
+      inView: selectedSession
+        ? {
+            agentId: selectedSession.agentId,
+            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
+          }
+        : null,
+    });
   });
 
   const pendingApprovalsCount = $derived(
@@ -446,6 +490,10 @@
       projectOrder = data.config.ui.projectOrder ?? [];
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
+      sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
+      sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
+      collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
+      newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -462,52 +510,45 @@
   });
 
   function handleKeydown(e: KeyboardEvent) {
-    const mod = e.ctrlKey || e.metaKey;
-    const key = e.key.toLowerCase();
-    if (mod && !e.shiftKey && !e.altKey && e.key === ',') {
+    if (matchesShortcut(e, 'app.openSettings')) {
       e.preventDefault();
       setSettingsOpen(!settingsOpen);
-    } else if (mod && e.shiftKey && key === 'w') {
+    } else if (matchesShortcut(e, 'app.cycleChatWidth')) {
       e.preventDefault();
       if (bootstrap) void handleSettingsChange({ chatWidth: nextChatWidth(chatWidth) });
-    } else if (mod && key === 'k') {
+    } else if (matchesShortcut(e, 'app.focusSearch')) {
       e.preventDefault();
       setSettingsOpen(false);
       activeView = 'sessions';
       // Wait one update: while Settings is closing, the workspace cannot take focus yet.
-      void tick().then(() => {
-        searchInput?.focus();
-        searchInput?.select();
-      });
-    } else if (mod && key === 'n') {
+      void tick().then(focusSessionSearch);
+    } else if (matchesShortcut(e, 'app.toggleSidebar')) {
+      e.preventDefault();
+      toggleSidebar();
+    } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       newSessionPreset = null;
       showNewModal = true;
-    } else if (mod && e.shiftKey && key === 'a') {
+    } else if (matchesShortcut(e, 'app.nextApproval')) {
       e.preventDefault();
       jumpToNextApproval();
-    } else if (mod && key === '1') {
+    } else if (matchesShortcut(e, 'app.showSessions')) {
       e.preventDefault();
       setSettingsOpen(false);
       activeView = 'sessions';
-    } else if (mod && key === '2') {
+    } else if (matchesShortcut(e, 'app.showCrons')) {
       e.preventDefault();
       setSettingsOpen(false);
       activeView = 'crons';
-    } else if (mod && key === 'r') {
+    } else if (matchesShortcut(e, 'app.refresh')) {
       e.preventDefault();
       void refreshAll();
-    } else if (e.key === 'Escape' && showNewModal) {
+    } else if (matchesShortcut(e, 'newSession.close') && showNewModal) {
       showNewModal = false;
-    } else if (e.key === 'Escape' && settingsOpen) {
+    } else if (matchesShortcut(e, 'settings.close') && settingsOpen) {
       e.preventDefault();
       setSettingsOpen(false);
     }
-  }
-
-  /** The complete `ui` section as it should be written to the config file. */
-  function uiSnapshot(): UiPreferences {
-    return { groupBy, orderBy, orderDirection, density, projectOrder, favoriteModels, chatWidth };
   }
 
   /** Apply a change from the Settings view (or a shortcut) at once and persist it. */
@@ -519,10 +560,20 @@
     if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     try {
-      await saveUiPreferences(uiSnapshot());
+      // Favorites and new-session defaults have their own save paths, which roll back and
+      // rethrow on failure so the section that asked can show the error.
+      if (patch.favoriteModels !== undefined) {
+        await handleFavoriteModelsChange(patch.favoriteModels);
+      } else if (Object.keys(patch).some((key) => key !== 'newSessionDefaults')) {
+        await saveUiPreferences(currentUi());
+      }
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       actionError = `Could not save settings: ${reason}`;
+      if (patch.favoriteModels !== undefined) throw err;
+    }
+    if (patch.newSessionDefaults !== undefined) {
+      await handleNewSessionDefaultsChange(patch.newSessionDefaults);
     }
   }
 
@@ -536,20 +587,37 @@
     orderBy = next.orderBy;
     orderDirection = next.orderDirection;
     density = next.density;
-    try {
-      await saveUiPreferences(uiSnapshot());
-    } catch {
-      // Non-fatal UI pref write error
-    }
+    await persistUiQuietly();
   }
 
   async function handleProjectOrderChange(next: string[]) {
     projectOrder = next;
-    try {
-      await saveUiPreferences(uiSnapshot());
-    } catch {
-      // Non-fatal UI pref write error
+    await persistUiQuietly();
+  }
+
+  function handleSidebarWidthChange(next: number) {
+    sidebarWidth = next;
+    void persistUiQuietly();
+  }
+
+  function handleCollapsedGroupsChange(next: string[]) {
+    collapsedGroups = next;
+    void persistUiQuietly();
+  }
+
+  function toggleSidebar() {
+    sidebarCollapsed = !sidebarCollapsed;
+    void persistUiQuietly();
+  }
+
+  /** Focus the session search box, showing the sidebar first when it is hidden. */
+  async function focusSessionSearch() {
+    if (sidebarCollapsed) {
+      toggleSidebar();
+      await tick();
     }
+    searchInput?.focus();
+    searchInput?.select();
   }
 
   /** Star or unstar a model; favorites persist with the other UI preferences. */
@@ -557,9 +625,32 @@
     const previous = favoriteModels;
     favoriteModels = toggleFavorite(previous, fav);
     try {
-      await saveUiPreferences(uiSnapshot());
+      await saveUiPreferences(currentUi());
     } catch (err) {
       favoriteModels = previous;
+      throw err;
+    }
+  }
+
+  /** Replace the favorites list (remove or reorder from Settings); persists like a star toggle. */
+  async function handleFavoriteModelsChange(next: FavoriteModel[]) {
+    const previous = favoriteModels;
+    favoriteModels = next;
+    try {
+      await saveUiPreferences(currentUi());
+    } catch (err) {
+      favoriteModels = previous;
+      throw err;
+    }
+  }
+
+  async function handleNewSessionDefaultsChange(next: NewSessionDefaults) {
+    const previous = newSessionDefaults;
+    newSessionDefaults = next;
+    try {
+      newSessionDefaults = parseNewSessionDefaults(await saveNewSessionDefaults(next));
+    } catch (err) {
+      newSessionDefaults = previous;
       throw err;
     }
   }
@@ -773,6 +864,30 @@
   <header class="iris-topbar flex h-11 shrink-0 items-center justify-between px-3">
     <div class="flex items-center gap-3">
       <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="iris-wash-hover -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim"
+          onclick={toggleSidebar}
+          aria-label={sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+          aria-expanded={!sidebarCollapsed}
+          aria-keyshortcuts="Control+B"
+          title="{sidebarCollapsed ? 'Show' : 'Hide'} sidebar (Ctrl+B)"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            class="h-4 w-4"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.3"
+            aria-hidden="true"
+          >
+            <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+            <path d="M6 2.75v10.5" />
+            {#if !sidebarCollapsed}
+              <path d="M3.4 5.5h1M3.4 7.5h1" stroke-linecap="round" />
+            {/if}
+          </svg>
+        </button>
         <img
           src="/iris-icon.png"
           alt="Iris"
@@ -890,6 +1005,11 @@
        mounted (and inert) underneath so the open session keeps its scroll position. -->
   <div class="relative flex min-h-0 flex-1">
    <div class="flex min-h-0 min-w-0 flex-1" inert={settingsOpen}>
+    <SidebarFrame
+      width={sidebarWidth}
+      collapsed={sidebarCollapsed}
+      onWidthChange={handleSidebarWidthChange}
+    >
     {#if bootstrap}
       <SessionSidebar
         hosts={bootstrap.config.hosts}
@@ -905,6 +1025,8 @@
         {orderDirection}
         {density}
         {projectOrder}
+        {collapsedGroups}
+        onCollapsedGroupsChange={handleCollapsedGroupsChange}
         bind:searchInput
         onSelectSession={(s) => {
           selectedSessionKey = sessionKey(s);
@@ -926,7 +1048,7 @@
         onDelete={handleDelete}
       />
     {:else}
-      <aside class="iris-sidebar flex w-[320px] shrink-0 items-center justify-center p-4 text-xs iris-dim">
+      <aside class="iris-sidebar flex w-full min-w-0 items-center justify-center p-4 text-xs iris-dim">
         {#if error}
           <div class="iris-tint-err rounded-lg p-3">
             Bootstrap error: {error}
@@ -936,6 +1058,7 @@
         {/if}
       </aside>
     {/if}
+    </SidebarFrame>
 
     <!-- Main Content Surface -->
     <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
@@ -1001,7 +1124,7 @@
             <h1 class="text-xl font-semibold tracking-tight iris-ink">Iris Workspace</h1>
             <p class="text-xs leading-relaxed iris-muted">
               Select any session on the left to chat, or press
-              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">Ctrl+N</kbd>
+              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{shortcutLabel('app.newSession')}</kbd>
               to start a new session on any host and agent.
             </p>
             <p class="text-xs leading-relaxed iris-muted">
@@ -1020,7 +1143,21 @@
       {#await import('./lib/settings/SettingsView.svelte') then { default: SettingsView }}
         <SettingsView
           sectionId={settingsSectionId}
-          ui={{ chatWidth, density, groupBy, orderBy, orderDirection, projectOrder }}
+          ui={{
+            chatWidth,
+            density,
+            groupBy,
+            orderBy,
+            orderDirection,
+            projectOrder,
+            favoriteModels,
+            newSessionDefaults,
+          }}
+          config={{
+            hosts: about.config.hosts,
+            agents: about.config.agents,
+            projects: about.config.projects,
+          }}
           app={{
             appVersion: about.appVersion,
             buildSha: about.buildSha,
@@ -1029,7 +1166,7 @@
           }}
           shortcutLabel={settingsShortcut}
           onSectionChange={(id) => (settingsSectionId = id)}
-          onUiChange={(patch) => void handleSettingsChange(patch)}
+          onUiChange={handleSettingsChange}
           onClose={() => setSettingsOpen(false)}
         />
       {/await}
@@ -1043,8 +1180,9 @@
     hosts={bootstrap.config.hosts}
     agents={bootstrap.config.agents}
     projects={bootstrap.config.projects}
-    defaultAgentId={newSessionPreset?.agentId ?? selectedSession?.agentId ?? bootstrap.config.agents[0]?.id ?? null}
-    defaultProjectPath={modalDefaultProjectPath}
+    defaultAgentId={newSessionPrefill.agentId}
+    defaultProjectPath={newSessionPrefill.projectPath}
+    defaultModel={newSessionDefaults.model}
     onClose={() => {
       showNewModal = false;
       newSessionPreset = null;

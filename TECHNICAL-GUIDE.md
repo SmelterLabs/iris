@@ -71,12 +71,15 @@ C:\Dev\Iris\
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
+│       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
 │       ├── switcher.rs             # Optional local account-switcher bridge
+│       ├── switcher_settings.rs    # Account-switcher configuration: validation and save
 │       └── workspace_settings.rs   # Settings commands for hosts, access tokens, agents, projects
 └── plugins/
     └── iris-gateway-bridge/        # Optional Hermes :8642 metadata plugin
         ├── plugin.yaml
         ├── __init__.py
+        ├── provider_auth.py        # Provider sign-in status and sign-in routes
         ├── README.md
         └── tests/
 ```
@@ -103,6 +106,7 @@ Endpoints Iris consumes:
 | Skills catalog | `GET /v1/skills` | Per-profile installed skills for `/` autocomplete |
 | Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock |
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
+| Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
 
 ---
 
@@ -139,7 +143,7 @@ User configuration is stored outside the repository at the OS app-config directo
     }
   ],
   "ui": {
-    "groupBy": "project",
+    "groupBy": "updated",
     "orderBy": "updated",
     "orderDirection": "desc",
     "density": "comfortable",
@@ -147,16 +151,43 @@ User configuration is stored outside the repository at the OS app-config directo
     "projectOrder": ["demo-app", "docs-site"],
     "favoriteModels": [
       { "provider": "provider-alpha", "model": "alpha-large" }
-    ]
+    ],
+    "sidebarWidth": 320,
+    "sidebarCollapsed": false,
+    "collapsedGroups": ["project:demo-app"],
+    "newSessionDefaults": {
+      "hostId": "local",
+      "agentId": "local-root",
+      "projectId": "demo-app",
+      "model": { "provider": "provider-alpha", "model": "alpha-large" }
+    }
   }
 }
 ```
 
-`ui.chatWidth` is the width of the chat column: `narrow`, `comfortable` (default), `wide` or `full` (see §6). It is optional with a serde default, so config files written before the setting existed load unchanged. It is stored as a string, like the other `ui` dials; the frontend reads it through `parseChatWidth`, which turns an unknown value into `comfortable` instead of failing the whole config load.
+`ui.groupBy` is one of `updated` (the default for a new config file), `project`, `status`, `agent` or `none`; `ui.orderBy` is one of `updated`, `created`, `status`, `title`, `project` or `agent`; `ui.orderDirection` is `desc` or `asc`; `ui.density` is `comfortable` (two-line rows) or `compact`. An existing config file keeps whatever it already stores.
+
+`ui.chatWidth` is the width of the chat column: `narrow`, `comfortable` (default), `wide` or `full` (see §8). It is optional with a serde default, so config files written before the setting existed load unchanged. It is stored as a string, like the other `ui` dials; the frontend reads it through `parseChatWidth`, which turns an unknown value into `comfortable` instead of failing the whole config load.
 
 `ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
 
 `ui.projectOrder` is the saved order of sidebar project groups, using the same project key as grouping (the trimmed project name, lowercased). An empty list means automatic order. Groups named in the list come first, in that order; projects that are not listed follow in automatic order; saved keys that match no current group are ignored. The Unassigned group is not part of this order and keeps its fixed position. The field is optional and defaults to an empty list, so older config files load unchanged. The sidebar only edits it while grouped by project with no search text and no agent filter.
+
+`ui.sidebarWidth` (whole pixels, default 320), `ui.sidebarCollapsed` (default `false`) and `ui.collapsedGroups` (default empty) hold the sidebar pane layout. All three are optional, so older config files load unchanged. Rust stores the values as given; the limits live in `src/lib/sidebarLayout.ts` (plain TypeScript, tests in `sidebarLayout.test.ts`): a saved width is clamped to 240–560 when read, and the width shown is clamped again to the window so the main pane always keeps 360 pixels, without rewriting the saved value. Each `collapsedGroups` entry is `<groupBy>:<group key>` for a group, or `section:pinned` / `section:sessions` for the two section headers, so collapse state is separate per grouping mode; the list is capped at 200 entries, oldest dropped first. `App.svelte` owns all `ui` state and writes the complete `ui` object on every save (`currentUi()`), so no preference drops another.
+
+`ui.newSessionDefaults` holds what the new-session dialog is pre-filled with (see §6). The object and each of its four fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
+
+**Unknown `ui` keys are preserved.** `UiPreferences` collects any `ui` key it does not define into `extra` (`#[serde(flatten)]`) and writes it back on save, and `save_ui_preferences` carries those keys over when the webview replaces the section (`UiPreferences::carrying_over`). An Iris build that predates a setting therefore does not delete it from the file. This covers the `ui` section only; unknown keys elsewhere in the file (top level, hosts, agents, projects) are still dropped on save.
+
+### Session Sidebar Structure
+
+- **Components:** `SidebarFrame.svelte` owns the pane width, the drag handle (pointer capture, keyboard control, double-click reset) and hiding; during a drag the width is applied at most once per animation frame and saved once on release. A hidden sidebar stays mounted, so search text and filters survive. `SessionSidebar.svelte` hosts the search box, agent chips, the Pinned and Sessions sections, group headers, project drag-to-reorder and the session actions menu. `SidebarSessionRow.svelte` is one session row, `SidebarViewMenu.svelte` the grouping/ordering/filter menu, and `SidebarIcon.svelte` the inline icons.
+- **Grouping logic (`src/lib/sessions.ts`, tests in `sessions.test.ts`):** `organizeSessions` sorts with `compareSessions` and returns groups in display order. A group marked `headless` is listed without a header and cannot be collapsed.
+  - *Updated:* `recentRunCutoff` finds the unlabelled run of most recent sessions (ended at a pause of at least 30 minutes, never spanning a gap over 8 hours, aiming for about five sessions); everything older goes into `calendarBucket` ranges. Ranges always follow the calendar; the chosen ordering applies inside each range. The first range on screen is always `headless`. The first day of the week comes from the locale (`localeWeekStartDay`).
+  - *Project / Agent:* groups are ordered by most recent activity, or by name when the ordering is Name or matches the grouping. The sidebar shows `GROUP_PREVIEW_COUNT` sessions per group until expanded, adds configured projects that have no sessions, and applies the saved `projectOrder`.
+  - *Status:* `isWorkingStatus` splits sessions into Working and Done.
+- **Pinned and search:** pinned sessions are removed from the groups and listed in the Pinned section in the current ordering. A search replaces both sections with one flat list in the current ordering.
+- **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. `moveMenuFocus` provides arrow-key navigation.
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
 
@@ -224,22 +255,47 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 ---
 
-## 6. Settings View & Chat Width
+## 6. New Session Defaults
+
+- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId, model }`, each optional (`config.rs` `NewSessionDefaults`). `projectId` is a `projects[].id`; `model` is a `{ provider, model }` pair like a favorite. Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
+- **Saving:** the dedicated command `save_new_session_defaults` writes only this object, through the same `save_config` path as every other setting (temp file plus rename). It trims ids and drops blank or half-filled values. `save_ui_preferences` still replaces the rest of the `ui` section, and treats a payload without `newSessionDefaults` as "not sent": `UiPreferences::carrying_over` keeps the stored value. A caller that saves sidebar dials or favorites therefore never has to know about this field.
+- **Logic module:** `src/lib/sessionDefaults.ts` is plain TypeScript (tests in `sessionDefaults.test.ts`). `resolveNewSessionPrefill` decides what the dialog opens with. For each field the order is: the explicit context of the click (the `+` on a sidebar group, an agent filter, `/new` in a chat), then the saved default, then the behavior that existed before defaults (agent and project of the session in view, then the first agent). The project in view is only carried over when the new session stays on the same agent. `App.svelte` calls it and passes the result to `NewSessionModal.svelte`.
+- **Missing values fall back silently:** a default naming a removed host, agent or project resolves to nothing and the next step in the order applies. `describeNewSessionDefaults` reports each field as `unset`, `ok`, `missing`, or (model only) `unknown`, and the Settings section shows `missing` as "No longer available".
+- **Default host and agent:** the default agent wins when it exists; otherwise the first agent on the default host. Choosing a host in Settings clears a default agent that lives on another host (`withDefaultHost`).
+- **Default model:** it cannot be validated until an agent's `GET /api/model/options` answer is known, so the dialog applies it after that answer arrives, and only if the gateway offers that provider and model (`resolveDefaultModel`). Changing the agent in the dialog withdraws a default that was applied automatically and re-evaluates it for the new agent; a model picked by hand is left alone. When the request fails, the dialog stays on the agent's own default.
+- **Settings section (`src/lib/settings/sections/NewSessionDefaultsSection.svelte`):** asks one agent's gateway for its models (the agent new sessions would start on) when the section is shown, when that agent changes, and on the reload button. There is no timer, and nothing runs while Settings is closed. If the gateway is unreachable the model status is `unknown`, not `missing`, and the saved value is kept.
+- **Favorites:** the same section lists `ui.favoriteModels` with move up, move down and remove (`moveFavorite`, `removeFavoriteAt`). It edits the list `App.svelte` owns, the same list the model picker stars write to, so both views always agree.
+- **Dev check:** `pnpm run dev`, then open `/dev-checks/settings-sections.html` (add `?missing=1` for defaults that no longer exist). It mounts both sections below and the real new-session dialog over an invented roster with a faked backend, one agent of which is offline. It is not part of the production build.
+
+---
+
+## 7. Keyboard Shortcut Registry
+
+- **One source:** `src/lib/shortcuts.ts` defines every shortcut as `{ id, description, area, scope, when?, keys, kind }`. Keydown handlers do not compare keys themselves; they call `matchesShortcut(event, id)`. The Keyboard shortcuts section of Settings (`src/lib/settings/sections/KeyboardShortcutsSection.svelte`) renders `buildShortcutGroups` from the same list, so the reference cannot drift from behavior. To add a shortcut, add one entry and call `matchesShortcut` with its id in the handler.
+- **Chords:** a `KeyChord` is `{ key, mod?, shift?, alt? }`. `key` is compared with `KeyboardEvent.key`, case-insensitively. `mod` is the primary modifier: Ctrl or Cmd both satisfy it on every platform. A modifier that is `true` must be held, `false` must not be held, and one that is left out is not checked.
+- **Where handlers live:** global shortcuts and the new-session dialog's `Esc` in `App.svelte` (`handleKeydown`); composer and slash palette keys in `ChatWorkspace.svelte` (`handleComposerKeydown`); project move and drag cancel in `SessionSidebar.svelte`, rename keys in `SidebarSessionRow.svelte`; close and row navigation in `ModelPickerPopover.svelte`. `scope` records this, and the registry test rejects two shortcuts with the same keys in one scope.
+- **`kind: 'builtin'`:** behavior Iris does not intercept (`Shift+Enter` for a new line, `/` opening the palette as the draft starts with it). These entries are listed for reference and are never dispatched or overridden.
+- **Labels:** `shortcutLabel(id)` and `chordParts` produce platform-correct text (`Ctrl`/`Alt` on Windows and Linux, `Cmd`/`Option` on macOS) from `detectPlatform()`. Use them rather than writing a key name into markup.
+- **Rebinding (not offered yet):** handlers and labels both read keys through `shortcutKeys(id)`, which returns an entry from the overrides map set by `setShortcutOverrides` before falling back to the default. Adding rebinding means: store a map of shortcut id to chords in the `ui` section of the config, call `setShortcutOverrides` with it at startup and after each change, and add an editor to the Settings section that rejects a chord already used in the same scope. No handler needs to change.
+
+---
+
+## 8. Settings View & Chat Width
 
 ### Settings view (`src/lib/settings/`)
 
-- **Entry points:** the gear button at the right end of the top bar and `Ctrl+,` (`Cmd+,` on macOS), both handled in `App.svelte`. `Esc`, the **Close** button, the gear button or the shortcut close it.
+- **Entry points:** the gear button at the right end of the top bar and `Ctrl+,` (`Cmd+,` on macOS; `app.openSettings` in the shortcut registry), both handled in `App.svelte`. `Esc` (`settings.close`), the **Close** button, the gear button or the shortcut close it.
 - **Mounted only while open:** `App.svelte` renders `SettingsView.svelte` inside `{#if settingsOpen}` and loads it with a dynamic `import()`, so the view and its sections are a separate chunk that is not parsed at startup and holds no memory while closed.
 - **The workspace stays mounted underneath:** the view is an absolutely positioned layer over the workspace row (sidebar and main content), below the top bar and banners. The workspace is not unmounted, only marked `inert`, so the open session, its transcript scroll position, drafts and running streams are untouched when the view closes. Do not turn the view into a branch of the `activeView` switch: that would unmount `ChatWorkspace`.
 - **Section registry:** `src/lib/settings/sections.ts` exports `SETTINGS_SECTIONS`, the one list the view renders its section list and pages from. Each entry is `{ id, label, summary, component }`.
 - **Adding a section:**
-  1. Create `src/lib/settings/sections/<Name>Section.svelte`. Its props are `SettingsSectionProps` (`src/lib/settings/types.ts`): `ui` (current values), `app` (version, build stamps, config path) and `onUiChange(patch)`.
+  1. Create `src/lib/settings/sections/<Name>Section.svelte`. Its props are `SettingsSectionProps` (`src/lib/settings/types.ts`): `ui` (current values), `app` (version, build stamps, config path), `config` (hosts, agents, projects) and `onUiChange(patch)`. A section may declare only the props it uses.
   2. Add one entry to `SETTINGS_SECTIONS`.
-  3. For a new preference, add the field to `UiPreferences` in `src-tauri/src/config.rs` with a serde default, to `UiPreferences` in `src/lib/types.ts`, to `SettingsUiState`, and to `uiSnapshot()` and `handleSettingsChange()` in `App.svelte`.
+  3. For a new preference, add the field to `UiPreferences` in `src-tauri/src/config.rs` with a serde default, to `UiPreferences` in `src/lib/types.ts`, to `SettingsUiState`, and to `currentUi()` and `handleSettingsChange()` in `App.svelte`.
   `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
-- **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `uiSnapshot()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
+- **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
-- **Two gears:** the sidebar keeps its own small gear next to the group and sort controls. It opens the sidebar's display options (compact rows, archived, bot sessions, refresh), which are filters of the session list and are not stored in the config file. Only the top bar gear is "Settings".
+- **Sections today:** Appearance, Sidebar, New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
 
@@ -250,16 +306,59 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 - **Small chat areas:** because every mode is only a maximum, all four modes use the full available width once the chat area is narrower than the limit.
 - **What not to do:** no viewport units (`vw`), no `@media` width breakpoints and no JavaScript reading `window.innerWidth` for the chat column. Use `max-width` on the column or container queries on the chat area.
 - **Adding a side panel later:** put it next to the chat area as a flex sibling (of `<main>` in `App.svelte`, or of `ChatArea` inside `<main>`), give it a width and `shrink-0`, and keep `min-w-0 flex-1` on the chat side. Nothing inside `ChatWorkspace.svelte` needs to change. A resizable panel should leave the chat area at least about 300px.
-- **Quick change:** `Ctrl+Shift+W` cycles Narrow, Comfortable, Wide, Full from anywhere in the app and saves the choice.
+- **Quick change:** `Ctrl+Shift+W` (`app.cycleChatWidth`) cycles Narrow, Comfortable, Wide, Full from anywhere in the app and saves the choice.
 - **Layout check:** run `pnpm run dev` and open `http://localhost:1420/dev-checks/chat-width.html`. The page mounts the real `ChatArea` and `ChatWorkspace` with invented messages between a stand-in sidebar and a stand-in side panel. Drag the two sliders to squeeze the chat area and watch the content reflow in each mode. **Run check** (or `?auto` in the URL) measures all four modes against several panel widths and reports, for each, that the column has the expected width, that transcript and composer line up, that the column stays inside the chat area, and that all modes converge when the chat area is small. The result is also set as `document.body.dataset.chatWidthCheck` (`pass` or `fail`). Repeat it at a few window sizes. The page lives in `dev-checks/` and `src/dev/` and is not part of the production bundle. The arithmetic it compares against, `resolveChatColumnWidth`, is covered by Vitest.
 
 ---
 
-## 7. Build, Test, and Verification
+## 8a. Provider Sign-in and Account Settings
+
+Two sections of the Settings view (§8): **Models & providers** and **Accounts**. Each is one component under `src/lib/settings/sections/`, registered in `SETTINGS_SECTIONS`. They take no values from `SettingsSectionProps`: each loads its own data when shown, and because the view is mounted only while open, nothing here runs while Settings is closed.
+
+### What Hermes offers, and what Iris does with it
+
+| Question | Finding | Consequence in Iris |
+|---|---|---|
+| What does stock `:8642` say about providers? | `GET /api/model/options` lists every canonical provider with `authenticated`, `models`, `total_models`, and for providers that are not connected `auth_type`, `key_env` (a variable name) and a one-line `warning`. `?refresh=true` re-probes every catalog. There is no account label, no expiry, no error reason, and no endpoint that starts a sign-in or stores a key. | Without the plugin the section shows signed in / not signed in / unknown and a command to run on the host. |
+| How do providers authenticate? | API key in the Hermes `.env` (most providers); OAuth device code (a code plus a verification page, then token polling); OAuth with a pasted callback code; an external CLI that owns the login; cloud SDK credential chains. | The sign-in method is per provider and comes from the gateway, never from a list in Iris. |
+| Which flows can run over HTTP? | Hermes implements device-code sign-in as start / poll / cancel helpers for its own local dashboard server, which is a different listener from `:8642`. API keys are saved through one Hermes helper that also updates the live process. Some logins are deliberately terminal-only in Hermes (it marks them `external`), including subscription logins whose provider does not permit a scriptable sign-in. | The plugin serves the device-code helpers and the key save on `:8642`. It never turns an `external` login into an HTTP one. |
+| What is impossible for a remote host? | Running an interactive `hermes auth add ...` there. Reading its credential files. | Iris shows the exact command and a re-check button, and says that it can only show status. |
+
+### Bridge plugin routes (`plugins/iris-gateway-bridge/provider_auth.py`)
+
+The plugin wraps `APIServerAdapter._http_route_table`, so the gateway registers each route natively and under `/p/<profile>`; the profile prefix middleware scopes them like its own routes. Every handler first runs the gateway's own bearer check (`_check_auth`) and refuses with 503 if that method is missing.
+
+- `GET /api/iris/providers/auth` → `{ bridge: { version, device_login, api_key_write }, providers: [...] }`. Each provider row: `id`, `name`, `auth_type`, `flow` (`device_code`, `pkce`, `api_key`, `external`), `account_card`, `key_env`, `cli_command`, `docs_url`, `can_device_login`, `can_set_api_key`, and `status` (`logged_in`, `source_label`, `expires_at`, `has_refresh_token`, `error`, `inherited`). Status dicts from Hermes are rebuilt from that allow-list: `api_key`, `access_token`, token previews and every other field are dropped, and free text goes through Hermes's redactor. Reading status never refreshes a token.
+- `POST /api/iris/providers/{id}/login` starts a device-code flow and returns `session_id`, `user_code`, `verification_url`, `expires_in`, `poll_interval`. Refused with 400 for a provider whose flow is not `device_code`.
+- `GET` / `DELETE /api/iris/providers/{id}/login/{session}` poll or cancel. Sessions live in gateway memory for 15 minutes and are lost on a gateway restart; Iris reports a missing session as expired.
+- `PUT /api/iris/providers/{id}/api-key` with `{ "api_key": "..." }` stores the key in the environment variable the Hermes provider registry names for that provider. The client cannot choose the variable. Error responses never contain the key or the underlying exception text.
+
+Each Hermes helper is imported lazily. If one is missing (older or newer Hermes), the matching `bridge` capability is `false` and Iris stops offering that action; the rest keeps working. The tokens a sign-in produces are saved by Hermes on the gateway host and never appear in a response.
+
+### Rust (`provider_auth.rs`) and frontend (`src/lib/settings/providerAuth.ts`)
+
+- `get_provider_auth(agentId)` returns `ProviderAuthSnapshot`. HTTP 404, 405 or 501 means the plugin is absent and yields `bridgeAvailable: false`, not an error; an offline host, a missing gateway key or a 401 is an error. Rows are rebuilt from an allow-list a second time in Rust, so an unexpected field from a gateway cannot reach the webview.
+- `refresh_model_options(agentId)` is `GET /api/model/options?refresh=true` with a 90 second timeout; the model picker keeps using the cached form.
+- `start_provider_login`, `poll_provider_login`, `cancel_provider_login`: provider and session ids are restricted to `[A-Za-z0-9._-]` because they become URL path segments. A verification link that is not `https` is rejected.
+- `set_provider_api_key(agentId, providerId, apiKey)`: the key is validated, sent once in the request body, and not logged, stored or echoed. The webview holds it only in the password field until it is sent.
+- `open_external_url(url)` opens an `https` link with the operating system's URL handler, passing the link as a single argument (no shell).
+- `providerAuth.ts` is plain TypeScript (tests in `providerAuth.test.ts`). `buildProviderViews` merges the model catalog with the plugin rows into one row per provider, decides the status, and decides which action is offered. A sign-in action is offered only when the gateway row sets `can_device_login` or `can_set_api_key`; otherwise the row carries the command and a sentence saying Iris can only show status. When the catalog serves a provider that its account card calls signed out, the provider counts as signed in, because another credential is serving it.
+- `ProviderHostCard.svelte` loads one host on mount and on request. `ProviderRow.svelte` polls only while a device-code sign-in started in that row is pending, and stops when the row is destroyed.
+
+### Accounts (`switcher_settings.rs`, `accountSwitcherStore.svelte.ts`)
+
+- Configuration commands: `get_account_switcher_config`, `validate_account_switcher_config` (never writes), `save_account_switcher_config`, `remove_account_switcher_config`. A save loads the current config, replaces only `accountSwitcher`, and writes through `save_config` (temp file, then rename). An enabled switcher is stored only when validation finds nothing; a disabled one may be stored incomplete.
+- Validation (`validate_with`, filesystem access injected for tests): the interpreter is a bare command name or an existing file; the folder exists and contains the switcher; the host id, when set, is a configured host.
+- Status, preflight and switching still use `get_account_switcher_status`, `run_account_switcher_preflight` and `start_account_switch` in `switcher.rs`.
+- `accountSwitcherStore.svelte.ts` exports one `accountSwitcher` object holding status, preflight, the selected accounts and switch progress. `AccountSwitcherPill.svelte` and `AccountsSection.svelte` both render it through `AccountSwitchPanel.svelte`, which is why they cannot disagree. The pure decisions (which providers to switch, when a switch counts as finished) are in `accountSwitcher.ts` with tests. A completed switch is reported only after the target host answers `/health` again; the store polls every 2 seconds, and only while a switch it started is running.
+
+---
+
+## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites, chat width modes, settings section registry, hosts/agents/projects settings validation).
+- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites, new-session defaults, the shortcut registry, chat width modes, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
@@ -268,7 +367,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 ---
 
-## 8. Known Limitations & Planned Extensions
+## 10. Known Limitations & Planned Extensions
 
 - **Current milestone:** **V1 complete (M0–M5)** — Rust multi-host `:8642` HTTP/SSE client + OS keyring secrets, unified two-dial session pane with quick presets, durable `/v1/runs` streaming with `Last-Event-ID` resume, inline tool approvals + desktop alerts, mid-turn steer/stop, `/` skill & command palette, per-session model switcher, header Account Switcher pill with reconnect, and unified cross-host Crons manager.
 - **Phase 2 hooks:** Modular sidebar/header slots are designed from day one to host optional extensions (standalone voice service button, lazy-loaded external workspace tab, cross-session FTS search) with zero coupling to the core chat engine.

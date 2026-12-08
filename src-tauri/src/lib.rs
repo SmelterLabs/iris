@@ -1,12 +1,15 @@
 pub mod config;
 pub mod deploy;
 pub mod gateway;
+pub mod provider_auth;
 pub mod secrets;
 pub mod switcher;
+pub mod switcher_settings;
 pub mod workspace_settings;
 
 use config::{
-    default_config_path, load_or_init_config, save_config, IrisConfig, ProjectConfig, UiPreferences,
+    default_config_path, load_or_init_config, save_config, IrisConfig, NewSessionDefaults,
+    ProjectConfig, UiPreferences,
 };
 use deploy::{BuildStamps, DeployActionResult, DeployManager, DeployStatus};
 use gateway::{
@@ -107,6 +110,7 @@ fn save_ui_preferences(
     ui: UiPreferences,
 ) -> Result<UiPreferences, String> {
     let mut cfg = state.snapshot_config()?;
+    let ui = ui.carrying_over(&cfg.ui);
     cfg.ui = ui.clone();
     save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
     if let Ok(mut guard) = state.config.write() {
@@ -143,6 +147,22 @@ fn open_config_folder(state: State<'_, AppState>) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Could not open the config folder with {program}: {e}"))
+}
+
+/// Save only the new-session defaults, leaving every other setting as it is on record.
+#[tauri::command]
+fn save_new_session_defaults(
+    state: State<'_, AppState>,
+    defaults: NewSessionDefaults,
+) -> Result<NewSessionDefaults, String> {
+    let mut cfg = state.snapshot_config()?;
+    let defaults = defaults.normalized();
+    cfg.ui.new_session_defaults = Some(defaults.clone());
+    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.config.write() {
+        *guard = cfg;
+    }
+    Ok(defaults)
 }
 
 #[tauri::command]
@@ -774,6 +794,7 @@ pub fn run() {
             get_app_bootstrap,
             save_ui_preferences,
             open_config_folder,
+            save_new_session_defaults,
             add_project,
             remove_project,
             set_host_secret,
@@ -812,6 +833,17 @@ pub fn run() {
             reload_or_restart_app,
             restart_local_gateway,
             dismiss_deploy_error,
+            provider_auth::get_provider_auth,
+            provider_auth::refresh_model_options,
+            provider_auth::start_provider_login,
+            provider_auth::poll_provider_login,
+            provider_auth::cancel_provider_login,
+            provider_auth::set_provider_api_key,
+            provider_auth::open_external_url,
+            switcher_settings::get_account_switcher_config,
+            switcher_settings::validate_account_switcher_config,
+            switcher_settings::save_account_switcher_config,
+            switcher_settings::remove_account_switcher_config,
             workspace_settings::settings_get_workspace,
             workspace_settings::settings_create_host,
             workspace_settings::settings_update_host,

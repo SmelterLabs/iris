@@ -1,22 +1,28 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  AccountSwitcherConfig,
   AllJobsResponse,
   AllSessionsResponse,
   AppBootstrap,
   CreateSessionRequest,
   DeployActionResult,
   DeployStatus,
+  DeviceLoginStart,
+  DeviceLoginStatus,
   HostHealthStatus,
   ModelOptionsResponse,
+  NewSessionDefaults,
   PatchSessionRequest,
   ProjectConfig,
+  ProviderAuthSnapshot,
   RunStreamPayload,
   SessionListQuery,
   SessionSummary,
   SkillInfo,
   SwitchAccepted,
   SwitchAccountsRequest,
+  SwitcherConfigIssue,
   SwitcherPreflight,
   SwitcherStatus,
   UiPreferences,
@@ -55,12 +61,15 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
         ],
         projects: [],
         ui: {
-          groupBy: 'project',
+          groupBy: 'updated',
           orderBy: 'updated',
           orderDirection: 'desc',
           density: 'comfortable',
           projectOrder: [],
           chatWidth: 'comfortable',
+          sidebarWidth: 320,
+          sidebarCollapsed: false,
+          collapsedGroups: [],
         },
       },
     };
@@ -79,6 +88,13 @@ export async function openConfigFolder(): Promise<void> {
     throw new Error('Opening the config folder requires the native Iris desktop app.');
   }
   return invoke<void>('open_config_folder');
+}
+
+export async function saveNewSessionDefaults(
+  defaults: NewSessionDefaults,
+): Promise<NewSessionDefaults> {
+  if (!isTauriRuntime()) return defaults;
+  return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
 }
 
 export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {
@@ -339,4 +355,79 @@ export async function restartLocalGateway(): Promise<DeployActionResult> {
 export async function dismissDeployError(): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke<void>('dismiss_deploy_error');
+}
+
+// --- Provider sign-in (Settings: Models & providers) ---
+
+/** Sign-in status per provider. `bridgeAvailable: false` when the gateway lacks the bridge plugin. */
+export async function getProviderAuth(agentId: string): Promise<ProviderAuthSnapshot> {
+  return invoke<ProviderAuthSnapshot>('get_provider_auth', { agentId });
+}
+
+/** Model catalog with every provider re-probed by the gateway; slower than `getModelOptions`. */
+export async function refreshModelOptions(agentId: string): Promise<ModelOptionsResponse> {
+  return invoke<ModelOptionsResponse>('refresh_model_options', { agentId });
+}
+
+export async function startProviderLogin(
+  agentId: string,
+  providerId: string,
+): Promise<DeviceLoginStart> {
+  return invoke<DeviceLoginStart>('start_provider_login', { agentId, providerId });
+}
+
+export async function pollProviderLogin(
+  agentId: string,
+  providerId: string,
+  sessionId: string,
+): Promise<DeviceLoginStatus> {
+  return invoke<DeviceLoginStatus>('poll_provider_login', { agentId, providerId, sessionId });
+}
+
+export async function cancelProviderLogin(
+  agentId: string,
+  providerId: string,
+  sessionId: string,
+): Promise<void> {
+  return invoke<void>('cancel_provider_login', { agentId, providerId, sessionId });
+}
+
+/**
+ * Hand an API key to the Rust backend, which sends it to the gateway. Returns the name of the
+ * environment variable the gateway stored it in. The caller must not keep the key afterwards.
+ */
+export async function setProviderApiKey(
+  agentId: string,
+  providerId: string,
+  apiKey: string,
+): Promise<string> {
+  return invoke<string>('set_provider_api_key', { agentId, providerId, apiKey });
+}
+
+/** Open an https link in the system browser. */
+export async function openExternalUrl(url: string): Promise<void> {
+  return invoke<void>('open_external_url', { url });
+}
+
+// --- Account switcher configuration (Settings: Accounts) ---
+
+export async function getAccountSwitcherConfig(): Promise<AccountSwitcherConfig | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<AccountSwitcherConfig | null>('get_account_switcher_config');
+}
+
+export async function validateAccountSwitcherConfig(
+  config: AccountSwitcherConfig,
+): Promise<SwitcherConfigIssue[]> {
+  return invoke<SwitcherConfigIssue[]>('validate_account_switcher_config', { config });
+}
+
+export async function saveAccountSwitcherConfig(
+  config: AccountSwitcherConfig,
+): Promise<AccountSwitcherConfig> {
+  return invoke<AccountSwitcherConfig>('save_account_switcher_config', { config });
+}
+
+export async function removeAccountSwitcherConfig(): Promise<void> {
+  return invoke<void>('remove_account_switcher_config');
 }

@@ -1,8 +1,13 @@
 import type {
+  AgentConfig,
   ChatWidthMode,
+  FavoriteModel,
   GroupByDial,
+  HostConfig,
+  NewSessionDefaults,
   OrderByDial,
   OrderDirection,
+  ProjectConfig,
   SessionDensity,
 } from '../types';
 
@@ -17,6 +22,15 @@ export interface SettingsUiState {
   orderBy: OrderByDial;
   orderDirection: OrderDirection;
   projectOrder: string[];
+  favoriteModels: FavoriteModel[];
+  newSessionDefaults: NewSessionDefaults;
+}
+
+/** The configured roster, for sections that offer hosts, agents or projects to choose from. */
+export interface SettingsConfigInfo {
+  hosts: HostConfig[];
+  agents: AgentConfig[];
+  projects: ProjectConfig[];
 }
 
 /** Read-only facts about the running app, shown by the About section. */
@@ -31,6 +45,10 @@ export interface SettingsAppInfo {
 export interface SettingsSectionProps {
   ui: SettingsUiState;
   app: SettingsAppInfo;
-  /** Apply a change at once and persist it to the config file. */
-  onUiChange: (patch: Partial<SettingsUiState>) => void;
+  config: SettingsConfigInfo;
+  /**
+   * Apply a change at once and persist it to the config file. The promise rejects when a
+   * favorites or new-session-defaults save fails, so the section can show the error.
+   */
+  onUiChange: (patch: Partial<SettingsUiState>) => void | Promise<void>;
 }
