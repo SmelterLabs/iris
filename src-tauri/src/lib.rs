@@ -1,4 +1,5 @@
 pub mod config;
+pub mod deploy;
 pub mod gateway;
 pub mod secrets;
 pub mod switcher;
@@ -6,6 +7,7 @@ pub mod switcher;
 use config::{
     default_config_path, load_or_init_config, save_config, IrisConfig, ProjectConfig, UiPreferences,
 };
+use deploy::{DeployActionResult, DeployManager, DeployStatus};
 use gateway::{
     AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient, HostHealthStatus,
     ModelOptionsResponse, NormalizedSession, PatchSessionRequest, SessionListPage,
@@ -26,7 +28,8 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub config: RwLock<IrisConfig>,
     pub gateway: Arc<GatewayClient>,
-    pub active_streams: Mutex<HashMap<String, AbortHandle>>,
+    pub deploy: Arc<DeployManager>,
+    pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
 }
 
 impl AppState {
@@ -38,8 +41,16 @@ impl AppState {
             config_path,
             config: RwLock::new(cfg),
             gateway,
-            active_streams: Mutex::new(HashMap::new()),
+            deploy: Arc::new(DeployManager::default()),
+            active_streams: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    fn active_stream_count(&self) -> u32 {
+        self.active_streams
+            .lock()
+            .map(|m| m.len() as u32)
+            .unwrap_or(0)
     }
 
     fn snapshot_config(&self) -> Result<IrisConfig, String> {
@@ -561,6 +572,8 @@ async fn subscribe_run_events(
     }
 
     let gateway = Arc::clone(&state.gateway);
+    let streams_ref = Arc::clone(&state.active_streams);
+    let key_for_cleanup = key.clone();
     let aid = agent_id.clone();
     let rid = run_id.clone();
     let handle = tokio::spawn(async move {
@@ -579,6 +592,10 @@ async fn subscribe_run_events(
                 true
             })
             .await;
+
+        if let Ok(mut streams) = streams_ref.lock() {
+            streams.remove(&key_for_cleanup);
+        }
 
         let payload = match res {
             Ok(()) => RunStreamPayload {
@@ -655,6 +672,43 @@ async fn start_account_switch(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn get_deploy_status(state: State<'_, AppState>) -> Result<DeployStatus, String> {
+    let cfg = state.snapshot_config()?;
+    let active = state.active_stream_count();
+    Ok(state.deploy.get_status(&cfg, &state.gateway, active).await)
+}
+
+#[tauri::command]
+async fn reload_or_restart_app(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DeployActionResult, String> {
+    let cfg = state.snapshot_config()?;
+    let active = state.active_stream_count();
+    state
+        .deploy
+        .reload_or_restart_app(app, &cfg, &state.gateway, active)
+        .await
+}
+
+#[tauri::command]
+async fn restart_local_gateway(
+    state: State<'_, AppState>,
+) -> Result<DeployActionResult, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .deploy
+        .restart_local_gateway(&cfg, &state.gateway)
+        .await
+}
+
+#[tauri::command]
+fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
+    state.deploy.dismiss_error();
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::load().expect("failed to initialize Iris state");
@@ -697,6 +751,10 @@ pub fn run() {
             get_account_switcher_status,
             run_account_switcher_preflight,
             start_account_switch,
+            get_deploy_status,
+            reload_or_restart_app,
+            restart_local_gateway,
+            dismiss_deploy_error,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Iris application");

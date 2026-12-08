@@ -4,6 +4,7 @@
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
+  import DeployBanner from './lib/components/DeployBanner.svelte';
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import {
@@ -127,6 +128,10 @@
 
   const pendingApprovalsCount = $derived(
     Object.values(activeRuns).filter((r) => r.status === 'waiting_for_approval').length,
+  );
+
+  const inFlightRunsCount = $derived(
+    Object.values(activeRuns).filter((r) => !isRunTerminal(r.status)).length,
   );
 
   // Reflect pending approvals in the window title so the taskbar flags background attention
@@ -679,6 +684,8 @@
       <AccountSwitcherPill onReconnected={refreshAll} />
     </div>
   </header>
+
+  <DeployBanner activeRunsCount={inFlightRunsCount} onGatewayRestarted={refreshAll} />
 
   {#if actionError}
     <div class="flex items-center justify-between border-b border-red-500/30 bg-red-950/40 px-3 py-1.5 text-xs text-red-200">
