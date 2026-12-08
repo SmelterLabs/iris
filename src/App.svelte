@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
   import ChatArea from './lib/components/ChatArea.svelte';
@@ -20,10 +20,13 @@
     getModelOptions,
     getRun,
     getSession,
+    getSessionMessages,
     listAllSessions,
     listSkills,
     listenRunEvents,
+    loadLocalSessionState,
     patchSession,
+    saveLocalSessionState,
     saveNewSessionDefaults,
     saveUiPreferences,
     setSessionModel,
@@ -42,6 +45,20 @@
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
+  import {
+    agentsDoneAfterCleanup,
+    buildPendingSummary,
+    cleanupEmptySessions,
+    hasComposerContent,
+    leaveSession,
+    newPendingSessionId,
+    parseLocalSessionState,
+    pendingRecordsToPersist,
+    removePendingSession,
+    restorePendingSessions,
+    selectLeftoverCandidates,
+    type PendingSession,
+  } from './lib/pendingSessions';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
@@ -67,6 +84,7 @@
     GroupByDial,
     HostHealthStatus,
     IrisConfig,
+    LocalSessionState,
     ModelOptionsResponse,
     NewSessionDefaults,
     OrderByDial,
@@ -74,6 +92,7 @@
     RunStreamPayload,
     RunUsage,
     SessionDensity,
+    SessionRef,
     SessionStatus,
     SessionSummary,
     SkillInfo,
@@ -179,10 +198,190 @@
     return `${s.agentId}:${s.id}`;
   }
 
+  // New sessions that exist only in Iris: nothing is created on the gateway until the first
+  // message is sent, so an empty one can be dropped without a trace (see pendingSessions.ts).
+  let pendingSessions = $state<PendingSession[]>([]);
+  /** Empty gateway sessions Iris created but could not delete yet; retried on launch. */
+  let orphanedSessions = $state<SessionRef[]>([]);
+  /** Agents whose one-time cleanup of old empty sessions has finished. */
+  let leftoverCleanupAgents = $state<string[]>([]);
+  let localStateLoaded = $state(false);
+  /** Pending sessions whose first message is being sent; never discarded meanwhile. */
+  const sendingPendingKeys = new Set<string>();
+
+  const pendingSummaries = $derived.by(() => {
+    if (!bootstrap) return [] as SessionSummary[];
+    const { agents, projects } = bootstrap.config;
+    return pendingSessions
+      .map((p) => buildPendingSummary(p, agents, projects))
+      .filter((s): s is SessionSummary => s !== null);
+  });
+
+  function findPending(key: string): PendingSession | undefined {
+    return pendingSessions.find((p) => sessionKey(p) === key);
+  }
+
+  function updatePending(key: string, change: (p: PendingSession) => PendingSession) {
+    pendingSessions = pendingSessions.map((p) => (sessionKey(p) === key ? change(p) : p));
+  }
+
+  function forgetPending(key: string) {
+    const next = removePendingSession(
+      { pending: pendingSessions, drafts: draftsBySession, attachments: attachmentsBySession },
+      key,
+    );
+    pendingSessions = next.pending;
+    draftsBySession = next.drafts;
+    attachmentsBySession = next.attachments;
+    if (selectedSessionKey === key) selectedSessionKey = null;
+  }
+
+  // The session the user is looking at. Opening Settings or the Crons view counts as leaving.
+  const sessionInView = $derived(
+    activeView === 'sessions' && !settingsOpen ? selectedSessionKey : null,
+  );
+  let previousSessionInView: string | null = null;
+
+  // Leaving an empty new session removes it, quietly. This one effect covers every way of
+  // leaving: another session, another new session, Settings, Crons, an approval jump.
+  $effect(() => {
+    const current = sessionInView;
+    const previous = previousSessionInView;
+    previousSessionInView = current;
+    if (previous && previous !== current) untrack(() => discardIfEmpty(previous));
+  });
+
+  function discardIfEmpty(key: string) {
+    const { discarded } = leaveSession(
+      {
+        pending: pendingSessions,
+        drafts: draftsBySession,
+        attachments: attachmentsBySession,
+        sending: sendingPendingKeys,
+      },
+      key,
+    );
+    if (discarded) forgetPending(key);
+  }
+
+  // What must survive a restart. An empty pending session is never part of it, which is
+  // what makes it disappear when the app closes.
+  const localSessionState = $derived<LocalSessionState>({
+    version: 1,
+    pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession),
+    orphanedSessions,
+    leftoverCleanupAgents,
+  });
+  let savedLocalSessionState = '';
+  let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    const serialized = JSON.stringify(localSessionState);
+    if (!localStateLoaded || serialized === savedLocalSessionState) return;
+    if (localStateSaveTimer) clearTimeout(localStateSaveTimer);
+    localStateSaveTimer = setTimeout(flushLocalSessionState, 250);
+  });
+
+  function flushLocalSessionState() {
+    if (localStateSaveTimer) clearTimeout(localStateSaveTimer);
+    localStateSaveTimer = null;
+    if (!localStateLoaded) return;
+    const serialized = JSON.stringify(localSessionState);
+    if (serialized === savedLocalSessionState) return;
+    const previous = savedLocalSessionState;
+    savedLocalSessionState = serialized;
+    saveLocalSessionState(JSON.parse(serialized) as LocalSessionState).catch(() => {
+      // Quiet by design. Forget that it was saved so the next change tries again.
+      if (savedLocalSessionState === serialized) savedLocalSessionState = previous;
+    });
+  }
+
+  /** Read the state file and bring back new sessions that still hold a draft or a pin. */
+  async function restoreLocalSessionState(config: IrisConfig) {
+    let stored = parseLocalSessionState(null);
+    try {
+      stored = parseLocalSessionState(await loadLocalSessionState());
+    } catch {
+      // Start from an empty state.
+    }
+    savedLocalSessionState = JSON.stringify(stored);
+    const agentIds = new Set(config.agents.map((a) => a.id));
+    const restored = restorePendingSessions(stored.pendingSessions, config.agents);
+    pendingSessions = restored.pending;
+    draftsBySession = { ...draftsBySession, ...restored.drafts };
+    orphanedSessions = stored.orphanedSessions.filter((r) => agentIds.has(r.agentId));
+    leftoverCleanupAgents = stored.leftoverCleanupAgents.filter((id) => agentIds.has(id));
+    localStateLoaded = true;
+  }
+
+  /**
+   * Runs once per launch, after the first session list arrived. Deletes empty sessions on the
+   * gateway that can no longer get content: ones Iris created but could not delete at the
+   * time, and (once per agent) untitled sessions without messages left by earlier versions.
+   * Each is deleted only after its message history was loaded and found empty; anything that
+   * cannot be confirmed is left alone and looked at again on the next launch. Never reports
+   * an error.
+   */
+  async function cleanUpEmptyGatewaySessions() {
+    if (!bootstrap || !localStateLoaded) return;
+    const agentIds = bootstrap.config.agents.map((a) => a.id);
+    const failedAgentIds = new Set(fetchErrors.map((e) => e.agentId));
+    const inUse = (key: string) =>
+      key === selectedSessionKey ||
+      Boolean(activeRuns[key]) ||
+      hasComposerContent(draftsBySession[key], attachmentsBySession[key]);
+
+    const candidates = selectLeftoverCandidates(sessions, {
+      doneAgents: new Set(leftoverCleanupAgents),
+      protectedKeys: new Set(sessions.map(sessionKey).filter(inUse)),
+    });
+    const orphans = orphanedSessions;
+    const refs = new Map<string, SessionRef>();
+    for (const ref of orphans) refs.set(`${ref.agentId}:${ref.sessionId}`, ref);
+    for (const s of candidates) refs.set(sessionKey(s), { agentId: s.agentId, sessionId: s.id });
+
+    const result = await cleanupEmptySessions([...refs.values()], {
+      loadMessages: (agentId, sessionId) => getSessionMessages(agentId, sessionId, 1),
+      deleteSession,
+      stillEligible: (ref) => !inUse(`${ref.agentId}:${ref.sessionId}`),
+    });
+
+    const removed = new Set(result.removed.map((r) => `${r.agentId}:${r.sessionId}`));
+    const unresolved = new Set(result.unresolved.map((r) => `${r.agentId}:${r.sessionId}`));
+    if (removed.size > 0) {
+      sessions = sessions.filter((s) => !removed.has(sessionKey(s)));
+    }
+    // Orphans queued while this pass ran are kept; the ones it looked at stay only if unresolved.
+    const examined = new Set(orphans.map((r) => `${r.agentId}:${r.sessionId}`));
+    orphanedSessions = orphanedSessions.filter((r) => {
+      const key = `${r.agentId}:${r.sessionId}`;
+      return !examined.has(key) || unresolved.has(key);
+    });
+    leftoverCleanupAgents = agentsDoneAfterCleanup({
+      agentIds,
+      previouslyDone: leftoverCleanupAgents,
+      failedAgentIds,
+      unresolved: result.unresolved,
+    });
+  }
+
+  /**
+   * Delete a gateway session that was created for a first message which then never started.
+   * If the gateway cannot be reached the session is remembered and removed on a later launch.
+   */
+  async function removeUnusedGatewaySession(agentId: string, sessionId: string) {
+    try {
+      await deleteSession(agentId, sessionId);
+    } catch {
+      orphanedSessions = [...orphanedSessions, { agentId, sessionId }];
+    }
+  }
+
   // Overlay live run statuses onto sidebar session summaries so running & needs_approval
   // sessions immediately surface across all hosts.
-  const sessionsWithLiveStatus = $derived.by(() =>
-    sessions.map((s) => {
+  const sessionsWithLiveStatus = $derived.by(() => [
+    ...pendingSummaries,
+    ...sessions.map((s) => {
       const run = activeRuns[sessionKey(s)];
       if (!run) return s;
       let status: SessionStatus = s.status;
@@ -200,7 +399,7 @@
         provider: run.servedProvider ?? s.provider,
       };
     }),
-  );
+  ]);
 
   const selectedSession = $derived(
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
@@ -470,6 +669,9 @@
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
     if (newSessionPreset?.agentId && !agentIds.has(newSessionPreset.agentId)) newSessionPreset = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
+    for (const p of pendingSessions) {
+      if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
+    }
     hostHealth = hostHealth.filter((h) => config.hosts.some((host) => host.id === h.hostId));
     // An agent may now point at another host or profile, so its cached skills and models are stale.
     skillsByAgent = {};
@@ -494,13 +696,20 @@
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
+      await restoreLocalSessionState(data.config);
+      window.addEventListener('beforeunload', flushLocalSessionState);
       await refreshAll();
+      void cleanUpEmptyGatewaySessions().catch(() => {
+        // Quiet by design; the next launch looks again.
+      });
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
   });
 
   onDestroy(() => {
+    window.removeEventListener('beforeunload', flushLocalSessionState);
+    flushLocalSessionState();
     unlistenRunEvents?.();
     unlistenConfigChanged?.();
     for (const timer of reconnectTimers.values()) {
@@ -667,6 +876,11 @@
 
   async function handlePinToggle(s: SessionSummary) {
     actionError = null;
+    if (s.localOnly) {
+      // Remembered locally and applied on the gateway once the session exists.
+      updatePending(sessionKey(s), (p) => ({ ...p, pinned: !p.pinned }));
+      return;
+    }
     try {
       const updated = await patchSession(s.agentId, s.id, { pinned: !s.pinned });
       replaceSession(updated);
@@ -677,6 +891,13 @@
 
   async function handleRename(s: SessionSummary, title: string) {
     actionError = null;
+    if (s.localOnly) {
+      updatePending(sessionKey(s), (p) => ({
+        ...p,
+        request: { ...p.request, title: title.trim() || undefined },
+      }));
+      return;
+    }
     try {
       const updated = await patchSession(s.agentId, s.id, { title });
       replaceSession(updated);
@@ -687,6 +908,8 @@
 
   async function handleFork(s: SessionSummary) {
     actionError = null;
+    // A session without a first message has nothing to fork.
+    if (s.localOnly) return;
     try {
       const forked = await forkSession(s.agentId, s.id);
       sessions = [forked, ...sessions];
@@ -698,6 +921,7 @@
 
   async function handleArchiveToggle(s: SessionSummary) {
     actionError = null;
+    if (s.localOnly) return;
     try {
       const updated = await patchSession(s.agentId, s.id, { archived: !s.archived });
       replaceSession(updated);
@@ -708,6 +932,10 @@
 
   async function handleDelete(s: SessionSummary) {
     actionError = null;
+    if (s.localOnly) {
+      forgetPending(sessionKey(s));
+      return;
+    }
     try {
       await deleteSession(s.agentId, s.id);
       const key = sessionKey(s);
@@ -734,15 +962,124 @@
     await refreshAll();
   }
 
+  /**
+   * Start a new session. Nothing is sent to the gateway here: the session is created there
+   * when its first message goes out (`sendFirstTurn`), so one that never gets content leaves
+   * nothing behind.
+   */
   async function handleCreateSession(agentId: string, req: CreateSessionRequest) {
-    const created = await createSession(agentId, req);
-    sessions = [created, ...sessions];
-    selectedSessionKey = sessionKey(created);
+    const pending: PendingSession = {
+      id: newPendingSessionId(),
+      agentId,
+      request: req,
+      createdAt: Math.floor(Date.now() / 1000),
+      pinned: false,
+    };
+    pendingSessions = [pending, ...pendingSessions];
+    selectedSessionKey = sessionKey(pending);
     setSettingsOpen(false);
     activeView = 'sessions';
   }
 
+  /** Ask the gateway to run a turn in an existing session; resolves with the run id. */
+  async function requestRun(
+    target: Pick<SessionSummary, 'agentId' | 'id'>,
+    text: string,
+    attachments: ChatAttachment[],
+  ): Promise<string> {
+    const input = buildRunInputPayload(text, attachments);
+    const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const res = await startRun(target.agentId, { session_id: target.id, input }, idempotencyKey);
+    if (!res.run_id) {
+      throw new Error('Gateway did not return a run_id.');
+    }
+    return res.run_id;
+  }
+
+  /** Show an accepted run as the session's live turn and follow its event stream. */
+  async function trackRun(
+    target: Pick<SessionSummary, 'agentId' | 'id'>,
+    runId: string,
+    text: string,
+    attachments: ChatAttachment[],
+  ) {
+    const key = sessionKey(target);
+    const initial = createInitialRunState({
+      runId,
+      agentId: target.agentId,
+      sessionId: target.id,
+      userText: text,
+      attachments,
+    });
+    runIdToSessionKey.set(runId, key);
+    activeRuns = { ...activeRuns, [key]: initial };
+    await subscribeRunEvents(target.agentId, runId, null);
+  }
+
+  /**
+   * First message of a new session: create the session on the gateway, start the run, and
+   * only then swap the local placeholder for the real session. If the run cannot be started
+   * the placeholder stays as it was and the session just created is removed again.
+   */
+  async function sendFirstTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
+    const oldKey = sessionKey(s);
+    const pending = findPending(oldKey);
+    if (!pending) throw new Error('This session is no longer open. Start a new one.');
+
+    sendingPendingKeys.add(oldKey);
+    let created: SessionSummary | null = null;
+    let runId: string;
+    try {
+      created = await createSession(pending.agentId, pending.request);
+      if (pending.reasoningEffort && pending.request.provider && pending.request.model) {
+        await setSessionModel(created.agentId, created.id, {
+          provider: pending.request.provider,
+          model: pending.request.model,
+          model_options: { reasoning_effort: pending.reasoningEffort },
+        });
+      }
+      runId = await requestRun(created, text, attachments);
+    } catch (err) {
+      sendingPendingKeys.delete(oldKey);
+      if (created) void removeUnusedGatewaySession(created.agentId, created.id);
+      // The composer puts the text back itself while this session is in view. If the user
+      // has moved on, keep it as the session's draft so nothing typed is lost.
+      if (sessionInView !== oldKey && findPending(oldKey)) {
+        draftsBySession = { ...draftsBySession, [oldKey]: text };
+        attachmentsBySession = { ...attachmentsBySession, [oldKey]: attachments };
+      }
+      throw err;
+    }
+    sendingPendingKeys.delete(oldKey);
+
+    const real: SessionSummary = {
+      ...created,
+      pinned: created.pinned || pending.pinned,
+      updatedAt: Math.max(created.updatedAt, Math.floor(Date.now() / 1000)),
+    };
+    const newKey = sessionKey(real);
+    // Anything typed while the message was on its way moves over with the session.
+    const draft = draftsBySession[oldKey];
+    const queued = attachmentsBySession[oldKey];
+    const wasSelected = selectedSessionKey === oldKey;
+    forgetPending(oldKey);
+    if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
+    if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
+    sessions = [real, ...sessions];
+    if (wasSelected) selectedSessionKey = newKey;
+
+    if (pending.pinned && !created.pinned) {
+      void patchSession(real.agentId, real.id, { pinned: true })
+        .then(replaceSession)
+        .catch(() => {
+          // The pin can be set again from the sidebar.
+        });
+    }
+    await trackRun(real, runId, text, attachments);
+  }
+
   async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
+    if (s.localOnly) return sendFirstTurn(s, text, attachments);
     const nowSec = Math.floor(Date.now() / 1000);
     let target = s;
     if (!isWritableApiSession(target)) {
@@ -764,31 +1101,8 @@
       replaceSession({ ...target, updatedAt: nowSec });
     }
 
-    const key = sessionKey(target);
-    const input = buildRunInputPayload(text, attachments);
-    const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const body: Record<string, unknown> = {
-      session_id: target.id,
-      input,
-    };
-
-    const res = await startRun(target.agentId, body, idempotencyKey);
-    const runId = res.run_id;
-    if (!runId) {
-      throw new Error('Gateway did not return a run_id.');
-    }
-
-    const initial = createInitialRunState({
-      runId,
-      agentId: target.agentId,
-      sessionId: target.id,
-      userText: text,
-      attachments,
-    });
-    runIdToSessionKey.set(runId, key);
-    activeRuns = { ...activeRuns, [key]: initial };
-
-    await subscribeRunEvents(target.agentId, runId, null);
+    const runId = await requestRun(target, text, attachments);
+    await trackRun(target, runId, text, attachments);
   }
 
   async function handleSteerTurn(s: SessionSummary, text: string) {
@@ -826,6 +1140,15 @@
     s: SessionSummary,
     selection: { provider: string; model: string; reasoningEffort?: string },
   ) {
+    if (s.localOnly) {
+      // Choosing a model is not content: it is kept with the new session and sent on creation.
+      updatePending(sessionKey(s), (p) => ({
+        ...p,
+        request: { ...p.request, provider: selection.provider, model: selection.model },
+        reasoningEffort: selection.reasoningEffort,
+      }));
+      return;
+    }
     const body: Record<string, unknown> = {
       provider: selection.provider,
       model: selection.model,

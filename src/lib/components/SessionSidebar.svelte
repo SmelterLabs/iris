@@ -447,11 +447,16 @@
     }
   }
 
-  async function runAction(session: SessionSummary, fn: () => Promise<void>) {
+  // The action receives the session as an argument: closing the menu below discards the
+  // menu's own reference to it, so the action must not read that reference afterwards.
+  async function runAction(
+    session: SessionSummary,
+    fn: (session: SessionSummary) => Promise<void>,
+  ) {
     contextMenu = null;
     busyKey = sessionKey(session);
     try {
-      await fn();
+      await fn(session);
     } finally {
       busyKey = null;
     }
@@ -563,7 +568,7 @@
     showProject={!(underGroupHeader && groupBy === 'project')}
     renaming={renamingKey === key}
     onSelect={() => onSelectSession(s)}
-    onPinToggle={() => runAction(s, () => onPinToggle(s))}
+    onPinToggle={() => runAction(s, onPinToggle)}
     onOpenMenu={(at, viaKeyboard) => openContextMenu(s, at, viaKeyboard)}
     onCommitRename={(title) => commitRename(s, title)}
     onCancelRename={() => (renamingKey = null)}
@@ -1038,7 +1043,7 @@
       type="button"
       role="menuitem"
       class="iris-menu-item justify-between"
-      onclick={() => runAction(s, () => onPinToggle(s))}
+      onclick={() => runAction(s, onPinToggle)}
     >
       <span>{s.pinned ? 'Unpin' : 'Pin'}</span>
       <SidebarIcon name="pin" size={12} class="iris-dim" />
@@ -1047,24 +1052,27 @@
       <span>Rename</span>
       <span class="iris-dim">✎</span>
     </button>
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item justify-between"
-      onclick={() => runAction(s, () => onFork(s))}
-    >
-      <span>Fork session</span>
-      <span class="iris-dim">⑂</span>
-    </button>
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item justify-between"
-      onclick={() => runAction(s, () => onArchiveToggle(s))}
-    >
-      <span>{s.archived ? 'Unarchive' : 'Archive'}</span>
-      <SidebarIcon name="archive" size={12} class="iris-dim" />
-    </button>
+    <!-- A new session without a first message has nothing to fork or archive. -->
+    {#if !s.localOnly}
+      <button
+        type="button"
+        role="menuitem"
+        class="iris-menu-item justify-between"
+        onclick={() => runAction(s, onFork)}
+      >
+        <span>Fork session</span>
+        <span class="iris-dim">⑂</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="iris-menu-item justify-between"
+        onclick={() => runAction(s, onArchiveToggle)}
+      >
+        <span>{s.archived ? 'Unarchive' : 'Archive'}</span>
+        <SidebarIcon name="archive" size={12} class="iris-dim" />
+      </button>
+    {/if}
     <div class="iris-hairline-t my-1" role="separator"></div>
     <button
       type="button"
@@ -1072,7 +1080,7 @@
       class="iris-btn-danger flex w-full items-center justify-between px-2.5 py-1.5 text-left"
       onclick={() => {
         if (window.confirm(`Delete session "${s.title}"?`)) {
-          runAction(s, () => onDelete(s));
+          runAction(s, onDelete);
         } else {
           contextMenu = null;
         }

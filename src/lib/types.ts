@@ -140,6 +140,35 @@ export interface SessionSummary {
   updatedAt: number;
   messageCount: number;
   source?: string | null;
+  /** A new session that exists only in Iris: nothing was created on the gateway yet. */
+  localOnly?: boolean;
+}
+
+/** A session on a gateway, named by its agent and id. */
+export interface SessionRef {
+  agentId: string;
+  sessionId: string;
+}
+
+/** A not-yet-created session kept across restarts because it has a draft or is pinned. */
+export interface PendingSessionRecord {
+  id: string;
+  agentId: string;
+  request: CreateSessionRequest;
+  createdAt: number;
+  draft: string;
+  pinned: boolean;
+  reasoningEffort?: string;
+}
+
+/** Contents of the local session state file next to the config file. */
+export interface LocalSessionState {
+  version: number;
+  pendingSessions: PendingSessionRecord[];
+  /** Empty sessions Iris created but could not delete yet; retried on a later launch. */
+  orphanedSessions: SessionRef[];
+  /** Agents whose one-time cleanup of old empty sessions has finished. */
+  leftoverCleanupAgents: string[];
 }
 
 export interface AgentFetchError {
