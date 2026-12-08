@@ -20,6 +20,8 @@ describe('settings section registry', () => {
       'appearance',
       'sidebar',
       'new-session',
+      'models-providers',
+      'accounts',
       'shortcuts',
       'about',
     ]);
@@ -27,6 +29,8 @@ describe('settings section registry', () => {
       'Appearance',
       'Sidebar',
       'New session defaults',
+      'Models & providers',
+      'Accounts',
       'Keyboard shortcuts',
       'About',
     ]);
