@@ -41,6 +41,7 @@
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import type { SettingsUiState } from './lib/settings/types';
+  import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
   import type {
     ActiveRunState,
@@ -52,6 +53,7 @@
     FavoriteModel,
     GroupByDial,
     HostHealthStatus,
+    IrisConfig,
     ModelOptionsResponse,
     OrderByDial,
     OrderDirection,
@@ -128,6 +130,7 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let unlistenRunEvents: UnlistenFn | null = null;
+  let unlistenConfigChanged: UnlistenFn | null = null;
   const runIdToSessionKey = new Map<string, string>();
   const reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -408,9 +411,32 @@
     }
   }
 
+  /**
+   * Hosts, agents or projects were changed in Settings. Take over the new configuration at
+   * once, drop anything that pointed at a removed host or agent, and reload sessions and
+   * host status so the sidebar, the new-session dialog and the header pills follow.
+   */
+  function handleConfigChanged(config: IrisConfig) {
+    if (!bootstrap) return;
+    bootstrap = { ...bootstrap, config };
+    projectOrder = config.ui.projectOrder ?? [];
+
+    const agentIds = new Set(config.agents.map((a) => a.id));
+    if (hostFilter && !config.hosts.some((h) => h.id === hostFilter)) hostFilter = null;
+    if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
+    if (newSessionPreset?.agentId && !agentIds.has(newSessionPreset.agentId)) newSessionPreset = null;
+    sessions = sessions.filter((s) => agentIds.has(s.agentId));
+    hostHealth = hostHealth.filter((h) => config.hosts.some((host) => host.id === h.hostId));
+    // An agent may now point at another host or profile, so its cached skills and models are stale.
+    skillsByAgent = {};
+    modelOptionsByAgent = {};
+    void refreshAll();
+  }
+
   onMount(async () => {
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
+      unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
       const data = await getAppBootstrap();
       bootstrap = data;
       groupBy = data.config.ui.groupBy;
@@ -428,6 +454,7 @@
 
   onDestroy(() => {
     unlistenRunEvents?.();
+    unlistenConfigChanged?.();
     for (const timer of reconnectTimers.values()) {
       clearTimeout(timer);
     }

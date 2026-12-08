@@ -1,0 +1,730 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { getHostsHealth } from '../../ipc';
+  import type { HostHealthStatus } from '../../types';
+  import WorkspaceField from '../WorkspaceField.svelte';
+  import type { SettingsSectionProps } from '../types';
+  import {
+    DEFAULT_RESTART_TIMEOUT_SECS,
+    agentsOnHost,
+    baseUrlWarning,
+    countLabel,
+    describeConnectionTest,
+    describeHostHealth,
+    emptyHostForm,
+    hostFormFrom,
+    parseCommandError,
+    reassignConflict,
+    showsLocalHostFields,
+    toHostInput,
+    validateHostForm,
+    type ConnectionTestResult,
+    type FieldErrors,
+    type HostForm,
+    type HostView,
+    type Tone,
+    type WorkspaceSnapshot,
+  } from '../workspace';
+  import {
+    clearHostToken,
+    createHost,
+    getWorkspace,
+    removeHost,
+    setHostToken,
+    testHostConnection,
+    updateHost,
+  } from '../workspaceIpc';
+
+  /**
+   * "Hosts & gateways": the gateways Iris connects to, their live status and access tokens.
+   * It does not use the shared section props: it reads and writes through its own commands,
+   * and the rest of the app follows through the `iris://config-changed` event.
+   */
+  let _props: SettingsSectionProps = $props();
+
+  /** Live status is refreshed at this interval, and only while this section is on screen. */
+  const HEALTH_POLL_MS = 10_000;
+
+  const DOT: Record<Tone, string> = {
+    ok: 'iris-dot-ok',
+    warn: 'iris-dot-warn',
+    err: 'iris-dot-err',
+    dim: 'iris-dot-dim',
+  };
+  const TINT: Record<Tone, string> = {
+    ok: 'iris-tint-ok',
+    warn: 'iris-tint-warn',
+    err: 'iris-tint-err',
+    dim: 'iris-card-subtle',
+  };
+
+  type Mode =
+    | { kind: 'idle' }
+    | { kind: 'add' }
+    | { kind: 'edit'; id: string }
+    | { kind: 'remove'; id: string };
+
+  let rootEl = $state<HTMLElement | null>(null);
+  let workspace = $state<WorkspaceSnapshot | null>(null);
+  let loadError = $state<string | null>(null);
+  let health = $state<Record<string, HostHealthStatus>>({});
+
+  let mode = $state<Mode>({ kind: 'idle' });
+  let form = $state<HostForm>(emptyHostForm());
+  let errors = $state<FieldErrors>({});
+  let formError = $state<string | null>(null);
+  let saving = $state(false);
+
+  // Write-only: this value is sent to Rust on submit and emptied in the same step.
+  let tokenInput = $state('');
+  let tokenBusy = $state(false);
+  let tokenError = $state<string | null>(null);
+  let tokenNotice = $state<string | null>(null);
+  let confirmingClear = $state(false);
+
+  let testing = $state(false);
+  let testResult = $state<ConnectionTestResult | null>(null);
+  let testError = $state<string | null>(null);
+
+  let removeChoice = $state<'reassign' | 'remove'>('reassign');
+  let reassignTo = $state('');
+  let removeError = $state<string | null>(null);
+  let removing = $state(false);
+
+  let healthRequest = 0;
+
+  const hosts = $derived(workspace?.hosts ?? []);
+  const agents = $derived(workspace?.agents ?? []);
+  const urlWarning = $derived(baseUrlWarning(form.baseUrl));
+  const localFields = $derived(showsLocalHostFields(form));
+
+  function isOnScreen(): boolean {
+    return (
+      document.visibilityState === 'visible' &&
+      Boolean(rootEl?.isConnected) &&
+      (rootEl?.getClientRects().length ?? 0) > 0
+    );
+  }
+
+  async function refreshHealth() {
+    if (!isOnScreen()) return;
+    const request = ++healthRequest;
+    try {
+      const list = await getHostsHealth();
+      if (request !== healthRequest) return;
+      health = Object.fromEntries(list.map((h) => [h.hostId, h]));
+    } catch {
+      // Keep the last known status; the next tick tries again.
+    }
+  }
+
+  onMount(() => {
+    void (async () => {
+      try {
+        workspace = await getWorkspace();
+      } catch (err) {
+        loadError = parseCommandError(err).message;
+      }
+      void refreshHealth();
+    })();
+    const timer = setInterval(() => void refreshHealth(), HEALTH_POLL_MS);
+    return () => {
+      clearInterval(timer);
+      healthRequest += 1;
+    };
+  });
+
+  function resetTransient() {
+    errors = {};
+    formError = null;
+    tokenInput = '';
+    tokenError = null;
+    tokenNotice = null;
+    confirmingClear = false;
+    testResult = null;
+    testError = null;
+    removeError = null;
+  }
+
+  function closeMode() {
+    resetTransient();
+    mode = { kind: 'idle' };
+  }
+
+  function openAdd() {
+    resetTransient();
+    form = emptyHostForm();
+    mode = { kind: 'add' };
+  }
+
+  function openEdit(host: HostView) {
+    resetTransient();
+    form = hostFormFrom(host);
+    mode = { kind: 'edit', id: host.id };
+  }
+
+  function openRemove(host: HostView) {
+    resetTransient();
+    const others = hosts.filter((h) => h.id !== host.id);
+    reassignTo = others[0]?.id ?? '';
+    removeChoice = others.length > 0 ? 'reassign' : 'remove';
+    mode = { kind: 'remove', id: host.id };
+  }
+
+  function clearError(field: string) {
+    if (field in errors) {
+      const { [field]: _dropped, ...rest } = errors;
+      errors = rest;
+    }
+    if (field === 'baseUrl') {
+      testResult = null;
+      testError = null;
+    }
+  }
+
+  async function saveHost() {
+    if (!workspace || saving) return;
+    const editingId = mode.kind === 'edit' ? mode.id : null;
+    errors = validateHostForm(form, hosts, editingId);
+    formError = null;
+    if (Object.keys(errors).length > 0) return;
+
+    // Take the token out of the form before the call, so it does not stay in the webview.
+    const token = mode.kind === 'add' ? tokenInput : '';
+    tokenInput = '';
+    saving = true;
+    try {
+      workspace = editingId
+        ? await updateHost(editingId, toHostInput(form))
+        : await createHost(toHostInput(form), token.trim() ? token : null);
+      closeMode();
+      void refreshHealth();
+    } catch (err) {
+      const failure = parseCommandError(err);
+      errors = failure.fields;
+      if (failure.fields.token) tokenError = failure.fields.token;
+      formError = Object.keys(failure.fields).length > 0 ? null : failure.message;
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function runTest() {
+    if (testing) return;
+    const urlError = validateHostForm(form, [], null).baseUrl;
+    if (urlError) {
+      errors = { ...errors, baseUrl: urlError };
+      return;
+    }
+    testing = true;
+    testResult = null;
+    testError = null;
+    try {
+      testResult = await testHostConnection(
+        form.baseUrl,
+        tokenInput.trim() ? tokenInput : null,
+        mode.kind === 'edit' ? mode.id : null,
+      );
+    } catch (err) {
+      testError = parseCommandError(err).message;
+    } finally {
+      testing = false;
+    }
+  }
+
+  async function submitToken(host: HostView) {
+    if (tokenBusy) return;
+    const token = tokenInput;
+    tokenInput = '';
+    tokenNotice = null;
+    confirmingClear = false;
+    if (!token.trim()) {
+      tokenError = 'Enter an access token.';
+      return;
+    }
+    tokenError = null;
+    tokenBusy = true;
+    try {
+      workspace = await setHostToken(host.id, token);
+      tokenNotice = host.tokenSet ? 'The access token was replaced.' : 'The access token was saved.';
+      testResult = null;
+      void refreshHealth();
+    } catch (err) {
+      tokenError = parseCommandError(err).message;
+    } finally {
+      tokenBusy = false;
+    }
+  }
+
+  async function clearToken(host: HostView) {
+    if (tokenBusy) return;
+    tokenInput = '';
+    tokenError = null;
+    tokenNotice = null;
+    tokenBusy = true;
+    try {
+      workspace = await clearHostToken(host.id);
+      tokenNotice = 'The access token was cleared.';
+      testResult = null;
+      void refreshHealth();
+    } catch (err) {
+      tokenError = parseCommandError(err).message;
+    } finally {
+      tokenBusy = false;
+      confirmingClear = false;
+    }
+  }
+
+  function removeBlocker(host: HostView): string | null {
+    if (agentsOnHost(agents, host.id).length === 0 || removeChoice === 'remove') return null;
+    if (!reassignTo) return 'Choose the host to move the agents to.';
+    return reassignConflict(agents, host.id, reassignTo);
+  }
+
+  async function confirmRemove(host: HostView) {
+    if (removing || removeBlocker(host)) return;
+    const dependents = agentsOnHost(agents, host.id).length;
+    removing = true;
+    removeError = null;
+    try {
+      workspace = await removeHost(
+        host.id,
+        dependents > 0 ? removeChoice : null,
+        dependents > 0 && removeChoice === 'reassign' ? reassignTo : null,
+      );
+      closeMode();
+      void refreshHealth();
+    } catch (err) {
+      removeError = parseCommandError(err).message;
+    } finally {
+      removing = false;
+    }
+  }
+
+  function tokenLabel(host: HostView): { tone: Tone; text: string } {
+    if (host.tokenError) return { tone: 'err', text: 'Token unreadable' };
+    if (host.tokenEnvVar) {
+      return {
+        tone: host.tokenSet ? 'ok' : 'warn',
+        text: host.tokenSet ? 'Token set (environment)' : 'Token not set (environment)',
+      };
+    }
+    return host.tokenSet ? { tone: 'ok', text: 'Token set' } : { tone: 'warn', text: 'Token not set' };
+  }
+</script>
+
+{#snippet testBlock()}
+  <div class="flex flex-wrap items-center gap-2">
+    <button
+      type="button"
+      class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"
+      disabled={testing}
+      onclick={runTest}
+    >
+      {testing ? 'Testing…' : 'Test connection'}
+    </button>
+    <span class="text-[11px] iris-dim">Checks the address and token above without saving.</span>
+  </div>
+  {#if testResult}
+    {@const view = describeConnectionTest(testResult)}
+    <div class="{TINT[view.tone]} rounded-lg px-3 py-2 text-xs" role="status">
+      <div class="font-medium">{view.title}</div>
+      <div class="mt-0.5 leading-relaxed">{testResult.message}</div>
+      {#if testResult.latencyMs !== null || testResult.version}
+        <div class="mt-0.5 font-mono text-[11px] opacity-80">
+          {[
+            testResult.latencyMs !== null ? `${testResult.latencyMs} ms` : '',
+            testResult.version ? `gateway v${testResult.version}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </div>
+      {/if}
+    </div>
+  {:else if testError}
+    <div class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{testError}</div>
+  {/if}
+{/snippet}
+
+{#snippet hostFields(idPrefix: string)}
+  <div class="grid gap-3 sm:grid-cols-2">
+    <WorkspaceField label="Name" forId="{idPrefix}-name" error={errors.name}>
+      <input
+        id="{idPrefix}-name"
+        type="text"
+        class="iris-input w-full px-2.5 py-1.5 text-xs"
+        placeholder="Build server"
+        aria-invalid={errors.name ? 'true' : undefined}
+        bind:value={form.name}
+        oninput={() => clearError('name')}
+      />
+    </WorkspaceField>
+    <WorkspaceField
+      label="Gateway address"
+      forId="{idPrefix}-url"
+      error={errors.baseUrl}
+      warning={urlWarning}
+      hint="Where the Hermes gateway listens, usually port 8642."
+    >
+      <input
+        id="{idPrefix}-url"
+        type="text"
+        spellcheck="false"
+        autocapitalize="off"
+        class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+        placeholder="http://127.0.0.1:8642"
+        aria-invalid={errors.baseUrl ? 'true' : undefined}
+        bind:value={form.baseUrl}
+        oninput={() => clearError('baseUrl')}
+      />
+    </WorkspaceField>
+  </div>
+
+  {#if localFields}
+    <div class="iris-card-subtle space-y-3 px-3 py-3">
+      <p class="text-[11px] leading-relaxed iris-muted">
+        Only for a gateway on this computer. Leave these empty to use the defaults.
+      </p>
+      <WorkspaceField
+        label="Hermes home (optional)"
+        forId="{idPrefix}-home"
+        hint="The Hermes data folder. Iris reads session folders from it and installs its gateway plugin there."
+      >
+        <input
+          id="{idPrefix}-home"
+          type="text"
+          spellcheck="false"
+          class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+          placeholder="Default: .hermes in your home folder"
+          bind:value={form.hermesHome}
+        />
+      </WorkspaceField>
+      <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
+        <WorkspaceField
+          label="Gateway restart command (optional)"
+          forId="{idPrefix}-restart"
+          hint="Run when you restart the gateway from Iris."
+        >
+          <input
+            id="{idPrefix}-restart"
+            type="text"
+            spellcheck="false"
+            class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+            placeholder="hermes gateway restart"
+            bind:value={form.gatewayRestartCommand}
+          />
+        </WorkspaceField>
+        <WorkspaceField
+          label="Restart timeout (seconds)"
+          forId="{idPrefix}-timeout"
+          error={errors.gatewayRestartTimeoutSecs}
+        >
+          <input
+            id="{idPrefix}-timeout"
+            type="text"
+            inputmode="numeric"
+            class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+            placeholder={String(DEFAULT_RESTART_TIMEOUT_SECS)}
+            aria-invalid={errors.gatewayRestartTimeoutSecs ? 'true' : undefined}
+            bind:value={form.gatewayRestartTimeoutSecs}
+            oninput={() => clearError('gatewayRestartTimeoutSecs')}
+          />
+        </WorkspaceField>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet tokenInputField(id: string, placeholder: string)}
+  <input
+    {id}
+    type="password"
+    autocomplete="off"
+    spellcheck="false"
+    class="iris-input min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[11px]"
+    {placeholder}
+    bind:value={tokenInput}
+    oninput={() => {
+      tokenError = null;
+      tokenNotice = null;
+    }}
+  />
+{/snippet}
+
+<div bind:this={rootEl} class="space-y-3">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <p class="min-w-[14rem] flex-1 text-xs leading-relaxed iris-muted">
+      Each host is one Hermes gateway. Access tokens are kept in your system credential store and
+      are never shown again after you enter them.
+    </p>
+    <button
+      type="button"
+      class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+      disabled={!workspace || mode.kind === 'add'}
+      onclick={openAdd}
+    >
+      Add host
+    </button>
+  </div>
+
+  {#if loadError}
+    <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
+  {/if}
+
+  {#if mode.kind === 'add'}
+    <form
+      class="iris-card space-y-3 px-4 py-3.5"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void saveHost();
+      }}
+    >
+      <div class="text-[13px] font-medium iris-ink">New host</div>
+      {@render hostFields('host-new')}
+      <WorkspaceField
+        label="Access token (optional)"
+        forId="host-new-token"
+        error={tokenError}
+        hint="The gateway's API key. It is stored in your system credential store when you add the host."
+      >
+        <div class="flex">
+          {@render tokenInputField('host-new-token', 'Paste the gateway API key')}
+        </div>
+      </WorkspaceField>
+      {@render testBlock()}
+      {#if formError}
+        <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{formError}</p>
+      {/if}
+      <div class="flex items-center justify-end gap-2">
+        <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>
+          Cancel
+        </button>
+        <button type="submit" class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" disabled={saving}>
+          {saving ? 'Adding…' : 'Add host'}
+        </button>
+      </div>
+    </form>
+  {/if}
+
+  {#if workspace && hosts.length === 0 && mode.kind !== 'add'}
+    <p class="iris-card-subtle px-4 py-3 text-xs iris-muted">
+      No hosts yet. Add the gateway you want to work with.
+    </p>
+  {/if}
+
+  {#each hosts as host (host.id)}
+    {@const status = describeHostHealth(health[host.id])}
+    {@const token = tokenLabel(host)}
+    {@const dependents = agentsOnHost(agents, host.id)}
+    {@const editing = mode.kind === 'edit' && mode.id === host.id}
+    {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
+    <div class="iris-card px-4 py-3.5">
+      <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-2">
+            <span class="h-2 w-2 shrink-0 rounded-full {DOT[status.tone]}" aria-hidden="true"></span>
+            <span class="truncate text-[13px] font-medium iris-ink">{host.name}</span>
+            {#if host.isLocal}
+              <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim">this computer</span>
+            {/if}
+          </div>
+          <div class="mt-1 select-text break-all font-mono text-[11px] iris-muted">{host.baseUrl}</div>
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+            <span class="iris-text">{status.label}</span>
+            {#if status.detail && status.tone !== 'err'}
+              <span class="font-mono iris-dim">{status.detail}</span>
+            {/if}
+            <span class="inline-flex items-center gap-1.5 iris-muted">
+              <span class="h-1.5 w-1.5 rounded-full {DOT[token.tone]}" aria-hidden="true"></span>
+              {token.text}
+            </span>
+            <span class="iris-dim">{countLabel(dependents.length, 'agent')}</span>
+          </div>
+          {#if status.tone === 'err' && status.detail}
+            <div class="mt-1 break-words text-[11px] leading-relaxed iris-dim">{status.detail}</div>
+          {/if}
+        </div>
+        <div class="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            class="{editing ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
+            aria-expanded={editing}
+            onclick={() => (editing ? closeMode() : openEdit(host))}
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            class="{removingThis ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
+            aria-expanded={removingThis}
+            onclick={() => (removingThis ? closeMode() : openRemove(host))}
+          >
+            Remove
+          </button>
+        </div>
+      </div>
+
+      {#if editing}
+        <form
+          class="iris-hairline-t mt-3 space-y-3 pt-3"
+          onsubmit={(e) => {
+            e.preventDefault();
+            void saveHost();
+          }}
+        >
+          {@render hostFields(`host-${host.id}`)}
+
+          <div class="space-y-1.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="host-{host.id}-token" class="text-[11px] font-medium iris-muted">
+                Access token
+              </label>
+              <span class="{TINT[token.tone]} rounded-full px-2 py-0.5 text-[10.5px]">
+                {host.tokenSet ? 'Set' : 'Not set'}
+              </span>
+            </div>
+            {#if host.tokenEnvVar}
+              <p class="text-[11px] leading-relaxed iris-dim">
+                This host reads its token from the environment variable
+                <span class="font-mono iris-muted">{host.tokenEnvVar}</span>, so it cannot be changed
+                here.
+              </p>
+            {:else}
+              <div class="flex flex-wrap items-center gap-2">
+                {@render tokenInputField(
+                  `host-${host.id}-token`,
+                  host.tokenSet ? 'Enter a new token to replace the stored one' : 'Paste the gateway API key',
+                )}
+                <button
+                  type="button"
+                  class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"
+                  disabled={tokenBusy}
+                  onclick={() => submitToken(host)}
+                >
+                  {host.tokenSet ? 'Replace' : 'Set'}
+                </button>
+                {#if host.tokenSet && !confirmingClear}
+                  <button
+                    type="button"
+                    class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"
+                    disabled={tokenBusy}
+                    onclick={() => (confirmingClear = true)}
+                  >
+                    Clear
+                  </button>
+                {/if}
+              </div>
+              {#if confirmingClear}
+                <div class="iris-tint-warn flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs">
+                  <span>Delete the stored token? Iris cannot use this host's sessions without one.</span>
+                  <span class="flex gap-1.5">
+                    <button type="button" class="iris-control px-2.5 py-1 text-xs" onclick={() => (confirmingClear = false)}>
+                      Keep
+                    </button>
+                    <button
+                      type="button"
+                      class="iris-btn-danger px-2.5 py-1 text-xs disabled:opacity-50"
+                      disabled={tokenBusy}
+                      onclick={() => clearToken(host)}
+                    >
+                      Clear token
+                    </button>
+                  </span>
+                </div>
+              {/if}
+              {#if tokenError}
+                <p class="text-[11px]" style="color: var(--err-ink);" role="alert">{tokenError}</p>
+              {:else if tokenNotice}
+                <p class="text-[11px]" style="color: var(--ok-ink);" role="status">{tokenNotice}</p>
+              {:else}
+                <p class="text-[11px] leading-relaxed iris-dim">
+                  The stored token is never shown. Set, Replace and Clear take effect at once.
+                </p>
+              {/if}
+            {/if}
+            {#if host.tokenError}
+              <p class="text-[11px]" style="color: var(--err-ink);">{host.tokenError}</p>
+            {/if}
+          </div>
+
+          {@render testBlock()}
+          {#if formError}
+            <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{formError}</p>
+          {/if}
+          <div class="flex items-center justify-end gap-2">
+            <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>
+              Close
+            </button>
+            <button type="submit" class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" disabled={saving}>
+              {saving ? 'Saving…' : 'Save host'}
+            </button>
+          </div>
+        </form>
+      {/if}
+
+      {#if removingThis}
+        {@const others = hosts.filter((h) => h.id !== host.id)}
+        {@const blocker = removeBlocker(host)}
+        <div class="iris-hairline-t mt-3 space-y-2.5 pt-3 text-xs">
+          {#if dependents.length === 0}
+            <p class="leading-relaxed iris-text">
+              Remove <span class="font-medium iris-ink">{host.name}</span> from Iris? Its stored access
+              token is deleted too. Nothing changes on the gateway itself.
+            </p>
+          {:else}
+            <p class="leading-relaxed iris-text">
+              {countLabel(dependents.length, 'agent')}
+              {dependents.length === 1 ? 'uses' : 'use'} this host:
+              <span class="font-medium iris-ink">{dependents.map((a) => a.name).join(', ')}</span>.
+              Choose what happens to {dependents.length === 1 ? 'it' : 'them'}.
+            </p>
+            <div class="space-y-1.5" role="radiogroup" aria-label="What happens to this host's agents">
+              {#if others.length > 0}
+                <label class="flex flex-wrap items-center gap-2">
+                  <input type="radio" name="host-remove-{host.id}" value="reassign" bind:group={removeChoice} />
+                  <span>Move {dependents.length === 1 ? 'it' : 'them'} to</span>
+                  <select
+                    class="iris-control px-2 py-1 text-xs"
+                    aria-label="Host to move the agents to"
+                    bind:value={reassignTo}
+                    onchange={() => (removeChoice = 'reassign')}
+                  >
+                    {#each others as other (other.id)}
+                      <option value={other.id}>{other.name}</option>
+                    {/each}
+                  </select>
+                </label>
+              {/if}
+              <label class="flex items-center gap-2">
+                <input type="radio" name="host-remove-{host.id}" value="remove" bind:group={removeChoice} />
+                <span>
+                  Remove {dependents.length === 1 ? 'this agent' : 'these agents'} from Iris too (the
+                  sessions stay on the gateway)
+                </span>
+              </label>
+            </div>
+          {/if}
+          {#if blocker}
+            <p class="text-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">{blocker}</p>
+          {/if}
+          {#if removeError}
+            <p class="iris-tint-err rounded-lg px-3 py-2" role="alert">{removeError}</p>
+          {/if}
+          <div class="flex items-center justify-end gap-2">
+            <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="iris-btn-danger px-3 py-1.5 text-xs disabled:opacity-50"
+              disabled={removing || Boolean(blocker)}
+              onclick={() => confirmRemove(host)}
+            >
+              {removing ? 'Removing…' : 'Remove host'}
+            </button>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {/each}
+</div>

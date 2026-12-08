@@ -71,7 +71,8 @@ C:\Dev\Iris\
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
-│       └── switcher.rs             # Optional local account-switcher bridge
+│       ├── switcher.rs             # Optional local account-switcher bridge
+│       └── workspace_settings.rs   # Settings commands for hosts, access tokens, agents, projects
 └── plugins/
     └── iris-gateway-bridge/        # Optional Hermes :8642 metadata plugin
         ├── plugin.yaml
@@ -161,6 +162,29 @@ Secrets are referenced by `secretRef` and resolved from the OS credential store 
 
 Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewayRestartCommand` (custom shell command for restarting a local Hermes `:8642` gateway; defaults to `hermes gateway restart`), and `gatewayRestartTimeoutSecs` (overall time allowed for a restart started from Iris, from the click until `/health` is healthy again; defaults to 300, minimum 30).
 
+### Saving the config file (`save_config`)
+
+Every writer goes through `config::save_config`, which writes a temp file and renames it over `config.json`. Before writing, it copies fields this version of Iris does not know from the file on disk into the new content, so a save never drops them (for example settings written by a newer version). Only the fixed-shape parts are merged: the top level, `ui`, `accountSwitcher`, and the entries of `hosts`, `agents` and `projects` matched by `id`. Values inside those are never merged, so a field holding a free-form map can still have keys removed, and a removed host, agent or project is not brought back. Known fields keep the order shown above and unknown fields follow them (`serde_json` is built with `preserve_order` for this).
+
+`IRIS_CONFIG_PATH` names a config file to use instead of the platform default. It is a development aid: together with `IRIS_ALLOW_MULTI_INSTANCE=1` it lets a test window run against a scratch file without editing your real hosts and agents.
+
+### Hosts, Agents & Projects Settings (`workspace_settings.rs`)
+
+The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts`, `agents` and `projects` through the `settings_*` commands in `src-tauri/src/workspace_settings.rs`. The editing rules are plain functions over `IrisConfig` (unit-tested without a running app); the commands only apply, save and announce.
+
+- **One save path:** `apply_and_save` holds the config write lock, applies the change to a copy, calls `save_config`, and only then replaces the in-memory config. A failed validation or write changes nothing.
+- **Live update:** after every successful change Rust emits `iris://config-changed` with the complete new config. `App.svelte` takes it over, drops a host filter, selection or cached agent metadata that pointed at something removed, and reloads sessions and host health, so the sidebar, the new-session dialog and the header pills follow without a restart. The two section components do not use the shared section props for this reason: they load a `WorkspaceSnapshot` from `settings_get_workspace` and every command answers with the next one.
+- **Ids:** generated from the name on creation (`unique_id`: lower-case slug, numbered on collision) and never changed afterwards. A new host's credential reference is `iris:host:<id>`; renaming a host changes neither.
+- **Validation errors:** commands reject with `{ message, fields: [{ field, message }] }`. `src/lib/settings/workspace.ts` repeats the same checks so an error appears next to its field before a round trip; Rust stays authoritative.
+- **Access tokens:** the webview learns only `tokenSet` (and the variable name for `env:` references). `settings_create_host`, `settings_set_host_token` and `settings_clear_host_token` write the OS credential store in Rust; no command returns a token. A token typed for a new host is stored before the config is written, so a credential store failure leaves no half-configured host. Removing a host deletes its stored token unless another host shares the reference. `env:` references are read-only in the UI.
+- **Connection test (`probe_connection`):** `settings_test_host_connection` checks an address and token without saving. `GET /health` (no token) decides `unreachable` or `not_a_gateway`; `GET /health/detailed` with the token decides `token_rejected` (401/403 with a token), `token_required` (401/403 without one), `degraded` or `healthy`. A gateway without `/health/detailed` (404/405) has its token checked through `GET /api/sessions?limit=1`. With no token entered, the token already stored for the host being edited is used. The probe uses its own short timeouts (4 s connect, 8 s total).
+- **Removing a host:** refused while agents reference it unless the caller says what happens to them: remove them, or move them to another host (refused when that would put two agents on the same host and profile). `accountSwitcher.hostId` is cleared when it named the removed host.
+- **Agents:** one agent per host and profile. `defaultProject` is stored as a folder path, as before.
+- **Projects:** names and folders are unique. Renaming a project renames its key in `ui.projectOrder`; changing its folder updates every agent whose `defaultProject` was the old folder; removing it clears or reassigns those agents' `defaultProject` and drops its key from `ui.projectOrder`.
+- **Profile suggestions:** the `:8642` API has no endpoint that lists profiles. `settings_list_host_profiles` therefore lists the sub-folders of `<hermesHome>/profiles` for a gateway on this computer (loopback address or explicit `hermesHome`) and returns nothing for remote hosts; the UI adds the profiles other agents on that host already name and always accepts free text.
+- **Live status:** the hosts section calls the existing `get_hosts_health` every 10 seconds, only while the section is mounted, visible and the window is not hidden. Nothing in either section runs while Settings is closed.
+- **Frontend files:** `src/lib/settings/workspace.ts` (pure logic, tests in `workspace.test.ts`), `workspaceIpc.ts` (command wrappers and the event listener), `WorkspaceField.svelte` (labelled field with inline error), and `sections/HostsGatewaysSection.svelte` and `sections/AgentsProjectsSection.svelte`.
+
 ### Session Project Resolution & `Unassigned`
 
 - **New sessions (`+ New` / `Ctrl+N` / `/new`):** Iris resolves `cwd` in order: explicitly selected/custom folder → project currently in view → `agent.defaultProject` → omitted (unassigned). Both the frontend request builder and Rust `GatewayClient::create_session` enforce the `agent.defaultProject` fallback.
@@ -235,7 +259,7 @@ Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewa
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites, chat width modes, settings section registry).
+- `pnpm run test` — Vitest unit tests for frontend logic (session grouping/sorting, SSE reducer, skill filtering, model picker filtering and favorites, chat width modes, settings section registry, hosts/agents/projects settings validation).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
