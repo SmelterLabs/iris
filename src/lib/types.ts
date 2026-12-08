@@ -267,6 +267,18 @@ export interface RunApprovalRequest {
   choices: string[];
 }
 
+/**
+ * One entry of a live run's ordered timeline. Text, reasoning and tool activity are
+ * recorded in arrival order so a turn can be rendered as one continuous flow.
+ * A `tool` part refers to the entry of `toolCalls` with the same id.
+ */
+export type RunPart =
+  | { kind: 'text'; id: string; text: string }
+  | { kind: 'reasoning'; id: string; text: string }
+  | { kind: 'note'; id: string; text: string }
+  | { kind: 'steer'; id: string; text: string }
+  | { kind: 'tool'; id: string };
+
 export type ActiveRunStatus =
   | 'queued'
   | 'running'
@@ -288,6 +300,8 @@ export interface ActiveRunState {
   interim: string[];
   reasoning: string;
   toolCalls: RunToolCall[];
+  /** Ordered timeline of everything streamed so far (see `RunPart`). */
+  parts: RunPart[];
   pendingApproval: RunApprovalRequest | null;
   steers: string[];
   pendingSteer: string | null;

@@ -3,6 +3,7 @@ import type {
   ActiveRunStatus,
   ChatAttachment,
   RunApprovalRequest,
+  RunPart,
   RunStreamPayload,
   RunUsage,
 } from './types';
@@ -39,6 +40,7 @@ export function createInitialRunState(params: {
     interim: [],
     reasoning: '',
     toolCalls: [],
+    parts: [],
     pendingApproval: null,
     steers: [],
     pendingSteer: null,
@@ -146,6 +148,54 @@ function parseApproval(runId: string, data: Record<string, unknown>): RunApprova
 }
 
 /**
+ * Appends streamed text to the run timeline: extends the last part when it has the
+ * same kind, otherwise opens a new part. Untouched parts keep their identity.
+ */
+function appendToParts(
+  parts: RunPart[],
+  kind: 'text' | 'reasoning',
+  text: string,
+  joiner = '',
+): RunPart[] {
+  if (!text) return parts;
+  const last = parts[parts.length - 1];
+  if (last && last.kind === kind) {
+    const merged = { ...last, text: last.text ? `${last.text}${joiner}${text}` : text };
+    return [...parts.slice(0, -1), merged];
+  }
+  return [...parts, { kind, id: `${kind}-${parts.length}`, text }];
+}
+
+/**
+ * Makes sure the final answer reported by the gateway is present in the timeline.
+ * Streamed text normally already contains it; a run that streamed nothing (or was
+ * resumed after a dropped stream) gets it as its last text part.
+ */
+export function reconcileFinalOutput(parts: RunPart[], output: string): RunPart[] {
+  const final = output.trim();
+  if (!final) return parts;
+  let streamed = '';
+  for (const part of parts) {
+    if (part.kind === 'text') streamed += part.text;
+  }
+  if (streamed.includes(final)) return parts;
+  const last = parts[parts.length - 1];
+  if (last && last.kind === 'text' && final.startsWith(last.text.trim())) {
+    return [...parts.slice(0, -1), { ...last, text: output }];
+  }
+  return [...parts, { kind: 'text', id: `text-${parts.length}`, text: output }];
+}
+
+/** Records a steering message the user sent mid-run, in timeline order. */
+export function appendRunSteer(run: ActiveRunState, text: string): ActiveRunState {
+  return {
+    ...run,
+    steers: [...run.steers, text],
+    parts: [...run.parts, { kind: 'steer', id: `steer-${run.parts.length}`, text }],
+  };
+}
+
+/**
  * Pure reducer applying one `iris://run-event` payload from the Rust SSE client
  * onto an `ActiveRunState`. Handles deduplication via `seq`, streaming deltas,
  * tool calls, reasoning, inline approval prompts, steers, and terminal events.
@@ -208,6 +258,7 @@ export function applyRunStreamPayload(
       const delta = typeof data.delta === 'string' ? data.delta : '';
       if (next.status === 'queued') next.status = 'running';
       next.content = prev.content + delta;
+      next.parts = appendToParts(prev.parts, 'text', delta);
       return next;
     }
 
@@ -217,6 +268,7 @@ export function applyRunStreamPayload(
       if (next.status === 'queued') next.status = 'running';
       if (text && !data.already_streamed) {
         next.interim = [...prev.interim, text];
+        next.parts = [...prev.parts, { kind: 'note', id: `note-${prev.parts.length}`, text }];
       }
       return next;
     }
@@ -226,6 +278,7 @@ export function applyRunStreamPayload(
       if (next.status === 'queued') next.status = 'running';
       if (text) {
         next.reasoning = prev.reasoning ? `${prev.reasoning}\n${text}` : text;
+        next.parts = appendToParts(prev.parts, 'reasoning', text, '\n');
       }
       return next;
     }
@@ -246,6 +299,7 @@ export function applyRunStreamPayload(
           startedAt: nowMs,
         },
       ];
+      next.parts = [...prev.parts, { kind: 'tool', id }];
       return next;
     }
 
@@ -278,8 +332,10 @@ export function applyRunStreamPayload(
           resultPreview: resultPreview || updated[idx].resultPreview,
         };
       } else {
+        const orphanId = callId ?? `${tool}-${updated.length + 1}`;
+        next.parts = [...prev.parts, { kind: 'tool', id: orphanId }];
         updated.push({
-          id: callId ?? `${tool}-${updated.length + 1}`,
+          id: orphanId,
           tool,
           preview: '',
           resultPreview,
@@ -306,6 +362,7 @@ export function applyRunStreamPayload(
           startedAt: nowMs,
         },
       ];
+      next.parts = [...prev.parts, { kind: 'tool', id: subId }];
       return next;
     }
 
@@ -360,6 +417,7 @@ export function applyRunStreamPayload(
       if (finalOutput && (!prev.content || finalOutput.length >= prev.content.length)) {
         next.content = finalOutput;
       }
+      if (finalOutput) next.parts = reconcileFinalOutput(prev.parts, finalOutput);
       const usage = parseUsage(data.usage);
       if (usage) next.usage = usage;
       const runtime = asRecord(data.runtime);
@@ -429,6 +487,9 @@ export function applyPolledRunStatus(
 
   if (typeof polled.output === 'string' && polled.output.length > 0) {
     next.content = polled.output;
+    if (isRunTerminal(status)) {
+      next.parts = reconcileFinalOutput(prev.parts, polled.output);
+    }
   }
   const usage = parseUsage(polled.usage);
   if (usage) next.usage = usage;
