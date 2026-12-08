@@ -135,7 +135,7 @@ User configuration is stored outside the repository at the OS app-config directo
     }
   ],
   "ui": {
-    "groupBy": "project",
+    "groupBy": "updated",
     "orderBy": "updated",
     "orderDirection": "desc",
     "density": "comfortable",
@@ -143,6 +143,9 @@ User configuration is stored outside the repository at the OS app-config directo
     "favoriteModels": [
       { "provider": "provider-alpha", "model": "alpha-large" }
     ],
+    "sidebarWidth": 320,
+    "sidebarCollapsed": false,
+    "collapsedGroups": ["project:demo-app"],
     "newSessionDefaults": {
       "hostId": "local",
       "agentId": "local-root",
@@ -153,13 +156,27 @@ User configuration is stored outside the repository at the OS app-config directo
 }
 ```
 
+`ui.groupBy` is one of `updated` (the default for a new config file), `project`, `status`, `agent` or `none`; `ui.orderBy` is one of `updated`, `created`, `status`, `title`, `project` or `agent`; `ui.orderDirection` is `desc` or `asc`; `ui.density` is `comfortable` (two-line rows) or `compact`. An existing config file keeps whatever it already stores.
+
 `ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
 
 `ui.projectOrder` is the saved order of sidebar project groups, using the same project key as grouping (the trimmed project name, lowercased). An empty list means automatic order. Groups named in the list come first, in that order; projects that are not listed follow in automatic order; saved keys that match no current group are ignored. The Unassigned group is not part of this order and keeps its fixed position. The field is optional and defaults to an empty list, so older config files load unchanged. The sidebar only edits it while grouped by project with no search text and no agent filter.
 
+`ui.sidebarWidth` (whole pixels, default 320), `ui.sidebarCollapsed` (default `false`) and `ui.collapsedGroups` (default empty) hold the sidebar pane layout. All three are optional, so older config files load unchanged. Rust stores the values as given; the limits live in `src/lib/sidebarLayout.ts` (plain TypeScript, tests in `sidebarLayout.test.ts`): a saved width is clamped to 240–560 when read, and the width shown is clamped again to the window so the main pane always keeps 360 pixels, without rewriting the saved value. Each `collapsedGroups` entry is `<groupBy>:<group key>` for a group, or `section:pinned` / `section:sessions` for the two section headers, so collapse state is separate per grouping mode; the list is capped at 200 entries, oldest dropped first. `App.svelte` owns all `ui` state and writes the complete `ui` object on every save (`currentUi()`), so no preference drops another.
+
 `ui.newSessionDefaults` holds what the new-session dialog is pre-filled with (see §6). The object and each of its four fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
 
 **Unknown `ui` keys are preserved.** `UiPreferences` collects any `ui` key it does not define into `extra` (`#[serde(flatten)]`) and writes it back on save, and `save_ui_preferences` carries those keys over when the webview replaces the section (`UiPreferences::carrying_over`). An Iris build that predates a setting therefore does not delete it from the file. This covers the `ui` section only; unknown keys elsewhere in the file (top level, hosts, agents, projects) are still dropped on save.
+
+### Session Sidebar Structure
+
+- **Components:** `SidebarFrame.svelte` owns the pane width, the drag handle (pointer capture, keyboard control, double-click reset) and hiding; during a drag the width is applied at most once per animation frame and saved once on release. A hidden sidebar stays mounted, so search text and filters survive. `SessionSidebar.svelte` hosts the search box, agent chips, the Pinned and Sessions sections, group headers, project drag-to-reorder and the session actions menu. `SidebarSessionRow.svelte` is one session row, `SidebarViewMenu.svelte` the grouping/ordering/filter menu, and `SidebarIcon.svelte` the inline icons.
+- **Grouping logic (`src/lib/sessions.ts`, tests in `sessions.test.ts`):** `organizeSessions` sorts with `compareSessions` and returns groups in display order. A group marked `headless` is listed without a header and cannot be collapsed.
+  - *Updated:* `recentRunCutoff` finds the unlabelled run of most recent sessions (ended at a pause of at least 30 minutes, never spanning a gap over 8 hours, aiming for about five sessions); everything older goes into `calendarBucket` ranges. Ranges always follow the calendar; the chosen ordering applies inside each range. The first range on screen is always `headless`. The first day of the week comes from the locale (`localeWeekStartDay`).
+  - *Project / Agent:* groups are ordered by most recent activity, or by name when the ordering is Name or matches the grouping. The sidebar shows `GROUP_PREVIEW_COUNT` sessions per group until expanded, adds configured projects that have no sessions, and applies the saved `projectOrder`.
+  - *Status:* `isWorkingStatus` splits sessions into Working and Done.
+- **Pinned and search:** pinned sessions are removed from the groups and listed in the Pinned section in the current ordering. A search replaces both sections with one flat list in the current ordering.
+- **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. `moveMenuFocus` provides arrow-key navigation.
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
 
@@ -222,7 +239,7 @@ Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewa
 
 - **One source:** `src/lib/shortcuts.ts` defines every shortcut as `{ id, description, area, scope, when?, keys, kind }`. Keydown handlers do not compare keys themselves; they call `matchesShortcut(event, id)`. The Keyboard shortcuts section of Settings (`src/lib/settings/sections/KeyboardShortcutsSection.svelte`) renders `buildShortcutGroups` from the same list, so the reference cannot drift from behavior. To add a shortcut, add one entry and call `matchesShortcut` with its id in the handler.
 - **Chords:** a `KeyChord` is `{ key, mod?, shift?, alt? }`. `key` is compared with `KeyboardEvent.key`, case-insensitively. `mod` is the primary modifier: Ctrl or Cmd both satisfy it on every platform. A modifier that is `true` must be held, `false` must not be held, and one that is left out is not checked.
-- **Where handlers live:** global shortcuts and the new-session dialog's `Esc` in `App.svelte` (`handleKeydown`); composer and slash palette keys in `ChatWorkspace.svelte` (`handleComposerKeydown`); project move, drag cancel and rename keys in `SessionSidebar.svelte`; close and row navigation in `ModelPickerPopover.svelte`. `scope` records this, and the registry test rejects two shortcuts with the same keys in one scope.
+- **Where handlers live:** global shortcuts and the new-session dialog's `Esc` in `App.svelte` (`handleKeydown`); composer and slash palette keys in `ChatWorkspace.svelte` (`handleComposerKeydown`); project move and drag cancel in `SessionSidebar.svelte`, rename keys in `SidebarSessionRow.svelte`; close and row navigation in `ModelPickerPopover.svelte`. `scope` records this, and the registry test rejects two shortcuts with the same keys in one scope.
 - **`kind: 'builtin'`:** behavior Iris does not intercept (`Shift+Enter` for a new line, `/` opening the palette as the draft starts with it). These entries are listed for reference and are never dispatched or overridden.
 - **Labels:** `shortcutLabel(id)` and `chordParts` produce platform-correct text (`Ctrl`/`Alt` on Windows and Linux, `Cmd`/`Option` on macOS) from `detectPlatform()`. Use them rather than writing a key name into markup.
 - **Rebinding (not offered yet):** handlers and labels both read keys through `shortcutKeys(id)`, which returns an entry from the overrides map set by `setShortcutOverrides` before falling back to the default. Adding rebinding means: store a map of shortcut id to chords in the `ui` section of the config, call `setShortcutOverrides` with it at startup and after each change, and add an editor to the Settings section that rejects a chord already used in the same scope. No handler needs to change.

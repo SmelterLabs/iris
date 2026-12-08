@@ -1,0 +1,140 @@
+<script lang="ts">
+  import { onDestroy, type Snippet } from 'svelte';
+  import {
+    SIDEBAR_DEFAULT_WIDTH,
+    SIDEBAR_KEYBOARD_STEP,
+    SIDEBAR_MIN_WIDTH,
+    clampSidebarWidth,
+    sidebarMaxWidthFor,
+  } from '../sidebarLayout';
+
+  interface Props {
+    /** Saved width in pixels. The width shown is this value clamped to the window. */
+    width: number;
+    collapsed: boolean;
+    /** Called once when a drag, key press or reset settles on a new width. */
+    onWidthChange: (width: number) => void;
+    children: Snippet;
+  }
+
+  let { width, collapsed, onWidthChange, children }: Props = $props();
+
+  let viewportWidth = $state(0);
+  // Width while a drag is in progress; null when the saved width applies.
+  let dragWidth = $state<number | null>(null);
+
+  const maxWidth = $derived(sidebarMaxWidthFor(viewportWidth));
+  const shownWidth = $derived(dragWidth ?? clampSidebarWidth(width, viewportWidth));
+
+  let drag: { pointerId: number; startX: number; startWidth: number; pending: number } | null =
+    null;
+  let frame = 0;
+
+  function commit(next: number) {
+    const clamped = clampSidebarWidth(next, viewportWidth);
+    if (clamped !== width) onWidthChange(clamped);
+  }
+
+  function endDrag(save: boolean) {
+    if (!drag) return;
+    const finished = drag;
+    drag = null;
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    dragWidth = null;
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    if (save) commit(finished.pending);
+  }
+
+  function handlePointerDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget as HTMLElement;
+    handle.focus();
+    // Capture keeps moves and the release coming even when the pointer leaves the handle.
+    handle.setPointerCapture(e.pointerId);
+    drag = { pointerId: e.pointerId, startX: e.clientX, startWidth: shownWidth, pending: shownWidth };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  }
+
+  function handlePointerMove(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    drag.pending = clampSidebarWidth(drag.startWidth + e.clientX - drag.startX, viewportWidth);
+    // At most one width change, and so one layout of the main pane, per animation frame.
+    if (!frame) {
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (drag) dragWidth = drag.pending;
+      });
+    }
+  }
+
+  function handlePointerUp(e: PointerEvent) {
+    if (drag && e.pointerId === drag.pointerId) endDrag(true);
+  }
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && drag) {
+      e.preventDefault();
+      e.stopPropagation();
+      endDrag(false);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    let next: number;
+    switch (e.key) {
+      case 'ArrowLeft':
+        next = shownWidth - SIDEBAR_KEYBOARD_STEP;
+        break;
+      case 'ArrowRight':
+        next = shownWidth + SIDEBAR_KEYBOARD_STEP;
+        break;
+      case 'Home':
+        next = SIDEBAR_MIN_WIDTH;
+        break;
+      case 'End':
+        next = maxWidth;
+        break;
+      case 'Enter':
+        next = SIDEBAR_DEFAULT_WIDTH;
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    commit(next);
+  }
+
+  onDestroy(() => endDrag(false));
+</script>
+
+<svelte:window bind:innerWidth={viewportWidth} />
+
+<div
+  class={collapsed ? 'hidden' : 'relative flex min-h-0 shrink-0'}
+  style:width="{shownWidth}px"
+>
+  {@render children()}
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div
+    class="iris-resize-handle {dragWidth !== null ? 'iris-resize-handle-active' : ''}"
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="Resize sidebar"
+    aria-valuemin={SIDEBAR_MIN_WIDTH}
+    aria-valuemax={maxWidth}
+    aria-valuenow={shownWidth}
+    tabindex="0"
+    title="Drag to resize · double-click to reset"
+    onpointerdown={handlePointerDown}
+    onpointermove={handlePointerMove}
+    onpointerup={handlePointerUp}
+    onpointercancel={() => endDrag(false)}
+    onlostpointercapture={() => endDrag(true)}
+    ondblclick={() => commit(SIDEBAR_DEFAULT_WIDTH)}
+    onkeydown={handleKeydown}
+  ></div>
+</div>
