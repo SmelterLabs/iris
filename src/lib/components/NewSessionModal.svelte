@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getModelOptions } from '../ipc';
+  import { buildCreateSessionRequest, findMatchingProject } from '../sessions';
   import type {
     AgentConfig,
     CreateSessionRequest,
@@ -40,6 +41,27 @@
   let submitting = $state(false);
   let error = $state<string | null>(null);
 
+  const selectedAgent = $derived(agents.find((a) => a.id === selectedAgentId) ?? null);
+
+  function applyFolderSelection(candidatePath: string | null | undefined, allowCustomFallback: boolean) {
+    const trimmed = candidatePath?.trim();
+    if (!trimmed) {
+      selectedProjectPath = '';
+      if (allowCustomFallback) customCwd = '';
+      return;
+    }
+    const matched = findMatchingProject(trimmed, projects);
+    if (matched) {
+      selectedProjectPath = matched.path;
+      customCwd = '';
+    } else if (allowCustomFallback) {
+      selectedProjectPath = '';
+      customCwd = trimmed;
+    } else {
+      selectedProjectPath = '';
+    }
+  }
+
   $effect(() => {
     if (open) {
       error = null;
@@ -50,7 +72,13 @@
         agents.find((a) => a.id === defaultAgentId)?.id ?? agents[0]?.id ?? '';
       selectedAgentId = initialAgent;
       const agent = agents.find((a) => a.id === initialAgent);
-      selectedProjectPath = defaultProjectPath ?? agent?.defaultProject ?? projects[0]?.path ?? '';
+      if (defaultProjectPath?.trim()) {
+        applyFolderSelection(defaultProjectPath, true);
+      } else if (agent?.defaultProject?.trim()) {
+        applyFolderSelection(agent.defaultProject, false);
+      } else {
+        selectedProjectPath = '';
+      }
     }
   });
 
@@ -101,20 +129,14 @@
     submitting = true;
     error = null;
     try {
-      const cwd = customCwd.trim() || selectedProjectPath || undefined;
-      let provider: string | undefined;
-      let model: string | undefined;
-      if (selectedModel.includes('::')) {
-        const [p, m] = selectedModel.split('::', 2);
-        provider = p;
-        model = m;
-      }
-      await onCreate(selectedAgentId, {
-        title: title.trim() || undefined,
-        cwd,
-        provider,
-        model,
+      const req = buildCreateSessionRequest({
+        title,
+        customCwd,
+        selectedProjectPath,
+        agent: selectedAgent,
+        selectedModel,
       });
+      await onCreate(selectedAgentId, req);
       onClose();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -152,8 +174,10 @@
           <select
             bind:value={selectedAgentId}
             onchange={() => {
-              const a = agents.find((x) => x.id === selectedAgentId);
-              if (a?.defaultProject) selectedProjectPath = a.defaultProject;
+              if (!customCwd.trim()) {
+                const a = agents.find((x) => x.id === selectedAgentId);
+                applyFolderSelection(a?.defaultProject, false);
+              }
             }}
             class="iris-input w-full px-2.5 py-2 text-xs"
           >
@@ -182,7 +206,11 @@
             bind:value={selectedProjectPath}
             class="iris-input w-full px-2.5 py-2 text-xs"
           >
-            <option value="">Agent default folder</option>
+            <option value="">
+              {selectedAgent?.defaultProject
+                ? `Agent default (${selectedAgent.defaultProject})`
+                : 'Unassigned (no default folder)'}
+            </option>
             {#each projects as p}
               <option value={p.path}>{p.name} — {p.path}</option>
             {/each}

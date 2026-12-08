@@ -35,13 +35,15 @@
     createInitialRunState,
     isRunTerminal,
   } from './lib/runs';
-  import { isWritableApiSession } from './lib/sessions';
+  import { parseFavorites, toggleFavorite } from './lib/modelPicker';
+  import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
   import type {
     ActiveRunState,
     AgentFetchError,
     AppBootstrap,
     ChatAttachment,
     CreateSessionRequest,
+    FavoriteModel,
     GroupByDial,
     HostHealthStatus,
     ModelOptionsResponse,
@@ -75,6 +77,8 @@
   let orderBy = $state<OrderByDial>('updated');
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');
+  let projectOrder = $state<string[]>([]);
+  let favoriteModels = $state<FavoriteModel[]>([]);
 
   // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
   // never drops active streams, tool approvals, drafts, or attachments.
@@ -124,6 +128,21 @@
   const selectedSession = $derived(
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
+
+  const modalDefaultProjectPath = $derived.by(() => {
+    if (newSessionPreset?.projectPath) return newSessionPreset.projectPath;
+    if (!selectedSession || !bootstrap) return null;
+    if (newSessionPreset?.agentId && newSessionPreset.agentId !== selectedSession.agentId) {
+      return null;
+    }
+    return (
+      resolveProjectPathForSession(
+        selectedSession,
+        bootstrap.config.projects,
+        bootstrap.config.agents,
+      ) ?? null
+    );
+  });
 
   const pendingApprovalsCount = $derived(
     Object.values(activeRuns).filter((r) => r.status === 'waiting_for_approval').length,
@@ -345,6 +364,8 @@
       orderBy = data.config.ui.orderBy;
       orderDirection = data.config.ui.orderDirection;
       density = data.config.ui.density;
+      projectOrder = data.config.ui.projectOrder ?? [];
+      favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -369,6 +390,7 @@
       searchInput?.select();
     } else if (mod && key === 'n') {
       e.preventDefault();
+      newSessionPreset = null;
       showNewModal = true;
     } else if (mod && e.shiftKey && key === 'a') {
       e.preventDefault();
@@ -398,9 +420,30 @@
     orderDirection = next.orderDirection;
     density = next.density;
     try {
-      await saveUiPreferences(next);
+      await saveUiPreferences({ ...next, projectOrder, favoriteModels });
     } catch {
       // Non-fatal UI pref write error
+    }
+  }
+
+  async function handleProjectOrderChange(next: string[]) {
+    projectOrder = next;
+    try {
+      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder: next, favoriteModels });
+    } catch {
+      // Non-fatal UI pref write error
+    }
+  }
+
+  /** Star or unstar a model; favorites persist with the other UI preferences. */
+  async function handleToggleFavoriteModel(fav: FavoriteModel) {
+    const previous = favoriteModels;
+    favoriteModels = toggleFavorite(previous, fav);
+    try {
+      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder, favoriteModels });
+    } catch (err) {
+      favoriteModels = previous;
+      throw err;
     }
   }
 
@@ -499,6 +542,7 @@
       const mergedFork: SessionSummary = {
         ...forked,
         projectName: forked.projectName || target.projectName,
+        projectInferred: forked.cwd ? false : (forked.projectInferred ?? target.projectInferred),
         cwd: forked.cwd ?? target.cwd,
         pinned: target.pinned || forked.pinned,
         updatedAt: nowSec,
@@ -699,6 +743,7 @@
         {orderBy}
         {orderDirection}
         {density}
+        {projectOrder}
         bind:searchInput
         onSelectSession={(s) => {
           selectedSessionKey = sessionKey(s);
@@ -712,6 +757,7 @@
         onRefresh={refreshAll}
         onHostFilterChange={(id) => (hostFilter = id)}
         onDialsChange={handleDialsChange}
+        onProjectOrderChange={handleProjectOrderChange}
         onPinToggle={handlePinToggle}
         onRename={handleRename}
         onFork={handleFork}
@@ -767,8 +813,17 @@
           }}
           onSelectModel={(sel) => handleSelectModel(selectedSession, sel)}
           onRefreshModels={() => void ensureAgentMetadata(selectedSession.agentId, true)}
+          {favoriteModels}
+          onToggleFavoriteModel={handleToggleFavoriteModel}
           onNewSession={() => {
-            newSessionPreset = { agentId: selectedSession.agentId, projectPath: selectedSession.cwd ?? undefined };
+            newSessionPreset = {
+              agentId: selectedSession.agentId,
+              projectPath: resolveProjectPathForSession(
+                selectedSession,
+                bootstrap?.config.projects ?? [],
+                bootstrap?.config.agents ?? [],
+              ),
+            };
             showNewModal = true;
           }}
           onForkSession={() => handleFork(selectedSession)}
@@ -803,7 +858,7 @@
     agents={bootstrap.config.agents}
     projects={bootstrap.config.projects}
     defaultAgentId={newSessionPreset?.agentId ?? selectedSession?.agentId ?? bootstrap.config.agents[0]?.id ?? null}
-    defaultProjectPath={newSessionPreset?.projectPath ?? null}
+    defaultProjectPath={modalDefaultProjectPath}
     onClose={() => {
       showNewModal = false;
       newSessionPreset = null;

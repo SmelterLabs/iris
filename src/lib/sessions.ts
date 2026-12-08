@@ -1,7 +1,10 @@
 import type {
+  AgentConfig,
+  CreateSessionRequest,
   GroupByDial,
   OrderByDial,
   OrderDirection,
+  ProjectConfig,
   SessionGroup,
   SessionStatus,
   SessionSummary,
@@ -91,6 +94,7 @@ export function filterSessions(
         s.preview,
         s.agentName,
         s.projectName,
+        s.projectInferred ? 'inferred' : '',
         s.gitBranch ?? '',
         s.model ?? '',
         s.cwd ?? '',
@@ -225,8 +229,8 @@ export function organizeSessions(
     switch (opts.groupBy) {
       case 'project': {
         const name = (session.projectName || 'Unassigned').trim();
-        const isUnassigned = name.toLowerCase() === 'unassigned';
-        key = isUnassigned ? 'unassigned' : name.toLowerCase();
+        const isUnassigned = name.toLowerCase() === UNASSIGNED_GROUP_KEY;
+        key = isUnassigned ? UNASSIGNED_GROUP_KEY : name.toLowerCase();
         label = isUnassigned ? 'Unassigned' : name;
         rank = isUnassigned ? 900 : 100;
         break;
@@ -284,4 +288,269 @@ export function organizeSessions(
       label: bucket.label,
       sessions: bucket.sessions,
     }));
+}
+
+export function normalizePathKey(raw: string): string {
+  return raw.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+export function findMatchingProject(
+  pathStr: string | null | undefined,
+  projects: ProjectConfig[],
+): ProjectConfig | undefined {
+  const trimmed = pathStr?.trim();
+  if (!trimmed) return undefined;
+  const norm = normalizePathKey(trimmed);
+  if (!norm) return undefined;
+  let best: ProjectConfig | undefined;
+  for (const p of projects) {
+    const pNorm = normalizePathKey(p.path);
+    if (!pNorm) continue;
+    if (norm === pNorm || norm.startsWith(`${pNorm}/`)) {
+      if (!best || p.path.length > best.path.length) {
+        best = p;
+      }
+    }
+  }
+  return best;
+}
+
+function folderBasename(pathStr: string): string {
+  const cleaned = pathStr.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const parts = cleaned.split('/').filter(Boolean);
+  return parts[parts.length - 1] ?? pathStr.trim();
+}
+
+export interface DerivedSessionProject {
+  projectName: string;
+  projectInferred: boolean;
+}
+
+/**
+ * Mirrors Rust `derive_project`: uses recorded `gitRepoRoot`/`cwd` first, then falls back
+ * to the agent's configured `defaultProject` (visibly marked `projectInferred: true`),
+ * or `Unassigned` when neither is available.
+ */
+export function deriveSessionProject(
+  input: {
+    cwd?: string | null;
+    gitRepoRoot?: string | null;
+    agentDefaultProject?: string | null;
+  },
+  projects: ProjectConfig[],
+): DerivedSessionProject {
+  const recorded = input.gitRepoRoot?.trim() || input.cwd?.trim();
+  if (recorded) {
+    const matched = findMatchingProject(recorded, projects);
+    return {
+      projectName: matched?.name ?? folderBasename(recorded),
+      projectInferred: false,
+    };
+  }
+
+  const fallback = input.agentDefaultProject?.trim();
+  if (fallback) {
+    const matched = findMatchingProject(fallback, projects);
+    return {
+      projectName: matched?.name ?? folderBasename(fallback),
+      projectInferred: true,
+    };
+  }
+
+  return {
+    projectName: 'Unassigned',
+    projectInferred: false,
+  };
+}
+
+export interface ProjectBadgeInfo {
+  name: string;
+  inferred: boolean;
+  label: string;
+  tooltip: string;
+}
+
+export function getProjectBadgeInfo(
+  session: Pick<SessionSummary, 'projectName' | 'projectInferred' | 'cwd'>,
+): ProjectBadgeInfo {
+  const name = (session.projectName || 'Unassigned').trim() || 'Unassigned';
+  const inferred = Boolean(session.projectInferred);
+  if (inferred) {
+    return {
+      name,
+      inferred: true,
+      label: `${name} (inferred)`,
+      tooltip:
+        'Inferred from agent default folder — no working folder was recorded for this session',
+    };
+  }
+  if (name.toLowerCase() === UNASSIGNED_GROUP_KEY) {
+    return {
+      name: 'Unassigned',
+      inferred: false,
+      label: 'Unassigned',
+      tooltip: 'No working folder recorded for this session and no agent default folder configured',
+    };
+  }
+  return {
+    name,
+    inferred: false,
+    label: name,
+    tooltip: session.cwd ?? name,
+  };
+}
+
+export function resolveProjectPathForSession(
+  session: Pick<SessionSummary, 'cwd' | 'projectName' | 'agentId'> | null | undefined,
+  projects: ProjectConfig[],
+  agents: AgentConfig[],
+): string | undefined {
+  if (!session) return undefined;
+  const recorded = session.cwd?.trim();
+  if (recorded) return recorded;
+
+  const projectName = session.projectName?.trim().toLowerCase();
+  if (projectName && projectName !== UNASSIGNED_GROUP_KEY) {
+    const configured = projects.find((p) => p.name.trim().toLowerCase() === projectName);
+    if (configured?.path.trim()) return configured.path.trim();
+  }
+
+  const agentDefault = agents.find((a) => a.id === session.agentId)?.defaultProject?.trim();
+  if (agentDefault) return agentDefault;
+
+  return undefined;
+}
+
+export interface ResolveNewSessionCwdInput {
+  customCwd?: string | null;
+  selectedProjectPath?: string | null;
+  contextProjectPath?: string | null;
+  agent?: Pick<AgentConfig, 'defaultProject'> | null;
+}
+
+export function resolveNewSessionCwd(input: ResolveNewSessionCwdInput): string | undefined {
+  const candidates = [
+    input.customCwd,
+    input.selectedProjectPath,
+    input.contextProjectPath,
+    input.agent?.defaultProject,
+  ];
+  for (const raw of candidates) {
+    const trimmed = raw?.trim();
+    if (trimmed) return trimmed;
+  }
+  return undefined;
+}
+
+export function buildCreateSessionRequest(input: {
+  title?: string | null;
+  customCwd?: string | null;
+  selectedProjectPath?: string | null;
+  contextProjectPath?: string | null;
+  agent?: Pick<AgentConfig, 'defaultProject'> | null;
+  selectedModel?: string | null;
+}): CreateSessionRequest {
+  const cwd = resolveNewSessionCwd({
+    customCwd: input.customCwd,
+    selectedProjectPath: input.selectedProjectPath,
+    contextProjectPath: input.contextProjectPath,
+    agent: input.agent,
+  });
+
+  let provider: string | undefined;
+  let model: string | undefined;
+  if (input.selectedModel && input.selectedModel.includes('::')) {
+    const [p, m] = input.selectedModel.split('::', 2);
+    provider = p || undefined;
+    model = m || undefined;
+  }
+
+  const trimmedTitle = input.title?.trim();
+  return {
+    title: trimmedTitle || undefined,
+    cwd,
+    provider,
+    model,
+  };
+}
+
+/** Key of the fixed group for sessions with no project; it is never reordered. */
+export const UNASSIGNED_GROUP_KEY = 'unassigned';
+
+export function isReorderableProjectKey(key: string): boolean {
+  return key !== UNASSIGNED_GROUP_KEY;
+}
+
+/**
+ * Apply a saved custom project order to automatically ordered project groups.
+ *
+ * - Groups whose key is in `savedOrder` come first, in that order.
+ * - Groups not in `savedOrder` follow in their existing (automatic) order.
+ * - Saved keys that match no group are ignored.
+ * - Fixed groups (Unassigned) keep the position they already had.
+ */
+export function applyProjectOrder<T extends { key: string }>(
+  groups: T[],
+  savedOrder: readonly string[],
+): T[] {
+  if (savedOrder.length === 0) return groups;
+
+  const movable = groups.filter((g) => isReorderableProjectKey(g.key));
+  const byKey = new Map(movable.map((g) => [g.key, g]));
+  const ordered: T[] = [];
+  const placed = new Set<string>();
+
+  for (const key of savedOrder) {
+    const group = byKey.get(key);
+    if (group && !placed.has(key)) {
+      ordered.push(group);
+      placed.add(key);
+    }
+  }
+  for (const group of movable) {
+    if (!placed.has(group.key)) ordered.push(group);
+  }
+
+  let next = 0;
+  return groups.map((g) => (isReorderableProjectKey(g.key) ? ordered[next++] : g));
+}
+
+/** Move one item to a new index, clamped to the list bounds. Returns a new array. */
+export function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
+  const result = [...items];
+  if (from < 0 || from >= result.length) return result;
+  const target = Math.max(0, Math.min(result.length - 1, to));
+  const [item] = result.splice(from, 1);
+  result.splice(target, 0, item);
+  return result;
+}
+
+/**
+ * Compute the custom order to save after moving `key` to `toIndex` within the project
+ * groups currently on screen (`visibleKeys`, in displayed order).
+ *
+ * Saved keys that are not on screen right now (a project whose sessions are all hidden,
+ * or one that no longer exists) are kept next to their previous saved neighbour, so a
+ * project that reappears later returns to the place the user gave it.
+ */
+export function reorderProjectKeys(
+  savedOrder: readonly string[],
+  visibleKeys: readonly string[],
+  key: string,
+  toIndex: number,
+): string[] {
+  const saved = [...new Set(savedOrder)];
+  const from = visibleKeys.indexOf(key);
+  if (from < 0) return saved;
+
+  const next = moveItem(visibleKeys, from, toIndex);
+  const visible = new Set(visibleKeys);
+
+  saved.forEach((savedKey, i) => {
+    if (visible.has(savedKey)) return;
+    const anchor = i > 0 ? next.indexOf(saved[i - 1]) : -1;
+    next.splice(anchor + 1, 0, savedKey);
+  });
+
+  return next;
 }

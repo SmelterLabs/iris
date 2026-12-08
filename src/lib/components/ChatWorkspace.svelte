@@ -3,7 +3,12 @@
   import { getSessionMessages } from '../ipc';
   import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
-  import { formatModelBadge, formatRelativeTime, isWritableApiSession } from '../sessions';
+  import {
+    formatModelBadge,
+    formatRelativeTime,
+    getProjectBadgeInfo,
+    isWritableApiSession,
+  } from '../sessions';
   import {
     extractSlashQuery,
     filterSlashItems,
@@ -13,6 +18,7 @@
   import type {
     ActiveRunState,
     ChatAttachment,
+    FavoriteModel,
     ModelOptionsResponse,
     PersistedMessage,
     RunUsage,
@@ -48,6 +54,8 @@
       reasoningEffort?: string;
     }) => Promise<void>;
     onRefreshModels: () => void;
+    favoriteModels: FavoriteModel[];
+    onToggleFavoriteModel: (fav: FavoriteModel) => Promise<void>;
     onNewSession: () => void;
     onForkSession: () => Promise<void>;
     onRenameSession: (title: string) => Promise<void>;
@@ -75,6 +83,8 @@
     onDismissRun,
     onSelectModel,
     onRefreshModels,
+    favoriteModels,
+    onToggleFavoriteModel,
     onNewSession,
     onForkSession,
     onRenameSession,
@@ -88,6 +98,7 @@
   let modelPickerOpen = $state(false);
   let savingModel = $state(false);
   let modelError = $state<string | null>(null);
+  let modelTriggerEl = $state<HTMLButtonElement | null>(null);
 
   let sending = $state(false);
   let steering = $state(false);
@@ -104,6 +115,7 @@
 
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
   const needsAutoFork = $derived(!isWritableApiSession(session));
+  const projectBadge = $derived(getProjectBadgeInfo(session));
 
   const slashQuery = $derived(extractSlashQuery(draft));
   const slashItems = $derived(
@@ -436,6 +448,22 @@
     }
   }
 
+  async function handleToggleFavorite(fav: FavoriteModel) {
+    modelError = null;
+    try {
+      await onToggleFavoriteModel(fav);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      modelError = `Could not save favorites: ${reason}`;
+    }
+  }
+
+  function closeModelPicker(restoreFocus: boolean) {
+    modelPickerOpen = false;
+    modelError = null;
+    if (restoreFocus) textareaEl?.focus();
+  }
+
   function handleComposerKeydown(e: KeyboardEvent) {
     if (showSlashPalette && slashItems.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -524,25 +552,23 @@
           {session.agentName}
         </span>
         <span class="iris-pill px-2 py-0.5 text-[10.5px] iris-muted">{hostName}</span>
-        <span class="iris-pill px-2 py-0.5 text-[10.5px] iris-text" title={session.cwd ?? ''}>
-          {session.projectName}
+        <span
+          class="iris-pill inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] {projectBadge.inferred
+            ? 'iris-muted opacity-85'
+            : 'iris-text'}"
+          style={projectBadge.inferred ? 'border: 1px dashed var(--glass-hairline-strong);' : ''}
+          title={projectBadge.tooltip}
+        >
+          <span>{projectBadge.name}</span>
+          {#if projectBadge.inferred}
+            <span class="text-[9.5px] italic iris-dim">inferred</span>
+          {/if}
         </span>
         {#if session.gitBranch}
           <span class="iris-pill px-2 py-0.5 font-mono text-[10.5px] iris-muted">
             {session.gitBranch}
           </span>
         {/if}
-
-        <!-- Interactive Per-Session Model Picker Trigger -->
-        <button
-          type="button"
-          class="iris-pill inline-flex items-center gap-1 px-2.5 py-0.5 font-mono text-[10.5px]"
-          onclick={() => (modelPickerOpen = true)}
-          title="Change model or reasoning effort for this session (/model)"
-        >
-          <span>{formatModelBadge(activeRun?.servedModel ?? session.model) ?? 'Default model'}</span>
-          <span class="text-[9px] iris-dim">▾</span>
-        </button>
       </div>
     </div>
 
@@ -966,7 +992,23 @@
             >
               + Attach
             </button>
-            <span class="hidden text-[10px] iris-dim sm:inline">
+            <!-- Per-session model picker trigger; the popover opens upward from here -->
+            <button
+              bind:this={modelTriggerEl}
+              type="button"
+              class="inline-flex max-w-[220px] items-center gap-1 px-2 py-1 font-mono text-[11px] {modelPickerOpen
+                ? 'iris-control-active'
+                : 'iris-control'}"
+              onclick={() => (modelPickerOpen ? closeModelPicker(false) : (modelPickerOpen = true))}
+              aria-haspopup="dialog"
+              aria-expanded={modelPickerOpen}
+              aria-label="Session model: {activeRun?.servedModel ?? session.model ?? 'default'}. Change model"
+              title="Change model or reasoning effort for this session (/model)"
+            >
+              <span class="truncate">{formatModelBadge(activeRun?.servedModel ?? session.model) ?? 'Default model'}</span>
+              <span class="shrink-0 text-[9px] iris-dim">{modelPickerOpen ? '▾' : '▴'}</span>
+            </button>
+            <span class="hidden text-[10px] iris-dim md:inline">
               /skills · /model · /fork · /stop
             </span>
           </div>
@@ -1010,16 +1052,16 @@
 
 <ModelPickerPopover
   open={modelPickerOpen}
+  anchor={modelTriggerEl}
   currentModel={activeRun?.servedModel ?? session.model}
   currentProvider={activeRun?.servedProvider ?? session.provider}
   options={modelOptions}
+  favorites={favoriteModels}
   loading={loadingModelOptions}
   saving={savingModel}
   error={modelError}
-  onClose={() => {
-    modelPickerOpen = false;
-    modelError = null;
-  }}
+  onClose={closeModelPicker}
   onRefresh={onRefreshModels}
+  onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
   onSelect={handleModelSelection}
 />
