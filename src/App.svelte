@@ -654,7 +654,11 @@
   <header class="flex h-11 shrink-0 items-center justify-between border-b border-zinc-800/80 bg-zinc-950/95 px-3">
     <div class="flex items-center gap-3">
       <div class="flex items-center gap-2">
-        <span class="inline-block h-2.5 w-2.5 rounded-full bg-indigo-400"></span>
+        <img
+          src="/iris-icon.png"
+          alt="Iris"
+          class="h-5 w-5 rounded-[5px] object-cover"
+        />
         <span class="text-sm font-semibold tracking-tight text-zinc-100">Iris</span>
         {#if bootstrap}
           <span class="rounded bg-zinc-900 px-1.5 py-0.5 text-[11px] text-zinc-400">
