@@ -21,11 +21,17 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
    pnpm install
    pnpm run tauri dev
    ```
-3. *(Optional, recommended for multi-project session grouping)* Install the bundled `plugins/iris-gateway-bridge` plugin into your Hermes home so sessions expose their project folder (`cwd`) and git branch over `:8642`. See [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md).
+3. *(Optional, recommended for multi-project session grouping)* Install the bundled `plugins/iris-gateway-bridge` plugin into your Hermes home so sessions expose their project folder (`cwd`) and git branch over `:8642` and persist `cwd` on `POST /api/sessions`. See [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md).
 
 ## Configuration
 
 Iris stores your hosts, agents, project roots, and UI preferences in `%APPDATA%\iris\Iris\config\config.json` (Windows) / XDG config (Linux/macOS). Gateway API bearer tokens are stored in your OS credential manager (Windows Credential Manager, macOS Keychain, or Linux Secret Service) under service `dev.iris.desktop` — never in plain-text config files.
+
+### Project Folders, Inferred Badges & `Unassigned`
+
+- **Per-agent default folder (`defaultProject`):** Each agent entry in `config.json` accepts an optional `defaultProject` folder path. When you click **+ New** (`Ctrl+N`), Iris uses the project you selected or currently have in view, and otherwise falls back to that agent's `defaultProject`.
+- **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
+- **Unassigned:** **Unassigned** means no working folder was recorded for the session and the session's agent has no `defaultProject` configured.
 
 To store a host token from a terminal without writing it to shell history or disk:
 ```powershell

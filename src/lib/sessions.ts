@@ -1,7 +1,10 @@
 import type {
+  AgentConfig,
+  CreateSessionRequest,
   GroupByDial,
   OrderByDial,
   OrderDirection,
+  ProjectConfig,
   SessionGroup,
   SessionStatus,
   SessionSummary,
@@ -91,6 +94,7 @@ export function filterSessions(
         s.preview,
         s.agentName,
         s.projectName,
+        s.projectInferred ? 'inferred' : '',
         s.gitBranch ?? '',
         s.model ?? '',
         s.cwd ?? '',
@@ -284,6 +288,190 @@ export function organizeSessions(
       label: bucket.label,
       sessions: bucket.sessions,
     }));
+}
+
+export function normalizePathKey(raw: string): string {
+  return raw.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+export function findMatchingProject(
+  pathStr: string | null | undefined,
+  projects: ProjectConfig[],
+): ProjectConfig | undefined {
+  const trimmed = pathStr?.trim();
+  if (!trimmed) return undefined;
+  const norm = normalizePathKey(trimmed);
+  if (!norm) return undefined;
+  let best: ProjectConfig | undefined;
+  for (const p of projects) {
+    const pNorm = normalizePathKey(p.path);
+    if (!pNorm) continue;
+    if (norm === pNorm || norm.startsWith(`${pNorm}/`)) {
+      if (!best || p.path.length > best.path.length) {
+        best = p;
+      }
+    }
+  }
+  return best;
+}
+
+function folderBasename(pathStr: string): string {
+  const cleaned = pathStr.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const parts = cleaned.split('/').filter(Boolean);
+  return parts[parts.length - 1] ?? pathStr.trim();
+}
+
+export interface DerivedSessionProject {
+  projectName: string;
+  projectInferred: boolean;
+}
+
+/**
+ * Mirrors Rust `derive_project`: uses recorded `gitRepoRoot`/`cwd` first, then falls back
+ * to the agent's configured `defaultProject` (visibly marked `projectInferred: true`),
+ * or `Unassigned` when neither is available.
+ */
+export function deriveSessionProject(
+  input: {
+    cwd?: string | null;
+    gitRepoRoot?: string | null;
+    agentDefaultProject?: string | null;
+  },
+  projects: ProjectConfig[],
+): DerivedSessionProject {
+  const recorded = input.gitRepoRoot?.trim() || input.cwd?.trim();
+  if (recorded) {
+    const matched = findMatchingProject(recorded, projects);
+    return {
+      projectName: matched?.name ?? folderBasename(recorded),
+      projectInferred: false,
+    };
+  }
+
+  const fallback = input.agentDefaultProject?.trim();
+  if (fallback) {
+    const matched = findMatchingProject(fallback, projects);
+    return {
+      projectName: matched?.name ?? folderBasename(fallback),
+      projectInferred: true,
+    };
+  }
+
+  return {
+    projectName: 'Unassigned',
+    projectInferred: false,
+  };
+}
+
+export interface ProjectBadgeInfo {
+  name: string;
+  inferred: boolean;
+  label: string;
+  tooltip: string;
+}
+
+export function getProjectBadgeInfo(
+  session: Pick<SessionSummary, 'projectName' | 'projectInferred' | 'cwd'>,
+): ProjectBadgeInfo {
+  const name = (session.projectName || 'Unassigned').trim() || 'Unassigned';
+  const inferred = Boolean(session.projectInferred);
+  if (inferred) {
+    return {
+      name,
+      inferred: true,
+      label: `${name} (inferred)`,
+      tooltip:
+        'Inferred from agent default folder — no working folder was recorded for this session',
+    };
+  }
+  if (name.toLowerCase() === UNASSIGNED_GROUP_KEY) {
+    return {
+      name: 'Unassigned',
+      inferred: false,
+      label: 'Unassigned',
+      tooltip: 'No working folder recorded for this session and no agent default folder configured',
+    };
+  }
+  return {
+    name,
+    inferred: false,
+    label: name,
+    tooltip: session.cwd ?? name,
+  };
+}
+
+export function resolveProjectPathForSession(
+  session: Pick<SessionSummary, 'cwd' | 'projectName' | 'agentId'> | null | undefined,
+  projects: ProjectConfig[],
+  agents: AgentConfig[],
+): string | undefined {
+  if (!session) return undefined;
+  const recorded = session.cwd?.trim();
+  if (recorded) return recorded;
+
+  const projectName = session.projectName?.trim().toLowerCase();
+  if (projectName && projectName !== UNASSIGNED_GROUP_KEY) {
+    const configured = projects.find((p) => p.name.trim().toLowerCase() === projectName);
+    if (configured?.path.trim()) return configured.path.trim();
+  }
+
+  const agentDefault = agents.find((a) => a.id === session.agentId)?.defaultProject?.trim();
+  if (agentDefault) return agentDefault;
+
+  return undefined;
+}
+
+export interface ResolveNewSessionCwdInput {
+  customCwd?: string | null;
+  selectedProjectPath?: string | null;
+  contextProjectPath?: string | null;
+  agent?: Pick<AgentConfig, 'defaultProject'> | null;
+}
+
+export function resolveNewSessionCwd(input: ResolveNewSessionCwdInput): string | undefined {
+  const candidates = [
+    input.customCwd,
+    input.selectedProjectPath,
+    input.contextProjectPath,
+    input.agent?.defaultProject,
+  ];
+  for (const raw of candidates) {
+    const trimmed = raw?.trim();
+    if (trimmed) return trimmed;
+  }
+  return undefined;
+}
+
+export function buildCreateSessionRequest(input: {
+  title?: string | null;
+  customCwd?: string | null;
+  selectedProjectPath?: string | null;
+  contextProjectPath?: string | null;
+  agent?: Pick<AgentConfig, 'defaultProject'> | null;
+  selectedModel?: string | null;
+}): CreateSessionRequest {
+  const cwd = resolveNewSessionCwd({
+    customCwd: input.customCwd,
+    selectedProjectPath: input.selectedProjectPath,
+    contextProjectPath: input.contextProjectPath,
+    agent: input.agent,
+  });
+
+  let provider: string | undefined;
+  let model: string | undefined;
+  if (input.selectedModel && input.selectedModel.includes('::')) {
+    const [p, m] = input.selectedModel.split('::', 2);
+    provider = p || undefined;
+    model = m || undefined;
+  }
+
+  const trimmedTitle = input.title?.trim();
+  return {
+    title: trimmedTitle || undefined,
+    cwd,
+    provider,
+    model,
+  };
 }
 
 /** Key of the fixed group for sessions with no project; it is never reordered. */
