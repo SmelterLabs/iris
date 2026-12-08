@@ -1434,6 +1434,8 @@ fn spawn_windows_detached_powershell(ps_cmd: &str) -> Result<(), String> {
 }
 
 fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<(), String> {
+    let current_pid = std::process::id();
+
     #[cfg(windows)]
     {
         let exe_escaped = exe_path.display().to_string().replace('\'', "''");
@@ -1444,8 +1446,10 @@ fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<
                 format!(" -WorkingDirectory '{escaped}'")
             })
             .unwrap_or_default();
+        // Wait for the exiting instance to release its single-instance lock before launching
+        // the updated binary, with a small fallback sleep if Wait-Process returns immediately.
         let ps_cmd = format!(
-            "Start-Sleep -Milliseconds 900; Start-Process -FilePath '{exe_escaped}'{work_dir_arg}"
+            "Wait-Process -Id {current_pid} -Timeout 5 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300; Start-Process -FilePath '{exe_escaped}'{work_dir_arg}"
         );
         spawn_windows_detached_powershell(&ps_cmd)?;
     }
@@ -1453,8 +1457,15 @@ fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<
     #[cfg(not(windows))]
     {
         let exe_str = exe_path.display().to_string();
+        let pid_str = current_pid.to_string();
         Command::new("sh")
-            .args(["-c", "sleep 0.9 && exec \"$1\"", "iris-relaunch", &exe_str])
+            .args([
+                "-c",
+                "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.2; exec \"$2\"",
+                "iris-relaunch",
+                &pid_str,
+                &exe_str,
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
