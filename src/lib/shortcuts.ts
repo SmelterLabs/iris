@@ -57,6 +57,13 @@ const SHORTCUT_LIST = [
     keys: [{ key: 'k', mod: true }],
   },
   {
+    id: 'app.toggleSidebar',
+    description: 'Hide or show the session sidebar',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: 'b', mod: true, shift: false, alt: false }],
+  },
+  {
     id: 'app.newSession',
     description: 'Open the new session dialog',
     area: 'General',

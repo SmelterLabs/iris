@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
@@ -7,6 +7,7 @@
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
+  import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import {
     addProject,
     approveRun,
@@ -46,6 +47,11 @@
   } from './lib/sessionDefaults';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
+  import {
+    SIDEBAR_DEFAULT_WIDTH,
+    parseCollapsedGroups,
+    parseSidebarWidth,
+  } from './lib/sidebarLayout';
   import type {
     ActiveRunState,
     AgentFetchError,
@@ -65,6 +71,7 @@
     SessionStatus,
     SessionSummary,
     SkillInfo,
+    UiPreferences,
   } from './lib/types';
 
   let bootstrap = $state<AppBootstrap | null>(null);
@@ -83,12 +90,38 @@
   let newSessionPreset = $state<{ agentId?: string; projectPath?: string } | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
 
-  let groupBy = $state<GroupByDial>('project');
+  let groupBy = $state<GroupByDial>('updated');
   let orderBy = $state<OrderByDial>('updated');
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
+  let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
+  let sidebarCollapsed = $state(false);
+  let collapsedGroups = $state<string[]>([]);
+
+  /** The complete `ui` section as it stands now; every save writes all of it. */
+  function currentUi(): UiPreferences {
+    return {
+      groupBy,
+      orderBy,
+      orderDirection,
+      density,
+      projectOrder,
+      favoriteModels,
+      sidebarWidth,
+      sidebarCollapsed,
+      collapsedGroups,
+    };
+  }
+
+  async function persistUiQuietly() {
+    try {
+      await saveUiPreferences(currentUi());
+    } catch {
+      // Non-fatal UI pref write error
+    }
+  }
   let newSessionDefaults = $state<NewSessionDefaults>({ ...EMPTY_NEW_SESSION_DEFAULTS });
 
   // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
@@ -399,6 +432,9 @@
       density = data.config.ui.density;
       projectOrder = data.config.ui.projectOrder ?? [];
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
+      sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
+      sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
+      collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       await refreshAll();
     } catch (err) {
@@ -418,8 +454,10 @@
     if (matchesShortcut(e, 'app.focusSearch')) {
       e.preventDefault();
       activeView = 'sessions';
-      searchInput?.focus();
-      searchInput?.select();
+      void focusSessionSearch();
+    } else if (matchesShortcut(e, 'app.toggleSidebar')) {
+      e.preventDefault();
+      toggleSidebar();
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       newSessionPreset = null;
@@ -451,20 +489,37 @@
     orderBy = next.orderBy;
     orderDirection = next.orderDirection;
     density = next.density;
-    try {
-      await saveUiPreferences({ ...next, projectOrder, favoriteModels });
-    } catch {
-      // Non-fatal UI pref write error
-    }
+    await persistUiQuietly();
   }
 
   async function handleProjectOrderChange(next: string[]) {
     projectOrder = next;
-    try {
-      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder: next, favoriteModels });
-    } catch {
-      // Non-fatal UI pref write error
+    await persistUiQuietly();
+  }
+
+  function handleSidebarWidthChange(next: number) {
+    sidebarWidth = next;
+    void persistUiQuietly();
+  }
+
+  function handleCollapsedGroupsChange(next: string[]) {
+    collapsedGroups = next;
+    void persistUiQuietly();
+  }
+
+  function toggleSidebar() {
+    sidebarCollapsed = !sidebarCollapsed;
+    void persistUiQuietly();
+  }
+
+  /** Focus the session search box, showing the sidebar first when it is hidden. */
+  async function focusSessionSearch() {
+    if (sidebarCollapsed) {
+      toggleSidebar();
+      await tick();
     }
+    searchInput?.focus();
+    searchInput?.select();
   }
 
   /** Star or unstar a model; favorites persist with the other UI preferences. */
@@ -472,7 +527,7 @@
     const previous = favoriteModels;
     favoriteModels = toggleFavorite(previous, fav);
     try {
-      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder, favoriteModels });
+      await saveUiPreferences(currentUi());
     } catch (err) {
       favoriteModels = previous;
       throw err;
@@ -484,7 +539,7 @@
     const previous = favoriteModels;
     favoriteModels = next;
     try {
-      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder, favoriteModels: next });
+      await saveUiPreferences(currentUi());
     } catch (err) {
       favoriteModels = previous;
       throw err;
@@ -709,6 +764,30 @@
   <header class="iris-topbar flex h-11 shrink-0 items-center justify-between px-3">
     <div class="flex items-center gap-3">
       <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="iris-wash-hover -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim"
+          onclick={toggleSidebar}
+          aria-label={sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+          aria-expanded={!sidebarCollapsed}
+          aria-keyshortcuts="Control+B"
+          title="{sidebarCollapsed ? 'Show' : 'Hide'} sidebar (Ctrl+B)"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            class="h-4 w-4"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.3"
+            aria-hidden="true"
+          >
+            <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+            <path d="M6 2.75v10.5" />
+            {#if !sidebarCollapsed}
+              <path d="M3.4 5.5h1M3.4 7.5h1" stroke-linecap="round" />
+            {/if}
+          </svg>
+        </button>
         <img
           src="/iris-icon.png"
           alt="Iris"
@@ -790,6 +869,11 @@
 
   <!-- Main Workspace -->
   <div class="flex min-h-0 flex-1">
+    <SidebarFrame
+      width={sidebarWidth}
+      collapsed={sidebarCollapsed}
+      onWidthChange={handleSidebarWidthChange}
+    >
     {#if bootstrap}
       <SessionSidebar
         hosts={bootstrap.config.hosts}
@@ -805,6 +889,8 @@
         {orderDirection}
         {density}
         {projectOrder}
+        {collapsedGroups}
+        onCollapsedGroupsChange={handleCollapsedGroupsChange}
         bind:searchInput
         onSelectSession={(s) => {
           selectedSessionKey = sessionKey(s);
@@ -826,7 +912,7 @@
         onDelete={handleDelete}
       />
     {:else}
-      <aside class="iris-sidebar flex w-[320px] shrink-0 items-center justify-center p-4 text-xs iris-dim">
+      <aside class="iris-sidebar flex w-full min-w-0 items-center justify-center p-4 text-xs iris-dim">
         {#if error}
           <div class="iris-tint-err rounded-lg p-3">
             Bootstrap error: {error}
@@ -836,6 +922,7 @@
         {/if}
       </aside>
     {/if}
+    </SidebarFrame>
 
     <!-- Main Content Surface -->
     <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">

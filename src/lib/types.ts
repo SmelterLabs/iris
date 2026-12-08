@@ -43,6 +43,12 @@ export interface UiPreferences {
   /** Custom order of project group keys; empty means automatic order. */
   projectOrder: string[];
   favoriteModels?: FavoriteModel[];
+  /** Sidebar width in pixels; clamped by the UI when read and when shown. */
+  sidebarWidth?: number;
+  /** Whether the sidebar is hidden. */
+  sidebarCollapsed?: boolean;
+  /** Collapsed sidebar groups, each as `<groupBy>:<group key>`. */
+  collapsedGroups?: string[];
   /**
    * Pre-fill for the new-session dialog. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
@@ -220,6 +226,8 @@ export interface SessionGroup {
   key: string;
   label: string;
   sessions: SessionSummary[];
+  /** The group is listed without a header and cannot be collapsed. */
+  headless?: boolean;
 }
 
 export interface ChatAttachment {

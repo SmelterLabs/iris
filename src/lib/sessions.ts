@@ -38,13 +38,32 @@ const STATUS_PRIORITY: Record<SessionStatus, number> = {
   archived: 4,
 };
 
-const STATUS_LABELS: Record<SessionStatus, string> = {
-  needs_approval: 'Needs Approval',
-  running: 'Running',
-  error: 'Error',
-  idle: 'Idle',
-  archived: 'Archived',
-};
+/** The sidebar view a new installation starts with, and what "Reset to defaults" restores. */
+export const DEFAULT_SESSION_VIEW: {
+  groupBy: GroupByDial;
+  orderBy: OrderByDial;
+  orderDirection: OrderDirection;
+} = { groupBy: 'updated', orderBy: 'updated', orderDirection: 'desc' };
+
+/** Sessions shown under a project or agent header before "Show all" is clicked. */
+export const GROUP_PREVIEW_COUNT = 3;
+
+export function isSessionViewCustomized(view: {
+  groupBy: GroupByDial;
+  orderBy: OrderByDial;
+  orderDirection: OrderDirection;
+}): boolean {
+  return (
+    view.groupBy !== DEFAULT_SESSION_VIEW.groupBy ||
+    view.orderBy !== DEFAULT_SESSION_VIEW.orderBy ||
+    view.orderDirection !== DEFAULT_SESSION_VIEW.orderDirection
+  );
+}
+
+/** A session with a turn in flight or waiting on the user. */
+export function isWorkingStatus(status: SessionStatus): boolean {
+  return status === 'needs_approval' || status === 'running';
+}
 
 export function isAutomatedSession(session: SessionSummary): boolean {
   const src = (session.source ?? '').trim().toLowerCase();
@@ -146,16 +165,108 @@ export function formatModelBadge(model: string | null | undefined): string | nul
   return `${clean.slice(0, 21)}…`;
 }
 
-export function updatedBucket(
+const DAY_MS = 86_400_000;
+
+function localDayStartMs(ms: number): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+/** First day of the week for the user's locale (0 = Sunday); Monday when unknown. */
+export function localeWeekStartDay(): number {
+  try {
+    const locale = new Intl.Locale(new Intl.DateTimeFormat().resolvedOptions().locale) as Intl.Locale & {
+      weekInfo?: { firstDay?: number };
+      getWeekInfo?: () => { firstDay?: number };
+    };
+    const firstDay = (locale.getWeekInfo?.() ?? locale.weekInfo)?.firstDay;
+    if (typeof firstDay === 'number') return firstDay % 7;
+  } catch {
+    // Older runtimes: fall through to Monday.
+  }
+  return 1;
+}
+
+/**
+ * Calendar range a timestamp falls in, relative to now: earlier today, yesterday,
+ * earlier this week, last week, earlier this month, then one range per month (with the
+ * year once it differs from the current one). `rank` orders ranges newest first.
+ */
+export function calendarBucket(
   timestampSec: number,
   nowSec: number,
+  weekStartsOn = 1,
 ): { key: string; label: string; rank: number } {
-  const ageSec = Math.max(0, nowSec - timestampSec);
-  const day = 86_400;
-  if (ageSec < day) return { key: 'today', label: 'Today', rank: 0 };
-  if (ageSec < day * 2) return { key: 'yesterday', label: 'Yesterday', rank: 1 };
-  if (ageSec < day * 7) return { key: 'week', label: 'This Week', rank: 2 };
-  return { key: 'older', label: 'Older', rank: 3 };
+  const day = localDayStartMs(timestampSec * 1000);
+  const today = localDayStartMs(nowSec * 1000);
+  // Rounded, so a 23- or 25-hour day around a clock change still counts as one day.
+  const dayDiff = Math.round((today - day) / DAY_MS);
+
+  if (dayDiff <= 0) return { key: 'today', label: 'Earlier today', rank: 0 };
+  if (dayDiff === 1) return { key: 'yesterday', label: 'Yesterday', rank: 1 };
+
+  const now = new Date(today);
+  const daysIntoWeek = (now.getDay() - weekStartsOn + 7) % 7;
+  if (dayDiff <= daysIntoWeek) return { key: 'this-week', label: 'Earlier this week', rank: 2 };
+  if (dayDiff <= daysIntoWeek + 7) return { key: 'last-week', label: 'Last week', rank: 3 };
+
+  const d = new Date(day);
+  const monthsAgo = (now.getFullYear() - d.getFullYear()) * 12 + now.getMonth() - d.getMonth();
+  if (monthsAgo <= 0) return { key: 'this-month', label: 'Earlier this month', rank: 4 };
+
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const label = new Intl.DateTimeFormat(
+    undefined,
+    sameYear ? { month: 'long' } : { month: 'long', year: 'numeric' },
+  ).format(d);
+  return { key: `month-${d.getFullYear()}-${d.getMonth() + 1}`, label, rank: 4 + monthsAgo };
+}
+
+const HEAD_TARGET_SESSIONS = 5;
+const HEAD_MIN_BREAK_SEC = 30 * 60;
+const HEAD_MAX_GAP_SEC = 8 * 3600;
+
+/**
+ * Oldest timestamp that still belongs to the unlabelled "most recent" run at the top of
+ * the Updated grouping.
+ *
+ * The run is the newest stretch of activity, ended at a real pause: candidate ends are
+ * gaps of at least 30 minutes, the run never continues across a gap of more than
+ * 8 hours, and among the candidates the one leaving closest to five sessions wins.
+ *
+ * Returns `-Infinity` when every session belongs to the run, and `Infinity` when there
+ * is no separate run (it would only repeat the first calendar range).
+ */
+export function recentRunCutoff(timestampsSec: number[], nowSec: number, weekStartsOn = 1): number {
+  const times = [...timestampsSec].sort((a, b) => b - a);
+  let best = -1;
+  let bestScore = Number.POSITIVE_INFINITY;
+  let bestEndsRun = false;
+
+  for (let i = 1; i < times.length; i += 1) {
+    const gap = times[i - 1] - times[i];
+    const endsRun = gap > HEAD_MAX_GAP_SEC;
+    if (gap >= HEAD_MIN_BREAK_SEC || endsRun) {
+      // A cut here leaves `i` sessions in the run.
+      const score = Math.abs(Math.log(i / HEAD_TARGET_SESSIONS));
+      if (score < bestScore) {
+        bestScore = score;
+        best = i;
+        bestEndsRun = endsRun;
+      }
+    }
+    if (endsRun) break;
+  }
+
+  if (best === -1) return Number.NEGATIVE_INFINITY;
+  if (
+    bestEndsRun &&
+    calendarBucket(times[0], nowSec, weekStartsOn).key ===
+      calendarBucket(times[best], nowSec, weekStartsOn).key
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return times[best - 1];
 }
 
 export function compareSessions(
@@ -205,6 +316,8 @@ export function organizeSessions(
     orderBy: OrderByDial;
     direction: OrderDirection;
     nowSec?: number;
+    /** First day of the week (0 = Sunday) for the Updated grouping; locale default. */
+    weekStartsOn?: number;
   },
 ): SessionGroup[] {
   const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
@@ -213,8 +326,18 @@ export function organizeSessions(
   );
 
   if (opts.groupBy === 'none') {
-    return [{ key: 'all', label: 'All Sessions', sessions: sorted }];
+    return [{ key: 'all', label: 'All Sessions', sessions: sorted, headless: true }];
   }
+
+  const weekStartsOn = opts.weekStartsOn ?? localeWeekStartDay();
+  const recentCutoff =
+    opts.groupBy === 'updated'
+      ? recentRunCutoff(
+          sorted.map((s) => s.updatedAt),
+          nowSec,
+          weekStartsOn,
+        )
+      : 0;
 
   const buckets = new Map<
     string,
@@ -240,17 +363,25 @@ export function organizeSessions(
         label = session.agentName;
         break;
       case 'updated': {
-        const b = updatedBucket(session.updatedAt, nowSec);
+        if (session.updatedAt >= recentCutoff) {
+          key = 'recent';
+          label = 'Recent';
+          rank = -1;
+          break;
+        }
+        const b = calendarBucket(session.updatedAt, nowSec, weekStartsOn);
         key = b.key;
         label = b.label;
         rank = b.rank;
         break;
       }
-      case 'status':
-        key = session.status;
-        label = STATUS_LABELS[session.status];
-        rank = STATUS_PRIORITY[session.status];
+      case 'status': {
+        const working = isWorkingStatus(session.status);
+        key = working ? 'working' : 'done';
+        label = working ? 'Working' : 'Done';
+        rank = working ? 0 : 1;
         break;
+      }
     }
 
     const existing = buckets.get(key);
@@ -269,11 +400,18 @@ export function organizeSessions(
     }
   }
 
+  // Group order follows the ordering when it names the groups themselves (title, or the
+  // dimension being grouped by); otherwise the most recently active group comes first.
+  const byName =
+    opts.orderBy === 'title' ||
+    (opts.groupBy === 'project' && opts.orderBy === 'project') ||
+    (opts.groupBy === 'agent' && opts.orderBy === 'agent');
+
   return [...buckets.entries()]
     .sort(([, a], [, b]) => {
       if (a.rank !== b.rank) return a.rank - b.rank;
       if (opts.groupBy === 'project' || opts.groupBy === 'agent') {
-        if (opts.orderBy === 'title') {
+        if (byName) {
           const cmp = a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
           return opts.direction === 'desc' ? -cmp : cmp;
         }
@@ -283,10 +421,13 @@ export function organizeSessions(
       }
       return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
     })
-    .map(([key, bucket]) => ({
+    .map(([key, bucket], index) => ({
       key,
       label: bucket.label,
       sessions: bucket.sessions,
+      // In the Updated grouping the first range is never labelled: a caption only ever
+      // separates two ranges.
+      ...(opts.groupBy === 'updated' && index === 0 ? { headless: true } : {}),
     }));
 }
 

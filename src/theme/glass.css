@@ -109,6 +109,36 @@ select optgroup {
   box-shadow: inset 0 1px 0 var(--glass-sheen);
 }
 
+/* Drag handle on the sidebar's right edge: a 7px hit area drawn as a 2px line. */
+.iris-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -3px;
+  width: 7px;
+  z-index: 20;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.iris-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background var(--g-ease);
+}
+
+.iris-resize-handle:hover::after,
+.iris-resize-handle:focus-visible::after,
+.iris-resize-handle-active::after {
+  background: var(--accent);
+}
+
 .iris-chat-header {
   background: var(--glass-panel);
   backdrop-filter: var(--g-blur-pane);
@@ -312,6 +342,21 @@ select optgroup {
   color: var(--ink);
 }
 
+/* Insertion line shown while a project group is dragged to a new position. */
+.iris-drop-line {
+  background: var(--accent);
+}
+
+/* Keyboard focus ring for sidebar rows, headers and menu items. */
+.iris-focus-ring:focus {
+  outline: none;
+}
+
+.iris-focus-ring:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
 .iris-wash-hover {
   transition: background var(--g-ease), color var(--g-ease);
 }
@@ -331,6 +376,30 @@ select optgroup {
   -webkit-backdrop-filter: var(--g-blur-float);
   border-radius: var(--g-radius-pane);
   box-shadow: var(--g-float-shadow);
+}
+
+/* One row of a popup menu (session actions, sidebar view menu). */
+.iris-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--g-radius-row);
+  text-align: left;
+  color: var(--text);
+  transition: background var(--g-ease), color var(--g-ease);
+}
+
+.iris-menu-item:hover:not(:disabled),
+.iris-menu-item:focus-visible {
+  outline: none;
+  background: var(--glass-wash-hover);
+  color: var(--ink);
+}
+
+.iris-menu-item:focus {
+  outline: none;
 }
 
 .iris-modal-backdrop {
