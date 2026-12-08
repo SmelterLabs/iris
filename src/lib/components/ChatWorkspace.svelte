@@ -129,6 +129,19 @@
     }
   });
 
+  // Clear transient composer/model UI errors whenever switching to another session
+  let lastSessionKey = $state<string | null>(null);
+  $effect(() => {
+    const key = `${session.agentId}:${session.id}`;
+    if (lastSessionKey !== null && lastSessionKey !== key) {
+      composerError = null;
+      modelError = null;
+      modelPickerOpen = false;
+      dragActive = false;
+    }
+    lastSessionKey = key;
+  });
+
   // Load persisted messages whenever session or historyVersion changes
   $effect(() => {
     const aid = session.agentId;
@@ -238,7 +251,8 @@
     return String(n);
   }
 
-  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  // 7 MB raw stays under the gateway's 10 MB JSON body limit after base64 expansion (~1.33x)
+  const MAX_IMAGE_BYTES = 7 * 1024 * 1024;
   const MAX_TEXT_BYTES = 256 * 1024;
   const TEXT_EXT_RE = /\.(txt|md|markdown|json|ya?ml|toml|xml|csv|tsv|log|ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|c|cpp|h|hpp|cs|rb|php|sh|bash|zsh|ps1|sql|html|css|svelte|vue|env\.example|ini|cfg)$/i;
 
@@ -251,7 +265,7 @@
     for (const file of files) {
       if (file.type.startsWith('image/')) {
         if (file.size > MAX_IMAGE_BYTES) {
-          composerError = `Image "${file.name}" exceeds 10 MB limit.`;
+          composerError = `Image "${file.name}" exceeds 7 MB limit (10 MB encoded gateway cap).`;
           continue;
         }
         const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -390,6 +404,7 @@
       return;
     }
 
+    const originKey = `${session.agentId}:${session.id}`;
     sending = true;
     const currentAttachments = [...attachments];
     try {
@@ -398,10 +413,12 @@
       pinnedToBottom = true;
       await onSend(trimmed, currentAttachments);
     } catch (err) {
-      // Restore draft so user never loses their prompt on a failed start
-      onDraftChange(trimmed);
-      onAttachmentsChange(currentAttachments);
-      composerError = err instanceof Error ? err.message : String(err);
+      // Only restore draft/error if the user is still viewing the same session
+      if (`${session.agentId}:${session.id}` === originKey) {
+        onDraftChange(trimmed);
+        onAttachmentsChange(currentAttachments);
+        composerError = err instanceof Error ? err.message : String(err);
+      }
     } finally {
       sending = false;
     }
