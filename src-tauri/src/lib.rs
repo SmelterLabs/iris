@@ -5,7 +5,8 @@ pub mod secrets;
 pub mod switcher;
 
 use config::{
-    default_config_path, load_or_init_config, save_config, IrisConfig, ProjectConfig, UiPreferences,
+    default_config_path, load_or_init_config, save_config, IrisConfig, NewSessionDefaults,
+    ProjectConfig, UiPreferences,
 };
 use deploy::{DeployActionResult, DeployManager, DeployStatus};
 use gateway::{
@@ -98,12 +99,29 @@ fn save_ui_preferences(
     ui: UiPreferences,
 ) -> Result<UiPreferences, String> {
     let mut cfg = state.snapshot_config()?;
+    let ui = ui.carrying_over(&cfg.ui);
     cfg.ui = ui.clone();
     save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
     if let Ok(mut guard) = state.config.write() {
         *guard = cfg;
     }
     Ok(ui)
+}
+
+/// Save only the new-session defaults, leaving every other setting as it is on record.
+#[tauri::command]
+fn save_new_session_defaults(
+    state: State<'_, AppState>,
+    defaults: NewSessionDefaults,
+) -> Result<NewSessionDefaults, String> {
+    let mut cfg = state.snapshot_config()?;
+    let defaults = defaults.normalized();
+    cfg.ui.new_session_defaults = Some(defaults.clone());
+    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.config.write() {
+        *guard = cfg;
+    }
+    Ok(defaults)
 }
 
 #[tauri::command]
@@ -734,6 +752,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
+            save_new_session_defaults,
             add_project,
             remove_project,
             set_host_secret,
