@@ -101,6 +101,12 @@
   let modelTriggerEl = $state<HTMLButtonElement | null>(null);
 
   let sending = $state(false);
+  let pendingSend = $state<{
+    sessionKey: string;
+    text: string;
+    attachments: ChatAttachment[];
+  } | null>(null);
+  let manualRefreshTick = $state(0);
   let steering = $state(false);
   let stopping = $state(false);
   let approving = $state(false);
@@ -147,6 +153,7 @@
     const aid = session.agentId;
     const sid = session.id;
     const _ver = historyVersion;
+    const _manual = manualRefreshTick;
     let cancelled = false;
     loadingHistory = true;
     historyError = null;
@@ -240,6 +247,42 @@
     }
     if (content == null) return { text: '', images: [] };
     return { text: JSON.stringify(content, null, 2), images: [] };
+  }
+
+  function formatToolResult(raw: string): { meta: string | null; body: string } {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+      return { meta: null, body: raw };
+    }
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { meta: null, body: raw };
+      }
+      const metaParts: string[] = [];
+      if (typeof parsed.exit_code === 'number') {
+        metaParts.push(`exit ${parsed.exit_code}`);
+      }
+      if (typeof parsed.cwd === 'string' && parsed.cwd) {
+        metaParts.push(parsed.cwd);
+      }
+      const sections: string[] = [];
+      for (const key of ['output', 'stdout', 'stderr', 'error', 'result', 'content'] as const) {
+        const val = parsed[key];
+        if (typeof val === 'string' && val.length > 0) {
+          sections.push(key === 'error' || key === 'stderr' ? `[${key}]\n${val}` : val);
+        }
+      }
+      if (sections.length > 0) {
+        return {
+          meta: metaParts.length > 0 ? metaParts.join(' · ') : null,
+          body: sections.join('\n\n'),
+        };
+      }
+      return { meta: metaParts.length > 0 ? metaParts.join(' · ') : null, body: JSON.stringify(parsed, null, 2) };
+    } catch {
+      return { meta: null, body: raw };
+    }
   }
 
   const displayUsage = $derived(activeRun?.usage ?? lastUsage);
@@ -407,10 +450,16 @@
     const originKey = `${session.agentId}:${session.id}`;
     sending = true;
     const currentAttachments = [...attachments];
+    pendingSend = {
+      sessionKey: originKey,
+      text: trimmed,
+      attachments: currentAttachments,
+    };
     try {
       onDraftChange('');
       onAttachmentsChange([]);
       pinnedToBottom = true;
+      void tick().then(() => scrollToBottom(true));
       await onSend(trimmed, currentAttachments);
     } catch (err) {
       // Only restore draft/error if the user is still viewing the same session
@@ -420,6 +469,9 @@
         composerError = err instanceof Error ? err.message : String(err);
       }
     } finally {
+      if (pendingSend?.sessionKey === originKey) {
+        pendingSend = null;
+      }
       sending = false;
     }
   }
@@ -605,6 +657,17 @@
       <button
         type="button"
         class="iris-control px-2.5 py-1 text-[11px]"
+        disabled={loadingHistory}
+        onclick={() => {
+          manualRefreshTick += 1;
+        }}
+        title="Reload session transcript"
+      >
+        {loadingHistory ? 'Refreshing…' : 'Refresh'}
+      </button>
+      <button
+        type="button"
+        class="iris-control px-2.5 py-1 text-[11px]"
         onclick={() => void onForkSession()}
         title="Fork session (/fork)"
       >
@@ -635,7 +698,7 @@
       <div class="iris-tint-err mx-auto max-w-3xl rounded-xl p-3 text-xs">
         Failed to load messages: {historyError}
       </div>
-    {:else if messages.length === 0 && !activeRun}
+    {:else if messages.length === 0 && !activeRun && !(pendingSend && pendingSend.sessionKey === `${session.agentId}:${session.id}`)}
       <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
         <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
         <p class="mt-1.5 leading-relaxed iris-dim">
@@ -650,11 +713,15 @@
           {@const reasoning = msg.reasoning || msg.reasoning_content}
 
           {#if role === 'tool'}
+            {@const formattedTool = formatToolResult(parts.text)}
             <details class="iris-card-subtle px-3 py-1.5 text-xs iris-muted">
               <summary class="cursor-pointer select-none font-mono text-[11px] iris-dim hover:opacity-100">
                 Tool result · <span class="iris-text">{msg.tool_name ?? 'tool'}</span>
+                {#if formattedTool.meta}
+                  <span class="ml-1.5 text-[10px] opacity-75">({formattedTool.meta})</span>
+                {/if}
               </summary>
-              <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] iris-text">{parts.text}</pre>
+              <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] iris-text">{formattedTool.body}</pre>
             </details>
           {:else if role === 'user'}
             <div class="iris-card-user ml-10 px-4 py-3 text-[13px] iris-ink">
@@ -735,6 +802,42 @@
             </div>
           {/if}
         {/each}
+
+        <!-- Optimistic Pending Send (visible immediately while POST /v1/runs is in flight) -->
+        {#if !activeRun && pendingSend && pendingSend.sessionKey === `${session.agentId}:${session.id}`}
+          <div class="iris-card-user ml-10 px-4 py-3 text-[13px] iris-ink">
+            <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
+              You
+            </div>
+            {#if pendingSend.attachments.length > 0}
+              <div class="mb-2 flex flex-wrap gap-2">
+                {#each pendingSend.attachments as att (att.id)}
+                  {#if att.kind === 'image'}
+                    <img
+                      src={att.data}
+                      alt={att.name}
+                      class="max-h-36 rounded-lg object-contain"
+                      style="border: 1px solid var(--glass-hairline-strong);"
+                    />
+                  {:else}
+                    <span class="iris-pill px-2 py-0.5 font-mono text-[10.5px]">
+                      📄 {att.name}
+                    </span>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+            {#if pendingSend.text}
+              <div class="whitespace-pre-wrap break-words leading-relaxed">{pendingSend.text}</div>
+            {/if}
+          </div>
+          <div class="iris-card-streaming mr-6 px-4 py-3 text-[13px] iris-text">
+            <div class="flex items-center gap-2 text-xs iris-muted">
+              <span class="iris-dot-accent h-1.5 w-1.5 animate-pulse rounded-full"></span>
+              <span>Sending to gateway… (if another turn is finishing on this host, admission may take a moment)</span>
+            </div>
+          </div>
+        {/if}
 
         <!-- Live Durable Run Overlay (survives session switches!) -->
         {#if activeRun}

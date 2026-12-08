@@ -243,9 +243,24 @@
         getHostsHealth(),
         listAllSessions({ limit: 100 }),
       ]);
+      const prevSelected = selectedSession;
+      const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
       sessions = sessRes.sessions;
       fetchErrors = sessRes.errors;
+      if (prevSelected && prevKey && !activeRuns[prevKey]) {
+        const nextSelected = sessRes.sessions.find((s) => sessionKey(s) === prevKey);
+        if (
+          nextSelected &&
+          (nextSelected.updatedAt > prevSelected.updatedAt ||
+            nextSelected.messageCount > prevSelected.messageCount)
+        ) {
+          historyVersions = {
+            ...historyVersions,
+            [prevKey]: (historyVersions[prevKey] ?? 0) + 1,
+          };
+        }
+      }
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     } finally {
