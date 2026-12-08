@@ -4,6 +4,7 @@ import {
   filterSessions,
   formatModelBadge,
   formatRelativeTime,
+  isWritableApiSession,
   organizeSessions,
 } from './sessions';
 import type { SessionSummary } from './types';
@@ -134,5 +135,10 @@ describe('filterSessions and formatting helpers', () => {
     expect(formatModelBadge('anthropic/claude-opus-5-5[1m]')).toBe('claude-opus-5-5');
     expect(formatModelBadge('google/gemini-4-neon')).toBe('gemini-4-neon');
     expect(formatModelBadge(null)).toBeNull();
+
+    expect(isWritableApiSession({ source: 'api_server' })).toBe(true);
+    expect(isWritableApiSession({ source: 'bot_room' })).toBe(true);
+    expect(isWritableApiSession({ source: 'local' })).toBe(false);
+    expect(isWritableApiSession({ source: 'telegram' })).toBe(false);
   });
 });

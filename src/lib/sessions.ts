@@ -50,6 +50,16 @@ export function isAutomatedSession(session: SessionSummary): boolean {
   return false;
 }
 
+/**
+ * Hermes `:8642` `/v1/runs` only admits turns to sessions owned by `api_server` or `bot_room`.
+ * Sessions created on other surfaces (`local`, `cli`, `telegram`, `discord`, etc.) must be
+ * forked into an `api_server` branch before sending new turns.
+ */
+export function isWritableApiSession(session: Pick<SessionSummary, 'source'>): boolean {
+  const src = (session.source ?? '').trim().toLowerCase();
+  return src === '' || src === 'api_server' || src === 'bot_room';
+}
+
 export function filterSessions(
   sessions: SessionSummary[],
   opts: SessionFilterOptions,
