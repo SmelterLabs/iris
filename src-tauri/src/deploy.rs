@@ -16,7 +16,9 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
 /// Default overall time allowed for a local gateway restart, measured from the click
 /// until `/health` answers healthy again. Stopping the old gateway, the restart command
@@ -1402,18 +1404,50 @@ fn spawn_gateway_restart_command(
     Ok(state)
 }
 
+#[cfg(windows)]
+fn spawn_windows_detached_powershell(ps_cmd: &str) -> Result<(), String> {
+    // Win32 forbids combining CREATE_NO_WINDOW with DETACHED_PROCESS.
+    // Try breaking away from any parent job object first so the helper survives
+    // parent exit, falling back to CREATE_NEW_PROCESS_GROUP if breakaway is denied.
+    let args = [
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        ps_cmd,
+    ];
+    let try_spawn = |flags: u32| {
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(flags);
+        cmd.spawn()
+    };
+
+    try_spawn(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+        .or_else(|_| try_spawn(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP))
+        .map(|_| ())
+        .map_err(|e| format!("Failed spawning relaunch helper: {e}"))
+}
+
 fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<(), String> {
     #[cfg(windows)]
     {
         let exe_escaped = exe_path.display().to_string().replace('\'', "''");
+        let work_dir_arg = exe_path
+            .parent()
+            .map(|p| {
+                let escaped = p.display().to_string().replace('\'', "''");
+                format!(" -WorkingDirectory '{escaped}'")
+            })
+            .unwrap_or_default();
         let ps_cmd = format!(
-            "Start-Sleep -Milliseconds 900; Start-Process -FilePath '{exe_escaped}'"
+            "Start-Sleep -Milliseconds 900; Start-Process -FilePath '{exe_escaped}'{work_dir_arg}"
         );
-        let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
-        cmd.spawn()
-            .map_err(|e| format!("Failed spawning relaunch helper: {e}"))?;
+        spawn_windows_detached_powershell(&ps_cmd)?;
     }
 
     #[cfg(not(windows))]
@@ -1421,6 +1455,9 @@ fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<
         let exe_str = exe_path.display().to_string();
         Command::new("sh")
             .args(["-c", "sleep 0.9 && exec \"$1\"", "iris-relaunch", &exe_str])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Failed spawning relaunch helper: {e}"))?;
     }
@@ -2281,5 +2318,24 @@ mod tests {
         // Inside the 2-second guard band the binary does not count as newer.
         let mtime = fs::metadata(&bin).unwrap().modified().unwrap();
         assert!(!is_release_binary_newer(repo, mtime));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_detached_relaunch_helper_executes_cleanly() {
+        let dir = tempdir().expect("tempdir");
+        let marker = dir.path().join("relaunch-marker.txt");
+        let escaped = marker.display().to_string().replace('\'', "''");
+        let ps_cmd = format!("Set-Content -LiteralPath '{escaped}' -Value 'ok' -NoNewline");
+        spawn_windows_detached_powershell(&ps_cmd).expect("helper should spawn");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !marker.is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            fs::read_to_string(&marker).expect("marker written"),
+            "ok"
+        );
     }
 }
