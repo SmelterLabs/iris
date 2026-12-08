@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyProjectOrder,
   collectUniqueProjects,
   filterSessions,
   formatModelBadge,
   formatRelativeTime,
   isWritableApiSession,
+  moveItem,
   organizeSessions,
+  reorderProjectKeys,
 } from './sessions';
 import type { SessionSummary } from './types';
 
@@ -141,5 +144,97 @@ describe('filterSessions and formatting helpers', () => {
     expect(isWritableApiSession({ source: 'bot_room' })).toBe(true);
     expect(isWritableApiSession({ source: 'local' })).toBe(false);
     expect(isWritableApiSession({ source: 'telegram' })).toBe(false);
+  });
+});
+
+describe('custom project order', () => {
+  // Automatic order as produced by organizeSessions, with the fixed Unassigned group last.
+  const auto = ['gamma', 'alpha', 'beta', 'unassigned'].map((key) => ({ key }));
+  const keys = (groups: { key: string }[]) => groups.map((g) => g.key);
+
+  it('applies the saved order to project groups', () => {
+    expect(keys(applyProjectOrder(auto, ['beta', 'gamma', 'alpha']))).toEqual([
+      'beta',
+      'gamma',
+      'alpha',
+      'unassigned',
+    ]);
+  });
+
+  it('appends projects missing from the saved order in automatic order', () => {
+    expect(keys(applyProjectOrder(auto, ['beta']))).toEqual([
+      'beta',
+      'gamma',
+      'alpha',
+      'unassigned',
+    ]);
+  });
+
+  it('ignores stale and duplicate saved keys without creating empty groups', () => {
+    const result = applyProjectOrder(auto, ['removed-project', 'alpha', 'alpha', 'gone']);
+    expect(keys(result)).toEqual(['alpha', 'gamma', 'beta', 'unassigned']);
+    expect(result).toHaveLength(auto.length);
+  });
+
+  it('keeps the Unassigned group in its fixed position even if it is in the saved list', () => {
+    expect(keys(applyProjectOrder(auto, ['unassigned', 'beta']))).toEqual([
+      'beta',
+      'gamma',
+      'alpha',
+      'unassigned',
+    ]);
+  });
+
+  it('returns the automatic order when the saved order is reset to empty', () => {
+    expect(applyProjectOrder(auto, [])).toBe(auto);
+  });
+
+  it('keeps sessions inside a moved group in their existing order', () => {
+    const now = 1_700_500_000;
+    const groups = organizeSessions(
+      [
+        makeSession({ id: 'a1', projectName: 'Alpha', updatedAt: now - 10 }),
+        makeSession({ id: 'a2', projectName: 'Alpha', updatedAt: now - 20 }),
+        makeSession({ id: 'b1', projectName: 'Beta', updatedAt: now - 5 }),
+      ],
+      { groupBy: 'project', orderBy: 'updated', direction: 'desc', nowSec: now },
+    );
+    expect(groups.map((g) => g.label)).toEqual(['Beta', 'Alpha']);
+    const reordered = applyProjectOrder(groups, ['alpha', 'beta']);
+    expect(reordered.map((g) => g.label)).toEqual(['Alpha', 'Beta']);
+    expect(reordered[0].sessions.map((s) => s.id)).toEqual(['a1', 'a2']);
+  });
+
+  it('moves a key up and down and clamps at the boundaries', () => {
+    const list = ['a', 'b', 'c'];
+    expect(moveItem(list, 1, 0)).toEqual(['b', 'a', 'c']);
+    expect(moveItem(list, 1, 2)).toEqual(['a', 'c', 'b']);
+    expect(moveItem(list, 0, -1)).toEqual(['a', 'b', 'c']);
+    expect(moveItem(list, 2, 3)).toEqual(['a', 'b', 'c']);
+    expect(moveItem(list, 5, 0)).toEqual(['a', 'b', 'c']);
+    expect(list).toEqual(['a', 'b', 'c']);
+  });
+
+  it('builds the saved order from the visible order after a move', () => {
+    expect(reorderProjectKeys([], ['a', 'b', 'c'], 'c', 0)).toEqual(['c', 'a', 'b']);
+    expect(reorderProjectKeys(['c', 'a', 'b'], ['c', 'a', 'b'], 'c', 1)).toEqual(['a', 'c', 'b']);
+    // Boundary moves leave the order unchanged.
+    expect(reorderProjectKeys([], ['a', 'b', 'c'], 'a', -1)).toEqual(['a', 'b', 'c']);
+    expect(reorderProjectKeys([], ['a', 'b', 'c'], 'c', 3)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('keeps saved keys that are not currently visible next to their saved neighbour', () => {
+    // 'b' is saved but has no visible group right now; 'd' is a new project.
+    expect(reorderProjectKeys(['a', 'b', 'c'], ['a', 'c', 'd'], 'd', 0)).toEqual([
+      'd',
+      'a',
+      'b',
+      'c',
+    ]);
+    expect(reorderProjectKeys(['b', 'a'], ['a', 'c'], 'c', 0)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('leaves the saved order alone when the moved key is not visible', () => {
+    expect(reorderProjectKeys(['a', 'b'], ['a', 'b'], 'missing', 0)).toEqual(['a', 'b']);
   });
 });

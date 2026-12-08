@@ -1,9 +1,13 @@
 <script lang="ts">
+  import { onDestroy, tick } from 'svelte';
   import {
+    applyProjectOrder,
     filterSessions,
     formatModelBadge,
     formatRelativeTime,
+    isReorderableProjectKey,
     organizeSessions,
+    reorderProjectKeys,
   } from '../sessions';
   import type {
     AgentConfig,
@@ -30,6 +34,7 @@
     orderBy: OrderByDial;
     orderDirection: OrderDirection;
     density: SessionDensity;
+    projectOrder: string[];
     searchInput?: HTMLInputElement | null;
     onSelectSession: (session: SessionSummary) => void;
     onNewSession: (preset?: { agentId?: string; projectPath?: string }) => void;
@@ -42,6 +47,7 @@
       orderDirection: OrderDirection;
       density: SessionDensity;
     }) => void;
+    onProjectOrderChange: (order: string[]) => void;
     onPinToggle: (session: SessionSummary) => Promise<void>;
     onRename: (session: SessionSummary, title: string) => Promise<void>;
     onFork: (session: SessionSummary) => Promise<void>;
@@ -62,6 +68,7 @@
     orderBy,
     orderDirection,
     density,
+    projectOrder,
     searchInput = $bindable(null),
     onSelectSession,
     onNewSession,
@@ -69,6 +76,7 @@
     onRefresh,
     onHostFilterChange,
     onDialsChange,
+    onProjectOrderChange,
     onPinToggle,
     onRename,
     onFork,
@@ -129,7 +137,20 @@
     filtered.filter((s) => !activeKeys.has(sessionKey(s)) && !pinnedKeys.has(sessionKey(s))),
   );
 
-  const groups = $derived.by(() => {
+  // Project groups can be reordered only on the full, unfiltered project view: a search
+  // or agent filter shows a partial list, so a drag there would save a misleading order.
+  const reorderEnabled = $derived(groupBy === 'project' && !search.trim() && !agentFilter);
+
+  const groups = $derived(
+    groupBy === 'project' ? applyProjectOrder(automaticGroups(), projectOrder) : automaticGroups(),
+  );
+
+  // Keys of the project groups that can be moved, in displayed order (excludes Unassigned).
+  const reorderableKeys = $derived(
+    reorderEnabled ? groups.map((g) => g.key).filter(isReorderableProjectKey) : [],
+  );
+
+  function automaticGroups() {
     const base = organizeSessions(remainingSessions, {
       groupBy,
       orderBy,
@@ -157,7 +178,190 @@
       }
     }
     return base;
-  });
+  }
+
+  // ---- Drag-to-reorder project groups (pointer events; no HTML5 drag and drop) ----
+
+  const DRAG_THRESHOLD_PX = 5;
+  const AUTOSCROLL_EDGE_PX = 44;
+  const AUTOSCROLL_MAX_STEP_PX = 16;
+
+  let scrollEl: HTMLDivElement | null = null;
+  // `slot` is the insertion position among reorderableKeys (0 = before the first group,
+  // reorderableKeys.length = after the last one).
+  let drag = $state<{ key: string; slot: number } | null>(null);
+  let reorderAnnouncement = $state('');
+  let endActiveDrag: (() => void) | null = null;
+
+  function commitMove(key: string, label: string, toIndex: number): boolean {
+    const keys = reorderableKeys;
+    const from = keys.indexOf(key);
+    if (from < 0 || toIndex < 0 || toIndex >= keys.length || toIndex === from) return false;
+    onProjectOrderChange(reorderProjectKeys(projectOrder, keys, key, toIndex));
+    reorderAnnouncement = `${label} moved to position ${toIndex + 1} of ${keys.length}.`;
+    return true;
+  }
+
+  function resetProjectOrder() {
+    onProjectOrderChange([]);
+    reorderAnnouncement = 'Project order reset to automatic.';
+  }
+
+  // Swallow the click that follows a drag so the header does not expand or collapse.
+  function swallowClickUntilRelease(alreadyReleased: boolean) {
+    const swallow = (ev: MouseEvent) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    };
+    window.addEventListener('click', swallow, true);
+    const stop = () => {
+      window.removeEventListener('pointerup', stop, true);
+      window.removeEventListener('pointercancel', stop, true);
+      // The click (if any) is dispatched right after pointerup, before this timer runs.
+      setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+    };
+    if (alreadyReleased) {
+      stop();
+    } else {
+      window.addEventListener('pointerup', stop, true);
+      window.addEventListener('pointercancel', stop, true);
+    }
+  }
+
+  function handleHeaderPointerDown(e: PointerEvent, key: string, label: string) {
+    if (!reorderEnabled || e.button !== 0 || !isReorderableProjectKey(key)) return;
+    if ((e.target as HTMLElement).closest('[data-no-drag]')) return;
+
+    endActiveDrag?.();
+
+    const headerEl = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let pointerY = startY;
+    let active = false;
+    let frame = 0;
+
+    const updateSlot = () => {
+      if (!scrollEl || !drag) return;
+      let slot = 0;
+      for (const el of scrollEl.querySelectorAll<HTMLElement>('[data-reorder-group]')) {
+        const rect = el.getBoundingClientRect();
+        if (pointerY > rect.top + rect.height / 2) slot += 1;
+      }
+      if (slot !== drag.slot) drag = { key, slot };
+    };
+
+    // Runs only while the pointer sits in an edge zone and the list can still scroll.
+    const autoScroll = () => {
+      frame = 0;
+      if (!active || !scrollEl) return;
+      const rect = scrollEl.getBoundingClientRect();
+      const over = Math.max(
+        rect.top + AUTOSCROLL_EDGE_PX - pointerY,
+        pointerY - (rect.bottom - AUTOSCROLL_EDGE_PX),
+      );
+      if (over <= 0) return;
+      const step = Math.min(AUTOSCROLL_MAX_STEP_PX, 2 + over / 3);
+      const before = scrollEl.scrollTop;
+      scrollEl.scrollTop += pointerY < rect.top + AUTOSCROLL_EDGE_PX ? -step : step;
+      if (scrollEl.scrollTop === before) return;
+      updateSlot();
+      frame = requestAnimationFrame(autoScroll);
+    };
+
+    const stopListening = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      window.removeEventListener('keydown', onKeydown, true);
+      window.removeEventListener('blur', onCancel);
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      if (active) {
+        document.body.style.cursor = '';
+        if (headerEl.hasPointerCapture(pointerId)) headerEl.releasePointerCapture(pointerId);
+      }
+      endActiveDrag = null;
+    };
+
+    const finish = (commit: boolean, released: boolean) => {
+      const finished = drag;
+      const wasActive = active;
+      stopListening();
+      active = false;
+      drag = null;
+      if (!wasActive) return;
+      swallowClickUntilRelease(released);
+      if (commit && finished) {
+        const from = reorderableKeys.indexOf(key);
+        commitMove(key, label, finished.slot > from ? finished.slot - 1 : finished.slot);
+      }
+    };
+
+    function onMove(ev: PointerEvent) {
+      if (ev.pointerId !== pointerId) return;
+      pointerY = ev.clientY;
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+        active = true;
+        drag = { key, slot: reorderableKeys.indexOf(key) };
+        document.body.style.cursor = 'grabbing';
+        // Keep receiving moves and the release even when the pointer leaves the window.
+        headerEl.setPointerCapture(pointerId);
+      }
+      ev.preventDefault();
+      updateSlot();
+      if (!frame) frame = requestAnimationFrame(autoScroll);
+    }
+    function onUp(ev: PointerEvent) {
+      if (ev.pointerId === pointerId) finish(true, true);
+    }
+    function onCancel() {
+      finish(false, true);
+    }
+    function onKeydown(ev: KeyboardEvent) {
+      if (ev.key !== 'Escape') return;
+      if (active) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      finish(false, false);
+    }
+
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('keydown', onKeydown, true);
+    window.addEventListener('blur', onCancel);
+    endActiveDrag = () => finish(false, true);
+  }
+
+  async function handleHeaderKeydown(e: KeyboardEvent, key: string, label: string) {
+    if (!reorderEnabled || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    if (!isReorderableProjectKey(key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const from = reorderableKeys.indexOf(key);
+    const to = from + (e.key === 'ArrowUp' ? -1 : 1);
+    if (!commitMove(key, label, to)) {
+      reorderAnnouncement = `${label} is already ${e.key === 'ArrowUp' ? 'first' : 'last'}.`;
+      return;
+    }
+    // Moving the group's DOM node can drop focus; put it back on the same header.
+    await tick();
+    for (const el of scrollEl?.querySelectorAll<HTMLElement>('[data-reorder-toggle]') ?? []) {
+      if (el.dataset.reorderToggle === key) {
+        el.focus();
+        el.scrollIntoView({ block: 'nearest' });
+        break;
+      }
+    }
+  }
+
+  onDestroy(() => endActiveDrag?.());
 
   function sessionKey(s: SessionSummary): string {
     return `${s.agentId}:${s.id}`;

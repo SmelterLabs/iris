@@ -75,6 +75,7 @@
   let orderBy = $state<OrderByDial>('updated');
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');
+  let projectOrder = $state<string[]>([]);
 
   // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
   // never drops active streams, tool approvals, drafts, or attachments.
@@ -345,6 +346,7 @@
       orderBy = data.config.ui.orderBy;
       orderDirection = data.config.ui.orderDirection;
       density = data.config.ui.density;
+      projectOrder = data.config.ui.projectOrder ?? [];
       await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -398,7 +400,16 @@
     orderDirection = next.orderDirection;
     density = next.density;
     try {
-      await saveUiPreferences(next);
+      await saveUiPreferences({ ...next, projectOrder });
+    } catch {
+      // Non-fatal UI pref write error
+    }
+  }
+
+  async function handleProjectOrderChange(next: string[]) {
+    projectOrder = next;
+    try {
+      await saveUiPreferences({ groupBy, orderBy, orderDirection, density, projectOrder: next });
     } catch {
       // Non-fatal UI pref write error
     }
@@ -703,6 +714,7 @@
         {orderBy}
         {orderDirection}
         {density}
+        {projectOrder}
         bind:searchInput
         onSelectSession={(s) => {
           selectedSessionKey = sessionKey(s);
@@ -716,6 +728,7 @@
         onRefresh={refreshAll}
         onHostFilterChange={(id) => (hostFilter = id)}
         onDialsChange={handleDialsChange}
+        onProjectOrderChange={handleProjectOrderChange}
         onPinToggle={handlePinToggle}
         onRename={handleRename}
         onFork={handleFork}

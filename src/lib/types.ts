@@ -32,6 +32,8 @@ export interface UiPreferences {
   orderBy: OrderByDial;
   orderDirection: OrderDirection;
   density: SessionDensity;
+  /** Custom order of project group keys; empty means automatic order. */
+  projectOrder: string[];
 }
 
 export interface AccountSwitcherConfig {
