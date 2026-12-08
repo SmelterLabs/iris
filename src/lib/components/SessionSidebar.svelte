@@ -1,6 +1,5 @@
 <script lang="ts">
   import {
-    collectUniqueProjects,
     filterSessions,
     formatModelBadge,
     formatRelativeTime,
@@ -31,7 +30,7 @@
     density: SessionDensity;
     searchInput?: HTMLInputElement | null;
     onSelectSession: (session: SessionSummary) => void;
-    onNewSession: () => void;
+    onNewSession: (preset?: { agentId?: string; projectPath?: string }) => void;
     onRefresh: () => void;
     onHostFilterChange: (hostId: string | null) => void;
     onDialsChange: (next: {
@@ -72,14 +71,16 @@
     onDelete,
   }: Props = $props();
 
+  const GROUP_PREVIEW_LIMIT = 6;
+
   let agentFilter = $state<string | null>(null);
-  let projectFilter = $state<string | null>(null);
   let search = $state('');
-  let pinnedOnly = $state(false);
   let showArchived = $state(false);
   let hideAutomated = $state(true);
+  let viewMenuOpen = $state(false);
 
   let collapsedGroups = $state<Record<string, boolean>>({});
+  let expandedGroups = $state<Record<string, boolean>>({});
   let renamingKey = $state<string | null>(null);
   let renameDraft = $state('');
   let busyKey = $state<string | null>(null);
@@ -89,73 +90,69 @@
     hostFilter ? agents.filter((a) => a.hostId === hostFilter) : agents,
   );
 
-  const uniqueProjects = $derived(collectUniqueProjects(sessions));
-
   const filtered = $derived(
     filterSessions(sessions, {
       hostId: hostFilter,
       agentId: agentFilter,
-      projectName: projectFilter,
       search,
-      pinnedOnly,
       showArchived,
       hideAutomated,
     }),
   );
 
+  // Zone 1: Active / Needs Attention (running or waiting for approval) — always floats to top
+  const activeSessions = $derived(
+    filtered.filter((s) => s.status === 'needs_approval' || s.status === 'running'),
+  );
+  const activeKeys = $derived(new Set(activeSessions.map((s) => sessionKey(s))));
+
+  // Zone 2: Pinned — always visible together at the top, never buried in folders
+  const pinnedSessions = $derived(
+    filtered.filter((s) => s.pinned && !activeKeys.has(sessionKey(s))),
+  );
+  const pinnedKeys = $derived(new Set(pinnedSessions.map((s) => sessionKey(s))));
+
+  // Zone 3: Workspace groups (everything not already surfaced in Active or Pinned)
+  const remainingSessions = $derived(
+    filtered.filter((s) => !activeKeys.has(sessionKey(s)) && !pinnedKeys.has(sessionKey(s))),
+  );
+
   const groups = $derived(
-    organizeSessions(filtered, {
+    organizeSessions(remainingSessions, {
       groupBy,
       orderBy,
       direction: orderDirection,
     }),
   );
 
-  const hasActiveFilters = $derived(
-    Boolean(hostFilter || agentFilter || projectFilter || search.trim() || pinnedOnly || showArchived),
+  const hasCustomView = $derived(
+    Boolean(hostFilter || showArchived || !hideAutomated || groupBy !== 'project' || orderBy !== 'updated' || orderDirection !== 'desc'),
   );
 
   function sessionKey(s: SessionSummary): string {
     return `${s.agentId}:${s.id}`;
   }
 
-  function clearFilters() {
-    onHostFilterChange(null);
-    agentFilter = null;
-    projectFilter = null;
-    search = '';
-    pinnedOnly = false;
-    showArchived = false;
-  }
-
-  function updateGroupBy(val: GroupByDial) {
-    onDialsChange({ groupBy: val, orderBy, orderDirection, density });
-  }
-
-  function updateOrderBy(val: OrderByDial) {
-    onDialsChange({ groupBy, orderBy: val, orderDirection, density });
-  }
-
-  function toggleDirection() {
+  function updateView(partial: Partial<{
+    groupBy: GroupByDial;
+    orderBy: OrderByDial;
+    orderDirection: OrderDirection;
+    density: SessionDensity;
+  }>) {
     onDialsChange({
-      groupBy,
-      orderBy,
-      orderDirection: orderDirection === 'desc' ? 'asc' : 'desc',
-      density,
-    });
-  }
-
-  function toggleDensity() {
-    onDialsChange({
-      groupBy,
-      orderBy,
-      orderDirection,
-      density: density === 'comfortable' ? 'compact' : 'comfortable',
+      groupBy: partial.groupBy ?? groupBy,
+      orderBy: partial.orderBy ?? orderBy,
+      orderDirection: partial.orderDirection ?? orderDirection,
+      density: partial.density ?? density,
     });
   }
 
   function toggleGroup(key: string) {
     collapsedGroups = { ...collapsedGroups, [key]: !collapsedGroups[key] };
+  }
+
+  function expandGroupAll(key: string) {
+    expandedGroups = { ...expandedGroups, [key]: !expandedGroups[key] };
   }
 
   function beginRename(session: SessionSummary) {
@@ -188,6 +185,7 @@
 
   function openContextMenu(e: MouseEvent, session: SessionSummary) {
     e.preventDefault();
+    viewMenuOpen = false;
     contextMenu = {
       x: Math.min(e.clientX, window.innerWidth - 170),
       y: Math.min(e.clientY, window.innerHeight - 190),
@@ -198,7 +196,7 @@
   function statusDotClass(status: SessionSummary['status']): string {
     switch (status) {
       case 'needs_approval':
-        return 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]';
+        return 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]';
       case 'running':
         return 'bg-indigo-400 animate-pulse';
       case 'error':
@@ -206,265 +204,411 @@
       case 'archived':
         return 'bg-zinc-600';
       default:
-        return 'bg-zinc-600/70';
+        return 'bg-zinc-600/60';
     }
+  }
+
+  function quickNewForGroup(groupKey: string, sample: SessionSummary | undefined) {
+    if (groupBy === 'agent' && sample) {
+      onNewSession({ agentId: sample.agentId });
+    } else if (groupBy === 'project' && sample?.cwd) {
+      onNewSession({ projectPath: sample.cwd, agentId: agentFilter ?? undefined });
+    } else {
+      onNewSession({ agentId: agentFilter ?? undefined });
+    }
+  }
+
+  function visibleSlice(groupKey: string, list: SessionSummary[]): SessionSummary[] {
+    if (search.trim() || groupBy === 'none' || expandedGroups[groupKey]) {
+      return list;
+    }
+    return list.slice(0, GROUP_PREVIEW_LIMIT);
   }
 </script>
 
-<svelte:window onclick={() => (contextMenu = null)} />
+<svelte:window
+  onclick={() => {
+    contextMenu = null;
+    viewMenuOpen = false;
+  }}
+/>
 
-<aside class="flex w-[340px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950">
-  <!-- Top Controls: Header + Search + Scope Filters + Two Dials -->
-  <div class="space-y-2 border-b border-zinc-800/80 p-2.5">
-    <div class="flex items-center justify-between gap-2">
-      <div class="flex items-center gap-1.5">
-        <span class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-          Sessions
+{#snippet sessionRow(s: SessionSummary, omitGroupMeta: boolean)}
+  {@const key = sessionKey(s)}
+  {@const isSelected = selectedSessionKey === key}
+  {@const modelBadge = formatModelBadge(s.model)}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="group relative cursor-pointer rounded-md px-2 transition {density === 'compact'
+      ? 'py-1'
+      : 'py-1.5'} {isSelected
+      ? 'bg-indigo-500/20 text-zinc-50 ring-1 ring-inset ring-indigo-500/40'
+      : 'text-zinc-300 hover:bg-zinc-900/90 hover:text-zinc-100'} {busyKey === key
+      ? 'opacity-50'
+      : ''}"
+    onclick={() => onSelectSession(s)}
+    oncontextmenu={(e) => openContextMenu(e, s)}
+  >
+    <!-- Line 1: Status dot + Title + Time / Hover actions -->
+    <div class="flex items-center gap-1.5">
+      <span
+        class="h-1.5 w-1.5 shrink-0 rounded-full {statusDotClass(s.status)}"
+        title={s.status}
+      ></span>
+
+      {#if renamingKey === key}
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          autofocus
+          bind:value={renameDraft}
+          class="min-w-0 flex-1 rounded border border-indigo-500 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-100 focus:outline-none"
+          onclick={(e) => e.stopPropagation()}
+          onblur={() => commitRename(s)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') commitRename(s);
+            if (e.key === 'Escape') renamingKey = null;
+          }}
+        />
+      {:else}
+        <span
+          class="min-w-0 flex-1 truncate text-[12.5px] {isSelected ? 'font-medium text-white' : 'text-zinc-200'}"
+          title={s.title}
+        >
+          {s.title}
         </span>
-        <span class="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-          {filtered.length}{#if filtered.length !== sessions.length}/{sessions.length}{/if}
-        </span>
-      </div>
-
-      <div class="flex items-center gap-1">
-        <button
-          class="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-          onclick={toggleDensity}
-          title={density === 'comfortable' ? 'Switch to compact rows' : 'Switch to comfortable rows'}
-        >
-          {density === 'comfortable' ? 'Compact' : 'Airy'}
-        </button>
-        <button
-          class="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-50"
-          onclick={onRefresh}
-          disabled={loading}
-          title="Refresh sessions across all hosts"
-        >
-          {loading ? '…' : '↻'}
-        </button>
-        <button
-          class="rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
-          onclick={onNewSession}
-          title="New session (Ctrl+N)"
-        >
-          + New
-        </button>
-      </div>
-    </div>
-
-    <!-- Search box -->
-    <div class="relative">
-      <input
-        bind:this={searchInput}
-        bind:value={search}
-        type="text"
-        placeholder="Filter title, agent, project, branch… (Ctrl+K)"
-        class="w-full rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 pr-7 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
-      />
-      {#if search}
-        <button
-          class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-xs text-zinc-400 hover:text-zinc-200"
-          onclick={() => (search = '')}
-          title="Clear search"
-        >
-          ×
-        </button>
       {/if}
-    </div>
 
-    <!-- Scope Filter Strip: Host · Agent · Project -->
-    <div class="grid grid-cols-3 gap-1 text-[11px]">
-      <select
-        value={hostFilter ?? ''}
-        onchange={(e) => {
-          const val = (e.currentTarget as HTMLSelectElement).value || null;
-          onHostFilterChange(val);
-          if (val && agentFilter && !agents.some((a) => a.id === agentFilter && a.hostId === val)) {
-            agentFilter = null;
-          }
-        }}
-        class="min-w-0 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-300 focus:border-indigo-500 focus:outline-none"
-        title="Filter by host"
+      <span class="shrink-0 font-mono text-[10px] text-zinc-500 group-hover:hidden">
+        {formatRelativeTime(s.updatedAt)}
+      </span>
+
+      <!-- Hover Quick Actions -->
+      <div
+        class="hidden shrink-0 items-center gap-0.5 group-hover:flex"
+        onclick={(e) => e.stopPropagation()}
       >
-        <option value="">All hosts</option>
-        {#each hosts as h}
-          <option value={h.id}>{h.name}</option>
-        {/each}
-      </select>
-
-      <select
-        value={agentFilter ?? ''}
-        onchange={(e) => (agentFilter = (e.currentTarget as HTMLSelectElement).value || null)}
-        class="min-w-0 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-300 focus:border-indigo-500 focus:outline-none"
-        title="Filter by agent"
-      >
-        <option value="">All agents</option>
-        {#each visibleAgents as a}
-          <option value={a.id}>{a.name}</option>
-        {/each}
-      </select>
-
-      <select
-        value={projectFilter ?? ''}
-        onchange={(e) => (projectFilter = (e.currentTarget as HTMLSelectElement).value || null)}
-        class="min-w-0 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-300 focus:border-indigo-500 focus:outline-none"
-        title="Filter by project"
-      >
-        <option value="">All projects</option>
-        {#each uniqueProjects as p}
-          <option value={p}>{p}</option>
-        {/each}
-      </select>
-    </div>
-
-    <!-- Quick Flag Toggles -->
-    <div class="flex flex-wrap items-center justify-between gap-1 text-[10px]">
-      <div class="flex items-center gap-1">
         <button
-          class="rounded px-1.5 py-0.5 transition {pinnedOnly
-            ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
-            : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'}"
-          onclick={() => (pinnedOnly = !pinnedOnly)}
+          type="button"
+          class="rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-amber-300"
+          title={s.pinned ? 'Unpin' : 'Pin'}
+          onclick={() => runAction(s, () => onPinToggle(s))}
         >
-          Pinned
+          {s.pinned ? '★' : '☆'}
         </button>
         <button
-          class="rounded px-1.5 py-0.5 transition {showArchived
-            ? 'bg-zinc-700 text-zinc-100'
-            : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'}"
-          onclick={() => (showArchived = !showArchived)}
+          type="button"
+          class="rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          title={s.archived ? 'Unarchive' : 'Archive'}
+          onclick={() => runAction(s, () => onArchiveToggle(s))}
         >
-          Archived
+          ▤
         </button>
         <button
-          class="rounded px-1.5 py-0.5 transition {!hideAutomated
-            ? 'bg-zinc-700 text-zinc-100'
-            : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'}"
-          onclick={() => (hideAutomated = !hideAutomated)}
-          title="Toggle cron, oneshot, webhook, and bot-chat sessions"
+          type="button"
+          class="rounded px-1 text-[11px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          title="More actions"
+          onclick={(e) => openContextMenu(e, s)}
         >
-          {hideAutomated ? 'Bots hidden' : 'Showing bots'}
+          ⋯
         </button>
       </div>
-
-      {#if hasActiveFilters}
-        <button
-          class="text-[10px] text-indigo-400 hover:text-indigo-300"
-          onclick={clearFilters}
-        >
-          Reset
-        </button>
-      {/if}
     </div>
 
-    <!-- Quick Presets for Two Dials -->
-    <div class="flex flex-wrap items-center gap-1 pt-0.5 text-[10px]">
-      <button
-        type="button"
-        class="rounded px-1.5 py-0.5 transition {groupBy === 'project' && orderBy === 'updated'
-          ? 'bg-indigo-500/20 text-indigo-300'
-          : 'bg-zinc-900 text-zinc-500 hover:text-zinc-200'}"
-        onclick={() =>
-          onDialsChange({ groupBy: 'project', orderBy: 'updated', orderDirection: 'desc', density })}
-      >
-        By Project
-      </button>
-      <button
-        type="button"
-        class="rounded px-1.5 py-0.5 transition {groupBy === 'agent' && orderBy === 'updated'
-          ? 'bg-indigo-500/20 text-indigo-300'
-          : 'bg-zinc-900 text-zinc-500 hover:text-zinc-200'}"
-        onclick={() =>
-          onDialsChange({ groupBy: 'agent', orderBy: 'updated', orderDirection: 'desc', density })}
-      >
-        By Agent
-      </button>
-      <button
-        type="button"
-        class="rounded px-1.5 py-0.5 transition {groupBy === 'updated' && orderBy === 'updated'
-          ? 'bg-indigo-500/20 text-indigo-300'
-          : 'bg-zinc-900 text-zinc-500 hover:text-zinc-200'}"
-        onclick={() =>
-          onDialsChange({ groupBy: 'updated', orderBy: 'updated', orderDirection: 'desc', density })}
-      >
-        Recent
-      </button>
-      <button
-        type="button"
-        class="rounded px-1.5 py-0.5 transition {groupBy === 'status' && orderBy === 'status'
-          ? 'bg-indigo-500/20 text-indigo-300'
-          : 'bg-zinc-900 text-zinc-500 hover:text-zinc-200'}"
-        onclick={() =>
-          onDialsChange({ groupBy: 'status', orderBy: 'status', orderDirection: 'desc', density })}
-      >
-        Attention
-      </button>
-    </div>
+    <!-- Line 2 (quiet metadata, hidden in compact mode; omits redundant group label) -->
+    {#if density === 'comfortable'}
+      <div class="mt-0.5 flex items-center gap-1.5 truncate pl-3 text-[10.5px] text-zinc-500">
+        {#if !(omitGroupMeta && groupBy === 'agent')}
+          <span class="inline-flex shrink-0 items-center gap-1" style="color: {s.agentColor};">
+            <span class="h-1.5 w-1.5 rounded-full" style="background-color: {s.agentColor};"></span>
+            {s.agentName}
+          </span>
+        {/if}
 
-    <!-- Two Dials: Group By + Order By -->
-    <div class="grid grid-cols-2 gap-1.5 pt-0.5 text-xs">
-      <label class="flex flex-col gap-0.5">
-        <span class="text-[10px] uppercase tracking-wider text-zinc-500">Group by</span>
-        <select
-          value={groupBy}
-          onchange={(e) => updateGroupBy((e.currentTarget as HTMLSelectElement).value as GroupByDial)}
-          class="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 focus:border-indigo-500 focus:outline-none"
-        >
-          <option value="project">Project</option>
-          <option value="agent">Agent</option>
-          <option value="updated">Last Updated</option>
-          <option value="status">Status</option>
-          <option value="none">None (Flat)</option>
-        </select>
-      </label>
+        {#if !(omitGroupMeta && groupBy === 'project') && s.projectName}
+          <span class="truncate text-zinc-400">{s.projectName}</span>
+        {/if}
 
-      <label class="flex flex-col gap-0.5">
-        <span class="text-[10px] uppercase tracking-wider text-zinc-500">Order by</span>
-        <div class="flex gap-1">
-          <select
-            value={orderBy}
-            onchange={(e) => updateOrderBy((e.currentTarget as HTMLSelectElement).value as OrderByDial)}
-            class="min-w-0 flex-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 focus:border-indigo-500 focus:outline-none"
-          >
-            <option value="updated">Updated</option>
-            <option value="created">Created</option>
-            <option value="status">Status</option>
-            <option value="agent">Agent</option>
-            <option value="project">Project</option>
-            <option value="title">Title</option>
-          </select>
+        {#if s.gitBranch}
+          <span class="truncate font-mono text-[10px] text-zinc-500">· {s.gitBranch}</span>
+        {/if}
+
+        {#if modelBadge}
+          <span class="ml-auto shrink-0 truncate font-mono text-[9.5px] text-zinc-500">
+            {modelBadge}
+          </span>
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+<aside class="flex w-[310px] shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950">
+  <!-- Lean 2-Row Top Bar (~76px) -->
+  <div class="relative space-y-2 border-b border-zinc-800/80 p-2.5">
+    <!-- Row 1: Search + View Popover + New -->
+    <div class="flex items-center gap-1.5">
+      <div class="relative min-w-0 flex-1">
+        <input
+          bind:this={searchInput}
+          bind:value={search}
+          type="text"
+          placeholder="Search… (Ctrl+K)"
+          class="w-full rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 pr-6 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+        />
+        {#if search}
           <button
-            class="rounded border border-zinc-800 bg-zinc-900 px-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
-            onclick={toggleDirection}
-            title={orderDirection === 'desc' ? 'Descending (click for ascending)' : 'Ascending (click for descending)'}
+            type="button"
+            class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-xs text-zinc-400 hover:text-zinc-200"
+            onclick={() => (search = '')}
+            title="Clear search"
           >
-            {orderDirection === 'desc' ? '↓' : '↑'}
+            ×
           </button>
-        </div>
-      </label>
+        {/if}
+      </div>
+
+      <!-- Single Linear-style View/Display Popover Trigger -->
+      <button
+        type="button"
+        class="relative shrink-0 rounded-md border px-2 py-1.5 text-xs transition {viewMenuOpen
+          ? 'border-indigo-500/70 bg-indigo-950/50 text-indigo-200'
+          : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'}"
+        onclick={(e) => {
+          e.stopPropagation();
+          viewMenuOpen = !viewMenuOpen;
+        }}
+        title="Group, sort, and filter options"
+      >
+        View
+        {#if hasCustomView}
+          <span class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-indigo-400"></span>
+        {/if}
+      </button>
+
+      <button
+        type="button"
+        class="shrink-0 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+        onclick={() => onNewSession({ agentId: agentFilter ?? undefined })}
+        title="New session (Ctrl+N)"
+      >
+        + New
+      </button>
     </div>
+
+    <!-- Row 2: 1-Click Agent Scope Bar -->
+    <div class="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px] [scrollbar-width:none]">
+      <button
+        type="button"
+        class="shrink-0 rounded-full px-2 py-0.5 transition {agentFilter === null
+          ? 'bg-zinc-800 font-medium text-zinc-100'
+          : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}"
+        onclick={() => (agentFilter = null)}
+      >
+        All
+      </button>
+      {#each visibleAgents as a (a.id)}
+        <button
+          type="button"
+          class="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 transition {agentFilter === a.id
+            ? 'bg-zinc-800 font-medium text-zinc-100 ring-1 ring-zinc-700'
+            : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}"
+          onclick={() => (agentFilter = agentFilter === a.id ? null : a.id)}
+        >
+          <span class="h-1.5 w-1.5 rounded-full" style="background-color: {a.color};"></span>
+          <span>{a.name}</span>
+        </button>
+      {/each}
+    </div>
+
+    <!-- Single Clean View Popover (Group / Sort / Host / Display) -->
+    {#if viewMenuOpen}
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="absolute left-2.5 right-2.5 top-12 z-40 space-y-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs shadow-2xl"
+        onclick={(e) => e.stopPropagation()}
+      >
+        <!-- Group by -->
+        <div class="space-y-1">
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+            Group by
+          </div>
+          <div class="grid grid-cols-4 gap-1">
+            {#each [
+              { id: 'project', label: 'Project' },
+              { id: 'agent', label: 'Agent' },
+              { id: 'updated', label: 'Date' },
+              { id: 'none', label: 'Flat' },
+            ] as opt}
+              <button
+                type="button"
+                class="rounded py-1 text-[11px] transition {groupBy === opt.id
+                  ? 'bg-indigo-600 font-medium text-white'
+                  : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'}"
+                onclick={() => updateView({ groupBy: opt.id as GroupByDial })}
+              >
+                {opt.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <!-- Sort by -->
+        <div class="space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Sort by
+            </span>
+            <button
+              type="button"
+              class="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
+              onclick={() =>
+                updateView({ orderDirection: orderDirection === 'desc' ? 'asc' : 'desc' })}
+            >
+              {orderDirection === 'desc' ? 'Newest / Z→A ↓' : 'Oldest / A→Z ↑'}
+            </button>
+          </div>
+          <div class="grid grid-cols-3 gap-1">
+            {#each [
+              { id: 'updated', label: 'Updated' },
+              { id: 'created', label: 'Created' },
+              { id: 'title', label: 'Title' },
+            ] as opt}
+              <button
+                type="button"
+                class="rounded py-1 text-[11px] transition {orderBy === opt.id
+                  ? 'bg-indigo-600 font-medium text-white'
+                  : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'}"
+                onclick={() => updateView({ orderBy: opt.id as OrderByDial })}
+              >
+                {opt.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <!-- Host scope -->
+        {#if hosts.length > 1}
+          <div class="space-y-1">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Host
+            </div>
+            <div class="flex flex-wrap gap-1">
+              <button
+                type="button"
+                class="rounded px-2 py-0.5 text-[11px] transition {hostFilter === null
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'}"
+                onclick={() => onHostFilterChange(null)}
+              >
+                All
+              </button>
+              {#each hosts as h}
+                <button
+                  type="button"
+                  class="rounded px-2 py-0.5 text-[11px] transition {hostFilter === h.id
+                    ? 'bg-zinc-800 text-zinc-100'
+                    : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'}"
+                  onclick={() => {
+                    onHostFilterChange(hostFilter === h.id ? null : h.id);
+                    if (agentFilter && !agents.some((a) => a.id === agentFilter && a.hostId === h.id)) {
+                      agentFilter = null;
+                    }
+                  }}
+                >
+                  {h.name}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        <!-- Display Toggles -->
+        <div class="space-y-1.5 border-t border-zinc-800/80 pt-2 text-[11px] text-zinc-300">
+          <label class="flex cursor-pointer items-center justify-between">
+            <span>Compact 1-line rows</span>
+            <input
+              type="checkbox"
+              checked={density === 'compact'}
+              onchange={(e) =>
+                updateView({
+                  density: (e.currentTarget as HTMLInputElement).checked
+                    ? 'compact'
+                    : 'comfortable',
+                })}
+              class="accent-indigo-500"
+            />
+          </label>
+          <label class="flex cursor-pointer items-center justify-between">
+            <span>Show archived</span>
+            <input type="checkbox" bind:checked={showArchived} class="accent-indigo-500" />
+          </label>
+          <label class="flex cursor-pointer items-center justify-between">
+            <span>Show bot / cron sessions</span>
+            <input
+              type="checkbox"
+              checked={!hideAutomated}
+              onchange={(e) => (hideAutomated = !(e.currentTarget as HTMLInputElement).checked)}
+              class="accent-indigo-500"
+            />
+          </label>
+        </div>
+
+        <div class="flex items-center justify-between border-t border-zinc-800/80 pt-2">
+          <button
+            type="button"
+            class="text-[11px] text-zinc-400 hover:text-zinc-200"
+            onclick={() => {
+              onRefresh();
+              viewMenuOpen = false;
+            }}
+          >
+            ↻ Refresh all hosts
+          </button>
+          {#if hasCustomView}
+            <button
+              type="button"
+              class="text-[11px] text-indigo-400 hover:text-indigo-300"
+              onclick={() => {
+                onHostFilterChange(null);
+                showArchived = false;
+                hideAutomated = true;
+                updateView({
+                  groupBy: 'project',
+                  orderBy: 'updated',
+                  orderDirection: 'desc',
+                });
+              }}
+            >
+              Reset defaults
+            </button>
+          {/if}
+        </div>
+      </div>
+    {/if}
   </div>
 
-  <!-- Non-blocking Host/Agent Fetch Warnings -->
+  <!-- Non-blocking Unreachable Agent Banner -->
   {#if errors.length > 0}
-    <div class="border-b border-amber-500/30 bg-amber-950/30 px-2.5 py-1.5 text-[11px] text-amber-200/90">
+    <div class="border-b border-amber-500/30 bg-amber-950/30 px-2.5 py-1 text-[11px] text-amber-200/90">
       <div class="flex items-center justify-between gap-2">
         <span class="truncate">
-          {errors.length} agent{errors.length === 1 ? '' : 's'} unreachable ({errors.map((e) => e.agentName).join(', ')})
+          {errors.length} offline ({errors.map((e) => e.agentName).join(', ')})
         </span>
-        <button class="shrink-0 underline hover:text-amber-100" onclick={onRefresh}>
+        <button type="button" class="shrink-0 underline hover:text-amber-100" onclick={onRefresh}>
           Retry
         </button>
       </div>
     </div>
   {/if}
 
-  <!-- Session List -->
+  <!-- 4-Zone Scrollable Session List -->
   <div class="flex-1 overflow-y-auto px-2 py-2">
     {#if loading && sessions.length === 0}
-      <div class="space-y-2 p-1">
-        {#each [1, 2, 3, 4, 5] as _}
-          <div class="h-14 animate-pulse rounded-lg bg-zinc-900/80"></div>
+      <div class="space-y-1.5 p-1">
+        {#each [1, 2, 3, 4, 5, 6] as _}
+          <div class="h-10 animate-pulse rounded-md bg-zinc-900/70"></div>
         {/each}
       </div>
     {:else if filtered.length === 0}
@@ -472,165 +616,110 @@
         <p class="font-medium text-zinc-300">No matching sessions</p>
         <p class="mt-1 text-[11px] text-zinc-500">
           {sessions.length > 0
-            ? 'Try relaxing your scope filters or search query.'
-            : 'Start a new session or verify your host gateways are online.'}
+            ? 'Clear search or switch back to All agents.'
+            : 'Click + New to start a session.'}
         </p>
-        {#if hasActiveFilters}
+        {#if search || agentFilter || hostFilter}
           <button
-            class="mt-2.5 rounded bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
-            onclick={clearFilters}
+            type="button"
+            class="mt-2 rounded bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
+            onclick={() => {
+              search = '';
+              agentFilter = null;
+              onHostFilterChange(null);
+            }}
           >
-            Clear filters
+            Show all
           </button>
         {/if}
       </div>
     {:else}
-      <div class="space-y-3">
+      <div class="space-y-3.5">
+        <!-- ZONE 1: Active / Needs Attention (auto-hides when empty) -->
+        {#if activeSessions.length > 0}
+          <div>
+            <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-400/90">
+              <span>Active</span>
+              <span class="font-mono">{activeSessions.length}</span>
+            </div>
+            <div class="space-y-0.5">
+              {#each activeSessions as s (sessionKey(s))}
+                {@render sessionRow(s, false)}
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        <!-- ZONE 2: Pinned (always at top) -->
+        {#if pinnedSessions.length > 0}
+          <div>
+            <div class="mb-1 flex items-center justify-between px-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              <span>Pinned</span>
+              <span class="font-mono">{pinnedSessions.length}</span>
+            </div>
+            <div class="space-y-0.5">
+              {#each pinnedSessions as s (sessionKey(s))}
+                {@render sessionRow(s, false)}
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        <!-- ZONE 3 & 4: Workspace Groups + Quiet History Shelf -->
         {#each groups as group (group.key)}
+          {@const visible = visibleSlice(group.key, group.sessions)}
+          {@const hiddenCount = group.sessions.length - visible.length}
           <div>
             {#if groupBy !== 'none'}
-              <button
-                class="mb-1 flex w-full items-center justify-between rounded px-1.5 py-0.5 text-left text-[10px] font-semibold uppercase tracking-wider text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200"
-                onclick={() => toggleGroup(group.key)}
-              >
-                <span class="flex items-center gap-1.5 truncate">
+              <div class="group/hdr mb-0.5 flex items-center justify-between rounded px-1.5 py-0.5 hover:bg-zinc-900/60">
+                <button
+                  type="button"
+                  class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-200"
+                  onclick={() => toggleGroup(group.key)}
+                >
                   <span class="text-[9px] text-zinc-500">
                     {collapsedGroups[group.key] ? '▸' : '▾'}
                   </span>
                   <span class="truncate">{group.label}</span>
-                </span>
-                <span class="font-mono text-[10px] text-zinc-500">{group.sessions.length}</span>
-              </button>
+                  <span class="font-mono text-[10px] font-normal text-zinc-600">
+                    {group.sessions.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="hidden rounded px-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 group-hover/hdr:block"
+                  title="New session in {group.label}"
+                  onclick={() => quickNewForGroup(group.key, group.sessions[0])}
+                >
+                  +
+                </button>
+              </div>
             {/if}
 
             {#if !collapsedGroups[group.key]}
-              <div class="space-y-1">
-                {#each group.sessions as s (sessionKey(s))}
-                  {@const key = sessionKey(s)}
-                  {@const isSelected = selectedSessionKey === key}
-                  {@const modelBadge = formatModelBadge(s.model)}
-                  <!-- svelte-ignore a11y_click_events_have_key_events -->
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <div
-                    class="group relative cursor-pointer rounded-lg border transition {density === 'compact'
-                      ? 'px-2 py-1.5'
-                      : 'px-2.5 py-2'} {isSelected
-                      ? 'border-indigo-500/60 bg-indigo-950/35'
-                      : 'border-transparent bg-zinc-900/35 hover:border-zinc-800 hover:bg-zinc-900/80'} {busyKey === key
-                      ? 'opacity-60'
-                      : ''}"
-                    onclick={() => onSelectSession(s)}
-                    oncontextmenu={(e) => openContextMenu(e, s)}
-                  >
-                    <!-- Row 1: Status + Pin + Title + Time -->
-                    <div class="flex items-center gap-1.5">
-                      <span
-                        class="h-1.5 w-1.5 shrink-0 rounded-full {statusDotClass(s.status)}"
-                        title={s.status}
-                      ></span>
-
-                      {#if s.pinned}
-                        <span class="shrink-0 text-[10px] text-amber-400" title="Pinned">★</span>
-                      {/if}
-
-                      {#if renamingKey === key}
-                        <!-- svelte-ignore a11y_autofocus -->
-                        <input
-                          autofocus
-                          bind:value={renameDraft}
-                          class="min-w-0 flex-1 rounded border border-indigo-500 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-100 focus:outline-none"
-                          onclick={(e) => e.stopPropagation()}
-                          onblur={() => commitRename(s)}
-                          onkeydown={(e) => {
-                            if (e.key === 'Enter') commitRename(s);
-                            if (e.key === 'Escape') renamingKey = null;
-                          }}
-                        />
-                      {:else}
-                        <span
-                          class="min-w-0 flex-1 truncate text-xs font-medium {isSelected
-                            ? 'text-zinc-50'
-                            : 'text-zinc-200'}"
-                          title={s.title}
-                        >
-                          {s.title}
-                        </span>
-                      {/if}
-
-                      <span class="shrink-0 font-mono text-[10px] text-zinc-500 group-hover:hidden">
-                        {formatRelativeTime(s.updatedAt)}
-                      </span>
-
-                      <!-- Hover Quick Actions -->
-                      <div
-                        class="hidden shrink-0 items-center gap-0.5 group-hover:flex"
-                        onclick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          class="rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-amber-300"
-                          title={s.pinned ? 'Unpin' : 'Pin'}
-                          onclick={() => runAction(s, () => onPinToggle(s))}
-                        >
-                          {s.pinned ? '★' : '☆'}
-                        </button>
-                        <button
-                          class="rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                          title="Rename"
-                          onclick={() => beginRename(s)}
-                        >
-                          ✎
-                        </button>
-                        <button
-                          class="rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                          title="More actions"
-                          onclick={(e) => openContextMenu(e, s)}
-                        >
-                          ⋯
-                        </button>
-                      </div>
-                    </div>
-
-                    <!-- Optional 1-line preview in comfortable density -->
-                    {#if density === 'comfortable' && s.preview && s.preview !== s.title}
-                      <p class="mt-0.5 truncate pl-3 text-[11px] text-zinc-400">
-                        {s.preview}
-                      </p>
-                    {/if}
-
-                    <!-- Metadata Pills: Agent · Project/Branch · Model -->
-                    <div class="mt-1.5 flex flex-wrap items-center gap-1 pl-3 text-[10px]">
-                      <span
-                        class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium"
-                        style="background-color: {s.agentColor}22; color: {s.agentColor};"
-                      >
-                        <span
-                          class="h-1.5 w-1.5 rounded-full"
-                          style="background-color: {s.agentColor};"
-                        ></span>
-                        {s.agentName}
-                      </span>
-
-                      {#if groupBy !== 'project' && s.projectName}
-                        <span class="max-w-[110px] truncate rounded bg-zinc-800/80 px-1.5 py-0.5 text-zinc-300">
-                          {s.projectName}
-                        </span>
-                      {/if}
-
-                      {#if s.gitBranch}
-                        <span class="max-w-[85px] truncate rounded bg-zinc-800/60 px-1.5 py-0.5 font-mono text-zinc-400">
-                          {s.gitBranch}
-                        </span>
-                      {/if}
-
-                      {#if modelBadge}
-                        <span class="max-w-[120px] truncate rounded border border-zinc-800 bg-zinc-950/70 px-1.5 py-0.5 font-mono text-[9.5px] text-zinc-400">
-                          {modelBadge}
-                        </span>
-                      {/if}
-                    </div>
-                  </div>
+              <div class="space-y-0.5">
+                {#each visible as s (sessionKey(s))}
+                  {@render sessionRow(s, true)}
                 {/each}
               </div>
+
+              {#if hiddenCount > 0}
+                <button
+                  type="button"
+                  class="mt-1 w-full rounded px-2 py-1 text-left text-[11px] text-zinc-500 hover:bg-zinc-900/60 hover:text-zinc-300"
+                  onclick={() => expandGroupAll(group.key)}
+                >
+                  Show {hiddenCount} older…
+                </button>
+              {:else if expandedGroups[group.key] && group.sessions.length > GROUP_PREVIEW_LIMIT && !search.trim()}
+                <button
+                  type="button"
+                  class="mt-1 w-full rounded px-2 py-1 text-left text-[11px] text-zinc-500 hover:bg-zinc-900/60 hover:text-zinc-300"
+                  onclick={() => expandGroupAll(group.key)}
+                >
+                  Show less
+                </button>
+              {/if}
             {/if}
           </div>
         {/each}
@@ -650,6 +739,7 @@
     onclick={(e) => e.stopPropagation()}
   >
     <button
+      type="button"
       class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
       onclick={() => runAction(s, () => onPinToggle(s))}
     >
@@ -657,6 +747,7 @@
       <span class="text-zinc-500">★</span>
     </button>
     <button
+      type="button"
       class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
       onclick={() => beginRename(s)}
     >
@@ -664,6 +755,7 @@
       <span class="text-zinc-500">✎</span>
     </button>
     <button
+      type="button"
       class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
       onclick={() => runAction(s, () => onFork(s))}
     >
@@ -671,6 +763,7 @@
       <span class="text-zinc-500">⑂</span>
     </button>
     <button
+      type="button"
       class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
       onclick={() => runAction(s, () => onArchiveToggle(s))}
     >
@@ -679,6 +772,7 @@
     </button>
     <div class="my-1 border-t border-zinc-800"></div>
     <button
+      type="button"
       class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-red-400 hover:bg-red-950/60"
       onclick={() => {
         if (window.confirm(`Delete session "${s.title}"?`)) {

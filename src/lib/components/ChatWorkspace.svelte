@@ -51,6 +51,7 @@
     onNewSession: () => void;
     onForkSession: () => Promise<void>;
     onRenameSession: (title: string) => Promise<void>;
+    onHistoryLoaded?: () => void;
   }
 
   let {
@@ -77,6 +78,7 @@
     onNewSession,
     onForkSession,
     onRenameSession,
+    onHistoryLoaded,
   }: Props = $props();
 
   let messages = $state<PersistedMessage[]>([]);
@@ -124,12 +126,13 @@
     loadingHistory = true;
     historyError = null;
 
-    getSessionMessages(aid, sid, 120, 0)
+    getSessionMessages(aid, sid, 200)
       .then((res) => {
         if (cancelled) return;
         const raw = res as { data?: PersistedMessage[]; messages?: PersistedMessage[] };
         messages = raw?.data ?? raw?.messages ?? [];
         pinnedToBottom = true;
+        onHistoryLoaded?.();
         tick().then(() => scrollToBottom(true));
       })
       .catch((err) => {
