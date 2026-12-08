@@ -212,7 +212,10 @@ export function organizeSessions(
     return [{ key: 'all', label: 'All Sessions', sessions: sorted }];
   }
 
-  const buckets = new Map<string, { label: string; rank: number; sessions: SessionSummary[] }>();
+  const buckets = new Map<
+    string,
+    { label: string; rank: number; latestUpdated: number; sessions: SessionSummary[] }
+  >();
 
   for (const session of sorted) {
     let key: string;
@@ -220,10 +223,14 @@ export function organizeSessions(
     let rank = 100;
 
     switch (opts.groupBy) {
-      case 'project':
-        key = session.cwd || session.projectName || 'unassigned';
-        label = session.projectName || 'Unassigned Project';
+      case 'project': {
+        const name = (session.projectName || 'Unassigned').trim();
+        const isUnassigned = name.toLowerCase() === 'unassigned';
+        key = isUnassigned ? 'unassigned' : name.toLowerCase();
+        label = isUnassigned ? 'Unassigned' : name;
+        rank = isUnassigned ? 900 : 100;
         break;
+      }
       case 'agent':
         key = `${session.hostId}:${session.agentId}`;
         label = session.agentName;
@@ -245,14 +252,31 @@ export function organizeSessions(
     const existing = buckets.get(key);
     if (existing) {
       existing.sessions.push(session);
+      if (session.updatedAt > existing.latestUpdated) {
+        existing.latestUpdated = session.updatedAt;
+      }
     } else {
-      buckets.set(key, { label, rank, sessions: [session] });
+      buckets.set(key, {
+        label,
+        rank,
+        latestUpdated: session.updatedAt,
+        sessions: [session],
+      });
     }
   }
 
   return [...buckets.entries()]
     .sort(([, a], [, b]) => {
       if (a.rank !== b.rank) return a.rank - b.rank;
+      if (opts.groupBy === 'project' || opts.groupBy === 'agent') {
+        if (opts.orderBy === 'title') {
+          const cmp = a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
+          return opts.direction === 'desc' ? -cmp : cmp;
+        }
+        if (a.latestUpdated !== b.latestUpdated) {
+          return b.latestUpdated - a.latestUpdated;
+        }
+      }
       return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
     })
     .map(([key, bucket]) => ({

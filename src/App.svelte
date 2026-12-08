@@ -7,6 +7,7 @@
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import {
+    addProject,
     approveRun,
     createSession,
     deleteSession,
@@ -216,7 +217,7 @@
     try {
       const [health, sessRes] = await Promise.all([
         getHostsHealth(),
-        listAllSessions({ limit: 50 }),
+        listAllSessions({ limit: 100 }),
       ]);
       hostHealth = health;
       sessions = sessRes.sessions;
@@ -468,6 +469,20 @@
     }
   }
 
+  async function handleAddProject(name: string, path: string) {
+    const updated = await addProject(name, path);
+    if (bootstrap) {
+      bootstrap = {
+        ...bootstrap,
+        config: {
+          ...bootstrap.config,
+          projects: updated,
+        },
+      };
+    }
+    await refreshAll();
+  }
+
   async function handleCreateSession(agentId: string, req: CreateSessionRequest) {
     const created = await createSession(agentId, req);
     sessions = [created, ...sessions];
@@ -678,6 +693,7 @@
       <SessionSidebar
         hosts={bootstrap.config.hosts}
         agents={bootstrap.config.agents}
+        projects={bootstrap.config.projects}
         sessions={sessionsWithLiveStatus}
         errors={fetchErrors}
         loading={loadingSessions}
@@ -696,6 +712,7 @@
           newSessionPreset = preset ?? null;
           showNewModal = true;
         }}
+        onAddProject={handleAddProject}
         onRefresh={refreshAll}
         onHostFilterChange={(id) => (hostFilter = id)}
         onDialsChange={handleDialsChange}

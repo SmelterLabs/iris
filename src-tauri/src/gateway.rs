@@ -4,9 +4,11 @@ use futures_util::future::join_all;
 use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -549,10 +551,16 @@ impl GatewayClient {
         }
 
         let raw: RawSessionList = Self::send_json(req).await?;
+        let local_meta = read_local_session_metadata(host, agent);
         let sessions = raw
             .data
             .into_iter()
-            .map(|s| normalize_session(s, agent, cfg))
+            .map(|mut s| {
+                if let Some(meta) = local_meta.get(&s.id) {
+                    apply_local_meta(&mut s, meta);
+                }
+                normalize_session(s, agent, cfg)
+            })
             .collect();
 
         Ok(SessionListPage {
@@ -644,7 +652,12 @@ impl GatewayClient {
         let url = format!("{base_url}/api/sessions/{session_id}");
         let req = self.authed_request(&self.http, Method::GET, &url, host)?;
         let env: RawSessionEnvelope = Self::send_json(req).await?;
-        Ok(normalize_session(env.session, agent, cfg))
+        let mut raw = env.session;
+        let local_meta = read_local_session_metadata(host, agent);
+        if let Some(meta) = local_meta.get(&raw.id) {
+            apply_local_meta(&mut raw, meta);
+        }
+        Ok(normalize_session(raw, agent, cfg))
     }
 
     pub async fn patch_session(
@@ -1054,12 +1067,118 @@ impl SseParser {
     }
 }
 
+#[derive(Debug, Default)]
+struct LocalSessionMeta {
+    cwd: Option<String>,
+    git_branch: Option<String>,
+    git_repo_root: Option<String>,
+    billing_provider: Option<String>,
+    last_activity_at: Option<f64>,
+}
+
+fn apply_local_meta(raw: &mut RawSession, meta: &LocalSessionMeta) {
+    if raw.cwd.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        raw.cwd = meta.cwd.clone();
+    }
+    if raw
+        .git_branch
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        raw.git_branch = meta.git_branch.clone();
+    }
+    if raw
+        .git_repo_root
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        raw.git_repo_root = meta.git_repo_root.clone();
+    }
+    if raw.billing_provider.is_none() {
+        raw.billing_provider = meta.billing_provider.clone();
+    }
+    if raw.last_activity_at.is_none() {
+        raw.last_activity_at = meta.last_activity_at;
+    }
+}
+
+/// Reads real session workspace metadata (`cwd`, `git_branch`, `git_repo_root`, `billing_provider`,
+/// `last_activity_at`) directly from a local Hermes `state.db` in read-only mode whenever `:8642`
+/// omits those columns (for example before `iris-gateway-bridge` is loaded).
+fn read_local_session_metadata(
+    host: &HostConfig,
+    agent: &AgentConfig,
+) -> HashMap<String, LocalSessionMeta> {
+    let mut map = HashMap::new();
+    let Some(home) = host
+        .hermes_home
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return map;
+    };
+
+    let db_path: PathBuf = match agent
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(profile) => Path::new(home).join("profiles").join(profile).join("state.db"),
+        None => Path::new(home).join("state.db"),
+    };
+    if !db_path.is_file() {
+        return map;
+    }
+
+    let Ok(conn) = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return map;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, cwd, git_branch, git_repo_root, billing_provider, last_activity_at FROM sessions",
+    ) else {
+        return map;
+    };
+
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            LocalSessionMeta {
+                cwd: row.get::<_, Option<String>>(1).ok().flatten(),
+                git_branch: row.get::<_, Option<String>>(2).ok().flatten(),
+                git_repo_root: row.get::<_, Option<String>>(3).ok().flatten(),
+                billing_provider: row.get::<_, Option<String>>(4).ok().flatten(),
+                last_activity_at: row.get::<_, Option<f64>>(5).ok().flatten(),
+            },
+        ))
+    }) else {
+        return map;
+    };
+
+    for item in rows.flatten() {
+        map.insert(item.0, item.1);
+    }
+    map
+}
+
 fn normalize_session(raw: RawSession, agent: &AgentConfig, cfg: &IrisConfig) -> NormalizedSession {
+    // Only use real session cwd/git_repo_root — never silently misfile unassigned sessions
+    // into an unrelated default project folder.
     let cwd = raw
         .cwd
         .clone()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| agent.default_project.clone());
+        .or_else(|| raw.git_repo_root.clone().filter(|s| !s.trim().is_empty()));
 
     let project_name = derive_project_name(
         raw.git_repo_root.as_deref(),
@@ -1333,12 +1452,14 @@ mod tests {
                     name: "Local".to_string(),
                     base_url,
                     secret_ref: "iris:host:local".to_string(),
+                    hermes_home: None,
                 },
                 HostConfig {
                     id: "host-offline".to_string(),
                     name: "Offline".to_string(),
                     base_url: "http://127.0.0.1:1".to_string(),
                     secret_ref: "iris:host:offline".to_string(),
+                    hermes_home: None,
                 },
             ],
             agents: vec![
@@ -1411,7 +1532,7 @@ mod tests {
 
         let worker_sess = all.sessions.iter().find(|s| s.id == "sess-2").unwrap();
         assert_eq!(worker_sess.title, "Worker preview text");
-        assert_eq!(worker_sess.project_name, "worker-proj");
+        assert_eq!(worker_sess.project_name, "Unassigned");
 
         // Skills, models, jobs
         let skills = client.list_skills(&cfg, "agent-root").await.unwrap();

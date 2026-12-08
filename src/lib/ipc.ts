@@ -8,6 +8,7 @@ import type {
   HostHealthStatus,
   ModelOptionsResponse,
   PatchSessionRequest,
+  ProjectConfig,
   RunStreamPayload,
   SessionListQuery,
   SessionSummary,
@@ -64,6 +65,14 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
 export async function saveUiPreferences(ui: UiPreferences): Promise<UiPreferences> {
   if (!isTauriRuntime()) return ui;
   return invoke<UiPreferences>('save_ui_preferences', { ui });
+}
+
+export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {
+  return invoke<ProjectConfig[]>('add_project', { name, path });
+}
+
+export async function removeProject(projectId: string): Promise<ProjectConfig[]> {
+  return invoke<ProjectConfig[]>('remove_project', { projectId });
 }
 
 export async function setHostSecret(hostId: string, secretValue: string): Promise<boolean> {

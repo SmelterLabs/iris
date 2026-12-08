@@ -51,8 +51,9 @@ describe('organizeSessions', () => {
       nowSec: now,
     });
 
-    expect(groups.map((g) => g.label)).toEqual(['Alpha', 'Beta']);
-    expect(groups[0].sessions.map((s) => s.id)).toEqual(['b', 'a']);
+    // Most-recently-active project group surfaces first (Beta has now - 5 vs Alpha now - 10).
+    expect(groups.map((g) => g.label)).toEqual(['Beta', 'Alpha']);
+    expect(groups[1].sessions.map((s) => s.id)).toEqual(['b', 'a']);
   });
 
   it('groups by updated recency buckets in chronological order', () => {
