@@ -907,6 +907,11 @@ pub fn classify_gateway_health(h: &HostHealthStatus) -> GatewayProbe {
     } else if mentions(&["start", "drain", "stopping", "shutting", "booting", "initializ"]) {
         // "start" also matches "restarting": the gateway is already on its way down or up.
         GatewayProbe::Transitional
+    } else if status == "degraded" && state == "running" {
+        // Hermes reports top-level `status: "degraded"` for non-restartable sub-checks (such as
+        // disk space >85% or a secondary messaging platform) even while `gateway_state` is
+        // `running` and `:8642` is serving normally. Restarting the gateway cannot fix those.
+        GatewayProbe::Healthy
     } else if mentions(&["degraded", "error", "unhealthy", "fail"]) {
         GatewayProbe::Unhealthy
     } else {
@@ -1624,6 +1629,10 @@ mod tests {
         assert_eq!(classify(false, "error", None), GatewayProbe::Offline);
 
         assert_eq!(classify(true, "degraded", None), GatewayProbe::Unhealthy);
+        assert_eq!(
+            classify(true, "degraded", Some("running")),
+            GatewayProbe::Healthy
+        );
         assert_eq!(classify(true, "ok", Some("error")), GatewayProbe::Unhealthy);
         assert_eq!(classify(true, "ok", Some("platform_failed")), GatewayProbe::Unhealthy);
 
