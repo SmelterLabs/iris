@@ -684,18 +684,18 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div
     bind:this={transcriptEl}
-    class="relative flex-1 overflow-y-auto bg-transparent px-5 py-4"
+    class="iris-chat-scroll-gutter relative flex-1 overflow-y-auto bg-transparent py-4"
     onscroll={handleTranscriptScroll}
     onclick={handleTranscriptClick}
   >
     {#if loadingHistory && messages.length === 0}
-      <div class="mx-auto max-w-3xl space-y-3">
+      <div class="iris-chat-column space-y-3">
         {#each [1, 2, 3] as _}
           <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>
         {/each}
       </div>
     {:else if historyError}
-      <div class="iris-tint-err mx-auto max-w-3xl rounded-xl p-3 text-xs">
+      <div class="iris-tint-err iris-chat-column rounded-xl p-3 text-xs">
         Failed to load messages: {historyError}
       </div>
     {:else if messages.length === 0 && !activeRun && !(pendingSend && pendingSend.sessionKey === `${session.agentId}:${session.id}`)}
@@ -706,7 +706,7 @@
         </p>
       </div>
     {:else}
-      <div class="mx-auto max-w-3xl space-y-3.5">
+      <div class="iris-chat-column space-y-3.5">
         {#each messages as msg, idx (msg.id ?? idx)}
           {@const role = msg.role ?? 'unknown'}
           {@const parts = extractMessageParts(msg.content)}
@@ -1016,8 +1016,8 @@
   {/if}
 
   <!-- Composer Area -->
-  <div class="shrink-0 bg-transparent px-4 pb-3.5 pt-2">
-    <div class="relative mx-auto max-w-3xl">
+  <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2">
+    <div class="iris-chat-column relative">
       {#if showSlashPalette}
         <SlashPalette
           items={slashItems}

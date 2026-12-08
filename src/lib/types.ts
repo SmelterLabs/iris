@@ -2,6 +2,8 @@ export type GroupByDial = 'project' | 'agent' | 'updated' | 'status' | 'none';
 export type OrderByDial = 'updated' | 'created' | 'status' | 'agent' | 'project' | 'title';
 export type OrderDirection = 'asc' | 'desc';
 export type SessionDensity = 'compact' | 'comfortable';
+/** Width of the chat column inside the chat area (see `chatWidth.ts`). */
+export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
 
 export interface HostConfig {
@@ -43,6 +45,8 @@ export interface UiPreferences {
   /** Custom order of project group keys; empty means automatic order. */
   projectOrder: string[];
   favoriteModels?: FavoriteModel[];
+  /** Chat column width; missing in config files written before the setting existed. */
+  chatWidth?: ChatWidthMode;
 }
 
 export interface AccountSwitcherConfig {
@@ -63,6 +67,10 @@ export interface IrisConfig {
 
 export interface AppBootstrap {
   appVersion: string;
+  /** Commit the running binary was built from, or `unstamped`. */
+  buildSha: string;
+  /** Build date stamped into the running binary, or `unstamped`. */
+  buildDate: string;
   configPath: string;
   config: IrisConfig;
 }
