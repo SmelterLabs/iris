@@ -1405,76 +1405,111 @@ fn spawn_gateway_restart_command(
 }
 
 #[cfg(windows)]
-fn spawn_windows_detached_powershell(ps_cmd: &str) -> Result<(), String> {
-    // Win32 forbids combining CREATE_NO_WINDOW with DETACHED_PROCESS.
-    // Try breaking away from any parent job object first so the helper survives
-    // parent exit, falling back to CREATE_NEW_PROCESS_GROUP if breakaway is denied.
-    let args = [
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        ps_cmd,
-    ];
-    let try_spawn = |flags: u32| {
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args(args)
+fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
+    // SYNCHRONIZE = 0x0010_0000
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+        fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle != 0 {
+            let _ = WaitForSingleObject(handle, timeout_ms);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+    while Instant::now() < deadline {
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(flags);
-        cmd.spawn()
-    };
-
-    try_spawn(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
-        .or_else(|_| try_spawn(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP))
-        .map(|_| ())
-        .map_err(|e| format!("Failed spawning relaunch helper: {e}"))
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !alive {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
-fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<(), String> {
-    let current_pid = std::process::id();
+/// Parse `--wait-pid <PID>` from process args and wait until that parent process exits
+/// before continuing startup (used during in-app Rebuild & Restart so the new binary
+/// launches directly without any intermediate shell script).
+pub fn wait_for_relaunch_parent_if_requested() {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--wait-pid" {
+            if let Some(pid_str) = args.next() {
+                if let Ok(pid) = pid_str.parse::<u32>() {
+                    if pid > 0 && pid != std::process::id() {
+                        wait_for_pid_exit(pid, 15_000);
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }
+            break;
+        }
+    }
+}
+
+fn spawn_relaunch_binary(exe_path: &Path, wait_pid: u32) -> Result<(), String> {
+    let wait_pid_str = wait_pid.to_string();
+    let work_dir = exe_path.parent();
 
     #[cfg(windows)]
     {
-        let exe_escaped = exe_path.display().to_string().replace('\'', "''");
-        let work_dir_arg = exe_path
-            .parent()
-            .map(|p| {
-                let escaped = p.display().to_string().replace('\'', "''");
-                format!(" -WorkingDirectory '{escaped}'")
-            })
-            .unwrap_or_default();
-        // Wait for the exiting instance to release its single-instance lock before launching
-        // the updated binary, with a small fallback sleep if Wait-Process returns immediately.
-        let ps_cmd = format!(
-            "Wait-Process -Id {current_pid} -Timeout 5 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300; Start-Process -FilePath '{exe_escaped}'{work_dir_arg}"
-        );
-        spawn_windows_detached_powershell(&ps_cmd)?;
+        let try_spawn = |flags: u32| {
+            let mut cmd = Command::new(exe_path);
+            cmd.args(["--wait-pid", &wait_pid_str])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(flags);
+            if let Some(dir) = work_dir {
+                cmd.current_dir(dir);
+            }
+            cmd.spawn()
+        };
+        // Launch the updated GUI binary directly (no PowerShell/shell wrapper, no hidden window).
+        // Try breaking away from any parent job object first, falling back to a new process group.
+        try_spawn(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+            .or_else(|_| try_spawn(CREATE_NEW_PROCESS_GROUP))
+            .map(|_| ())
+            .map_err(|e| format!("Failed spawning updated Iris binary: {e}"))
     }
 
     #[cfg(not(windows))]
     {
-        let exe_str = exe_path.display().to_string();
-        let pid_str = current_pid.to_string();
-        Command::new("sh")
-            .args([
-                "-c",
-                "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.2; exec \"$2\"",
-                "iris-relaunch",
-                &pid_str,
-                &exe_str,
-            ])
+        let mut cmd = Command::new(exe_path);
+        cmd.args(["--wait-pid", &wait_pid_str])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Failed spawning relaunch helper: {e}"))?;
+            .stderr(Stdio::null());
+        if let Some(dir) = work_dir {
+            cmd.current_dir(dir);
+        }
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed spawning updated Iris binary: {e}"))
     }
+}
+
+fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<(), String> {
+    let current_pid = std::process::id();
+    spawn_relaunch_binary(&exe_path, current_pid)?;
 
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
         app.exit(0);
     });
     Ok(())
@@ -2333,20 +2368,19 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_detached_relaunch_helper_executes_cleanly() {
-        let dir = tempdir().expect("tempdir");
-        let marker = dir.path().join("relaunch-marker.txt");
-        let escaped = marker.display().to_string().replace('\'', "''");
-        let ps_cmd = format!("Set-Content -LiteralPath '{escaped}' -Value 'ok' -NoNewline");
-        spawn_windows_detached_powershell(&ps_cmd).expect("helper should spawn");
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !marker.is_file() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(
-            fs::read_to_string(&marker).expect("marker written"),
-            "ok"
-        );
+    fn wait_for_pid_exit_returns_promptly_for_exited_child() {
+        let mut child = Command::new("cmd.exe")
+            .args(["/C", "exit", "0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("spawn short-lived child");
+        let pid = child.id();
+        let started = Instant::now();
+        wait_for_pid_exit(pid, 5_000);
+        let _ = child.wait();
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 }
