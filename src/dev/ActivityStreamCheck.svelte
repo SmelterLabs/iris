@@ -177,6 +177,11 @@
         loadingSkills={false}
         modelOptions={null}
         loadingModelOptions={false}
+        hosts={[]}
+        agents={[]}
+        projects={[]}
+        onSelectAgent={noop}
+        onSelectFolder={noop}
         onDraftChange={(text) => (draft = text)}
         onAttachmentsPatch={noop}
         onSend={async (text) => start('short', text)}

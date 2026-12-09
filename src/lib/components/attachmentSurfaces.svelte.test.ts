@@ -464,6 +464,11 @@ describe('the composer', () => {
       modelOptions: null,
       loadingModelOptions: false,
       favoriteModels: [],
+      hosts: [],
+      agents: [],
+      projects: [],
+      onSelectAgent: noop,
+      onSelectFolder: noop,
       dropActive: false,
       droppedFiles: null as { paths: string[]; seq: number } | null,
       get draft() {

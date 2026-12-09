@@ -26,6 +26,7 @@
     close: 'm4 4 8 8M12 4l-8 8',
     warning: 'M8 2.5 14 13H2zM8 6.5v3M8 11.25v.01',
     search: 'M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.5 10.5l3 3',
+    lock: 'M4.5 7.25h7v5.5h-7zM6 7.25V5.5a2 2 0 0 1 4 0v1.75',
   } as const;
 
   export type SidebarIconName = keyof typeof PATHS;
