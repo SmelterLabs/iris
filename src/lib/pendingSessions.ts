@@ -5,6 +5,7 @@
  * A new session exists only in Iris until its first message is sent. While it is "pending" nothing has been written to the gateway, so an empty one can
  * be dropped by simply forgetting it. Plain TypeScript, no Svelte or DOM dependency.
  */
+import { parseReasoningEffort, parseSessionEfforts } from './reasoningEffort';
 import { deriveSessionProject, isWritableApiSession } from './sessions';
 import { UNTITLED_SESSION_TITLE, gatewayTitleSource } from './sessionTitle';
 import type {
@@ -27,6 +28,7 @@ export const EMPTY_LOCAL_SESSION_STATE: LocalSessionState = {
   pendingSessions: [],
   orphanedSessions: [],
   leftoverCleanupAgents: [],
+  sessionEfforts: {},
 };
 
 /** A new session that only exists in Iris so far. */
@@ -38,7 +40,10 @@ export interface PendingSession {
   /** Unix seconds. */
   createdAt: number;
   pinned: boolean;
-  /** Reasoning effort picked with the model, applied once the session exists. */
+  /**
+   * Reasoning effort picked with the model, applied once the session exists. Absent until
+   * a level is picked, which reads as the default level (`resolveReasoningEffort`).
+   */
   reasoningEffort?: string;
   /**
    * True while the folder was not chosen for this session: `request.cwd` is then the agent's
@@ -248,7 +253,8 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
       const id = cleanString(rec?.id);
       const agentId = cleanString(rec?.agentId);
       if (!rec || !id || !agentId || !id.startsWith(PENDING_ID_PREFIX)) continue;
-      const reasoningEffort = cleanString(rec.reasoningEffort);
+      // A record without a level, or naming none Iris knows, reads as the default level.
+      const reasoningEffort = parseReasoningEffort(rec.reasoningEffort);
       const request = parseRequest(rec.request);
       // A record written before the flag existed carries a model only if one was picked.
       const modelChosen =
@@ -273,6 +279,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
     leftoverCleanupAgents: Array.isArray(obj.leftoverCleanupAgents)
       ? obj.leftoverCleanupAgents.filter((a): a is string => typeof a === 'string' && a !== '')
       : [],
+    sessionEfforts: parseSessionEfforts(obj.sessionEfforts),
   };
 }
 
