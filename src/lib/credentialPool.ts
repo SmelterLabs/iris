@@ -26,10 +26,17 @@ export function hasCredentialIssue(entry: CredentialPoolEntry): boolean {
   return entry.status !== 'ok' || entry.modelCooldowns.length > 0;
 }
 
-/** True when any pooled provider has a credential in cooldown, exhausted, or dead. */
+/**
+ * True only when a multi-account pool has no healthy active credential (so normal signed-out
+ * backups or unrelated single-key providers do not turn the header pill orange).
+ */
 export function hasPoolWarnings(snapshot: CredentialPoolSnapshot | null): boolean {
   if (!snapshot?.bridgeAvailable || !snapshot.available) return false;
-  return snapshot.providers.some((p) => p.credentials.some(hasCredentialIssue));
+  return snapshot.providers.some((p) => {
+    if (p.credentials.length <= 1) return false;
+    const active = p.credentials.find((c) => c.active);
+    return !active || hasCredentialIssue(active);
+  });
 }
 
 /** Multi-account pools first (switchable), then single-account pools. */
@@ -49,6 +56,31 @@ export function partitionPoolProviders(providers: CredentialPoolProvider[]): {
 /** Human-readable account identifier: associated email when available, else label. */
 export function credentialDisplayName(entry: CredentialPoolEntry): string {
   return entry.email?.trim() || entry.label;
+}
+
+/**
+ * Find the matching credential in another agent's provider pool when applying a switch across
+ * all agents. Matches by email first, then label, then id (ids differ per host/profile).
+ */
+export function findMatchingCredential(
+  provider: CredentialPoolProvider,
+  target: Pick<CredentialPoolEntry, 'id' | 'label' | 'email'>,
+): CredentialPoolEntry | null {
+  const targetEmail = target.email?.trim().toLowerCase() || null;
+  if (targetEmail) {
+    const byEmail = provider.credentials.find(
+      (c) => c.email?.trim().toLowerCase() === targetEmail || c.label.trim().toLowerCase() === targetEmail,
+    );
+    if (byEmail) return byEmail;
+  }
+  const targetLabel = target.label.trim().toLowerCase();
+  if (targetLabel) {
+    const byLabel = provider.credentials.find(
+      (c) => c.label.trim().toLowerCase() === targetLabel || c.email?.trim().toLowerCase() === targetLabel,
+    );
+    if (byLabel) return byLabel;
+  }
+  return provider.credentials.find((c) => c.id === target.id) ?? null;
 }
 
 /** Compact summary label for the header pill when showing native credential pools. */
