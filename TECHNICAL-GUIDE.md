@@ -465,6 +465,7 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
 - `pnpm run tauri dev` — Launches native desktop window for interactive verification.
+- **Driving a test window from a script (Windows):** start the debug binary (or `pnpm run tauri dev`) with `IRIS_ALLOW_MULTI_INSTANCE=1`, `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and `WEBVIEW2_USER_DATA_FOLDER=<an empty scratch folder>`, then attach a browser automation tool to that port. The separate data folder is required while another Iris window is open: two WebView2 instances cannot share one data folder with different browser arguments, and the second one fails to create its webview. Add `IRIS_CONFIG_PATH` to keep the test window's settings changes out of your own config file.
 - `pnpm run tauri build --no-bundle` — Builds the standalone release `iris.exe` with `dist/` embedded (always use Tauri CLI rather than bare `cargo build --release` so `custom-protocol` is enabled).
 
 ---
