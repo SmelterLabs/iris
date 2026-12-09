@@ -143,6 +143,13 @@ pub struct UiPreferences {
     /// Collapsed sidebar groups, each as `<groupBy>:<group key>`.
     #[serde(default)]
     pub collapsed_groups: Vec<String>,
+    /// Text size of the chat area in percent (100 is the standard size). The UI clamps
+    /// it to its own limits when read.
+    #[serde(default = "default_text_size")]
+    pub chat_text_size: u32,
+    /// Text size of the session sidebar in percent, independent of the chat text size.
+    #[serde(default = "default_text_size")]
+    pub sidebar_text_size: u32,
     /// Whether the status bar along the bottom of the window is shown.
     #[serde(default = "default_true")]
     pub status_bar_visible: bool,
@@ -184,6 +191,10 @@ fn default_sidebar_width() -> u32 {
     320
 }
 
+fn default_text_size() -> u32 {
+    100
+}
+
 fn default_chat_width() -> String {
     "comfortable".to_string()
 }
@@ -206,6 +217,8 @@ impl Default for UiPreferences {
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             collapsed_groups: Vec::new(),
+            chat_text_size: default_text_size(),
+            sidebar_text_size: default_text_size(),
             status_bar_visible: true,
             new_session_defaults: None,
             folder_start_dirs: None,
@@ -679,6 +692,36 @@ mod tests {
         assert_eq!(cfg.ui.group_by, "agent");
         assert_eq!(cfg.ui.density, "compact");
         assert_eq!(cfg.ui.project_order, vec!["demo-app".to_string()]);
+    }
+
+    #[test]
+    fn text_sizes_default_to_100_for_config_files_written_before_they_existed() {
+        let ui: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"title","orderDirection":"asc","density":"compact"}"#,
+        )
+        .expect("parse ui preferences");
+        assert_eq!(ui.chat_text_size, 100);
+        assert_eq!(ui.sidebar_text_size, 100);
+        assert_eq!(UiPreferences::default().chat_text_size, 100);
+        assert_eq!(UiPreferences::default().sidebar_text_size, 100);
+    }
+
+    #[test]
+    fn text_sizes_round_trip_independently_through_config_file() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.chat_text_size = 130;
+        cfg.ui.sidebar_text_size = 80;
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"chatTextSize\": 130"));
+        assert!(raw.contains("\"sidebarTextSize\": 80"));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui.chat_text_size, 130);
+        assert_eq!(loaded.ui.sidebar_text_size, 80);
+        assert_eq!(loaded.ui, cfg.ui);
     }
 
     #[test]

@@ -41,6 +41,7 @@ Every change applies at once and is saved to your config file. There is no Save 
     - **Full:** from one edge of the chat area to the other.
 
     The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
+  - **Chat text size** and **Sidebar text size:** how large the text is in the chat (transcript, message box and the session header above them) and in the session sidebar. The two are separate, each from 70% to 200% in steps of 10%, and each has **Reset** to go back to 100%. See **Text Size** below for changing them with the mouse wheel or the keyboard.
   - **Activity detail:** how much of the agent's work (tool calls, reasoning, status updates) the transcript lists. See **Reading a turn** under **Chat Workspace** below.
     - **Compact:** the work is listed while the agent is working and folds into one summary line when the turn ends (default).
     - **Expanded:** the work is listed while the agent is working and stays open afterwards.
@@ -241,6 +242,24 @@ Mid-turn steering messages appear as your own bubbles, labelled **You · steer**
   - **Screen readers** hear the lab's name before the model name; the lab's name is not shown as text.
 - **Attachments:** Paste screenshots (`Ctrl+V`), drag-and-drop images or text/code files onto the chat window, or click **+ Attach**.
 
+## Text Size
+
+The chat and the session sidebar each have their own text size.
+
+- **Mouse wheel:** hold `Ctrl` (`Cmd` on macOS) and turn the wheel. Over the chat it changes the chat, over the sidebar it changes the sidebar, and the other one stays as it is. Wheel up makes the text larger, wheel down smaller. A trackpad pinch works the same way.
+- **Keyboard:** `Ctrl+=` (or `Ctrl++`) larger, `Ctrl+-` smaller, `Ctrl+0` back to 100%. The keys act on whichever of the two you last pointed at or clicked into.
+- **Settings → Appearance:** **Chat text size** and **Sidebar text size**, each with smaller, larger and **Reset**. These show the same values the wheel and the keys change.
+
+What to expect:
+
+- Each step is 10%, from 70% to 200%. A small note such as `Chat 110%` appears for a moment at the top of the area you changed.
+- Everything in the area grows or shrinks together: message text, headings, code blocks, tables, tool and reasoning rows, timestamps and the message box in the chat; the search box, agent chips, group headers, session titles and detail lines in the sidebar, along with row heights, icons and spacing.
+- The widths do not change. The chat keeps the width chosen under **Chat width**, and the sidebar keeps the width you dragged it to. Larger text wraps onto more lines instead.
+- Your place in the transcript is kept: the message at the top of the view stays there, and a chat that is following a running answer keeps following it.
+- Both sizes are saved in your config file and are restored the next time you start Iris.
+- `Ctrl` + wheel never zooms the whole window. Over the top bar, a banner, Settings or a dialog it does nothing.
+- Menus and dialogs that open on top of the window (the session actions menu, the sidebar view menu, the model picker) stay at the standard size.
+
 ## Status Bar
 
 A single line along the very bottom of the window. The left side describes the session you have open; the right side describes Iris itself. Hover any item for the details. Turn the bar off in **Settings → Appearance → Status bar**.
@@ -274,6 +293,7 @@ General:
 - `Ctrl+1` / `Ctrl+2` — Switch between the **Sessions** and **Crons** views
 - `Ctrl+R` — Refresh hosts and sessions without reloading the window
 - `Ctrl+Shift+W` — Step through the chat widths (Narrow, Comfortable, Wide, Full)
+- `Ctrl+=` or `Ctrl++` / `Ctrl+-` / `Ctrl+0` — Make the text larger, smaller, or 100% again in the chat or the sidebar, whichever you last pointed at or clicked into. `Ctrl` + mouse wheel over either does the same (see **Text Size**)
 - `Esc` — Close the New Session dialog, the New project dialog, or Settings
 
 Sessions sidebar:
