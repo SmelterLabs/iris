@@ -69,7 +69,9 @@ C:\Dev\Iris\
 │       ├── lib.rs                  # Tauri IPC commands & SSE stream emitter
 │       ├── config.rs               # User config schema (hosts, agents, projects)
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
+│       ├── folders.rs              # Folder checks, remote folder listing client, remembered start folder
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
+│       ├── session_seen.rs         # Seen markers of the unread state (session-seen.json)
 │       ├── session_metrics.rs      # Per-session context and cache figures (bridge plugin client)
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 │       ├── local_state.rs          # session-state.json: unsent new sessions and cleanup bookkeeping
@@ -83,6 +85,7 @@ C:\Dev\Iris\
         ├── __init__.py
         ├── provider_auth.py        # Provider sign-in status and sign-in routes
         ├── session_metrics.py      # Per-session context, token and prompt-cache figures
+        ├── folders.py              # Folder listing route for the in-app folder browser
         ├── README.md
         └── tests/
 ```
@@ -110,6 +113,7 @@ Endpoints Iris consumes:
 | Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock |
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
 | Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
+| Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8d) |
 | Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
 
 ---
@@ -185,19 +189,46 @@ User configuration is stored outside the repository at the OS app-config directo
 
 `ui.statusBarVisible` shows or hides the bottom status bar (§8b). It is optional and defaults to `true`, so older config files load unchanged.
 
+`ui.folderStartDirs` maps a host id to the folder the folder chooser last picked from on that host (key `this-computer` when no host is involved), so the chooser opens there next time (see §8d). It is optional, absent until a folder was picked, and written only by its own command; like `newSessionDefaults`, a `save_ui_preferences` payload without it keeps the stored value.
+
 `ui.newSessionDefaults` holds what the new-session dialog is pre-filled with (see §6). The object and each of its four fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
 
 **Unknown `ui` keys are preserved.** `UiPreferences` collects any `ui` key it does not define into `extra` (`#[serde(flatten)]`) and writes it back on save, and `save_ui_preferences` carries those keys over when the webview replaces the section (`UiPreferences::carrying_over`). An Iris build that predates a setting therefore does not delete it from the file. This covers the `ui` section only; unknown keys elsewhere in the file (top level, hosts, agents, projects) are still dropped on save.
 
 ### Session Sidebar Structure
 
-- **Components:** `SidebarFrame.svelte` owns the pane width, the drag handle (pointer capture, keyboard control, double-click reset) and hiding; during a drag the width is applied at most once per animation frame and saved once on release. A hidden sidebar stays mounted, so search text and filters survive. `SessionSidebar.svelte` hosts the search box, agent chips, the Pinned and Sessions sections, group headers, project drag-to-reorder and the session actions menu. `SidebarSessionRow.svelte` is one session row, `SidebarViewMenu.svelte` the grouping/ordering/filter menu, and `SidebarIcon.svelte` the inline icons.
+- **Components:** `SidebarFrame.svelte` owns the pane width, the drag handle (pointer capture, keyboard control, double-click reset) and hiding; during a drag the width is applied at most once per animation frame and saved once on release. A hidden sidebar stays mounted, so search text and filters survive. `SessionSidebar.svelte` hosts the search box, agent chips, the Pinned and Sessions sections, group headers, project drag-to-reorder and the session actions menu. `SidebarSessionRow.svelte` is one session row, `SessionStatusSymbol.svelte` its status symbol, `SidebarViewMenu.svelte` the grouping/ordering/filter menu, and `SidebarIcon.svelte` the inline icons.
 - **Grouping logic (`src/lib/sessions.ts`, tests in `sessions.test.ts`):** `organizeSessions` sorts with `compareSessions` and returns groups in display order. A group marked `headless` is listed without a header and cannot be collapsed.
   - *Updated:* `recentRunCutoff` finds the unlabelled run of most recent sessions (ended at a pause of at least 30 minutes, never spanning a gap over 8 hours, aiming for about five sessions); everything older goes into `calendarBucket` ranges. Ranges always follow the calendar; the chosen ordering applies inside each range. The first range on screen is always `headless`. The first day of the week comes from the locale (`localeWeekStartDay`).
   - *Project / Agent:* groups are ordered by most recent activity, or by name when the ordering is Name or matches the grouping. The sidebar shows `GROUP_PREVIEW_COUNT` sessions per group until expanded, adds configured projects that have no sessions, and applies the saved `projectOrder`.
-  - *Status:* `isWorkingStatus` splits sessions into Working and Done.
+  - *Status:* Working, Failed, Unread and Done (see **Session Status Symbols & Unread** below).
 - **Pinned and search:** pinned sessions are removed from the groups and listed in the Pinned section in the current ordering. A search replaces both sections with one flat list in the current ordering.
+- **New project and reveal:** the `+` of the Projects header calls `onAddProject`, and `App.svelte` opens `AddProjectDialog.svelte` (§8d). After a project is added or jumped to, `App.svelte` passes `revealProject` (`{ key, seq }`); the sidebar clears the search text and agent filter, uncollapses the section and the group, marks the group header as selected until a session is picked, focuses it and scrolls it into view. While grouped by project the list is a drop target for folders (`data-folder-drop="projects"`).
 - **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. `moveMenuFocus` provides arrow-key navigation.
+
+### Session Status Symbols & Unread
+
+**Rule: a session row shows exactly one status symbol, and its color belongs to the state.** The agent color is never used for the symbol; it stays on the agent name of the detail line.
+
+- **Files:** `src/lib/sessionStatus.ts` (which symbol, and the state in words), `src/lib/unread.ts` (unread decisions and seen markers), `src/lib/components/SessionStatusSymbol.svelte` (the drawings), `SidebarSessionRow.svelte` (slot, tooltip line, unread title, title sweep), `src-tauri/src/session_seen.rs` (storage). The two `.ts` modules are plain TypeScript with tests beside them; `sessionStatusRow.svelte.test.ts` mounts the row in every state.
+- **Local-only session fields:** `SessionSummary` carries `activity`, `activityTool`, `failure` and `unread`. No gateway sends them and `SessionStatus` is unchanged: `App.svelte` adds them in `sessionsWithLiveStatus`, the list every sidebar consumer receives.
+- **Run overlay (`overlayRunOnSession`):** a run Iris is streaming (`ActiveRunState`) decides the status: `waiting_for_approval` gives `needs_approval`; `queued` and `running` give `running` plus an activity; `failed` and `interrupted` give `error` with `failure` set to the run status. A completed or cancelled run leaves the gateway status alone.
+- **Working sub-state (`deriveRunActivity`):** `queued` while the run status is `queued`; `tool` while any entry of `toolCalls` is `running` (the most recently started one is named); `writing` while the last entry of `parts` is of kind `text`; otherwise `thinking`. A running tool wins over text streamed after it started.
+- **Symbol (`resolveSessionIndicator`):** the first that applies of: waiting for approval, failed, queued, thinking, using a tool, writing, unread, archived, read. A session the gateway reports as `running` with no local run has no `activity` and shows thinking. The function also returns the label used for the symbol's `aria-label` and the tooltip's status line (`Failed` or `Connection lost`; `Using <tool>` with underscores and dashes turned into spaces, or `Using a tool`), and `sweep`, true for thinking, tool and writing.
+- **Drawing (`SessionStatusSymbol.svelte`):** one component, inline SVG on a 16-unit grid in a fixed 18px slot, `currentColor` only. Colors are the theme tokens `--warn` / `--warn-glow` (approval), `--err` (failed), `--info` (queued and the three working states) and `--ok` (unread). A symbol has `role="status"` and an `aria-label`; a read session renders the empty slot with no role so titles stay aligned. A theme has to define those tokens and `--status-sweep`.
+- **Title sweep:** the class `title-sweep` on the title paints a gradient clipped to the text (`background-clip: text` with a transparent text fill, so `currentColor` still resolves to the row's own text color, selected or not). Only paint changes; the row has the same box with and without it.
+- **Reduced motion:** under `prefers-reduced-motion: reduce` every symbol animation is off and the sweep is removed. Shapes and colors must keep every state distinguishable without motion, so a new symbol may not rely on its animation to differ from another.
+- **Ordering and grouping (`sessions.ts`):** `statusPriority` orders waiting for approval, running, failed, unread, read, archived. The Status grouping has the groups Working, Failed, Unread and Done (`statusGroup`).
+
+**Unread.** A session is unread when its message count is higher than the count last seen for it on this installation, it is not working (`isWorkingStatus`), and it is not on screen. "On screen" means selected, with the sessions view showing, Settings closed and the window focused (`onScreenSessionKey` in `App.svelte`, fed by the window `focus` and `blur` events).
+
+- **Activity marker:** `messageCount`. `updatedAt` is not used for the decision, because renaming, pinning or archiving moves it without adding anything to read. It is stored with the marker only to pick which markers to drop first.
+- **Seen markers (`reconcileSeenMarkers`):** a map of session key (`<agentId>:<sessionId>`) to `{ updatedAt, messageCount }`. An effect in `App.svelte` runs it whenever the session list or the on-screen session changes. A session without a marker gets one at its current values, so the first sight of a session (first launch, new host or agent, a session created elsewhere) counts as read. The on-screen session's marker follows its current values. A marker is lowered when the message count drops below it. The function returns the same object when nothing changed, which is what keeps the effect from saving on every pass.
+- **Finishing a run:** `finalizeCompletedRun` reloads the session, which raises its message count. On screen, the marker follows and the session stays read. Off screen (another session selected, Settings open, or the window not focused) the count is above the marker and the session is unread until it is on screen again.
+- **Storage (`session_seen.rs`):** `session-seen.json` beside `config.json` (so it follows `IRIS_CONFIG_PATH`), read by `get_session_seen` and replaced by `save_session_seen` through a temp file and rename. It holds no secret and is never sent to a gateway; the credential store is not involved. `App.svelte` loads it before the first session list, treats an unreadable file as empty, and saves 400 ms after the last change. Nothing is unread until the load has finished.
+- **Pruning (`pruneSeenMarkers`, after every successful list load):** markers of agents that are no longer configured are dropped. For an agent whose request succeeded and returned fewer sessions than the page limit (`SESSION_PAGE_LIMIT`), markers of sessions missing from the list are dropped. An offline agent, or one with a full page, keeps its markers, because a session that is merely not listed still exists. Deleting a session removes its marker at once. Beyond `SEEN_MARKER_LIMIT` markers the ones with the oldest activity go first.
+- **No gateway or plugin change:** everything above uses fields the session list already returns.
+- **Dev check:** `pnpm run dev`, then open `/dev-checks/session-status.html`. It mounts the real sidebar twice (comfortable and compact) over invented sessions, one per state, with buttons to change the grouping. It is not part of the production build.
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
 
@@ -221,7 +252,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 - **Connection test (`probe_connection`):** `settings_test_host_connection` checks an address and token without saving. `GET /health` (no token) decides `unreachable` or `not_a_gateway`; `GET /health/detailed` with the token decides `token_rejected` (401/403 with a token), `token_required` (401/403 without one), `degraded` or `healthy`. A gateway without `/health/detailed` (404/405) has its token checked through `GET /api/sessions?limit=1`. With no token entered, the token already stored for the host being edited is used. The probe uses its own short timeouts (4 s connect, 8 s total).
 - **Removing a host:** refused while agents reference it unless the caller says what happens to them: remove them, or move them to another host (refused when that would put two agents on the same host and profile). `accountSwitcher.hostId` is cleared when it named the removed host.
 - **Agents:** one agent per host and profile. `defaultProject` is stored as a folder path, as before.
-- **Projects:** names and folders are unique. Renaming a project renames its key in `ui.projectOrder`; changing its folder updates every agent whose `defaultProject` was the old folder; removing it clears or reassigns those agents' `defaultProject` and drops its key from `ui.projectOrder`.
+- **Projects:** a project is `{ id, name, path }` and is not tied to a host; the host chosen in a form only decides where the folder is looked for (§8d). Names and folders are unique. Renaming a project renames its key in `ui.projectOrder`; changing its folder updates every agent whose `defaultProject` was the old folder; removing it clears or reassigns those agents' `defaultProject` and drops its key from `ui.projectOrder`.
 - **Profile suggestions:** the `:8642` API has no endpoint that lists profiles. `settings_list_host_profiles` therefore lists the sub-folders of `<hermesHome>/profiles` for a gateway on this computer (loopback address or explicit `hermesHome`) and returns nothing for remote hosts; the UI adds the profiles other agents on that host already name and always accepts free text.
 - **Live status:** the hosts section calls the existing `get_hosts_health` every 10 seconds, only while the section is mounted, visible and the window is not hidden. Nothing in either section runs while Settings is closed.
 - **Frontend files:** `src/lib/settings/workspace.ts` (pure logic, tests in `workspace.test.ts`), `workspaceIpc.ts` (command wrappers and the event listener), `WorkspaceField.svelte` (labelled field with inline error), and `sections/HostsGatewaysSection.svelte` and `sections/AgentsProjectsSection.svelte`.
@@ -329,7 +360,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 - **One source:** `src/lib/shortcuts.ts` defines every shortcut as `{ id, description, area, scope, when?, keys, kind }`. Keydown handlers do not compare keys themselves; they call `matchesShortcut(event, id)`. The Keyboard shortcuts section of Settings (`src/lib/settings/sections/KeyboardShortcutsSection.svelte`) renders `buildShortcutGroups` from the same list, so the reference cannot drift from behavior. To add a shortcut, add one entry and call `matchesShortcut` with its id in the handler.
 - **Chords:** a `KeyChord` is `{ key, mod?, shift?, alt? }`. `key` is compared with `KeyboardEvent.key`, case-insensitively. `mod` is the primary modifier: Ctrl or Cmd both satisfy it on every platform. A modifier that is `true` must be held, `false` must not be held, and one that is left out is not checked.
-- **Where handlers live:** global shortcuts and the new-session dialog's `Esc` in `App.svelte` (`handleKeydown`); composer and slash palette keys in `ChatWorkspace.svelte` (`handleComposerKeydown`); project move and drag cancel in `SessionSidebar.svelte`, rename keys in `SidebarSessionRow.svelte`; close and row navigation in `ModelPickerPopover.svelte` (every model picker, §5). The confirmation dialog's `Esc` and `Tab` handling (§7a) is fixed dialog behaviour and is not in the registry. `scope` records this, and the registry test rejects two shortcuts with the same keys in one scope.
+- **Where handlers live:** global shortcuts and the new-session dialog's `Esc` in `App.svelte` (`handleKeydown`); the new-project dialog's `Esc` in `AddProjectDialog.svelte` (window listener in the capture phase, so the key does not reach the app underneath); composer and slash palette keys in `ChatWorkspace.svelte` (`handleComposerKeydown`); project move and drag cancel in `SessionSidebar.svelte`, rename keys in `SidebarSessionRow.svelte`; close and row navigation in `ModelPickerPopover.svelte` (every model picker, §5). The confirmation dialog's `Esc` and `Tab` handling (§7a) is fixed dialog behaviour and is not in the registry. `scope` records this, and the registry test rejects two shortcuts with the same keys in one scope.
 - **`kind: 'builtin'`:** behavior Iris does not intercept (`Shift+Enter` for a new line, `/` opening the palette as the draft starts with it). These entries are listed for reference and are never dispatched or overridden.
 - **Labels:** `shortcutLabel(id)` and `chordParts` produce platform-correct text (`Ctrl`/`Alt` on Windows and Linux, `Cmd`/`Option` on macOS) from `detectPlatform()`. Use them rather than writing a key name into markup.
 - **Rebinding (not offered yet):** handlers and labels both read keys through `shortcutKeys(id)`, which returns an entry from the overrides map set by `setShortcutOverrides` before falling back to the default. Adding rebinding means: store a map of shortcut id to chords in the `ui` section of the config, call `setShortcutOverrides` with it at startup and after each change, and add an editor to the Settings section that rejects a chord already used in the same scope. No handler needs to change.
@@ -338,7 +369,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 ## 7a. Confirmation Dialogs
 
-**Rule: every confirmation goes through `confirmDialog()` in `src/lib/confirmDialog.svelte.ts`.** The webview's own `confirm`, `alert` and `prompt` popups and the Tauri dialog plugin are not used; `src/lib/nativeDialogs.test.ts` scans `src/` and fails when one appears.
+**Rule: every confirmation goes through `confirmDialog()` in `src/lib/confirmDialog.svelte.ts`.** The webview's own `confirm`, `alert` and `prompt` popups and the Tauri dialog plugin's message popups are not used; `src/lib/nativeDialogs.test.ts` scans `src/` and fails when one appears. The one native dialog Iris opens is the system folder picker (§8d): the scan allows the dialog plugin in `src/lib/projectFolderIpc.ts` only, and only its `open` function, and the capability file grants `dialog:allow-open` and nothing else, so the plugin's message commands are refused at runtime as well.
 
 - **Helper:** `confirmDialog({ title, message, detail?, confirmLabel, cancelLabel?, destructive?, returnFocus? })` returns a promise of `true` (confirmed) or `false` (Cancel, `Esc`, a click on the backdrop, or replaced by a newer request). `quoteSubject(name, fallback)` puts an item name in quotes for the message, collapses whitespace and cuts it at `SUBJECT_MAX_LENGTH` characters.
 - **Host:** `src/lib/components/ConfirmDialogHost.svelte` renders the dialog and is mounted once, at the end of `App.svelte`. A component never mounts its own. A test that needs to answer a dialog mounts the host next to the component under test.
@@ -550,11 +581,64 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 
 ---
 
+## 8d. Folder Chooser, New Project Dialog and Folder Browser
+
+**Rule: every place where the user gives Iris a folder renders `src/lib/components/FolderChooser.svelte`.** Do not add a text field for a folder path.
+
+### Local and remote hosts
+
+- **A host is local when its gateway address is a loopback address** (`127.0.0.1`, `localhost`, `::1`): `is_local_base_url` in `deploy.rs`, `isLocalBaseUrl` in `settings/workspace.ts`, `folderSourceForHost` in `projectFolder.ts`. Nothing else is consulted. A gateway reached through a forwarded loopback port therefore counts as local although its disk is elsewhere; **Enter path manually** covers that case.
+- **Projects are not tied to hosts or agents.** A project is a name and a folder path; a session belongs to it when its recorded folder is that path or below it, whichever host the session runs on. Agents are tied to a host (`agent.hostId`) and may name a folder as `defaultProject`. The forms that add a project therefore ask **Folder is on** only to know where to look, and do not save the answer.
+
+### Surfaces
+
+| Surface | File | Host the folder is looked for on | Duplicate check |
+|---|---|---|---|
+| **New project** dialog (sidebar `+`, folder drop) | `components/AddProjectDialog.svelte` | chosen in the dialog; starts on the sidebar's host filter, else the first local host | yes, with **Go to …** |
+| Settings, project **Folder** | `settings/sections/AgentsProjectsSection.svelte` | chosen in the form; an edited project starts on the host of an agent that has it as default | yes, opens that project's form |
+| Settings, agent default folder (**Another folder…**) | same file | the agent's host | no |
+| New Session dialog, another folder | `components/NewSessionModal.svelte` | the chosen agent's host | no |
+| Settings, **Hermes home** | `settings/sections/HostsGatewaysSection.svelte` | this computer | no |
+| Settings, account switcher folder | `settings/sections/AccountsSection.svelte` | this computer; the section keeps its own validation (`showStatus={false}`) | no |
+
+### How the chooser works
+
+- **Local host: the system folder dialog.** `pickLocalFolder` (`projectFolderIpc.ts`) calls `open({ directory: true, multiple: false, defaultPath })` of `@tauri-apps/plugin-dialog`. The Rust side registers `tauri_plugin_dialog::init()` and the capability file grants only `dialog:allow-open`. A cancelled dialog resolves to `null` and nothing changes.
+- **Remote host: `RemoteFolderBrowser.svelte`,** rendered inline by the chooser: breadcrumb, up one level, home and root shortcuts, a hidden-folders switch, the list of sub-folders, **Select this folder**. It asks `list_host_folders`, which calls the plugin route on the host's own base URL (no profile prefix) with the host's bearer token attached in Rust.
+- **No plugin on the remote gateway:** the route answers 404, 405 or 501 without the plugin's own error marker (`error.type == "iris_bridge_error"`), which `classify_response` reports as `no_bridge`. The chooser then shows a note saying why and a typed path field in place of **Choose folder**. This is the only case in which the typed field replaces the button. A missing folder is also a 404, but carries the marker and is reported as `missing`.
+- **Enter path manually:** always present, collapsed. The typed text becomes the folder on `Enter`, **Use path** or when the field loses focus, never per keystroke, so a caller that saves on change is not handed half a path.
+- **Checking:** every chosen folder is checked where it lives through `inspect_folder(hostId, path)`: `fs::metadata` for a local host, the plugin route with `entries=0` for a remote one. `evaluateFolder` (`projectFolder.ts`) turns the answer into a `FolderVerdict` with `canUse`; the caller disables its submit button on it. A folder that could not be checked (`no_bridge`, `unreachable`) is `unverified` and may be saved, with the reason shown. A folder that was already saved (`baseline`) is only warned about when it is not found, because nothing records which host it is on.
+- **Git:** `git_info` (Rust) and `git_info` (plugin) look for a `.git` folder, or a `.git` file pointing at a linked work tree, in the folder and its parents, and read the branch from `HEAD`. Git is never run.
+- **Remembered start folder:** after a pick the parent folder is stored per host in `ui.folderStartDirs` (`remember_folder_start_dir`). `get_folder_start_dir` does not return a local folder that no longer exists. The browser falls back to the host's home folder when the folder to start in is gone (`shouldRetryFromHome`).
+- **Display name:** `nextProjectName` fills the name from the folder until the user types one of their own.
+- **Saving:** the dialog saves through `settings_create_project`, the same command as Settings, so there is one set of validation rules and `iris://config-changed` updates the rest of the app.
+
+### Dropped folders
+
+- The webview's native drag-and-drop events (`getCurrentWebview().onDragDropEvent`, wrapped by `listenFolderDrops`) carry full paths, which a DOM `drop` event does not. `App.svelte` listens once, converts the physical position to CSS pixels, and hit-tests `document.elementFromPoint(...).closest('[data-folder-drop]')`. Targets are the sidebar list while grouped by project (`projects`) and the open dialog (`dialog`); a drop anywhere else is ignored.
+- A drop opens the dialog (or updates the open one) with the first dropped path and the first local host. The path is checked like any other, so a dropped file is refused. With no local host configured, the dialog explains that a dropped folder is on this computer.
+
+### Plugin route (`plugins/iris-gateway-bridge/folders.py`)
+
+- `GET /api/iris/fs/dirs?path=<absolute folder>&hidden=0|1&entries=0|1`, registered through `_http_route_table` like the provider routes, so it also exists under `/p/<profile>`. An empty `path` means the home folder of the account the gateway runs as.
+- Answer: `path`, `name`, `parent`, `separator`, `home`, `roots`, `entries` (`{ name, path }`, at most 2000, with `truncated`), and `git` (`is_repo`, `is_root`, `branch`).
+- Folders only and read-only: files are never listed or opened (except `.git/HEAD`), a file path is refused with `not_a_directory`, and only absolute paths are accepted. Every request first runs the gateway's own bearer check (`_check_auth`) and is refused with 503 when that method is missing. Unexpected errors are answered without the exception text.
+- Rust rebuilds the listing from an allow-list (`parse_listing`) before it reaches the webview.
+
+### Tests
+
+- `src/lib/projectFolder.test.ts`: path helpers, duplicate detection, name pre-fill, `evaluateFolder`, the browser's state transitions.
+- `src/lib/components/projectFolderSurfaces.svelte.test.ts` (jsdom): the dialog with the IPC module mocked, for a local host, a remote host with and without the plugin, and a dropped folder.
+- `src-tauri/src/folders.rs`: local checks, git detection, response classification, the allow-list, and the client against a scripted gateway.
+- `plugins/iris-gateway-bridge/tests/test_folders.py`: the route, including a file path and unauthenticated calls.
+
+---
+
 ## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the shortcut registry, chat width modes, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the shortcut registry, chat width modes, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.

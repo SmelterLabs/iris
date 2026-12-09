@@ -18,6 +18,7 @@ import type {
   ProjectConfig,
   ProviderAuthSnapshot,
   RunStreamPayload,
+  SeenMarkers,
   SessionListQuery,
   SessionMetrics,
   SessionSummary,
@@ -111,8 +112,15 @@ export async function saveLocalSessionState(state: LocalSessionState): Promise<v
   return invoke<void>('save_local_session_state', { state });
 }
 
-export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {
-  return invoke<ProjectConfig[]>('add_project', { name, path });
+/** Seen markers of the unread state, stored beside the config file on this installation. */
+export async function getSessionSeen(): Promise<unknown> {
+  if (!isTauriRuntime()) return {};
+  return invoke<unknown>('get_session_seen');
+}
+
+export async function saveSessionSeen(markers: SeenMarkers): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('save_session_seen', { markers });
 }
 
 export async function removeProject(projectId: string): Promise<ProjectConfig[]> {

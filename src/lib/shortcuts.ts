@@ -25,6 +25,7 @@ export type ShortcutArea = (typeof SHORTCUT_AREAS)[number];
 export type ShortcutScope =
   | 'global'
   | 'new-session-dialog'
+  | 'new-project-dialog'
   | 'settings'
   | 'sidebar-project-header'
   | 'sidebar-rename'
@@ -118,6 +119,14 @@ const SHORTCUT_LIST = [
     description: 'Close the new session dialog',
     area: 'General',
     scope: 'new-session-dialog',
+    when: 'while the dialog is open',
+    keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'newProject.close',
+    description: 'Close the new project dialog',
+    area: 'General',
+    scope: 'new-project-dialog',
     when: 'while the dialog is open',
     keys: [{ key: 'Escape' }],
   },

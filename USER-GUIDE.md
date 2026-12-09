@@ -19,7 +19,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
    pnpm install
    pnpm run tauri dev
    ```
-3. *(Optional, recommended for multi-project session grouping)* Install the bundled `plugins/iris-gateway-bridge` plugin into your Hermes home so sessions expose their project folder (`cwd`) and git branch over `:8642` and persist `cwd` on `POST /api/sessions`. See [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md).
+3. *(Optional, recommended for multi-project session grouping)* Install the bundled `plugins/iris-gateway-bridge` plugin into your Hermes home so sessions expose their project folder (`cwd`) and git branch over `:8642` and persist `cwd` on `POST /api/sessions`, and so Iris can browse folders on a host that is another computer. See [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md).
 
 ## Configuration
 
@@ -71,11 +71,37 @@ Every change applies at once and is saved to your config file. There is no Save 
 **Settings → Agents & projects** manages the agents Iris shows and the project folders sessions are grouped under.
 
 - **Agents:** an agent is one Hermes profile on one host. Set its name, color (one of the theme colors, or **Custom** for any color), host, optional profile (leave empty for the host's main profile), and optional default project. For a gateway on this computer, Iris suggests the profiles it finds in the Hermes home; for any host you can type the profile name. Two agents cannot use the same host and profile. Removing an agent only removes it from Iris: its sessions stay on the gateway and return if you add the agent again.
-- **Projects:** a project is a name for a folder. Type the folder path as it is on the gateway host, which may be another computer; leave the name empty to use the folder's own name. Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
+- **Projects:** a project is a name for a folder. Choose the folder with **Choose folder** (see [Adding a Project](#adding-a-project)); the name is filled in from the folder's own name and can be changed. Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
+
+### Adding a Project
+
+With the sidebar grouped by project, hover the **Projects** header and click **+** to open the **New project** dialog. (**Settings → Agents & projects → Add project** offers the same folder control.)
+
+1. **Choose folder.**
+   - *The folder is on this computer* (the host's gateway address is `127.0.0.1` or `localhost`): your system's own folder dialog opens. It starts in the folder you last picked from. Cancelling it changes nothing.
+   - *The folder is on another computer:* the system dialog cannot look there, so Iris opens its own folder browser for that host. Click a folder to open it, use the path at the top or the up arrow to go back, **Home** and the drive or root buttons to jump, **Show hidden folders** if you need one, and **Select this folder** when the folder you want is the one shown. Only folders are listed, never files.
+   - With more than one host, **Folder is on** chooses which host to look on. It only decides where Iris looks; the project itself is saved as a folder path.
+2. **Display name.** Filled in with the folder's name. Change it if you like; a name you typed is kept when you pick another folder.
+3. **Add project.** The button is available once the folder has been checked. The project appears in the sidebar at once, selected and scrolled into view, and is saved in your configuration. No restart is needed.
+
+What Iris tells you under the folder:
+
+- **Folder found**, with **Git repository, branch …** when the folder is a git work tree (or **Inside a git repository** for a folder below one), or **Not a git repository**.
+- **This folder does not exist**, **This is a file, not a folder**, or that access is denied. The project cannot be added until you choose another folder.
+- **This folder is already the project "…"**, with a **Go to …** button that closes the dialog and shows that project instead of adding it twice.
+- **Not checked** when Iris could not ask the host about the folder. The path is then saved exactly as you typed it.
+
+**Dragging a folder in.** Drag a folder from your file manager onto the Projects list, or onto the open dialog, to choose it. This works for hosts on this computer only, because a dragged folder is on this computer.
+
+**Enter path manually.** Under the folder there is always a collapsed **Enter path manually**. Type the full path (for example `/workspace/demo-app` or `C:\workspace\demo-app`) and press `Enter` or **Use path**. It is checked the same way as a chosen folder.
+
+**Hosts on another computer need the gateway plugin to be browsed.** The folder browser asks the host's gateway, which can only answer when the optional `iris-gateway-bridge` plugin is installed there (see [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md)). When it is not installed, or is an older version, Iris says so and shows a path field instead: type the folder's full path as it is on that computer. **Check again** retries after you install or update the plugin.
+
+The same **Choose folder** control is used wherever Iris needs a folder: an agent's default folder (**Another folder…**), another folder in the New Session dialog, the Hermes home of a host, and the account switcher folder.
 
 ### Project Folders, Inferred Badges & `Unassigned`
 
-- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open the New Session dialog pre-filled with that project's folder (or choose any project folder or custom path after clicking **+ New** / `Ctrl+N`). Changing the **Agent** in the dialog keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
+- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open the New Session dialog pre-filled with that project's folder (or choose any project, or another folder with **Choose folder**, after clicking **+ New** / `Ctrl+N`). Changing the **Agent** in the dialog keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
 - **Per-agent default folder (`defaultProject`):** Each agent can have a default project (**Settings → Agents & projects**), stored as the `defaultProject` folder path in `config.json`. When no project folder is selected or in view, Iris falls back to that agent's `defaultProject`.
 - **Gateways without `iris-gateway-bridge`:** Stock Hermes `:8642` does not echo or store `cwd` on `POST /api/sessions`. Iris remembers the folder you chose for each created session locally (in `session-folders.json` beside `config.json`) across refreshes and restarts, showing it with the dashed **inferred** tag until the gateway records a real folder. Installing `plugins/iris-gateway-bridge` is recommended so Hermes persists `cwd` directly in its own session store across devices.
 - **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
@@ -123,22 +149,45 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 1. **Search** (`Ctrl+K`) with **+ New** beside it. Typing replaces the list with one flat **Results** list of matching sessions; `Esc` or **×** clears it.
 2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent.
 3. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click any session to pin or unpin it, or use **Pin** in its menu.
-4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**; the filter button next to it opens the view menu.
+4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**, which starts a new session, or opens the **New project** dialog when grouped by project (see [Adding a Project](#adding-a-project)); the filter button next to it opens the view menu.
 
 **View menu** (the filter button in the Sessions header). Choices apply immediately and the menu stays open, so you can set up a whole view in one pass. With the keyboard: `Enter` opens it, the arrow keys move, `→` and `←` open and close **Grouping** and **Ordering**, `Esc` closes.
 
 - **Grouping**
   - **Updated** (the default): one list by last activity. The most recent run of sessions comes first without a caption, then captions for **Earlier today**, **Yesterday**, **Earlier this week**, **Last week**, **Earlier this month**, and one per earlier month.
   - **Project:** one row per project with its three most recent sessions underneath; **Show all N sessions** lists the rest. Configured projects appear even before they have a session. Sessions without a project are under **Unassigned**, always last.
-  - **Status:** **Working** (running or waiting for approval) above **Done**.
+  - **Status:** **Working** (running or waiting for approval), then **Failed**, **Unread** and **Done**. A group with no sessions is left out.
   - **Agent:** one row per agent, with the same three-session preview.
   - **None:** a plain list.
-- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
+- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first: waiting for approval, working, failed, unread, read, archived), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
 - **Compact rows:** one line per session instead of two.
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all**, **Reset project order** (when you have reordered projects) and **Refresh all hosts**.
 
-**Session rows.** The first line has a status dot, the title and the time since the last activity. The dot is amber when the session waits for your approval, pulses in the accent color while it runs, is red after an error, and otherwise carries the agent's color. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model; hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model; hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+
+**Status symbols.** The symbol in front of a title says what the session is doing. Its color belongs to the state, never to the agent; the agent keeps its own color on the second line. Hover a row to read the state in words.
+
+| Symbol | Meaning |
+|---|---|
+| Amber diamond, blinking | **Waiting for approval.** The agent needs your answer before it continues. The only symbol that blinks. |
+| Red X | **Failed** or **Connection lost.** The run ended with an error, or its connection to the gateway dropped. The tooltip says which. |
+| Dim blue dashed ring, slowly turning | **Queued.** Sent, not started yet. |
+| Blue brain, pulsing | **Thinking.** |
+| Blue wrench, cranking | **Using a tool.** The tooltip names the tool when it is known, for example **Using terminal**. |
+| Blue pencil drawing a line | **Writing** the reply. |
+| Green speech bubble, with the title in bold | **Unread.** There is something new you have not looked at. |
+| No symbol | **Read.** Nothing new and nothing running. |
+| Archive box | **Archived.** |
+
+When more than one applies, the one higher in the table is shown. While a session is thinking, using a tool or writing, a soft band of light also moves back and forth across its title. With the system setting for reduced motion switched on, every symbol holds still and the band is off; the shapes and colors alone still tell the states apart. The thinking, tool and writing symbols follow a reply that this Iris window is receiving. A session that is busy somewhere else (started from another client, or by a schedule) shows **Thinking** until it is done.
+
+**Unread sessions.** A session becomes unread when new messages arrive in it while you are not looking at it: it finished in the background, it finished while Iris was not the focused window, or something was added to it from another client. Opening the session marks it read. A session that finishes while it is open in the focused Iris window never becomes unread; if Iris was in the background at that moment, the session is unread until you come back to it. A session that is still working is never shown as unread.
+
+- Unread is kept **per installation**, on this computer. It is not stored on the gateway and does not follow you to Iris on another computer.
+- The first time Iris sees a session (the first launch, a newly added host or agent) the session counts as read, so an existing history does not light up.
+- Renaming, pinning or archiving a session does not make it unread.
+- Other clients' activity shows up when the session list is refreshed (`Ctrl+R`, or **Refresh all hosts** in the view menu).
 
 **Collapsing.** Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it; a small arrow appears on hover. Collapsed groups are remembered separately for each grouping and stay collapsed after a restart.
 
@@ -218,7 +267,7 @@ General:
 - `Ctrl+1` / `Ctrl+2` — Switch between the **Sessions** and **Crons** views
 - `Ctrl+R` — Refresh hosts and sessions without reloading the window
 - `Ctrl+Shift+W` — Step through the chat widths (Narrow, Comfortable, Wide, Full)
-- `Esc` — Close the New Session dialog, or Settings
+- `Esc` — Close the New Session dialog, the New project dialog, or Settings
 
 Sessions sidebar:
 - `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search or agent filter)
