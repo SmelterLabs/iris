@@ -51,6 +51,12 @@
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseActivityDetail } from './lib/transcript';
+  import {
+    DEFAULT_MENU_TRANSPARENCY,
+    applyMenuTransparency,
+    parseMenuTransparency,
+    type MenuTransparency,
+  } from './lib/menuGlass';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import {
     agentsDoneAfterCleanup,
@@ -175,6 +181,9 @@
   let zoomSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let textZoomInput: TextZoomInput | null = null;
   let statusBarVisible = $state(true);
+  let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
+  // The stylesheet reads the level from the root element (theme/glass.css).
+  $effect(() => applyMenuTransparency(menuTransparency));
 
   /** The complete `ui` section as it stands now; every save writes all of it. */
   function currentUi(): UiPreferences {
@@ -193,6 +202,7 @@
       chatTextSize,
       sidebarTextSize,
       statusBarVisible,
+      menuTransparency,
     };
   }
 
@@ -928,6 +938,7 @@
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
+      menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       await restoreLocalSessionState(data.config);
       window.addEventListener('beforeunload', flushLocalSessionState);
@@ -1033,6 +1044,7 @@
     if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
+    if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     try {
       // Favorites and new-session defaults have their own save paths, which roll back and
       // rethrow on failure so the section that asked can show the error.
@@ -1812,6 +1824,7 @@
             favoriteModels,
             newSessionDefaults,
             statusBarVisible,
+            menuTransparency,
           }}
           config={{
             hosts: about.config.hosts,

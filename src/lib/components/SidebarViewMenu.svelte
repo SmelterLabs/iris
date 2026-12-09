@@ -71,11 +71,15 @@
   ];
 
   const MENU_WIDTH = 224;
+  /** Height an opened Grouping or Ordering section adds, at most. */
+  const EXPANDED_SECTION_HEIGHT = 200;
 
   let open = $state(false);
   let section = $state<'grouping' | 'ordering' | null>(null);
   let position = $state({ x: 0, y: 0 });
   let maxHeight = $state(480);
+  /** Set when the menu opens upward: its bottom edge is pinned, so it grows upward. */
+  let anchorBottom = $state<number | null>(null);
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let menuEl = $state<HTMLDivElement | null>(null);
 
@@ -84,16 +88,32 @@
   // Showing extra rows reads as "this control is engaged", like the open menu does.
   const filtersActive = $derived(showArchived || showAutomated);
 
-  function place() {
+  /**
+   * Below the trigger; above it when the menu (of the given height) does not fit below
+   * and there is more room above, as for a trigger near the bottom of the window.
+   */
+  function place(menuHeight = 0) {
     if (!triggerEl) return;
     const rect = triggerEl.getBoundingClientRect();
     const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const roomBelow = viewport.height - rect.bottom - 12;
+    const roomAbove = rect.top - 12;
     position = clampPopupPosition(
       { x: rect.left, y: rect.bottom + 4 },
       { width: MENU_WIDTH, height: 0 },
       viewport,
     );
-    maxHeight = Math.max(160, viewport.height - position.y - 8);
+    if (menuHeight > roomBelow && roomAbove > roomBelow) {
+      anchorBottom = Math.round(viewport.height - rect.top + 4);
+      maxHeight = Math.max(160, roomAbove);
+    } else {
+      anchorBottom = null;
+      maxHeight = Math.max(160, viewport.height - position.y - 8);
+    }
+  }
+
+  function placeOpenMenu() {
+    if (menuEl) place(menuEl.scrollHeight + (section ? 0 : EXPANDED_SECTION_HEIGHT));
   }
 
   async function openMenu() {
@@ -101,6 +121,9 @@
     section = null;
     open = true;
     await tick();
+    // Now that the menu has a height, flip it above the trigger if it does not fit below.
+    // An expanded section needs room as well, so the taller of the two is allowed for.
+    placeOpenMenu();
     menuEl?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus();
   }
 
@@ -163,7 +186,7 @@
 
 <svelte:window
   onpointerdown={handleWindowPointerDown}
-  onresize={() => open && place()}
+  onresize={() => open && placeOpenMenu()}
   onblur={() => closeMenu(false)}
 />
 
@@ -195,7 +218,9 @@
     use:portal
     bind:this={menuEl}
     class="iris-float fixed z-50 overflow-y-auto p-1 text-xs iris-text"
-    style="left: {position.x}px; top: {position.y}px; width: {MENU_WIDTH}px; max-height: {maxHeight}px;"
+    style="left: {position.x}px; {anchorBottom === null
+      ? `top: ${position.y}px`
+      : `bottom: ${anchorBottom}px`}; width: {MENU_WIDTH}px; max-height: {maxHeight}px;"
     role="menu"
     aria-label="Grouping, ordering and filters"
     tabindex="-1"
