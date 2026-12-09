@@ -264,6 +264,7 @@
       <button
         id="{idPrefix}-choose"
         type="button"
+        data-nav
         class="{prominent && !path ? 'iris-btn-primary' : 'iris-control'} shrink-0 whitespace-nowrap px-3 py-1 text-xs disabled:opacity-50"
         aria-describedby="{idPrefix}-path"
         aria-expanded={source === 'remote' ? browsing : undefined}
@@ -327,6 +328,7 @@
   {:else}
     <button
       type="button"
+      data-nav
       class="iris-focus-ring flex items-center gap-1 rounded-sm text-[11px] iris-dim hover:opacity-100"
       aria-expanded={manualOpen}
       aria-controls="{idPrefix}-manual"

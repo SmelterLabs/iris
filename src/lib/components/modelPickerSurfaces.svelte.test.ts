@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
- * The shared model picker, mounted for real in each surface that uses it: on its own, in
- * the new-session dialog and in the "New session defaults" settings section.
+ * The shared model picker, mounted for real: on its own and in the "New session defaults"
+ * settings section. The composer's picker is covered in `sessionSetupControls.svelte.test.ts`.
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +9,6 @@ import { toggleFavorite } from '../modelPicker';
 import NewSessionDefaultsSection from '../settings/sections/NewSessionDefaultsSection.svelte';
 import type {
   AgentConfig,
-  CreateSessionRequest,
   FavoriteModel,
   HostConfig,
   ModelOptionsResponse,
@@ -18,7 +17,6 @@ import type {
   ProjectConfig,
 } from '../types';
 import ModelPicker from './ModelPicker.svelte';
-import NewSessionModal from './NewSessionModal.svelte';
 
 const getModelOptions = vi.hoisted(() => vi.fn());
 vi.mock('../ipc', () => ({ getModelOptions }));
@@ -318,150 +316,6 @@ describe('shared model picker', () => {
   });
 });
 
-describe('new-session dialog', () => {
-  function renderDialog(overrides: Record<string, unknown> = {}) {
-    const props = $state({
-      open: true,
-      hosts: HOSTS,
-      agents: AGENTS,
-      projects: PROJECTS,
-      defaultAgentId: 'agent-alpha' as string | null,
-      defaultModel: null as FavoriteModel | null,
-      favoriteModels: [] as FavoriteModel[],
-      onToggleFavoriteModel: vi.fn(async (_fav: FavoriteModel) => {}),
-      onClose: vi.fn(),
-      onCreate: vi.fn(async (_agentId: string, _req: CreateSessionRequest) => {}),
-      ...overrides,
-    });
-    return render(NewSessionModal, props);
-  }
-
-  function submit() {
-    document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  }
-
-  it('chooses the starting model with the shared picker instead of a select', async () => {
-    renderDialog();
-    await settle();
-    // The only selects left are the agent and the project folder.
-    expect(document.querySelectorAll('select').length).toBe(2);
-    expect(trigger().id).toBe('iris-new-model');
-    expect(document.querySelector('label[for="iris-new-model"]')).not.toBeNull();
-    expect(trigger().textContent).toMatch(/Agent default\s+Alpha Large/);
-  });
-
-  it("lists the chosen agent's models and starts the session on the picked one", async () => {
-    const props = renderDialog();
-    await settle();
-    expect(getModelOptions).toHaveBeenLastCalledWith('agent-alpha');
-
-    const panel = await openPicker();
-    expect(panel.textContent).toContain('Models offered by Alpha on Local Host');
-    buttonByText(panel, 'Provider Alpha').click();
-    flushSync();
-    buttonByText(panel, 'Alpha Small').click();
-    await settle();
-    expect(trigger().textContent).toContain('Alpha Small');
-
-    submit();
-    await settle();
-    expect(props.onCreate).toHaveBeenCalledTimes(1);
-    const [agentId, request] = props.onCreate.mock.calls[0];
-    expect(agentId).toBe('agent-alpha');
-    expect(request).toMatchObject({ provider: 'provider-alpha', model: 'alpha-small' });
-  });
-
-  it('sends no model after the agent default row is picked', async () => {
-    const props = renderDialog({ defaultModel: { provider: 'provider-alpha', model: 'alpha-small' } });
-    await settle();
-    expect(trigger().textContent).toContain('Alpha Small');
-
-    const panel = await openPicker();
-    panel.querySelector<HTMLElement>('[data-picker-default]')!.click();
-    await settle();
-    expect(trigger().textContent).toMatch(/Agent default\s+Alpha Large/);
-
-    submit();
-    await settle();
-    const request = props.onCreate.mock.calls[0][1];
-    expect(request.model).toBeUndefined();
-    expect(request.provider).toBeUndefined();
-  });
-
-  it('reloads the model list when another agent is chosen', async () => {
-    renderDialog();
-    await settle();
-    const agentSelect = document.querySelector('select')!;
-    agentSelect.value = 'agent-beta';
-    agentSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    await settle();
-    expect(getModelOptions).toHaveBeenLastCalledWith('agent-beta');
-    expect(trigger().textContent).toMatch(/Agent default\s+Beta One/);
-
-    const panel = await openPicker();
-    expect(panel.textContent).toContain('Models offered by Beta on Remote Host');
-    const groups = [...panel.querySelectorAll('button[aria-expanded]')];
-    expect(groups.length).toBe(1);
-    expect(groups[0].textContent).toContain('Provider Beta');
-  });
-
-  it('shows the failure inside the picker when the agent cannot be reached, and retries', async () => {
-    renderDialog({ defaultAgentId: 'agent-gamma' });
-    await settle();
-    const panel = await openPicker();
-    expect(panel.textContent).toContain('Models could not be loaded: Gateway is offline.');
-
-    const callsBefore = getModelOptions.mock.calls.length;
-    buttonByText(panel, 'Try again').click();
-    await settle();
-    expect(getModelOptions.mock.calls.length).toBe(callsBefore + 1);
-    expect(getModelOptions).toHaveBeenLastCalledWith('agent-gamma');
-  });
-
-  it('stars a model into the shared favorites list', async () => {
-    const props = renderDialog();
-    props.onToggleFavoriteModel = vi.fn(async (fav: FavoriteModel) => {
-      props.favoriteModels = toggleFavorite(props.favoriteModels, fav);
-    });
-    await settle();
-    const panel = await openPicker();
-    buttonByText(panel, 'Provider Beta').click();
-    flushSync();
-    panel.querySelector<HTMLElement>('[aria-label="Add Beta Two (provider-beta) to favorites"]')!.click();
-    await settle();
-    expect(props.onToggleFavoriteModel).toHaveBeenCalledWith({ provider: 'provider-beta', model: 'beta-two' });
-    expect(panel.querySelector('section[aria-label="Favorites"]')!.textContent).toContain('Beta Two');
-  });
-
-  it('keeps the dialog open when Escape closes the picker', async () => {
-    const props = renderDialog();
-    await settle();
-    await openPicker();
-    // The app closes the dialog from a window keydown handler; it must not see this key.
-    const appHandler = vi.fn();
-    window.addEventListener('keydown', appHandler);
-    try {
-      press('Escape');
-    } finally {
-      window.removeEventListener('keydown', appHandler);
-    }
-    expect(popover()).toBeNull();
-    expect(appHandler).not.toHaveBeenCalled();
-    expect(props.onClose).not.toHaveBeenCalled();
-    expect(document.querySelector('form')).not.toBeNull();
-    expect(document.activeElement).toBe(trigger());
-  });
-
-  it('does not close the dialog when a row inside the picker is clicked', async () => {
-    const props = renderDialog();
-    await settle();
-    const panel = await openPicker();
-    buttonByText(panel, 'Provider Alpha').click();
-    flushSync();
-    expect(props.onClose).not.toHaveBeenCalled();
-  });
-});
-
 describe('new session defaults settings section', () => {
   function renderSection(overrides: { defaults?: NewSessionDefaults; favorites?: FavoriteModel[]; agents?: AgentConfig[] } = {}) {
     const props = $state({
@@ -563,7 +417,7 @@ describe('new session defaults settings section', () => {
 });
 
 describe('favorites shared between surfaces', () => {
-  it('shows a model starred in the settings picker in the new-session dialog picker', async () => {
+  it('shows a model starred in the settings picker in another picker', async () => {
     const shared = $state({ favorites: [] as FavoriteModel[] });
     const toggle = async (fav: FavoriteModel) => {
       shared.favorites = toggleFavorite(shared.favorites, fav);
@@ -585,20 +439,18 @@ describe('favorites shared between surfaces', () => {
           },
         },
       }),
-      mount(NewSessionModal, {
+      mount(ModelPicker, {
         target: dialogTarget,
         props: {
-          open: true,
-          hosts: HOSTS,
-          agents: AGENTS,
-          projects: PROJECTS,
-          defaultAgentId: 'agent-alpha',
-          get favoriteModels() {
+          currentModel: null,
+          currentProvider: null,
+          options: ALPHA_OPTIONS,
+          loading: false,
+          get favorites() {
             return shared.favorites;
           },
-          onToggleFavoriteModel: toggle,
-          onClose: () => {},
-          onCreate: async () => {},
+          onToggleFavorite: (fav: FavoriteModel) => void toggle(fav),
+          onSelect: () => {},
         },
       }),
     );
@@ -616,7 +468,7 @@ describe('favorites shared between surfaces', () => {
     const favorites = dialogPanel.querySelector<HTMLElement>('section[aria-label="Favorites"]')!;
     expect(favorites.textContent).toContain('Beta One');
 
-    // And back: removing the star in the dialog removes it from the settings list.
+    // And back: removing the star there removes it from the settings list.
     favorites.querySelector<HTMLElement>('[aria-label="Remove Beta One (provider-beta) from favorites"]')!.click();
     await settle();
     expect(shared.favorites).toEqual([]);

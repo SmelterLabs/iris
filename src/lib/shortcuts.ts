@@ -24,13 +24,13 @@ export type ShortcutArea = (typeof SHORTCUT_AREAS)[number];
 /** Where the shortcut is listened for. */
 export type ShortcutScope =
   | 'global'
-  | 'new-session-dialog'
   | 'new-project-dialog'
   | 'settings'
   | 'sidebar-project-header'
   | 'sidebar-rename'
   | 'composer'
   | 'slash-palette'
+  | 'session-setup'
   | 'model-picker';
 
 interface ShortcutSpec {
@@ -67,7 +67,7 @@ const SHORTCUT_LIST = [
   },
   {
     id: 'app.newSession',
-    description: 'Open the new session dialog',
+    description: 'Start a new session',
     area: 'General',
     scope: 'global',
     keys: [{ key: 'n', mod: true }],
@@ -140,14 +140,6 @@ const SHORTCUT_LIST = [
     area: 'General',
     scope: 'global',
     keys: [{ key: 'r', mod: true }],
-  },
-  {
-    id: 'newSession.close',
-    description: 'Close the new session dialog',
-    area: 'General',
-    scope: 'new-session-dialog',
-    when: 'while the dialog is open',
-    keys: [{ key: 'Escape' }],
   },
   {
     id: 'newProject.close',
@@ -272,6 +264,30 @@ const SHORTCUT_LIST = [
     scope: 'slash-palette',
     when: 'while the palette is open',
     keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'sessionSetup.close',
+    description: 'Close the agent or folder chooser',
+    area: 'Composer',
+    scope: 'session-setup',
+    when: 'while the chooser is open',
+    keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'sessionSetup.next',
+    description: 'Move to the next row of the agent or folder chooser',
+    area: 'Composer',
+    scope: 'session-setup',
+    when: 'while the chooser is open',
+    keys: [{ key: 'ArrowDown' }],
+  },
+  {
+    id: 'sessionSetup.previous',
+    description: 'Move to the previous row of the agent or folder chooser',
+    area: 'Composer',
+    scope: 'session-setup',
+    when: 'while the chooser is open',
+    keys: [{ key: 'ArrowUp' }],
   },
 
   // Model picker
