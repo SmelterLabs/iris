@@ -10,7 +10,6 @@ import {
   collectUniqueProjects,
   deriveSessionProject,
   filterSessions,
-  formatModelBadge,
   formatRelativeTime,
   getProjectBadgeInfo,
   isWritableApiSession,
@@ -313,16 +312,12 @@ describe('filterSessions and formatting helpers', () => {
     expect(collectUniqueProjects(items)).toEqual(['Core', 'Web']);
   });
 
-  it('formats relative time and concise model badges', () => {
+  it('formats relative time and tells writable sessions apart', () => {
     const now = 1_700_500_000;
     expect(formatRelativeTime(now - 20, now)).toBe('now');
     expect(formatRelativeTime(now - 300, now)).toBe('5m');
     expect(formatRelativeTime(now - 7200, now)).toBe('2h');
     expect(formatRelativeTime(now - 86_400 * 3, now)).toBe('3d');
-
-    expect(formatModelBadge('anthropic/claude-opus-5-5[1m]')).toBe('claude-opus-5-5');
-    expect(formatModelBadge('google/gemini-4-neon')).toBe('gemini-4-neon');
-    expect(formatModelBadge(null)).toBeNull();
 
     expect(isWritableApiSession({ source: 'api_server' })).toBe(true);
     expect(isWritableApiSession({ source: 'bot_room' })).toBe(true);

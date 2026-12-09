@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import LabIcon from '../../components/LabIcon.svelte';
+  import { describeProvider } from '../../modelDisplay';
   import {
     cancelProviderLogin,
     openExternalUrl,
@@ -25,6 +27,8 @@
   }
 
   let { view, agentId, hostName, onRecheck }: Props = $props();
+
+  const brand = $derived(describeProvider(view.id, view.models));
 
   let expanded = $state(false);
   let rechecking = $state(false);
@@ -194,6 +198,7 @@
   <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
     <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-center gap-1.5">
+        <LabIcon icon={brand.icon} label={brand.iconLabel} class="text-[13px] iris-ink" />
         <span class="truncate text-[13px] font-medium iris-ink">{view.name}</span>
         <span class="rounded-full px-1.5 py-0.5 text-[10px] {stateClass}">
           {PROVIDER_STATE_LABELS[view.state]}

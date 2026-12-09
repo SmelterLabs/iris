@@ -121,6 +121,29 @@ describe('buildProviderGroups', () => {
     expect(groups[0].models).toHaveLength(60);
   });
 
+  it('matches the readable name and the lab as well as the raw id', () => {
+    const named: ModelOptionsResponse = {
+      model: null,
+      provider: null,
+      providers: [
+        provider({
+          slug: 'provider-alpha',
+          name: 'Provider Alpha',
+          models: ['claude-fable-5-2', 'claude-opus-5-5[1m]', 'gpt-6.2-sol', 'o4-mini'],
+        }),
+      ],
+    };
+    const found = (query: string) =>
+      buildProviderGroups(named, query, none, noActive).flatMap((g) => g.models);
+    expect(found('fable 5.2')).toEqual(['claude-fable-5-2']);
+    expect(found('claude-fable-5-2')).toEqual(['claude-fable-5-2']);
+    expect(found('opus 1m')).toEqual(['claude-opus-5-5[1m]']);
+    expect(found('GPT-6.2')).toEqual(['gpt-6.2-sol']);
+    expect(found('openai')).toEqual(['gpt-6.2-sol', 'o4-mini']);
+    expect(found('anthropic')).toEqual(['claude-fable-5-2', 'claude-opus-5-5[1m]']);
+    expect(found('nothing-like-this')).toEqual([]);
+  });
+
   it('returns to the collapsed state when the search is cleared', () => {
     expect(buildProviderGroups(options, 'small', none, noActive)[0].expanded).toBe(true);
     const cleared = buildProviderGroups(options, '   ', none, noActive);

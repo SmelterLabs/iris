@@ -4,8 +4,8 @@
   import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut } from '../shortcuts';
+  import { modelAccessibleName } from '../modelDisplay';
   import {
-    formatModelBadge,
     formatRelativeTime,
     getProjectBadgeInfo,
     isWritableApiSession,
@@ -121,6 +121,12 @@
   let pinnedToBottom = $state(true);
 
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
+  /** The session's model as assistive technology reads it on the composer's model button. */
+  const composerModelName = $derived.by(() => {
+    const model = activeRun?.servedModel ?? session.model;
+    if (!model) return 'default';
+    return modelAccessibleName(model, { provider: activeRun?.servedProvider ?? session.provider });
+  });
   const needsAutoFork = $derived(!isWritableApiSession(session));
   const projectBadge = $derived(getProjectBadgeInfo(session));
 
@@ -1119,10 +1125,12 @@
               loading={loadingModelOptions}
               saving={savingModel}
               error={modelError}
-              triggerLabel={formatModelBadge(activeRun?.servedModel ?? session.model) ?? 'Default model'}
-              triggerClass="iris-control inline-flex max-w-[220px] items-center gap-1 px-2 py-1 font-mono text-[11px]"
-              triggerOpenClass="iris-control-active inline-flex max-w-[220px] items-center gap-1 px-2 py-1 font-mono text-[11px]"
-              triggerAriaLabel="Session model: {activeRun?.servedModel ?? session.model ?? 'default'}. Change model"
+              placeholder="Default model"
+              triggerSize="dense"
+              showProvider={false}
+              triggerClass="iris-control inline-flex max-w-[220px] items-center gap-1 px-2 py-1 text-[11px]"
+              triggerOpenClass="iris-control-active inline-flex max-w-[220px] items-center gap-1 px-2 py-1 text-[11px]"
+              triggerAriaLabel="Session model: {composerModelName}. Change model"
               triggerTitle="Change model or reasoning effort for this session (/model)"
               focusOnClose={() => textareaEl}
               onClose={() => (modelError = null)}

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { matchesShortcut } from '../shortcuts';
-  import { formatModelBadge, formatRelativeTime, getProjectBadgeInfo } from '../sessions';
+  import { modelDisplayName } from '../modelDisplay';
+  import { formatRelativeTime, getProjectBadgeInfo } from '../sessions';
   import type { SessionDensity, SessionSummary } from '../types';
+  import ModelLabel from './ModelLabel.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
 
   interface Props {
@@ -14,6 +16,8 @@
     /** Show the project on the detail line; off when the group header already names it. */
     showProject: boolean;
     renaming: boolean;
+    /** Disambiguator for the model label, when another model in the list reads the same. */
+    modelTag?: string | null;
     onSelect: () => void;
     onPinToggle: () => void;
     /** Open the session's action menu at a window position. */
@@ -30,6 +34,7 @@
     showAgent,
     showProject,
     renaming,
+    modelTag = null,
     onSelect,
     onPinToggle,
     onOpenMenu,
@@ -47,7 +52,9 @@
     }
   });
 
-  const modelBadge = $derived(formatModelBadge(session.model));
+  const modelName = $derived(
+    session.model ? modelDisplayName(session.model, { provider: session.provider }) : null,
+  );
   const projectBadge = $derived(getProjectBadgeInfo(session));
   const comfortable = $derived(density === 'comfortable');
 
@@ -58,7 +65,7 @@
         session.agentName,
         projectBadge.label,
         session.gitBranch,
-        modelBadge,
+        modelName,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -147,8 +154,15 @@
           </span>
         {/if}
       </span>
-      {#if modelBadge}
-        <span class="max-w-[50%] shrink-0 truncate font-mono text-[9.5px]">{modelBadge}</span>
+      {#if session.model}
+        <span class="flex max-w-[50%] shrink-0">
+          <ModelLabel
+            model={session.model}
+            provider={session.provider}
+            size="dense"
+            tag={modelTag}
+          />
+        </span>
       {/if}
     </span>
   {/if}

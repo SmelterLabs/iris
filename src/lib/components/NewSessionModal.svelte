@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { getModelOptions } from '../ipc';
+  import { modelAccessibleName } from '../modelDisplay';
   import type { ModelPickerSelection } from '../modelPicker';
   import { modelSelectValue, parseModelSelectValue, resolveDefaultModel } from '../sessionDefaults';
   import { buildCreateSessionRequest, findMatchingProject } from '../sessions';
@@ -302,8 +303,10 @@
               ? `Models offered by ${selectedAgent.name} on ${selectedAgentHost}`
               : null}
             defaultOption={{
-              label: `Agent default${modelOptions?.model ? ` (${modelOptions.model})` : ''}`,
+              label: 'Agent default',
               hint: 'Start on the model the agent is configured to use.',
+              model: modelOptions?.model ?? null,
+              provider: modelOptions?.provider ?? null,
             }}
             currentModel={pickedModel?.model ?? null}
             currentProvider={pickedModel?.provider ?? null}
@@ -313,7 +316,7 @@
             favorites={favoriteModels}
             error={pickerError}
             triggerAriaLabel={pickedModel
-              ? `Starting model: ${pickedModel.model}. Change model`
+              ? `Starting model: ${modelAccessibleName(pickedModel.model, { provider: pickedModel.provider })}. Change model`
               : 'Starting model: agent default. Change model'}
             onClose={() => (pickerError = null)}
             onRefresh={() => (modelsReloadTick += 1)}

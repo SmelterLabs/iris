@@ -150,21 +150,6 @@ export function formatRelativeTime(timestampSec: number, nowSec?: number): strin
   return `${Math.floor(diff / (86_400 * 30))}mo`;
 }
 
-export function formatModelBadge(model: string | null | undefined): string | null {
-  if (!model) return null;
-  let clean = model.trim();
-  if (!clean) return null;
-  // Strip provider prefix like "anthropic/" or "google/"
-  const slash = clean.lastIndexOf('/');
-  if (slash !== -1 && slash + 1 < clean.length) {
-    clean = clean.slice(slash + 1);
-  }
-  // Strip context brackets like "[1m]"
-  clean = clean.replace(/\[[^\]]+\]/g, '').trim();
-  if (clean.length <= 22) return clean;
-  return `${clean.slice(0, 21)}…`;
-}
-
 const DAY_MS = 86_400_000;
 
 function localDayStartMs(ms: number): number {
