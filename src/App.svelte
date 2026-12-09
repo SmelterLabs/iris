@@ -832,7 +832,19 @@
    * switches (bridge plugin) is used when there is one; otherwise the finished run's own
    * report of the model that answered. Never reports an error.
    */
+  /** The number of the newest `refreshModelNotice` question of each run. */
+  const noticeRequestSeq = new Map<string, number>();
+
   async function refreshModelNotice(key: string, run: ActiveRunState) {
+    // A run is asked about twice; only the newest question may answer, so a slow answer
+    // to the first one cannot replace the notice of the finished run.
+    const seq = (noticeRequestSeq.get(run.runId) ?? 0) + 1;
+    noticeRequestSeq.delete(run.runId);
+    noticeRequestSeq.set(run.runId, seq);
+    if (noticeRequestSeq.size > 200) {
+      const oldest = noticeRequestSeq.keys().next().value;
+      if (oldest !== undefined) noticeRequestSeq.delete(oldest);
+    }
     let switches: ModelSwitchEvent[] = [];
     try {
       const answer = await getSessionModelEvents(run.agentId, run.sessionId);
@@ -840,6 +852,7 @@
     } catch {
       // Unreachable or without the plugin: the run's own report is used.
     }
+    if (noticeRequestSeq.get(run.runId) !== seq) return;
     const latest = activeRuns[key]?.runId === run.runId ? activeRuns[key] : run;
     const notice = deriveModelNotice(latest, switches);
     if (!notice) return;

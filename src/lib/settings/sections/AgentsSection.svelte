@@ -4,6 +4,7 @@
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
     agentsWithChangedChain,
+    MAX_FALLBACK_MODELS,
     setAgentFallbackModels,
     describeGlobalChain,
     gatewayChainFor,
@@ -287,7 +288,8 @@
    * name and cut to the cap, and so change the list the user asked to keep.
    */
   async function adoptHostChain(agent: AgentConfig) {
-    const kept = hostChainOf(agent.id).chain;
+    // A saved list holds at most the cap; a longer host list is kept up to it.
+    const kept = hostChainOf(agent.id).chain.slice(0, MAX_FALLBACK_MODELS);
     if (kept.length === 0) return;
     // An override changes the chain of this agent only, so no other gateway needs a write.
     if (!(await apply({ agentSettings: setAgentFallbackModels(settings, agent, [...kept]) }))) return;

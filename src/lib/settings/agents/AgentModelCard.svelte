@@ -5,6 +5,7 @@
   import {
     applicableChain,
     chainsEqual,
+    MAX_FALLBACK_MODELS,
     findAgentOverride,
     gatewayChainFor,
     resolveAgentModels,
@@ -96,12 +97,13 @@
   // The chain this agent's gateway should hold, and whether it does. A gateway that holds
   // exactly the saved list is in step even when its model list does not name every entry:
   // that is the state after "Keep the host's list", and nothing is to be written then.
+  // A host list longer than the cap is kept up to the cap, which counts as in step too.
   const wantedOnHost = $derived(gatewayChainFor(settings, agent, options));
   const hostDiffers = $derived(
     hostChain?.status === 'ready' &&
       wantedOnHost !== null &&
       !chainsEqual(hostChain.chain, wantedOnHost) &&
-      !chainsEqual(hostChain.chain, applicableChain(settings, agent)),
+      !chainsEqual(hostChain.chain.slice(0, MAX_FALLBACK_MODELS), applicableChain(settings, agent)),
   );
 
   const profileLabel = $derived(agent.profile ? `/p/${agent.profile}` : 'root');

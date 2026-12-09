@@ -538,6 +538,18 @@ describe('the chain on the gateway', () => {
     expect(props.onUiChange).not.toHaveBeenCalled();
   });
 
+  it('keeps a host list longer than the cap up to the cap, and then counts as in step', async () => {
+    const long = Array.from({ length: 12 }, (_, i) => ({ provider: 'provider-custom', model: `custom-${i}` }));
+    ipc.getAgentFallbackChain.mockResolvedValue(ready(long));
+    const props = renderSection({ agents: [ALPHA], hosts: [HOSTS[0]] });
+    await settle();
+    card(ALPHA).querySelector<HTMLElement>('[data-agent-adopt-chain]')!.click();
+    await settle();
+    expect(lastSaved(props).agents[0].fallbackModels).toEqual(long.slice(0, 10));
+    expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
+    expect(card(ALPHA).querySelector('[data-agent-host-differs]')).toBeNull();
+  });
+
   it('ignores a read of the chain that answers after a later write', async () => {
     // The read made when the page opens is slow; an edit is written and answered first.
     let answerRead: (chain: GatewayFallbackChain) => void = () => {};
