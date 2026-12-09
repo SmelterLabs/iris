@@ -42,6 +42,24 @@ describe('registry', () => {
   });
 });
 
+describe('new session shortcuts', () => {
+  it('starts a session with the plain shortcut and opens the dialog with Shift', () => {
+    const plain = key('n', { ctrlKey: true });
+    const shifted = key('N', { ctrlKey: true, shiftKey: true });
+    expect(matchesShortcut(plain, 'app.newSession')).toBe(true);
+    expect(matchesShortcut(plain, 'app.newSessionWithOptions')).toBe(false);
+    expect(matchesShortcut(shifted, 'app.newSessionWithOptions')).toBe(true);
+    expect(matchesShortcut(shifted, 'app.newSession')).toBe(false);
+    expect(shortcutLabel('app.newSessionWithOptions', 'other')).toBe('Ctrl+Shift+N');
+  });
+
+  it('lists both in the shortcuts reference', () => {
+    const ids = buildShortcutGroups('new session', 'other').flatMap((g) => g.rows.map((r) => r.id));
+    expect(ids).toContain('app.newSession');
+    expect(ids).toContain('app.newSessionWithOptions');
+  });
+});
+
 describe('matching', () => {
   it('treats Ctrl and Cmd as the primary modifier', () => {
     expect(matchesShortcut(key('k', { ctrlKey: true }), 'app.focusSearch')).toBe(true);
@@ -50,7 +68,7 @@ describe('matching', () => {
   });
 
   it('compares keys case-insensitively, so Shift or Caps Lock does not break a shortcut', () => {
-    expect(matchesShortcut(key('N', { ctrlKey: true, shiftKey: true }), 'app.newSession')).toBe(true);
+    expect(matchesShortcut(key('N', { ctrlKey: true }), 'app.newSession')).toBe(true);
     expect(matchesShortcut(key('A', { ctrlKey: true, shiftKey: true }), 'app.nextApproval')).toBe(true);
   });
 

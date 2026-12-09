@@ -1,6 +1,8 @@
 <script lang="ts">
   import ModelPicker from '../../components/ModelPicker.svelte';
   import ModelLabel from '../../components/ModelLabel.svelte';
+  import ChoiceGroup from '../ChoiceGroup.svelte';
+  import SettingRow from '../SettingRow.svelte';
   import { getModelOptions } from '../../ipc';
   import { labelModels, modelAccessibleName, modelDisplayName } from '../../modelDisplay';
   import { resolveFavorites, toggleFavorite } from '../../modelPicker';
@@ -22,7 +24,8 @@
   } from '../../types';
 
   /**
-   * What the new-session dialog opens with, and the favorite models list.
+   * What a new session starts with, whether the dialog is shown first, and the favorite
+   * models list.
    * Each change is applied and saved at once through `onUiChange`.
    */
   interface Props {
@@ -102,6 +105,11 @@
     }
   }
 
+  const alwaysAskChoices: { value: 'off' | 'on'; label: string }[] = [
+    { value: 'off', label: 'Off' },
+    { value: 'on', label: 'On' },
+  ];
+
   function setDefaults(next: NewSessionDefaults) {
     void apply({ newSessionDefaults: next });
   }
@@ -116,6 +124,19 @@
     </button>
   </p>
 {/snippet}
+
+<!-- Always ask -->
+<SettingRow
+  label="Always ask when starting a session"
+  description="Off: a new session starts at once with the project it was started from, that project's agent and the default model. The New Session dialog only opens when something is missing, or when you choose New session with options. On: the dialog opens every time."
+>
+  <ChoiceGroup
+    label="Always ask when starting a session"
+    value={defaults.alwaysAsk ? 'on' : 'off'}
+    choices={alwaysAskChoices}
+    onChange={(choice) => setDefaults({ ...defaults, alwaysAsk: choice === 'on' })}
+  />
+</SettingRow>
 
 <!-- Default host -->
 <div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
@@ -152,8 +173,9 @@
   <div class="min-w-[12rem] flex-1">
     <label for="settings-default-agent" class="text-[13px] font-medium iris-ink">Default agent</label>
     <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The agent pre-selected in the new session dialog. Starting a session from a sidebar
-      group or from inside a chat still uses that group's or chat's agent.
+      The agent a new session starts on when it is not started from a project. A session
+      started from a project uses that project's agent (set under Agents &amp; projects), and
+      this agent only when the project has none.
     </p>
   </div>
   <select
@@ -203,9 +225,8 @@
       Default project
     </label>
     <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The project folder pre-selected in the new session dialog. Automatic uses the project
-      of the session in view when it belongs to the same agent, otherwise the agent's default
-      project.
+      The project folder of a new session that is not started from a project. Automatic uses
+      the project of the session in view, otherwise the agent's default project.
     </p>
   </div>
   <select
@@ -234,8 +255,9 @@
   <div class="min-w-[12rem] flex-1">
     <label for="settings-default-model" class="text-[13px] font-medium iris-ink">Default model</label>
     <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The starting model pre-selected in the new session dialog. When the chosen agent's
-      gateway does not offer it, the session starts on the agent's own default.
+      The model a new session starts on. When the session's agent does not offer it, the
+      session starts on the agent's own default. It can be changed in the composer before the
+      first message.
     </p>
   </div>
   <!-- The shared picker, listing the models of the agent new sessions would start on -->

@@ -71,7 +71,13 @@ const AGENTS: AgentConfig[] = [
   { id: 'agent-gamma', hostId: 'host-remote', profile: 'gamma', name: 'Gamma', color: '#f59e0b', defaultProject: null },
 ];
 const PROJECTS: ProjectConfig[] = [{ id: 'demo-app', name: 'Demo App', path: '/workspace/demo-app' }];
-const NO_DEFAULTS: NewSessionDefaults = { hostId: null, agentId: null, projectId: null, model: null };
+const NO_DEFAULTS: NewSessionDefaults = {
+  hostId: null,
+  agentId: null,
+  projectId: null,
+  model: null,
+  alwaysAsk: false,
+};
 
 const mounted: Array<Record<string, unknown>> = [];
 

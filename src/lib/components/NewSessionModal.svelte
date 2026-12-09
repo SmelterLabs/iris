@@ -4,7 +4,12 @@
   import { modelAccessibleName } from '../modelDisplay';
   import type { ModelPickerSelection } from '../modelPicker';
   import type { FolderVerdict } from '../projectFolder';
-  import { modelSelectValue, parseModelSelectValue, resolveDefaultModel } from '../sessionDefaults';
+  import {
+    EMPTY_NEW_SESSION_DEFAULTS,
+    modelSelectValue,
+    parseModelSelectValue,
+    resolveDefaultModel,
+  } from '../sessionDefaults';
   import { buildCreateSessionRequest, findMatchingProject } from '../sessions';
   import type {
     AgentConfig,
@@ -145,7 +150,7 @@
           modelOptions = res;
           // Apply the saved default model unless a model was already chosen by hand.
           const preferred = defaultModel
-            ? resolveDefaultModel({ hostId: null, agentId: null, projectId: null, model: defaultModel }, res)
+            ? resolveDefaultModel({ ...EMPTY_NEW_SESSION_DEFAULTS, model: defaultModel }, res)
             : null;
           if (preferred && !selectedModel) {
             autoAppliedModel = modelSelectValue(preferred);

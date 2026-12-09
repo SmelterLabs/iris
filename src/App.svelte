@@ -61,15 +61,19 @@
     newPendingSessionId,
     parseLocalSessionState,
     pendingRecordsToPersist,
+    findReusablePendingSession,
     removePendingSession,
     restorePendingSessions,
     selectLeftoverCandidates,
     type PendingSession,
   } from './lib/pendingSessions';
+  import { isAgentAvailable, planNewSession, type NewSessionTrigger } from './lib/quickSession';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
+    isModelOffered,
     parseNewSessionDefaults,
+    resolveDefaultModel,
     resolveNewSessionPrefill,
   } from './lib/sessionDefaults';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
@@ -542,8 +546,8 @@
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
 
-  // What the new-session dialog opens with: the context of the click, then the saved
-  // defaults, then the session in view.
+  // What the new-session dialog opens with: what `startNewSession` found for the action
+  // (the preset), then the saved defaults, then the session in view.
   const newSessionPrefill = $derived.by(() => {
     if (!bootstrap) return { agentId: null, projectPath: null, projectExplicit: false };
     const { hosts, agents, projects } = bootstrap.config;
@@ -993,8 +997,10 @@
       toggleSidebar();
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
-      newSessionPreset = null;
-      showNewModal = true;
+      startNewSession(null);
+    } else if (matchesShortcut(e, 'app.newSessionWithOptions')) {
+      e.preventDefault();
+      startNewSession(null, true);
     } else if (matchesShortcut(e, 'app.nextApproval')) {
       e.preventDefault();
       jumpToNextApproval();
@@ -1276,7 +1282,7 @@
    * when its first message goes out (`sendFirstTurn`), so one that never gets content leaves
    * nothing behind.
    */
-  async function handleCreateSession(agentId: string, req: CreateSessionRequest) {
+  function createPendingSession(agentId: string, req: CreateSessionRequest): PendingSession {
     const pending: PendingSession = {
       id: newPendingSessionId(),
       agentId,
@@ -1285,9 +1291,101 @@
       pinned: false,
     };
     pendingSessions = [pending, ...pendingSessions];
-    selectedSessionKey = sessionKey(pending);
+    showSessionReadyToType(sessionKey(pending));
+    return pending;
+  }
+
+  /** Bring a session into view with the cursor in its composer. */
+  function showSessionReadyToType(key: string) {
+    selectedSessionKey = key;
+    // Closing Settings would hand focus back to where it was; the composer takes it instead.
+    focusBeforeSettings = null;
     setSettingsOpen(false);
     activeView = 'sessions';
+    void tick().then(() => {
+      document.querySelector<HTMLTextAreaElement>('[data-composer-input]')?.focus();
+    });
+  }
+
+  /** New sessions waiting for their agent's model list, to get the default model applied. */
+  const awaitingDefaultModel = new Map<string, FavoriteModel>();
+
+  // The default model can only be checked against what the agent's gateway offers. When that
+  // list was not loaded yet as the session started, the model is applied once it arrives,
+  // unless a model was chosen by hand meanwhile.
+  $effect(() => {
+    const optionsByAgent = modelOptionsByAgent;
+    const list = pendingSessions;
+    untrack(() => {
+      for (const [key, model] of [...awaitingDefaultModel]) {
+        const pending = list.find((p) => sessionKey(p) === key);
+        const options = pending ? optionsByAgent[pending.agentId] : null;
+        if (pending && !options) continue;
+        awaitingDefaultModel.delete(key);
+        if (pending && options && !pending.request.model && isModelOffered(options, model)) {
+          updatePending(key, (p) => ({
+            ...p,
+            request: { ...p.request, provider: model.provider, model: model.model },
+          }));
+        }
+      }
+    });
+  });
+
+  /**
+   * The one entry point of every "new session" action. Starts the session at once when the
+   * project, its agent and the model are known (`planNewSession`), otherwise opens the dialog
+   * pre-filled with what is known. Asking again while an empty new session for the same agent
+   * and project exists goes back to that one.
+   */
+  function startNewSession(trigger: NewSessionTrigger | null, withOptions = false) {
+    if (!bootstrap) return;
+    const { hosts, agents, projects } = bootstrap.config;
+    const plan = planNewSession({
+      trigger,
+      withOptions,
+      inView: selectedSession
+        ? {
+            agentId: selectedSession.agentId,
+            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
+            projectName: selectedSession.projectName,
+            projectInferred: Boolean(selectedSession.projectInferred),
+          }
+        : null,
+      defaults: newSessionDefaults,
+      roster: { hosts, agents, projects },
+      sessions,
+      isAgentAvailable: (agent) => isAgentAvailable(agent, { hosts, hostHealth, fetchErrors }),
+    });
+    if (plan.kind === 'dialog') {
+      newSessionPreset = plan.preset;
+      showNewModal = true;
+      return;
+    }
+
+    const existing = findReusablePendingSession(
+      {
+        pending: pendingSessions,
+        drafts: draftsBySession,
+        attachments: attachmentsBySession,
+        sending: sendingPendingKeys,
+      },
+      plan,
+    );
+    if (existing) {
+      showSessionReadyToType(sessionKey(existing));
+      return;
+    }
+
+    const options = modelOptionsByAgent[plan.agentId] ?? null;
+    const model = resolveDefaultModel(newSessionDefaults, options);
+    const pending = createPendingSession(plan.agentId, {
+      cwd: plan.cwd,
+      ...(model ? { provider: model.provider, model: model.model } : {}),
+    });
+    if (!options && newSessionDefaults.model) {
+      awaitingDefaultModel.set(sessionKey(pending), newSessionDefaults.model);
+    }
   }
 
   /** Ask the gateway to run a turn in an existing session; resolves with the run id. */
@@ -1458,6 +1556,7 @@
   ) {
     if (s.localOnly) {
       // Choosing a model is not content: it is kept with the new session and sent on creation.
+      awaitingDefaultModel.delete(sessionKey(s));
       updatePending(sessionKey(s), (p) => ({
         ...p,
         request: { ...p.request, provider: selection.provider, model: selection.model },
@@ -1684,10 +1783,7 @@
           selectedSessionKey = sessionKey(s);
           activeView = 'sessions';
         }}
-        onNewSession={(preset) => {
-          newSessionPreset = preset ?? null;
-          showNewModal = true;
-        }}
+        onNewSession={(trigger, opts) => startNewSession(trigger ?? null, opts?.withOptions)}
         onAddProject={() => (showAddProject = true)}
         revealProject={projectReveal}
         folderDropHover={folderDropZone === 'projects'}
@@ -1757,18 +1853,18 @@
           onRefreshModels={() => void ensureAgentMetadata(selectedSession.agentId, true)}
           {favoriteModels}
           onToggleFavoriteModel={handleToggleFavoriteModel}
-          onNewSession={() => {
-            newSessionPreset = {
+          onNewSession={() =>
+            // `/new` in a chat: the same agent and project as this chat.
+            startNewSession({
               agentId: selectedSession.agentId,
               projectPath: resolveProjectPathForSession(
                 selectedSession,
                 bootstrap?.config.projects ?? [],
                 bootstrap?.config.agents ?? [],
               ),
+              projectName: selectedSession.projectName,
               projectInferred: Boolean(selectedSession.projectInferred),
-            };
-            showNewModal = true;
-          }}
+            })}
           onForkSession={() => handleFork(selectedSession)}
           onRenameSession={(title) => handleRename(selectedSession, title)}
           onHistoryLoaded={() => handleHistoryLoaded(selKey)}
@@ -1781,7 +1877,9 @@
             <p class="text-xs leading-relaxed iris-muted">
               Select any session on the left to chat, or press
               <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{shortcutLabel('app.newSession')}</kbd>
-              to start a new session on any host and agent.
+              to start a new session, or
+              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{shortcutLabel('app.newSessionWithOptions')}</kbd>
+              to choose its agent, folder and model first.
             </p>
             <p class="text-xs leading-relaxed iris-muted">
               Press
@@ -1881,7 +1979,9 @@
       showNewModal = false;
       newSessionPreset = null;
     }}
-    onCreate={handleCreateSession}
+    onCreate={async (agentId, req) => {
+      createPendingSession(agentId, req);
+    }}
   />
   <AddProjectDialog
     open={showAddProject}

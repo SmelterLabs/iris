@@ -77,7 +77,15 @@ describe('parseNewSessionDefaults', () => {
       agentId: 'agent-alpha',
       projectId: 'demo-app',
       model: { provider: 'provider-alpha', model: 'alpha-large' },
+      alwaysAsk: false,
     });
+  });
+
+  it('reads "always ask" as on only when it is stored as true', () => {
+    expect(parseNewSessionDefaults({ alwaysAsk: true }).alwaysAsk).toBe(true);
+    expect(parseNewSessionDefaults({ alwaysAsk: 'yes' }).alwaysAsk).toBe(false);
+    expect(parseNewSessionDefaults({}).alwaysAsk).toBe(false);
+    expect(EMPTY_NEW_SESSION_DEFAULTS.alwaysAsk).toBe(false);
   });
 });
 

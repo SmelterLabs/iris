@@ -51,7 +51,7 @@ Every change applies at once and is saved to your config file. There is no Save 
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
-- **New session defaults:** what the New Session dialog opens with, and your favorite models (described below).
+- **New session defaults:** what a new session starts with, whether Iris asks first, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
 - **Keyboard shortcuts:** every shortcut, grouped by area, with a search box.
@@ -72,7 +72,7 @@ Every change applies at once and is saved to your config file. There is no Save 
 **Settings → Agents & projects** manages the agents Iris shows and the project folders sessions are grouped under.
 
 - **Agents:** an agent is one Hermes profile on one host. Set its name, color (one of the theme colors, or **Custom** for any color), host, optional profile (leave empty for the host's main profile), and optional default project. For a gateway on this computer, Iris suggests the profiles it finds in the Hermes home; for any host you can type the profile name. Two agents cannot use the same host and profile. Removing an agent only removes it from Iris: its sessions stay on the gateway and return if you add the agent again.
-- **Projects:** a project is a name for a folder. Choose the folder with **Choose folder** (see [Adding a Project](#adding-a-project)); the name is filled in from the folder's own name and can be changed. Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
+- **Projects:** a project is a name for a folder. Choose the folder with **Choose folder** (see [Adding a Project](#adding-a-project)); the name is filled in from the folder's own name and can be changed. **Default agent** is the agent new sessions in this project start on; leave it on **Automatic** to let Iris work it out (see [Starting a New Session](#starting-a-new-session)). Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. Removing an agent sets the projects that named it back to **Automatic**. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
 
 ### Adding a Project
 
@@ -102,24 +102,52 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 
 ### Project Folders, Inferred Badges & `Unassigned`
 
-- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open the New Session dialog pre-filled with that project's folder (or choose any project, or another folder with **Choose folder**, after clicking **+ New** / `Ctrl+N`). Changing the **Agent** in the dialog keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
+- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+**. The session starts at once in that project's folder (see [Starting a New Session](#starting-a-new-session)). To choose any project, or another folder with **Choose folder**, use **New session with options**. In that dialog, changing the **Agent** keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
 - **Per-agent default folder (`defaultProject`):** Each agent can have a default project (**Settings → Agents & projects**), stored as the `defaultProject` folder path in `config.json`. When no project folder is selected or in view, Iris falls back to that agent's `defaultProject`.
 - **Gateways without `iris-gateway-bridge`:** Stock Hermes `:8642` does not echo or store `cwd` on `POST /api/sessions`. Iris remembers the folder you chose for each created session locally (in `session-folders.json` beside `config.json`) across refreshes and restarts, showing it with the dashed **inferred** tag until the gateway records a real folder. Installing `plugins/iris-gateway-bridge` is recommended so Hermes persists `cwd` directly in its own session store across devices.
 - **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
 - **Unassigned:** **Unassigned** means no working folder was recorded for the session and the session's agent has no `defaultProject` configured.
 
+### Starting a New Session
+
+A new session starts with one click: there is no dialog to fill in. The session opens with the cursor in the message box, and its agent, host and project are shown in the chat header and its model on the composer bar, where you can still change the model before the first message.
+
+- **From a project:** hover a project in the sidebar and click **+**, or right-click the project and choose **New session**. The session uses that project and the project's agent.
+- **From anywhere else:** click **+ New** or press `Ctrl+N`. While a session is open, the new one uses that session's project and the project's agent. With nothing open, or when the open session has no project, it uses your **New session defaults**. With an agent chip selected in the sidebar, it uses that agent.
+- **`/new` in a chat** starts a session with the same agent and project as that chat.
+
+**Which agent a project uses.** The first of these that names an agent:
+
+1. The project's **Default agent** (**Settings → Agents & projects**, in the project's form).
+2. The agent whose default project is this project. If several agents have it as their default project, this step is skipped.
+3. The agent of the most recent session in the project.
+4. The **Default agent** under **Settings → New session defaults** (or the first agent on the **Default host**).
+
+**Which model.** The **Default model** under **Settings → New session defaults** when the session's agent offers it, otherwise the agent's own default.
+
+**When the dialog still opens.** If Iris cannot tell which agent to use (none of the four steps names one), if that agent or its host is offline, or if a saved default names something that was removed, the New Session dialog opens with everything Iris does know already filled in, so you only pick what is missing.
+
+**Choosing everything yourself.** The dialog with **Agent**, **Project Folder**, **Title** and **Starting Model** is always available:
+
+- **New session with options…** in the menu behind the arrow next to **+ New**, and in the menu you get by right-clicking a project or agent group.
+- `Shift`+click on any **+** or on **+ New**.
+- `Ctrl+Shift+N`.
+
+**No pile of empty sessions.** Clicking **+** again while you are in a new session for the same project that you have not typed in simply puts the cursor back in it. An empty new session that you leave is removed (see [Empty New Sessions](#empty-new-sessions)).
+
 ### New Session Defaults
 
-**Settings → New session defaults** chooses what the New Session dialog opens with when you press `Ctrl+N` or click **+ New**. Changes are saved as you make them.
+**Settings → New session defaults** sets what a new session starts with when it is not started from a project, and what the New Session dialog opens with. Changes are saved as you make them.
 
+- **Always ask when starting a session:** off by default. Turn it on to get the New Session dialog every time, pre-filled the same way, instead of starting sessions at once.
 - **Default host:** new sessions start on this host. If you do not also pick a default agent, the first agent on that host is used.
-- **Default agent:** the agent that is pre-selected. Choosing a host narrows this list to that host's agents.
-- **Default project:** the project folder that is pre-selected. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
-- **Default model:** the starting model that is pre-selected. Click the button to open the model picker (see **One model picker everywhere** below); it lists the models of the agent new sessions would start on. **The agent's own default**, the first row, clears the setting. If that agent's gateway cannot be reached, the picker says why and offers **Try again**; your saved choice is kept.
+- **Default agent:** the agent of a session that is not started from a project, and of a project for which Iris finds no agent of its own. Choosing a host narrows this list to that host's agents.
+- **Default project:** the project folder of a session that is not started from a project. **Automatic** uses the project of the session you have open, otherwise the agent's `defaultProject`.
+- **Default model:** the model a new session starts on. Click the button to open the model picker (see **One model picker everywhere** below); it lists the models of the agent new sessions would start on. **The agent's own default**, the first row, clears the setting. If that agent's gateway cannot be reached, the picker says why and offers **Try again**; your saved choice is kept.
 
-The defaults only pre-fill the dialog; you can still change anything before creating the session. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
+Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
 
-If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, the dialog simply opens as if that default were not set. A default model is checked against whichever agent you pick in the dialog, so it is used for agents that offer it and skipped for those that do not.
+If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, a removed default agent or project makes **+ New** open the dialog (when no project is in view) so you can choose. A default model is checked against the agent of each new session, so it is used for agents that offer it and skipped for those that do not.
 
 **Favorite models** on the same page lists the models you starred in any model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. Every model picker shows favorites in this order, and stars you add or remove in a picker appear here.
 
@@ -127,7 +155,7 @@ If a default points at a host, agent or project that has since been removed, or 
 
 A new session is only kept once it has content. Until you send its first message, a new session exists only in Iris: nothing is created on the gateway.
 
-- **Leaving an empty new session removes it.** If you open a new session, send nothing, and then select another session, start another new session, open Settings or Crons, or close Iris, the session disappears from the sidebar and is not restored at the next launch. There is no prompt and no notice.
+- **Leaving an empty new session removes it.** If you start a new session, send nothing, and then select another session, start another new session, open Settings or Crons, or close Iris, the session disappears from the sidebar and is not restored at the next launch. There is no prompt and no notice.
 - **What counts as content:** a sent message, text in the composer, or a queued attachment. Text made only of spaces or line breaks does not count. Choosing the model, agent, project or a title does not count either.
 - **A draft keeps the session.** A new session with unsent text stays in the sidebar with the text intact, and is still there after a restart. If you delete the text again, the session is empty and is removed when you leave it.
 - **Attachments keep the session while Iris is open.** Queued attachments are not stored on disk, so a new session that holds only attachments is gone after a restart.
@@ -147,7 +175,7 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 
 The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
-1. **Search** (`Ctrl+K`) with **+ New** beside it. Typing replaces the list with one flat **Results** list of matching sessions; `Esc` or **×** clears it.
+1. **Search** (`Ctrl+K`) with **+ New** beside it. **+ New** starts a session at once; the arrow next to it opens a menu with **New session** and **New session with options…**. Typing replaces the list with one flat **Results** list of matching sessions; `Esc` or **×** clears it.
 2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent.
 3. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click any session to pin or unpin it, or use **Pin** in its menu.
 4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**, which starts a new session, or opens the **New project** dialog when grouped by project (see [Adding a Project](#adding-a-project)); the filter button next to it opens the view menu.
@@ -287,7 +315,8 @@ A dash (`—`) means Iris does not have the figure, never that it is zero. Conte
 General:
 - `Ctrl+K` — Focus the session search box (shows the sidebar first if it is hidden)
 - `Ctrl+B` — Hide or show the session sidebar
-- `Ctrl+N` — Open the New Session dialog (pre-filled from **New session defaults**)
+- `Ctrl+N` — Start a new session (in the project of the session in view, on that project's agent; otherwise from **New session defaults**)
+- `Ctrl+Shift+N` — New session with options: open the New Session dialog
 - `Ctrl+,` — Open or close Settings
 - `Ctrl+Shift+A` — Jump to the next session waiting for tool approval
 - `Ctrl+1` / `Ctrl+2` — Switch between the **Sessions** and **Crons** views

@@ -109,6 +109,9 @@ pub struct AgentInput {
 pub struct ProjectInput {
     pub name: String,
     pub path: String,
+    /// The agent new sessions in this project start on; unset leaves the choice to Iris.
+    #[serde(default)]
+    pub default_agent_id: Option<String>,
 }
 
 /// What to do with the agents of a host that is being removed.
@@ -377,7 +380,17 @@ pub fn remove_host(
                     dependents.join(", ")
                 )));
             }
-            HostAgentsDisposition::Remove => cfg.agents.retain(|a| a.host_id != host_id),
+            HostAgentsDisposition::Remove => {
+                cfg.agents.retain(|a| a.host_id != host_id);
+                let agents = &cfg.agents;
+                for project in cfg.projects.iter_mut() {
+                    if let Some(agent_id) = project.default_agent_id.as_deref() {
+                        if !agents.iter().any(|a| a.id == agent_id) {
+                            project.default_agent_id = None;
+                        }
+                    }
+                }
+            }
             HostAgentsDisposition::Reassign(target_id) => {
                 if target_id == host_id {
                     return Err(SettingsError::field(
@@ -546,12 +559,17 @@ pub fn update_agent(
     Ok(())
 }
 
-/// Remove an agent from Iris. Its sessions stay on the gateway; no saved preference refers to an
-/// agent id, so nothing else has to be rewritten.
+/// Remove an agent from Iris. Its sessions stay on the gateway. Projects that named it as their
+/// default agent go back to the automatic choice.
 pub fn remove_agent(cfg: &mut IrisConfig, agent_id: &str) -> Result<AgentConfig, SettingsError> {
     let Some(index) = cfg.agents.iter().position(|a| a.id == agent_id) else {
         return Err(SettingsError::general("This agent no longer exists."));
     };
+    for project in cfg.projects.iter_mut() {
+        if project.default_agent_id.as_deref() == Some(agent_id) {
+            project.default_agent_id = None;
+        }
+    }
     Ok(cfg.agents.remove(index))
 }
 
@@ -560,6 +578,7 @@ pub fn remove_agent(cfg: &mut IrisConfig, agent_id: &str) -> Result<AgentConfig,
 struct CleanProject {
     name: String,
     path: String,
+    default_agent_id: Option<String>,
 }
 
 fn clean_project_input(
@@ -607,10 +626,21 @@ fn clean_project_input(
         push_field(&mut errors, "name", "Another project already uses this name.");
     }
 
+    let default_agent_id = clean_optional(input.default_agent_id.as_deref());
+    if let Some(agent_id) = default_agent_id.as_deref() {
+        if !cfg.agents.iter().any(|a| a.id == agent_id) {
+            push_field(&mut errors, "defaultAgentId", "This agent no longer exists.");
+        }
+    }
+
     if !errors.is_empty() {
         return Err(SettingsError::from_fields(errors));
     }
-    Ok(CleanProject { name, path })
+    Ok(CleanProject {
+        name,
+        path,
+        default_agent_id,
+    })
 }
 
 /// Add a project and return its generated id.
@@ -625,6 +655,7 @@ pub fn create_project(
         id: id.clone(),
         name: clean.name,
         path: clean.path,
+        default_agent_id: clean.default_agent_id,
     });
     Ok(id)
 }
@@ -676,6 +707,7 @@ pub fn update_project(
         .expect("project checked above");
     project.name = clean.name;
     project.path = clean.path;
+    project.default_agent_id = clean.default_agent_id;
     Ok(())
 }
 
@@ -1441,6 +1473,7 @@ mod tests {
         ProjectInput {
             name: name.to_string(),
             path: path.to_string(),
+            default_agent_id: None,
         }
     }
 
@@ -1707,6 +1740,36 @@ mod tests {
         assert_eq!(field_of(&dup_name), vec!["name"]);
         let empty = create_project(&mut cfg, &project_input("", "  ")).unwrap_err();
         assert_eq!(field_of(&empty), vec!["path", "name"]);
+    }
+
+    #[test]
+    fn a_project_default_agent_is_validated_saved_and_cleared_with_its_agent() {
+        let mut cfg = two_host_config();
+        let mut input = project_input("Demo App", "/workspace/demo-app");
+        input.default_agent_id = Some("  agent-alpha ".to_string());
+        let id = create_project(&mut cfg, &input).expect("create project");
+        assert_eq!(cfg.projects[0].default_agent_id.as_deref(), Some("agent-alpha"));
+
+        input.default_agent_id = Some("agent-gone".to_string());
+        let err = update_project(&mut cfg, &id, &input).unwrap_err();
+        assert_eq!(field_of(&err), vec!["defaultAgentId"]);
+        assert_eq!(cfg.projects[0].default_agent_id.as_deref(), Some("agent-alpha"));
+
+        // Editing name or folder without naming an agent clears the default.
+        input.default_agent_id = Some("local-root".to_string());
+        update_project(&mut cfg, &id, &input).expect("change default agent");
+        assert_eq!(cfg.projects[0].default_agent_id.as_deref(), Some("local-root"));
+        input.default_agent_id = Some(" ".to_string());
+        update_project(&mut cfg, &id, &input).expect("clear default agent");
+        assert_eq!(cfg.projects[0].default_agent_id, None);
+
+        input.default_agent_id = Some("agent-alpha".to_string());
+        update_project(&mut cfg, &id, &input).expect("set default agent");
+        remove_agent(&mut cfg, "agent-alpha").expect("remove agent");
+        assert_eq!(
+            cfg.projects[0].default_agent_id, None,
+            "a removed agent is no longer any project's default"
+        );
     }
 
     fn project_config() -> IrisConfig {

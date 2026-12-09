@@ -4,6 +4,7 @@ import {
   agentsDoneAfterCleanup,
   buildPendingSummary,
   cleanupEmptySessions,
+  findReusablePendingSession,
   countMessagesInResponse,
   hasComposerContent,
   isSessionGoneError,
@@ -206,6 +207,70 @@ describe('leaving a session', () => {
   it('does nothing when no session was in view', () => {
     const state = leaveState({ pending: [pending('a')] });
     expect(leaveSession(state, null)).toEqual({ state, discarded: false });
+  });
+});
+
+describe('asking for a new session again', () => {
+  const state = (over: Partial<LeaveState> = {}): LeaveState => ({
+    pending: [pending('a')],
+    drafts: {},
+    attachments: {},
+    sending: new Set(),
+    ...over,
+  });
+  const key = sessionKeyOf(pending('a'));
+
+  it('reuses the empty new session of the same agent and project', () => {
+    expect(
+      findReusablePendingSession(state(), { agentId: 'agent-alpha', cwd: '/workspace/demo-app' })?.id,
+    ).toBe('pending-a');
+    // The folder is compared the way projects are: case, slashes and a trailing slash aside.
+    expect(
+      findReusablePendingSession(state(), { agentId: 'agent-alpha', cwd: '/Workspace/Demo-App/' })?.id,
+    ).toBe('pending-a');
+  });
+
+  it('does not reuse a session of another project or another agent', () => {
+    expect(
+      findReusablePendingSession(state(), { agentId: 'agent-alpha', cwd: '/workspace/docs-site' }),
+    ).toBeUndefined();
+    expect(
+      findReusablePendingSession(state(), { agentId: 'agent-beta', cwd: '/workspace/demo-app' }),
+    ).toBeUndefined();
+    expect(findReusablePendingSession(state(), { agentId: 'agent-alpha' })).toBeUndefined();
+  });
+
+  it('reuses a session without a project only for a request without a project', () => {
+    const bare = state({ pending: [pending('a', { request: {} })] });
+    expect(findReusablePendingSession(bare, { agentId: 'agent-alpha', cwd: null })?.id).toBe('pending-a');
+  });
+
+  it('starts a new one next to a session that holds a draft, attachments or a message on its way', () => {
+    const target = { agentId: 'agent-alpha', cwd: '/workspace/demo-app' };
+    expect(findReusablePendingSession(state({ drafts: { [key]: 'half a thought' } }), target)).toBeUndefined();
+    expect(findReusablePendingSession(state({ attachments: { [key]: [attachment] } }), target)).toBeUndefined();
+    expect(findReusablePendingSession(state({ sending: new Set([key]) }), target)).toBeUndefined();
+    expect(findReusablePendingSession(state({ drafts: { [key]: '   ' } }), target)?.id).toBe('pending-a');
+  });
+
+  it('never leaves more than one empty session however often it is asked for', () => {
+    let current = state({ pending: [] });
+    for (let i = 0; i < 5; i += 1) {
+      const target = { agentId: 'agent-alpha', cwd: '/workspace/demo-app' };
+      if (!findReusablePendingSession(current, target)) {
+        current = { ...current, pending: [pending(`n${i}`), ...current.pending] };
+      }
+    }
+    expect(current.pending).toHaveLength(1);
+  });
+
+  it('keeps a model or title chosen for the empty session it reuses', () => {
+    const chosen = state({
+      pending: [pending('a', { request: { cwd: '/workspace/demo-app', model: 'alpha-large', provider: 'provider-alpha' } })],
+    });
+    expect(
+      findReusablePendingSession(chosen, { agentId: 'agent-alpha', cwd: '/workspace/demo-app' })?.request.model,
+    ).toBe('alpha-large');
   });
 });
 

@@ -67,10 +67,18 @@ const SHORTCUT_LIST = [
   },
   {
     id: 'app.newSession',
-    description: 'Open the new session dialog',
+    description: 'Start a new session',
     area: 'General',
     scope: 'global',
-    keys: [{ key: 'n', mod: true }],
+    when: 'in the project of the session in view, on the agent of that project',
+    keys: [{ key: 'n', mod: true, shift: false }],
+  },
+  {
+    id: 'app.newSessionWithOptions',
+    description: 'New session with options (open the new session dialog)',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: 'n', mod: true, shift: true }],
   },
   {
     id: 'app.openSettings',

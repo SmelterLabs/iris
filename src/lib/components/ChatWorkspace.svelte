@@ -146,11 +146,18 @@
 
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
   /** The session's model as assistive technology reads it on the composer's model button. */
-  const composerModelName = $derived.by(() => {
-    const model = activeRun?.servedModel ?? session.model;
-    if (!model) return 'default';
-    return modelAccessibleName(model, { provider: activeRun?.servedProvider ?? session.provider });
-  });
+  // A new session with no model chosen starts on the agent's own default: show that model
+  // rather than nothing, so the model is visible before the first message.
+  const agentDefaultModel = $derived(session.localOnly && !session.model ? modelOptions : null);
+  const shownModel = $derived(
+    activeRun?.servedModel ?? session.model ?? agentDefaultModel?.model ?? null,
+  );
+  const shownProvider = $derived(
+    activeRun?.servedProvider ?? session.provider ?? agentDefaultModel?.provider ?? null,
+  );
+  const composerModelName = $derived(
+    shownModel ? modelAccessibleName(shownModel, { provider: shownProvider }) : 'default',
+  );
   const needsAutoFork = $derived(!isWritableApiSession(session));
   const projectBadge = $derived(getProjectBadgeInfo(session));
 
@@ -1011,6 +1018,7 @@
       <div class="iris-composer p-2">
         <textarea
           bind:this={textareaEl}
+          data-composer-input
           value={draft}
           oninput={(e) => onDraftChange((e.currentTarget as HTMLTextAreaElement).value)}
           onkeydown={handleComposerKeydown}
@@ -1054,8 +1062,8 @@
               activeLabel="active"
               showReasoning
               prefer="above"
-              currentModel={activeRun?.servedModel ?? session.model}
-              currentProvider={activeRun?.servedProvider ?? session.provider}
+              currentModel={shownModel}
+              currentProvider={shownProvider}
               options={modelOptions}
               favorites={favoriteModels}
               loading={loadingModelOptions}

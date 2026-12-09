@@ -1,5 +1,6 @@
 /**
- * New-session defaults: what the new-session dialog is pre-filled with.
+ * New-session defaults: what a new session starts with, and what the new-session dialog is
+ * pre-filled with when it is shown.
  *
  * Plain TypeScript with no Svelte or DOM dependency. Every default is optional, and one
  * that names a host, agent, project or model that no longer exists is ignored when a
@@ -21,6 +22,7 @@ export const EMPTY_NEW_SESSION_DEFAULTS: NewSessionDefaults = {
   agentId: null,
   projectId: null,
   model: null,
+  alwaysAsk: false,
 };
 
 function cleanId(value: unknown): string | null {
@@ -42,6 +44,7 @@ export function parseNewSessionDefaults(raw: unknown): NewSessionDefaults {
     agentId: cleanId(src.agentId),
     projectId: cleanId(src.projectId),
     model,
+    alwaysAsk: src.alwaysAsk === true,
   };
 }
 

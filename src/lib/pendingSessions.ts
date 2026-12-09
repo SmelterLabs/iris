@@ -6,7 +6,7 @@
  * is sent. While it is "pending" nothing has been written to the gateway, so an empty one can
  * be dropped by simply forgetting it. Plain TypeScript, no Svelte or DOM dependency.
  */
-import { deriveSessionProject, isWritableApiSession } from './sessions';
+import { deriveSessionProject, isWritableApiSession, normalizePathKey } from './sessions';
 import type {
   AgentConfig,
   ChatAttachment,
@@ -121,6 +121,25 @@ export function shouldDiscardOnLeave(state: LeaveState, key: string): boolean {
   if (pending.pinned) return false;
   if (state.sending.has(key)) return false;
   return !hasComposerContent(state.drafts[key], state.attachments[key]);
+}
+
+/**
+ * An empty new session that already exists for this agent and folder, so that asking for
+ * another one reuses it instead of piling up empty sessions. A session with a draft or
+ * attachments, or one whose first message is on its way, is never reused.
+ */
+export function findReusablePendingSession(
+  state: LeaveState,
+  target: { agentId: string; cwd?: string | null },
+): PendingSession | undefined {
+  const folder = normalizePathKey(target.cwd ?? '');
+  return state.pending.find((p) => {
+    if (p.agentId !== target.agentId) return false;
+    if (normalizePathKey(p.request.cwd ?? '') !== folder) return false;
+    const key = sessionKeyOf(p);
+    if (state.sending.has(key)) return false;
+    return !hasComposerContent(state.drafts[key], state.attachments[key]);
+  });
 }
 
 function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {

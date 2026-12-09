@@ -35,6 +35,8 @@ export interface ProjectConfig {
   id: string;
   name: string;
   path: string;
+  /** The agent a new session in this project starts on; unset means automatic (`quickSession.ts`). */
+  defaultAgentId?: string | null;
 }
 
 /** A starred model in the model picker, identified by provider slug plus model id. */
@@ -82,6 +84,8 @@ export interface NewSessionDefaults {
   projectId: string | null;
   /** null means the agent's own default model. */
   model: FavoriteModel | null;
+  /** Open the new-session dialog every time instead of starting the session at once. */
+  alwaysAsk: boolean;
 }
 
 export interface AccountSwitcherConfig {
