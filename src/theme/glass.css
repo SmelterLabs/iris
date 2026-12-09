@@ -408,6 +408,46 @@ select optgroup {
   -webkit-backdrop-filter: var(--g-blur-pill);
 }
 
+/* Confirmation dialog (ConfirmDialogHost.svelte). */
+.iris-confirm-backdrop {
+  animation: iris-confirm-fade var(--g-ease) both;
+}
+
+.iris-confirm-dialog {
+  animation: iris-confirm-rise var(--g-ease) both;
+}
+
+/* A long item name wraps inside the dialog instead of widening it. */
+.iris-confirm-body {
+  overflow-wrap: anywhere;
+}
+
+/* Always visible, also after a mouse click: it shows which button Enter will press. */
+.iris-confirm-dialog button:focus {
+  outline: 2px solid var(--glass-input-focus);
+  outline-offset: 2px;
+}
+
+@keyframes iris-confirm-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes iris-confirm-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-confirm-backdrop,
+  .iris-confirm-dialog {
+    animation: none;
+  }
+}
+
 .iris-drag-overlay {
   background: var(--glass-drag-overlay);
   backdrop-filter: var(--g-blur-pane);
