@@ -17,6 +17,7 @@
   } from '../sessions';
   import { labelModelIds } from '../modelDisplay';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
+  import { textScaleStyle } from '../textZoom';
   import SidebarIcon from './SidebarIcon.svelte';
   import SidebarSessionRow from './SidebarSessionRow.svelte';
   import SidebarViewMenu from './SidebarViewMenu.svelte';
@@ -46,6 +47,8 @@
     orderBy: OrderByDial;
     orderDirection: OrderDirection;
     density: SessionDensity;
+    /** Text size of the sidebar in percent (see `textZoom.ts`). */
+    textSize?: number;
     projectOrder: string[];
     /** Remembered collapsed groups, each as `<groupBy>:<group key>`. */
     collapsedGroups: string[];
@@ -88,6 +91,7 @@
     orderBy,
     orderDirection,
     density,
+    textSize = 100,
     projectOrder,
     collapsedGroups,
     onCollapsedGroupsChange,
@@ -630,7 +634,7 @@
       aria-expanded={open}
       onclick={() => toggleSection(id)}
     >
-      <span class="truncate text-[11px] font-medium leading-none iris-dim">{label}</span>
+      <span class="truncate text-scaled-[11px] font-medium leading-none iris-dim">{label}</span>
       {@render caret(
         open,
         'group-hover/label:opacity-100 group-focus-visible/label:opacity-100',
@@ -688,7 +692,7 @@
   {@const collapsed = isCollapsed(group.key)}
   {@const hasSessions = group.sessions.length > 0}
   <div
-    class="iris-row group/hdr grid min-h-[26px] grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1 {movable
+    class="iris-row group/hdr grid min-h-6.5 grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1 {movable
       ? 'cursor-grab'
       : ''} {groupBy === 'project' && selectedProjectKey === group.key ? 'iris-row-selected' : ''}"
     data-reorder-group={movable ? group.key : undefined}
@@ -730,7 +734,7 @@
           />
         {/if}
       </span>
-      <span class="min-w-0 truncate text-[13px] leading-[1.35]" title={group.label}>{group.label}</span>
+      <span class="min-w-0 truncate text-scaled-[13px] leading-[1.35]" title={group.label}>{group.label}</span>
       {#if hasSessions}
         {@render caret(
           !collapsed,
@@ -764,7 +768,7 @@
       aria-label="{collapsed ? 'Show' : 'Hide'} {group.label} sessions"
       onclick={() => toggleGroup(group.key)}
     >
-      <span class="shrink-0 truncate text-[10px] font-semibold uppercase tracking-[0.12em] iris-dim">
+      <span class="shrink-0 truncate text-scaled-[10px] font-semibold uppercase tracking-[0.12em] iris-dim">
         {group.label}
       </span>
       {@render caret(
@@ -794,7 +798,7 @@
       {#if agentFilter || hostFilter}
         <button
           type="button"
-          class="iris-control mt-2 px-2.5 py-1 text-[11px]"
+          class="iris-control mt-2 px-2.5 py-1 text-scaled-[11px]"
           onclick={() => {
             search = '';
             agentFilter = null;
@@ -808,7 +812,14 @@
   </div>
 {/snippet}
 
-<aside class="iris-sidebar flex w-full min-w-0 flex-col">
+<!-- The sidebar is one of the two regions with its own text size: everything inside
+     derives its sizes from the scale set here. The pane width belongs to SidebarFrame and
+     does not follow it. -->
+<aside
+  class="iris-sidebar iris-text-scale flex w-full min-w-0 flex-col"
+  data-zoom-region="sidebar"
+  style={textScaleStyle(textSize)}
+>
   <div class="sr-only" aria-live="polite">{reorderAnnouncement}</div>
 
   <div class="shrink-0 space-y-1.5 px-2 pb-1 pt-2">
@@ -855,7 +866,7 @@
     </div>
 
     <!-- Agent filter chips -->
-    <div class="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px] [scrollbar-width:none]">
+    <div class="flex items-center gap-1 overflow-x-auto pb-0.5 text-scaled-[11px] [scrollbar-width:none]">
       <button
         type="button"
         class="shrink-0 px-2.5 py-0.5 {agentFilter === null
@@ -884,7 +895,7 @@
 
   <!-- Non-blocking Unreachable Agent Banner -->
   {#if errors.length > 0}
-    <div class="iris-tint-warn shrink-0 px-2.5 py-1 text-[11px]">
+    <div class="iris-tint-warn shrink-0 px-2.5 py-1 text-scaled-[11px]">
       <div class="flex items-center justify-between gap-2">
         <span class="truncate">
           {errors.length} offline ({errors.map((e) => e.agentName).join(', ')})
@@ -907,19 +918,20 @@
     {/if}
   <div
     class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2"
+    data-zoom-scroll
     bind:this={scrollEl}
     data-folder-drop={groupBy === 'project' ? 'projects' : undefined}
   >
     {#if loading && sessions.length === 0}
       <div class="space-y-px p-1">
         {#each [1, 2, 3, 4, 5, 6] as _}
-          <div class="iris-skeleton h-[26px] animate-pulse rounded-lg"></div>
+          <div class="iris-skeleton h-6.5 animate-pulse rounded-lg"></div>
         {/each}
       </div>
     {:else if searching}
       <!-- A search replaces the sections with one flat list of matches. -->
       <div class="flex shrink-0 items-center pb-1 pl-2 pt-1.5">
-        <span class="text-[11px] font-medium leading-none iris-dim">Results</span>
+        <span class="text-scaled-[11px] font-medium leading-none iris-dim">Results</span>
       </div>
       {#if searchResults.length === 0}
         {@render emptyNote(`No sessions match “${search.trim()}”.`)}
@@ -994,7 +1006,7 @@
                     {#if hiddenCount > 0}
                       <button
                         type="button"
-                        class="iris-row iris-focus-ring min-h-[26px] truncate px-2 py-0.5 pl-[30px] text-left text-xs iris-dim"
+                        class="iris-row iris-focus-ring min-h-6.5 truncate px-2 py-0.5 pl-7.5 text-left text-xs iris-dim"
                         onclick={() => expandGroupAll(group.key)}
                       >
                         Show all {group.sessions.length} sessions
@@ -1002,7 +1014,7 @@
                     {:else if nestedGroups && expandedGroups[group.key] && group.sessions.length > GROUP_PREVIEW_COUNT}
                       <button
                         type="button"
-                        class="iris-row iris-focus-ring min-h-[26px] truncate px-2 py-0.5 pl-[30px] text-left text-xs iris-dim"
+                        class="iris-row iris-focus-ring min-h-6.5 truncate px-2 py-0.5 pl-7.5 text-left text-xs iris-dim"
                         onclick={() => expandGroupAll(group.key)}
                       >
                         Show fewer

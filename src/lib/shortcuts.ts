@@ -87,6 +87,33 @@ const SHORTCUT_LIST = [
     keys: [{ key: 'w', mod: true, shift: true }],
   },
   {
+    id: 'app.textSizeIncrease',
+    description: 'Make the text larger in the chat or the sidebar',
+    area: 'General',
+    scope: 'global',
+    when: 'the one last pointed at or focused; Ctrl+wheel over it does the same',
+    keys: [
+      { key: '=', mod: true },
+      { key: '+', mod: true },
+    ],
+  },
+  {
+    id: 'app.textSizeDecrease',
+    description: 'Make the text smaller in the chat or the sidebar',
+    area: 'General',
+    scope: 'global',
+    when: 'the one last pointed at or focused',
+    keys: [{ key: '-', mod: true }],
+  },
+  {
+    id: 'app.textSizeReset',
+    description: 'Reset the text size of the chat or the sidebar to 100%',
+    area: 'General',
+    scope: 'global',
+    when: 'the one last pointed at or focused',
+    keys: [{ key: '0', mod: true }],
+  },
+  {
     id: 'app.nextApproval',
     description: 'Jump to the next session waiting for approval',
     area: 'General',

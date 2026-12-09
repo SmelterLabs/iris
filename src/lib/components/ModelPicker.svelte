@@ -158,7 +158,7 @@
       {/if}
     </span>
   {/if}
-  <span class="shrink-0 text-[9px] iris-dim" aria-hidden="true">{chevron}</span>
+  <span class="shrink-0 text-scaled-[9px] iris-dim" aria-hidden="true">{chevron}</span>
 </button>
 
 <ModelPickerPopover

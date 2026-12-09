@@ -15,7 +15,7 @@
 <div
   class="iris-float absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-64 overflow-y-auto p-1.5"
 >
-  <div class="mb-1 flex items-center justify-between px-2 py-0.5 text-[10px] uppercase tracking-wider iris-dim">
+  <div class="mb-1 flex items-center justify-between px-2 py-0.5 text-scaled-[10px] uppercase tracking-wider iris-dim">
     <span>Commands &amp; Agent Skills</span>
     <span>{loadingSkills ? 'Loading skills…' : `${items.length} shown · Tab/Enter to insert`}</span>
   </div>
@@ -39,14 +39,14 @@
           <div class="flex items-center gap-1.5">
             <span class="font-mono text-xs font-medium iris-accent-ink">/{item.name}</span>
             <span
-              class="rounded-full px-1.5 py-0.2 text-[9.5px] uppercase tracking-wide {item.kind === 'command'
+              class="rounded-full px-1.5 py-0.2 text-scaled-[9.5px] uppercase tracking-wide {item.kind === 'command'
                 ? 'iris-pill'
                 : 'iris-tint-ok'}"
             >
               {item.kind === 'command' ? 'command' : item.category || 'skill'}
             </span>
           </div>
-          <p class="mt-0.5 truncate text-[11px] iris-muted">{item.description}</p>
+          <p class="mt-0.5 truncate text-scaled-[11px] iris-muted">{item.description}</p>
         </div>
       </button>
     {/each}

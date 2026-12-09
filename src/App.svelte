@@ -11,6 +11,7 @@
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
+  import TextZoomIndicator from './lib/components/TextZoomIndicator.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
   import {
     approveRun,
@@ -95,6 +96,16 @@
     parseCollapsedGroups,
     parseSidebarWidth,
   } from './lib/sidebarLayout';
+  import {
+    TEXT_ZOOM_DEFAULT,
+    captureReadingPosition,
+    installTextZoomInput,
+    parseTextZoomLevels,
+    resolveTextZoom,
+    type TextZoomAction,
+    type TextZoomInput,
+    type ZoomRegion,
+  } from './lib/textZoom';
   import type {
     ActiveRunState,
     ActivityDetailMode,
@@ -156,6 +167,13 @@
   let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
+  // Text size of the two regions that are sized independently, in percent.
+  let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
+  let sidebarTextSize = $state(TEXT_ZOOM_DEFAULT);
+  let zoomIndicator = $state<{ region: ZoomRegion; percent: number; serial: number } | null>(null);
+  let zoomIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
+  let zoomSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let textZoomInput: TextZoomInput | null = null;
   let statusBarVisible = $state(true);
 
   /** The complete `ui` section as it stands now; every save writes all of it. */
@@ -172,8 +190,51 @@
       sidebarWidth,
       sidebarCollapsed,
       collapsedGroups,
+      chatTextSize,
+      sidebarTextSize,
       statusBarVisible,
     };
+  }
+
+  /** How long the size note stays up; matches the `iris-zoom-indicator` animation. */
+  const ZOOM_INDICATOR_MS = 1400;
+  /** A turning wheel changes the size many times a second; the file is written once after. */
+  const ZOOM_SAVE_DELAY_MS = 400;
+
+  /**
+   * Set one region's text size. This is the single path for the wheel, the keyboard and
+   * the Settings controls, so all three always agree. The reading position of the region's
+   * scrollers is recorded before the change and put back once the new size is laid out.
+   * Returns whether the size changed.
+   */
+  function setTextZoom(region: ZoomRegion, action: TextZoomAction, announce: boolean): boolean {
+    const current = region === 'chat' ? chatTextSize : sidebarTextSize;
+    const next = resolveTextZoom(current, action);
+    if (announce) {
+      // Shown even when the size is already at a limit, so the limit is visible.
+      zoomIndicator = { region, percent: next, serial: (zoomIndicator?.serial ?? 0) + 1 };
+      if (zoomIndicatorTimer) clearTimeout(zoomIndicatorTimer);
+      zoomIndicatorTimer = setTimeout(() => {
+        zoomIndicator = null;
+        zoomIndicatorTimer = null;
+      }, ZOOM_INDICATOR_MS);
+    }
+    if (next === current) return false;
+    const restoreReadingPosition = captureReadingPosition(document, region);
+    if (region === 'chat') chatTextSize = next;
+    else sidebarTextSize = next;
+    void tick().then(restoreReadingPosition);
+    return true;
+  }
+
+  /** Change a size from the wheel or the keyboard: note it on screen, save shortly after. */
+  function nudgeTextZoom(region: ZoomRegion, action: TextZoomAction) {
+    if (!bootstrap || !setTextZoom(region, action, true)) return;
+    if (zoomSaveTimer) clearTimeout(zoomSaveTimer);
+    zoomSaveTimer = setTimeout(() => {
+      zoomSaveTimer = null;
+      void persistUiQuietly();
+    }, ZOOM_SAVE_DELAY_MS);
   }
 
   async function persistUiQuietly() {
@@ -845,6 +906,9 @@
   }
 
   onMount(async () => {
+    textZoomInput = installTextZoomInput(window, {
+      onStep: (region, direction) => nudgeTextZoom(region, { kind: 'step', steps: direction }),
+    });
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
       unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
@@ -862,6 +926,7 @@
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
+      ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       await restoreLocalSessionState(data.config);
@@ -886,6 +951,9 @@
     flushLocalSessionState();
     unlistenRunEvents?.();
     unlistenConfigChanged?.();
+    textZoomInput?.destroy();
+    if (zoomIndicatorTimer) clearTimeout(zoomIndicatorTimer);
+    if (zoomSaveTimer) clearTimeout(zoomSaveTimer);
     unlistenFolderDrops?.();
     if (seenSaveTimer) {
       clearTimeout(seenSaveTimer);
@@ -904,6 +972,16 @@
     } else if (matchesShortcut(e, 'app.cycleChatWidth')) {
       e.preventDefault();
       if (bootstrap) void handleSettingsChange({ chatWidth: nextChatWidth(chatWidth) });
+    } else if (matchesShortcut(e, 'app.textSizeIncrease')) {
+      // These three are always cancelled, so the webview never zooms the whole window.
+      e.preventDefault();
+      nudgeTextZoom(textZoomInput?.activeRegion() ?? 'chat', { kind: 'step', steps: 1 });
+    } else if (matchesShortcut(e, 'app.textSizeDecrease')) {
+      e.preventDefault();
+      nudgeTextZoom(textZoomInput?.activeRegion() ?? 'chat', { kind: 'step', steps: -1 });
+    } else if (matchesShortcut(e, 'app.textSizeReset')) {
+      e.preventDefault();
+      nudgeTextZoom(textZoomInput?.activeRegion() ?? 'chat', { kind: 'reset' });
     } else if (matchesShortcut(e, 'app.focusSearch')) {
       e.preventDefault();
       setSettingsOpen(false);
@@ -942,6 +1020,12 @@
   /** Apply a change from the Settings view (or a shortcut) at once and persist it. */
   async function handleSettingsChange(patch: Partial<SettingsUiState>) {
     if (patch.chatWidth !== undefined) chatWidth = patch.chatWidth;
+    if (patch.chatTextSize !== undefined) {
+      setTextZoom('chat', { kind: 'set', percent: patch.chatTextSize }, false);
+    }
+    if (patch.sidebarTextSize !== undefined) {
+      setTextZoom('sidebar', { kind: 'set', percent: patch.sidebarTextSize }, false);
+    }
     if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.density !== undefined) density = patch.density;
     if (patch.groupBy !== undefined) groupBy = patch.groupBy;
@@ -1591,6 +1675,7 @@
         {orderBy}
         {orderDirection}
         {density}
+        textSize={sidebarTextSize}
         {projectOrder}
         {collapsedGroups}
         onCollapsedGroupsChange={handleCollapsedGroupsChange}
@@ -1639,7 +1724,7 @@
         {@const selKey = sessionKey(selectedSession)}
         <!-- ChatArea is the box the chat width is measured in. A side panel belongs next
              to it, as a sibling; nothing inside the chat needs to know about it. -->
-        <ChatArea {chatWidth}>
+        <ChatArea {chatWidth} textSize={chatTextSize}>
         <ChatWorkspace
           session={selectedSession}
           hostName={hostNameFor(selectedSession.hostId)}
@@ -1716,6 +1801,8 @@
           sectionId={settingsSectionId}
           ui={{
             chatWidth,
+            chatTextSize,
+            sidebarTextSize,
             activityDetail,
             density,
             groupBy,
@@ -1769,6 +1856,14 @@
     />
   {/if}
 </div>
+
+{#if zoomIndicator}
+  <TextZoomIndicator
+    region={zoomIndicator.region}
+    percent={zoomIndicator.percent}
+    serial={zoomIndicator.serial}
+  />
+{/if}
 
 {#if bootstrap}
   <NewSessionModal

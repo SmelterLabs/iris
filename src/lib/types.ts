@@ -61,6 +61,10 @@ export interface UiPreferences {
   sidebarCollapsed?: boolean;
   /** Collapsed sidebar groups, each as `<groupBy>:<group key>`. */
   collapsedGroups?: string[];
+  /** Text size of the chat area in percent; 100 when missing (see `textZoom.ts`). */
+  chatTextSize?: number;
+  /** Text size of the session sidebar in percent; 100 when missing. */
+  sidebarTextSize?: number;
   /** Whether the bottom status bar is shown; missing means shown. */
   statusBarVisible?: boolean;
   /**

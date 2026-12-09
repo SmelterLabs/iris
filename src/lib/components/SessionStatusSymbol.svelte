@@ -115,14 +115,17 @@
 <style>
   .slot {
     display: grid;
-    width: 18px;
-    height: 18px;
+    width: calc(18px * var(--iris-text-scale, 1));
+    height: calc(18px * var(--iris-text-scale, 1));
     flex-shrink: 0;
     place-items: center;
   }
 
   svg {
     display: block;
+    /* Fills the slot, which follows the text size of the region it is in. */
+    width: 100%;
+    height: 100%;
     overflow: visible;
   }
 
@@ -154,8 +157,8 @@
   }
 
   .archived svg {
-    width: 12px;
-    height: 12px;
+    width: calc(12px * var(--iris-text-scale, 1));
+    height: calc(12px * var(--iris-text-scale, 1));
   }
 
   .ring {

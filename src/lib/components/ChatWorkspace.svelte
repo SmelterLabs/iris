@@ -673,7 +673,7 @@
         {/if}
         {#if isRunning}
           <span
-            class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {activeRun?.status === 'waiting_for_approval'
+            class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-scaled-[10px] font-medium {activeRun?.status === 'waiting_for_approval'
               ? 'iris-tint-warn'
               : 'iris-tint-accent'}"
           >
@@ -686,16 +686,16 @@
           </span>
         {/if}
       </div>
-      <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] iris-muted">
+      <div class="mt-1 flex flex-wrap items-center gap-1.5 text-scaled-[11px] iris-muted">
         <span
           class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium"
           style="background-color: {session.agentColor}24; color: {session.agentColor}; box-shadow: inset 0 0 0 1px {session.agentColor}44;"
         >
           {session.agentName}
         </span>
-        <span class="iris-pill px-2 py-0.5 text-[10.5px] iris-muted">{hostName}</span>
+        <span class="iris-pill px-2 py-0.5 text-scaled-[10.5px] iris-muted">{hostName}</span>
         <span
-          class="iris-pill inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] {projectBadge.inferred
+          class="iris-pill inline-flex items-center gap-1 px-2 py-0.5 text-scaled-[10.5px] {projectBadge.inferred
             ? 'iris-muted opacity-85'
             : 'iris-text'}"
           style={projectBadge.inferred ? 'border: 1px dashed var(--glass-hairline-strong);' : ''}
@@ -703,21 +703,21 @@
         >
           <span>{projectBadge.name}</span>
           {#if projectBadge.inferred}
-            <span class="text-[9.5px] italic iris-dim">inferred</span>
+            <span class="text-scaled-[9.5px] italic iris-dim">inferred</span>
           {/if}
         </span>
         {#if session.gitBranch}
-          <span class="iris-pill px-2 py-0.5 font-mono text-[10.5px] iris-muted">
+          <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10.5px] iris-muted">
             {session.gitBranch}
           </span>
         {/if}
       </div>
     </div>
 
-    <div class="flex items-center gap-2 text-[11px] iris-dim">
+    <div class="flex items-center gap-2 text-scaled-[11px] iris-dim">
       {#if displayUsage && (displayUsage.total_tokens || displayUsage.input_tokens)}
         <div
-          class="iris-pill px-2.5 py-0.5 font-mono text-[10px] iris-muted"
+          class="iris-pill px-2.5 py-0.5 font-mono text-scaled-[10px] iris-muted"
           title="Last turn tokens (input / output / cache read)"
         >
           {formatTokens(displayUsage.input_tokens)} in · {formatTokens(displayUsage.output_tokens)} out
@@ -730,7 +730,7 @@
       {#if !session.localOnly}
         <button
           type="button"
-          class="iris-control px-2.5 py-1 text-[11px]"
+          class="iris-control px-2.5 py-1 text-scaled-[11px]"
           disabled={loadingHistory}
           onclick={() => {
             manualRefreshTick += 1;
@@ -741,14 +741,14 @@
         </button>
         <button
           type="button"
-          class="iris-control px-2.5 py-1 text-[11px]"
+          class="iris-control px-2.5 py-1 text-scaled-[11px]"
           onclick={() => void onForkSession()}
           title="Fork session (/fork)"
         >
           Fork
         </button>
       {/if}
-      <div class="text-right font-mono text-[10px] iris-dim">
+      <div class="text-right font-mono text-scaled-[10px] iris-dim">
         <div>{session.messageCount} msgs</div>
         <div>{formatRelativeTime(session.updatedAt)}</div>
       </div>
@@ -760,6 +760,7 @@
   <div
     bind:this={transcriptEl}
     class="iris-chat-scroll-gutter relative flex-1 overflow-y-auto bg-transparent py-4"
+    data-zoom-scroll="follow"
     data-transcript-scroll
     onscroll={handleTranscriptScroll}
     onclick={handleTranscriptClick}
@@ -784,14 +785,14 @@
     {:else}
       <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
            turns and the turn in progress are the same structure and render the same way. -->
-      <div class="iris-chat-column space-y-4">
+      <div class="iris-chat-column space-y-4" data-zoom-anchors>
         {#each turns as turn (turn.id)}
           {@const tail = tailBlock(turn)}
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
             {#each turn.blocks as block, blockIndex (block.id)}
               {#if block.kind === 'user'}
-                <div class="iris-card-user {bubbleClass('user')} px-4 py-3 text-[13px] iris-ink" data-block="user">
-                  <div class="mb-1 text-right text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
+                <div class="iris-card-user {bubbleClass('user')} px-4 py-3 text-scaled-[13px] iris-ink" data-block="user">
+                  <div class="mb-1 text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
                     {block.steer ? 'You · steer' : 'You'}
                   </div>
                   {#if block.images.length > 0}
@@ -817,7 +818,7 @@
                             style="border: 1px solid var(--glass-hairline-strong);"
                           />
                         {:else}
-                          <span class="iris-pill px-2 py-0.5 font-mono text-[10.5px]">
+                          <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10.5px]">
                             📄 {att.name}
                           </span>
                         {/if}
@@ -834,9 +835,9 @@
                   hasImages: block.images.length > 0,
                   streaming: turn.live && turn.outcome === 'running',
                 })}
-                <div class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-[13px] iris-text" data-block="reply">
+                <div class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-scaled-[13px] iris-text" data-block="reply">
                   {#if isFirstReply(turn, blockIndex) || block.roleLabel}
-                    <div class="mb-1.5 flex items-center justify-between gap-3 text-[10px] font-semibold uppercase tracking-wider iris-dim">
+                    <div class="mb-1.5 flex items-center justify-between gap-3 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
                       <span>{block.roleLabel ?? session.agentName}</span>
                       {#if block.tokenCount}
                         <span class="font-mono font-normal iris-dim">{block.tokenCount} tok</span>
@@ -894,7 +895,7 @@
                   <span class="truncate">Undelivered steer: "{activeRun.pendingSteer}"</span>
                   <button
                     type="button"
-                    class="iris-btn-warn shrink-0 px-2 py-0.5 text-[11px]"
+                    class="iris-btn-warn shrink-0 px-2 py-0.5 text-scaled-[11px]"
                     onclick={() => {
                       onDraftChange(activeRun.pendingSteer ?? '');
                       textareaEl?.focus();
@@ -908,7 +909,7 @@
                 <div class="flex justify-end">
                   <button
                     type="button"
-                    class="iris-wash-hover rounded px-1.5 py-0.5 text-[10.5px] iris-dim"
+                    class="iris-wash-hover rounded px-1.5 py-0.5 text-scaled-[10.5px] iris-dim"
                     title="Clear this notice; the turn stays in the transcript"
                     onclick={onDismissRun}
                   >
@@ -929,7 +930,7 @@
     {#if !pinnedToBottom}
       <button
         type="button"
-        class="iris-pill sticky bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 text-[11px]"
+        class="iris-pill sticky bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 text-scaled-[11px]"
         onclick={() => {
           pinnedToBottom = true;
           scrollToBottom(true);
@@ -963,7 +964,7 @@
       {/if}
 
       {#if needsAutoFork && !isRunning}
-        <div class="iris-card-subtle mb-2 flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] iris-muted">
+        <div class="iris-card-subtle mb-2 flex items-center justify-between gap-2 px-3 py-1.5 text-scaled-[11px] iris-muted">
           <span>
             Originated in <code class="iris-ink">{session.source}</code> (read-only over :8642) — sending a message will automatically fork it into an Iris session with full history.
           </span>
@@ -993,7 +994,7 @@
               {:else}
                 <span class="iris-dim">📄</span>
               {/if}
-              <span class="max-w-[140px] truncate text-[11px] iris-text">{att.name}</span>
+              <span class="max-w-35 truncate text-scaled-[11px] iris-text">{att.name}</span>
               <button
                 type="button"
                 class="iris-wash-hover rounded px-1 iris-dim"
@@ -1022,7 +1023,7 @@
         ></textarea>
 
         <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5">
-          <div class="flex items-center gap-1.5">
+          <div class="flex min-w-0 items-center gap-1.5">
             <input
               bind:this={fileInputEl}
               type="file"
@@ -1039,7 +1040,7 @@
             />
             <button
               type="button"
-              class="iris-control px-2 py-1 text-[11px] disabled:opacity-45"
+              class="iris-control shrink-0 whitespace-nowrap px-2 py-1 text-scaled-[11px] disabled:opacity-45"
               onclick={() => fileInputEl?.click()}
               disabled={isRunning}
               title="Attach image or text file"
@@ -1063,8 +1064,8 @@
               placeholder="Default model"
               triggerSize="dense"
               showProvider={false}
-              triggerClass="iris-control inline-flex max-w-[220px] items-center gap-1 px-2 py-1 text-[11px]"
-              triggerOpenClass="iris-control-active inline-flex max-w-[220px] items-center gap-1 px-2 py-1 text-[11px]"
+              triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
+              triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
               triggerAriaLabel="Session model: {composerModelName}. Change model"
               triggerTitle="Change model or reasoning effort for this session (/model)"
               focusOnClose={() => textareaEl}
@@ -1073,12 +1074,12 @@
               onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
               onSelect={handleModelSelection}
             />
-            <span class="hidden text-[10px] iris-dim md:inline">
+            <span class="hidden min-w-0 truncate text-scaled-[10px] iris-dim md:inline">
               /skills · /model · /fork · /stop
             </span>
           </div>
 
-          <div class="flex items-center gap-1.5">
+          <div class="flex shrink-0 items-center gap-1.5">
             {#if isRunning}
               <button
                 type="button"
@@ -1102,7 +1103,7 @@
               <button
                 type="button"
                 disabled={sending || (!draft.trim() && attachments.length === 0)}
-                class="iris-btn-primary px-3.5 py-1 text-xs disabled:opacity-40"
+                class="iris-btn-primary whitespace-nowrap px-3.5 py-1 text-xs disabled:opacity-40"
                 onclick={() => void handleSubmit()}
               >
                 {sending ? 'Sending…' : needsAutoFork ? 'Fork & Send' : 'Send'}

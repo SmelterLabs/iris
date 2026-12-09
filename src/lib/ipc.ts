@@ -74,6 +74,8 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
           sidebarWidth: 320,
           sidebarCollapsed: false,
           collapsedGroups: [],
+          chatTextSize: 100,
+          sidebarTextSize: 100,
         },
       },
     };

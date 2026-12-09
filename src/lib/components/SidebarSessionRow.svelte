@@ -111,7 +111,7 @@
 
 {#snippet details()}
   {#if comfortable}
-    <span class="mt-0.5 flex min-w-0 items-center gap-1 text-[10px] leading-[1.35] iris-dim">
+    <span class="mt-0.5 flex min-w-0 items-center gap-1 text-scaled-[10px] leading-[1.35] iris-dim">
       {#if showAgent}
         <span
           class="inline-flex min-w-0 max-w-[45%] shrink-0 items-center gap-1"
@@ -152,8 +152,8 @@
 
 <div
   class="group/row relative grid grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1.5 {comfortable
-    ? 'min-h-[44px]'
-    : 'min-h-[26px]'} {selected ? 'iris-row-selected' : 'iris-row'} {busy ? 'opacity-50' : ''}"
+    ? 'min-h-11'
+    : 'min-h-6.5'} {selected ? 'iris-row-selected' : 'iris-row'} {busy ? 'opacity-50' : ''}"
   role="presentation"
   oncontextmenu={(e) => {
     e.preventDefault();
@@ -193,7 +193,7 @@
       {@render lead()}
       <span class="min-w-0 flex-1">
         <span
-          class="block truncate text-[13px] leading-[1.35] {session.unread
+          class="block truncate text-scaled-[13px] leading-[1.35] {session.unread
             ? 'font-semibold iris-ink'
             : selected
               ? 'font-medium iris-ink'
@@ -211,7 +211,7 @@
        so the row's width never changes. -->
   <div class="relative flex min-w-5 shrink-0 items-center justify-end">
     <span
-      class="whitespace-nowrap text-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0"
+      class="whitespace-nowrap text-scaled-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0"
     >
       {formatRelativeTime(session.updatedAt)}
     </span>
