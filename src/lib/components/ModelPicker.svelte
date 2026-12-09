@@ -50,6 +50,13 @@
     triggerSize?: 'dense' | 'normal';
     /** Show the provider beside the chosen model in the trigger. */
     showProvider?: boolean;
+    /**
+     * A word after the model in the trigger saying where the value comes from (for example
+     * "inherited"), for a surface that shows a value it does not set itself.
+     */
+    note?: string | null;
+    /** Show the trigger's model in the muted style: it applies, but was not chosen here. */
+    muted?: boolean;
     triggerClass?: string;
     /** Classes used instead of `triggerClass` while the popover is open. */
     triggerOpenClass?: string | null;
@@ -85,6 +92,8 @@
     placeholder = 'Choose a model',
     triggerSize = 'normal',
     showProvider = true,
+    note = null,
+    muted = false,
     triggerClass = 'iris-input flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-xs',
     triggerOpenClass = null,
     triggerAriaLabel = null,
@@ -137,7 +146,21 @@
   data-model-picker-trigger
   onclick={() => (open ? close(false) : (open = true))}
 >
-  {#if currentModel}
+  {#if currentModel && (note || muted)}
+    <span class="flex min-w-0 items-center gap-1.5" data-model-picker-muted={muted || undefined}>
+      <ModelLabel
+        model={currentModel}
+        provider={currentProvider}
+        providerName={text.secondary}
+        size={triggerSize}
+        tag={providerTag}
+        class={muted ? 'iris-dim' : ''}
+      />
+      {#if note}
+        <span class="shrink-0 iris-dim" data-model-picker-note>· {note}</span>
+      {/if}
+    </span>
+  {:else if currentModel}
     <ModelLabel
       model={currentModel}
       provider={currentProvider}
@@ -146,8 +169,8 @@
       tag={providerTag}
     />
   {:else}
-    <span class="flex min-w-0 items-center gap-1.5">
-      <span class="min-w-0 truncate">{text.primary}</span>
+    <span class="flex min-w-0 items-center gap-1.5" data-model-picker-muted={muted || undefined}>
+      <span class="min-w-0 truncate {muted ? 'iris-dim' : ''}">{text.primary}</span>
       {#if defaultOption?.model}
         <ModelLabel
           model={defaultOption.model}
@@ -155,6 +178,9 @@
           size="dense"
           class="iris-dim text-[0.92em]"
         />
+      {/if}
+      {#if note}
+        <span class="shrink-0 iris-dim" data-model-picker-note>· {note}</span>
       {/if}
     </span>
   {/if}

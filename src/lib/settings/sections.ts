@@ -1,6 +1,7 @@
 import type { Component } from 'svelte';
 import AboutSection from './sections/AboutSection.svelte';
 import AccountsSection from './sections/AccountsSection.svelte';
+import AgentSettingsSection from './sections/AgentSettingsSection.svelte';
 import AgentsProjectsSection from './sections/AgentsProjectsSection.svelte';
 import AppearanceSection from './sections/AppearanceSection.svelte';
 import HostsGatewaysSection from './sections/HostsGatewaysSection.svelte';
@@ -50,6 +51,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: 'Agents & projects',
     summary: 'The agents Iris shows and the project folders sessions are grouped under.',
     component: AgentsProjectsSection,
+  },
+  {
+    id: 'agent-settings',
+    label: 'Agent settings',
+    summary: 'The default and the fallback model, for all agents and for each one.',
+    component: AgentSettingsSection,
   },
   {
     id: 'new-session',

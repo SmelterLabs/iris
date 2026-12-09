@@ -51,6 +51,7 @@ Every change applies at once and is saved to your config file. There is no Save 
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
+- **Agent settings:** the default model and the fallback model, for all agents and for each one. See **Agent Settings: Default and Fallback Model** below.
 - **New session defaults:** what the New Session dialog opens with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
@@ -115,13 +116,46 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 - **Default host:** new sessions start on this host. If you do not also pick a default agent, the first agent on that host is used.
 - **Default agent:** the agent that is pre-selected. Choosing a host narrows this list to that host's agents.
 - **Default project:** the project folder that is pre-selected. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
-- **Default model:** the starting model that is pre-selected. Click the button to open the model picker (see **One model picker everywhere** below); it lists the models of the agent new sessions would start on. **The agent's own default**, the first row, clears the setting. If that agent's gateway cannot be reached, the picker says why and offers **Try again**; your saved choice is kept.
+
+The model new sessions start on is set in **Settings → Agent settings** (next section). A default model you chose here in an earlier version of Iris was moved there as the default for all agents.
 
 The defaults only pre-fill the dialog; you can still change anything before creating the session. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
 
-If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, the dialog simply opens as if that default were not set. A default model is checked against whichever agent you pick in the dialog, so it is used for agents that offer it and skipped for those that do not.
+If a default points at a host, agent or project that has since been removed, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, the dialog simply opens as if that default were not set.
 
 **Favorite models** on the same page lists the models you starred in any model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. Every model picker shows favorites in this order, and stars you add or remove in a picker appear here.
+
+### Agent Settings: Default and Fallback Model
+
+**Settings → Agent settings** chooses which model new sessions start on and which model takes over when that one is unavailable. (Adding and removing agents is in **Agents & projects**.)
+
+- **All agents (global)**, at the top, has two pickers: **Default model** and **Fallback model**. They list the models of all your hosts together.
+- Below it is one card per agent, grouped by host when you have more than one host, with the same two pickers. Each lists the models of that agent's host.
+  - An agent you have not changed shows the value it inherits, in a muted style and marked **inherited** (or **agent's own default** / **set on the gateway** when nothing is set for all agents).
+  - Pick a model to set it for that agent only. **Use global** removes the agent's own choice again. Default and fallback are set separately.
+  - The first row of an agent's picker, **The agent's own default** or **No fallback**, opts that agent out of the value for all agents.
+
+**Which model a new session starts on:** the agent's own choice, otherwise the choice for all agents, otherwise whatever the agent's gateway uses by default. The same order applies to the fallback. The New Session dialog shows the result on its **Agent default** row, and you can still pick another model there for one session. A change applies to the next new session; sessions that already exist keep their model.
+
+**When a saved model is not offered:**
+
+- If the model set for all agents is not offered by an agent's host, that agent's row says so and the agent uses the next choice in the order above.
+- If a host stops offering a model you saved, the choice is kept and marked **Not offered**, and the next choice in the order is used until the model comes back or you change it.
+- When a new session starts on a different model for one of these reasons, a line above the message box names both models.
+
+**How the fallback works:** Hermes can switch to a fallback model by itself during a turn, for example when the main model is rate limited, out of credit or unreachable. Iris stores your fallback choice in the gateway's configuration for that agent, and the row says **Stored on the gateway**. When a fallback answered a turn, a line above the message box names both models. Iris never changes model silently and never sends your message a second time by itself.
+
+- Storing the fallback needs the optional `iris-gateway-bridge` plugin on the gateway. Without it (or when the gateway's configuration cannot be changed) the row says so, and after a turn that failed because the model was unavailable Iris offers **Switch this session to it** instead. You then send the message again yourself.
+- The gateway's fallback belongs to the agent, not to one session: it also applies to that agent's existing sessions and to other apps using the same gateway.
+- If the gateway already had fallbacks configured, Iris puts your choice first and keeps the others behind it. **No fallback** removes them.
+- Iris remembers on this computer which model each session runs on. A session you continue from another app or another computer uses the agent's default there.
+- A fallback equal to the default model is allowed, with a hint that it has no effect.
+
+![Agent settings with a value for all agents, one agent's own default model and a model one host does not offer](docs/images/agent-settings.jpg)
+
+**Offline hosts:** the page opens with your saved values. Agents whose gateway cannot be reached show **Models unavailable** with **Try again**, and are read again automatically once the host is back.
+
+**Removed agents:** settings of an agent that is no longer configured are kept under **No longer available** at the bottom, in case the agent returns. **Remove** deletes them.
 
 ### Empty New Sessions
 
@@ -226,7 +260,7 @@ Mid-turn steering messages appear as your own bubbles, labelled **You · steer**
   - **Search:** Type in the search box to see matching models across all providers, with their providers expanded automatically. A search matches the readable name (`fable 5.2`), the model's technical id (`claude-fable-5-2`) and the lab (`anthropic`). Clear the search to return to the collapsed list.
   - **Favorites:** Click the star next to any model to pin it to the **Favorites** section at the top of the picker; click the star again to remove it. Favorites are saved with your UI preferences and survive restarts. A favorite your gateway no longer offers stays listed as **unavailable** until you unstar it.
   - **Keyboard:** The search box is focused when the picker opens; `Tab` or the `↑`/`↓` arrow keys move through providers, models and stars, and `Enter` activates the focused item.
-- **One model picker everywhere:** Every place where you choose a model uses this same picker: the composer bar, **Starting Model** in the New Session dialog, and **Default model** in **Settings → New session defaults**. Each is a button showing the current choice; clicking it opens the picker next to the button, above or below depending on where there is room.
+- **One model picker everywhere:** Every place where you choose a model uses this same picker: the composer bar, **Starting Model** in the New Session dialog, and the default and fallback models in **Settings → Agent settings**. Each is a button showing the current choice; clicking it opens the picker next to the button, above or below depending on where there is room.
   - **Same list, same favorites:** Providers are collapsed, search expands matches, unconnected providers come last, and the **Favorites** section is one shared list. A model you star in one picker is starred in all of them.
   - **Whose models:** The picker lists the models of the agent it is about, named under its title. In the New Session dialog that is the agent chosen in the dialog, and the list is loaded again when you choose another agent. Use **↻** to reload it.
   - **No specific model:** Where a model is optional, the first row says so (**Agent default** in the New Session dialog, **The agent's own default** in Settings). Pick it to go back to no specific model.

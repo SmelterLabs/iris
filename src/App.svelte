@@ -32,6 +32,7 @@
     loadLocalSessionState,
     patchSession,
     saveLocalSessionState,
+    saveAgentSettings,
     saveNewSessionDefaults,
     saveSessionSeen,
     saveUiPreferences,
@@ -53,6 +54,23 @@
   import { parseActivityDetail } from './lib/transcript';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import {
+    describeFailedTurn,
+    describeServedSwitch,
+    describeSkippedDefault,
+    parseAgentSettings,
+    resolveAgentFallback,
+    resolveAgentModel,
+    withResolvedDefaultModel,
+    type ModelNotice,
+    type NoticeModel,
+    type ResolvedAgentModel,
+  } from './lib/agentSettings';
+  import {
+    gatewayHoldsFallback,
+    syncAgentFallback,
+    type FallbackSyncStatus,
+  } from './lib/agentFallbackSync';
+  import {
     agentsDoneAfterCleanup,
     buildPendingSummary,
     cleanupEmptySessions,
@@ -66,6 +84,12 @@
     selectLeftoverCandidates,
     type PendingSession,
   } from './lib/pendingSessions';
+  import {
+    findSessionModel,
+    forgetSessionModel,
+    rememberSessionModel,
+    withRunModel,
+  } from './lib/sessionModels';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
@@ -110,12 +134,14 @@
     ActiveRunState,
     ActivityDetailMode,
     AgentFetchError,
+    AgentSettings,
     AppBootstrap,
     ChatAttachment,
     ChatWidthMode,
     CreateSessionRequest,
     DeployStatus,
     FavoriteModel,
+    SessionModelRecord,
     GroupByDial,
     HostHealthStatus,
     IrisConfig,
@@ -245,6 +271,14 @@
     }
   }
   let newSessionDefaults = $state<NewSessionDefaults>({ ...EMPTY_NEW_SESSION_DEFAULTS });
+  // Default and fallback model for all agents and per agent (Settings, Agent settings).
+  let agentSettings = $state<AgentSettings>(parseAgentSettings(null));
+  /** Quiet notes about a session's model, keyed by session key; shown above the composer. */
+  let modelNotices = $state<Record<string, ModelNotice>>({});
+  /** The model each run was sent to, to notice when another one answered. */
+  const requestedModelByRun = new Map<string, NoticeModel | null>();
+  /** Per agent: the fallback settings last brought to its gateway, and how that went. */
+  const fallbackSyncByAgent = new Map<string, { signature: string; status: FallbackSyncStatus }>();
 
   // The Settings view is mounted only while open; the last section is remembered.
   let settingsOpen = $state(false);
@@ -315,6 +349,8 @@
   let orphanedSessions = $state<SessionRef[]>([]);
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   let leftoverCleanupAgents = $state<string[]>([]);
+  // The model each session was started on; sent with every turn of it (see sessionModels.ts).
+  let sessionModels = $state<SessionModelRecord[]>([]);
   let localStateLoaded = $state(false);
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
@@ -323,9 +359,93 @@
     if (!bootstrap) return [] as SessionSummary[];
     const { agents, projects } = bootstrap.config;
     return pendingSessions
-      .map((p) => buildPendingSummary(p, agents, projects))
+      .map((p) => {
+        const summary = buildPendingSummary(p, agents, projects);
+        if (!summary || summary.model) return summary;
+        // No model picked by hand: show the default model the session will start on.
+        const start = resolveDefaultModelFor(p.agentId)?.model;
+        return start ? { ...summary, model: start.model, provider: start.provider } : summary;
+      })
       .filter((s): s is SessionSummary => s !== null);
   });
+
+  /**
+   * The model a new session of this agent starts on. This and `sendFirstTurn` are the only
+   * callers outside the dialogs; all of them go through `resolveAgentModel`.
+   */
+  function resolveDefaultModelFor(
+    agentId: string,
+    options: ModelOptionsResponse | null = modelOptionsByAgent[agentId] ?? null,
+  ): ResolvedAgentModel | null {
+    const agent = bootstrap?.config.agents.find((a) => a.id === agentId);
+    return agent
+      ? resolveAgentModel({ kind: 'default', settings: agentSettings, agent, options })
+      : null;
+  }
+
+  function setModelNotice(key: string, notice: ModelNotice | null) {
+    if (!notice && !(key in modelNotices)) return;
+    const next = { ...modelNotices };
+    if (notice) next[key] = notice;
+    else delete next[key];
+    modelNotices = next;
+  }
+
+  /**
+   * Make sure the agent's gateway holds the fallback model Iris resolved for it, since Hermes
+   * switches to its fallback by itself during a turn. Asked once per agent and settings
+   * change; an agent without a fallback set in Iris costs no request at all.
+   */
+  async function ensureFallbackSynced(agentId: string, options: ModelOptionsResponse | null) {
+    const agent = bootstrap?.config.agents.find((a) => a.id === agentId);
+    if (!agent) return;
+    const signature = JSON.stringify([
+      agentSettings.global.fallbackModel,
+      agentSettings.agents.find((a) => a.hostId === agent.hostId && a.agentId === agent.id)
+        ?.fallbackModel ?? null,
+      Boolean(options),
+    ]);
+    const known = fallbackSyncByAgent.get(agentId);
+    if (known?.signature === signature && known.status !== 'failed') return;
+    const local = resolveAgentFallback(agentSettings, agent, options, null);
+    if (local.source !== 'agent' && local.source !== 'global') {
+      fallbackSyncByAgent.set(agentId, { signature, status: 'unmanaged' });
+      return;
+    }
+    const result = await syncAgentFallback({ settings: agentSettings, agent, options });
+    fallbackSyncByAgent.set(agentId, { signature, status: result.status });
+  }
+
+  /**
+   * After a turn: say so when another model answered than the one it was sent to, or offer
+   * the fallback when the turn failed because of its model and the gateway had none to
+   * switch to. Nothing is switched or sent again here.
+   */
+  function noteModelOutcome(key: string, run: ActiveRunState, served: NoticeModel | null) {
+    const requested = requestedModelByRun.get(run.runId) ?? null;
+    requestedModelByRun.delete(run.runId);
+    const agent = bootstrap?.config.agents.find((a) => a.id === run.agentId);
+    if (!agent) return;
+    const fallback = resolveAgentFallback(
+      agentSettings,
+      agent,
+      modelOptionsByAgent[run.agentId] ?? null,
+      null,
+    );
+    if (run.status === 'completed') {
+      setModelNotice(key, describeServedSwitch(requested, served, fallback.model));
+    } else if (run.status === 'failed') {
+      setModelNotice(
+        key,
+        describeFailedTurn({
+          error: run.error,
+          requested,
+          fallback,
+          gatewayHasFallback: gatewayHoldsFallback(fallbackSyncByAgent.get(run.agentId)?.status),
+        }),
+      );
+    }
+  }
 
   function findPending(key: string): PendingSession | undefined {
     return pendingSessions.find((p) => sessionKey(p) === key);
@@ -381,6 +501,7 @@
     pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession),
     orphanedSessions,
     leftoverCleanupAgents,
+    sessionModels,
   });
   let savedLocalSessionState = '';
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -421,6 +542,7 @@
     draftsBySession = { ...draftsBySession, ...restored.drafts };
     orphanedSessions = stored.orphanedSessions.filter((r) => agentIds.has(r.agentId));
     leftoverCleanupAgents = stored.leftoverCleanupAgents.filter((id) => agentIds.has(id));
+    sessionModels = stored.sessionModels.filter((r) => agentIds.has(r.agentId));
     localStateLoaded = true;
   }
 
@@ -559,6 +681,19 @@
           }
         : null,
     });
+  });
+
+  // A note about the model of the session in view: a stored one from its last turn, or, for
+  // a session that has not started, a saved default model its host does not offer.
+  const selectedModelNotice = $derived.by(() => {
+    if (!selectedSession) return null;
+    const key = sessionKey(selectedSession);
+    if (modelNotices[key]) return modelNotices[key];
+    if (!selectedSession.localOnly) return null;
+    const pending = pendingSessions.find((p) => sessionKey(p) === key);
+    if (!pending || (pending.request.model && pending.request.provider)) return null;
+    const resolved = resolveDefaultModelFor(pending.agentId);
+    return resolved ? describeSkippedDefault(resolved) : null;
   });
 
   // What the status bar shows for the session in view.
@@ -758,6 +893,13 @@
   }
 
   async function finalizeCompletedRun(key: string, run: ActiveRunState) {
+    // Which model answered: the run says so when the gateway reports it; otherwise the
+    // session does once it was read again below.
+    const reported: NoticeModel | null = run.servedModel
+      ? { model: run.servedModel, provider: run.servedProvider }
+      : null;
+    const askSession = run.status === 'completed' && !reported;
+    if (!askSession) noteModelOutcome(key, run, reported);
     if (run.usage) {
       lastUsageBySession = { ...lastUsageBySession, [key]: run.usage };
     }
@@ -775,8 +917,16 @@
         ...fresh,
         updatedAt: Math.max(fresh.updatedAt, Math.floor(Date.now() / 1000)),
       });
+      if (askSession) {
+        noteModelOutcome(
+          key,
+          run,
+          fresh.model ? { model: fresh.model, provider: fresh.provider } : null,
+        );
+      }
     } catch {
       // Non-fatal
+      requestedModelByRun.delete(run.runId);
     }
     // Note: completed activeRun overlay is cleared only after ChatWorkspace finishes
     // reloading persisted messages (handleHistoryLoaded), so a turn can never vanish.
@@ -887,6 +1037,8 @@
     if (!bootstrap) return;
     bootstrap = { ...bootstrap, config };
     projectOrder = config.ui.projectOrder ?? [];
+    agentSettings = parseAgentSettings(config.agentSettings);
+    fallbackSyncByAgent.clear();
 
     const agentIds = new Set(config.agents.map((a) => a.id));
     if (hostFilter && !config.hosts.some((h) => h.id === hostFilter)) hostFilter = null;
@@ -929,6 +1081,7 @@
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
+      agentSettings = parseAgentSettings(data.config.agentSettings);
       await restoreLocalSessionState(data.config);
       window.addEventListener('beforeunload', flushLocalSessionState);
       try {
@@ -1034,11 +1187,13 @@
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     try {
-      // Favorites and new-session defaults have their own save paths, which roll back and
-      // rethrow on failure so the section that asked can show the error.
+      // Favorites, new-session defaults and agent settings have their own save paths, which
+      // roll back and rethrow on failure so the section that asked can show the error.
       if (patch.favoriteModels !== undefined) {
         await handleFavoriteModelsChange(patch.favoriteModels);
-      } else if (Object.keys(patch).some((key) => key !== 'newSessionDefaults')) {
+      } else if (
+        Object.keys(patch).some((key) => key !== 'newSessionDefaults' && key !== 'agentSettings')
+      ) {
         await saveUiPreferences(currentUi());
       }
     } catch (err) {
@@ -1048,6 +1203,9 @@
     }
     if (patch.newSessionDefaults !== undefined) {
       await handleNewSessionDefaultsChange(patch.newSessionDefaults);
+    }
+    if (patch.agentSettings !== undefined) {
+      await handleAgentSettingsChange(patch.agentSettings);
     }
   }
 
@@ -1129,6 +1287,21 @@
     }
   }
 
+  /**
+   * Save the default and fallback model settings. They apply to the next new session at
+   * once; sessions that already exist keep their model.
+   */
+  async function handleAgentSettingsChange(next: AgentSettings) {
+    const previous = agentSettings;
+    agentSettings = next;
+    try {
+      agentSettings = parseAgentSettings(await saveAgentSettings(next));
+    } catch (err) {
+      agentSettings = previous;
+      throw err;
+    }
+  }
+
   function replaceSession(updated: SessionSummary) {
     const key = sessionKey(updated);
     const idx = sessions.findIndex((s) => sessionKey(s) === key);
@@ -1203,6 +1376,7 @@
     }
     try {
       await deleteSession(s.agentId, s.id);
+      sessionModels = [...forgetSessionModel(sessionModels, s)];
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
@@ -1295,10 +1469,16 @@
     target: Pick<SessionSummary, 'agentId' | 'id'>,
     text: string,
     attachments: ChatAttachment[],
+    /** The model the session was started on; the gateway only uses a model a run names. */
+    model: FavoriteModel | null = null,
   ): Promise<string> {
     const input = buildRunInputPayload(text, attachments);
     const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const res = await startRun(target.agentId, { session_id: target.id, input }, idempotencyKey);
+    const res = await startRun(
+      target.agentId,
+      withRunModel({ session_id: target.id, input }, model),
+      idempotencyKey,
+    );
     if (!res.run_id) {
       throw new Error('Gateway did not return a run_id.');
     }
@@ -1313,8 +1493,11 @@
     attachments: ChatAttachment[],
     /** When the message was sent, so the wait for the first token includes the request. */
     sentAtMs: number,
+    /** The model the turn was sent to, when known. */
+    requestedModel: NoticeModel | null,
   ) {
     const key = sessionKey(target);
+    requestedModelByRun.set(runId, requestedModel);
     const initial = createInitialRunState({
       runId,
       agentId: target.agentId,
@@ -1343,16 +1526,44 @@
     const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
     let runId: string;
+    const pickedByHand = Boolean(pending.request.model && pending.request.provider);
+    let resolvedDefault: ResolvedAgentModel | null = null;
+    let request = pending.request;
+    let options = modelOptionsByAgent[pending.agentId] ?? null;
     try {
-      created = await createSession(pending.agentId, pending.request);
-      if (pending.reasoningEffort && pending.request.provider && pending.request.model) {
+      if (!pickedByHand) {
+        // The default model is decided now, so a change in Settings applies to this session.
+        // A saved model can only be checked against the host's models, so they are read first.
+        if (!options) {
+          try {
+            options = await getModelOptions(pending.agentId);
+            modelOptionsByAgent = { ...modelOptionsByAgent, [pending.agentId]: options };
+          } catch {
+            // The saved choice is sent unchecked; the gateway decides.
+          }
+        }
+        resolvedDefault = resolveDefaultModelFor(pending.agentId, options);
+        if (resolvedDefault) request = withResolvedDefaultModel(request, resolvedDefault);
+      }
+      void ensureFallbackSynced(pending.agentId, options);
+      created = await createSession(pending.agentId, request);
+      if (pending.reasoningEffort && request.provider && request.model) {
         await setSessionModel(created.agentId, created.id, {
-          provider: pending.request.provider,
-          model: pending.request.model,
+          provider: request.provider,
+          model: request.model,
           model_options: { reasoning_effort: pending.reasoningEffort },
         });
       }
-      runId = await requestRun(created, text, attachments);
+      const startModel =
+        request.provider && request.model
+          ? { provider: request.provider, model: request.model }
+          : null;
+      runId = await requestRun(created, text, attachments, startModel);
+      // The gateway applies a model to a run only when the run names it, so Iris keeps it
+      // for the session's later turns.
+      if (startModel) {
+        sessionModels = rememberSessionModel(sessionModels, created, startModel);
+      }
     } catch (err) {
       sendingPendingKeys.delete(oldKey);
       if (created) void removeUnusedGatewaySession(created.agentId, created.id);
@@ -1389,7 +1600,16 @@
           // The pin can be set again from the sidebar.
         });
     }
-    await trackRun(real, runId, text, attachments, sentAtMs);
+    const sentTo: NoticeModel | null =
+      request.model
+        ? { model: request.model, provider: request.provider ?? null }
+        : options?.model
+          ? { model: options.model, provider: options.provider }
+          : null;
+    // A saved default that this host does not offer stays mentioned in the started session.
+    const skippedNotice = resolvedDefault ? describeSkippedDefault(resolvedDefault) : null;
+    if (skippedNotice) setModelNotice(newKey, skippedNotice);
+    await trackRun(real, runId, text, attachments, sentAtMs, sentTo);
   }
 
   async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
@@ -1417,8 +1637,31 @@
 
     // Taken before the request, so the wait for the first token includes it.
     const sentAtMs = Date.now();
-    const runId = await requestRun(target, text, attachments);
-    await trackRun(target, runId, text, attachments, sentAtMs);
+    const options = modelOptionsByAgent[target.agentId] ?? null;
+    void ensureFallbackSynced(target.agentId, options);
+    // A session continued as a fork keeps the model it was started on.
+    const startModel = findSessionModel(sessionModels, s);
+    if (startModel && target !== s) {
+      sessionModels = rememberSessionModel(sessionModels, target, startModel);
+    }
+    const runId = await requestRun(target, text, attachments, startModel);
+    setModelNotice(sessionKey(target), null);
+    const sentTo: NoticeModel | null = startModel
+      ? startModel
+      : target.model
+      ? { model: target.model, provider: target.provider }
+      : options?.model
+        ? { model: options.model, provider: options.provider }
+        : null;
+    await trackRun(target, runId, text, attachments, sentAtMs, sentTo);
+  }
+
+  /** The user took the fallback offered after a failed turn: switch the session, send nothing. */
+  async function handleSwitchToFallback(s: SessionSummary) {
+    const notice = modelNotices[sessionKey(s)];
+    if (notice?.kind !== 'turn-failed') return;
+    await handleSelectModel(s, notice.fallback);
+    setModelNotice(sessionKey(s), null);
   }
 
   async function handleSteerTurn(s: SessionSummary, text: string) {
@@ -1473,6 +1716,11 @@
       body.model_options = { reasoning_effort: selection.reasoningEffort };
     }
     await setSessionModel(s.agentId, s.id, body);
+    // The run endpoint does not read that setting, so the choice is also named in every turn.
+    sessionModels = rememberSessionModel(sessionModels, s, {
+      provider: selection.provider,
+      model: selection.model,
+    });
     replaceSession({
       ...s,
       model: selection.model,
@@ -1753,6 +2001,9 @@
             delete next[selKey];
             activeRuns = next;
           }}
+          modelNotice={selectedModelNotice}
+          onSwitchToFallback={() => handleSwitchToFallback(selectedSession)}
+          onDismissModelNotice={selKey in modelNotices ? () => setModelNotice(selKey, null) : null}
           onSelectModel={(sel) => handleSelectModel(selectedSession, sel)}
           onRefreshModels={() => void ensureAgentMetadata(selectedSession.agentId, true)}
           {favoriteModels}
@@ -1811,6 +2062,7 @@
             projectOrder,
             favoriteModels,
             newSessionDefaults,
+            agentSettings,
             statusBarVisible,
           }}
           config={{
@@ -1874,7 +2126,7 @@
     defaultAgentId={newSessionPrefill.agentId}
     defaultProjectPath={newSessionPrefill.projectPath}
     defaultProjectExplicit={newSessionPrefill.projectExplicit}
-    defaultModel={newSessionDefaults.model}
+    {agentSettings}
     {favoriteModels}
     onToggleFavoriteModel={handleToggleFavoriteModel}
     onClose={() => {

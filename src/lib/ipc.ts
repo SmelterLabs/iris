@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AccountSwitcherConfig,
+  AgentFallbackState,
+  AgentSettings,
   AllJobsResponse,
   AllSessionsResponse,
   AppBootstrap,
@@ -12,6 +14,7 @@ import type {
   DeviceLoginStatus,
   HostHealthStatus,
   LocalSessionState,
+  ModelChoice,
   ModelOptionsResponse,
   NewSessionDefaults,
   PatchSessionRequest,
@@ -101,6 +104,30 @@ export async function saveNewSessionDefaults(
 ): Promise<NewSessionDefaults> {
   if (!isTauriRuntime()) return defaults;
   return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
+}
+
+// --- Agent settings (Settings: Agent settings) ---
+
+/** Save the default and fallback model settings; answers with what was stored. */
+export async function saveAgentSettings(settings: AgentSettings): Promise<AgentSettings> {
+  if (!isTauriRuntime()) return settings;
+  return invoke<AgentSettings>('save_agent_settings', { settings });
+}
+
+/**
+ * The fallback chain an agent's gateway is configured with, from the optional gateway
+ * bridge plugin. `bridgeAvailable: false` when the gateway lacks it.
+ */
+export async function getAgentFallback(agentId: string): Promise<AgentFallbackState> {
+  return invoke<AgentFallbackState>('get_agent_fallback', { agentId });
+}
+
+/** Make a model the gateway's first fallback, or (`{ none: true }`) clear its fallback chain. */
+export async function setAgentFallback(
+  agentId: string,
+  choice: ModelChoice,
+): Promise<AgentFallbackState> {
+  return invoke<AgentFallbackState>('set_agent_fallback', { agentId, choice });
 }
 
 /** Raw contents of the local session state file; parse with `parseLocalSessionState`. */

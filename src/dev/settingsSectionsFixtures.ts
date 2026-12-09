@@ -1,5 +1,7 @@
 import type {
   AgentConfig,
+  AgentFallbackState,
+  AgentSettings,
   FavoriteModel,
   HostConfig,
   ModelOptionsResponse,
@@ -33,12 +35,50 @@ export const CHECK_FAVORITES: FavoriteModel[] = [
   { provider: 'openrouter', model: 'anthropic/claude-fable-5.2' },
 ];
 
-/** Defaults that all point at things the roster and the gateway no longer have. */
+/** Defaults that all point at things the roster no longer has. */
 export const CHECK_MISSING_DEFAULTS: NewSessionDefaults = {
   hostId: 'host-removed',
   agentId: 'agent-removed',
   projectId: 'project-removed',
-  model: { provider: 'provider-alpha', model: 'alpha-retired' },
+};
+
+/**
+ * Agent settings that show every state of the section: a default for all agents that the
+ * remote host does not offer, one agent with overrides (one of them retired), and the
+ * saved settings of an agent that is no longer configured.
+ */
+export const CHECK_AGENT_SETTINGS: AgentSettings = {
+  global: {
+    defaultModel: { provider: 'provider-alpha', model: 'alpha-large' },
+    fallbackModel: { provider: 'provider-beta', model: 'beta-one' },
+  },
+  agents: [
+    {
+      hostId: 'host-remote',
+      agentId: 'agent-beta',
+      name: 'Beta',
+      defaultModel: { provider: 'provider-beta', model: 'beta-retired' },
+      fallbackModel: { none: true },
+    },
+    {
+      hostId: 'host-remote',
+      agentId: 'agent-removed',
+      name: 'Delta',
+      defaultModel: { provider: 'provider-beta', model: 'beta-two' },
+      fallbackModel: null,
+    },
+  ],
+};
+
+/** Each gateway's own fallback chain; `agent-beta`'s gateway has no bridge plugin. */
+export const CHECK_FALLBACKS: Record<string, AgentFallbackState> = {
+  'agent-alpha': {
+    bridgeAvailable: true,
+    canWrite: true,
+    managed: false,
+    chain: [{ provider: 'provider-alpha', model: 'alpha-small', customRoute: false }],
+  },
+  'agent-beta': { bridgeAvailable: false, canWrite: false, managed: false, chain: [] },
 };
 
 /** What each agent's gateway offers; `agent-gamma` is offline and has no entry. */

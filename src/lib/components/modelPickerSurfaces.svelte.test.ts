@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
 /**
- * The shared model picker, mounted for real in each surface that uses it: on its own, in
- * the new-session dialog and in the "New session defaults" settings section.
+ * The shared model picker, mounted for real in the surfaces that use it: on its own and in
+ * the new-session dialog. The "Agent settings" section, the third surface, has its own
+ * file (`agentSettingsSection.svelte.test.ts`); here it only shares its favorites.
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EMPTY_AGENT_SETTINGS, withGlobalChoice } from '../agentSettings';
 import { toggleFavorite } from '../modelPicker';
+import AgentSettingsSection from '../settings/sections/AgentSettingsSection.svelte';
 import NewSessionDefaultsSection from '../settings/sections/NewSessionDefaultsSection.svelte';
 import type {
   AgentConfig,
+  AgentSettings,
   CreateSessionRequest,
   FavoriteModel,
   HostConfig,
@@ -21,7 +25,13 @@ import ModelPicker from './ModelPicker.svelte';
 import NewSessionModal from './NewSessionModal.svelte';
 
 const getModelOptions = vi.hoisted(() => vi.fn());
-vi.mock('../ipc', () => ({ getModelOptions }));
+vi.mock('../ipc', () => ({
+  getModelOptions,
+  // The agent settings section also reads each gateway's fallback; these have none to offer.
+  getAgentFallback: async () => ({ bridgeAvailable: false, canWrite: false, managed: false, chain: [] }),
+  setAgentFallback: async () => ({ bridgeAvailable: false, canWrite: false, managed: false, chain: [] }),
+  getHostsHealth: async () => [],
+}));
 
 function provider(overrides: Partial<ModelProviderOption> & { slug: string }): ModelProviderOption {
   return {
@@ -71,7 +81,7 @@ const AGENTS: AgentConfig[] = [
   { id: 'agent-gamma', hostId: 'host-remote', profile: 'gamma', name: 'Gamma', color: '#f59e0b', defaultProject: null },
 ];
 const PROJECTS: ProjectConfig[] = [{ id: 'demo-app', name: 'Demo App', path: '/workspace/demo-app' }];
-const NO_DEFAULTS: NewSessionDefaults = { hostId: null, agentId: null, projectId: null, model: null };
+const NO_DEFAULTS: NewSessionDefaults = { hostId: null, agentId: null, projectId: null };
 
 const mounted: Array<Record<string, unknown>> = [];
 
@@ -326,7 +336,7 @@ describe('new-session dialog', () => {
       agents: AGENTS,
       projects: PROJECTS,
       defaultAgentId: 'agent-alpha' as string | null,
-      defaultModel: null as FavoriteModel | null,
+      agentSettings: EMPTY_AGENT_SETTINGS as AgentSettings,
       favoriteModels: [] as FavoriteModel[],
       onToggleFavoriteModel: vi.fn(async (_fav: FavoriteModel) => {}),
       onClose: vi.fn(),
@@ -372,11 +382,16 @@ describe('new-session dialog', () => {
   });
 
   it('sends no model after the agent default row is picked', async () => {
-    const props = renderDialog({ defaultModel: { provider: 'provider-alpha', model: 'alpha-small' } });
+    const props = renderDialog();
+    await settle();
+    let panel = await openPicker();
+    buttonByText(panel, 'Provider Alpha').click();
+    flushSync();
+    buttonByText(panel, 'Alpha Small').click();
     await settle();
     expect(trigger().textContent).toContain('Alpha Small');
 
-    const panel = await openPicker();
+    panel = await openPicker();
     panel.querySelector<HTMLElement>('[data-picker-default]')!.click();
     await settle();
     expect(trigger().textContent).toMatch(/Agent default\s+Alpha Large/);
@@ -386,6 +401,45 @@ describe('new-session dialog', () => {
     const request = props.onCreate.mock.calls[0][1];
     expect(request.model).toBeUndefined();
     expect(request.provider).toBeUndefined();
+  });
+
+  it('shows the default model set for all agents on the agent default row', async () => {
+    const props = renderDialog({
+      agentSettings: withGlobalChoice(EMPTY_AGENT_SETTINGS, 'default', {
+        provider: 'provider-alpha',
+        model: 'alpha-small',
+      }),
+    });
+    await settle();
+    // Nothing is picked: the row says what the session will start on.
+    expect(trigger().textContent).toMatch(/Agent default\s+Alpha Small/);
+    const panel = await openPicker();
+    expect(panel.querySelector('[data-picker-default]')!.textContent).toContain(
+      'Start on the default model set for all agents in Settings.',
+    );
+    press('Escape');
+
+    // The model is decided when the first message is sent, so the request names none.
+    submit();
+    await settle();
+    expect(props.onCreate.mock.calls[0][1].model).toBeUndefined();
+  });
+
+  it('says so when the default model for all agents is not offered by the chosen host', async () => {
+    renderDialog({
+      defaultAgentId: 'agent-beta',
+      agentSettings: withGlobalChoice(EMPTY_AGENT_SETTINGS, 'default', {
+        provider: 'provider-alpha',
+        model: 'alpha-small',
+      }),
+    });
+    await settle();
+    // Beta's host only offers Beta One, so the session falls through to the agent's own default.
+    expect(trigger().textContent).toMatch(/Agent default\s+Beta One/);
+    const notice = document.querySelector('[data-model-notice="default-skipped"]')!;
+    expect(notice.textContent!.replace(/\s+/g, ' ')).toContain(
+      'Alpha Small is not offered by this host, so this session starts on Beta One instead.',
+    );
   });
 
   it('reloads the model list when another agent is chosen', async () => {
@@ -477,112 +531,80 @@ describe('new session defaults settings section', () => {
     return render(NewSessionDefaultsSection, props);
   }
 
-  it('chooses the default model with the shared picker instead of a select', async () => {
+  it('no longer chooses a model: the default model is an agent setting', async () => {
     renderSection();
     await settle();
-    // Host, agent and project stay selects; the model is the picker.
     expect([...document.querySelectorAll('select')].map((s) => s.id)).toEqual([
       'settings-default-host',
       'settings-default-agent',
       'settings-default-project',
     ]);
-    expect(trigger().id).toBe('settings-default-model');
-    expect(trigger().textContent).toContain("The agent's own default");
+    expect(document.querySelector('[data-model-picker-trigger]')).toBeNull();
+    expect(document.querySelector('[data-default-model-pointer]')!.textContent).toContain('Agent settings');
   });
 
-  it('saves the picked model as the default and shows it on the trigger', async () => {
-    const props = renderSection();
-    await settle();
-    const panel = await openPicker();
-    expect(panel.textContent).toContain('Models offered by Alpha on Local Host');
-    buttonByText(panel, 'Provider Beta').click();
-    flushSync();
-    buttonByText(panel, 'Beta Two').click();
-    await settle();
-    expect(props.onUiChange).toHaveBeenCalledWith({
-      newSessionDefaults: { ...NO_DEFAULTS, model: { provider: 'provider-beta', model: 'beta-two' } },
-    });
-    expect(trigger().textContent).toContain('Beta Two');
-  });
-
-  it("clears the default through the agent's own default row", async () => {
-    const props = renderSection({
-      defaults: { ...NO_DEFAULTS, model: { provider: 'provider-alpha', model: 'alpha-small' } },
-    });
-    await settle();
-    expect(trigger().textContent).toContain('Alpha Small');
-    const panel = await openPicker();
-    panel.querySelector<HTMLElement>('[data-picker-default]')!.click();
-    await settle();
-    expect(props.onUiChange).toHaveBeenCalledWith({ newSessionDefaults: NO_DEFAULTS });
-  });
-
-  it('lists the models of the default agent and reloads them when that agent changes', async () => {
-    const props = renderSection({ defaults: { ...NO_DEFAULTS, agentId: 'agent-beta' } });
-    await settle();
-    expect(getModelOptions).toHaveBeenLastCalledWith('agent-beta');
-    props.ui = { ...props.ui, newSessionDefaults: { ...NO_DEFAULTS, agentId: 'agent-alpha' } };
+  it('marks a favorite the default agent does not offer, and reorders the list', async () => {
+    const favorites = [
+      { provider: 'provider-alpha', model: 'alpha-small' },
+      { provider: 'provider-alpha', model: 'alpha-retired' },
+    ];
+    const props = renderSection({ favorites, defaults: { ...NO_DEFAULTS, agentId: 'agent-alpha' } });
     await settle();
     expect(getModelOptions).toHaveBeenLastCalledWith('agent-alpha');
-    const panel = await openPicker();
-    expect(panel.querySelectorAll('button[aria-expanded]').length).toBe(3);
+    const list = document.querySelector('section[aria-label="Favorite models"]')!;
+    const rows = [...list.querySelectorAll('li')];
+    expect(rows[0].textContent).not.toContain('no longer available');
+    expect(rows[1].textContent).toContain('no longer available');
+
+    rows[1].querySelector<HTMLElement>('button[title="Move up"]')!.click();
+    await settle();
+    expect(props.onUiChange).toHaveBeenCalledWith({ favoriteModels: [favorites[1], favorites[0]] });
   });
 
-  it('shows an unreachable gateway inside the picker and keeps the saved default', async () => {
-    const saved = { provider: 'provider-alpha', model: 'alpha-small' };
-    const props = renderSection({ defaults: { ...NO_DEFAULTS, agentId: 'agent-gamma', model: saved } });
-    await settle();
-    expect(trigger().textContent).toContain('Alpha Small');
-    const panel = await openPicker();
-    expect(panel.textContent).toContain('Models could not be loaded: Gateway is offline.');
-    expect(props.onUiChange).not.toHaveBeenCalled();
-  });
-
-  it('explains an empty roster inside the picker', async () => {
-    renderSection({ agents: [] });
-    await settle();
-    const panel = await openPicker();
-    expect(panel.textContent).toContain('Add an agent to list its models.');
-    expect(getModelOptions).not.toHaveBeenCalled();
-  });
-
-  it('writes a star to the shared favorites list, which the favorites list below shows', async () => {
-    const props = renderSection();
-    await settle();
-    const panel = await openPicker();
-    buttonByText(panel, 'Provider Alpha').click();
-    flushSync();
-    panel.querySelector<HTMLElement>('[aria-label="Add Alpha Small (provider-alpha) to favorites"]')!.click();
-    await settle();
-    expect(props.onUiChange).toHaveBeenCalledWith({
-      favoriteModels: [{ provider: 'provider-alpha', model: 'alpha-small' }],
+  it('marks nothing while the gateway cannot be asked', async () => {
+    renderSection({
+      favorites: [{ provider: 'provider-alpha', model: 'alpha-small' }],
+      defaults: { ...NO_DEFAULTS, agentId: 'agent-gamma' },
     });
-    expect(document.querySelector('section[aria-label="Favorite models"]')!.textContent).toContain('Alpha Small');
-    expect(panel.querySelector('section[aria-label="Favorites"]')!.textContent).toContain('Alpha Small');
+    await settle();
+    expect(document.querySelector('section[aria-label="Favorite models"]')!.textContent).not.toContain(
+      'no longer available',
+    );
   });
 });
 
 describe('favorites shared between surfaces', () => {
-  it('shows a model starred in the settings picker in the new-session dialog picker', async () => {
+  it('shows a model starred in a settings picker in the new-session dialog picker', async () => {
     const shared = $state({ favorites: [] as FavoriteModel[] });
     const toggle = async (fav: FavoriteModel) => {
       shared.favorites = toggleFavorite(shared.favorites, fav);
     };
 
     const sectionTarget = document.createElement('div');
+    const listTarget = document.createElement('div');
     const dialogTarget = document.createElement('div');
-    document.body.append(sectionTarget, dialogTarget);
+    document.body.append(sectionTarget, listTarget, dialogTarget);
     mounted.push(
-      mount(NewSessionDefaultsSection, {
+      mount(AgentSettingsSection, {
         target: sectionTarget,
+        props: {
+          get ui() {
+            return { favoriteModels: shared.favorites, agentSettings: EMPTY_AGENT_SETTINGS };
+          },
+          config: { hosts: HOSTS, agents: AGENTS },
+          onUiChange: async (patch: { favoriteModels?: FavoriteModel[] }) => {
+            if (patch.favoriteModels) shared.favorites = patch.favoriteModels;
+          },
+        },
+      }),
+      mount(NewSessionDefaultsSection, {
+        target: listTarget,
         props: {
           get ui() {
             return { favoriteModels: shared.favorites, newSessionDefaults: NO_DEFAULTS };
           },
           config: { hosts: HOSTS, agents: AGENTS, projects: PROJECTS },
-          onUiChange: async (patch: { favoriteModels?: FavoriteModel[] }) => {
-            if (patch.favoriteModels) shared.favorites = patch.favoriteModels;
-          },
+          onUiChange: async () => {},
         },
       }),
       mount(NewSessionModal, {
@@ -593,6 +615,7 @@ describe('favorites shared between surfaces', () => {
           agents: AGENTS,
           projects: PROJECTS,
           defaultAgentId: 'agent-alpha',
+          agentSettings: EMPTY_AGENT_SETTINGS,
           get favoriteModels() {
             return shared.favorites;
           },
@@ -620,7 +643,7 @@ describe('favorites shared between surfaces', () => {
     favorites.querySelector<HTMLElement>('[aria-label="Remove Beta One (provider-beta) from favorites"]')!.click();
     await settle();
     expect(shared.favorites).toEqual([]);
-    expect(sectionTarget.querySelector('section[aria-label="Favorite models"]')!.textContent).toContain(
+    expect(listTarget.querySelector('section[aria-label="Favorite models"]')!.textContent).toContain(
       'No favorite models yet.',
     );
   });

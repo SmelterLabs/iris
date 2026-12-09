@@ -1,9 +1,8 @@
 <script lang="ts">
-  import ModelPicker from '../../components/ModelPicker.svelte';
   import ModelLabel from '../../components/ModelLabel.svelte';
   import { getModelOptions } from '../../ipc';
-  import { labelModels, modelAccessibleName, modelDisplayName } from '../../modelDisplay';
-  import { resolveFavorites, toggleFavorite } from '../../modelPicker';
+  import { labelModels, modelAccessibleName } from '../../modelDisplay';
+  import { resolveFavorites } from '../../modelPicker';
   import {
     describeNewSessionDefaults,
     modelSelectValue,
@@ -40,43 +39,31 @@
   const favorites = $derived(ui.favoriteModels);
 
   let modelOptions = $state<ModelOptionsResponse | null>(null);
-  let loadingModels = $state(false);
-  let modelsFailed = $state(false);
-  let modelsError = $state<string | null>(null);
-  let reloadTick = $state(0);
   let saveError = $state<string | null>(null);
 
-  /** The agent a new session would start on, whose gateway is asked for its models. */
+  /** The agent a new session would start on; its gateway says which favorites it offers. */
   const probeAgent = $derived(resolveDefaultAgent(defaults, config) ?? config.agents[0] ?? null);
   const probeAgentId = $derived(probeAgent?.id ?? null);
 
-  // One request per visit (and per agent change or manual refresh); nothing repeats on a timer.
+  // One request per visit and per agent change, to mark favorites that agent does not
+  // offer; nothing repeats on a timer. While the gateway cannot be asked nothing is marked.
   $effect(() => {
-    void reloadTick;
     modelOptions = null;
-    modelsFailed = false;
-    modelsError = null;
     if (!probeAgentId) return;
     let cancelled = false;
-    loadingModels = true;
     getModelOptions(probeAgentId)
       .then((res) => {
         if (!cancelled) modelOptions = res;
       })
-      .catch((err) => {
-        if (cancelled) return;
-        modelsFailed = true;
-        modelsError = `Models could not be loaded: ${err instanceof Error ? err.message : String(err)}`;
-      })
-      .finally(() => {
-        if (!cancelled) loadingModels = false;
+      .catch(() => {
+        // Availability stays unknown.
       });
     return () => {
       cancelled = true;
     };
   });
 
-  const status = $derived(describeNewSessionDefaults(defaults, config, modelOptions));
+  const status = $derived(describeNewSessionDefaults(defaults, config));
   const defaultHost = $derived(config.hosts.find((h) => h.id === defaults.hostId) ?? null);
   const agentChoices = $derived(
     defaultHost ? config.agents.filter((a) => a.hostId === defaultHost.id) : config.agents,
@@ -229,65 +216,11 @@
   {/if}
 </div>
 
-<!-- Default model -->
-<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
-  <div class="min-w-[12rem] flex-1">
-    <label for="settings-default-model" class="text-[13px] font-medium iris-ink">Default model</label>
-    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The starting model pre-selected in the new session dialog. When the chosen agent's
-      gateway does not offer it, the session starts on the agent's own default.
-    </p>
-  </div>
-  <!-- The shared picker, listing the models of the agent new sessions would start on -->
-  <div class="min-w-0 max-w-full">
-    <ModelPicker
-      triggerId="settings-default-model"
-      title="Default Model"
-      sourceNote={probeAgent
-        ? `Models offered by ${probeAgent.name} on ${hostName(probeAgent.hostId)}`
-        : null}
-      defaultOption={{
-        label: "The agent's own default",
-        hint: 'New sessions start on the model each agent is configured to use.',
-      }}
-      currentModel={defaults.model?.model ?? null}
-      currentProvider={defaults.model?.provider ?? null}
-      options={modelOptions}
-      loading={loadingModels}
-      loadError={probeAgent ? modelsError : 'Add an agent to list its models.'}
-      {favorites}
-      triggerClass="iris-control flex min-w-0 max-w-[22rem] items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
-      triggerAriaLabel={defaults.model
-        ? `Default model: ${modelAccessibleName(defaults.model.model, { provider: defaults.model.provider })}. Change model`
-        : "Default model: the agent's own default. Change model"}
-      onRefresh={probeAgentId ? () => (reloadTick += 1) : null}
-      onToggleFavorite={(fav) => void apply({ favoriteModels: toggleFavorite(favorites, fav) })}
-      onSelect={(selection) =>
-        setDefaults({
-          ...defaults,
-          model: selection ? { provider: selection.provider, model: selection.model } : null,
-        })}
-    />
-  </div>
-  <p class="w-full text-[11px] iris-dim" aria-live="polite">
-    {#if !probeAgent}
-      Add an agent to list its models.
-    {:else if loadingModels}
-      Loading models from {probeAgent.name} on {hostName(probeAgent.hostId)}…
-    {:else if modelsFailed}
-      Could not reach {probeAgent.name} on {hostName(probeAgent.hostId)}, so its models are not
-      listed{defaults.model ? ' and the default model could not be checked' : ''}. Your setting is kept.
-    {:else}
-      Models offered by {probeAgent.name} on {hostName(probeAgent.hostId)}.
-    {/if}
-  </p>
-  {#if status.model === 'missing' && defaults.model && probeAgent}
-    {@render missingNote(
-      `${probeAgent.name} no longer offers ${modelDisplayName(defaults.model.model, { provider: defaults.model.provider })} (${defaults.model.provider}).`,
-      () => setDefaults({ ...defaults, model: null }),
-    )}
-  {/if}
-</div>
+<!-- The model new sessions start on is an agent setting -->
+<p class="px-1 text-xs leading-relaxed iris-muted" data-default-model-pointer>
+  The model new sessions start on is set under <span class="iris-ink">Agent settings</span>, for
+  all agents or for each one.
+</p>
 
 <!-- Favorite models -->
 <section class="iris-card px-4 py-3.5" aria-label="Favorite models">

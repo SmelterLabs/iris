@@ -371,3 +371,10 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         session_metrics.install(getattr(api_server, "APIServerAdapter", None))
     except Exception as exc:
         logger.warning("iris-gateway-bridge: session metrics unavailable: %s", exc)
+    try:
+        # The profile's fallback model, read and set from Iris (see fallback_models.py).
+        from . import fallback_models
+
+        fallback_models.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: fallback model routes unavailable: %s", exc)

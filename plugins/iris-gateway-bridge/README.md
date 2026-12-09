@@ -62,7 +62,22 @@ The answer names the folder, its parent, the path separator, the home folder, th
 - Read-only: nothing is created, changed or deleted.
 - Only absolute paths are accepted. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
 
-Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second.
+Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, a fallback model is offered as a manual switch after a failed turn instead of being stored on the gateway, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second.
+
+## Fallback Model Route
+
+`GET` and `PUT /api/iris/fallback` (and `/p/<profile>/api/iris/fallback`) let Iris show and set the model a profile falls back to when its main model is unavailable. Hermes does the falling back; the route only edits the profile's fallback chain in its configuration.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/iris/fallback` | The profile's fallback chain, in order. Read-only. |
+| `PUT /api/iris/fallback` | Body `{ "provider": "...", "model": "..." }` makes that model the first fallback. Body `{ "none": true }` removes all fallbacks. |
+
+- Both require the gateway's API key, checked by the gateway's own code.
+- Setting a model keeps the other entries of the chain behind it. An entry that already names that model is moved to the front as it is.
+- Answers list provider and model ids only. An entry's endpoint or key is never returned; `custom_route` says that it has one.
+- Reading and writing use Hermes's own configuration helpers. When the configuration is managed externally the write is refused (`config_managed`); when a helper is missing in your Hermes version the route answers 501 and Iris treats the feature as unavailable.
+- The change applies from the next turn, without a gateway restart.
 
 ## Installation
 

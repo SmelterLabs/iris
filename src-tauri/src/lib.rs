@@ -1,3 +1,4 @@
+pub mod agent_settings;
 pub mod config;
 pub mod deploy;
 pub mod folders;
@@ -769,6 +770,9 @@ pub fn run() {
             save_ui_preferences,
             open_config_folder,
             save_new_session_defaults,
+            agent_settings::save_agent_settings,
+            agent_settings::get_agent_fallback,
+            agent_settings::set_agent_fallback,
             load_local_session_state,
             save_local_session_state,
             remove_project,

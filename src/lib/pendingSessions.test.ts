@@ -266,6 +266,7 @@ describe('what survives a restart', () => {
         pendingSessions: [],
         orphanedSessions: [],
         leftoverCleanupAgents: [],
+        sessionModels: [],
       });
     }
   });

@@ -48,6 +48,8 @@
   import ActivityStream from './ActivityStream.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
+  import type { ModelNotice } from '../agentSettings';
+  import ModelNoticeLine from './ModelNoticeLine.svelte';
   import ModelPicker from './ModelPicker.svelte';
   import SlashPalette from './SlashPalette.svelte';
 
@@ -78,6 +80,11 @@
       reasoningEffort?: string;
     }) => Promise<void>;
     onRefreshModels: () => void;
+    /** A note about this session's model (see `ModelNotice`), shown above the composer. */
+    modelNotice?: ModelNotice | null;
+    /** Take the fallback model a `turn-failed` notice offers. */
+    onSwitchToFallback?: (() => Promise<void>) | null;
+    onDismissModelNotice?: (() => void) | null;
     favoriteModels: FavoriteModel[];
     onToggleFavoriteModel: (fav: FavoriteModel) => Promise<void>;
     onNewSession: () => void;
@@ -108,6 +115,9 @@
     onDismissRun,
     onSelectModel,
     onRefreshModels,
+    modelNotice = null,
+    onSwitchToFallback = null,
+    onDismissModelNotice = null,
     favoriteModels,
     onToggleFavoriteModel,
     onNewSession,
@@ -123,6 +133,20 @@
   let modelPickerOpen = $state(false);
   let savingModel = $state(false);
   let modelError = $state<string | null>(null);
+  let switchingToFallback = $state(false);
+
+  async function handleSwitchToFallback() {
+    if (!onSwitchToFallback || switchingToFallback) return;
+    switchingToFallback = true;
+    composerError = null;
+    try {
+      await onSwitchToFallback();
+    } catch (err) {
+      composerError = `Could not switch models: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      switchingToFallback = false;
+    }
+  }
 
   let sending = $state(false);
   let pendingSend = $state<{
@@ -969,6 +993,15 @@
             Originated in <code class="iris-ink">{session.source}</code> (read-only over :8642) — sending a message will automatically fork it into an Iris session with full history.
           </span>
         </div>
+      {/if}
+
+      {#if modelNotice}
+        <ModelNoticeLine
+          notice={modelNotice}
+          switching={switchingToFallback}
+          onSwitch={onSwitchToFallback ? () => void handleSwitchToFallback() : null}
+          onDismiss={onDismissModelNotice}
+        />
       {/if}
 
       {#if composerError}

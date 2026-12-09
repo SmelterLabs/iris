@@ -80,8 +80,53 @@ export interface NewSessionDefaults {
   agentId: string | null;
   /** `projects[].id`; null means automatic (see `resolveNewSessionPrefill`). */
   projectId: string | null;
-  /** null means the agent's own default model. */
-  model: FavoriteModel | null;
+}
+
+/**
+ * One model setting of the Agents section: a specific model, or the explicit choice of
+ * none. For a default model "none" means the agent's own default; for a fallback model it
+ * means no fallback. A setting that is not made at all is `null`.
+ */
+export type ModelChoice = FavoriteModel | { none: true };
+
+/** The two model settings every level of the Agents section has. */
+export interface AgentModelSettings {
+  /** The model new sessions start on. */
+  defaultModel: ModelChoice | null;
+  /** The model used when the default model cannot serve a turn. */
+  fallbackModel: ModelChoice | null;
+}
+
+/** What one agent overrides. Keyed by host id plus agent id (see `agentSettings.ts`). */
+export interface AgentSettingsOverride extends AgentModelSettings {
+  hostId: string;
+  agentId: string;
+  /** The agent's name when the entry was last saved, to label it once the agent is gone. */
+  name: string | null;
+}
+
+/** The Agents section of Settings: values for all agents, and overrides per agent. */
+export interface AgentSettings {
+  global: AgentModelSettings;
+  agents: AgentSettingsOverride[];
+}
+
+export interface FallbackEntry {
+  provider: string;
+  model: string;
+  /** The entry has its own address on the gateway. */
+  customRoute: boolean;
+}
+
+/** A gateway profile's own fallback chain, from the optional gateway bridge plugin. */
+export interface AgentFallbackState {
+  /** False when the gateway does not have the bridge plugin's fallback route. */
+  bridgeAvailable: boolean;
+  canWrite: boolean;
+  /** The gateway's configuration is owned by its installer and cannot be changed. */
+  managed: boolean;
+  /** Models tried in order when a turn's model cannot answer; the first is the fallback. */
+  chain: FallbackEntry[];
 }
 
 export interface AccountSwitcherConfig {
@@ -98,6 +143,8 @@ export interface IrisConfig {
   projects: ProjectConfig[];
   ui: UiPreferences;
   accountSwitcher?: AccountSwitcherConfig | null;
+  /** Absent until the Agents section is first used; read through `parseAgentSettings`. */
+  agentSettings?: AgentSettings | null;
 }
 
 export interface AppBootstrap {
@@ -193,6 +240,17 @@ export interface LocalSessionState {
   orphanedSessions: SessionRef[];
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   leftoverCleanupAgents: string[];
+  /** The model each session was started on, sent with its turns (see `sessionModels.ts`). */
+  sessionModels: SessionModelRecord[];
+}
+
+/** The model a session was started on: Iris sends it with every turn of that session. */
+export interface SessionModelRecord {
+  agentId: string;
+  /** The session's id on the gateway. */
+  id: string;
+  provider: string;
+  model: string;
 }
 
 /** The last activity of a session that was seen on this installation (see `unread.ts`). */

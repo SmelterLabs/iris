@@ -6,6 +6,7 @@
  * is sent. While it is "pending" nothing has been written to the gateway, so an empty one can
  * be dropped by simply forgetting it. Plain TypeScript, no Svelte or DOM dependency.
  */
+import { parseSessionModels } from './sessionModels';
 import { deriveSessionProject, isWritableApiSession } from './sessions';
 import type {
   AgentConfig,
@@ -28,6 +29,7 @@ export const EMPTY_LOCAL_SESSION_STATE: LocalSessionState = {
   pendingSessions: [],
   orphanedSessions: [],
   leftoverCleanupAgents: [],
+  sessionModels: [],
 };
 
 /** A new session that only exists in Iris so far. */
@@ -234,6 +236,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
     leftoverCleanupAgents: Array.isArray(obj.leftoverCleanupAgents)
       ? obj.leftoverCleanupAgents.filter((a): a is string => typeof a === 'string' && a !== '')
       : [],
+    sessionModels: parseSessionModels(obj.sessionModels),
   };
 }
 

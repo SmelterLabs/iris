@@ -68,6 +68,7 @@ C:\Dev\Iris\
 │   └── src/
 │       ├── main.rs
 │       ├── lib.rs                  # Tauri IPC commands & SSE stream emitter
+│       ├── agent_settings.rs       # Default/fallback model settings: save, gateway fallback client
 │       ├── config.rs               # User config schema (hosts, agents, projects)
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── folders.rs              # Folder checks, remote folder listing client, remembered start folder
@@ -87,6 +88,7 @@ C:\Dev\Iris\
         ├── provider_auth.py        # Provider sign-in status and sign-in routes
         ├── session_metrics.py      # Per-session context, token and prompt-cache figures
         ├── folders.py              # Folder listing route for the in-app folder browser
+        ├── fallback_models.py      # Read and set a profile's fallback model
         ├── README.md
         └── tests/
 ```
@@ -111,10 +113,11 @@ Endpoints Iris consumes:
 | Mid-turn control | `POST /v1/runs/{id}/approval`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/stop` | Inline tool approvals, steering, cancellation |
 | Fallback stream | `POST /api/sessions/{id}/chat/stream` | Compatible SSE streaming endpoint |
 | Skills catalog | `GET /v1/skills` | Per-profile installed skills for `/` autocomplete |
-| Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock |
+| Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock. Runs do not read that lock, so Iris also names the session's model in each `POST /v1/runs` (see §6b) |
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
 | Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
 | Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8d) |
+| Fallback model (optional plugin) | `GET/PUT /api/iris/fallback` | Served by `iris-gateway-bridge`; reads the profile's fallback chain and sets its first entry. A gateway without it answers 404 and Iris offers the fallback as a manual switch after a failed turn (see §6b) |
 | Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
 
 ---
@@ -171,9 +174,23 @@ User configuration is stored outside the repository at the OS app-config directo
     "newSessionDefaults": {
       "hostId": "local",
       "agentId": "local-root",
-      "projectId": "demo-app",
-      "model": { "provider": "provider-alpha", "model": "alpha-large" }
+      "projectId": "demo-app"
     }
+  },
+  "agentSettings": {
+    "global": {
+      "defaultModel": { "provider": "provider-alpha", "model": "alpha-large" },
+      "fallbackModel": { "provider": "provider-beta", "model": "beta-one" }
+    },
+    "agents": [
+      {
+        "hostId": "local",
+        "agentId": "local-root",
+        "name": "Local Root",
+        "defaultModel": { "provider": "provider-alpha", "model": "alpha-small" },
+        "fallbackModel": { "none": true }
+      }
+    ]
   }
 }
 ```
@@ -195,7 +212,11 @@ User configuration is stored outside the repository at the OS app-config directo
 
 `ui.folderStartDirs` maps a host id to the folder the folder chooser last picked from on that host (key `this-computer` when no host is involved), so the chooser opens there next time (see §8d). It is optional, absent until a folder was picked, and written only by its own command; like `newSessionDefaults`, a `save_ui_preferences` payload without it keeps the stored value.
 
-`ui.newSessionDefaults` holds what the new-session dialog is pre-filled with (see §6). The object and each of its four fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
+`ui.newSessionDefaults` holds what the new-session dialog is pre-filled with (see §6). The object and each of its three fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key. Config files written before `agentSettings` existed may hold a fourth field, `model`; it is moved on load (see below).
+
+`agentSettings` (top level, optional) holds the default and the fallback model for all agents (`global`) and per agent (`agents[]`, keyed by `hostId` plus `agentId`; `name` is only kept so a removed agent can still be named). Each of `defaultModel` and `fallbackModel` has three states: absent (not set: inherit), `{ "provider", "model" }` (a model), or `{ "none": true }` (explicitly none: for a default "the agent's own default", for a fallback "no fallback"). An entry that sets neither is dropped on save, and an entry whose agent no longer exists is kept until the user removes it. The section holds model ids only, never credentials. It is written only by `save_agent_settings` (`agent_settings.rs`), which normalizes it (`AgentSettings::normalized`) and goes through `save_config`. See §6b.
+
+**Migration of the old default model:** `config::migrate_default_model` runs in `load_or_init_config`. A `ui.newSessionDefaults.model` from an older file becomes `agentSettings.global.defaultModel` when the file has no `agentSettings` yet, the old field is removed, and the file is saved once. A file that already has `agentSettings` keeps it and only loses the old field.
 
 **Unknown `ui` keys are preserved.** `UiPreferences` collects any `ui` key it does not define into `extra` (`#[serde(flatten)]`) and writes it back on save, and `save_ui_preferences` carries those keys over when the webview replaces the section (`UiPreferences::carrying_over`). An Iris build that predates a setting therefore does not delete it from the file. This covers the `ui` section only; unknown keys elsewhere in the file (top level, hosts, agents, projects) are still dropped on save.
 
@@ -302,9 +323,11 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   |---|---|---|---|
   | Composer bar (and `/model`) | `ChatWorkspace.svelte` | the session's agent, cached per agent in `App.svelte` | none; a session always has a model |
   | New Session dialog, **Starting Model** | `NewSessionModal.svelte` | the agent chosen in the dialog | **Agent default** |
-  | Settings, **Default model** | `settings/sections/NewSessionDefaultsSection.svelte` | the agent new sessions would start on | **The agent's own default** |
+  | Settings, **Agent settings**, all agents | `settings/sections/AgentSettingsSection.svelte` | every host's models merged (`unionModelOptions`) | **Each agent's own default** / **Not set** |
+  | Settings, **Agent settings**, one agent | same | that agent | **The agent's own default** / **No fallback** |
 
 - **The surface owns the data.** The picker makes no gateway request. A surface passes `options` (the `GET /api/model/options` answer of the agent it is about), `loading`, `loadError`, `onRefresh`, the shared `favorites` list with `onToggleFavorite`, and the current choice with `onSelect`. The surface reloads `options` when its host or agent changes. The popover renders the loading, failed (reason plus **Try again**) and empty states itself; the no-selection row and favorites stay usable while the list is unavailable.
+- **An inherited value in the trigger:** `note` prints a short remark after the model (`· inherited`) and `muted` renders the model dim, for a surface that shows a value coming from somewhere else.
 - **Props that differ per surface:** `defaultOption` (`{ label, hint, model?, provider? }`) adds the no-selection row as the first row, and `onSelect(null)` reports it; `model` is the model that choice currently resolves to, shown beside the label. With it, nothing in the list is marked while no model is chosen; without it the gateway default is marked (`resolvePickerSelection`). `showReasoning` shows the reasoning effort control (composer only: nothing else can carry the value). `title`, `activeLabel` ("active" in the composer, "selected" elsewhere), `sourceNote` (whose models are listed), `prefer` (`above` or `below`), the trigger's classes, `placeholder` (trigger text while no model is chosen and there is no no-selection row), `triggerSize` and `showProvider` (the provider beside the chosen model; left out when it only repeats the lab's name), and `focusOnClose` (the composer sends focus back to its text box instead of the trigger).
 - **Positioning:** the popover is rendered under `<body>` (`portal` in `menuKeys.ts`) with `position: fixed` and `z-index` above modal dialogs, so neither an ancestor's `overflow` nor an ancestor's `backdrop-filter` (every dialog has one, which would re-base fixed coordinates) can clip or misplace it. `computePopoverPlacement` places it from the trigger's bounding rectangle on open, on window resize and when a pane behind it scrolls: on the preferred side, flipped to the other side when the preferred side has less than `POPOVER_COMFORTABLE_HEIGHT` and the other has more room, with width and maximum height clamped to the window so it scrolls internally.
 - **Inside a dialog:** the popover listens for `Esc` on the window in the capture phase and stops the event, so the dialog or Settings view underneath (closed by `App.svelte`'s window handler) stays open. A pointer press outside the popover closes it. On close by `Esc` or by a pick, focus returns to the trigger. Because the popover is outside the dialog's DOM subtree, a click in it does not reach the dialog's backdrop handler.
@@ -352,15 +375,78 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 ## 6. New Session Defaults
 
-- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId, model }`, each optional (`config.rs` `NewSessionDefaults`). `projectId` is a `projects[].id`; `model` is a `{ provider, model }` pair like a favorite. Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
+- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId }`, each optional (`config.rs` `NewSessionDefaults`). `projectId` is a `projects[].id`. The default model is not part of it: it lives in `agentSettings` (§6b). Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
 - **Saving:** the dedicated command `save_new_session_defaults` writes only this object, through the same `save_config` path as every other setting (temp file plus rename). It trims ids and drops blank or half-filled values. `save_ui_preferences` still replaces the rest of the `ui` section, and treats a payload without `newSessionDefaults` as "not sent": `UiPreferences::carrying_over` keeps the stored value. A caller that saves sidebar dials or favorites therefore never has to know about this field.
 - **Logic module:** `src/lib/sessionDefaults.ts` is plain TypeScript (tests in `sessionDefaults.test.ts`). `resolveNewSessionPrefill` decides what the dialog opens with. For each field the order is: the explicit context of the click (the `+` on a sidebar group, an agent filter, `/new` in a chat), then the saved default, then the behavior that existed before defaults (agent and project of the session in view, then the first agent). The project in view is only carried over when the new session stays on the same agent. `App.svelte` calls it and passes the result to `NewSessionModal.svelte`.
-- **Missing values fall back silently:** a default naming a removed host, agent or project resolves to nothing and the next step in the order applies. `describeNewSessionDefaults` reports each field as `unset`, `ok`, `missing`, or (model only) `unknown`, and the Settings section shows `missing` as "No longer available".
+- **Missing values fall back silently:** a default naming a removed host, agent or project resolves to nothing and the next step in the order applies. `describeNewSessionDefaults` reports each field as `unset`, `ok` or `missing`, and the Settings section shows `missing` as "No longer available".
 - **Default host and agent:** the default agent wins when it exists; otherwise the first agent on the default host. Choosing a host in Settings clears a default agent that lives on another host (`withDefaultHost`).
-- **Default model:** chosen with the shared model picker (§5). It cannot be validated until an agent's `GET /api/model/options` answer is known, so the dialog applies it after that answer arrives, and only if the gateway offers that provider and model (`resolveDefaultModel`). Changing the agent in the dialog withdraws a default that was applied automatically and re-evaluates it for the new agent; a model picked by hand is left alone. When the request fails, the dialog stays on the agent's own default.
-- **Settings section (`src/lib/settings/sections/NewSessionDefaultsSection.svelte`):** asks one agent's gateway for its models (the agent new sessions would start on) when the section is shown, when that agent changes, and on the picker's refresh button. There is no timer, and nothing runs while Settings is closed. If the gateway is unreachable the model status is `unknown`, not `missing`, and the saved value is kept.
+- **Default model:** resolved by `resolveAgentModel` (§6b), not stored here. The dialog's **Agent default** row shows the model that resolution gives for the agent chosen in the dialog and where it comes from, and re-evaluates it when the agent changes. The dialog puts a model into its request only when the user picked one by hand.
+- **Settings section (`src/lib/settings/sections/NewSessionDefaultsSection.svelte`):** holds the default host, agent and project, and a pointer to **Agent settings** for the default model. It asks one agent's gateway for its models (the agent new sessions would start on) only to mark favorites that agent does not offer. There is no timer, and nothing runs while Settings is closed.
 - **Favorites:** the same section lists `ui.favoriteModels` with move up, move down and remove (`moveFavorite`, `removeFavoriteAt`). It edits the list `App.svelte` owns, the same list the model picker stars write to, so both views always agree.
 - **Dev check:** `pnpm run dev`, then open `/dev-checks/settings-sections.html` (add `?missing=1` for defaults that no longer exist). It mounts both sections below and the real new-session dialog (so also the shared model picker of §5 in two of its surfaces) over an invented roster with a faked backend, one agent of which is offline. It is not part of the production build.
+
+---
+
+## 6b. Agent Settings: Default and Fallback Model
+
+**Settings → Agent settings** sets a default model and a fallback model for all agents and, optionally, per agent. Storage is `agentSettings` (§4).
+
+### Resolution (`src/lib/agentSettings.ts`)
+
+**Rule: every place that needs the model a new session starts on calls `resolveAgentModel`.** Do not read `agentSettings` fields directly in a component.
+
+`resolveAgentModel({ kind, settings, agent, options, hostOwn })` returns `{ model, source, explicitNone, skipped, unverified }`. For `kind: 'default'` and `kind: 'fallback'` alike the order is:
+
+1. the agent's own override,
+2. the value for all agents,
+3. what the gateway reports: for a default, the `model`/`provider` of the agent's `GET /api/model/options` answer; for a fallback, the first entry of the gateway's own chain (`hostOwn`).
+
+- A step is taken only when the agent's host offers that model from a connected provider (`isModelAvailable`). A saved model the host does not offer is never deleted: it is added to `skipped` (with its `source`) and the next step applies. The UI turns `skipped` into the stale and "not offered by this host" warnings.
+- `{ "none": true }` at a step ends the walk there: source `host` for a default, no model for a fallback.
+- With `options` unknown (gateway unreachable, list not loaded yet) the first saved model is returned with `unverified: true`. It is sent as it is; the gateway is the judge.
+- `source` is `agent`, `global`, `host` or `none`.
+
+Callers: `App.svelte` (`resolveDefaultModelFor`, used by `sendFirstTurn` for the first message of a new session and by the pending-session summary that feeds the composer picker), `NewSessionModal.svelte` (the **Agent default** row), `AgentSettingsSection.svelte` (`describeAgentModelRow`), and `agentFallbackSync.ts` (`resolveAgentFallback`). Crons do not choose a model in Iris (the jobs API accepts none), so nothing there reads these settings.
+
+**When the model is fixed:** at the first message, not when the dialog closes. A pending session carries a model only when the user picked one; `withResolvedDefaultModel` adds the resolved default to the create request then, and adds nothing when the source is `host`, so the gateway applies its own default. A changed setting therefore applies to the next new session without a restart, and an existing session keeps its model.
+
+**How a session keeps its model (`src/lib/sessionModels.ts`):** `POST /v1/runs` applies a model only when the run request names it (`model` plus `provider` in the body). A model given to `POST /api/sessions`, or set with `POST /api/sessions/{id}/model`, is stored on the session but not applied to runs. Iris therefore records the model a session was started on, or was switched to in the composer, and `requestRun` adds it to every run of that session (`withRunModel`). The records are the `sessionModels` list of the local session state file (`session-state.json`, at most 2000, oldest dropped); a session without a record runs on its agent's default. A model named per run is not a pin, so the gateway's fallback chain stays active for it.
+
+### Fallback contract
+
+Hermes has a fallback of its own: a per-profile ordered chain (`fallback_providers` in the profile's `config.yaml`). During a turn it switches to the next entry when the primary model is rate limited, out of credit, not found, unreachable after retries, or fails authentication. The switch happens inside the gateway before any retry reaches the client, lasts for that turn, and is read from the configuration again at every turn. Iris therefore does not re-implement a fallback; it writes the user's choice into that chain.
+
+- **Route (`plugins/iris-gateway-bridge/fallback_models.py`):** `GET /api/iris/fallback` answers `{ bridge: { version, write }, managed, chain: [{ provider, model, custom_route }] }`. `PUT /api/iris/fallback` takes `{ "provider", "model" }` or `{ "none": true }` and answers the same shape. Both exist under `/p/<profile>`, so each agent's profile has its own chain. The chain view holds ids only: an entry's endpoint or key is never returned, only `custom_route: true`. A model becomes the **first** entry; an existing entry for the same model is moved to the front unchanged and all other entries stay behind it. `none` empties the chain. Errors: 400 for a bad body, 409 `config_managed` when the Hermes configuration is managed externally, 501 when this Hermes version lacks the helpers, 500 without exception text.
+- **Rust (`agent_settings.rs`):** `get_agent_fallback(agent_id)` and `set_agent_fallback(agent_id, choice)` return `AgentFallbackState { bridgeAvailable, canWrite, managed, chain }`. A 404, 405 or 501 on the read means "no bridge" (`bridgeAvailable: false`), not an error.
+- **Sync (`agentFallbackSync.ts`, decision in `planFallbackSync`):** `syncAgentFallback` reads the chain, resolves the agent's fallback and writes only when the result comes from Iris settings (`agent` or `global`) and differs from the first entry. It leaves the gateway alone when nothing is set in Iris (`unmanaged`), when the chain already matches (`in-sync`), when the model could not be checked (`unverified`), without the plugin (`no-bridge`) and when the configuration cannot be written (`read-only`). It runs when a fallback is changed in the section and before the first message of a new session, once per agent and settings change.
+- **Clearing a setting** in Iris ("Use global" with nothing set for all agents) leaves the gateway as it was last written, and the row then shows that value as "set on the gateway". Only an explicit **No fallback** empties the chain.
+
+### What the user is told (`ModelNoticeLine.svelte`, `noteModelOutcome` in `App.svelte`)
+
+A model is never changed without a line in the chat, above the composer. Notices are session state in memory, not part of the transcript.
+
+| Notice | When | Content |
+|---|---|---|
+| `default-skipped` | the resolved default skipped a saved model the host does not offer | names the skipped model and the one used |
+| `fallback-answered` | another model answered than the one the turn was sent to (`sameModelId` tolerates routing prefixes and date stamps). The answering model is `runtime.model` of `run.completed`; a gateway that leaves it empty is covered by the session's `model`, read again after the turn | names both models |
+| `turn-failed` | a turn failed for a model-availability reason (`isModelAvailabilityError`) and the gateway does not hold the resolved fallback | names both models and offers **Switch this session to it** |
+
+Iris never sends a turn again by itself: a failed turn may already have run tools. The switch in `turn-failed` only changes the session's model; the user decides whether to send the message again.
+
+### Limits
+
+- The run stream has no event for a fallback switch, so the notice appears when the turn completes, not when the switch happens.
+- The chain belongs to the Hermes profile, not to a session: it also applies to that agent's existing sessions and to other clients of the same gateway.
+- A session's model record lives on this installation. Another client, or Iris on another computer, continues the session on the agent's default.
+- `isModelAvailabilityError` judges a failed turn by its error text (HTTP status codes, rate and quota limits, missing models, missing credentials, timeouts). A failure it does not recognise shows no offer.
+- Iris manages the first entry of the chain only.
+
+### Settings section (`AgentSettingsSection.svelte`)
+
+- Loads `GET /api/model/options` and the fallback chain per agent when shown and when the roster changes. While at least one agent could not be read it asks `get_hosts_health` every 10 seconds and reloads the agents of hosts that answer; the timer stops when every agent was read and when the section closes.
+- A card renders one `modelRow` per setting from `describeAgentModelRow`. A further per-agent setting is a further row in the card plus a field in `AgentModelSettings`; the override record, its save path and the "no longer available" group need no change.
+- Saved settings of agents that are no longer configured (`orphanedOverrides`) are listed in a collapsed group with **Remove**.
+- Tests: `agentSettings.test.ts` (resolution, sync plan, notices), `sessionModels.test.ts`, `components/agentSettingsSection.svelte.test.ts` (jsdom), `config.rs` and `agent_settings.rs` tests, `plugins/iris-gateway-bridge/tests/test_fallback_models.py`. The section is also mounted on `/dev-checks/settings-sections.html`.
 
 ---
 
@@ -436,7 +522,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
 - **Appearance** holds chat width, the two text sizes (§8e), activity detail (§8c), session list density and the status bar switch (`statusBarVisible`, §8b).
-- **Sections today:** Appearance, Sidebar, New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
+- **Sections today:** Appearance, Sidebar, Hosts & gateways, Agents & projects, Agent settings (§6b), New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
 
@@ -702,7 +788,7 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, default and fallback model resolution, the fallback sync plan and model notices, the per-session model record, pending sessions and empty-session cleanup, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.

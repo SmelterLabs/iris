@@ -1,6 +1,7 @@
 import type {
   ActivityDetailMode,
   AgentConfig,
+  AgentSettings,
   ChatWidthMode,
   FavoriteModel,
   GroupByDial,
@@ -14,7 +15,7 @@ import type {
 
 /**
  * The preferences a settings section may read and change. These are fields of the `ui`
- * section of the Iris config file; nothing here is a secret.
+ * section of the Iris config file, plus its `agentSettings`; nothing here is a secret.
  */
 export interface SettingsUiState {
   chatWidth: ChatWidthMode;
@@ -30,6 +31,8 @@ export interface SettingsUiState {
   projectOrder: string[];
   favoriteModels: FavoriteModel[];
   newSessionDefaults: NewSessionDefaults;
+  /** Default and fallback model for all agents and per agent (the top-level `agentSettings`). */
+  agentSettings: AgentSettings;
   statusBarVisible: boolean;
 }
 
@@ -55,7 +58,7 @@ export interface SettingsSectionProps {
   config: SettingsConfigInfo;
   /**
    * Apply a change at once and persist it to the config file. The promise rejects when a
-   * favorites or new-session-defaults save fails, so the section can show the error.
+   * favorites, new-session-defaults or agent-settings save fails, so the section can show the error.
    */
   onUiChange: (patch: Partial<SettingsUiState>) => void | Promise<void>;
 }

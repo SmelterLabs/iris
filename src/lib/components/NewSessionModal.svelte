@@ -1,13 +1,15 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { describeSkippedDefault, resolveAgentModel } from '../agentSettings';
   import { getModelOptions } from '../ipc';
   import { modelAccessibleName } from '../modelDisplay';
   import type { ModelPickerSelection } from '../modelPicker';
   import type { FolderVerdict } from '../projectFolder';
-  import { modelSelectValue, parseModelSelectValue, resolveDefaultModel } from '../sessionDefaults';
+  import { modelSelectValue, parseModelSelectValue } from '../sessionDefaults';
   import { buildCreateSessionRequest, findMatchingProject } from '../sessions';
   import type {
     AgentConfig,
+    AgentSettings,
     CreateSessionRequest,
     FavoriteModel,
     HostConfig,
@@ -15,6 +17,7 @@
     ProjectConfig,
   } from '../types';
   import FolderChooser from './FolderChooser.svelte';
+  import ModelNoticeLine from './ModelNoticeLine.svelte';
   import ModelPicker from './ModelPicker.svelte';
 
   interface Props {
@@ -26,8 +29,11 @@
     defaultProjectPath?: string | null;
     /** True when `defaultProjectPath` came from an explicit project click or saved default rather than an agent default. */
     defaultProjectExplicit?: boolean;
-    /** Pre-selected once the agent's models load, if that gateway offers it. */
-    defaultModel?: FavoriteModel | null;
+    /**
+     * The default model settings. The dialog shows what the chosen agent's default resolves
+     * to; the session itself is given that model when its first message is sent.
+     */
+    agentSettings: AgentSettings;
     /** The shared favorites list; a star set here shows in every other model picker. */
     favoriteModels: FavoriteModel[];
     onToggleFavoriteModel: (fav: FavoriteModel) => Promise<void>;
@@ -43,7 +49,7 @@
     defaultAgentId = null,
     defaultProjectPath = null,
     defaultProjectExplicit = false,
-    defaultModel = null,
+    agentSettings,
     favoriteModels,
     onToggleFavoriteModel,
     onClose,
@@ -65,8 +71,6 @@
   let pickerError = $state<string | null>(null);
   let submitting = $state(false);
   let error = $state<string | null>(null);
-  /** The model value filled in from the saved default, so an agent change can withdraw it. */
-  let autoAppliedModel = '';
   /** True when the folder was auto-filled from the agent's default (not from a project click or user choice). */
   let folderFromAgentDefault = false;
 
@@ -79,6 +83,25 @@
     selectedAgent ? (hosts.find((h) => h.id === selectedAgent.hostId)?.name ?? selectedAgent.hostId) : null,
   );
   const pickedModel = $derived(parseModelSelectValue(selectedModel));
+  /** What "Agent default" means for the chosen agent: its override, the global default, its own. */
+  const resolvedDefault = $derived(
+    selectedAgent
+      ? resolveAgentModel({
+          kind: 'default',
+          settings: agentSettings,
+          agent: selectedAgent,
+          options: modelOptions,
+        })
+      : null,
+  );
+  const skippedDefault = $derived(resolvedDefault ? describeSkippedDefault(resolvedDefault) : null);
+  const defaultHint = $derived(
+    resolvedDefault?.source === 'agent'
+      ? 'Start on the default model set for this agent in Settings.'
+      : resolvedDefault?.source === 'global'
+        ? 'Start on the default model set for all agents in Settings.'
+        : 'Start on the model the agent is configured to use.',
+  );
 
   function applyFolderSelection(candidatePath: string | null | undefined, allowCustomFallback: boolean) {
     const trimmed = candidatePath?.trim();
@@ -131,27 +154,12 @@
     void modelsReloadTick;
     if (!open || !selectedAgentId) return;
     let cancelled = false;
-    // A default applied for the previous agent does not carry over to another gateway.
-    untrack(() => {
-      if (autoAppliedModel && selectedModel === autoAppliedModel) selectedModel = '';
-    });
-    autoAppliedModel = '';
     loadingModels = true;
     modelOptions = null;
     modelsError = null;
     getModelOptions(selectedAgentId)
       .then((res) => {
-        if (!cancelled) {
-          modelOptions = res;
-          // Apply the saved default model unless a model was already chosen by hand.
-          const preferred = defaultModel
-            ? resolveDefaultModel({ hostId: null, agentId: null, projectId: null, model: defaultModel }, res)
-            : null;
-          if (preferred && !selectedModel) {
-            autoAppliedModel = modelSelectValue(preferred);
-            selectedModel = autoAppliedModel;
-          }
-        }
+        if (!cancelled) modelOptions = res;
       })
       .catch((err) => {
         if (!cancelled) {
@@ -322,9 +330,9 @@
               : null}
             defaultOption={{
               label: 'Agent default',
-              hint: 'Start on the model the agent is configured to use.',
-              model: modelOptions?.model ?? null,
-              provider: modelOptions?.provider ?? null,
+              hint: defaultHint,
+              model: resolvedDefault?.model?.model ?? null,
+              provider: resolvedDefault?.model?.provider ?? null,
             }}
             currentModel={pickedModel?.model ?? null}
             currentProvider={pickedModel?.provider ?? null}
@@ -341,6 +349,11 @@
             onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
             onSelect={handlePickModel}
           />
+          {#if skippedDefault && !pickedModel}
+            <div class="pt-1.5">
+              <ModelNoticeLine notice={skippedDefault} />
+            </div>
+          {/if}
         </div>
 
         {#if error}

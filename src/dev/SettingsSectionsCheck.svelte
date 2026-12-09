@@ -1,12 +1,20 @@
 <script lang="ts">
   import NewSessionModal from '../lib/components/NewSessionModal.svelte';
-  import { saveNewSessionDefaults } from '../lib/ipc';
+  import { EMPTY_AGENT_SETTINGS } from '../lib/agentSettings';
+  import { saveAgentSettings, saveNewSessionDefaults } from '../lib/ipc';
   import { toggleFavorite } from '../lib/modelPicker';
   import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from '../lib/sessionDefaults';
+  import AgentSettingsSection from '../lib/settings/sections/AgentSettingsSection.svelte';
   import KeyboardShortcutsSection from '../lib/settings/sections/KeyboardShortcutsSection.svelte';
   import NewSessionDefaultsSection from '../lib/settings/sections/NewSessionDefaultsSection.svelte';
-  import type { CreateSessionRequest, FavoriteModel, NewSessionDefaults } from '../lib/types';
+  import type {
+    AgentSettings,
+    CreateSessionRequest,
+    FavoriteModel,
+    NewSessionDefaults,
+  } from '../lib/types';
   import {
+    CHECK_AGENT_SETTINGS,
     CHECK_AGENTS,
     CHECK_FAVORITES,
     CHECK_HOSTS,
@@ -21,6 +29,10 @@
   let newSessionDefaults = $state<NewSessionDefaults>(
     startMissing ? CHECK_MISSING_DEFAULTS : { ...EMPTY_NEW_SESSION_DEFAULTS },
   );
+  // `?missing=1` also starts the agent settings with stale and orphaned choices.
+  let agentSettings = $state<AgentSettings>(
+    startMissing ? CHECK_AGENT_SETTINGS : EMPTY_AGENT_SETTINGS,
+  );
   let dialogOpen = $state(false);
   let lastRequest = $state('');
 
@@ -31,8 +43,10 @@
   async function handleUiChange(patch: {
     favoriteModels?: FavoriteModel[];
     newSessionDefaults?: NewSessionDefaults;
+    agentSettings?: AgentSettings;
   }) {
     if (patch.favoriteModels) favoriteModels = patch.favoriteModels;
+    if (patch.agentSettings) agentSettings = await saveAgentSettings(patch.agentSettings);
     if (patch.newSessionDefaults) {
       newSessionDefaults = await saveNewSessionDefaults(patch.newSessionDefaults);
     }
@@ -46,7 +60,13 @@
 <div class="flex h-screen w-screen min-h-0 iris-text">
   <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
     <div class="mx-auto w-full max-w-2xl space-y-3">
-      <h1 class="text-sm font-semibold iris-ink">New session defaults</h1>
+      <h1 class="text-sm font-semibold iris-ink">Agent settings</h1>
+      <AgentSettingsSection
+        ui={{ favoriteModels, agentSettings }}
+        config={{ hosts: CHECK_HOSTS, agents: CHECK_AGENTS }}
+        onUiChange={handleUiChange}
+      />
+      <h1 class="pt-4 text-sm font-semibold iris-ink">New session defaults</h1>
       <NewSessionDefaultsSection
         ui={{ favoriteModels, newSessionDefaults }}
         {config}
@@ -73,7 +93,7 @@
   projects={CHECK_PROJECTS}
   defaultAgentId={prefill.agentId}
   defaultProjectPath={prefill.projectPath}
-  defaultModel={newSessionDefaults.model}
+  {agentSettings}
   {favoriteModels}
   onToggleFavoriteModel={async (fav) => {
     favoriteModels = toggleFavorite(favoriteModels, fav);
