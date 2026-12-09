@@ -62,7 +62,43 @@ The answer names the folder, its parent, the path separator, the home folder, th
 - Read-only: nothing is created, changed or deleted.
 - Only absolute paths are accepted. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
 
-Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second.
+## Attachment Routes
+
+These routes (also under `/p/<profile>`) let Iris attach files to a message for an agent that runs on another computer: the file is copied to the gateway host and the agent is given its path there.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/iris/attachments/capabilities` | What this gateway offers: whether uploads are available and their size limit, the file search, whether the vision lookup exists, and the host's path separator. |
+| `PUT /api/iris/attachments/uploads?name=<file name>` | Store one file. The request body is the raw file. Answers `201` with the file's `path` on the host, its cleaned `name` and its `size`. |
+| `DELETE /api/iris/attachments/uploads?path=<absolute path>` | Remove a file stored by the route above. Answers `{"deleted": true}`, or `false` when it was already gone. |
+| `GET /api/iris/fs/files?root=<absolute folder>&q=<text>&limit=<n>&hidden=0\|1` | Files and folders under a project folder, for a file picker. |
+| `GET /api/iris/models/vision?provider=<slug>&model=<id>` | Whether a model accepts images: `{"supports_vision": true \| false \| null}`. |
+
+Uploads:
+
+- Files are stored in `<HERMES_HOME>/attachments` (the profile's home under `/p/<profile>`) as `iris_<random>_<name>`. Only the last segment of the caller's name is used, without control characters or `\ / : * ? " < > |`, cut to 120 characters. The name never selects a folder.
+- A file may be up to 256 MB (`too_large`, 413, above that). An empty body is refused (`empty_upload`), as is a missing name (`invalid_name`).
+- The body is read as a stream into a temporary file that is renamed when complete, so a large file is not held in memory and an interrupted upload leaves nothing behind.
+- The gateway refuses a request that declares more than 10 MB in `Content-Length`. Send larger files with chunked transfer encoding, as Iris does.
+- Only a file directly inside the upload folder whose name starts with `iris_` can be deleted; any other path is refused (`not_an_upload`).
+- Each upload removes `iris_*` files older than 14 days from the upload folder.
+
+File search:
+
+- `root` must be an absolute path of an existing folder (`path_not_absolute`, `folder_not_found`, `not_a_directory`, `permission_denied`, `invalid_path`).
+- Each entry has `path` (relative to `root`, with forward slashes), `name`, `kind` (`file` or `folder`) and `size` (bytes; `null` for folders). The answer also carries `root`, `separator`, `truncated` and `scanned`.
+- `q` is split into words; an entry matches when every word occurs in its path, ignoring case. Matches whose name contains every word come first, then shallower and shorter paths. Without `q`, entries come shallowest first, folders before files.
+- `limit` is 1 to 500 (default 200). At most 20000 entries and 12 folder levels are examined; `truncated` is `true` when any of these limits cut the answer.
+- Dependency, build and tool folders are skipped: `.git`, `node_modules`, `target`, `dist`, `build`, `out`, `.venv`, `venv`, `env`, `__pycache__`, `.next`, `.nuxt`, `.svelte-kit`, `.cache`, `.idea`, `.vscode`, `.gradle`, `.mypy_cache`, `.pytest_cache`, `.tox`, `coverage` and `vendor/bundle`. Hidden files and folders are skipped unless `hidden=1`.
+- Names and sizes only: no file is opened or read, and linked folders are named but never entered.
+
+Vision lookup:
+
+- The answer comes from Hermes's own model capability lookup and configuration. `null` means unknown: the helper is missing in your Hermes version, the lookup failed, or the provider or model was left blank. Nothing is guessed.
+
+Every route requires the gateway's API key, checked by the gateway's own code, and refuses to answer if that check is missing. Error answers never quote host paths the caller did not send.
+
+Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second, and for an agent on another computer it sends pictures and small text files inside the message while leaving out the project file picker and refusing other files with an explanation.
 
 ## Fallback Model Chain Routes
 

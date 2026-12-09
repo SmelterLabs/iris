@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   applyPolledRunStatus,
   applyRunStreamPayload,
-  buildRunInputPayload,
   createInitialRunState,
 } from './runs';
 import type { RunStreamPayload } from './types';
@@ -197,40 +196,20 @@ describe('durable run SSE reducer', () => {
     expect(reconciled.usage?.total_tokens).toBe(42);
   });
 
-  it('formats plain text, text file attachments, and multimodal image payloads', () => {
-    expect(buildRunInputPayload('Hello', [])).toBe('Hello');
+  it('keeps the message as it was sent, for showing it the way a stored message is shown', () => {
+    const plain = createInitialRunState({ runId: 'run_1', agentId: 'agent-alpha', sessionId: 'sess_1', userText: 'Hi' });
+    expect(plain.sentText).toBeNull();
+    expect(plain.sentImages).toEqual([]);
 
-    const withFile = buildRunInputPayload('Review this', [
-      {
-        id: 'f1',
-        kind: 'text',
-        name: 'notes.txt',
-        mimeType: 'text/plain',
-        size: 12,
-        data: 'hello world',
-      },
-    ]);
-    expect(typeof withFile).toBe('string');
-    expect(withFile).toContain('Attached file: notes.txt');
-    expect(withFile).toContain('hello world');
-
-    const withImage = buildRunInputPayload('Describe image', [
-      {
-        id: 'i1',
-        kind: 'image',
-        name: 'shot.png',
-        mimeType: 'image/png',
-        size: 100,
-        data: 'data:image/png;base64,AAAA',
-      },
-    ]);
-    expect(Array.isArray(withImage)).toBe(true);
-    if (Array.isArray(withImage)) {
-      expect(withImage[0].role).toBe('user');
-      expect(withImage[0].content).toEqual([
-        { type: 'text', text: 'Describe image' },
-        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
-      ]);
-    }
+    const sent = createInitialRunState({
+      runId: 'run_2',
+      agentId: 'agent-alpha',
+      sessionId: 'sess_1',
+      userText: 'Describe it',
+      sentText: 'Describe it',
+      sentImages: [{ hash: 'a'.repeat(32), name: 'shot.png', thumbnail: 'data:image/png;base64,AAAA' }],
+    });
+    expect(sent.sentText).toBe('Describe it');
+    expect(sent.sentImages).toHaveLength(1);
   });
 });

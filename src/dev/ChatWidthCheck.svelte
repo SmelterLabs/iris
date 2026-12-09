@@ -375,7 +375,7 @@
           onSelectAgent={noop}
           onSelectFolder={noop}
           onDraftChange={(text) => (draft = text)}
-          onAttachmentsChange={noop}
+          onAttachmentsPatch={noop}
           onSend={noopAsync}
           onSteer={noopAsync}
           onStop={noopAsync}
