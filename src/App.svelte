@@ -26,11 +26,13 @@
     getSessionMessages,
     getSessionSeen,
     getSessionMetrics,
+    getSessionModelEvents,
     listAllSessions,
     listSkills,
     listenRunEvents,
     loadLocalSessionState,
     patchSession,
+    saveAgentSettings,
     saveLocalSessionState,
     saveNewSessionDefaults,
     saveSessionSeen,
@@ -53,6 +55,20 @@
   import { parseActivityDetail } from './lib/transcript';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import {
+    EMPTY_AGENT_SETTINGS,
+    parseAgentSettings,
+    resolveSessionStartModel,
+  } from './lib/agentModels';
+  import {
+    anchorModelNotice,
+    deriveModelNotice,
+    forgetSessionModel,
+    rememberSessionModel,
+    runModelFields,
+    switchesOfRun,
+    upsertModelNotice,
+  } from './lib/sessionModels';
+  import {
     agentsDoneAfterCleanup,
     buildPendingSummary,
     cleanupEmptySessions,
@@ -64,6 +80,7 @@
     removePendingSession,
     restorePendingSessions,
     selectLeftoverCandidates,
+    settlePendingModel,
     type PendingSession,
   } from './lib/pendingSessions';
   import type { SettingsUiState } from './lib/settings/types';
@@ -110,6 +127,7 @@
     ActiveRunState,
     ActivityDetailMode,
     AgentFetchError,
+    AgentSettings,
     AppBootstrap,
     ChatAttachment,
     ChatWidthMode,
@@ -121,7 +139,9 @@
     IrisConfig,
     LocalSessionState,
     ProjectConfig,
+    ModelNotice,
     ModelOptionsResponse,
+    ModelSwitchEvent,
     NewSessionDefaults,
     OrderByDial,
     OrderDirection,
@@ -245,6 +265,12 @@
     }
   }
   let newSessionDefaults = $state<NewSessionDefaults>({ ...EMPTY_NEW_SESSION_DEFAULTS });
+  /** Default and fallback models, for all agents and per agent (Settings, Agents). */
+  let agentSettings = $state<AgentSettings>(EMPTY_AGENT_SETTINGS);
+  /** The model chosen for a session in Iris; sent with each of its turns (see sessionModels.ts). */
+  let sessionModels = $state<Record<string, FavoriteModel>>({});
+  /** Notices that a turn ran on another model than it started on, by session. In memory only. */
+  let modelNoticesBySession = $state<Record<string, readonly ModelNotice[]>>({});
 
   // The Settings view is mounted only while open; the last section is remembered.
   let settingsOpen = $state(false);
@@ -381,6 +407,7 @@
     pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession),
     orphanedSessions,
     leftoverCleanupAgents,
+    sessionModels,
   });
   let savedLocalSessionState = '';
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -421,6 +448,7 @@
     draftsBySession = { ...draftsBySession, ...restored.drafts };
     orphanedSessions = stored.orphanedSessions.filter((r) => agentIds.has(r.agentId));
     leftoverCleanupAgents = stored.leftoverCleanupAgents.filter((id) => agentIds.has(id));
+    sessionModels = stored.sessionModels;
     localStateLoaded = true;
   }
 
@@ -766,6 +794,7 @@
       lastRateBySession = { ...lastRateBySession, [key]: rate };
     }
     void refreshSessionMetrics(run.agentId, run.sessionId);
+    void refreshModelNotice(key, run);
     historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
 
     // Refresh session metadata (updated title, message count, updatedAt)
@@ -780,6 +809,36 @@
     }
     // Note: completed activeRun overlay is cleared only after ChatWorkspace finishes
     // reloading persisted messages (handleHistoryLoaded), so a turn can never vanish.
+  }
+
+  /**
+   * Find out whether a run moved to another model and, if so, put a quiet line under its
+   * turn. Asked once output starts and again when the run ends. The gateway's record of
+   * switches (bridge plugin) is used when there is one; otherwise the finished run's own
+   * report of the model that answered. Never reports an error.
+   */
+  async function refreshModelNotice(key: string, run: ActiveRunState) {
+    let switches: ModelSwitchEvent[] = [];
+    try {
+      const answer = await getSessionModelEvents(run.agentId, run.sessionId);
+      switches = switchesOfRun(answer, run.timing.sentAt ?? run.startedAt, Date.now());
+    } catch {
+      // Unreachable or without the plugin: the run's own report is used.
+    }
+    const latest = activeRuns[key]?.runId === run.runId ? activeRuns[key] : run;
+    const notice = deriveModelNotice(latest, switches);
+    if (!notice) return;
+    modelNoticesBySession = {
+      ...modelNoticesBySession,
+      [key]: upsertModelNotice(modelNoticesBySession[key] ?? [], notice),
+    };
+  }
+
+  function handleNoticeAnchored(key: string, runId: string, turnId: string) {
+    const list = modelNoticesBySession[key];
+    if (!list) return;
+    const next = anchorModelNotice(list, runId, turnId);
+    if (next !== list) modelNoticesBySession = { ...modelNoticesBySession, [key]: next };
   }
 
   function handleHistoryLoaded(key: string) {
@@ -873,6 +932,11 @@
       return;
     }
 
+    // Output has started, so a switch to a fallback model has happened by now if at all.
+    if (prev.timing.firstTokenSeenAt === null && next.timing.firstTokenSeenAt !== null) {
+      void refreshModelNotice(key, next);
+    }
+
     if ((payload.kind === 'error' || payload.kind === 'closed') && !isRunTerminal(next.status)) {
       void recoverStreamDisconnect(key, next);
     }
@@ -887,6 +951,7 @@
     if (!bootstrap) return;
     bootstrap = { ...bootstrap, config };
     projectOrder = config.ui.projectOrder ?? [];
+    agentSettings = parseAgentSettings(config.agentSettings);
 
     const agentIds = new Set(config.agents.map((a) => a.id));
     if (hostFilter && !config.hosts.some((h) => h.id === hostFilter)) hostFilter = null;
@@ -929,6 +994,7 @@
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
+      agentSettings = parseAgentSettings(data.config.agentSettings);
       await restoreLocalSessionState(data.config);
       window.addEventListener('beforeunload', flushLocalSessionState);
       try {
@@ -1034,11 +1100,13 @@
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     try {
-      // Favorites and new-session defaults have their own save paths, which roll back and
-      // rethrow on failure so the section that asked can show the error.
+      // Favorites, new-session defaults and the agent settings have their own save paths,
+      // which roll back and rethrow on failure so the section that asked can show the error.
       if (patch.favoriteModels !== undefined) {
         await handleFavoriteModelsChange(patch.favoriteModels);
-      } else if (Object.keys(patch).some((key) => key !== 'newSessionDefaults')) {
+      } else if (
+        Object.keys(patch).some((key) => key !== 'newSessionDefaults' && key !== 'agentSettings')
+      ) {
         await saveUiPreferences(currentUi());
       }
     } catch (err) {
@@ -1048,6 +1116,9 @@
     }
     if (patch.newSessionDefaults !== undefined) {
       await handleNewSessionDefaultsChange(patch.newSessionDefaults);
+    }
+    if (patch.agentSettings !== undefined) {
+      await handleAgentSettingsChange(patch.agentSettings);
     }
   }
 
@@ -1129,6 +1200,22 @@
     }
   }
 
+  /**
+   * Apply the Agents settings at once and save them. New sessions read `agentSettings` when
+   * they are started, so a change takes effect without a restart.
+   */
+  async function handleAgentSettingsChange(next: AgentSettings) {
+    const previous = agentSettings;
+    agentSettings = next;
+    try {
+      agentSettings = parseAgentSettings(await saveAgentSettings(next));
+      if (bootstrap) bootstrap = { ...bootstrap, config: { ...bootstrap.config, agentSettings } };
+    } catch (err) {
+      agentSettings = previous;
+      throw err;
+    }
+  }
+
   function replaceSession(updated: SessionSummary) {
     const key = sessionKey(updated);
     const idx = sessions.findIndex((s) => sessionKey(s) === key);
@@ -1178,6 +1265,9 @@
     try {
       const forked = await forkSession(s.agentId, s.id);
       sessions = [forked, ...sessions];
+      // A fork continues on the model of the session it came from.
+      const inherited = sessionModels[sessionKey(s)];
+      if (inherited) sessionModels = rememberSessionModel(sessionModels, sessionKey(forked), inherited);
       selectedSessionKey = sessionKey(forked);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
@@ -1205,6 +1295,7 @@
       await deleteSession(s.agentId, s.id);
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
+      sessionModels = forgetSessionModel(sessionModels, key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
@@ -1276,13 +1367,18 @@
    * when its first message goes out (`sendFirstTurn`), so one that never gets content leaves
    * nothing behind.
    */
-  async function handleCreateSession(agentId: string, req: CreateSessionRequest) {
+  async function handleCreateSession(
+    agentId: string,
+    req: CreateSessionRequest,
+    info: { modelUnresolved: boolean } = { modelUnresolved: false },
+  ) {
     const pending: PendingSession = {
       id: newPendingSessionId(),
       agentId,
       request: req,
       createdAt: Math.floor(Date.now() / 1000),
       pinned: false,
+      ...(info.modelUnresolved && !req.model ? { modelUnresolved: true } : {}),
     };
     pendingSessions = [pending, ...pendingSessions];
     selectedSessionKey = sessionKey(pending);
@@ -1290,15 +1386,43 @@
     activeView = 'sessions';
   }
 
-  /** Ask the gateway to run a turn in an existing session; resolves with the run id. */
+  /** The default model of the Agents settings for one agent, given its model list. */
+  function startModelFor(agentId: string, options: ModelOptionsResponse | null): FavoriteModel | null {
+    const agent = bootstrap?.config.agents.find((a) => a.id === agentId);
+    return agent ? resolveSessionStartModel(agentSettings, agent, options) : null;
+  }
+
+  // A new session confirmed before its agent's models were known gets its default model
+  // as soon as they are, so the composer shows the model the first message will use.
+  $effect(() => {
+    for (const p of pendingSessions) {
+      const options = p.modelUnresolved ? modelOptionsByAgent[p.agentId] : undefined;
+      if (!options) continue;
+      const key = sessionKey(p);
+      untrack(() => updatePending(key, (current) => settlePendingModel(current, startModelFor(p.agentId, options))));
+    }
+  });
+
+  /**
+   * Ask the gateway to run a turn in an existing session; resolves with the run id.
+   *
+   * The session's model is named in the request whenever Iris knows it: a run uses the
+   * model of its request and does not read the one stored with the session. Naming it does
+   * not stop the gateway from moving along its fallback chain.
+   */
   async function requestRun(
     target: Pick<SessionSummary, 'agentId' | 'id'>,
     text: string,
     attachments: ChatAttachment[],
+    model: FavoriteModel | null = sessionModels[sessionKey(target)] ?? null,
   ): Promise<string> {
     const input = buildRunInputPayload(text, attachments);
     const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const res = await startRun(target.agentId, { session_id: target.id, input }, idempotencyKey);
+    const res = await startRun(
+      target.agentId,
+      { session_id: target.id, input, ...runModelFields(model) },
+      idempotencyKey,
+    );
     if (!res.run_id) {
       throw new Error('Gateway did not return a run_id.');
     }
@@ -1335,8 +1459,22 @@
    */
   async function sendFirstTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
     const oldKey = sessionKey(s);
-    const pending = findPending(oldKey);
+    let pending = findPending(oldKey);
     if (!pending) throw new Error('This session is no longer open. Start a new one.');
+    if (pending.modelUnresolved) {
+      // Started before the agent's models were known: settle the default model now.
+      let options: ModelOptionsResponse | null = modelOptionsByAgent[pending.agentId] ?? null;
+      if (!options) {
+        options = await getModelOptions(pending.agentId).catch((): ModelOptionsResponse | null => null);
+      }
+      pending = settlePendingModel(pending, startModelFor(pending.agentId, options));
+      const settled = pending;
+      updatePending(oldKey, () => settled);
+    }
+    const chosenModel: FavoriteModel | null =
+      pending.request.provider && pending.request.model
+        ? { provider: pending.request.provider, model: pending.request.model }
+        : null;
 
     sendingPendingKeys.add(oldKey);
     // Taken before the session is created, so the wait for the first token includes it.
@@ -1352,7 +1490,7 @@
           model_options: { reasoning_effort: pending.reasoningEffort },
         });
       }
-      runId = await requestRun(created, text, attachments);
+      runId = await requestRun(created, text, attachments, chosenModel);
     } catch (err) {
       sendingPendingKeys.delete(oldKey);
       if (created) void removeUnusedGatewaySession(created.agentId, created.id);
@@ -1377,6 +1515,7 @@
     const queued = attachmentsBySession[oldKey];
     const wasSelected = selectedSessionKey === oldKey;
     forgetPending(oldKey);
+    if (chosenModel) sessionModels = rememberSessionModel(sessionModels, newKey, chosenModel);
     if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
     sessions = [real, ...sessions];
@@ -1409,6 +1548,8 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      const inherited = sessionModels[oldKey];
+      if (inherited) sessionModels = rememberSessionModel(sessionModels, sessionKey(mergedFork), inherited);
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
     } else {
@@ -1473,6 +1614,10 @@
       body.model_options = { reasoning_effort: selection.reasoningEffort };
     }
     await setSessionModel(s.agentId, s.id, body);
+    sessionModels = rememberSessionModel(sessionModels, sessionKey(s), {
+      provider: selection.provider,
+      model: selection.model,
+    });
     replaceSession({
       ...s,
       model: selection.model,
@@ -1731,6 +1876,8 @@
           activeRun={activeRuns[selKey] ?? null}
           historyVersion={historyVersions[selKey] ?? 0}
           lastUsage={lastUsageBySession[selKey] ?? null}
+          modelNotices={modelNoticesBySession[selKey] ?? []}
+          onNoticeAnchored={(runId, turnId) => handleNoticeAnchored(selKey, runId, turnId)}
           {activityDetail}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
@@ -1811,6 +1958,7 @@
             projectOrder,
             favoriteModels,
             newSessionDefaults,
+            agentSettings,
             statusBarVisible,
           }}
           config={{
@@ -1874,7 +2022,7 @@
     defaultAgentId={newSessionPrefill.agentId}
     defaultProjectPath={newSessionPrefill.projectPath}
     defaultProjectExplicit={newSessionPrefill.projectExplicit}
-    defaultModel={newSessionDefaults.model}
+    {agentSettings}
     {favoriteModels}
     onToggleFavoriteModel={handleToggleFavoriteModel}
     onClose={() => {

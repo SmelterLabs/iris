@@ -3,6 +3,7 @@
     describePickerSelection,
     type ModelPickerSelection,
     type PickerDefaultOption,
+    type PickerDisabledModel,
     type PopoverSide,
   } from '../modelPicker';
   import { describeModel, modelAccessibleName } from '../modelDisplay';
@@ -34,6 +35,8 @@
     error?: string | null;
     /** Offers "no specific model" as the first row. Without it a model must be chosen. */
     defaultOption?: PickerDefaultOption | null;
+    /** Models that are listed but cannot be chosen here, each with a visible reason. */
+    disabledModels?: PickerDisabledModel[];
     title?: string;
     /** Word that marks the chosen model in the list. */
     activeLabel?: string;
@@ -76,6 +79,7 @@
     saving = false,
     error = null,
     defaultOption = null,
+    disabledModels = [],
     title = 'Model & Provider',
     activeLabel = 'selected',
     sourceNote = null,
@@ -146,17 +150,25 @@
       tag={providerTag}
     />
   {:else}
-    <span class="flex min-w-0 items-center gap-1.5">
-      <span class="min-w-0 truncate">{text.primary}</span>
-      {#if defaultOption?.model}
-        <ModelLabel
-          model={defaultOption.model}
-          provider={defaultOption.provider ?? null}
-          size="dense"
-          class="iris-dim text-[0.92em]"
-        />
-      {/if}
-    </span>
+    {#if defaultOption?.model && defaultOption.triggerOrder === 'model-first'}
+      <!-- An inherited value: the model it resolves to, muted, then the word saying so. -->
+      <span class="flex min-w-0 items-center gap-1.5 iris-muted" data-picker-inherited>
+        <ModelLabel model={defaultOption.model} provider={defaultOption.provider ?? null} />
+        <span class="shrink-0 iris-dim">· {text.primary}</span>
+      </span>
+    {:else}
+      <span class="flex min-w-0 items-center gap-1.5">
+        <span class="min-w-0 truncate">{text.primary}</span>
+        {#if defaultOption?.model}
+          <ModelLabel
+            model={defaultOption.model}
+            provider={defaultOption.provider ?? null}
+            size="dense"
+            class="iris-dim text-[0.92em]"
+          />
+        {/if}
+      </span>
+    {/if}
   {/if}
   <span class="shrink-0 text-scaled-[9px] iris-dim" aria-hidden="true">{chevron}</span>
 </button>
@@ -170,6 +182,7 @@
   {sourceNote}
   {showReasoning}
   {defaultOption}
+  {disabledModels}
   {currentModel}
   {currentProvider}
   {options}

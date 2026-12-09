@@ -4,10 +4,12 @@
   import { modelAccessibleName } from '../modelDisplay';
   import type { ModelPickerSelection } from '../modelPicker';
   import type { FolderVerdict } from '../projectFolder';
-  import { modelSelectValue, parseModelSelectValue, resolveDefaultModel } from '../sessionDefaults';
+  import { resolveSessionStartModel } from '../agentModels';
+  import { modelSelectValue, parseModelSelectValue } from '../sessionDefaults';
   import { buildCreateSessionRequest, findMatchingProject } from '../sessions';
   import type {
     AgentConfig,
+    AgentSettings,
     CreateSessionRequest,
     FavoriteModel,
     HostConfig,
@@ -26,13 +28,24 @@
     defaultProjectPath?: string | null;
     /** True when `defaultProjectPath` came from an explicit project click or saved default rather than an agent default. */
     defaultProjectExplicit?: boolean;
-    /** Pre-selected once the agent's models load, if that gateway offers it. */
-    defaultModel?: FavoriteModel | null;
+    /**
+     * The Agents settings. The model they give for the chosen agent is pre-selected once
+     * that agent's models load.
+     */
+    agentSettings: AgentSettings;
     /** The shared favorites list; a star set here shows in every other model picker. */
     favoriteModels: FavoriteModel[];
     onToggleFavoriteModel: (fav: FavoriteModel) => Promise<void>;
     onClose: () => void;
-    onCreate: (agentId: string, req: CreateSessionRequest) => Promise<void>;
+    /**
+     * `modelUnresolved` is true when the dialog was confirmed before the agent's models
+     * were known and no model was chosen by hand; the default is then applied later.
+     */
+    onCreate: (
+      agentId: string,
+      req: CreateSessionRequest,
+      info: { modelUnresolved: boolean },
+    ) => Promise<void>;
   }
 
   let {
@@ -43,7 +56,7 @@
     defaultAgentId = null,
     defaultProjectPath = null,
     defaultProjectExplicit = false,
-    defaultModel = null,
+    agentSettings,
     favoriteModels,
     onToggleFavoriteModel,
     onClose,
@@ -67,6 +80,8 @@
   let error = $state<string | null>(null);
   /** The model value filled in from the saved default, so an agent change can withdraw it. */
   let autoAppliedModel = '';
+  /** The model was set by hand, which includes choosing the host's own default. */
+  let modelTouched = false;
   /** True when the folder was auto-filled from the agent's default (not from a project click or user choice). */
   let folderFromAgentDefault = false;
 
@@ -106,6 +121,7 @@
       title = '';
       customCwd = '';
       selectedModel = '';
+      modelTouched = false;
       const initialAgent =
         agents.find((a) => a.id === defaultAgentId)?.id ?? agents[0]?.id ?? '';
       selectedAgentId = initialAgent;
@@ -143,10 +159,11 @@
       .then((res) => {
         if (!cancelled) {
           modelOptions = res;
-          // Apply the saved default model unless a model was already chosen by hand.
-          const preferred = defaultModel
-            ? resolveDefaultModel({ hostId: null, agentId: null, projectId: null, model: defaultModel }, res)
-            : null;
+          // Apply the default model of the Agents settings unless a model was already
+          // chosen by hand.
+          const agent = agents.find((a) => a.id === selectedAgentId);
+          const preferred =
+            agent && !modelTouched ? resolveSessionStartModel(agentSettings, agent, res) : null;
           if (preferred && !selectedModel) {
             autoAppliedModel = modelSelectValue(preferred);
             selectedModel = autoAppliedModel;
@@ -170,6 +187,7 @@
 
   function handlePickModel(selection: ModelPickerSelection | null) {
     selectedModel = selection ? modelSelectValue(selection) : '';
+    modelTouched = true;
   }
 
   async function handleToggleFavorite(fav: FavoriteModel) {
@@ -197,7 +215,9 @@
         agent: selectedAgent,
         selectedModel,
       });
-      await onCreate(selectedAgentId, req);
+      await onCreate(selectedAgentId, req, {
+        modelUnresolved: !modelTouched && !selectedModel && modelOptions === null,
+      });
       onClose();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);

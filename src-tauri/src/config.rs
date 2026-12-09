@@ -86,8 +86,9 @@ pub struct NewSessionDefaults {
     /// `projects[].id`; unset means the agent's own default project.
     #[serde(default)]
     pub project_id: Option<String>,
-    /// Unset means the agent's own default model.
-    #[serde(default)]
+    /// Where the default model lived before `agentSettings` existed. It is only read, by
+    /// `IrisConfig::migrate`, which moves it to `agentSettings.global.defaultModel`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<FavoriteModel>,
 }
 
@@ -103,12 +104,8 @@ impl NewSessionDefaults {
             host_id: clean(self.host_id),
             agent_id: clean(self.agent_id),
             project_id: clean(self.project_id),
-            model: self.model.and_then(|m| {
-                let provider = m.provider.trim().to_string();
-                let model = m.model.trim().to_string();
-                (!provider.is_empty() && !model.is_empty())
-                    .then_some(FavoriteModel { provider, model })
-            }),
+            // Moved to `agentSettings.global.defaultModel`; never written here again.
+            model: None,
         }
     }
 }
@@ -187,6 +184,98 @@ impl UiPreferences {
     }
 }
 
+/// Most entries a fallback chain may hold. The settings page offers no more, and a longer
+/// list in the file is cut here.
+pub const MAX_FALLBACK_MODELS: usize = 10;
+
+fn clean_model(model: FavoriteModel) -> Option<FavoriteModel> {
+    let provider = model.provider.trim().to_string();
+    let model = model.model.trim().to_string();
+    (!provider.is_empty() && !model.is_empty()).then_some(FavoriteModel { provider, model })
+}
+
+fn clean_chain(chain: Vec<FavoriteModel>) -> Vec<FavoriteModel> {
+    let mut out: Vec<FavoriteModel> = Vec::new();
+    for model in chain.into_iter().filter_map(clean_model) {
+        if !out.contains(&model) {
+            out.push(model);
+        }
+    }
+    out.truncate(MAX_FALLBACK_MODELS);
+    out
+}
+
+/// The model settings that apply to every agent unless an agent overrides them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalAgentSettings {
+    /// Unset means each agent's own default model.
+    #[serde(default)]
+    pub default_model: Option<FavoriteModel>,
+    /// Models tried in this order when the current one is unavailable; empty means none.
+    #[serde(default)]
+    pub fallback_models: Vec<FavoriteModel>,
+}
+
+/// One agent's own settings. The agent is named by host id plus agent id, so agents with
+/// the same id on different hosts never share an entry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentOverride {
+    pub host_id: String,
+    pub agent_id: String,
+    /// Unset means the global default model is used.
+    #[serde(default)]
+    pub default_model: Option<FavoriteModel>,
+    /// Unset means the global chain is used. An empty list is a choice of its own: this
+    /// agent has no fallback. A list replaces the global chain; the two are never merged.
+    #[serde(default)]
+    pub fallback_models: Option<Vec<FavoriteModel>>,
+}
+
+/// Settings → Agents: default model and fallback chain for all agents and per agent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSettings {
+    #[serde(default)]
+    pub global: GlobalAgentSettings,
+    /// Entries are kept for agents that are no longer configured, until the user removes them.
+    #[serde(default)]
+    pub agents: Vec<AgentOverride>,
+}
+
+impl AgentSettings {
+    /// Trim ids, drop blank or half-filled models and repeated chain entries, drop entries
+    /// that override nothing, and keep one entry per agent (the last one wins).
+    pub fn normalized(self) -> Self {
+        let mut agents: Vec<AgentOverride> = Vec::new();
+        for entry in self.agents {
+            let host_id = entry.host_id.trim().to_string();
+            let agent_id = entry.agent_id.trim().to_string();
+            if host_id.is_empty() || agent_id.is_empty() {
+                continue;
+            }
+            let cleaned = AgentOverride {
+                host_id,
+                agent_id,
+                default_model: entry.default_model.and_then(clean_model),
+                fallback_models: entry.fallback_models.map(clean_chain),
+            };
+            agents.retain(|a| !(a.host_id == cleaned.host_id && a.agent_id == cleaned.agent_id));
+            if cleaned.default_model.is_some() || cleaned.fallback_models.is_some() {
+                agents.push(cleaned);
+            }
+        }
+        Self {
+            global: GlobalAgentSettings {
+                default_model: self.global.default_model.and_then(clean_model),
+                fallback_models: clean_chain(self.global.fallback_models),
+            },
+            agents,
+        }
+    }
+}
+
 fn default_sidebar_width() -> u32 {
     320
 }
@@ -252,6 +341,8 @@ pub struct IrisConfig {
     pub ui: UiPreferences,
     #[serde(default)]
     pub account_switcher: Option<AccountSwitcherConfig>,
+    #[serde(default)]
+    pub agent_settings: AgentSettings,
 }
 
 impl Default for IrisConfig {
@@ -278,11 +369,32 @@ impl Default for IrisConfig {
             projects: Vec::new(),
             ui: UiPreferences::default(),
             account_switcher: None,
+            agent_settings: AgentSettings::default(),
         }
     }
 }
 
 impl IrisConfig {
+    /// Bring a config file written by an earlier version up to date. Returns whether
+    /// anything changed.
+    ///
+    /// The default model used to be `ui.newSessionDefaults.model`. It becomes the global
+    /// default model, unless one is already set, and the old field is removed.
+    pub fn migrate(&mut self) -> bool {
+        let Some(model) = self
+            .ui
+            .new_session_defaults
+            .as_mut()
+            .and_then(|defaults| defaults.model.take())
+        else {
+            return false;
+        };
+        if self.agent_settings.global.default_model.is_none() {
+            self.agent_settings.global.default_model = clean_model(model);
+        }
+        true
+    }
+
     /// Look up an agent and its owning host configuration.
     pub fn host_for_agent(&self, agent_id: &str) -> Option<(&AgentConfig, &HostConfig)> {
         let agent = self.agents.iter().find(|a| a.id == agent_id)?;
@@ -416,10 +528,16 @@ pub fn load_or_init_config(path: &Path) -> Result<IrisConfig, ConfigError> {
         source,
     })?;
     let cleaned = raw.trim_start_matches('\u{feff}');
-    serde_json::from_str(cleaned).map_err(|source| ConfigError::Parse {
-        path: path.to_path_buf(),
-        source,
-    })
+    let mut cfg: IrisConfig =
+        serde_json::from_str(cleaned).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if cfg.migrate() {
+        // Best effort: an unwritable file is migrated again, the same way, on the next load.
+        let _ = save_config(path, &cfg);
+    }
+    Ok(cfg)
 }
 
 #[cfg(test)]
@@ -549,12 +667,10 @@ mod tests {
             host_id: Some("host-local".to_string()),
             agent_id: Some("agent-alpha".to_string()),
             project_id: Some("demo-app".to_string()),
-            model: Some(FavoriteModel {
-                provider: "provider-alpha".to_string(),
-                model: "alpha-large".to_string(),
-            }),
+            model: None,
         });
         save_config(&path, &cfg).expect("save config");
+        assert!(!fs::read_to_string(&path).expect("read").contains("\"model\""));
         let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui.new_session_defaults, cfg.ui.new_session_defaults);
 
@@ -584,6 +700,171 @@ mod tests {
         assert_eq!(cleaned.host_id, None);
         assert_eq!(cleaned.agent_id.as_deref(), Some("agent-alpha"));
         assert_eq!(cleaned.model, None);
+    }
+
+    fn model(provider: &str, model: &str) -> FavoriteModel {
+        FavoriteModel {
+            provider: provider.to_string(),
+            model: model.to_string(),
+        }
+    }
+
+    #[test]
+    fn config_without_agent_settings_loads_with_nothing_set() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{"version":1,"hosts":[],"agents":[],"projects":[],
+                "ui":{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact"}}"#,
+        )
+        .expect("write config");
+        let before = fs::read_to_string(&path).expect("read");
+        let cfg = load_or_init_config(&path).expect("load config");
+        assert_eq!(cfg.agent_settings, AgentSettings::default());
+        assert_eq!(fs::read_to_string(&path).expect("read"), before, "nothing to migrate, no write");
+    }
+
+    #[test]
+    fn agent_settings_round_trip_with_inherited_and_explicitly_empty_chains() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.agent_settings = AgentSettings {
+            global: GlobalAgentSettings {
+                default_model: Some(model("provider-alpha", "alpha-large")),
+                fallback_models: vec![
+                    model("provider-beta", "beta-one"),
+                    model("provider-alpha", "alpha-small"),
+                    model("provider-gamma", "gamma-one"),
+                ],
+            },
+            agents: vec![
+                AgentOverride {
+                    host_id: "host-local".to_string(),
+                    agent_id: "agent-alpha".to_string(),
+                    default_model: Some(model("provider-beta", "beta-two")),
+                    fallback_models: None,
+                },
+                AgentOverride {
+                    host_id: "host-remote".to_string(),
+                    agent_id: "agent-alpha".to_string(),
+                    default_model: None,
+                    fallback_models: Some(Vec::new()),
+                },
+            ],
+        };
+        save_config(&path, &cfg).expect("save config");
+
+        let raw: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        let saved = &raw["agentSettings"];
+        assert_eq!(saved["global"]["defaultModel"]["model"], "alpha-large");
+        // The chain is an ordered array.
+        assert_eq!(saved["global"]["fallbackModels"][0]["model"], "beta-one");
+        assert_eq!(saved["global"]["fallbackModels"][2]["model"], "gamma-one");
+        // The same agent id on two hosts keeps two entries.
+        assert_eq!(saved["agents"][0]["hostId"], "host-local");
+        assert_eq!(saved["agents"][1]["hostId"], "host-remote");
+        // Inherited is null; "no fallback for this agent" is an empty array.
+        assert_eq!(saved["agents"][0]["fallbackModels"], Value::Null);
+        assert_eq!(saved["agents"][1]["fallbackModels"], serde_json::json!([]));
+
+        assert_eq!(load_or_init_config(&path).expect("reload"), cfg);
+    }
+
+    #[test]
+    fn normalizing_agent_settings_cleans_models_and_keeps_one_entry_per_agent() {
+        let entry = |host: &str, default_model, fallback_models| AgentOverride {
+            host_id: host.to_string(),
+            agent_id: "agent-alpha".to_string(),
+            default_model,
+            fallback_models,
+        };
+        let long_chain: Vec<FavoriteModel> = (0..MAX_FALLBACK_MODELS + 4)
+            .map(|i| model("provider-alpha", &format!("alpha-{i}")))
+            .collect();
+        let cleaned = AgentSettings {
+            global: GlobalAgentSettings {
+                default_model: Some(model(" provider-alpha ", "  ")),
+                fallback_models: vec![
+                    model(" provider-beta ", " beta-one "),
+                    model("", "beta-two"),
+                    model("provider-beta", "beta-one"),
+                ],
+            },
+            agents: vec![
+                entry("host-local", Some(model("provider-alpha", "alpha-small")), None),
+                entry("host-local", None, Some(long_chain)),
+                entry("host-remote", None, None),
+                entry("  ", Some(model("provider-alpha", "alpha-large")), None),
+                entry("host-other", None, Some(Vec::new())),
+            ],
+        }
+        .normalized();
+
+        assert_eq!(cleaned.global.default_model, None);
+        assert_eq!(cleaned.global.fallback_models, vec![model("provider-beta", "beta-one")]);
+        assert_eq!(cleaned.agents.len(), 2);
+        // The later entry for the same host and agent replaced the earlier one.
+        assert_eq!(cleaned.agents[0].host_id, "host-local");
+        assert_eq!(cleaned.agents[0].default_model, None);
+        assert_eq!(
+            cleaned.agents[0].fallback_models.as_ref().map(Vec::len),
+            Some(MAX_FALLBACK_MODELS)
+        );
+        // An explicitly empty chain is a setting and is kept.
+        assert_eq!(cleaned.agents[1].host_id, "host-other");
+        assert_eq!(cleaned.agents[1].fallback_models, Some(Vec::new()));
+    }
+
+    #[test]
+    fn default_model_of_an_earlier_version_becomes_the_global_default_and_is_written_back() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{"version":1,"hosts":[],"agents":[],"projects":[],"futureSection":{"kept":true},
+                "ui":{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact",
+                      "newSessionDefaults":{"agentId":"agent-alpha",
+                                            "model":{"provider":"provider-alpha","model":"alpha-large"}}}}"#,
+        )
+        .expect("write config");
+
+        let cfg = load_or_init_config(&path).expect("load config");
+        assert_eq!(
+            cfg.agent_settings.global.default_model,
+            Some(model("provider-alpha", "alpha-large"))
+        );
+        let defaults = cfg.ui.new_session_defaults.clone().expect("defaults kept");
+        assert_eq!(defaults.agent_id.as_deref(), Some("agent-alpha"));
+        assert_eq!(defaults.model, None);
+
+        // The file itself was migrated, and nothing else in it was lost.
+        let raw: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(raw["agentSettings"]["global"]["defaultModel"]["model"], "alpha-large");
+        assert_eq!(raw["ui"]["newSessionDefaults"]["agentId"], "agent-alpha");
+        assert!(raw["ui"]["newSessionDefaults"].get("model").is_none());
+        assert_eq!(raw["futureSection"]["kept"], true);
+        assert_eq!(load_or_init_config(&path).expect("second load"), cfg);
+    }
+
+    #[test]
+    fn migration_never_replaces_a_global_default_that_is_already_set() {
+        let mut cfg = IrisConfig::default();
+        cfg.agent_settings.global.default_model = Some(model("provider-beta", "beta-one"));
+        cfg.ui.new_session_defaults = Some(NewSessionDefaults {
+            model: Some(model("provider-alpha", "alpha-large")),
+            ..NewSessionDefaults::default()
+        });
+        assert!(cfg.migrate());
+        assert_eq!(
+            cfg.agent_settings.global.default_model,
+            Some(model("provider-beta", "beta-one"))
+        );
+        assert_eq!(cfg.ui.new_session_defaults.as_ref().and_then(|d| d.model.clone()), None);
+        assert!(!cfg.migrate(), "a second pass finds nothing to do");
     }
 
     #[test]

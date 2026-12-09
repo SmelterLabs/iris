@@ -6,11 +6,13 @@
  * is sent. While it is "pending" nothing has been written to the gateway, so an empty one can
  * be dropped by simply forgetting it. Plain TypeScript, no Svelte or DOM dependency.
  */
+import { parseSessionModels } from './sessionModels';
 import { deriveSessionProject, isWritableApiSession } from './sessions';
 import type {
   AgentConfig,
   ChatAttachment,
   CreateSessionRequest,
+  FavoriteModel,
   LocalSessionState,
   PendingSessionRecord,
   ProjectConfig,
@@ -28,6 +30,7 @@ export const EMPTY_LOCAL_SESSION_STATE: LocalSessionState = {
   pendingSessions: [],
   orphanedSessions: [],
   leftoverCleanupAgents: [],
+  sessionModels: {},
 };
 
 /** A new session that only exists in Iris so far. */
@@ -41,6 +44,26 @@ export interface PendingSession {
   pinned: boolean;
   /** Reasoning effort picked with the model, applied once the session exists. */
   reasoningEffort?: string;
+  /**
+   * The session was started before its agent's model list was known, so the default model
+   * of the Agents settings is still to be applied (see `settlePendingModel`).
+   */
+  modelUnresolved?: boolean;
+}
+
+/**
+ * Apply the default model to a new session that was started before its agent's model list
+ * was known. `resolved` is what the Agents settings give for that agent now (null: the
+ * host's own default). A session whose model was chosen by hand is returned unchanged.
+ */
+export function settlePendingModel(
+  pending: PendingSession,
+  resolved: FavoriteModel | null,
+): PendingSession {
+  if (!pending.modelUnresolved) return pending;
+  const { modelUnresolved: _settled, ...rest } = pending;
+  if (rest.request.model || !resolved) return rest;
+  return { ...rest, request: { ...rest.request, provider: resolved.provider, model: resolved.model } };
 }
 
 export function sessionKeyOf(s: { agentId: string; id: string }): string {
@@ -175,6 +198,7 @@ export function pendingRecordsToPersist(
       draft,
       pinned: p.pinned,
       ...(p.reasoningEffort ? { reasoningEffort: p.reasoningEffort } : {}),
+      ...(p.modelUnresolved ? { modelUnresolved: true } : {}),
     });
   }
   return records;
@@ -224,6 +248,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
         draft: typeof rec.draft === 'string' ? rec.draft : '',
         pinned: rec.pinned === true,
         ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(rec.modelUnresolved === true ? { modelUnresolved: true } : {}),
       });
     }
   }
@@ -234,6 +259,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
     leftoverCleanupAgents: Array.isArray(obj.leftoverCleanupAgents)
       ? obj.leftoverCleanupAgents.filter((a): a is string => typeof a === 'string' && a !== '')
       : [],
+    sessionModels: parseSessionModels(obj.sessionModels),
   };
 }
 
@@ -262,6 +288,7 @@ export function restorePendingSessions(
       createdAt: rec.createdAt,
       pinned: rec.pinned,
       ...(rec.reasoningEffort ? { reasoningEffort: rec.reasoningEffort } : {}),
+      ...(rec.modelUnresolved ? { modelUnresolved: true } : {}),
     });
     if (hasDraft) drafts[key] = rec.draft;
   }

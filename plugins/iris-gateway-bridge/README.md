@@ -64,6 +64,24 @@ The answer names the folder, its parent, the path separator, the home folder, th
 
 Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second.
 
+## Fallback Model Chain Routes
+
+Hermes keeps an ordered list of fallback models per profile (`fallback_providers` in the profile's `config.yaml`) and moves along it by itself when the model in use cannot answer. The stock API server has no route for that list and does not report a switch. These routes let Iris show and set the list in **Settings → Agents**, and tell the user in the chat when a turn ran on another model:
+
+| Route | Purpose |
+|---|---|
+| `GET /api/iris/model/fallback` | The profile's fallback chain, in order: `{ "chain": [{ "provider", "model" }] }`. |
+| `PUT /api/iris/model/fallback` | Replace the chain with `{ "chain": [...] }`. An empty list turns fallback off. |
+| `GET /api/iris/sessions/{id}/model-events` | The switches recorded for one session: which model could not answer, which one took over, and why. |
+
+All three also exist under `/p/<profile>` and act on that profile.
+
+- The chain is written with Hermes's own `load_config` / `save_config`, the same way `hermes fallback` writes it. If your Hermes version lacks them, `PUT` answers `501` and reading keeps working.
+- Only `provider` and `model` are returned. An entry that carries more (a base URL, the name of a key variable) keeps it on the gateway; replacing the chain keeps those keys for entries that stay.
+- Hermes reads the chain when it prepares a run, so a new chain applies to the next turn without a gateway restart. It belongs to the profile, so every client of that profile uses it, and so do its cron jobs that name no model.
+- Switches are recorded by listening to the agent's own status notices; the listener Hermes already installed still runs. The record is kept in memory (the last 20 per session, for the most recently active sessions) and is empty after a gateway restart.
+- The plugin never retries a turn and never changes which model a turn runs on; Hermes does the switching.
+
 ## Installation
 
 Copy or symlink `plugins/iris-gateway-bridge` into your Hermes home's `plugins/` directory, enable it, and restart the headless Hermes gateway.

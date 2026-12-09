@@ -116,7 +116,11 @@ describe('durable run SSE reducer', () => {
         event: 'run.completed',
         output: 'Working tree is clean.',
         usage: { input_tokens: 500, output_tokens: 20, total_tokens: 520 },
-        runtime: { provider: 'demo', model: 'demo-model' },
+        runtime: {
+          provider: 'demo',
+          model: 'demo-model',
+          requested: { provider: 'demo', model: 'demo-first' },
+        },
       }),
       1080,
     );
@@ -125,6 +129,9 @@ describe('durable run SSE reducer', () => {
     expect(state.content).toBe('Working tree is clean.');
     expect(state.usage?.total_tokens).toBe(520);
     expect(state.servedModel).toBe('demo-model');
+    // The model that was asked for is kept next to the one that answered.
+    expect(state.requestedModel).toBe('demo-first');
+    expect(state.requestedProvider).toBe('demo');
     expect(state.lastSeq).toBe(7);
   });
 

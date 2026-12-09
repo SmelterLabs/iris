@@ -4,6 +4,7 @@
   import {
     buildProviderGroups,
     computePopoverPlacement,
+    findDisabledModel,
     isActiveModel,
     isFavorite,
     providerModels,
@@ -11,6 +12,7 @@
     resolvePickerSelection,
     type ModelPickerSelection,
     type PickerDefaultOption,
+    type PickerDisabledModel,
     type PopoverPlacement,
     type PopoverSide,
   } from '../modelPicker';
@@ -43,6 +45,8 @@
     showReasoning: boolean;
     /** First row for "no specific model"; null when a model must be chosen. */
     defaultOption: PickerDefaultOption | null;
+    /** Models that are listed but cannot be chosen, each with a visible reason. */
+    disabledModels?: PickerDisabledModel[];
     currentModel: string | null;
     currentProvider: string | null;
     options: ModelOptionsResponse | null;
@@ -70,6 +74,7 @@
     sourceNote,
     showReasoning,
     defaultOption,
+    disabledModels = [],
     currentModel,
     currentProvider,
     options,
@@ -387,6 +392,7 @@
           <div class="space-y-0.5">
             {#each resolvedFavorites as fav, favIdx (fav.provider + ':' + fav.model)}
               {@const favActive = fav.available && isActiveModel(active, fav.provider, fav.model)}
+              {@const favBlocked = favActive ? null : findDisabledModel(disabledModels, fav.provider, fav.model)}
               <div
                 class="flex items-center {favActive
                   ? 'iris-row-selected'
@@ -397,11 +403,13 @@
                 <button
                   type="button"
                   data-nav
-                  disabled={saving || !fav.available}
+                  disabled={saving || !fav.available || favBlocked !== null}
                   class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:cursor-not-allowed {fav.available
                     ? 'disabled:opacity-50'
                     : ''}"
-                  title={fav.available ? undefined : 'No longer offered by the gateway'}
+                  title={!fav.available
+                    ? 'No longer offered by the gateway'
+                    : (favBlocked?.reason ?? undefined)}
                   onclick={() => pick(fav.provider, fav.model)}
                 >
                   <ModelLabel
@@ -419,6 +427,8 @@
                     <span class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim">
                       unavailable
                     </span>
+                  {:else if favBlocked}
+                    <span class="shrink-0 text-[10px]" data-picker-disabled-reason>{favBlocked.reason}</span>
                   {:else if favActive}
                     <span class="shrink-0 text-[10px] iris-accent-ink">{activeLabel}</span>
                   {/if}
@@ -525,6 +535,7 @@
                   {/if}
                   {#each group.models as modelId (modelId)}
                     {@const isActive = isActiveModel(active, group.provider.slug, modelId)}
+                    {@const blocked = isActive ? null : findDisabledModel(disabledModels, group.provider.slug, modelId)}
                     <div
                       class="flex items-center {isActive
                         ? 'iris-row-selected'
@@ -533,8 +544,9 @@
                       <button
                         type="button"
                         data-nav
-                        disabled={saving}
-                        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:opacity-50"
+                        disabled={saving || blocked !== null}
+                        title={blocked?.reason ?? undefined}
+                        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                         onclick={() => pick(group.provider.slug, modelId)}
                       >
                         <ModelLabel
@@ -544,7 +556,9 @@
                           tag={rowLabels.get(modelId)?.tag ?? null}
                           class="text-[11.5px]"
                         />
-                        {#if isActive}
+                        {#if blocked}
+                          <span class="shrink-0 text-[10px]" data-picker-disabled-reason>{blocked.reason}</span>
+                        {:else if isActive}
                           <span class="shrink-0 text-[10px] iris-accent-ink">{activeLabel}</span>
                         {/if}
                       </button>

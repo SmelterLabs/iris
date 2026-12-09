@@ -1,13 +1,21 @@
 <script lang="ts">
   import NewSessionModal from '../lib/components/NewSessionModal.svelte';
+  import { EMPTY_AGENT_SETTINGS } from '../lib/agentModels';
   import { saveNewSessionDefaults } from '../lib/ipc';
   import { toggleFavorite } from '../lib/modelPicker';
   import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from '../lib/sessionDefaults';
+  import AgentsSection from '../lib/settings/sections/AgentsSection.svelte';
   import KeyboardShortcutsSection from '../lib/settings/sections/KeyboardShortcutsSection.svelte';
   import NewSessionDefaultsSection from '../lib/settings/sections/NewSessionDefaultsSection.svelte';
-  import type { CreateSessionRequest, FavoriteModel, NewSessionDefaults } from '../lib/types';
+  import type {
+    AgentSettings,
+    CreateSessionRequest,
+    FavoriteModel,
+    NewSessionDefaults,
+  } from '../lib/types';
   import {
     CHECK_AGENTS,
+    CHECK_AGENT_SETTINGS,
     CHECK_FAVORITES,
     CHECK_HOSTS,
     CHECK_MISSING_DEFAULTS,
@@ -21,6 +29,12 @@
   let newSessionDefaults = $state<NewSessionDefaults>(
     startMissing ? CHECK_MISSING_DEFAULTS : { ...EMPTY_NEW_SESSION_DEFAULTS },
   );
+  // `?agents` starts with saved model settings, among them ones a host no longer offers.
+  let agentSettings = $state<AgentSettings>(
+    new URLSearchParams(window.location.search).has('agents')
+      ? CHECK_AGENT_SETTINGS
+      : EMPTY_AGENT_SETTINGS,
+  );
   let dialogOpen = $state(false);
   let lastRequest = $state('');
 
@@ -31,8 +45,10 @@
   async function handleUiChange(patch: {
     favoriteModels?: FavoriteModel[];
     newSessionDefaults?: NewSessionDefaults;
+    agentSettings?: AgentSettings;
   }) {
     if (patch.favoriteModels) favoriteModels = patch.favoriteModels;
+    if (patch.agentSettings) agentSettings = patch.agentSettings;
     if (patch.newSessionDefaults) {
       newSessionDefaults = await saveNewSessionDefaults(patch.newSessionDefaults);
     }
@@ -60,6 +76,12 @@
           {lastRequest || 'No session requested yet.'}
         </code>
       </div>
+      <h1 class="pt-4 text-sm font-semibold iris-ink">Agents</h1>
+      <AgentsSection
+        ui={{ agentSettings, favoriteModels }}
+        config={{ hosts: CHECK_HOSTS, agents: CHECK_AGENTS }}
+        onUiChange={handleUiChange}
+      />
       <h1 class="pt-4 text-sm font-semibold iris-ink">Keyboard shortcuts</h1>
       <KeyboardShortcutsSection />
     </div>
@@ -73,7 +95,7 @@
   projects={CHECK_PROJECTS}
   defaultAgentId={prefill.agentId}
   defaultProjectPath={prefill.projectPath}
-  defaultModel={newSessionDefaults.model}
+  {agentSettings}
   {favoriteModels}
   onToggleFavoriteModel={async (fav) => {
     favoriteModels = toggleFavorite(favoriteModels, fav);

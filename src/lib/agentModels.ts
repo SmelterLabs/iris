@@ -1,0 +1,558 @@
+/**
+ * Agent model settings: the default model and the ordered chain of fallback models, set
+ * for all agents and overridden per agent (Settings → Agents).
+ *
+ * This module is the single place that decides which model a new session starts on and
+ * which models may stand in for it. Plain TypeScript with no Svelte or DOM dependency.
+ *
+ * Resolution order
+ * - Default model: the agent's own override, then the global default, then whatever the
+ *   agent's host reports as its default. A saved model the host does not offer is skipped,
+ *   never an error.
+ * - Fallback chain: the agent's own chain when it has one (even an empty one), otherwise
+ *   the global chain. The two are never merged.
+ */
+import { providerModels } from './modelPicker';
+import type {
+  AgentConfig,
+  AgentOverride,
+  AgentSettings,
+  FavoriteModel,
+  ModelOptionsResponse,
+} from './types';
+
+/** Most entries a fallback chain may hold; the same limit is applied when the file is saved. */
+export const MAX_FALLBACK_MODELS = 10;
+
+export const EMPTY_AGENT_SETTINGS: AgentSettings = {
+  global: { defaultModel: null, fallbackModels: [] },
+  agents: [],
+};
+
+/** The part of an agent that names it in the settings: its host and its id. */
+export type AgentRef = Pick<AgentConfig, 'id' | 'hostId'>;
+
+export function sameModel(a: FavoriteModel | null, b: FavoriteModel | null): boolean {
+  return Boolean(a && b && a.provider === b.provider && a.model === b.model);
+}
+
+function parseModel(raw: unknown): FavoriteModel | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { provider, model } = raw as Record<string, unknown>;
+  if (typeof provider !== 'string' || typeof model !== 'string') return null;
+  if (!provider.trim() || !model.trim()) return null;
+  return { provider: provider.trim(), model: model.trim() };
+}
+
+function parseChain(raw: unknown): FavoriteModel[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FavoriteModel[] = [];
+  for (const item of raw) {
+    const model = parseModel(item);
+    if (model && !out.some((m) => sameModel(m, model))) out.push(model);
+  }
+  return out.slice(0, MAX_FALLBACK_MODELS);
+}
+
+/** Sanitize settings read back from persisted configuration; anything malformed is dropped. */
+export function parseAgentSettings(raw: unknown): AgentSettings {
+  if (!raw || typeof raw !== 'object') return { global: { defaultModel: null, fallbackModels: [] }, agents: [] };
+  const src = raw as Record<string, unknown>;
+  const global = (src.global && typeof src.global === 'object' ? src.global : {}) as Record<string, unknown>;
+  const agents: AgentOverride[] = [];
+  if (Array.isArray(src.agents)) {
+    for (const item of src.agents) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Record<string, unknown>;
+      const hostId = typeof entry.hostId === 'string' ? entry.hostId.trim() : '';
+      const agentId = typeof entry.agentId === 'string' ? entry.agentId.trim() : '';
+      if (!hostId || !agentId) continue;
+      const cleaned: AgentOverride = {
+        hostId,
+        agentId,
+        defaultModel: parseModel(entry.defaultModel),
+        // Only an array is a chain of its own; anything else inherits.
+        fallbackModels: Array.isArray(entry.fallbackModels) ? parseChain(entry.fallbackModels) : null,
+      };
+      const at = agents.findIndex((a) => a.hostId === hostId && a.agentId === agentId);
+      if (at >= 0) agents.splice(at, 1);
+      if (cleaned.defaultModel || cleaned.fallbackModels) agents.push(cleaned);
+    }
+  }
+  return {
+    global: {
+      defaultModel: parseModel(global.defaultModel),
+      fallbackModels: parseChain(global.fallbackModels),
+    },
+    agents,
+  };
+}
+
+// --- Editing -------------------------------------------------------------------------
+
+export function findAgentOverride(settings: AgentSettings, agent: AgentRef): AgentOverride | null {
+  return settings.agents.find((a) => a.hostId === agent.hostId && a.agentId === agent.id) ?? null;
+}
+
+function withOverride(
+  settings: AgentSettings,
+  agent: AgentRef,
+  change: (entry: AgentOverride) => AgentOverride,
+): AgentSettings {
+  const current =
+    findAgentOverride(settings, agent) ??
+    ({ hostId: agent.hostId, agentId: agent.id, defaultModel: null, fallbackModels: null } as AgentOverride);
+  const next = change(current);
+  const others = settings.agents.filter((a) => !(a.hostId === agent.hostId && a.agentId === agent.id));
+  // An entry that overrides nothing is not kept.
+  const keep = next.defaultModel !== null || next.fallbackModels !== null;
+  if (!keep) return { ...settings, agents: others };
+  const at = settings.agents.findIndex((a) => a.hostId === agent.hostId && a.agentId === agent.id);
+  if (at < 0) return { ...settings, agents: [...settings.agents, next] };
+  return { ...settings, agents: settings.agents.map((a, i) => (i === at ? next : a)) };
+}
+
+export function setGlobalDefaultModel(settings: AgentSettings, model: FavoriteModel | null): AgentSettings {
+  return { ...settings, global: { ...settings.global, defaultModel: model } };
+}
+
+export function setGlobalFallbackModels(settings: AgentSettings, chain: FavoriteModel[]): AgentSettings {
+  return { ...settings, global: { ...settings.global, fallbackModels: chain } };
+}
+
+/** Set an agent's own default model; `null` goes back to the global default. */
+export function setAgentDefaultModel(
+  settings: AgentSettings,
+  agent: AgentRef,
+  model: FavoriteModel | null,
+): AgentSettings {
+  return withOverride(settings, agent, (entry) => ({ ...entry, defaultModel: model }));
+}
+
+/**
+ * Set an agent's own fallback chain. `null` goes back to the global chain; an empty list
+ * means "no fallback for this agent" and is kept as such.
+ */
+export function setAgentFallbackModels(
+  settings: AgentSettings,
+  agent: AgentRef,
+  chain: FavoriteModel[] | null,
+): AgentSettings {
+  return withOverride(settings, agent, (entry) => ({ ...entry, fallbackModels: chain }));
+}
+
+export function removeAgentOverride(
+  settings: AgentSettings,
+  ref: { hostId: string; agentId: string },
+): AgentSettings {
+  return {
+    ...settings,
+    agents: settings.agents.filter((a) => !(a.hostId === ref.hostId && a.agentId === ref.agentId)),
+  };
+}
+
+/** Saved overrides whose agent is no longer configured. They are kept until removed by hand. */
+export function orphanedOverrides(settings: AgentSettings, agents: readonly AgentRef[]): AgentOverride[] {
+  return settings.agents.filter(
+    (entry) => !agents.some((a) => a.hostId === entry.hostId && a.id === entry.agentId),
+  );
+}
+
+/** Append a model to a chain. A model already in it, or a full chain, returns the same list. */
+export function addFallback(chain: FavoriteModel[], model: FavoriteModel): FavoriteModel[] {
+  if (chain.length >= MAX_FALLBACK_MODELS || chain.some((m) => sameModel(m, model))) return chain;
+  return [...chain, { provider: model.provider, model: model.model }];
+}
+
+/** Put another model in place `index`. A model used elsewhere in the chain is refused. */
+export function replaceFallbackAt(
+  chain: FavoriteModel[],
+  index: number,
+  model: FavoriteModel,
+): FavoriteModel[] {
+  if (index < 0 || index >= chain.length) return chain;
+  if (chain.some((m, i) => i !== index && sameModel(m, model))) return chain;
+  return chain.map((m, i) => (i === index ? { provider: model.provider, model: model.model } : m));
+}
+
+export function removeFallbackAt(chain: FavoriteModel[], index: number): FavoriteModel[] {
+  if (index < 0 || index >= chain.length) return chain;
+  return chain.filter((_, i) => i !== index);
+}
+
+/** Move the entry at `from` to position `to`; an out-of-range move returns the same list. */
+export function moveFallback(chain: FavoriteModel[], from: number, to: number): FavoriteModel[] {
+  if (from === to || from < 0 || to < 0 || from >= chain.length || to >= chain.length) return chain;
+  const next = [...chain];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
+
+// --- Resolution ----------------------------------------------------------------------
+
+/** `unknown` while the host's model list could not be read. */
+export type ModelAvailability = 'offered' | 'missing' | 'unknown';
+
+export function modelAvailability(
+  options: ModelOptionsResponse | null,
+  model: FavoriteModel,
+): ModelAvailability {
+  if (!options) return 'unknown';
+  const provider = options.providers.find((p) => p.slug === model.provider);
+  return provider && providerModels(provider).includes(model.model) ? 'offered' : 'missing';
+}
+
+/** The model a host reports as its own default, when it names both parts. */
+export function hostDefaultModel(options: ModelOptionsResponse | null): FavoriteModel | null {
+  return options?.model && options.provider
+    ? { provider: options.provider, model: options.model }
+    : null;
+}
+
+export type ModelSource = 'agent' | 'global' | 'host';
+
+export interface DefaultCandidate {
+  model: FavoriteModel;
+  source: 'agent' | 'global';
+  availability: ModelAvailability;
+}
+
+export interface ResolvedDefaultModel {
+  /**
+   * The model a new session is started on. `null` means no model is sent and the host
+   * uses its own default.
+   */
+  model: FavoriteModel | null;
+  source: ModelSource;
+  /** The saved choices in the order they are considered: the agent's, then the global one. */
+  candidates: DefaultCandidate[];
+  /** Saved choices passed over because the host does not offer them. */
+  skipped: DefaultCandidate[];
+  /** What the host reports as its own default; null while unknown. */
+  hostDefault: FavoriteModel | null;
+  /** False while the host's model list is unknown, so no saved choice could be checked. */
+  verified: boolean;
+}
+
+/** Why a chain entry is, or is not, tried. */
+export type ChainEntryState =
+  | 'ok'
+  /** Not offered by this agent's host; skipped. */
+  | 'missing'
+  /** The same model as the one the session starts on, or as an earlier entry; skipped. */
+  | 'duplicate'
+  /** The host's model list is unknown, so the entry could not be checked. */
+  | 'unknown';
+
+export interface ChainEntry {
+  model: FavoriteModel;
+  state: ChainEntryState;
+}
+
+export interface ResolvedFallbackChain {
+  /** Whose list this is. An agent with its own chain never sees the global one. */
+  source: 'agent' | 'global';
+  /** Every saved entry of that list, in order, with its state. */
+  entries: ChainEntry[];
+  /** The entries that are actually tried, in order. */
+  usable: FavoriteModel[];
+  /** The agent chose "no fallback", as opposed to inheriting an empty global chain. */
+  explicitlyEmpty: boolean;
+}
+
+export interface ResolvedAgentModels {
+  default: ResolvedDefaultModel;
+  fallback: ResolvedFallbackChain;
+}
+
+/**
+ * Which default model applies to an agent. Every place where a new session picks its
+ * model calls this (through `resolveAgentModels` or `resolveSessionStartModel`).
+ */
+export function resolveDefaultModel(
+  settings: AgentSettings,
+  agent: AgentRef,
+  options: ModelOptionsResponse | null,
+): ResolvedDefaultModel {
+  const override = findAgentOverride(settings, agent);
+  const candidates: DefaultCandidate[] = [];
+  if (override?.defaultModel) {
+    candidates.push({
+      model: override.defaultModel,
+      source: 'agent',
+      availability: modelAvailability(options, override.defaultModel),
+    });
+  }
+  if (settings.global.defaultModel) {
+    candidates.push({
+      model: settings.global.defaultModel,
+      source: 'global',
+      availability: modelAvailability(options, settings.global.defaultModel),
+    });
+  }
+  const chosen = candidates.find((c) => c.availability === 'offered') ?? null;
+  const skipped = chosen
+    ? candidates.slice(0, candidates.indexOf(chosen)).filter((c) => c.availability === 'missing')
+    : candidates.filter((c) => c.availability === 'missing');
+  return {
+    model: chosen?.model ?? null,
+    source: chosen?.source ?? 'host',
+    candidates,
+    skipped,
+    hostDefault: hostDefaultModel(options),
+    verified: options !== null,
+  };
+}
+
+/**
+ * Mark each entry of a chain: tried, or skipped and why. `startModel` is the model the
+ * chain stands in for; an entry equal to it, or to an earlier entry, is a duplicate.
+ */
+export function describeChain(
+  chain: readonly FavoriteModel[],
+  startModel: FavoriteModel | null,
+  options: ModelOptionsResponse | null,
+): ChainEntry[] {
+  const seen: FavoriteModel[] = startModel ? [startModel] : [];
+  return chain.map((model) => {
+    if (seen.some((m) => sameModel(m, model))) return { model, state: 'duplicate' as const };
+    seen.push(model);
+    const availability = modelAvailability(options, model);
+    return {
+      model,
+      state: availability === 'offered' ? 'ok' : availability === 'missing' ? 'missing' : 'unknown',
+    };
+  });
+}
+
+/** Which fallback chain applies to an agent, standing in for `startModel`. */
+export function resolveFallbackChain(
+  settings: AgentSettings,
+  agent: AgentRef,
+  options: ModelOptionsResponse | null,
+  startModel: FavoriteModel | null,
+): ResolvedFallbackChain {
+  const own = findAgentOverride(settings, agent)?.fallbackModels ?? null;
+  const chain = own ?? settings.global.fallbackModels;
+  const entries = describeChain(chain, startModel, options);
+  return {
+    source: own ? 'agent' : 'global',
+    entries,
+    usable: entries.filter((e) => e.state === 'ok').map((e) => e.model),
+    explicitlyEmpty: own !== null && own.length === 0,
+  };
+}
+
+/**
+ * Everything Iris decides about an agent's models: the model a new session starts on and
+ * the chain that stands in for it. `options` is that agent's `GET /api/model/options`
+ * answer, or null while it is unknown.
+ */
+export function resolveAgentModels(
+  settings: AgentSettings,
+  agent: AgentRef,
+  options: ModelOptionsResponse | null,
+): ResolvedAgentModels {
+  const resolved = resolveDefaultModel(settings, agent, options);
+  // The chain stands in for the model the session really starts on, which is the host's
+  // own default when no saved choice applies.
+  const startModel = resolved.model ?? resolved.hostDefault;
+  return {
+    default: resolved,
+    fallback: resolveFallbackChain(settings, agent, options, startModel),
+  };
+}
+
+/**
+ * The model to send when a new session is created without a model chosen by hand, or
+ * null to let the host use its own default.
+ */
+export function resolveSessionStartModel(
+  settings: AgentSettings,
+  agent: AgentRef,
+  options: ModelOptionsResponse | null,
+): FavoriteModel | null {
+  return resolveDefaultModel(settings, agent, options).model;
+}
+
+// --- Walking the chain ---------------------------------------------------------------
+
+export interface FallbackStep {
+  /** The model to move to, or null when nothing is left to try. */
+  next: FavoriteModel | null;
+  /** Entries passed over on the way, with the reason. */
+  skipped: ChainEntry[];
+}
+
+/**
+ * The next model to try after `tried` have failed, or null when the chain is exhausted.
+ * An entry is passed over when the host does not offer it or when it was already tried,
+ * so the walk only ever moves forward and cannot loop.
+ */
+export function nextFallbackModel(
+  chain: readonly FavoriteModel[],
+  tried: readonly FavoriteModel[],
+  options: ModelOptionsResponse | null,
+): FallbackStep {
+  const skipped: ChainEntry[] = [];
+  const seen = [...tried];
+  for (const model of chain) {
+    if (seen.some((m) => sameModel(m, model))) {
+      skipped.push({ model, state: 'duplicate' });
+      continue;
+    }
+    seen.push(model);
+    // With an unknown model list nothing can be ruled out, so the entry is tried.
+    if (modelAvailability(options, model) === 'missing') {
+      skipped.push({ model, state: 'missing' });
+      continue;
+    }
+    return { next: model, skipped };
+  }
+  return { next: null, skipped };
+}
+
+export interface FallbackWalk {
+  /** The model that answered, or null when every model failed. */
+  used: FavoriteModel | null;
+  /** Every model that was tried, in order, the one that answered included. */
+  tried: FavoriteModel[];
+  exhausted: boolean;
+}
+
+/**
+ * Walk a chain to its end: start on `startModel`, and each time `fails` says the current
+ * model cannot answer, move to the next usable entry. Used to preview what a chain does,
+ * and as the reference for the order every walk follows.
+ */
+export function walkFallbackChain(
+  startModel: FavoriteModel,
+  chain: readonly FavoriteModel[],
+  options: ModelOptionsResponse | null,
+  fails: (model: FavoriteModel) => boolean,
+): FallbackWalk {
+  const tried: FavoriteModel[] = [startModel];
+  let current: FavoriteModel | null = startModel;
+  while (current && fails(current)) {
+    current = nextFallbackModel(chain, tried, options).next;
+    if (current) tried.push(current);
+  }
+  return { used: current, tried, exhausted: current === null };
+}
+
+// --- Model lists across hosts --------------------------------------------------------
+
+/**
+ * One model list holding everything any of the given hosts offers, for the pickers of
+ * the settings that apply to all agents. Providers are merged by slug; a provider counts
+ * as connected when it is on any host. The result names no default model.
+ */
+export function mergeModelOptions(
+  list: ReadonlyArray<ModelOptionsResponse | null | undefined>,
+): ModelOptionsResponse | null {
+  const known = list.filter((o): o is ModelOptionsResponse => Boolean(o));
+  if (known.length === 0) return null;
+  const bySlug = new Map<string, ModelOptionsResponse['providers'][number]>();
+  for (const options of known) {
+    for (const provider of options.providers) {
+      const existing = bySlug.get(provider.slug);
+      if (!existing) {
+        bySlug.set(provider.slug, {
+          ...provider,
+          isCurrent: false,
+          models: providerModels(provider),
+          featuredModels: [...provider.featuredModels],
+        });
+        continue;
+      }
+      const models = [...new Set([...existing.models, ...providerModels(provider)])];
+      bySlug.set(provider.slug, {
+        ...existing,
+        authenticated:
+          existing.authenticated === true || provider.authenticated === true
+            ? true
+            : (existing.authenticated ?? provider.authenticated),
+        isUserDefined: existing.isUserDefined || provider.isUserDefined,
+        models,
+        featuredModels: [...new Set([...existing.featuredModels, ...provider.featuredModels])],
+        totalModels: models.length,
+      });
+    }
+  }
+  return { model: null, provider: null, providers: [...bySlug.values()] };
+}
+
+/**
+ * Availability of a model for the settings that apply to all agents: offered when any
+ * host lists it, missing only when every host answered and none does.
+ */
+export function globalModelAvailability(
+  merged: ModelOptionsResponse | null,
+  everyHostAnswered: boolean,
+  model: FavoriteModel,
+): ModelAvailability {
+  const availability = modelAvailability(merged, model);
+  if (availability === 'offered') return 'offered';
+  return everyHostAnswered && merged ? 'missing' : 'unknown';
+}
+
+/** `describeChain` for the global list, where an entry is missing only if no host offers it. */
+export function describeGlobalChain(
+  chain: readonly FavoriteModel[],
+  startModel: FavoriteModel | null,
+  merged: ModelOptionsResponse | null,
+  everyHostAnswered: boolean,
+): ChainEntry[] {
+  return describeChain(chain, startModel, merged).map((entry) =>
+    entry.state === 'missing' && !everyHostAnswered ? { ...entry, state: 'unknown' as const } : entry,
+  );
+}
+
+// --- The chain on the gateway --------------------------------------------------------
+
+/**
+ * Hermes walks the fallback chain itself, from the chain stored in the agent's profile.
+ * Iris therefore writes an agent's chain to its gateway (through the optional bridge
+ * plugin) instead of retrying a failed turn on another model, which could run tools twice.
+ */
+
+/** The saved chain that applies to an agent: its own when it has one, else the global one. */
+export function applicableChain(settings: AgentSettings, agent: AgentRef): FavoriteModel[] {
+  return findAgentOverride(settings, agent)?.fallbackModels ?? settings.global.fallbackModels;
+}
+
+export function chainsEqual(a: readonly FavoriteModel[], b: readonly FavoriteModel[]): boolean {
+  return a.length === b.length && a.every((model, i) => sameModel(model, b[i]));
+}
+
+/**
+ * The chain to store on an agent's gateway: the applicable chain without the entries its
+ * host does not offer. Null while the host's model list is unknown, because nothing can
+ * be checked then and a partial list must not be written.
+ */
+export function gatewayChainFor(
+  settings: AgentSettings,
+  agent: AgentRef,
+  options: ModelOptionsResponse | null,
+): FavoriteModel[] | null {
+  if (!options) return null;
+  return applicableChain(settings, agent).filter(
+    (model) => modelAvailability(options, model) === 'offered',
+  );
+}
+
+/**
+ * The agents whose applicable chain differs between two versions of the settings. Only
+ * these are written to their gateway after an edit, so a chain set up on a host by hand is
+ * never replaced just because the settings page was opened.
+ */
+export function agentsWithChangedChain<T extends AgentRef>(
+  before: AgentSettings,
+  after: AgentSettings,
+  agents: readonly T[],
+): T[] {
+  return agents.filter(
+    (agent) => !chainsEqual(applicableChain(before, agent), applicableChain(after, agent)),
+  );
+}

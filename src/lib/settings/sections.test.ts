@@ -21,6 +21,7 @@ describe('settings section registry', () => {
       'sidebar',
       'hosts',
       'agents',
+      'agent-settings',
       'new-session',
       'models-providers',
       'accounts',
@@ -32,6 +33,7 @@ describe('settings section registry', () => {
       'Sidebar',
       'Hosts & gateways',
       'Agents & projects',
+      'Agents',
       'New session defaults',
       'Models & providers',
       'Accounts',
@@ -73,7 +75,7 @@ describe('settings section registry', () => {
     expect(neighbourSettingsSectionId('about', 1)).toBe('appearance');
     expect(neighbourSettingsSectionId('appearance', -1)).toBe('about');
     expect(neighbourSettingsSectionId('sidebar', 1)).toBe('hosts');
-    expect(neighbourSettingsSectionId('agents', 1)).toBe('new-session');
+    expect(neighbourSettingsSectionId('agents', 1)).toBe('agent-settings');
     expect(neighbourSettingsSectionId('no-such-section', 1)).toBe('sidebar');
   });
 });

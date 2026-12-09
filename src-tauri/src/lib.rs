@@ -1,3 +1,4 @@
+pub mod agent_models;
 pub mod config;
 pub mod deploy;
 pub mod folders;
@@ -12,7 +13,8 @@ pub mod switcher_settings;
 pub mod workspace_settings;
 
 use config::{
-    default_config_path, load_or_init_config, save_config, IrisConfig, NewSessionDefaults,
+    default_config_path, load_or_init_config, save_config, AgentSettings, IrisConfig,
+    NewSessionDefaults,
     ProjectConfig, UiPreferences,
 };
 use deploy::{BuildStamps, DeployActionResult, DeployManager, DeployStatus};
@@ -171,6 +173,23 @@ fn save_new_session_defaults(
         *guard = cfg;
     }
     Ok(defaults)
+}
+
+/// Save only the agent model settings (Settings → Agents), leaving every other setting as
+/// it is on record. Returns what was stored.
+#[tauri::command]
+fn save_agent_settings(
+    state: State<'_, AppState>,
+    settings: AgentSettings,
+) -> Result<AgentSettings, String> {
+    let mut cfg = state.snapshot_config()?;
+    let settings = settings.normalized();
+    cfg.agent_settings = settings.clone();
+    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.config.write() {
+        *guard = cfg;
+    }
+    Ok(settings)
 }
 
 /// Read the local session state file (see `local_state.rs`). Never fails: a missing or
@@ -769,6 +788,7 @@ pub fn run() {
             save_ui_preferences,
             open_config_folder,
             save_new_session_defaults,
+            save_agent_settings,
             load_local_session_state,
             save_local_session_state,
             remove_project,
@@ -818,6 +838,9 @@ pub fn run() {
             provider_auth::set_provider_api_key,
             provider_auth::open_external_url,
             session_metrics::get_session_metrics,
+            agent_models::get_agent_fallback_chain,
+            agent_models::set_agent_fallback_chain,
+            agent_models::get_session_model_events,
             switcher_settings::get_account_switcher_config,
             switcher_settings::validate_account_switcher_config,
             switcher_settings::save_account_switcher_config,
