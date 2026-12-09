@@ -356,6 +356,8 @@
   // summaries in `sessions` stay as the gateway sent them; the title to show is resolved in
   // `sessionsWithLiveStatus`.
   let localTitles = $state<Record<string, LocalTitle>>({});
+  /** When Iris created a session, so a session list requested before that cannot drop it. */
+  const createdHereAtMs = new Map<string, number>();
   /** Sessions whose first message was already read to name them; never read twice. */
   const titleBackfillTried = new Set<string>();
   /** Sessions named from their stored first message per list load. */
@@ -824,7 +826,7 @@
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
       const previous = new Map(sessions.map((s) => [sessionKey(s), s]));
-      sessions = sessRes.sessions.map((fresh) => {
+      const listed = sessRes.sessions.map((fresh) => {
         const key = sessionKey(fresh);
         const existing = previous.get(key);
         const run = activeRuns[key];
@@ -838,6 +840,17 @@
           ? { ...merged, title: existing.title, titleSource: existing.titleSource }
           : merged;
       });
+      // A session created while the list was on its way is not in it yet, and must not
+      // vanish from under the user who just sent its first message.
+      const listedKeys = new Set(listed.map(sessionKey));
+      const createdMeanwhile = sessions.filter((s) => {
+        const key = sessionKey(s);
+        return !listedKeys.has(key) && (createdHereAtMs.get(key) ?? 0) >= requestedAtMs;
+      });
+      for (const [key, atMs] of createdHereAtMs) {
+        if (atMs < requestedAtMs) createdHereAtMs.delete(key);
+      }
+      sessions = [...createdMeanwhile, ...listed];
       for (const s of sessions) {
         const key = sessionKey(s);
         if (localTitles[key]) {
@@ -1364,6 +1377,7 @@
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+      createdHereAtMs.delete(key);
       titleSync.forget(key);
       setLocalTitle(key, null);
       if (selectedSessionKey === key) {
@@ -1622,6 +1636,7 @@
     forgetPending(oldKey);
     if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
+    createdHereAtMs.set(newKey, Date.now());
     sessions = [real, ...sessions];
     if (wasSelected) selectedSessionKey = newKey;
 
