@@ -412,6 +412,11 @@
       fallbackSyncByAgent.set(agentId, { signature, status: 'unmanaged' });
       return;
     }
+    // Not checked against the host's models yet: nothing would be written, so nothing is asked.
+    if (local.unverified) {
+      fallbackSyncByAgent.set(agentId, { signature, status: 'unverified' });
+      return;
+    }
     const result = await syncAgentFallback({ settings: agentSettings, agent, options });
     fallbackSyncByAgent.set(agentId, { signature, status: result.status });
   }

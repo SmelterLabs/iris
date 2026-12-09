@@ -392,6 +392,58 @@ describe('agent settings: the fallback model', () => {
     expect(backend.setAgentFallback).toHaveBeenCalledWith('agent-alpha', { none: true });
     expect(text(trigger(alphaFallback))).toContain('No fallback');
     expect(alphaFallback.querySelector('[data-model-picker-note]')).toBeNull();
+    // The line under the row is about having no fallback, not about a stored model.
+    expect(alphaFallback.querySelector('[data-fallback-sync="stored"]')).toBeNull();
+    expect(text(alphaFallback.querySelector('[data-fallback-sync="cleared"]'))).toBe(
+      'The gateway has no fallback for this agent.',
+    );
+  });
+
+  it('does not offer a switch for an agent set to no fallback on a gateway without the plugin', async () => {
+    const off = withAgentChoice(
+      withGlobalChoice(EMPTY_AGENT_SETTINGS, 'fallback', BETA_ONE),
+      BETA,
+      'fallback',
+      { none: true },
+    );
+    renderSection({ settings: off });
+    await settle();
+    const line = text(row(card('agent-beta'), 'fallback').querySelector('[data-fallback-sync="no-bridge"]'));
+    expect(line).toContain('Iris offers no fallback for this agent.');
+    expect(line).not.toContain('offers this model');
+    expect(backend.setAgentFallback).not.toHaveBeenCalledWith('agent-beta', expect.anything());
+  });
+
+  it('reports a failed first read of the gateway fallback and still syncs later changes', async () => {
+    backend.getAgentFallback.mockImplementationOnce(async () => {
+      throw new Error('gateway returned HTTP 502');
+    });
+    renderSection({ agents: [ALPHA], hosts: [HOSTS[0]] });
+    await settle();
+    const alphaFallback = row(card('agent-alpha'), 'fallback');
+    expect(text(alphaFallback.querySelector('[data-fallback-sync="failed"]'))).toContain('HTTP 502');
+
+    await pick(alphaFallback, 'Provider Beta', 'Beta Two');
+    expect(backend.setAgentFallback).toHaveBeenCalledWith('agent-alpha', BETA_TWO);
+    expect(alphaFallback.querySelector('[data-fallback-sync="stored"]')).not.toBeNull();
+  });
+
+  it('keeps the result of the latest change when an older write answers late', async () => {
+    renderSection({ agents: [ALPHA], hosts: [HOSTS[0]] });
+    await settle();
+    const alphaFallback = row(card('agent-alpha'), 'fallback');
+    let releaseFirst: (value: AgentFallbackState) => void = () => {};
+    backend.setAgentFallback.mockImplementationOnce(
+      () => new Promise<AgentFallbackState>((resolve) => (releaseFirst = resolve)),
+    );
+    await pick(alphaFallback, 'Provider Beta', 'Beta Two');
+    await pick(alphaFallback, 'Provider Beta', 'Beta One');
+    expect(alphaFallback.querySelector('[data-fallback-sync="stored"]')).not.toBeNull();
+
+    releaseFirst(NO_BRIDGE);
+    await settle();
+    expect(alphaFallback.querySelector('[data-fallback-sync="stored"]')).not.toBeNull();
+    expect(alphaFallback.querySelector('[data-fallback-sync="no-bridge"]')).toBeNull();
   });
 
   it('hints that a fallback equal to the default model has no effect', async () => {

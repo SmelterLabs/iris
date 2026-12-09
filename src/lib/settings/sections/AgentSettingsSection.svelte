@@ -86,15 +86,21 @@
     return `${agent.name}${agent.profile ? ` (/p/${agent.profile})` : ' (root)'}`;
   }
 
+  /** Counts syncs per agent, so the answer to an older change never replaces a newer one. */
+  const syncSerial = new Map<string, number>();
+
   async function syncAgent(agent: AgentConfig, next: AgentSettings = settings) {
-    const gateway = fallbackByAgent[agent.id];
-    if (!gateway) return;
+    if (loadByAgent[agent.id] !== 'ok') return;
+    const serial = (syncSerial.get(agent.id) ?? 0) + 1;
+    syncSerial.set(agent.id, serial);
     const result = await syncAgentFallback({
       settings: next,
       agent,
       options: optionsByAgent[agent.id] ?? null,
-      gateway,
+      // Read by the sync itself when the first read of it failed.
+      gateway: fallbackByAgent[agent.id] ?? null,
     });
+    if (syncSerial.get(agent.id) !== serial) return;
     syncByAgent = { ...syncByAgent, [agent.id]: result };
     if (result.gateway) fallbackByAgent = { ...fallbackByAgent, [agent.id]: result.gateway };
   }
@@ -120,6 +126,15 @@
     if (fallback.status === 'fulfilled') {
       fallbackByAgent = { ...fallbackByAgent, [agent.id]: fallback.value };
       await syncAgent(agent);
+    } else {
+      // The models were read but the gateway's fallback was not: say so, with a way to retry.
+      const reason =
+        fallback.reason instanceof Error ? fallback.reason.message : String(fallback.reason);
+      syncSerial.set(agent.id, (syncSerial.get(agent.id) ?? 0) + 1);
+      syncByAgent = {
+        ...syncByAgent,
+        [agent.id]: { status: 'failed', gateway: null, error: reason },
+      };
     }
   }
 
@@ -440,6 +455,15 @@
                 <p class="w-full text-[11px] iris-dim" data-fallback-sync="read-only">
                   This gateway still has a fallback of its own, and its configuration cannot be changed from Iris.
                 </p>
+              {:else if view.resolved.explicitNone && (sync?.status === 'applied' || sync?.status === 'in-sync')}
+                <p class="w-full text-[11px] iris-dim" data-fallback-sync="cleared">
+                  The gateway has no fallback for this agent.
+                </p>
+              {:else if view.resolved.explicitNone && sync?.status === 'no-bridge'}
+                <p class="w-full text-[11px] iris-dim" data-fallback-sync="no-bridge">
+                  Iris offers no fallback for this agent. A fallback configured on the gateway
+                  itself still applies: changing it needs the iris-gateway-bridge plugin.
+                </p>
               {:else if sync?.status === 'applied' || sync?.status === 'in-sync'}
                 <p class="w-full text-[11px] iris-dim" data-fallback-sync="stored">
                   Stored on the gateway, which switches to it by itself during a turn.
@@ -456,7 +480,7 @@
                 </p>
               {:else if sync?.status === 'failed'}
                 <p class="flex w-full flex-wrap items-center gap-1.5 text-[11px] iris-dim" data-fallback-sync="failed">
-                  <span>Could not be stored on the gateway: {sync.error}</span>
+                  <span>The gateway's fallback setting could not be read or changed: {sync.error}</span>
                   <button type="button" class="iris-control px-2 py-0.5 text-[11px]" onclick={() => void syncAgent(agent)}>
                     Try again
                   </button>
