@@ -31,8 +31,12 @@ export type { ActivityDetailMode };
 // Tunables
 // ---------------------------------------------------------------------------------------
 
-/** Height of the activity stream of a running turn before it becomes a rolling window. */
-export const ACTIVITY_WINDOW_HEIGHT_PX = 380;
+/**
+ * Rows an open activity stream shows before it becomes a window with its own scroll. A
+ * row is the height of one line at the current chat text size, so the cap follows the
+ * text size. Applies to running, finished and reopened streams alike.
+ */
+export const ACTIVITY_WINDOW_ROWS = 10;
 
 /** Lines of a running stream kept in the DOM; older ones are loaded on request. */
 export const ACTIVITY_LIVE_RENDER_LIMIT = 150;

@@ -46,6 +46,7 @@
     SkillInfo,
   } from '../types';
   import ActivityStream from './ActivityStream.svelte';
+  import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
   import ModelPicker from './ModelPicker.svelte';
@@ -341,8 +342,11 @@
 
   function handleTranscriptScroll() {
     if (!transcriptEl) return;
-    const gap = transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight;
-    pinnedToBottom = gap < 96;
+    pinnedToBottom = isNearScrollEnd(
+      transcriptEl.scrollHeight,
+      transcriptEl.scrollTop,
+      transcriptEl.clientHeight,
+    );
   }
 
   async function handleTranscriptClick(e: MouseEvent) {
