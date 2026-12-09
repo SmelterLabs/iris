@@ -357,3 +357,10 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         provider_auth.install_routes(getattr(api_server, "APIServerAdapter", None))
     except Exception as exc:
         logger.warning("iris-gateway-bridge: provider auth routes unavailable: %s", exc)
+    try:
+        # Folder listing for the Iris folder browser (see folders.py); degrades on its own too.
+        from . import folders
+
+        folders.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: folder routes unavailable: %s", exc)

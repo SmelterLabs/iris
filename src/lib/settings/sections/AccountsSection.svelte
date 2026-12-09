@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import FolderChooser from '../../components/FolderChooser.svelte';
   import {
     accountLabel,
     emptySwitcherConfig,
@@ -177,19 +178,16 @@
     </div>
 
     <div class="space-y-1">
-      <label for="accounts-dir" class="text-[11px] font-medium iris-muted">Switcher folder</label>
-      <input
-        id="accounts-dir"
-        type="text"
-        spellcheck="false"
-        autocomplete="off"
-        placeholder="Folder that contains the account switcher"
-        class="iris-input w-full px-2.5 py-2 font-mono text-xs disabled:opacity-50"
-        value={draft.dashboardDir}
+      <label for="accounts-dir-choose" class="text-[11px] font-medium iris-muted">Switcher folder</label>
+      <FolderChooser
+        host={null}
+        path={draft.dashboardDir}
+        idPrefix="accounts-dir"
+        emptyText="Folder that contains the account switcher"
+        pickerTitle="Choose the account switcher folder"
+        showStatus={false}
         disabled={saving || sw.busy}
-        aria-invalid={fieldIssues.dashboardDir ? 'true' : undefined}
-        aria-describedby={fieldIssues.dashboardDir ? 'accounts-dir-issue' : undefined}
-        onchange={(e) => void commit({ ...draft, dashboardDir: e.currentTarget.value })}
+        onChange={(folder) => void commit({ ...draft, dashboardDir: folder })}
       />
       {#if fieldIssues.dashboardDir}
         <p id="accounts-dir-issue" class="text-[11px] iris-tint-err rounded px-2 py-1">

@@ -97,10 +97,6 @@ export async function saveNewSessionDefaults(
   return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
 }
 
-export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {
-  return invoke<ProjectConfig[]>('add_project', { name, path });
-}
-
 export async function removeProject(projectId: string): Promise<ProjectConfig[]> {
   return invoke<ProjectConfig[]>('remove_project', { projectId });
 }
