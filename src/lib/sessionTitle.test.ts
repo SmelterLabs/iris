@@ -149,6 +149,13 @@ describe('deriveProvisionalTitle', () => {
     );
   });
 
+  it('does not count attachments without a name', () => {
+    expect(deriveProvisionalTitle('', [file('  '), file('a.txt'), file('')])).toBe('a.txt');
+    expect(deriveProvisionalTitle('', [file(''), file('a.txt'), file('b.txt')])).toBe(
+      'a.txt +1 more',
+    );
+  });
+
   it('prefers the typed text over the attachment name', () => {
     expect(deriveProvisionalTitle('Summarise this', [file('notes.md')])).toBe('Summarise this');
   });

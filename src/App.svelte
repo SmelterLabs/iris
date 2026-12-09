@@ -433,7 +433,8 @@
           messages?: PersistedMessage[];
         };
         const found = titleFromStoredMessages(res?.data ?? res?.messages ?? []);
-        if (found && !localTitles[key]) {
+        // The session may have been deleted while its messages were on their way.
+        if (found && !localTitles[key] && gatewaySummary(s)) {
           setLocalTitle(key, { title: found.title, source: 'provisional', basis: found.basis });
         }
       } catch {
@@ -1322,8 +1323,9 @@
       return;
     }
     try {
+      const requestedAtMs = Date.now();
       const updated = await patchSession(s.agentId, s.id, { pinned: !s.pinned });
-      replaceSession(updated);
+      titleSync.applyFresh(updated, requestedAtMs);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     }
@@ -1373,8 +1375,9 @@
     actionError = null;
     if (s.localOnly) return;
     try {
+      const requestedAtMs = Date.now();
       const updated = await patchSession(s.agentId, s.id, { archived: !s.archived });
-      replaceSession(updated);
+      titleSync.applyFresh(updated, requestedAtMs);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     }
@@ -1667,8 +1670,11 @@
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
+      // Through the title sync, so the answer cannot take back the message just counted or a
+      // rename made meanwhile.
+      const pinRequestedAtMs = Date.now();
       void patchSession(real.agentId, real.id, { pinned: true })
-        .then(replaceSession)
+        .then((updated) => titleSync.applyFresh(updated, pinRequestedAtMs))
         .catch(() => {
           // The pin can be set again from the sidebar.
         });

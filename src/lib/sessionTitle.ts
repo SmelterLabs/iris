@@ -89,9 +89,10 @@ export function truncateTitle(text: string, max: number = PROVISIONAL_TITLE_MAX)
 }
 
 function attachmentTitle(names: readonly string[]): string | null {
-  const first = names.map((n) => n.trim()).find((n) => n.length > 0);
+  const valid = names.map((n) => n.trim()).filter((n) => n.length > 0);
+  const first = valid[0];
   if (!first) return null;
-  const others = names.length - 1;
+  const others = valid.length - 1;
   const suffix = others > 0 ? ` +${others} more` : '';
   return `${truncateTitle(first, PROVISIONAL_TITLE_MAX - suffix.length)}${suffix}`;
 }
