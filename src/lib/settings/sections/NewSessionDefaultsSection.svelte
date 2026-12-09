@@ -22,7 +22,7 @@
   } from '../../types';
 
   /**
-   * What the new-session dialog opens with, and the favorite models list.
+   * What a new session starts with, and the favorite models list.
    * Each change is applied and saved at once through `onUiChange`.
    */
   interface Props {
@@ -152,8 +152,8 @@
   <div class="min-w-[12rem] flex-1">
     <label for="settings-default-agent" class="text-[13px] font-medium iris-ink">Default agent</label>
     <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The agent pre-selected in the new session dialog. Starting a session from a sidebar
-      group or from inside a chat still uses that group's or chat's agent.
+      The agent a new session starts on. Starting a session from a sidebar group or from
+      inside a chat still uses that group's or chat's agent.
     </p>
   </div>
   <select
@@ -203,9 +203,8 @@
       Default project
     </label>
     <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The project folder pre-selected in the new session dialog. Automatic uses the project
-      of the session in view when it belongs to the same agent, otherwise the agent's default
-      project.
+      The project folder a new session starts in. Automatic uses the project of the session
+      in view when it belongs to the same agent, otherwise the agent's default project.
     </p>
   </div>
   <select
@@ -234,8 +233,8 @@
   <div class="min-w-[12rem] flex-1">
     <label for="settings-default-model" class="text-[13px] font-medium iris-ink">Default model</label>
     <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The starting model pre-selected in the new session dialog. When the chosen agent's
-      gateway does not offer it, the session starts on the agent's own default.
+      The model a new session starts on. When the session's agent does not offer it, the
+      session starts on the agent's own default.
     </p>
   </div>
   <!-- The shared picker, listing the models of the agent new sessions would start on -->

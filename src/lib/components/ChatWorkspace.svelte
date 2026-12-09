@@ -34,12 +34,16 @@
     type LiveStatus,
     type Turn,
   } from '../transcript';
+  import { describeSessionFolder, type FolderChoice } from '../sessionSetup';
   import type {
     ActiveRunState,
     ActivityDetailMode,
+    AgentConfig,
     ChatAttachment,
     FavoriteModel,
+    HostConfig,
     ModelOptionsResponse,
+    ProjectConfig,
     PersistedMessage,
     RunUsage,
     SessionSummary,
@@ -50,6 +54,8 @@
   import ApprovalCard from './ApprovalCard.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
   import ModelPicker from './ModelPicker.svelte';
+  import SessionAgentControl from './SessionAgentControl.svelte';
+  import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
 
   interface Props {
@@ -66,6 +72,22 @@
     loadingSkills: boolean;
     modelOptions: ModelOptionsResponse | null;
     loadingModelOptions: boolean;
+    /** The roster the agent and folder controls beside the composer choose from. */
+    hosts: HostConfig[];
+    agents: AgentConfig[];
+    projects: ProjectConfig[];
+    /** Folders of recent sessions on this session's host, offered by the folder control. */
+    recentFolders?: FolderChoice[];
+    /** A new session whose folder was not chosen and follows its agent's default. */
+    folderAuto?: boolean;
+    /** True when this session was just opened as a new one: the cursor goes to the composer. */
+    focusComposer?: boolean;
+    /** Called once the composer took the cursor, so the request is not repeated. */
+    onComposerFocused?: () => void;
+    /** Change the agent of a session that has not sent its first message. */
+    onSelectAgent: (agentId: string) => void;
+    /** Change the folder of such a session; `null` hands it back to the agent's default. */
+    onSelectFolder: (path: string | null) => void;
     onDraftChange: (text: string) => void;
     onAttachmentsChange: (items: ChatAttachment[]) => void;
     onSend: (text: string, attachments: ChatAttachment[]) => Promise<void>;
@@ -73,11 +95,10 @@
     onStop: () => Promise<void>;
     onApprove: (choice: string) => Promise<void>;
     onDismissRun: () => void;
-    onSelectModel: (selection: {
-      provider: string;
-      model: string;
-      reasoningEffort?: string;
-    }) => Promise<void>;
+    /** `null` (a new session only) means the agent's own default model. */
+    onSelectModel: (
+      selection: { provider: string; model: string; reasoningEffort?: string } | null,
+    ) => Promise<void>;
     onRefreshModels: () => void;
     favoriteModels: FavoriteModel[];
     onToggleFavoriteModel: (fav: FavoriteModel) => Promise<void>;
@@ -100,6 +121,15 @@
     loadingSkills,
     modelOptions,
     loadingModelOptions,
+    hosts,
+    agents,
+    projects,
+    recentFolders = [],
+    folderAuto = false,
+    focusComposer = false,
+    onComposerFocused,
+    onSelectAgent,
+    onSelectFolder,
     onDraftChange,
     onAttachmentsChange,
     onSend,
@@ -153,6 +183,21 @@
     return modelAccessibleName(model, { provider: activeRun?.servedProvider ?? session.provider });
   });
   const needsAutoFork = $derived(!isWritableApiSession(session));
+
+  // Agent and folder can be chosen until the session exists on a gateway.
+  const setupEditable = $derived(Boolean(session.localOnly) && !sending);
+  const sessionAgent = $derived(agents.find((a) => a.id === session.agentId) ?? null);
+  const sessionHost = $derived(hosts.find((h) => h.id === session.hostId) ?? null);
+  const folderView = $derived(describeSessionFolder(session, { folderAuto }));
+
+  // Opening a new session puts the cursor in the composer.
+  $effect(() => {
+    if (!focusComposer) return;
+    void tick().then(() => {
+      textareaEl?.focus();
+      onComposerFocused?.();
+    });
+  });
   const projectBadge = $derived(getProjectBadgeInfo(session));
 
   const slashQuery = $derived(extractSlashQuery(draft));
@@ -586,8 +631,8 @@
   }
 
   async function handleModelSelection(selection: ModelPickerSelection | null) {
-    // A session always has a model, so its picker offers no "no selection" row.
-    if (!selection) return;
+    // Only a new session offers the "agent default" row; an existing one always has a model.
+    if (!selection && !session.localOnly) return;
     savingModel = true;
     modelError = null;
     try {
@@ -609,6 +654,14 @@
       modelError = `Could not save favorites: ${reason}`;
     }
   }
+
+  // The agent and folder controls take the look of the model picker's trigger beside them.
+  const SETUP_TRIGGER_CLASS =
+    'iris-control inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px]';
+  const SETUP_TRIGGER_OPEN_CLASS =
+    'iris-control-active inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px]';
+  const SETUP_FIXED_CLASS =
+    'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted';
 
   function handleComposerKeydown(e: KeyboardEvent) {
     if (showSlashPalette && slashItems.length > 0) {
@@ -1051,6 +1104,37 @@
             >
               + Attach
             </button>
+            <!-- Agent, folder and model read as one set. Agent and folder can be changed
+                 until the first message is sent; after that they are shown as fixed. -->
+            <SessionAgentControl
+              {hosts}
+              {agents}
+              agentId={session.agentId}
+              agentName={session.agentName}
+              agentColor={session.agentColor}
+              editable={setupEditable}
+              triggerClass={SETUP_TRIGGER_CLASS}
+              triggerOpenClass={SETUP_TRIGGER_OPEN_CLASS}
+              fixedClass={SETUP_FIXED_CLASS}
+              focusOnClose={() => textareaEl}
+              onSelect={onSelectAgent}
+            />
+            <SessionFolderControl
+              view={folderView}
+              cwd={session.cwd}
+              {folderAuto}
+              editable={setupEditable}
+              host={sessionHost}
+              agentName={session.agentName}
+              agentDefault={sessionAgent?.defaultProject?.trim() || null}
+              {projects}
+              {recentFolders}
+              triggerClass={SETUP_TRIGGER_CLASS}
+              triggerOpenClass={SETUP_TRIGGER_OPEN_CLASS}
+              fixedClass={SETUP_FIXED_CLASS}
+              focusOnClose={() => textareaEl}
+              onSelect={onSelectFolder}
+            />
             <!-- Per-session model picker; the popover opens upward from its trigger -->
             <ModelPicker
               bind:open={modelPickerOpen}
@@ -1058,6 +1142,14 @@
               activeLabel="active"
               showReasoning
               prefer="above"
+              defaultOption={session.localOnly
+                ? {
+                    label: 'Agent default',
+                    hint: 'Start on the model the agent is configured to use.',
+                    model: modelOptions?.model ?? null,
+                    provider: modelOptions?.provider ?? null,
+                  }
+                : null}
               currentModel={activeRun?.servedModel ?? session.model}
               currentProvider={activeRun?.servedProvider ?? session.provider}
               options={modelOptions}
@@ -1070,7 +1162,9 @@
               showProvider={false}
               triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
               triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
-              triggerAriaLabel="Session model: {composerModelName}. Change model"
+              triggerAriaLabel="Session model: {session.localOnly && !session.model
+                ? 'agent default'
+                : composerModelName}. Change model"
               triggerTitle="Change model or reasoning effort for this session (/model)"
               focusOnClose={() => textareaEl}
               onClose={() => (modelError = null)}
