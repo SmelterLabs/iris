@@ -12,6 +12,10 @@ updates:
       interval: monthly
     cooldown:
       default-days: 7
+    # TypeScript 7 is not supported by svelte-check yet; take it once svelte-check allows it.
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-and-patch:
         patterns: ["*"]
