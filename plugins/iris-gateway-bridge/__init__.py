@@ -364,3 +364,10 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         folders.install_routes(getattr(api_server, "APIServerAdapter", None))
     except Exception as exc:
         logger.warning("iris-gateway-bridge: folder routes unavailable: %s", exc)
+    try:
+        # Context, token and prompt-cache figures per session (see session_metrics.py).
+        from . import session_metrics
+
+        session_metrics.install(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: session metrics unavailable: %s", exc)

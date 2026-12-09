@@ -7,6 +7,13 @@ import type {
   RunStreamPayload,
   RunUsage,
 } from './types';
+import {
+  advanceRunTiming,
+  createRunTiming,
+  endRunTimingWithoutStream,
+  eventTimeMs,
+  type TimingSignal,
+} from './turnTiming';
 
 export const TERMINAL_RUN_STATUSES = new Set<ActiveRunStatus>([
   'completed',
@@ -52,6 +59,7 @@ export function createInitialRunState(params: {
     reconnectAttempts: 0,
     startedAt: now,
     updatedAt: now,
+    timing: createRunTiming(now),
   };
 }
 
@@ -195,6 +203,27 @@ export function appendRunSteer(run: ActiveRunState, text: string): ActiveRunStat
   };
 }
 
+const PAUSE_EVENTS = new Set(['tool.started', 'subagent.start', 'approval.request']);
+const END_EVENTS = new Set(['run.completed', 'run.cancelled', 'run.failed', 'run.interrupted']);
+
+/** Characters of answer or reasoning text an event streamed; 0 for every other event. */
+function streamedTextLength(eventName: string, data: Record<string, unknown>): number {
+  if (eventName === 'message.delta' || eventName === 'assistant.delta') {
+    return typeof data.delta === 'string' ? data.delta.length : 0;
+  }
+  if (eventName === 'reasoning.available') {
+    return (asString(data.text) ?? asString(data.delta) ?? '').length;
+  }
+  return 0;
+}
+
+/** What an event means for the run's generation timing (see `turnTiming.ts`). */
+function timingSignal(eventName: string, data: Record<string, unknown>): TimingSignal {
+  if (END_EVENTS.has(eventName)) return 'end';
+  if (PAUSE_EVENTS.has(eventName)) return 'pause';
+  return streamedTextLength(eventName, data) > 0 ? 'token' : 'other';
+}
+
 /**
  * Pure reducer applying one `iris://run-event` payload from the Rust SSE client
  * onto an `ActiveRunState`. Handles deduplication via `seq`, streaming deltas,
@@ -240,6 +269,13 @@ export function applyRunStreamPayload(
     lastSeq: seq ?? prev.lastSeq,
     reconnectAttempts: 0,
     updatedAt: nowMs,
+    timing: advanceRunTiming(
+      prev.timing,
+      timingSignal(eventName, data),
+      eventTimeMs(data, nowMs),
+      streamedTextLength(eventName, data),
+      nowMs,
+    ),
   };
 
   switch (eventName) {
@@ -483,6 +519,12 @@ export function applyPolledRunStatus(
     ...prev,
     status,
     updatedAt: nowMs,
+    // The stream did not deliver the end of this run, so its last stretch is closed where
+    // the stream stopped.
+    timing:
+      isRunTerminal(status) && !isRunTerminal(prev.status)
+        ? endRunTimingWithoutStream(prev.timing)
+        : prev.timing,
   };
 
   if (typeof polled.output === 'string' && polled.output.length > 0) {

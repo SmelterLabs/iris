@@ -27,6 +27,24 @@ The plugin also adds routes under `/api/iris/providers` (and `/p/<profile>/api/i
 - A key can only be written to the variable Hermes's provider registry names for that provider.
 - Sign-ins that Hermes marks as terminal-only are refused; Iris shows the command to run instead.
 
+## Session Metrics Route
+
+`GET /api/iris/sessions/{id}/metrics` (and `/p/<profile>/api/iris/sessions/{id}/metrics`) feeds the context and prompt-cache items of Iris's status bar. The stock API server reports only a turn's token totals, when the turn ends; this route adds the figures Hermes already keeps on the agent that ran the turn:
+
+| Field | Meaning |
+|---|---|
+| `context` | `used` (size of the last prompt), `max` (the model's context length), `estimated`, `compressions`. `null` until a turn has run since the gateway started. |
+| `cache.warm_until` | When the session's prompt cache goes cold, from Hermes's own prompt-cache clock (epoch seconds). `0` means the next request certainly rewrites the prompt. `null` means unknown: no cache was used, or the route publishes no lifetime. |
+| `cache.tier`, `cache.confidence`, `cache.reason` | The lifetime the clock used and how sure it is. |
+| `tokens` | Input, prompt, output, cache read, cache write, reasoning and total tokens, and the number of model calls. |
+| `source` | `live` (a turn is running), `last_turn` (the last finished turn), `stored` (after a gateway restart: totals and the saved cache clock from the session store, no context size) or `none`. |
+| `now` | The gateway's clock, so a client on another machine can turn `warm_until` into time left. |
+
+- The route requires the gateway's API key, checked by the gateway's own code, and refuses to answer if that check is missing.
+- Reading never changes a session and never calls a model. The plugin wraps the adapter's agent factory to remember, per session, the agent that is running (by weak reference) and one small snapshot when its turn ends. At most 256 snapshots are kept in memory.
+- Every figure comes from Hermes's own helpers. If one is missing in your Hermes version, that part of the answer is `null` and the rest keeps working. Nothing is estimated and nothing defaults to zero.
+- The answer contains numbers and short labels only: no prompt text, credential or endpoint address.
+
 ## Folder Listing Route
 
 `GET /api/iris/fs/dirs` (and `/p/<profile>/api/iris/fs/dirs`) lets Iris offer a folder browser for a gateway on another computer, whose disk Iris cannot see.
@@ -44,7 +62,7 @@ The answer names the folder, its parent, the path separator, the home folder, th
 - Read-only: nothing is created, changed or deleted.
 - Only absolute paths are accepted. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
 
-Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, and a project folder on another computer is typed instead of browsed.
+Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second.
 
 ## Installation
 

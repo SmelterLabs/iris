@@ -18,6 +18,7 @@ import type {
   ProviderAuthSnapshot,
   RunStreamPayload,
   SessionListQuery,
+  SessionMetrics,
   SessionSummary,
   SkillInfo,
   SwitchAccepted,
@@ -311,6 +312,9 @@ export async function getDeployStatus(): Promise<DeployStatus> {
       runningBuildSha: 'preview',
       runningBuildDate: '',
       repoHeadSha: null,
+      repoHeadVersion: null,
+      commitsBehind: null,
+      runningExeModifiedSecs: null,
       isDevMode: true,
       repoAvailable: false,
       appStale: false,
@@ -358,6 +362,17 @@ export async function dismissDeployError(): Promise<void> {
 /** Sign-in status per provider. `bridgeAvailable: false` when the gateway lacks the bridge plugin. */
 export async function getProviderAuth(agentId: string): Promise<ProviderAuthSnapshot> {
   return invoke<ProviderAuthSnapshot>('get_provider_auth', { agentId });
+}
+
+/**
+ * Context, token and prompt-cache figures for one session, from the optional gateway bridge
+ * plugin. `bridgeAvailable: false` when the gateway lacks it.
+ */
+export async function getSessionMetrics(
+  agentId: string,
+  sessionId: string,
+): Promise<SessionMetrics> {
+  return invoke<SessionMetrics>('get_session_metrics', { agentId, sessionId });
 }
 
 /** Model catalog with every provider re-probed by the gateway; slower than `getModelOptions`. */
