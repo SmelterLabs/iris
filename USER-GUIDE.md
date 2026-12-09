@@ -180,6 +180,8 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all**, **Reset project order** (when you have reordered projects) and **Refresh all hosts**.
 
+**Offline agents.** When an agent's sessions could not be loaded, a banner above the list names it, for example **1 offline (Alpha)**; the sessions of the other agents stay usable. Click **Retry** to try again: the button shows a spinner and **Retrying…** and cannot be clicked again until the attempt is over. The banner disappears when every agent answers; otherwise the button returns to **Retry**. With the system setting for reduced motion switched on, the spinner is a still dot.
+
 **Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
 
 **Status symbols.** The symbol in front of a title says what the session is doing. Its color belongs to the state, never to the agent; the agent keeps its own color on the second line. Hover a row to read the state in words.
