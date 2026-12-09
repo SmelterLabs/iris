@@ -1,6 +1,7 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -156,6 +157,11 @@ pub struct UiPreferences {
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_session_defaults: Option<NewSessionDefaults>,
+    /// Folder the folder chooser last picked from, per host id, so it opens there next time.
+    /// Saved through its own command; `None` in a `save_ui_preferences` payload means
+    /// "not sent" and the saved value is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_start_dirs: Option<BTreeMap<String, String>>,
     /// `ui` keys this build does not know (written by a newer or differently built
     /// Iris). They are kept and written back so a save never deletes them.
     #[serde(flatten)]
@@ -168,6 +174,9 @@ impl UiPreferences {
     pub fn carrying_over(mut self, previous: &UiPreferences) -> Self {
         if self.new_session_defaults.is_none() {
             self.new_session_defaults = previous.new_session_defaults.clone();
+        }
+        if self.folder_start_dirs.is_none() {
+            self.folder_start_dirs = previous.folder_start_dirs.clone();
         }
         for (key, value) in &previous.extra {
             if !self.extra.contains_key(key) {
@@ -212,6 +221,7 @@ impl Default for UiPreferences {
             sidebar_text_size: default_text_size(),
             status_bar_visible: true,
             new_session_defaults: None,
+            folder_start_dirs: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -583,6 +593,10 @@ mod tests {
             agent_id: Some("agent-alpha".to_string()),
             ..NewSessionDefaults::default()
         });
+        saved.folder_start_dirs = Some(BTreeMap::from([(
+            "host-local".to_string(),
+            "/workspace".to_string(),
+        )]));
 
         let incoming = UiPreferences {
             density: "compact".to_string(),
@@ -591,6 +605,7 @@ mod tests {
         let merged = incoming.carrying_over(&saved);
         assert_eq!(merged.density, "compact");
         assert_eq!(merged.new_session_defaults, saved.new_session_defaults);
+        assert_eq!(merged.folder_start_dirs, saved.folder_start_dirs);
 
         let explicit = UiPreferences {
             new_session_defaults: Some(NewSessionDefaults::default()),

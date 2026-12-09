@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import FolderChooser from '../../components/FolderChooser.svelte';
   import { getHostsHealth } from '../../ipc';
   import type { HostHealthStatus } from '../../types';
   import WorkspaceField from '../WorkspaceField.svelte';
@@ -387,16 +388,16 @@
       </p>
       <WorkspaceField
         label="Hermes home (optional)"
-        forId="{idPrefix}-home"
+        forId="{idPrefix}-home-choose"
         hint="The Hermes data folder. Iris reads session folders from it and installs its gateway plugin there."
       >
-        <input
-          id="{idPrefix}-home"
-          type="text"
-          spellcheck="false"
-          class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
-          placeholder="Default: .hermes in your home folder"
-          bind:value={form.hermesHome}
+        <FolderChooser
+          host={null}
+          bind:path={form.hermesHome}
+          idPrefix="{idPrefix}-home"
+          emptyText="Default: .hermes in your home folder"
+          pickerTitle="Choose the Hermes home folder"
+          clearable
         />
       </WorkspaceField>
       <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">

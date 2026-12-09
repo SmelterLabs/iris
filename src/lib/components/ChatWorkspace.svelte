@@ -181,6 +181,13 @@
     const sid = session.id;
     const _ver = historyVersion;
     const _manual = manualRefreshTick;
+    // A new session that has not been created on the gateway yet has no history to load.
+    if (session.localOnly) {
+      messages = [];
+      loadingHistory = false;
+      historyError = null;
+      return;
+    }
     let cancelled = false;
     loadingHistory = true;
     historyError = null;
@@ -714,25 +721,27 @@
         </div>
       {/if}
 
-      <button
-        type="button"
-        class="iris-control px-2.5 py-1 text-scaled-[11px]"
-        disabled={loadingHistory}
-        onclick={() => {
-          manualRefreshTick += 1;
-        }}
-        title="Reload session transcript"
-      >
-        {loadingHistory ? 'Refreshing…' : 'Refresh'}
-      </button>
-      <button
-        type="button"
-        class="iris-control px-2.5 py-1 text-scaled-[11px]"
-        onclick={() => void onForkSession()}
-        title="Fork session (/fork)"
-      >
-        Fork
-      </button>
+      {#if !session.localOnly}
+        <button
+          type="button"
+          class="iris-control px-2.5 py-1 text-scaled-[11px]"
+          disabled={loadingHistory}
+          onclick={() => {
+            manualRefreshTick += 1;
+          }}
+          title="Reload session transcript"
+        >
+          {loadingHistory ? 'Refreshing…' : 'Refresh'}
+        </button>
+        <button
+          type="button"
+          class="iris-control px-2.5 py-1 text-scaled-[11px]"
+          onclick={() => void onForkSession()}
+          title="Fork session (/fork)"
+        >
+          Fork
+        </button>
+      {/if}
       <div class="text-right font-mono text-scaled-[10px] iris-dim">
         <div>{session.messageCount} msgs</div>
         <div>{formatRelativeTime(session.updatedAt)}</div>

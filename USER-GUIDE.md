@@ -19,7 +19,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
    pnpm install
    pnpm run tauri dev
    ```
-3. *(Optional, recommended for multi-project session grouping)* Install the bundled `plugins/iris-gateway-bridge` plugin into your Hermes home so sessions expose their project folder (`cwd`) and git branch over `:8642` and persist `cwd` on `POST /api/sessions`. See [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md).
+3. *(Optional, recommended for multi-project session grouping)* Install the bundled `plugins/iris-gateway-bridge` plugin into your Hermes home so sessions expose their project folder (`cwd`) and git branch over `:8642` and persist `cwd` on `POST /api/sessions`, and so Iris can browse folders on a host that is another computer. See [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md).
 
 ## Configuration
 
@@ -72,11 +72,37 @@ Every change applies at once and is saved to your config file. There is no Save 
 **Settings → Agents & projects** manages the agents Iris shows and the project folders sessions are grouped under.
 
 - **Agents:** an agent is one Hermes profile on one host. Set its name, color (one of the theme colors, or **Custom** for any color), host, optional profile (leave empty for the host's main profile), and optional default project. For a gateway on this computer, Iris suggests the profiles it finds in the Hermes home; for any host you can type the profile name. Two agents cannot use the same host and profile. Removing an agent only removes it from Iris: its sessions stay on the gateway and return if you add the agent again.
-- **Projects:** a project is a name for a folder. Type the folder path as it is on the gateway host, which may be another computer; leave the name empty to use the folder's own name. Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
+- **Projects:** a project is a name for a folder. Choose the folder with **Choose folder** (see [Adding a Project](#adding-a-project)); the name is filled in from the folder's own name and can be changed. Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
+
+### Adding a Project
+
+With the sidebar grouped by project, hover the **Projects** header and click **+** to open the **New project** dialog. (**Settings → Agents & projects → Add project** offers the same folder control.)
+
+1. **Choose folder.**
+   - *The folder is on this computer* (the host's gateway address is `127.0.0.1` or `localhost`): your system's own folder dialog opens. It starts in the folder you last picked from. Cancelling it changes nothing.
+   - *The folder is on another computer:* the system dialog cannot look there, so Iris opens its own folder browser for that host. Click a folder to open it, use the path at the top or the up arrow to go back, **Home** and the drive or root buttons to jump, **Show hidden folders** if you need one, and **Select this folder** when the folder you want is the one shown. Only folders are listed, never files.
+   - With more than one host, **Folder is on** chooses which host to look on. It only decides where Iris looks; the project itself is saved as a folder path.
+2. **Display name.** Filled in with the folder's name. Change it if you like; a name you typed is kept when you pick another folder.
+3. **Add project.** The button is available once the folder has been checked. The project appears in the sidebar at once, selected and scrolled into view, and is saved in your configuration. No restart is needed.
+
+What Iris tells you under the folder:
+
+- **Folder found**, with **Git repository, branch …** when the folder is a git work tree (or **Inside a git repository** for a folder below one), or **Not a git repository**.
+- **This folder does not exist**, **This is a file, not a folder**, or that access is denied. The project cannot be added until you choose another folder.
+- **This folder is already the project "…"**, with a **Go to …** button that closes the dialog and shows that project instead of adding it twice.
+- **Not checked** when Iris could not ask the host about the folder. The path is then saved exactly as you typed it.
+
+**Dragging a folder in.** Drag a folder from your file manager onto the Projects list, or onto the open dialog, to choose it. This works for hosts on this computer only, because a dragged folder is on this computer.
+
+**Enter path manually.** Under the folder there is always a collapsed **Enter path manually**. Type the full path (for example `/workspace/demo-app` or `C:\workspace\demo-app`) and press `Enter` or **Use path**. It is checked the same way as a chosen folder.
+
+**Hosts on another computer need the gateway plugin to be browsed.** The folder browser asks the host's gateway, which can only answer when the optional `iris-gateway-bridge` plugin is installed there (see [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md)). When it is not installed, or is an older version, Iris says so and shows a path field instead: type the folder's full path as it is on that computer. **Check again** retries after you install or update the plugin.
+
+The same **Choose folder** control is used wherever Iris needs a folder: an agent's default folder (**Another folder…**), another folder in the New Session dialog, the Hermes home of a host, and the account switcher folder.
 
 ### Project Folders, Inferred Badges & `Unassigned`
 
-- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open the New Session dialog pre-filled with that project's folder (or choose any project folder or custom path after clicking **+ New** / `Ctrl+N`). Changing the **Agent** in the dialog keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
+- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open the New Session dialog pre-filled with that project's folder (or choose any project, or another folder with **Choose folder**, after clicking **+ New** / `Ctrl+N`). Changing the **Agent** in the dialog keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
 - **Per-agent default folder (`defaultProject`):** Each agent can have a default project (**Settings → Agents & projects**), stored as the `defaultProject` folder path in `config.json`. When no project folder is selected or in view, Iris falls back to that agent's `defaultProject`.
 - **Gateways without `iris-gateway-bridge`:** Stock Hermes `:8642` does not echo or store `cwd` on `POST /api/sessions`. Iris remembers the folder you chose for each created session locally (in `session-folders.json` beside `config.json`) across refreshes and restarts, showing it with the dashed **inferred** tag until the gateway records a real folder. Installing `plugins/iris-gateway-bridge` is recommended so Hermes persists `cwd` directly in its own session store across devices.
 - **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
@@ -97,6 +123,18 @@ If a default points at a host, agent or project that has since been removed, or 
 
 **Favorite models** on the same page lists the models you starred in any model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. Every model picker shows favorites in this order, and stars you add or remove in a picker appear here.
 
+### Empty New Sessions
+
+A new session is only kept once it has content. Until you send its first message, a new session exists only in Iris: nothing is created on the gateway.
+
+- **Leaving an empty new session removes it.** If you open a new session, send nothing, and then select another session, start another new session, open Settings or Crons, or close Iris, the session disappears from the sidebar and is not restored at the next launch. There is no prompt and no notice.
+- **What counts as content:** a sent message, text in the composer, or a queued attachment. Text made only of spaces or line breaks does not count. Choosing the model, agent, project or a title does not count either.
+- **A draft keeps the session.** A new session with unsent text stays in the sidebar with the text intact, and is still there after a restart. If you delete the text again, the session is empty and is removed when you leave it.
+- **Attachments keep the session while Iris is open.** Queued attachments are not stored on disk, so a new session that holds only attachments is gone after a restart.
+- **Pinned sessions are never removed.** Pinning a new session keeps it, also across restarts.
+- **Until the first message,** a new session shows **0 msgs** and has no **Refresh**, **Fork** or **Archive**. If the first message cannot be sent, the text returns to the composer and nothing is left on the gateway.
+- **Empty sessions from earlier versions** (untitled, no messages, not pinned or archived) are removed once per agent when Iris starts. Iris first loads each session's message history and deletes it only if that history is confirmed empty; if the host cannot be reached, the session is left alone and checked again at the next launch. Only the 100 most recent sessions of each agent are examined.
+
 Host tokens are normally set in **Settings → Hosts & gateways**. To store one from a terminal instead, without writing it to shell history or disk:
 ```powershell
 $env:IRIS_SECRET_REF = "iris:host:local"
@@ -112,7 +150,7 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 1. **Search** (`Ctrl+K`) with **+ New** beside it. Typing replaces the list with one flat **Results** list of matching sessions; `Esc` or **×** clears it.
 2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent.
 3. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click any session to pin or unpin it, or use **Pin** in its menu.
-4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**; the filter button next to it opens the view menu.
+4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**, which starts a new session, or opens the **New project** dialog when grouped by project (see [Adding a Project](#adding-a-project)); the filter button next to it opens the view menu.
 
 **View menu** (the filter button in the Sessions header). Choices apply immediately and the menu stays open, so you can set up a whole view in one pass. With the keyboard: `Enter` opens it, the arrow keys move, `→` and `←` open and close **Grouping** and **Ordering**, `Esc` closes.
 
@@ -249,7 +287,7 @@ General:
 - `Ctrl+R` — Refresh hosts and sessions without reloading the window
 - `Ctrl+Shift+W` — Step through the chat widths (Narrow, Comfortable, Wide, Full)
 - `Ctrl+=` or `Ctrl++` / `Ctrl+-` / `Ctrl+0` — Make the text larger, smaller, or 100% again in the chat or the sidebar, whichever you last pointed at or clicked into. `Ctrl` + mouse wheel over either does the same (see **Text Size**)
-- `Esc` — Close the New Session dialog, or Settings
+- `Esc` — Close the New Session dialog, the New project dialog, or Settings
 
 Sessions sidebar:
 - `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search or agent filter)

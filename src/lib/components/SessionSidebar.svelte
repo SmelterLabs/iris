@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import { clampPopupPosition, moveMenuFocus } from '../menuKeys';
   import { matchesShortcut } from '../shortcuts';
@@ -55,7 +55,12 @@
     searchInput?: HTMLInputElement | null;
     onSelectSession: (session: SessionSummary) => void;
     onNewSession: (preset?: { agentId?: string; projectPath?: string }) => void;
-    onAddProject: (name: string, path: string) => Promise<void>;
+    /** Open the "New project" dialog. */
+    onAddProject: () => void;
+    /** Show this project group: uncollapsed, in view and marked. `seq` changes per request. */
+    revealProject?: { key: string; seq: number } | null;
+    /** A folder from the file manager is being dragged over the Projects section. */
+    folderDropHover?: boolean;
     onRefresh: () => void;
     onHostFilterChange: (hostId: string | null) => void;
     onDialsChange: (next: {
@@ -93,6 +98,8 @@
     onSelectSession,
     onNewSession,
     onAddProject,
+    revealProject = null,
+    folderDropHover = false,
     onRefresh,
     onHostFilterChange,
     onDialsChange,
@@ -113,12 +120,9 @@
   let showArchived = $state(false);
   let hideAutomated = $state(true);
 
-  // Add Project inline form
-  let addingProject = $state(false);
-  let newProjectPath = $state('');
-  let newProjectName = $state('');
-  let savingProject = $state(false);
-  let projectError = $state<string | null>(null);
+  /** The project group marked after it was added or jumped to; cleared by picking a session. */
+  let selectedProjectKey = $state<string | null>(null);
+  let lastRevealSeq = -1;
 
   let expandedGroups = $state<Record<string, boolean>>({});
   let renamingKey = $state<string | null>(null);
@@ -453,11 +457,16 @@
     }
   }
 
-  async function runAction(session: SessionSummary, fn: () => Promise<void>) {
+  // The action receives the session as an argument: closing the menu below discards the
+  // menu's own reference to it, so the action must not read that reference afterwards.
+  async function runAction(
+    session: SessionSummary,
+    fn: (session: SessionSummary) => Promise<void>,
+  ) {
     contextMenu = null;
     busyKey = sessionKey(session);
     try {
-      await fn();
+      await fn(session);
     } finally {
       busyKey = null;
     }
@@ -532,26 +541,32 @@
     }
   }
 
-  async function submitAddProject(e: SubmitEvent) {
-    e.preventDefault();
-    const p = newProjectPath.trim();
-    if (!p) {
-      projectError = 'Enter a folder path (e.g., C:\\dev\\MyProject).';
-      return;
-    }
-    savingProject = true;
-    projectError = null;
-    try {
-      await onAddProject(newProjectName.trim(), p);
-      newProjectPath = '';
-      newProjectName = '';
-      addingProject = false;
-    } catch (err) {
-      projectError = err instanceof Error ? err.message : String(err);
-    } finally {
-      savingProject = false;
-    }
-  }
+  // Bring a project group into view: drop whatever hides it, mark it and focus its header.
+  $effect(() => {
+    const target = revealProject;
+    if (!target || target.seq === lastRevealSeq) return;
+    lastRevealSeq = target.seq;
+    untrack(() => {
+      search = '';
+      agentFilter = null;
+      selectedProjectKey = target.key;
+      const hidden = [SESSIONS_SECTION_ID, collapsedGroupId('project', target.key)].filter((id) =>
+        collapsedSet.has(id),
+      );
+      if (hidden.length > 0) {
+        onCollapsedGroupsChange(setCollapsedGroups(collapsedGroups, hidden, false));
+      }
+      void tick().then(() => {
+        for (const el of scrollEl?.querySelectorAll<HTMLElement>('[data-reorder-toggle]') ?? []) {
+          if (el.dataset.reorderToggle === target.key) {
+            el.focus({ preventScroll: true });
+            el.scrollIntoView({ block: 'center' });
+            break;
+          }
+        }
+      });
+    });
+  });
 
   function visibleSlice(groupKey: string, list: SessionSummary[]): SessionSummary[] {
     if (!nestedGroups || expandedGroups[groupKey]) return list;
@@ -582,8 +597,11 @@
     showAgent={!(underGroupHeader && groupBy === 'agent')}
     showProject={!(underGroupHeader && groupBy === 'project')}
     renaming={renamingKey === key}
-    onSelect={() => onSelectSession(s)}
-    onPinToggle={() => runAction(s, () => onPinToggle(s))}
+    onSelect={() => {
+      selectedProjectKey = null;
+      onSelectSession(s);
+    }}
+    onPinToggle={() => runAction(s, onPinToggle)}
     onOpenMenu={(at, viaKeyboard) => openContextMenu(s, at, viaKeyboard)}
     onCommitRename={(title) => commitRename(s, title)}
     onCancelRename={() => (renamingKey = null)}
@@ -623,18 +641,12 @@
 {#snippet sessionsHeaderActions()}
   <button
     type="button"
-    class="iris-focus-ring iris-wash-hover grid size-6 place-items-center rounded-md iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/section:opacity-100 {addingProject
-      ? 'opacity-100'
-      : ''}"
+    class="iris-focus-ring iris-wash-hover grid size-6 place-items-center rounded-md iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/section:opacity-100"
     aria-label={groupBy === 'project' ? 'New project' : 'New session'}
     title={groupBy === 'project' ? 'New project' : 'New session (Ctrl+N)'}
     onclick={() => {
       if (groupBy === 'project') {
-        addingProject = !addingProject;
-        projectError = null;
-        if (addingProject && collapsedSet.has(SESSIONS_SECTION_ID)) {
-          toggleSection(SESSIONS_SECTION_ID);
-        }
+        onAddProject();
       } else {
         onNewSession({ agentId: agentFilter ?? undefined });
       }
@@ -674,7 +686,7 @@
   <div
     class="iris-row group/hdr grid min-h-6.5 grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1 {movable
       ? 'cursor-grab'
-      : ''}"
+      : ''} {groupBy === 'project' && selectedProjectKey === group.key ? 'iris-row-selected' : ''}"
     data-reorder-group={movable ? group.key : undefined}
   >
     <button
@@ -887,7 +899,21 @@
     </div>
   {/if}
 
-  <div class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2" data-zoom-scroll bind:this={scrollEl}>
+  <!-- The list is also where a folder dragged in from the file manager is dropped. -->
+  <div class="relative flex min-h-0 flex-1 flex-col">
+    {#if folderDropHover}
+      <div
+        class="iris-drag-overlay pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-xl px-3 text-center text-xs font-medium"
+      >
+        Drop the folder to add it as a project
+      </div>
+    {/if}
+  <div
+    class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2"
+    data-zoom-scroll
+    bind:this={scrollEl}
+    data-folder-drop={groupBy === 'project' ? 'projects' : undefined}
+  >
     {#if loading && sessions.length === 0}
       <div class="space-y-px p-1">
         {#each [1, 2, 3, 4, 5, 6] as _}
@@ -933,49 +959,6 @@
         sessionsHeaderActions,
       )}
       {#if !collapsedSet.has(SESSIONS_SECTION_ID)}
-        {#if groupBy === 'project' && addingProject}
-          <form class="iris-card-subtle mb-2 space-y-1.5 p-2 text-xs" onsubmit={submitAddProject}>
-            <!-- svelte-ignore a11y_autofocus -->
-            <input
-              autofocus
-              bind:value={newProjectPath}
-              type="text"
-              placeholder="Folder path"
-              aria-label="Project folder path"
-              class="iris-input w-full px-2 py-1 font-mono text-scaled-[11px]"
-              onkeydown={(e) => {
-                if (e.key === 'Escape') addingProject = false;
-              }}
-            />
-            <input
-              bind:value={newProjectName}
-              type="text"
-              placeholder="Display name (optional)"
-              aria-label="Project display name"
-              class="iris-input w-full px-2 py-1 text-scaled-[11px]"
-            />
-            {#if projectError}
-              <p class="text-scaled-[10.5px]" style="color: var(--err-ink);">{projectError}</p>
-            {/if}
-            <div class="flex justify-end gap-1.5 pt-0.5">
-              <button
-                type="button"
-                class="iris-control px-2.5 py-1 text-scaled-[11px]"
-                onclick={() => (addingProject = false)}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingProject}
-                class="iris-btn-primary px-2.5 py-1 text-scaled-[11px] disabled:opacity-50"
-              >
-                {savingProject ? 'Adding…' : 'Add project'}
-              </button>
-            </div>
-          </form>
-        {/if}
-
         {#if groups.every((g) => g.sessions.length === 0) && (groupBy !== 'project' || groups.length === 0)}
           {@render emptyNote(
             agentFilter || hostFilter
@@ -1045,6 +1028,7 @@
       {/if}
     {/if}
   </div>
+  </div>
 </aside>
 
 <!-- Session actions menu (right-click, or the row's actions button) -->
@@ -1065,7 +1049,7 @@
       type="button"
       role="menuitem"
       class="iris-menu-item justify-between"
-      onclick={() => runAction(s, () => onPinToggle(s))}
+      onclick={() => runAction(s, onPinToggle)}
     >
       <span>{s.pinned ? 'Unpin' : 'Pin'}</span>
       <SidebarIcon name="pin" size={12} class="iris-dim" />
@@ -1074,24 +1058,27 @@
       <span>Rename</span>
       <span class="iris-dim">✎</span>
     </button>
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item justify-between"
-      onclick={() => runAction(s, () => onFork(s))}
-    >
-      <span>Fork session</span>
-      <span class="iris-dim">⑂</span>
-    </button>
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item justify-between"
-      onclick={() => runAction(s, () => onArchiveToggle(s))}
-    >
-      <span>{s.archived ? 'Unarchive' : 'Archive'}</span>
-      <SidebarIcon name="archive" size={12} class="iris-dim" />
-    </button>
+    <!-- A new session without a first message has nothing to fork or archive. -->
+    {#if !s.localOnly}
+      <button
+        type="button"
+        role="menuitem"
+        class="iris-menu-item justify-between"
+        onclick={() => runAction(s, onFork)}
+      >
+        <span>Fork session</span>
+        <span class="iris-dim">⑂</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="iris-menu-item justify-between"
+        onclick={() => runAction(s, onArchiveToggle)}
+      >
+        <span>{s.archived ? 'Unarchive' : 'Archive'}</span>
+        <SidebarIcon name="archive" size={12} class="iris-dim" />
+      </button>
+    {/if}
     <div class="iris-hairline-t my-1" role="separator"></div>
     <button
       type="button"

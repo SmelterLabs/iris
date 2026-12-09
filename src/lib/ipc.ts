@@ -11,6 +11,7 @@ import type {
   DeviceLoginStart,
   DeviceLoginStatus,
   HostHealthStatus,
+  LocalSessionState,
   ModelOptionsResponse,
   NewSessionDefaults,
   PatchSessionRequest,
@@ -102,6 +103,17 @@ export async function saveNewSessionDefaults(
   return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
 }
 
+/** Raw contents of the local session state file; parse with `parseLocalSessionState`. */
+export async function loadLocalSessionState(): Promise<unknown> {
+  if (!isTauriRuntime()) return null;
+  return invoke<unknown>('load_local_session_state');
+}
+
+export async function saveLocalSessionState(state: LocalSessionState): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('save_local_session_state', { state });
+}
+
 /** Seen markers of the unread state, stored beside the config file on this installation. */
 export async function getSessionSeen(): Promise<unknown> {
   if (!isTauriRuntime()) return {};
@@ -111,10 +123,6 @@ export async function getSessionSeen(): Promise<unknown> {
 export async function saveSessionSeen(markers: SeenMarkers): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke<void>('save_session_seen', { markers });
-}
-
-export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {
-  return invoke<ProjectConfig[]>('add_project', { name, path });
 }
 
 export async function removeProject(projectId: string): Promise<ProjectConfig[]> {
