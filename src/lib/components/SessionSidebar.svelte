@@ -15,6 +15,7 @@
     reorderProjectKeys,
     resolveProjectPathForGroup,
   } from '../sessions';
+  import { labelModelIds } from '../modelDisplay';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import { textScaleStyle } from '../textZoom';
   import SidebarIcon from './SidebarIcon.svelte';
@@ -132,6 +133,12 @@
 
   const visibleAgents = $derived(
     hostFilter ? agents.filter((a) => a.hostId === hostFilter) : agents,
+  );
+
+  // Two different model ids never read the same in the list: the ids in use are labelled
+  // together, and a row gets a tag only when its name would otherwise match another id's.
+  const modelLabels = $derived(
+    labelModelIds([...new Set(sessions.map((s) => s.model).filter((m): m is string => !!m))]),
   );
 
   const filtered = $derived(
@@ -597,6 +604,7 @@
     showAgent={!(underGroupHeader && groupBy === 'agent')}
     showProject={!(underGroupHeader && groupBy === 'project')}
     renaming={renamingKey === key}
+    modelTag={s.model ? (modelLabels.get(s.model)?.tag ?? null) : null}
     onSelect={() => {
       selectedProjectKey = null;
       onSelectSession(s);

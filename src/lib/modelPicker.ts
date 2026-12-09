@@ -1,3 +1,4 @@
+import { modelMatchesSearch } from './modelDisplay';
 import type { FavoriteModel, ModelOptionsResponse, ModelProviderOption } from './types';
 
 /** One provider row in the picker, with the models currently visible under it. */
@@ -69,7 +70,8 @@ export function isActiveModel(active: ActiveModel, providerSlug: string, modelId
  * Without a search every provider is listed and is expanded only if its slug is in
  * `expanded` (so an empty set means everything collapsed). With a search only providers
  * with matches are listed, always expanded: a match on the provider name or slug keeps
- * all of its models, otherwise only the matching model ids.
+ * all of its models, otherwise only the models whose raw id, readable name or lab match
+ * (every word of the search must occur in one of them).
  */
 export function buildProviderGroups(
   options: ModelOptionsResponse | null,
@@ -97,7 +99,9 @@ export function buildProviderGroups(
 
     const providerMatches =
       provider.name.toLowerCase().includes(q) || provider.slug.toLowerCase().includes(q);
-    const models = providerMatches ? all : all.filter((m) => m.toLowerCase().includes(q));
+    const models = providerMatches
+      ? all
+      : all.filter((m) => modelMatchesSearch(m, q, { provider: provider.slug }));
     if (models.length > 0) {
       groups.push({ ...base, models, expanded: true });
     }
@@ -176,6 +180,10 @@ export interface PickerDefaultOption {
   label: string;
   /** Short explanation shown under the label. */
   hint?: string;
+  /** The model this choice currently resolves to, shown beside the label when known. */
+  model?: string | null;
+  /** Provider slug of `model`. */
+  provider?: string | null;
 }
 
 /**
@@ -198,6 +206,7 @@ export function resolvePickerSelection(
 }
 
 export interface PickerTriggerText {
+  /** The placeholder text, or the raw id of the chosen model (shown through `ModelLabel`). */
   primary: string;
   /** Provider display name for a chosen model, when known. */
   secondary: string | null;
@@ -211,10 +220,11 @@ export function describePickerSelection(
   currentProvider: string | null | undefined,
   options: ModelOptionsResponse | null,
   defaultOption: PickerDefaultOption | null,
+  placeholder = 'Choose a model',
 ): PickerTriggerText {
   if (!currentModel) {
     return {
-      primary: defaultOption?.label ?? 'Choose a model',
+      primary: defaultOption?.label ?? placeholder,
       secondary: null,
       isPlaceholder: true,
     };

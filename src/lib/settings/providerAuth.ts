@@ -33,6 +33,8 @@ export interface ProviderView {
   /** "expires in 3 days" for a credential that will not renew itself; otherwise null. */
   expiry: string | null;
   modelCount: number;
+  /** Ids of the models the provider lists; they pick the logo of a provider Iris has no rule for. */
+  models: string[];
   isCurrent: boolean;
   /** A custom endpoint the user defined in Hermes; it has no sign-in of its own. */
   isUserDefined: boolean;
@@ -190,6 +192,11 @@ export function buildProviderViews(
           ? describeExpiry(row.expiresAt, ctx.now)
           : null,
       modelCount: modelCount(option),
+      models: option
+        ? option.models.length > 0
+          ? option.models
+          : option.featuredModels
+        : [],
       isCurrent: option?.isCurrent === true,
       isUserDefined,
       canDeviceLogin,

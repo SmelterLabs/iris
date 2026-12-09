@@ -1,6 +1,8 @@
 <script lang="ts">
   import ModelPicker from '../../components/ModelPicker.svelte';
+  import ModelLabel from '../../components/ModelLabel.svelte';
   import { getModelOptions } from '../../ipc';
+  import { labelModels, modelAccessibleName, modelDisplayName } from '../../modelDisplay';
   import { resolveFavorites, toggleFavorite } from '../../modelPicker';
   import {
     describeNewSessionDefaults,
@@ -80,6 +82,8 @@
     defaultHost ? config.agents.filter((a) => a.hostId === defaultHost.id) : config.agents,
   );
   const resolvedFavorites = $derived(resolveFavorites(favorites, modelOptions));
+  // The same model can be a favorite through two providers; the labels tell them apart.
+  const favoriteLabels = $derived(labelModels(resolvedFavorites));
 
   function agentLabel(agent: AgentConfig): string {
     return `${agent.name}${agent.profile ? ` (/p/${agent.profile})` : ' (root)'}`;
@@ -254,7 +258,7 @@
       {favorites}
       triggerClass="iris-control flex min-w-0 max-w-[22rem] items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
       triggerAriaLabel={defaults.model
-        ? `Default model: ${defaults.model.model}. Change model`
+        ? `Default model: ${modelAccessibleName(defaults.model.model, { provider: defaults.model.provider })}. Change model`
         : "Default model: the agent's own default. Change model"}
       onRefresh={probeAgentId ? () => (reloadTick += 1) : null}
       onToggleFavorite={(fav) => void apply({ favoriteModels: toggleFavorite(favorites, fav) })}
@@ -279,7 +283,7 @@
   </p>
   {#if status.model === 'missing' && defaults.model && probeAgent}
     {@render missingNote(
-      `${probeAgent.name} no longer offers ${defaults.model.model} (${defaults.model.provider}).`,
+      `${probeAgent.name} no longer offers ${modelDisplayName(defaults.model.model, { provider: defaults.model.provider })} (${defaults.model.provider}).`,
       () => setDefaults({ ...defaults, model: null }),
     )}
   {/if}
@@ -297,11 +301,17 @@
   {:else}
     <ol class="mt-2.5">
       {#each resolvedFavorites as fav, i (modelSelectValue(fav))}
+        {@const favName = modelAccessibleName(fav.model, { provider: fav.provider })}
         <li class="flex items-center gap-2 py-1.5 {i > 0 ? 'iris-hairline-t' : ''}">
           <span class="w-4 shrink-0 text-right font-mono text-[10px] iris-dim">{i + 1}</span>
-          <span class="flex min-w-0 flex-1 items-baseline gap-1.5">
-            <span class="truncate font-mono text-[11.5px] iris-text" title={fav.model}>{fav.model}</span>
-            <span class="shrink-0 text-[10.5px] iris-dim">{fav.providerName}</span>
+          <span class="flex min-w-0 flex-1 items-center gap-1.5">
+            <ModelLabel
+              model={fav.model}
+              provider={fav.provider}
+              providerName={fav.providerName}
+              tag={favoriteLabels[i]?.tag ?? null}
+              class="text-xs iris-text"
+            />
             {#if !fav.available}
               <span
                 class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim"
@@ -315,7 +325,7 @@
             type="button"
             class="iris-control px-1.5 py-0.5 text-xs disabled:opacity-40"
             disabled={i === 0}
-            aria-label="Move {fav.model} up"
+            aria-label="Move {favName} up"
             title="Move up"
             onclick={() => apply({ favoriteModels: moveFavorite(favorites, i, -1) })}
           >
@@ -325,7 +335,7 @@
             type="button"
             class="iris-control px-1.5 py-0.5 text-xs disabled:opacity-40"
             disabled={i === favorites.length - 1}
-            aria-label="Move {fav.model} down"
+            aria-label="Move {favName} down"
             title="Move down"
             onclick={() => apply({ favoriteModels: moveFavorite(favorites, i, 1) })}
           >
@@ -334,7 +344,7 @@
           <button
             type="button"
             class="iris-control px-2 py-0.5 text-[11px]"
-            aria-label="Remove {fav.model} from favorites"
+            aria-label="Remove {favName} from favorites"
             onclick={() => apply({ favoriteModels: removeFavoriteAt(favorites, i) })}
           >
             Remove
