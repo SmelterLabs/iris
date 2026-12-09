@@ -1,0 +1,744 @@
+import { describe, expect, it } from 'vitest';
+import { appendRunSteer, applyRunStreamPayload, createInitialRunState } from './runs';
+import {
+  ACTIVITY_DETAIL_LIMIT,
+  activitySummary,
+  buildHistoryTurns,
+  buildLiveTurn,
+  buildPendingTurn,
+  carryFoldChoices,
+  describeLiveStatus,
+  describeTurnAnnouncement,
+  findLiveTurnInHistory,
+  foldedVisibleItems,
+  formatDuration,
+  formatElapsed,
+  formatToolArgs,
+  formatToolResult,
+  highestMessageId,
+  isActivityOpen,
+  isToolResultError,
+  liveMatchContext,
+  liveTurnId,
+  mergeTurns,
+  parseActivityDetail,
+  summarizeToolArgs,
+  unwrapSteer,
+  type ActivityBlock,
+  type ActivityItem,
+  type Turn,
+} from './transcript';
+import type { ActiveRunState, PersistedMessage, RunStreamPayload } from './types';
+
+// ---------------------------------------------------------------------------------------
+// Fixtures: one turn, once as stored messages and once as the events of a run
+// ---------------------------------------------------------------------------------------
+
+function toolCall(id: string, name: string, args: Record<string, unknown>) {
+  return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } };
+}
+
+/**
+ * Text, then two tools, then text, then one tool, then the final answer:
+ * the stored form of the run built by `demoRun`.
+ */
+const DEMO_MESSAGES: PersistedMessage[] = [
+  { id: 10, role: 'user', content: 'Check the demo app and fix the failing test.', timestamp: 1000 },
+  {
+    id: 11,
+    role: 'assistant',
+    content: 'I will look at the test output first.',
+    reasoning: 'The user wants the failing test fixed.',
+    tool_calls: [
+      toolCall('call-1', 'terminal', { command: 'npm test' }),
+      toolCall('call-2', 'read_file', { path: '/workspace/demo-app/src/sum.ts' }),
+    ],
+    finish_reason: 'tool_calls',
+    timestamp: 1004,
+  },
+  {
+    id: 12,
+    role: 'tool',
+    tool_call_id: 'call-1',
+    tool_name: 'terminal',
+    content: JSON.stringify({ output: '1 failed', exit_code: 1 }),
+    timestamp: 1010,
+  },
+  {
+    id: 13,
+    role: 'tool',
+    tool_call_id: 'call-2',
+    tool_name: 'read_file',
+    content: JSON.stringify({ content: 'export const sum = (a, b) => a - b;' }),
+    timestamp: 1011,
+  },
+  {
+    id: 14,
+    role: 'assistant',
+    content: 'The subtraction is the bug. Patching it now.',
+    tool_calls: [toolCall('call-3', 'patch', { path: '/workspace/demo-app/src/sum.ts' })],
+    finish_reason: 'tool_calls',
+    timestamp: 1015,
+  },
+  {
+    id: 15,
+    role: 'tool',
+    tool_call_id: 'call-3',
+    tool_name: 'patch',
+    content: JSON.stringify({ success: true }),
+    timestamp: 1016,
+  },
+  {
+    id: 16,
+    role: 'assistant',
+    content: 'Fixed: `sum` now adds. The test passes.',
+    finish_reason: 'stop',
+    timestamp: 1020,
+  },
+];
+
+function frame(runId: string, seq: number, body: Record<string, unknown>): RunStreamPayload {
+  return {
+    agentId: 'agent-alpha',
+    runId,
+    kind: 'frame',
+    frame: { event: null, id: String(seq), data: JSON.stringify(body), json: { ...body, seq } },
+    error: null,
+  };
+}
+
+function startRun(userText: string, startMs = 1_000_000): ActiveRunState {
+  return createInitialRunState({
+    runId: 'run-demo',
+    agentId: 'agent-alpha',
+    sessionId: 'session-demo',
+    userText,
+    nowMs: startMs,
+  });
+}
+
+/** Applies events one second apart, starting one second after the run began. */
+function play(run: ActiveRunState, events: Array<Record<string, unknown>>): ActiveRunState {
+  let state = run;
+  events.forEach((body, index) => {
+    const seq = (state.lastSeq ?? -1) + 1;
+    state = applyRunStreamPayload(state, frame(state.runId, seq, body), run.startedAt + (index + 1) * 1000);
+  });
+  return state;
+}
+
+const DEMO_EVENTS: Array<Record<string, unknown>> = [
+  { event: 'run.started' },
+  { event: 'message.delta', delta: 'I will look at the ' },
+  { event: 'message.delta', delta: 'test output first.' },
+  // The gateway reports reasoning once the model response is complete: after its text.
+  { event: 'reasoning.available', text: 'The user wants the failing test fixed.' },
+  { event: 'tool.started', tool: 'terminal', preview: 'npm test', tool_call_id: 'call-1' },
+  { event: 'tool.started', tool: 'read_file', preview: '/workspace/demo-app/src/sum.ts', tool_call_id: 'call-2' },
+  { event: 'tool.completed', tool: 'terminal', tool_call_id: 'call-1', duration: 6, error: true, preview: '1 failed' },
+  { event: 'tool.completed', tool: 'read_file', tool_call_id: 'call-2', duration: 1, error: false, preview: 'export const sum' },
+  { event: 'message.delta', delta: 'The subtraction is the bug. Patching it now.' },
+  { event: 'tool.started', tool: 'patch', preview: '/workspace/demo-app/src/sum.ts', tool_call_id: 'call-3' },
+  { event: 'tool.completed', tool: 'patch', tool_call_id: 'call-3', duration: 1, error: false, preview: 'ok' },
+  { event: 'message.delta', delta: 'Fixed: `sum` now adds. The test passes.' },
+];
+
+function demoRun(finished: boolean): ActiveRunState {
+  const run = play(startRun('Check the demo app and fix the failing test.'), DEMO_EVENTS);
+  return finished ? play(run, [{ event: 'run.completed', output: 'Fixed: `sum` now adds. The test passes.' }]) : run;
+}
+
+/** The structure of a turn without ids, timings or raw payloads. */
+function shape(turn: Turn): unknown[] {
+  return turn.blocks.map((block) => {
+    if (block.kind === 'user') return { user: block.text, steer: block.steer };
+    if (block.kind === 'reply') return { reply: block.text };
+    return {
+      activity: block.state,
+      items: block.items.map((item) =>
+        item.kind === 'tool'
+          ? `tool:${item.name}:${item.state}`
+          : item.kind === 'reasoning'
+            ? `reasoning:${item.text}`
+            : `status:${item.tone}`,
+      ),
+    };
+  });
+}
+
+function activityBlocks(turn: Turn): ActivityBlock[] {
+  return turn.blocks.filter((block): block is ActivityBlock => block.kind === 'activity');
+}
+
+function block(items: ActivityItem[], state: ActivityBlock['state'], durationSec: number | null): ActivityBlock {
+  return { kind: 'activity', id: 'turn/a0', items, state, durationSec };
+}
+
+function tool(id: string, state: 'running' | 'done' | 'error' | 'unknown' = 'done'): ActivityItem {
+  return { kind: 'tool', id, name: 'terminal', summary: 'npm test', state, durationSec: 1, args: null, result: null };
+}
+
+// ---------------------------------------------------------------------------------------
+// Grouping stored messages into turns
+// ---------------------------------------------------------------------------------------
+
+describe('turns from stored messages', () => {
+  it('pairs each tool call with its result as one line', () => {
+    const [turn] = buildHistoryTurns(DEMO_MESSAGES);
+    const tools = activityBlocks(turn).flatMap((b) => b.items).filter((item) => item.kind === 'tool');
+
+    expect(tools.map((item) => item.id)).toEqual(['call-1', 'call-2', 'call-3']);
+    // Three calls and three results are three lines, not six.
+    expect(tools).toHaveLength(3);
+    const terminal = tools[0];
+    expect(terminal.kind === 'tool' && terminal.summary).toBe('npm test');
+    expect(terminal.kind === 'tool' && terminal.result).toContain('1 failed');
+    expect(terminal.kind === 'tool' && terminal.state).toBe('error');
+    expect(terminal.kind === 'tool' && terminal.durationSec).toBe(6);
+    expect(tools[1].kind === 'tool' && tools[1].state).toBe('done');
+  });
+
+  it('keeps text, tools, text in order and never produces an empty reply bubble', () => {
+    const [turn] = buildHistoryTurns(DEMO_MESSAGES);
+
+    expect(shape(turn)).toEqual([
+      { user: 'Check the demo app and fix the failing test.', steer: false },
+      { activity: 'completed', items: ['reasoning:The user wants the failing test fixed.'] },
+      { reply: 'I will look at the test output first.' },
+      { activity: 'completed', items: ['tool:terminal:error', 'tool:read_file:done'] },
+      { reply: 'The subtraction is the bug. Patching it now.' },
+      { activity: 'completed', items: ['tool:patch:done'] },
+      { reply: 'Fixed: `sum` now adds. The test passes.' },
+    ]);
+  });
+
+  it('renders a tool-only step as activity, with no bubble for it', () => {
+    const turns = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'List the files.', timestamp: 10 },
+      { id: 2, role: 'assistant', content: '', tool_calls: [toolCall('c1', 'terminal', { command: 'ls' })], timestamp: 12 },
+      { id: 3, role: 'tool', tool_call_id: 'c1', tool_name: 'terminal', content: '{"output":"a.txt"}', timestamp: 13 },
+      { id: 4, role: 'assistant', content: null, tool_calls: [toolCall('c2', 'terminal', { command: 'ls src' })], timestamp: 15 },
+      { id: 5, role: 'tool', tool_call_id: 'c2', tool_name: 'terminal', content: '{"output":"b.ts"}', timestamp: 16 },
+      { id: 6, role: 'assistant', content: 'Two files.', timestamp: 20 },
+    ]);
+
+    expect(turns).toHaveLength(1);
+    const kinds = turns[0].blocks.map((b) => b.kind);
+    // One activity block for both steps, one reply: no bubble per tool-only step.
+    expect(kinds).toEqual(['user', 'activity', 'reply']);
+    for (const b of turns[0].blocks) {
+      if (b.kind === 'reply') expect(b.text.trim().length).toBeGreaterThan(0);
+    }
+    expect(activityBlocks(turns[0])[0].durationSec).toBe(10);
+  });
+
+  it('starts a new turn at every user message and skips hidden and bookkeeping rows', () => {
+    const turns = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'First question', timestamp: 1 },
+      { id: 2, role: 'assistant', content: 'First answer', timestamp: 2 },
+      { id: 3, role: 'session_meta', content: '', timestamp: 2 },
+      { id: 4, role: 'assistant', content: '', display_kind: 'hidden', timestamp: 2 },
+      { id: 5, role: 'user', content: 'Second question', timestamp: 3 },
+      { id: 6, role: 'assistant', content: 'Second answer', timestamp: 4 },
+    ]);
+
+    expect(turns.map((t) => t.id)).toEqual(['m1', 'm5']);
+    expect(turns.map((t) => t.blocks.map((b) => b.kind))).toEqual([
+      ['user', 'reply'],
+      ['user', 'reply'],
+    ]);
+  });
+
+  it('shows a result whose call is outside the loaded window as one line of a leading turn', () => {
+    const turns = buildHistoryTurns([
+      { id: 7, role: 'tool', tool_call_id: 'gone', tool_name: 'terminal', content: '{"output":"done"}', timestamp: 5 },
+      { id: 8, role: 'assistant', content: 'Finished.', timestamp: 6 },
+    ]);
+
+    expect(turns).toHaveLength(1);
+    expect(shape(turns[0])).toEqual([
+      { activity: 'completed', items: ['tool:terminal:done'] },
+      { reply: 'Finished.' },
+    ]);
+  });
+
+  it('marks a call without a result as unknown instead of running', () => {
+    const [turn] = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'Run it', timestamp: 1 },
+      { id: 2, role: 'assistant', content: '', tool_calls: [toolCall('c1', 'terminal', { command: 'sleep 60' })], timestamp: 2 },
+    ]);
+    expect(shape(turn)[1]).toEqual({ activity: 'completed', items: ['tool:terminal:unknown'] });
+  });
+
+  it('keeps a steer inside the turn as a user bubble and gateway notices as gray lines', () => {
+    const turns = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'Build the page', timestamp: 1 },
+      { id: 2, role: 'assistant', content: '', tool_calls: [toolCall('c1', 'terminal', { command: 'npm run build' })], timestamp: 2 },
+      { id: 3, role: 'user', content: 'Use the dark theme', display_kind: 'steer', timestamp: 3 },
+      { id: 4, role: 'tool', tool_call_id: 'c1', tool_name: 'terminal', content: '{"output":"ok"}', timestamp: 4 },
+      { id: 5, role: 'assistant', content: 'Built with the dark theme.', timestamp: 5 },
+      { id: 6, role: 'user', content: 'provider-alpha/alpha-large', display_kind: 'model_switch', timestamp: 6 },
+    ]);
+
+    expect(turns).toHaveLength(2);
+    expect(shape(turns[0])).toEqual([
+      { user: 'Build the page', steer: false },
+      { activity: 'completed', items: ['tool:terminal:done'] },
+      { user: 'Use the dark theme', steer: true },
+      { reply: 'Built with the dark theme.' },
+    ]);
+    expect(shape(turns[1])).toEqual([{ activity: 'completed', items: ['status:info'] }]);
+  });
+
+  it('shows a stored steer without the delivery envelope the gateway wrapped it in', () => {
+    const wrapped =
+      '[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position]\n' +
+      'Use the dark theme\n[/OUT-OF-BAND USER MESSAGE]';
+    expect(unwrapSteer(wrapped)).toBe('Use the dark theme');
+    expect(unwrapSteer('Use the dark theme')).toBe('Use the dark theme');
+
+    const [turn] = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'Build the page', timestamp: 1 },
+      { id: 2, role: 'user', content: wrapped, display_kind: 'steer', timestamp: 2 },
+    ]);
+    expect(shape(turn)).toEqual([
+      { user: 'Build the page', steer: false },
+      { user: 'Use the dark theme', steer: true },
+    ]);
+  });
+
+  it('reads a failed turn and an interrupted turn from what the gateway stored', () => {
+    const failed = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'Deploy', timestamp: 1 },
+      { id: 2, role: 'assistant', content: 'Provider returned an error.', display_kind: 'failed_turn', timestamp: 4 },
+    ])[0];
+    expect(failed.outcome).toBe('failed');
+    expect(shape(failed)).toEqual([
+      { user: 'Deploy', steer: false },
+      { activity: 'failed', items: ['status:error'] },
+    ]);
+
+    const stopped = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'Deploy', timestamp: 1 },
+      { id: 2, role: 'assistant', content: 'Starting the', timestamp: 4 },
+      // The interruption is recorded on a hidden row of its own.
+      { id: 3, role: 'assistant', content: '', display_kind: 'hidden', finish_reason: 'interrupted', timestamp: 4 },
+    ])[0];
+    expect(stopped.outcome).toBe('stopped');
+    // The text stays a bubble; the stop is said on a line of its own.
+    expect(shape(stopped)).toEqual([
+      { user: 'Deploy', steer: false },
+      { reply: 'Starting the' },
+      { activity: 'stopped', items: [] },
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// The turn of a run in progress
+// ---------------------------------------------------------------------------------------
+
+describe('turn of a live run', () => {
+  it('has the same structure as the stored turn once the run has finished', () => {
+    const live = buildLiveTurn(demoRun(true));
+    const [stored] = buildHistoryTurns(DEMO_MESSAGES);
+
+    expect(shape(live)).toEqual(shape(stored));
+    expect(live.outcome).toBe(stored.outcome);
+  });
+
+  it('gives the same summary lines live and reloaded', () => {
+    const live = activityBlocks(buildLiveTurn(demoRun(true))).map((b) => activitySummary(b).replace(/\d+s/, 'Ns'));
+    const stored = activityBlocks(buildHistoryTurns(DEMO_MESSAGES)[0]).map((b) =>
+      activitySummary(b).replace(/\d+s/, 'Ns'),
+    );
+    expect(live).toEqual(stored);
+  });
+
+  it('keeps every block open while the turn is still running', () => {
+    const turn = buildLiveTurn(demoRun(false));
+    expect(turn.outcome).toBe('running');
+    expect(activityBlocks(turn).map((b) => b.state)).toEqual(['running', 'running', 'running']);
+    // The same lines as the finished turn; only the block states differ.
+    expect(turn.blocks.map((b) => b.kind)).toEqual(buildLiveTurn(demoRun(true)).blocks.map((b) => b.kind));
+  });
+
+  it('shows a running tool as running and never renders an empty reply', () => {
+    const run = play(startRun('List the files'), [
+      { event: 'run.started' },
+      { event: 'tool.started', tool: 'terminal', preview: 'ls', tool_call_id: 'c1' },
+    ]);
+    const turn = buildLiveTurn(run);
+    expect(shape(turn)).toEqual([
+      { user: 'List the files', steer: false },
+      { activity: 'running', items: ['tool:terminal:running'] },
+    ]);
+  });
+
+  it('labels a stopped run and leaves an unfinished tool without a result', () => {
+    const run = play(startRun('Run the long job'), [
+      { event: 'run.started' },
+      { event: 'tool.started', tool: 'terminal', preview: 'sleep 600', tool_call_id: 'c1' },
+      { event: 'run.cancelled' },
+    ]);
+    const turn = buildLiveTurn(run);
+    const [activity] = activityBlocks(turn);
+
+    expect(turn.outcome).toBe('stopped');
+    expect(shape(turn)[1]).toEqual({ activity: 'stopped', items: ['tool:terminal:unknown'] });
+    expect(activitySummary(activity)).toBe('Stopped after 3s · 1 tool call');
+  });
+
+  it('keeps the error of a failed run as a visible line', () => {
+    const run = play(startRun('Deploy'), [
+      { event: 'run.started' },
+      { event: 'message.delta', delta: 'Starting the deploy.' },
+      { event: 'run.failed', error: 'Provider returned an error.' },
+    ]);
+    const turn = buildLiveTurn(run);
+    const last = turn.blocks[turn.blocks.length - 1];
+
+    expect(turn.outcome).toBe('failed');
+    expect(last.kind).toBe('activity');
+    if (last.kind !== 'activity') return;
+    expect(last.state).toBe('failed');
+    expect(foldedVisibleItems(last)).toEqual([
+      {
+        kind: 'status',
+        id: `${turn.id}/error`,
+        text: 'Provider returned an error.',
+        detail: null,
+        tone: 'error',
+      },
+    ]);
+    expect(activitySummary(last)).toBe('Failed after 3s');
+  });
+
+  it('puts a steer into the turn in the order it was sent', () => {
+    let run = play(startRun('Build the page'), [
+      { event: 'run.started' },
+      { event: 'tool.started', tool: 'terminal', preview: 'npm run build', tool_call_id: 'c1' },
+    ]);
+    run = appendRunSteer(run, 'Use the dark theme', run.startedAt + 2500);
+    run = play(run, [{ event: 'tool.completed', tool: 'terminal', tool_call_id: 'c1', duration: 2 }]);
+
+    expect(shape(buildLiveTurn(run))).toEqual([
+      { user: 'Build the page', steer: false },
+      { activity: 'running', items: ['tool:terminal:done'] },
+      { user: 'Use the dark theme', steer: true },
+    ]);
+  });
+
+  it('builds the turn of a message that is still being sent', () => {
+    const turn = buildPendingTurn('Hello', [], 5000);
+    expect(turn.outcome).toBe('running');
+    expect(turn.blocks.map((b) => b.kind)).toEqual(['user']);
+    expect(turn.startedAtMs).toBe(5000);
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// Things that need the user's answer
+// ---------------------------------------------------------------------------------------
+
+describe('approval requests', () => {
+  const waiting = () =>
+    play(startRun('Clean the build folder'), [
+      { event: 'run.started' },
+      { event: 'tool.started', tool: 'terminal', preview: 'rm -rf build', tool_call_id: 'c1' },
+      { event: 'approval.request', request_id: 'req-1', tool: 'terminal', command: 'rm -rf build' },
+    ]);
+
+  it('are exposed on the turn, never as an item of the activity stream', () => {
+    const turn = buildLiveTurn(waiting());
+
+    expect(turn.needsInput?.requestId).toBe('req-1');
+    const items = activityBlocks(turn).flatMap((b) => b.items);
+    expect(items.map((item) => item.kind)).toEqual(['tool']);
+    // Folding the stream (any mode, any choice) cannot remove it: it is not in the stream.
+    for (const b of activityBlocks(turn)) {
+      expect(foldedVisibleItems(b).some((item) => item.kind === 'status')).toBe(false);
+    }
+  });
+
+  it('turn the status line into a request for the user', () => {
+    const status = describeLiveStatus(waiting());
+    expect(status).toEqual({ label: 'Waiting for your approval', detail: 'rm -rf build', needsInput: true });
+    expect(describeTurnAnnouncement(buildLiveTurn(waiting()))).toBe('The agent is waiting for your approval.');
+  });
+
+  it('are gone from the turn once answered', () => {
+    const run = play(waiting(), [{ event: 'approval.responded' }]);
+    expect(buildLiveTurn(run).needsInput).toBeNull();
+    expect(describeLiveStatus(run).needsInput).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// Folding and summary text
+// ---------------------------------------------------------------------------------------
+
+describe('fold summary', () => {
+  it('states the duration and the number of tool calls', () => {
+    const tools = ['a', 'b', 'c', 'd', 'e'].map((id) => tool(id));
+    expect(activitySummary(block(tools, 'completed', 133))).toBe('Worked for 2m 13s · 5 tool calls');
+    expect(activitySummary(block([tool('a')], 'completed', 4))).toBe('Worked for 4s · 1 tool call');
+  });
+
+  it('has stopped and failed variants', () => {
+    const tools = [tool('a'), tool('b'), tool('c')];
+    expect(activitySummary(block(tools, 'stopped', 41))).toBe('Stopped after 41s · 3 tool calls');
+    expect(activitySummary(block(tools, 'failed', 12))).toBe('Failed after 12s · 3 tool calls');
+    expect(activitySummary(block([], 'failed', null))).toBe('Failed');
+    expect(activitySummary(block([], 'stopped', null))).toBe('Stopped');
+  });
+
+  it('counts failed tool calls', () => {
+    const tools = [tool('a'), tool('b', 'error')];
+    expect(activitySummary(block(tools, 'completed', 9))).toBe('Worked for 9s · 2 tool calls · 1 failed');
+  });
+
+  it('says thought when there was only reasoning, and copes with a missing duration', () => {
+    const reasoning: ActivityItem = { kind: 'reasoning', id: 'r', text: 'Considering options.' };
+    expect(activitySummary(block([reasoning], 'completed', 12))).toBe('Thought for 12s');
+    expect(activitySummary(block([tool('a')], 'completed', null))).toBe('Worked · 1 tool call');
+    // Never "0s".
+    expect(activitySummary(block([tool('a')], 'completed', 0.2))).toBe('Worked for 1s · 1 tool call');
+  });
+
+  it('formats durations for lines and for totals', () => {
+    expect(formatDuration(0.42)).toBe('0.4s');
+    expect(formatDuration(7.25)).toBe('7.3s');
+    expect(formatDuration(41)).toBe('41s');
+    expect(formatDuration(133)).toBe('2m 13s');
+    expect(formatElapsed(59.6)).toBe('1m 0s');
+    expect(formatElapsed(3840)).toBe('1h 4m');
+  });
+});
+
+describe('folding', () => {
+  const running = block([tool('a', 'running')], 'running', null);
+  const finished = block([tool('a')], 'completed', 5);
+
+  it('follows the activity detail setting when the user has not chosen', () => {
+    expect(isActivityOpen(running, 'compact', undefined)).toBe(true);
+    expect(isActivityOpen(finished, 'compact', undefined)).toBe(false);
+
+    expect(isActivityOpen(running, 'expanded', undefined)).toBe(true);
+    expect(isActivityOpen(finished, 'expanded', undefined)).toBe(true);
+
+    expect(isActivityOpen(running, 'hidden', undefined)).toBe(false);
+    expect(isActivityOpen(finished, 'hidden', undefined)).toBe(false);
+  });
+
+  it("lets the user's own choice win in every mode, running or finished", () => {
+    for (const mode of ['compact', 'expanded', 'hidden'] as const) {
+      for (const b of [running, finished]) {
+        expect(isActivityOpen(b, mode, true)).toBe(true);
+        expect(isActivityOpen(b, mode, false)).toBe(false);
+      }
+    }
+  });
+
+  it('never hides errors: failed tools and error notices stay visible when folded', () => {
+    const items: ActivityItem[] = [
+      tool('ok'),
+      tool('bad', 'error'),
+      { kind: 'reasoning', id: 'r', text: 'thinking' },
+      { kind: 'status', id: 's1', text: 'Model changed', detail: null, tone: 'info' },
+      { kind: 'status', id: 's2', text: 'Provider returned an error.', detail: null, tone: 'error' },
+    ];
+    const visible = foldedVisibleItems(block(items, 'failed', 8));
+    expect(visible.map((item) => item.id)).toEqual(['bad', 's2']);
+    expect(foldedVisibleItems(block([tool('ok')], 'completed', 2))).toEqual([]);
+  });
+
+  it("moves the user's choices from the live turn to the stored turn that replaces it", () => {
+    const choices = { 'run:run-demo/a0': true, 'run:run-demo/a1': false, 'm3/a0': true };
+    expect(carryFoldChoices(choices, 'run:run-demo', 'm10')).toEqual({
+      'm10/a0': true,
+      'm10/a1': false,
+      'm3/a0': true,
+    });
+    // Nothing to move: the same object comes back.
+    expect(carryFoldChoices(choices, 'run:other', 'm10')).toBe(choices);
+  });
+
+  it('gives live and stored blocks of one turn ids that differ only in the turn id', () => {
+    const live = buildLiveTurn(demoRun(true));
+    const [stored] = buildHistoryTurns(DEMO_MESSAGES);
+    const strip = (turn: Turn) => activityBlocks(turn).map((b) => b.id.slice(turn.id.length));
+    expect(live.id).toBe(liveTurnId('run-demo'));
+    expect(strip(live)).toEqual(strip(stored));
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// A stored copy of the running turn is not shown twice
+// ---------------------------------------------------------------------------------------
+
+describe('stored turns plus the live turn', () => {
+  const earlier: PersistedMessage[] = [
+    { id: 1, role: 'user', content: 'Hello', timestamp: 100 },
+    { id: 2, role: 'assistant', content: 'Hi there.', timestamp: 101 },
+  ];
+
+  it('appends the live turn when history does not hold it yet', () => {
+    const run = startRun('Check the demo app and fix the failing test.');
+    const history = buildHistoryTurns(earlier);
+    const merged = mergeTurns(history, buildLiveTurn(run), liveMatchContext(run, 2, earlier));
+    expect(merged.map((t) => t.id)).toEqual(['m1', 'run:run-demo']);
+  });
+
+  it('replaces the stored copy when history was reloaded while the run is going', () => {
+    const run = demoRun(false);
+    // The gateway has already stored the message and the first steps of the same run.
+    const reloaded = [...earlier, ...DEMO_MESSAGES.slice(0, 4)];
+    const history = buildHistoryTurns(reloaded);
+    const merged = mergeTurns(history, buildLiveTurn(run), liveMatchContext(run, 2, reloaded));
+
+    expect(merged.map((t) => t.id)).toEqual(['m1', 'run:run-demo']);
+    const userBubbles = merged.flatMap((t) => t.blocks).filter((b) => b.kind === 'user');
+    expect(userBubbles.map((b) => b.kind === 'user' && b.text)).toEqual([
+      'Hello',
+      'Check the demo app and fix the failing test.',
+    ]);
+  });
+
+  it('keeps an earlier message with the same text: only a message written after the send is the copy', () => {
+    const repeated: PersistedMessage[] = [
+      { id: 1, role: 'user', content: 'Run the tests', timestamp: 100 },
+      { id: 2, role: 'assistant', content: 'All green.', timestamp: 110 },
+    ];
+    const run = startRun('Run the tests');
+    const history = buildHistoryTurns(repeated);
+
+    // Sent when message 2 was the newest: turn m1 is an earlier, genuine message.
+    expect(findLiveTurnInHistory(history, liveMatchContext(run, 2, repeated))).toBe(-1);
+    expect(mergeTurns(history, buildLiveTurn(run), liveMatchContext(run, 2, repeated))).toHaveLength(2);
+  });
+
+  it('falls back to the time of the message when no message id is known for the send', () => {
+    const run = startRun('Run the tests', 2_000_000_000);
+    const old: PersistedMessage[] = [{ id: 1, role: 'user', content: 'Run the tests', timestamp: 1000 }];
+    const fresh: PersistedMessage[] = [{ id: 9, role: 'user', content: 'Run the tests', timestamp: 2_000_001 }];
+
+    expect(findLiveTurnInHistory(buildHistoryTurns(old), liveMatchContext(run, null, old))).toBe(-1);
+    expect(findLiveTurnInHistory(buildHistoryTurns(fresh), liveMatchContext(run, null, fresh))).toBe(0);
+  });
+
+  it('matches a message sent with an attached text file', () => {
+    const run = createInitialRunState({
+      runId: 'run-demo',
+      agentId: 'agent-alpha',
+      sessionId: 'session-demo',
+      userText: 'Review this',
+      attachments: [
+        { id: 'att-1', kind: 'text', name: 'notes.md', mimeType: 'text/markdown', size: 5, data: 'hello' },
+      ],
+      nowMs: 1_000_000,
+    });
+    const stored: PersistedMessage[] = [
+      {
+        id: 5,
+        role: 'user',
+        content: 'Review this\n\n--- Attached file: notes.md ---\nhello\n--- End of notes.md ---',
+        timestamp: 1000,
+      },
+    ];
+    expect(findLiveTurnInHistory(buildHistoryTurns(stored), liveMatchContext(run, 4, stored))).toBe(0);
+  });
+
+  it('does not treat a different last message as the copy', () => {
+    const run = startRun('Something else');
+    const history = buildHistoryTurns(earlier);
+    expect(findLiveTurnInHistory(history, liveMatchContext(run, null, earlier))).toBe(-1);
+    expect(mergeTurns(history, null, null)).toBe(history);
+  });
+
+  it('finds the highest stored message id', () => {
+    expect(highestMessageId(earlier)).toBe(2);
+    expect(highestMessageId([{ id: '17', role: 'user', content: 'x' }, { role: 'assistant', content: 'y' }])).toBe(17);
+    expect(highestMessageId([])).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// Line text and details
+// ---------------------------------------------------------------------------------------
+
+describe('activity line text', () => {
+  it('summarizes arguments in one line from the most telling argument', () => {
+    expect(summarizeToolArgs('{"command":"cd /workspace/demo-app\\nnpm test","timeout":30}')).toBe(
+      'cd /workspace/demo-app npm test',
+    );
+    expect(summarizeToolArgs({ path: '/workspace/demo-app/README.md', offset: 1 })).toBe(
+      '/workspace/demo-app/README.md',
+    );
+    expect(summarizeToolArgs('{"urls":["https://example.com/a","https://example.com/b"]}')).toBe(
+      'https://example.com/a +1',
+    );
+    expect(summarizeToolArgs('{"limit":5}')).toBe('{"limit":5}');
+    expect(summarizeToolArgs('not json')).toBe('not json');
+    expect(summarizeToolArgs(null)).toBe('');
+    expect(summarizeToolArgs(`{"command":"${'x'.repeat(500)}"}`).length).toBeLessThanOrEqual(200);
+  });
+
+  it('judges a failed result by its shape, not by words in its text', () => {
+    expect(isToolResultError('{"output":"","exit_code":2}')).toBe(true);
+    expect(isToolResultError('{"output":"ok","exit_code":0}')).toBe(false);
+    expect(isToolResultError('{"error":"Refusing to overwrite the file"}')).toBe(true);
+    expect(isToolResultError('{"success":false,"message":"not found"}')).toBe(true);
+    expect(isToolResultError('{"output":"0 errors, 0 warnings","error":""}')).toBe(false);
+    expect(isToolResultError('error: this is plain text output')).toBe(false);
+    expect(isToolResultError(null)).toBe(false);
+  });
+
+  it('formats arguments and results for the expanded line and caps their length', () => {
+    expect(formatToolArgs('{"command":"ls"}')).toBe('{\n  "command": "ls"\n}');
+    expect(formatToolResult('{"output":"a.txt","exit_code":0,"cwd":"/workspace/demo-app"}')).toEqual({
+      meta: 'exit 0 · /workspace/demo-app',
+      body: 'a.txt',
+    });
+    expect(formatToolResult('{"output":"out","error":"boom"}').body).toBe('out\n\n[error]\nboom');
+    expect(formatToolResult('plain text')).toEqual({ meta: null, body: 'plain text' });
+
+    const long = formatToolResult('y'.repeat(ACTIVITY_DETAIL_LIMIT + 500)).body;
+    expect(long.length).toBeLessThan(ACTIVITY_DETAIL_LIMIT + 80);
+    expect(long).toContain('500 more characters not shown');
+  });
+
+  it('describes what a running turn is doing right now', () => {
+    const base = play(startRun('Go'), [{ event: 'run.started' }]);
+    expect(describeLiveStatus(startRun('Go')).label).toBe('Queued');
+    expect(describeLiveStatus(base)).toEqual({ label: 'Working', detail: 'waiting for the model', needsInput: false });
+
+    const withTool = play(base, [{ event: 'tool.started', tool: 'terminal', preview: 'npm test', tool_call_id: 'c1' }]);
+    expect(describeLiveStatus(withTool).detail).toBe('terminal npm test');
+
+    const writing = play(base, [{ event: 'message.delta', delta: 'Hello' }]);
+    expect(describeLiveStatus(writing).detail).toBe('writing the reply');
+
+    const thinking = play(base, [{ event: 'reasoning.available', text: 'Hmm' }]);
+    expect(describeLiveStatus(thinking).detail).toBe('thinking');
+  });
+
+  it('announces state changes only', () => {
+    expect(describeTurnAnnouncement(null)).toBe('');
+    expect(describeTurnAnnouncement(buildLiveTurn(demoRun(false)))).toBe('The agent is working.');
+    expect(describeTurnAnnouncement(buildLiveTurn(demoRun(true)))).toMatch(/^Finished\. Worked for \d+s · 1 tool call\.$/);
+    const stopped = play(startRun('Go'), [
+      { event: 'run.started' },
+      { event: 'tool.started', tool: 'terminal', preview: 'sleep 600', tool_call_id: 'c1' },
+      { event: 'run.cancelled' },
+    ]);
+    expect(describeTurnAnnouncement(buildLiveTurn(stopped))).toBe('Stopped after 3s · 1 tool call.');
+  });
+
+  it('reads the activity detail setting and falls back to compact', () => {
+    expect(parseActivityDetail('expanded')).toBe('expanded');
+    expect(parseActivityDetail('hidden')).toBe('hidden');
+    expect(parseActivityDetail('everything')).toBe('compact');
+    expect(parseActivityDetail(undefined)).toBe('compact');
+  });
+});

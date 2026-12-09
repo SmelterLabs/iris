@@ -4,6 +4,7 @@ pub mod gateway;
 pub mod provider_auth;
 pub mod secrets;
 pub mod session_seen;
+pub mod session_metrics;
 pub mod switcher;
 pub mod switcher_settings;
 pub mod workspace_settings;
@@ -851,6 +852,7 @@ pub fn run() {
             provider_auth::cancel_provider_login,
             provider_auth::set_provider_api_key,
             provider_auth::open_external_url,
+            session_metrics::get_session_metrics,
             switcher_settings::get_account_switcher_config,
             switcher_settings::validate_account_switcher_config,
             switcher_settings::save_account_switcher_config,

@@ -41,7 +41,14 @@ Every change applies at once and is saved to your config file. There is no Save 
     - **Full:** from one edge of the chat area to the other.
 
     The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
-  - **Session list density:** Comfortable shows two lines for each session, Compact shows one.
+  - **Activity detail:** how much of the agent's work (tool calls, reasoning, status updates) the transcript lists. See **Reading a turn** under **Chat Workspace** below.
+    - **Compact:** the work is listed while the agent is working and folds into one summary line when the turn ends (default).
+    - **Expanded:** the work is listed while the agent is working and stays open afterwards.
+    - **Hidden:** only the summary line and errors are shown, also while the agent is working.
+
+    A summary line you open or close yourself stays the way you left it, whatever this setting says.
+  - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
+  - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
 - **New session defaults:** what the New Session dialog opens with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
@@ -152,6 +159,25 @@ When more than one applies, the one higher in the table is shown. While a sessio
 
 ## Chat Workspace & Slash Commands
 
+### Reading a turn
+
+Only what was written to be read sits in a bubble: your message on the right, the agent's reply on the left. Everything the agent did to get there (tool calls, their results, reasoning, status updates) is shown between the bubbles as small gray lines with no box around them.
+
+Each bubble is only as wide as its content, so a short message is a small bubble at its own edge. A bubble grows to at most about four fifths of the chat width; long messages from both sides therefore overlap in the middle, and the strip at the far edge stays free for the other side. Text inside your bubbles still reads left to right from the bubble's left edge, and attached pictures line up with the right edge. Replies with code, tables or pictures always take the full allowed width, and so does a reply while the agent is still working, so it does not change width as the text arrives (a short plain reply settles to its own size once the turn ends). When the chat area is very small, bubbles on both sides use the whole width. This works the same at every **Chat width** setting.
+
+- **One line per event.** A tool line shows a state mark (a spinner while it runs, `✓` when done, `✕` in red when it failed), the tool's name, a short summary of what it was called with, and how long it took. A tool call and its result are one line. Reasoning is in italics. If the agent writes some text, uses tools and writes again, you see bubble, gray lines, bubble, in that order.
+- **While the agent is working,** lines appear as they happen. The list grows to about 380 pixels (roughly four inches) and then becomes a rolling window that keeps the newest lines in view, with older ones fading out at its top. Scroll back inside the window to read earlier lines; it stops following until you scroll back to its end. One status line at the bottom says what the agent is doing right now and how long the turn has been going. Click it to hide or show the lines.
+- **When the turn ends,** the lines fold into one summary line, for example **Worked for 2m 13s · 5 tool calls**. A stopped turn reads **Stopped after …**, a failed one **Failed after …**. Click the summary line to list the lines again, and click it once more to fold them.
+- **Errors stay visible.** A failed tool call, or the reason a turn failed, stays on screen in red under the summary line even when everything else is folded.
+- **Details on demand.** Click a tool line to see its arguments and its result underneath, in plain monospace text with its own scroll bar; click again to close. Long reasoning opens the same way.
+- **Anything that needs your answer is a card,** never a gray line: an approval request appears as the amber card above the message box.
+- **The same after a reload.** A turn looks the same while it streams, after it has finished, after **Refresh**, and after restarting Iris. Durations of a reloaded turn come from the times the gateway stored, so they can differ from the live figure by a second or so. While a tool is running Iris shows the gateway's short preview of it; the full arguments and result are available once the turn has been stored.
+- **Your choice wins.** Open or fold a summary line and it stays that way. **Settings → Appearance → Activity detail** sets what happens when you have not chosen: Compact, Expanded or Hidden.
+
+Mid-turn steering messages appear as your own bubbles, labelled **You · steer**, at the point in the turn where you sent them.
+
+### Controls
+
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
 - **Inline approvals:** When an agent pauses for tool consent, an amber approval card appears above the composer (and a badge lights up in the header & sidebar) with one-click **Approve Once**, **Allow Session**, **Always Allow**, and **Deny** actions.
@@ -169,6 +195,26 @@ When more than one applies, the one higher in the table is shown. While a sessio
   - **Esc:** Closes the picker only. The dialog or Settings page underneath stays open, and focus returns to the button. Press `Esc` again to close the dialog.
   - **Reasoning effort** is offered only in the composer picker, because it applies to a running session.
 - **Attachments:** Paste screenshots (`Ctrl+V`), drag-and-drop images or text/code files onto the chat window, or click **+ Attach**.
+
+## Status Bar
+
+A single line along the very bottom of the window. The left side describes the session you have open; the right side describes Iris itself. Hover any item for the details. Turn the bar off in **Settings → Appearance → Status bar**.
+
+**Session items (left).** Shown while a session is open. They follow the session you select, and are hidden on the Crons tab, in Settings and when no session is selected.
+
+- **Context window** — how much of the model's context window the session uses, for example `84k / 200k · 42%`, with a thin meter. The text turns amber from 70% and red from 90%. A leading `~` means the size is the gateway's estimate. It updates after every turn, and during a turn each time a tool finishes. The tooltip gives the exact figures, the model, and the last turn's input, output, cached and reasoning tokens.
+- **Prompt cache** — `Cache warm · 4m` while your next message can reuse the provider's cached prompt (cheaper and faster), with the time left counting down: minutes, then seconds in the last minute. It switches to `Cache cold` when the time runs out. The time comes from the gateway's own cache clock for that session. `Cache —` means the expiry is not known, and the tooltip says why: the model or provider used no prompt caching on the last turn, or it publishes no cache lifetime. Iris does not guess one. The tooltip also shows the cached tokens read and written on the last turn.
+- **Tokens per second** — while a reply is streaming, an estimate such as `~37 t/s`; when the turn ends it is replaced by the measured rate of that turn, such as `42 t/s`. The rate is output tokens divided by the time the model spent generating. The wait for the first token, tool runs and time waiting for your approval are not counted. The tooltip shows the time to first token.
+
+A dash (`—`) means Iris does not have the figure, never that it is zero. Context usage and cache expiry need the optional **iris-gateway-bridge** plugin on the gateway (see `plugins/iris-gateway-bridge/README.md`); without it both show a dash and the tooltip says so. Tokens per second works with any gateway. After a gateway restart the bar keeps the last figures it had and refreshes them when the gateway is back; you do not need to restart Iris.
+
+**Version items (right).** Always shown.
+
+- **Update available** — appears when a newer Iris is ready to install. Click it to open the update banner at the top of the window, including one you dismissed earlier.
+- **N behind** — how many commits the build you are running is behind the latest in its source checkout, for example `3 behind`. Shown only when the count is above zero.
+- **Version** — the Iris version and the short commit of the build, for example `v0.4.1 · 678bce9`. The tooltip shows when the build you are running was made, the latest available version and commit, and when Iris last checked. A copy of Iris installed without its source checkout has nothing to compare with and says so.
+
+**Narrow windows.** The bar always stays on one line. As the window gets narrower, items give way in this order: the version drops its commit, the cache item becomes an icon, **N behind** hides, tokens per second hides, context usage shrinks to its percentage, the update marker becomes an icon, then the cache item and context usage hide. The version is never hidden.
 
 ## Keyboard Shortcuts
 
