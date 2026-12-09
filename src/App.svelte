@@ -42,6 +42,7 @@
     isRunTerminal,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
+  import { parseActivityDetail } from './lib/transcript';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import type { SettingsUiState } from './lib/settings/types';
   import {
@@ -59,6 +60,7 @@
   } from './lib/sidebarLayout';
   import type {
     ActiveRunState,
+    ActivityDetailMode,
     AgentFetchError,
     AppBootstrap,
     ChatAttachment,
@@ -108,6 +110,7 @@
   let projectOrder = $state<string[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
+  let activityDetail = $state<ActivityDetailMode>('compact');
   let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
@@ -122,6 +125,7 @@
       projectOrder,
       favoriteModels,
       chatWidth,
+      activityDetail,
       sidebarWidth,
       sidebarCollapsed,
       collapsedGroups,
@@ -496,6 +500,7 @@
       projectOrder = data.config.ui.projectOrder ?? [];
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
+      activityDetail = parseActivityDetail(data.config.ui.activityDetail);
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
@@ -560,6 +565,7 @@
   /** Apply a change from the Settings view (or a shortcut) at once and persist it. */
   async function handleSettingsChange(patch: Partial<SettingsUiState>) {
     if (patch.chatWidth !== undefined) chatWidth = patch.chatWidth;
+    if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.density !== undefined) density = patch.density;
     if (patch.groupBy !== undefined) groupBy = patch.groupBy;
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
@@ -1083,6 +1089,7 @@
           activeRun={activeRuns[selKey] ?? null}
           historyVersion={historyVersions[selKey] ?? 0}
           lastUsage={lastUsageBySession[selKey] ?? null}
+          {activityDetail}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
@@ -1152,6 +1159,7 @@
           sectionId={settingsSectionId}
           ui={{
             chatWidth,
+            activityDetail,
             density,
             groupBy,
             orderBy,

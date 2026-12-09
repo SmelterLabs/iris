@@ -52,7 +52,30 @@ export function createInitialRunState(params: {
     reconnectAttempts: 0,
     startedAt: now,
     updatedAt: now,
+    endedAt: null,
   };
+}
+
+/** Longest tool preview or result preview kept per tool call of a live run. */
+export const LIVE_DETAIL_LIMIT = 4000;
+
+function capDetail(text: string): string {
+  return text.length > LIVE_DETAIL_LIMIT ? `${text.slice(0, LIVE_DETAIL_LIMIT - 1)}…` : text;
+}
+
+/**
+ * The text of a message as the gateway stores it: the typed text followed by each
+ * attached text file as a fenced section. Images are sent separately.
+ */
+export function runInputText(text: string, attachments: ChatAttachment[]): string {
+  const sections: string[] = [];
+  const trimmed = text.trim();
+  if (trimmed) sections.push(trimmed);
+  for (const file of attachments) {
+    if (file.kind !== 'text') continue;
+    sections.push(`--- Attached file: ${file.name} ---\n${file.data}\n--- End of ${file.name} ---`);
+  }
+  return sections.join('\n\n');
 }
 
 /**
@@ -66,18 +89,8 @@ export function buildRunInputPayload(
   text: string,
   attachments: ChatAttachment[],
 ): string | Array<{ role: 'user'; content: Array<Record<string, unknown>> }> {
-  const textFiles = attachments.filter((a) => a.kind === 'text');
   const images = attachments.filter((a) => a.kind === 'image');
-
-  const sections: string[] = [];
-  const trimmed = text.trim();
-  if (trimmed) sections.push(trimmed);
-
-  for (const file of textFiles) {
-    sections.push(`--- Attached file: ${file.name} ---\n${file.data}\n--- End of ${file.name} ---`);
-  }
-
-  const combinedText = sections.join('\n\n');
+  const combinedText = runInputText(text, attachments);
 
   if (images.length === 0) {
     return combinedText;
@@ -155,15 +168,20 @@ function appendToParts(
   parts: RunPart[],
   kind: 'text' | 'reasoning',
   text: string,
+  nowMs: number,
   joiner = '',
 ): RunPart[] {
   if (!text) return parts;
   const last = parts[parts.length - 1];
   if (last && last.kind === kind) {
     const merged = { ...last, text: last.text ? `${last.text}${joiner}${text}` : text };
+    if (merged.kind === 'text') merged.endAt = nowMs;
     return [...parts.slice(0, -1), merged];
   }
-  return [...parts, { kind, id: `${kind}-${parts.length}`, text }];
+  if (kind === 'text') {
+    return [...parts, { kind, id: `${kind}-${parts.length}`, text, at: nowMs, endAt: nowMs }];
+  }
+  return [...parts, { kind, id: `${kind}-${parts.length}`, text, at: nowMs }];
 }
 
 /**
@@ -171,7 +189,11 @@ function appendToParts(
  * Streamed text normally already contains it; a run that streamed nothing (or was
  * resumed after a dropped stream) gets it as its last text part.
  */
-export function reconcileFinalOutput(parts: RunPart[], output: string): RunPart[] {
+export function reconcileFinalOutput(
+  parts: RunPart[],
+  output: string,
+  nowMs: number = Date.now(),
+): RunPart[] {
   const final = output.trim();
   if (!final) return parts;
   let streamed = '';
@@ -181,17 +203,21 @@ export function reconcileFinalOutput(parts: RunPart[], output: string): RunPart[
   if (streamed.includes(final)) return parts;
   const last = parts[parts.length - 1];
   if (last && last.kind === 'text' && final.startsWith(last.text.trim())) {
-    return [...parts.slice(0, -1), { ...last, text: output }];
+    return [...parts.slice(0, -1), { ...last, text: output, endAt: nowMs }];
   }
-  return [...parts, { kind: 'text', id: `text-${parts.length}`, text: output }];
+  return [...parts, { kind: 'text', id: `text-${parts.length}`, text: output, at: nowMs, endAt: nowMs }];
 }
 
 /** Records a steering message the user sent mid-run, in timeline order. */
-export function appendRunSteer(run: ActiveRunState, text: string): ActiveRunState {
+export function appendRunSteer(
+  run: ActiveRunState,
+  text: string,
+  nowMs: number = Date.now(),
+): ActiveRunState {
   return {
     ...run,
     steers: [...run.steers, text],
-    parts: [...run.parts, { kind: 'steer', id: `steer-${run.parts.length}`, text }],
+    parts: [...run.parts, { kind: 'steer', id: `steer-${run.parts.length}`, text, at: nowMs }],
   };
 }
 
@@ -258,7 +284,7 @@ export function applyRunStreamPayload(
       const delta = typeof data.delta === 'string' ? data.delta : '';
       if (next.status === 'queued') next.status = 'running';
       next.content = prev.content + delta;
-      next.parts = appendToParts(prev.parts, 'text', delta);
+      next.parts = appendToParts(prev.parts, 'text', delta, nowMs);
       return next;
     }
 
@@ -268,7 +294,10 @@ export function applyRunStreamPayload(
       if (next.status === 'queued') next.status = 'running';
       if (text && !data.already_streamed) {
         next.interim = [...prev.interim, text];
-        next.parts = [...prev.parts, { kind: 'note', id: `note-${prev.parts.length}`, text }];
+        next.parts = [
+          ...prev.parts,
+          { kind: 'note', id: `note-${prev.parts.length}`, text, at: nowMs },
+        ];
       }
       return next;
     }
@@ -278,7 +307,7 @@ export function applyRunStreamPayload(
       if (next.status === 'queued') next.status = 'running';
       if (text) {
         next.reasoning = prev.reasoning ? `${prev.reasoning}\n${text}` : text;
-        next.parts = appendToParts(prev.parts, 'reasoning', text, '\n');
+        next.parts = appendToParts(prev.parts, 'reasoning', text, nowMs, '\n');
       }
       return next;
     }
@@ -286,7 +315,7 @@ export function applyRunStreamPayload(
     case 'tool.started': {
       if (next.status === 'queued') next.status = 'running';
       const tool = asString(data.tool) ?? asString(data.tool_name) ?? 'tool';
-      const preview = typeof data.preview === 'string' ? data.preview : '';
+      const preview = typeof data.preview === 'string' ? capDetail(data.preview) : '';
       const id =
         asString(data.tool_call_id) ?? `${tool}-${prev.toolCalls.length + 1}-${nowMs}`;
       next.toolCalls = [
@@ -299,7 +328,7 @@ export function applyRunStreamPayload(
           startedAt: nowMs,
         },
       ];
-      next.parts = [...prev.parts, { kind: 'tool', id }];
+      next.parts = [...prev.parts, { kind: 'tool', id, at: nowMs }];
       return next;
     }
 
@@ -308,8 +337,11 @@ export function applyRunStreamPayload(
       const tool = asString(data.tool) ?? asString(data.tool_name) ?? 'tool';
       const callId = asString(data.tool_call_id);
       const isError = eventName === 'tool.failed' || Boolean(data.error) || Boolean(data.is_error);
-      const duration = typeof data.duration === 'number' ? data.duration : undefined;
-      const resultPreview = typeof data.preview === 'string' ? data.preview : undefined;
+      // A gateway that does not time its tools reports 0 (or nothing); the time between
+      // the two events as seen here is used instead.
+      const reported =
+        typeof data.duration === 'number' && data.duration > 0 ? data.duration : undefined;
+      const resultPreview = typeof data.preview === 'string' ? capDetail(data.preview) : undefined;
 
       const updated = [...prev.toolCalls];
       let idx = -1;
@@ -328,19 +360,19 @@ export function applyRunStreamPayload(
         updated[idx] = {
           ...updated[idx],
           status: isError ? 'error' : 'completed',
-          duration,
+          duration: reported ?? Math.max(0, (nowMs - updated[idx].startedAt) / 1000),
           resultPreview: resultPreview || updated[idx].resultPreview,
         };
       } else {
         const orphanId = callId ?? `${tool}-${updated.length + 1}`;
-        next.parts = [...prev.parts, { kind: 'tool', id: orphanId }];
+        next.parts = [...prev.parts, { kind: 'tool', id: orphanId, at: nowMs }];
         updated.push({
           id: orphanId,
           tool,
           preview: '',
           resultPreview,
           status: isError ? 'error' : 'completed',
-          duration,
+          duration: reported,
           startedAt: nowMs,
         });
       }
@@ -351,7 +383,7 @@ export function applyRunStreamPayload(
     case 'subagent.start': {
       if (next.status === 'queued') next.status = 'running';
       const subId = asString(data.subagent_id) ?? asString(data.delegation_id) ?? `sub-${nowMs}`;
-      const goal = asString(data.goal) ?? asString(data.preview) ?? 'Subagent task';
+      const goal = capDetail(asString(data.goal) ?? asString(data.preview) ?? 'Subagent task');
       next.toolCalls = [
         ...prev.toolCalls,
         {
@@ -362,13 +394,13 @@ export function applyRunStreamPayload(
           startedAt: nowMs,
         },
       ];
-      next.parts = [...prev.parts, { kind: 'tool', id: subId }];
+      next.parts = [...prev.parts, { kind: 'tool', id: subId, at: nowMs }];
       return next;
     }
 
     case 'subagent.complete': {
       const subId = asString(data.subagent_id) ?? asString(data.delegation_id);
-      const summary = asString(data.summary) ?? asString(data.preview) ?? '';
+      const summary = capDetail(asString(data.summary) ?? asString(data.preview) ?? '');
       const duration = typeof data.duration_seconds === 'number' ? data.duration_seconds : undefined;
       const isError = asString(data.status) === 'failed' || asString(data.status) === 'error';
       const updated = [...prev.toolCalls];
@@ -412,12 +444,13 @@ export function applyRunStreamPayload(
 
     case 'run.completed': {
       next.status = 'completed';
+      next.endedAt = nowMs;
       next.pendingApproval = null;
       const finalOutput = typeof data.output === 'string' ? data.output : null;
       if (finalOutput && (!prev.content || finalOutput.length >= prev.content.length)) {
         next.content = finalOutput;
       }
-      if (finalOutput) next.parts = reconcileFinalOutput(prev.parts, finalOutput);
+      if (finalOutput) next.parts = reconcileFinalOutput(prev.parts, finalOutput, nowMs);
       const usage = parseUsage(data.usage);
       if (usage) next.usage = usage;
       const runtime = asRecord(data.runtime);
@@ -432,6 +465,7 @@ export function applyRunStreamPayload(
 
     case 'run.cancelled': {
       next.status = 'cancelled';
+      next.endedAt = nowMs;
       next.pendingApproval = null;
       next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
       return next;
@@ -440,6 +474,7 @@ export function applyRunStreamPayload(
     case 'run.failed':
     case 'run.interrupted': {
       next.status = eventName === 'run.interrupted' ? 'interrupted' : 'failed';
+      next.endedAt = nowMs;
       next.pendingApproval = null;
       next.error =
         asString(data.error) ??
@@ -484,11 +519,12 @@ export function applyPolledRunStatus(
     status,
     updatedAt: nowMs,
   };
+  if (isRunTerminal(status) && !isRunTerminal(prev.status)) next.endedAt = nowMs;
 
   if (typeof polled.output === 'string' && polled.output.length > 0) {
     next.content = polled.output;
     if (isRunTerminal(status)) {
-      next.parts = reconcileFinalOutput(prev.parts, polled.output);
+      next.parts = reconcileFinalOutput(prev.parts, polled.output, nowMs);
     }
   }
   const usage = parseUsage(polled.usage);

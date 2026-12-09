@@ -30,7 +30,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'appearance',
     label: 'Appearance',
-    summary: 'Chat width and session list density.',
+    summary: 'Chat width, activity detail and session list density.',
     component: AppearanceSection,
   },
   {

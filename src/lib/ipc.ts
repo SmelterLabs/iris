@@ -67,6 +67,7 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
           density: 'comfortable',
           projectOrder: [],
           chatWidth: 'comfortable',
+          activityDetail: 'compact',
           sidebarWidth: 320,
           sidebarCollapsed: false,
           collapsedGroups: [],
