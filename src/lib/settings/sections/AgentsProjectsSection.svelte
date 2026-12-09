@@ -1,5 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import FolderChooser from '../../components/FolderChooser.svelte';
+  import {
+    defaultFolderHostId,
+    nextProjectName,
+    suggestProjectName,
+    type FolderVerdict,
+  } from '../../projectFolder';
   import type { AgentConfig, ProjectConfig } from '../../types';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
@@ -43,7 +50,7 @@
    */
   let _props: SettingsSectionProps = $props();
 
-  /** Value of the default-project picker that reveals the free-text folder field. */
+  /** Value of the default-project picker that reveals the folder chooser. */
   const CUSTOM_FOLDER = '__custom__';
 
   type Mode =
@@ -66,11 +73,20 @@
   let agentForm = $state<AgentForm>({ name: '', color: '', hostId: '', profile: '', defaultProject: '' });
   let customColor = $state(false);
   let projectChoice = $state('');
+  /** The agent's default folder as saved, so a folder Iris cannot find is warned about, not refused. */
+  let agentFolderBaseline = $state<string | null>(null);
+  let agentFolderVerdict = $state<FolderVerdict | null>(null);
   let suggestedProfiles = $state<Record<string, string[]>>({});
 
   let projectForm = $state<ProjectForm>({ name: '', path: '' });
   let projectRemoveChoice = $state<'clear' | 'reassign'>('clear');
   let projectReassignTo = $state('');
+  /** Host the project folder is looked for on. It is not saved: a project is only a folder path. */
+  let projectHostId = $state<string | null>(null);
+  let projectFolderBaseline = $state<string | null>(null);
+  let projectVerdict = $state<FolderVerdict | null>(null);
+  /** The name last offered for the chosen folder, to tell it from one the user typed. */
+  let projectNameSuggestion = '';
 
   const hosts = $derived(workspace?.hosts ?? []);
   const agents = $derived(workspace?.agents ?? []);
@@ -79,6 +95,8 @@
     profileChoices(suggestedProfiles[agentForm.hostId] ?? [], agents, agentForm.hostId),
   );
   const hostKnowsProfiles = $derived((suggestedProfiles[agentForm.hostId] ?? []).length > 0);
+  const agentHost = $derived(hosts.find((h) => h.id === agentForm.hostId) ?? null);
+  const projectHost = $derived(hosts.find((h) => h.id === projectHostId) ?? null);
 
   onMount(() => {
     void (async () => {
@@ -130,6 +148,8 @@
     errors = {};
     formError = null;
     agentForm = form;
+    agentFolderBaseline = form.defaultProject.trim() || null;
+    agentFolderVerdict = null;
     customColor = !isPaletteColor(form.color);
     projectChoice = form.defaultProject.trim()
       ? (projectIdForPath(form.defaultProject, projects) ?? CUSTOM_FOLDER)
@@ -166,6 +186,17 @@
     errors = validateAgentForm(agentForm, agents, hosts, editingId);
     formError = null;
     if (Object.keys(errors).length > 0) return;
+    if (
+      projectChoice === CUSTOM_FOLDER &&
+      agentForm.defaultProject.trim() &&
+      !agentFolderVerdict?.canUse
+    ) {
+      formError =
+        agentFolderVerdict?.state === 'checking'
+          ? 'The default folder is still being checked. Try again in a moment.'
+          : 'Choose a default folder that exists, or set the default project to None.';
+      return;
+    }
     busy = true;
     try {
       const input = toAgentInput(agentForm);
@@ -200,6 +231,10 @@
     errors = {};
     formError = null;
     projectForm = { name: '', path: '' };
+    projectHostId = defaultFolderHostId(hosts, null);
+    projectFolderBaseline = null;
+    projectVerdict = null;
+    projectNameSuggestion = '';
     mode = { kind: 'add-project' };
   }
 
@@ -207,7 +242,27 @@
     errors = {};
     formError = null;
     projectForm = { name: project.name, path: project.path };
+    // Nothing records which host a project folder is on. An agent that starts there says so.
+    projectHostId = defaultFolderHostId(hosts, agentsUsingProject(agents, project)[0]?.hostId ?? null);
+    projectFolderBaseline = project.path;
+    projectVerdict = null;
     mode = { kind: 'edit-project', id: project.id };
+  }
+
+  /** A new project is named after its folder until the user types a name of their own. */
+  function handleProjectFolderChange(folder: string) {
+    clearError('path');
+    clearError('name');
+    if (mode.kind !== 'add-project') return;
+    projectForm.name = nextProjectName(projectForm.name, projectNameSuggestion, folder);
+    projectNameSuggestion = suggestProjectName(folder);
+  }
+
+  /** The chosen folder already is a project: open that project instead. */
+  async function jumpToProject(project: ProjectConfig) {
+    openEditProject(project);
+    await tick();
+    document.getElementById(`settings-project-${project.id}`)?.scrollIntoView({ block: 'nearest' });
   }
 
   function openRemoveProject(project: ProjectConfig) {
@@ -221,8 +276,21 @@
   async function saveProject() {
     if (!workspace || busy) return;
     const editingId = mode.kind === 'edit-project' ? mode.id : null;
-    errors = validateProjectForm(projectForm, projects, editingId);
+    // The folder chooser reports on the folder itself; only the name is checked here.
+    const { path: _folder, ...nameErrors } = validateProjectForm(projectForm, projects, editingId);
     formError = null;
+    if (!projectForm.path.trim()) {
+      // The name comes from the folder, so there is nothing to say about it yet.
+      errors = { path: 'Choose the project folder.' };
+      return;
+    }
+    errors = nameErrors;
+    if (!projectVerdict?.canUse) {
+      if (projectVerdict?.state === 'checking') {
+        formError = 'The folder is still being checked. Try again in a moment.';
+      }
+      return;
+    }
     if (Object.keys(errors).length > 0) return;
     busy = true;
     try {
@@ -389,14 +457,17 @@
         <option value={CUSTOM_FOLDER}>Another folder…</option>
       </select>
       {#if projectChoice === CUSTOM_FOLDER}
-        <input
-          type="text"
-          spellcheck="false"
-          class="iris-input mt-1.5 w-full px-2.5 py-1.5 font-mono text-[11px]"
-          placeholder="Folder path on the gateway host"
-          aria-label="Default project folder"
-          bind:value={agentForm.defaultProject}
-        />
+        <div class="mt-1.5">
+          <FolderChooser
+            host={agentHost}
+            bind:path={agentForm.defaultProject}
+            idPrefix="{idPrefix}-folder"
+            baseline={agentFolderBaseline}
+            pickerTitle="Choose the agent's default folder"
+            clearable
+            onVerdict={(v) => (agentFolderVerdict = v)}
+          />
+        </div>
       {/if}
     </WorkspaceField>
   </div>
@@ -415,24 +486,40 @@
         oninput={() => clearError('name')}
       />
     </WorkspaceField>
-    <WorkspaceField
-      label="Folder"
-      forId="{idPrefix}-path"
-      error={errors.path}
-      hint="Type the path as it is on the gateway host, which may be another computer."
-    >
-      <input
-        id="{idPrefix}-path"
-        type="text"
-        spellcheck="false"
-        autocapitalize="off"
-        class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
-        placeholder="/workspace/demo-app"
-        aria-invalid={errors.path ? 'true' : undefined}
-        bind:value={projectForm.path}
-        oninput={() => clearError('path')}
-      />
-    </WorkspaceField>
+    <div class="min-w-0 space-y-3">
+      {#if hosts.length > 1}
+        <WorkspaceField
+          label="Folder is on"
+          forId="{idPrefix}-host"
+          hint="Where Iris looks for the folder. A project itself is only a folder path."
+        >
+          <select
+            id="{idPrefix}-host"
+            class="iris-input w-full px-2.5 py-1.5 text-xs"
+            bind:value={projectHostId}
+          >
+            {#each hosts as host (host.id)}
+              <option value={host.id}>{host.name}{host.isLocal ? ' (this computer)' : ''}</option>
+            {/each}
+          </select>
+        </WorkspaceField>
+      {/if}
+      <WorkspaceField label="Folder" forId="{idPrefix}-path-choose" error={errors.path}>
+        <FolderChooser
+          host={projectHost}
+          bind:path={projectForm.path}
+          idPrefix="{idPrefix}-path"
+          {projects}
+          excludeProjectId={mode.kind === 'edit-project' ? mode.id : null}
+          baseline={projectFolderBaseline}
+          pickerTitle="Choose the project folder"
+          prominent
+          onChange={handleProjectFolderChange}
+          onVerdict={(v) => (projectVerdict = v)}
+          onJump={(project) => void jumpToProject(project)}
+        />
+      </WorkspaceField>
+    </div>
   </div>
 {/snippet}
 
@@ -639,7 +726,7 @@
     {@const editing = mode.kind === 'edit-project' && mode.id === project.id}
     {@const removing = mode.kind === 'remove-project' && mode.id === project.id}
     {@const dependents = agentsUsingProject(agents, project)}
-    <div class="iris-card px-4 py-3.5">
+    <div id="settings-project-{project.id}" class="iris-card px-4 py-3.5">
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div class="min-w-0 flex-1">
           <div class="truncate text-[13px] font-medium iris-ink">{project.name}</div>

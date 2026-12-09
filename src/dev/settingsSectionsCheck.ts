@@ -20,6 +20,14 @@ const fakeBackend = {
     }
     if (command === 'save_new_session_defaults') return args?.defaults;
     if (command === 'save_ui_preferences') return args?.ui;
+    if (command === 'inspect_folder') {
+      return {
+        status: 'ok',
+        message: null,
+        path: String(args?.path ?? ''),
+        git: { isRepo: true, isRoot: true, branch: 'main' },
+      };
+    }
     return null;
   },
 };
