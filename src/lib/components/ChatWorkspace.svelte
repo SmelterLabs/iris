@@ -71,6 +71,8 @@
     loadingSkills: boolean;
     modelOptions: ModelOptionsResponse | null;
     loadingModelOptions: boolean;
+    /** The reasoning effort chosen for this session; none reads as the default level. */
+    reasoningEffort?: string | null;
     /** The roster the agent and folder controls beside the composer choose from. */
     hosts: HostConfig[];
     agents: AgentConfig[];
@@ -120,6 +122,7 @@
     loadingSkills,
     modelOptions,
     loadingModelOptions,
+    reasoningEffort = null,
     hosts,
     agents,
     projects,
@@ -1137,6 +1140,7 @@
               title="Session Model & Provider"
               activeLabel="active"
               showReasoning
+              {reasoningEffort}
               prefer="above"
               defaultOption={session.localOnly
                 ? {

@@ -182,6 +182,7 @@ export interface PendingSessionRecord {
   createdAt: number;
   draft: string;
   pinned: boolean;
+  /** Absent when no level was chosen, which reads as the default level (`reasoningEffort.ts`). */
   reasoningEffort?: string;
   /** The folder follows the agent's default folder (see `PendingSession.folderAuto`). */
   folderAuto?: boolean;
@@ -197,6 +198,11 @@ export interface LocalSessionState {
   orphanedSessions: SessionRef[];
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   leftoverCleanupAgents: string[];
+  /**
+   * Reasoning effort chosen per gateway session, keyed by `<agentId>:<sessionId>`. Only
+   * levels other than the default are listed.
+   */
+  sessionEfforts: Record<string, string>;
 }
 
 /** The last activity of a session that was seen on this installation (see `unread.ts`). */
