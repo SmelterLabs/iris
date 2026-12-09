@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
-  import { getHostsHealth } from '../../ipc';
+  import { getHostsHealth, restartLocalGateway } from '../../ipc';
   import type { HostHealthStatus } from '../../types';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
@@ -91,6 +91,8 @@
   let reassignTo = $state('');
   let removeError = $state<string | null>(null);
   let removing = $state(false);
+  let restartingHostId = $state<string | null>(null);
+  let restartNotice = $state<{ hostId: string; tone: Tone; text: string } | null>(null);
 
   let healthRequest = 0;
 
@@ -156,6 +158,29 @@
     resetTransient();
     form = emptyHostForm();
     mode = { kind: 'add' };
+  }
+
+  async function handleRestartLocalGateway(host: HostView) {
+    if (restartingHostId) return;
+    restartingHostId = host.id;
+    restartNotice = null;
+    try {
+      const res = await restartLocalGateway();
+      restartNotice = {
+        hostId: host.id,
+        tone: res.action === 'noop' ? 'warn' : 'ok',
+        text: res.message,
+      };
+      void refreshHealth();
+    } catch (err) {
+      restartNotice = {
+        hostId: host.id,
+        tone: 'err',
+        text: parseCommandError(err).message,
+      };
+    } finally {
+      restartingHostId = null;
+    }
   }
 
   function openEdit(host: HostView) {
@@ -544,8 +569,26 @@
           {#if status.tone === 'err' && status.detail}
             <div class="mt-1 break-words text-[11px] leading-relaxed iris-dim">{status.detail}</div>
           {/if}
+          {#if restartNotice && restartNotice.hostId === host.id}
+            <div
+              class="{TINT[restartNotice.tone]} mt-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed"
+              role="status"
+            >
+              {restartNotice.text}
+            </div>
+          {/if}
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
+          {#if showsLocalHostFields(hostFormFrom(host))}
+            <button
+              type="button"
+              class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
+              disabled={restartingHostId !== null}
+              onclick={() => void handleRestartLocalGateway(host)}
+            >
+              {restartingHostId === host.id ? 'Restarting…' : 'Restart gateway'}
+            </button>
+          {/if}
           <button
             type="button"
             class="{editing ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
