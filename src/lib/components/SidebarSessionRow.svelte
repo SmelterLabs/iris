@@ -1,9 +1,11 @@
 <script lang="ts">
   import { matchesShortcut } from '../shortcuts';
   import { modelDisplayName } from '../modelDisplay';
+  import { resolveSessionIndicator } from '../sessionStatus';
   import { formatRelativeTime, getProjectBadgeInfo } from '../sessions';
   import type { SessionDensity, SessionSummary } from '../types';
   import ModelLabel from './ModelLabel.svelte';
+  import SessionStatusSymbol from './SessionStatusSymbol.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
 
   interface Props {
@@ -58,9 +60,13 @@
   const projectBadge = $derived(getProjectBadgeInfo(session));
   const comfortable = $derived(density === 'comfortable');
 
+  const indicator = $derived(resolveSessionIndicator(session));
+
+  // Title, then the status in words, then the details.
   const tooltip = $derived(
     [
       session.title,
+      indicator.label,
       [
         session.agentName,
         projectBadge.label,
@@ -69,21 +75,10 @@
       ]
         .filter(Boolean)
         .join(' · '),
-    ].join('\n'),
+    ]
+      .filter(Boolean)
+      .join('\n'),
   );
-
-  const statusLabel = $derived.by(() => {
-    switch (session.status) {
-      case 'needs_approval':
-        return 'Needs approval';
-      case 'running':
-        return 'Running';
-      case 'error':
-        return 'Error';
-      default:
-        return null;
-    }
-  });
 
   function handleClick(e: MouseEvent) {
     // Shift-click pins or unpins without opening the session.
@@ -111,20 +106,7 @@
 </script>
 
 {#snippet lead()}
-  <span class="grid size-3.5 shrink-0 place-items-center">
-    {#if session.archived || session.status === 'archived'}
-      <SidebarIcon name="archive" size={12} class="iris-dim opacity-70" />
-    {:else if session.status === 'needs_approval'}
-      <span class="iris-dot-warn-glow size-1.5 rounded-full" role="status" aria-label={statusLabel}></span>
-    {:else if session.status === 'running'}
-      <span class="iris-dot-accent size-1.5 animate-pulse rounded-full" role="status" aria-label={statusLabel}></span>
-    {:else if session.status === 'error'}
-      <span class="iris-dot-err size-1.5 rounded-full" role="status" aria-label={statusLabel}></span>
-    {:else}
-      <!-- Settled: the dot carries the agent's color. -->
-      <span class="size-1.5 rounded-full" style="background-color: {session.agentColor};"></span>
-    {/if}
-  </span>
+  <SessionStatusSymbol symbol={indicator.symbol} label={indicator.label} />
 {/snippet}
 
 {#snippet details()}
@@ -211,9 +193,12 @@
       {@render lead()}
       <span class="min-w-0 flex-1">
         <span
-          class="block truncate text-[13px] leading-[1.35] {selected
-            ? 'font-medium iris-ink'
-            : 'iris-text'}"
+          class="block truncate text-[13px] leading-[1.35] {session.unread
+            ? 'font-semibold iris-ink'
+            : selected
+              ? 'font-medium iris-ink'
+              : 'iris-text'} {indicator.sweep ? 'title-sweep' : ''}"
+          data-unread={session.unread ? 'true' : undefined}
         >
           {session.title}
         </span>
@@ -242,3 +227,42 @@
     </button>
   </div>
 </div>
+
+<style>
+  /* A working session's title: a soft light band sweeps back and forth across the text.
+     Only the paint changes, so the row's layout is the same with and without it. */
+  .title-sweep {
+    background-image: linear-gradient(
+      90deg,
+      currentColor 0%,
+      currentColor 38%,
+      var(--status-sweep) 47%,
+      var(--info) 50%,
+      var(--status-sweep) 53%,
+      currentColor 62%,
+      currentColor 100%
+    );
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: title-sweep 2.2s ease-in-out infinite alternate;
+  }
+
+  @keyframes title-sweep {
+    from {
+      background-position: 100% 0;
+    }
+    to {
+      background-position: 0% 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .title-sweep {
+      background-image: none;
+      -webkit-text-fill-color: currentColor;
+      animation: none;
+    }
+  }
+</style>

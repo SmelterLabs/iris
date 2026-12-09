@@ -19,7 +19,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
    pnpm install
    pnpm run tauri dev
    ```
-3. *(Optional, recommended for multi-project session grouping)* Install the bundled `plugins/iris-gateway-bridge` plugin into your Hermes home so sessions expose their project folder (`cwd`) and git branch over `:8642` and persist `cwd` on `POST /api/sessions`. See [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md).
+3. *(Optional, recommended for multi-project session grouping)* Install the bundled `plugins/iris-gateway-bridge` plugin into your Hermes home so sessions expose their project folder (`cwd`) and git branch over `:8642` and persist `cwd` on `POST /api/sessions`, and so Iris can browse folders on a host that is another computer. See [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md).
 
 ## Configuration
 
@@ -41,7 +41,14 @@ Every change applies at once and is saved to your config file. There is no Save 
     - **Full:** from one edge of the chat area to the other.
 
     The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
-  - **Session list density:** Comfortable shows two lines for each session, Compact shows one.
+  - **Activity detail:** how much of the agent's work (tool calls, reasoning, status updates) the transcript lists. See **Reading a turn** under **Chat Workspace** below.
+    - **Compact:** the work is listed while the agent is working and folds into one summary line when the turn ends (default).
+    - **Expanded:** the work is listed while the agent is working and stays open afterwards.
+    - **Hidden:** only the summary line and errors are shown, also while the agent is working.
+
+    A summary line you open or close yourself stays the way you left it, whatever this setting says.
+  - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
+  - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
 - **New session defaults:** what the New Session dialog opens with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
@@ -64,11 +71,37 @@ Every change applies at once and is saved to your config file. There is no Save 
 **Settings → Agents & projects** manages the agents Iris shows and the project folders sessions are grouped under.
 
 - **Agents:** an agent is one Hermes profile on one host. Set its name, color (one of the theme colors, or **Custom** for any color), host, optional profile (leave empty for the host's main profile), and optional default project. For a gateway on this computer, Iris suggests the profiles it finds in the Hermes home; for any host you can type the profile name. Two agents cannot use the same host and profile. Removing an agent only removes it from Iris: its sessions stay on the gateway and return if you add the agent again.
-- **Projects:** a project is a name for a folder. Type the folder path as it is on the gateway host, which may be another computer; leave the name empty to use the folder's own name. Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
+- **Projects:** a project is a name for a folder. Choose the folder with **Choose folder** (see [Adding a Project](#adding-a-project)); the name is filled in from the folder's own name and can be changed. Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
+
+### Adding a Project
+
+With the sidebar grouped by project, hover the **Projects** header and click **+** to open the **New project** dialog. (**Settings → Agents & projects → Add project** offers the same folder control.)
+
+1. **Choose folder.**
+   - *The folder is on this computer* (the host's gateway address is `127.0.0.1` or `localhost`): your system's own folder dialog opens. It starts in the folder you last picked from. Cancelling it changes nothing.
+   - *The folder is on another computer:* the system dialog cannot look there, so Iris opens its own folder browser for that host. Click a folder to open it, use the path at the top or the up arrow to go back, **Home** and the drive or root buttons to jump, **Show hidden folders** if you need one, and **Select this folder** when the folder you want is the one shown. Only folders are listed, never files.
+   - With more than one host, **Folder is on** chooses which host to look on. It only decides where Iris looks; the project itself is saved as a folder path.
+2. **Display name.** Filled in with the folder's name. Change it if you like; a name you typed is kept when you pick another folder.
+3. **Add project.** The button is available once the folder has been checked. The project appears in the sidebar at once, selected and scrolled into view, and is saved in your configuration. No restart is needed.
+
+What Iris tells you under the folder:
+
+- **Folder found**, with **Git repository, branch …** when the folder is a git work tree (or **Inside a git repository** for a folder below one), or **Not a git repository**.
+- **This folder does not exist**, **This is a file, not a folder**, or that access is denied. The project cannot be added until you choose another folder.
+- **This folder is already the project "…"**, with a **Go to …** button that closes the dialog and shows that project instead of adding it twice.
+- **Not checked** when Iris could not ask the host about the folder. The path is then saved exactly as you typed it.
+
+**Dragging a folder in.** Drag a folder from your file manager onto the Projects list, or onto the open dialog, to choose it. This works for hosts on this computer only, because a dragged folder is on this computer.
+
+**Enter path manually.** Under the folder there is always a collapsed **Enter path manually**. Type the full path (for example `/workspace/demo-app` or `C:\workspace\demo-app`) and press `Enter` or **Use path**. It is checked the same way as a chosen folder.
+
+**Hosts on another computer need the gateway plugin to be browsed.** The folder browser asks the host's gateway, which can only answer when the optional `iris-gateway-bridge` plugin is installed there (see [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md)). When it is not installed, or is an older version, Iris says so and shows a path field instead: type the folder's full path as it is on that computer. **Check again** retries after you install or update the plugin.
+
+The same **Choose folder** control is used wherever Iris needs a folder: an agent's default folder (**Another folder…**), another folder in the New Session dialog, the Hermes home of a host, and the account switcher folder.
 
 ### Project Folders, Inferred Badges & `Unassigned`
 
-- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open the New Session dialog pre-filled with that project's folder (or choose any project folder or custom path after clicking **+ New** / `Ctrl+N`). Changing the **Agent** in the dialog keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
+- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open the New Session dialog pre-filled with that project's folder (or choose any project, or another folder with **Choose folder**, after clicking **+ New** / `Ctrl+N`). Changing the **Agent** in the dialog keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
 - **Per-agent default folder (`defaultProject`):** Each agent can have a default project (**Settings → Agents & projects**), stored as the `defaultProject` folder path in `config.json`. When no project folder is selected or in view, Iris falls back to that agent's `defaultProject`.
 - **Gateways without `iris-gateway-bridge`:** Stock Hermes `:8642` does not echo or store `cwd` on `POST /api/sessions`. Iris remembers the folder you chose for each created session locally (in `session-folders.json` beside `config.json`) across refreshes and restarts, showing it with the dashed **inferred** tag until the gateway records a real folder. Installing `plugins/iris-gateway-bridge` is recommended so Hermes persists `cwd` directly in its own session store across devices.
 - **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
@@ -104,22 +137,45 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 1. **Search** (`Ctrl+K`) with **+ New** beside it. Typing replaces the list with one flat **Results** list of matching sessions; `Esc` or **×** clears it.
 2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent.
 3. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click any session to pin or unpin it, or use **Pin** in its menu.
-4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**; the filter button next to it opens the view menu.
+4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**, which starts a new session, or opens the **New project** dialog when grouped by project (see [Adding a Project](#adding-a-project)); the filter button next to it opens the view menu.
 
 **View menu** (the filter button in the Sessions header). Choices apply immediately and the menu stays open, so you can set up a whole view in one pass. With the keyboard: `Enter` opens it, the arrow keys move, `→` and `←` open and close **Grouping** and **Ordering**, `Esc` closes.
 
 - **Grouping**
   - **Updated** (the default): one list by last activity. The most recent run of sessions comes first without a caption, then captions for **Earlier today**, **Yesterday**, **Earlier this week**, **Last week**, **Earlier this month**, and one per earlier month.
   - **Project:** one row per project with its three most recent sessions underneath; **Show all N sessions** lists the rest. Configured projects appear even before they have a session. Sessions without a project are under **Unassigned**, always last.
-  - **Status:** **Working** (running or waiting for approval) above **Done**.
+  - **Status:** **Working** (running or waiting for approval), then **Failed**, **Unread** and **Done**. A group with no sessions is left out.
   - **Agent:** one row per agent, with the same three-session preview.
   - **None:** a plain list.
-- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
+- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first: waiting for approval, working, failed, unread, read, archived), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
 - **Compact rows:** one line per session instead of two.
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all**, **Reset project order** (when you have reordered projects) and **Refresh all hosts**.
 
-**Session rows.** The first line has a status dot, the title and the time since the last activity. The dot is amber when the session waits for your approval, pulses in the accent color while it runs, is red after an error, and otherwise carries the agent's color. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+
+**Status symbols.** The symbol in front of a title says what the session is doing. Its color belongs to the state, never to the agent; the agent keeps its own color on the second line. Hover a row to read the state in words.
+
+| Symbol | Meaning |
+|---|---|
+| Amber diamond, blinking | **Waiting for approval.** The agent needs your answer before it continues. The only symbol that blinks. |
+| Red X | **Failed** or **Connection lost.** The run ended with an error, or its connection to the gateway dropped. The tooltip says which. |
+| Dim blue dashed ring, slowly turning | **Queued.** Sent, not started yet. |
+| Blue brain, pulsing | **Thinking.** |
+| Blue wrench, cranking | **Using a tool.** The tooltip names the tool when it is known, for example **Using terminal**. |
+| Blue pencil drawing a line | **Writing** the reply. |
+| Green speech bubble, with the title in bold | **Unread.** There is something new you have not looked at. |
+| No symbol | **Read.** Nothing new and nothing running. |
+| Archive box | **Archived.** |
+
+When more than one applies, the one higher in the table is shown. While a session is thinking, using a tool or writing, a soft band of light also moves back and forth across its title. With the system setting for reduced motion switched on, every symbol holds still and the band is off; the shapes and colors alone still tell the states apart. The thinking, tool and writing symbols follow a reply that this Iris window is receiving. A session that is busy somewhere else (started from another client, or by a schedule) shows **Thinking** until it is done.
+
+**Unread sessions.** A session becomes unread when new messages arrive in it while you are not looking at it: it finished in the background, it finished while Iris was not the focused window, or something was added to it from another client. Opening the session marks it read. A session that finishes while it is open in the focused Iris window never becomes unread; if Iris was in the background at that moment, the session is unread until you come back to it. A session that is still working is never shown as unread.
+
+- Unread is kept **per installation**, on this computer. It is not stored on the gateway and does not follow you to Iris on another computer.
+- The first time Iris sees a session (the first launch, a newly added host or agent) the session counts as read, so an existing history does not light up.
+- Renaming, pinning or archiving a session does not make it unread.
+- Other clients' activity shows up when the session list is refreshed (`Ctrl+R`, or **Refresh all hosts** in the view menu).
 
 **Collapsing.** Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it; a small arrow appears on hover. Collapsed groups are remembered separately for each grouping and stay collapsed after a restart.
 
@@ -128,6 +184,25 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
 
 ## Chat Workspace & Slash Commands
+
+### Reading a turn
+
+Only what was written to be read sits in a bubble: your message on the right, the agent's reply on the left. Everything the agent did to get there (tool calls, their results, reasoning, status updates) is shown between the bubbles as small gray lines with no box around them.
+
+Each bubble is only as wide as its content, so a short message is a small bubble at its own edge. A bubble grows to at most about four fifths of the chat width; long messages from both sides therefore overlap in the middle, and the strip at the far edge stays free for the other side. Text inside your bubbles still reads left to right from the bubble's left edge, and attached pictures line up with the right edge. Replies with code, tables or pictures always take the full allowed width, and so does a reply while the agent is still working, so it does not change width as the text arrives (a short plain reply settles to its own size once the turn ends). When the chat area is very small, bubbles on both sides use the whole width. This works the same at every **Chat width** setting.
+
+- **One line per event.** A tool line shows a state mark (a spinner while it runs, `✓` when done, `✕` in red when it failed), the tool's name, a short summary of what it was called with, and how long it took. A tool call and its result are one line. Reasoning is in italics. If the agent writes some text, uses tools and writes again, you see bubble, gray lines, bubble, in that order.
+- **While the agent is working,** lines appear as they happen. The list grows to about 380 pixels (roughly four inches) and then becomes a rolling window that keeps the newest lines in view, with older ones fading out at its top. Scroll back inside the window to read earlier lines; it stops following until you scroll back to its end. One status line at the bottom says what the agent is doing right now and how long the turn has been going. Click it to hide or show the lines.
+- **When the turn ends,** the lines fold into one summary line, for example **Worked for 2m 13s · 5 tool calls**. A stopped turn reads **Stopped after …**, a failed one **Failed after …**. Click the summary line to list the lines again, and click it once more to fold them.
+- **Errors stay visible.** A failed tool call, or the reason a turn failed, stays on screen in red under the summary line even when everything else is folded.
+- **Details on demand.** Click a tool line to see its arguments and its result underneath, in plain monospace text with its own scroll bar; click again to close. Long reasoning opens the same way.
+- **Anything that needs your answer is a card,** never a gray line: an approval request appears as the amber card above the message box.
+- **The same after a reload.** A turn looks the same while it streams, after it has finished, after **Refresh**, and after restarting Iris. Durations of a reloaded turn come from the times the gateway stored, so they can differ from the live figure by a second or so. While a tool is running Iris shows the gateway's short preview of it; the full arguments and result are available once the turn has been stored.
+- **Your choice wins.** Open or fold a summary line and it stays that way. **Settings → Appearance → Activity detail** sets what happens when you have not chosen: Compact, Expanded or Hidden.
+
+Mid-turn steering messages appear as your own bubbles, labelled **You · steer**, at the point in the turn where you sent them.
+
+### Controls
 
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
@@ -154,6 +229,26 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
   - **Screen readers** hear the lab's name before the model name; the lab's name is not shown as text.
 - **Attachments:** Paste screenshots (`Ctrl+V`), drag-and-drop images or text/code files onto the chat window, or click **+ Attach**.
 
+## Status Bar
+
+A single line along the very bottom of the window. The left side describes the session you have open; the right side describes Iris itself. Hover any item for the details. Turn the bar off in **Settings → Appearance → Status bar**.
+
+**Session items (left).** Shown while a session is open. They follow the session you select, and are hidden on the Crons tab, in Settings and when no session is selected.
+
+- **Context window** — how much of the model's context window the session uses, for example `84k / 200k · 42%`, with a thin meter. The text turns amber from 70% and red from 90%. A leading `~` means the size is the gateway's estimate. It updates after every turn, and during a turn each time a tool finishes. The tooltip gives the exact figures, the model, and the last turn's input, output, cached and reasoning tokens.
+- **Prompt cache** — `Cache warm · 4m` while your next message can reuse the provider's cached prompt (cheaper and faster), with the time left counting down: minutes, then seconds in the last minute. It switches to `Cache cold` when the time runs out. The time comes from the gateway's own cache clock for that session. `Cache —` means the expiry is not known, and the tooltip says why: the model or provider used no prompt caching on the last turn, or it publishes no cache lifetime. Iris does not guess one. The tooltip also shows the cached tokens read and written on the last turn.
+- **Tokens per second** — while a reply is streaming, an estimate such as `~37 t/s`; when the turn ends it is replaced by the measured rate of that turn, such as `42 t/s`. The rate is output tokens divided by the time the model spent generating. The wait for the first token, tool runs and time waiting for your approval are not counted. The tooltip shows the time to first token.
+
+A dash (`—`) means Iris does not have the figure, never that it is zero. Context usage and cache expiry need the optional **iris-gateway-bridge** plugin on the gateway (see `plugins/iris-gateway-bridge/README.md`); without it both show a dash and the tooltip says so. Tokens per second works with any gateway. After a gateway restart the bar keeps the last figures it had and refreshes them when the gateway is back; you do not need to restart Iris.
+
+**Version items (right).** Always shown.
+
+- **Update available** — appears when a newer Iris is ready to install. Click it to open the update banner at the top of the window, including one you dismissed earlier.
+- **N behind** — how many commits the build you are running is behind the latest in its source checkout, for example `3 behind`. Shown only when the count is above zero.
+- **Version** — the Iris version and the short commit of the build, for example `v0.4.1 · 678bce9`. The tooltip shows when the build you are running was made, the latest available version and commit, and when Iris last checked. A copy of Iris installed without its source checkout has nothing to compare with and says so.
+
+**Narrow windows.** The bar always stays on one line. As the window gets narrower, items give way in this order: the version drops its commit, the cache item becomes an icon, **N behind** hides, tokens per second hides, context usage shrinks to its percentage, the update marker becomes an icon, then the cache item and context usage hide. The version is never hidden.
+
 ## Keyboard Shortcuts
 
 **Settings → Keyboard shortcuts** lists every shortcut, grouped by area, with a search box that matches descriptions and keys (try `esc` or `ctrl+n`). On macOS the list shows `Cmd` where Windows and Linux show `Ctrl`, and `Option` for `Alt`. Shortcuts cannot be changed yet.
@@ -167,7 +262,7 @@ General:
 - `Ctrl+1` / `Ctrl+2` — Switch between the **Sessions** and **Crons** views
 - `Ctrl+R` — Refresh hosts and sessions without reloading the window
 - `Ctrl+Shift+W` — Step through the chat widths (Narrow, Comfortable, Wide, Full)
-- `Esc` — Close the New Session dialog, or Settings
+- `Esc` — Close the New Session dialog, the New project dialog, or Settings
 
 Sessions sidebar:
 - `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search or agent filter)

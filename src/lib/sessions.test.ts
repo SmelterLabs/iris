@@ -86,11 +86,13 @@ describe('organizeSessions', () => {
     expect(labels('updated', 'desc')).toEqual(['Beta', 'Alpha', 'Unassigned']);
   });
 
-  it('groups by status into Working and Done', () => {
+  it('groups by status into Working, Failed, Unread and Done', () => {
     const items = [
       makeSession({ id: 'idle', status: 'idle', updatedAt: now }),
+      makeSession({ id: 'new', status: 'idle', unread: true, updatedAt: now - 10 }),
       makeSession({ id: 'run', status: 'running', updatedAt: now - 50 }),
-      makeSession({ id: 'err', status: 'error', updatedAt: now - 60 }),
+      makeSession({ id: 'err', status: 'error', unread: true, updatedAt: now - 60 }),
+      makeSession({ id: 'old', status: 'archived', archived: true, updatedAt: now - 90 }),
       makeSession({ id: 'wait', status: 'needs_approval', updatedAt: now - 200 }),
     ];
 
@@ -103,7 +105,9 @@ describe('organizeSessions', () => {
 
     expect(groups.map((g) => `${g.label}:${g.sessions.map((s) => s.id).join(',')}`)).toEqual([
       'Working:run,wait',
-      'Done:idle,err',
+      'Failed:err',
+      'Unread:new',
+      'Done:idle,old',
     ]);
     expect(groups.every((g) => !g.headless)).toBe(true);
   });
@@ -275,6 +279,40 @@ describe('organizeSessions ordering', () => {
     });
 
     expect(groups[0].sessions.map((s) => s.id)).toEqual(['wait', 'run', 'idle']);
+  });
+
+  it('orders unread after failed and before read sessions when ordering by status', () => {
+    const items = [
+      makeSession({ id: 'old', status: 'archived', archived: true, updatedAt: now }),
+      makeSession({ id: 'read', status: 'idle', updatedAt: now }),
+      makeSession({ id: 'unread-old', status: 'idle', unread: true, updatedAt: now - 500 }),
+      makeSession({ id: 'unread-new', status: 'idle', unread: true, updatedAt: now - 100 }),
+      makeSession({ id: 'failed', status: 'error', unread: true, updatedAt: now - 300 }),
+      makeSession({ id: 'run', status: 'running', updatedAt: now - 400 }),
+      makeSession({ id: 'wait', status: 'needs_approval', updatedAt: now - 900 }),
+    ];
+    const order = (direction: 'asc' | 'desc') =>
+      organizeSessions(items, { groupBy: 'none', orderBy: 'status', direction, nowSec: now })[0]
+        .sessions.map((s) => s.id);
+
+    expect(order('desc')).toEqual([
+      'wait',
+      'run',
+      'failed',
+      'unread-new',
+      'unread-old',
+      'read',
+      'old',
+    ]);
+    expect(order('asc')).toEqual([
+      'old',
+      'read',
+      'unread-old',
+      'unread-new',
+      'failed',
+      'run',
+      'wait',
+    ]);
   });
 
   it('groups by agent across hosts', () => {

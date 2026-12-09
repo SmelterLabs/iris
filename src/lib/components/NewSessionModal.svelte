@@ -3,6 +3,7 @@
   import { getModelOptions } from '../ipc';
   import { modelAccessibleName } from '../modelDisplay';
   import type { ModelPickerSelection } from '../modelPicker';
+  import type { FolderVerdict } from '../projectFolder';
   import { modelSelectValue, parseModelSelectValue, resolveDefaultModel } from '../sessionDefaults';
   import { buildCreateSessionRequest, findMatchingProject } from '../sessions';
   import type {
@@ -13,6 +14,7 @@
     ModelOptionsResponse,
     ProjectConfig,
   } from '../types';
+  import FolderChooser from './FolderChooser.svelte';
   import ModelPicker from './ModelPicker.svelte';
 
   interface Props {
@@ -51,6 +53,9 @@
   let selectedAgentId = $state('');
   let selectedProjectPath = $state('');
   let customCwd = $state('');
+  /** The custom folder the dialog opened with; it is carried over from a session, so it is not refused. */
+  let customCwdBaseline = $state<string | null>(null);
+  let customVerdict = $state<FolderVerdict | null>(null);
   let title = $state('');
   let selectedModel = $state('');
   let modelOptions = $state<ModelOptionsResponse | null>(null);
@@ -66,6 +71,10 @@
   let folderFromAgentDefault = false;
 
   const selectedAgent = $derived(agents.find((a) => a.id === selectedAgentId) ?? null);
+  const selectedHost = $derived(
+    selectedAgent ? (hosts.find((h) => h.id === selectedAgent.hostId) ?? null) : null,
+  );
+  const customBlocked = $derived(Boolean(customCwd.trim()) && !customVerdict?.canUse);
   const selectedAgentHost = $derived(
     selectedAgent ? (hosts.find((h) => h.id === selectedAgent.hostId)?.name ?? selectedAgent.hostId) : null,
   );
@@ -111,6 +120,8 @@
         selectedProjectPath = '';
         folderFromAgentDefault = true;
       }
+      customCwdBaseline = untrack(() => customCwd).trim() || null;
+      customVerdict = null;
     }
   });
 
@@ -269,15 +280,22 @@
               <option value={p.path}>{p.name} — {p.path}</option>
             {/each}
           </select>
-          <input
-            bind:value={customCwd}
-            oninput={() => {
-              if (customCwd.trim()) folderFromAgentDefault = false;
-            }}
-            type="text"
-            placeholder="Or enter a custom folder path…"
-            class="iris-input mt-1 w-full px-2.5 py-1.5 font-mono text-[11px]"
-          />
+          <div class="pt-1">
+            <FolderChooser
+              host={selectedHost}
+              bind:path={customCwd}
+              idPrefix="iris-new-folder"
+              baseline={customCwdBaseline}
+              emptyText="Or choose another folder"
+              pickerTitle="Choose the session folder"
+              clearable
+              disabled={submitting}
+              onChange={(folder) => {
+                if (folder.trim()) folderFromAgentDefault = false;
+              }}
+              onVerdict={(v) => (customVerdict = v)}
+            />
+          </div>
         </div>
 
         <!-- Optional Title -->
@@ -341,7 +359,7 @@
           </button>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || customBlocked}
             class="iris-btn-primary px-3.5 py-1.5 text-xs disabled:opacity-50"
           >
             {submitting ? 'Creating…' : 'Create Session'}

@@ -1056,6 +1056,32 @@ impl GatewayClient {
         Self::send_json(req).await
     }
 
+    /// One GET against a host's own base URL (no profile prefix), for optional gateway extensions
+    /// that need the error body as well as the status. Returns the HTTP status and the JSON body
+    /// (`Null` when the body is not JSON). The bearer token is attached here and never returned.
+    pub(crate) async fn host_get_raw(
+        &self,
+        cfg: &IrisConfig,
+        host_id: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<(u16, Value), GatewayError> {
+        let host = cfg
+            .hosts
+            .iter()
+            .find(|h| h.id == host_id)
+            .ok_or_else(|| GatewayError::UnknownHost(host_id.to_string()))?;
+        let url = format!("{}{path}", host.base_url.trim_end_matches('/'));
+        let resp = self
+            .authed_request(&self.http, Method::GET, &url, host)?
+            .query(query)
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await?;
+        Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+    }
+
     pub async fn set_session_model(
         &self,
         cfg: &IrisConfig,

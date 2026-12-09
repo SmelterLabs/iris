@@ -1,6 +1,7 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -129,6 +130,10 @@ pub struct UiPreferences {
     /// `full`. The UI treats any other value as `comfortable`.
     #[serde(default = "default_chat_width")]
     pub chat_width: String,
+    /// How much agent activity the chat transcript lists: `compact`, `expanded` or
+    /// `hidden`. The UI treats any other value as `compact`.
+    #[serde(default = "default_activity_detail")]
+    pub activity_detail: String,
     /// Sidebar width in pixels. The UI clamps it to its own limits and to the window.
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
@@ -138,10 +143,18 @@ pub struct UiPreferences {
     /// Collapsed sidebar groups, each as `<groupBy>:<group key>`.
     #[serde(default)]
     pub collapsed_groups: Vec<String>,
+    /// Whether the status bar along the bottom of the window is shown.
+    #[serde(default = "default_true")]
+    pub status_bar_visible: bool,
     /// Pre-fill for the new-session dialog. `None` in a `save_ui_preferences` payload
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_session_defaults: Option<NewSessionDefaults>,
+    /// Folder the folder chooser last picked from, per host id, so it opens there next time.
+    /// Saved through its own command; `None` in a `save_ui_preferences` payload means
+    /// "not sent" and the saved value is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_start_dirs: Option<BTreeMap<String, String>>,
     /// `ui` keys this build does not know (written by a newer or differently built
     /// Iris). They are kept and written back so a save never deletes them.
     #[serde(flatten)]
@@ -154,6 +167,9 @@ impl UiPreferences {
     pub fn carrying_over(mut self, previous: &UiPreferences) -> Self {
         if self.new_session_defaults.is_none() {
             self.new_session_defaults = previous.new_session_defaults.clone();
+        }
+        if self.folder_start_dirs.is_none() {
+            self.folder_start_dirs = previous.folder_start_dirs.clone();
         }
         for (key, value) in &previous.extra {
             if !self.extra.contains_key(key) {
@@ -172,6 +188,10 @@ fn default_chat_width() -> String {
     "comfortable".to_string()
 }
 
+fn default_activity_detail() -> String {
+    "compact".to_string()
+}
+
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
@@ -182,10 +202,13 @@ impl Default for UiPreferences {
             project_order: Vec::new(),
             favorite_models: Vec::new(),
             chat_width: default_chat_width(),
+            activity_detail: default_activity_detail(),
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             collapsed_groups: Vec::new(),
+            status_bar_visible: true,
             new_session_defaults: None,
+            folder_start_dirs: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -557,6 +580,10 @@ mod tests {
             agent_id: Some("agent-alpha".to_string()),
             ..NewSessionDefaults::default()
         });
+        saved.folder_start_dirs = Some(BTreeMap::from([(
+            "host-local".to_string(),
+            "/workspace".to_string(),
+        )]));
 
         let incoming = UiPreferences {
             density: "compact".to_string(),
@@ -565,6 +592,7 @@ mod tests {
         let merged = incoming.carrying_over(&saved);
         assert_eq!(merged.density, "compact");
         assert_eq!(merged.new_session_defaults, saved.new_session_defaults);
+        assert_eq!(merged.folder_start_dirs, saved.folder_start_dirs);
 
         let explicit = UiPreferences {
             new_session_defaults: Some(NewSessionDefaults::default()),
@@ -651,6 +679,29 @@ mod tests {
         assert_eq!(cfg.ui.group_by, "agent");
         assert_eq!(cfg.ui.density, "compact");
         assert_eq!(cfg.ui.project_order, vec!["demo-app".to_string()]);
+    }
+
+    #[test]
+    fn activity_detail_defaults_to_compact_and_round_trips() {
+        assert_eq!(UiPreferences::default().activity_detail, "compact");
+
+        // A config file written before the setting existed loads with the default.
+        let older: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact"}"#,
+        )
+        .expect("parse ui section");
+        assert_eq!(older.activity_detail, "compact");
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.activity_detail = "hidden".to_string();
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"activityDetail\": \"hidden\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui, cfg.ui);
     }
 
     #[test]

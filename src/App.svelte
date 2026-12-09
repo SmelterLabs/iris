@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
   import ChatArea from './lib/components/ChatArea.svelte';
@@ -7,11 +7,12 @@
   import ConfirmDialogHost from './lib/components/ConfirmDialogHost.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
+  import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
+  import StatusBar from './lib/components/StatusBar.svelte';
   import {
-    addProject,
     approveRun,
     createSession,
     deleteSession,
@@ -21,11 +22,14 @@
     getModelOptions,
     getRun,
     getSession,
+    getSessionSeen,
+    getSessionMetrics,
     listAllSessions,
     listSkills,
     listenRunEvents,
     patchSession,
     saveNewSessionDefaults,
+    saveSessionSeen,
     saveUiPreferences,
     setSessionModel,
     startRun,
@@ -42,6 +46,7 @@
     isRunTerminal,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
+  import { parseActivityDetail } from './lib/transcript';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import type { SettingsUiState } from './lib/settings/types';
   import {
@@ -50,8 +55,24 @@
     resolveNewSessionPrefill,
   } from './lib/sessionDefaults';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
+  import { pickDroppedFolder } from './lib/projectFolder';
+  import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
+  import { overlayRunOnSession } from './lib/sessionStatus';
+  import {
+    mergeSessionMetrics,
+    toSessionMetricsView,
+    type SessionMetricsView,
+  } from './lib/statusBar';
+  import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
   import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
+  import {
+    forgetSeenMarker,
+    isSessionUnread,
+    parseSeenMarkers,
+    pruneSeenMarkers,
+    reconcileSeenMarkers,
+  } from './lib/unread';
   import {
     SIDEBAR_DEFAULT_WIDTH,
     parseCollapsedGroups,
@@ -59,25 +80,29 @@
   } from './lib/sidebarLayout';
   import type {
     ActiveRunState,
+    ActivityDetailMode,
     AgentFetchError,
     AppBootstrap,
     ChatAttachment,
     ChatWidthMode,
     CreateSessionRequest,
+    DeployStatus,
     FavoriteModel,
     GroupByDial,
     HostHealthStatus,
     IrisConfig,
+    ProjectConfig,
     ModelOptionsResponse,
     NewSessionDefaults,
     OrderByDial,
     OrderDirection,
     RunStreamPayload,
     RunUsage,
+    SeenMarkers,
     SessionDensity,
-    SessionStatus,
     SessionSummary,
     SkillInfo,
+    TurnRate,
     UiPreferences,
   } from './lib/types';
 
@@ -108,9 +133,11 @@
   let projectOrder = $state<string[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
+  let activityDetail = $state<ActivityDetailMode>('compact');
   let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
+  let statusBarVisible = $state(true);
 
   /** The complete `ui` section as it stands now; every save writes all of it. */
   function currentUi(): UiPreferences {
@@ -122,9 +149,11 @@
       projectOrder,
       favoriteModels,
       chatWidth,
+      activityDetail,
       sidebarWidth,
       sidebarCollapsed,
       collapsedGroups,
+      statusBarVisible,
     };
   }
 
@@ -169,6 +198,20 @@
   let draftsBySession = $state<Record<string, string>>({});
   let attachmentsBySession = $state<Record<string, ChatAttachment[]>>({});
 
+  // Status bar data. Session figures are fetched on events (a session comes into view, a tool
+  // finishes, a turn ends, the gateway reconnects), never on a timer. The update check is the
+  // one the update banner already runs; the banner reports each answer here.
+  let metricsBySession = $state<Record<string, SessionMetricsView>>({});
+  let lastRateBySession = $state<Record<string, TurnRate>>({});
+  let deployStatus = $state<DeployStatus | null>(null);
+  let deployCheckedAtMs = $state<number | null>(null);
+  let deployRevealRequest = $state(0);
+  const metricsFetchedAt = new Map<string, number>();
+  const metricsInFlight = new Set<string>();
+  const metricsQueued = new Set<string>();
+  /** Least time between two fetches triggered by tool activity in one session. */
+  const METRICS_TOOL_INTERVAL_MS = 5000;
+
   // Per-agent caches for live `/v1/skills` and `/api/model/options`
   let skillsByAgent = $state<Record<string, SkillInfo[]>>({});
   let loadingSkillsByAgent = $state<Record<string, boolean>>({});
@@ -177,6 +220,7 @@
 
   let unlistenRunEvents: UnlistenFn | null = null;
   let unlistenConfigChanged: UnlistenFn | null = null;
+  let unlistenFolderDrops: UnlistenFn | null = null;
   const runIdToSessionKey = new Map<string, string>();
   const reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -184,26 +228,53 @@
     return `${s.agentId}:${s.id}`;
   }
 
-  // Overlay live run statuses onto sidebar session summaries so running & needs_approval
-  // sessions immediately surface across all hosts.
+  // Sessions each agent's list request asks for; a shorter answer is that agent's whole list.
+  const SESSION_PAGE_LIMIT = 100;
+
+  // Unread state: the last activity seen per session on this installation (`unread.ts`).
+  // Nothing is unread until the stored markers have loaded.
+  let seenMarkers = $state<SeenMarkers>({});
+  let seenReady = $state(false);
+  let windowFocused = $state(typeof document === 'undefined' ? true : document.hasFocus());
+  let seenSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // The session the user is looking at: open in the chat view of a focused window.
+  const onScreenSessionKey = $derived(
+    windowFocused && activeView === 'sessions' && !settingsOpen ? selectedSessionKey : null,
+  );
+
+  function scheduleSeenSave() {
+    if (seenSaveTimer) clearTimeout(seenSaveTimer);
+    seenSaveTimer = setTimeout(() => {
+      seenSaveTimer = null;
+      // Non-fatal: the markers are saved again with the next change.
+      void saveSessionSeen(seenMarkers).catch(() => {});
+    }, 400);
+  }
+
+  function setSeenMarkers(next: SeenMarkers) {
+    if (next === seenMarkers) return;
+    seenMarkers = next;
+    scheduleSeenSave();
+  }
+
+  // First sight of a session counts as read; the session on screen is read as it changes.
+  $effect(() => {
+    if (!seenReady) return;
+    const list = sessions;
+    const onScreen = onScreenSessionKey;
+    untrack(() => setSeenMarkers(reconcileSeenMarkers(seenMarkers, list, onScreen)));
+  });
+
+  // Overlay live run state and the unread flag onto sidebar session summaries, so working,
+  // waiting and unread sessions surface at once across all hosts.
   const sessionsWithLiveStatus = $derived.by(() =>
     sessions.map((s) => {
-      const run = activeRuns[sessionKey(s)];
-      if (!run) return s;
-      let status: SessionStatus = s.status;
-      if (run.status === 'waiting_for_approval') {
-        status = 'needs_approval';
-      } else if (run.status === 'queued' || run.status === 'running') {
-        status = 'running';
-      } else if (run.status === 'failed' || run.status === 'interrupted') {
-        status = 'error';
-      }
-      return {
-        ...s,
-        status,
-        model: run.servedModel ?? s.model,
-        provider: run.servedProvider ?? s.provider,
-      };
+      const key = sessionKey(s);
+      const live = overlayRunOnSession(s, activeRuns[key]);
+      return isSessionUnread(live, seenMarkers[key], key === onScreenSessionKey)
+        ? { ...live, unread: true }
+        : live;
     }),
   );
 
@@ -228,6 +299,54 @@
           }
         : null,
     });
+  });
+
+  // What the status bar shows for the session in view.
+  const selectedRun = $derived(selectedSessionKey ? (activeRuns[selectedSessionKey] ?? null) : null);
+  const selectedRunStreaming = $derived(Boolean(selectedRun && !isRunTerminal(selectedRun.status)));
+  const selectedLiveRate = $derived(
+    selectedRun && selectedRunStreaming ? liveTurnRate(selectedRun.timing) : null,
+  );
+
+  /**
+   * Fetch one session's figures from the gateway bridge plugin. A fetch already under way is
+   * not doubled; a request that arrives meanwhile runs once it finishes, so the figures of a
+   * turn that just ended are never skipped. A failed fetch keeps what is shown: the gateway
+   * may be restarting, and the next event fetches again.
+   */
+  async function refreshSessionMetrics(agentId: string, sessionId: string, minIntervalMs = 0) {
+    const key = `${agentId}:${sessionId}`;
+    if (minIntervalMs > 0 && Date.now() - (metricsFetchedAt.get(key) ?? 0) < minIntervalMs) return;
+    if (metricsInFlight.has(key)) {
+      metricsQueued.add(key);
+      return;
+    }
+    metricsInFlight.add(key);
+    metricsFetchedAt.set(key, Date.now());
+    try {
+      const raw = await getSessionMetrics(agentId, sessionId);
+      const view = toSessionMetricsView(raw, Date.now());
+      metricsBySession = {
+        ...metricsBySession,
+        [key]: mergeSessionMetrics(metricsBySession[key], view),
+      };
+    } catch {
+      // Non-fatal
+    } finally {
+      metricsInFlight.delete(key);
+      if (metricsQueued.delete(key)) void refreshSessionMetrics(agentId, sessionId);
+    }
+  }
+
+  function refreshSelectedSessionMetrics(minIntervalMs = 0) {
+    const current = sessions.find((s) => sessionKey(s) === selectedSessionKey);
+    if (current) void refreshSessionMetrics(current.agentId, current.id, minIntervalMs);
+  }
+
+  // A session coming into view loads its figures once.
+  $effect(() => {
+    if (!selectedSessionKey) return;
+    untrack(() => refreshSelectedSessionMetrics(3000));
   });
 
   const pendingApprovalsCount = $derived(
@@ -327,13 +446,16 @@
     try {
       const [health, sessRes] = await Promise.all([
         getHostsHealth(),
-        listAllSessions({ limit: 100 }),
+        listAllSessions({ limit: SESSION_PAGE_LIMIT }),
       ]);
       const prevSelected = selectedSession;
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
       sessions = sessRes.sessions;
       fetchErrors = sessRes.errors;
+      pruneSeenFor(sessRes.sessions, sessRes.errors);
+      // Also the path taken after a gateway restart or reconnect.
+      refreshSelectedSessionMetrics();
       if (prevSelected && prevKey && !activeRuns[prevKey]) {
         const nextSelected = sessRes.sessions.find((s) => sessionKey(s) === prevKey);
         if (
@@ -354,10 +476,36 @@
     }
   }
 
+  /** Forget the seen markers of sessions that no longer exist (see `pruneSeenMarkers`). */
+  function pruneSeenFor(list: SessionSummary[], errors: AgentFetchError[]) {
+    if (!seenReady || !bootstrap) return;
+    const counts = new Map<string, number>();
+    for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
+    const failed = new Set(errors.map((e) => e.agentId));
+    const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
+    const completeAgentIds = new Set(
+      [...agentIds].filter(
+        (id) => !failed.has(id) && (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT,
+      ),
+    );
+    setSeenMarkers(
+      pruneSeenMarkers(seenMarkers, {
+        agentIds,
+        completeAgentIds,
+        liveKeys: new Set(list.map(sessionKey)),
+      }),
+    );
+  }
+
   async function finalizeCompletedRun(key: string, run: ActiveRunState) {
     if (run.usage) {
       lastUsageBySession = { ...lastUsageBySession, [key]: run.usage };
     }
+    const rate = finalTurnRate(run.timing, run.usage?.output_tokens);
+    if (rate) {
+      lastRateBySession = { ...lastRateBySession, [key]: rate };
+    }
+    void refreshSessionMetrics(run.agentId, run.sessionId);
     historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
 
     // Refresh session metadata (updated title, message count, updatedAt)
@@ -436,6 +584,10 @@
     }
   }
 
+  function finishedToolCount(run: ActiveRunState): number {
+    return run.toolCalls.filter((t) => t.status !== 'running').length;
+  }
+
   function handleRunStreamEvent(payload: RunStreamPayload) {
     const key = runIdToSessionKey.get(payload.runId);
     if (!key) return;
@@ -449,6 +601,11 @@
 
     if (!wasWaitingApproval && next.status === 'waiting_for_approval') {
       notifyApprovalNeeded(next);
+    }
+
+    // A finished tool means a model call has completed, so the context size has moved.
+    if (key === selectedSessionKey && finishedToolCount(next) > finishedToolCount(prev)) {
+      void refreshSessionMetrics(next.agentId, next.sessionId, METRICS_TOOL_INTERVAL_MS);
     }
 
     if (!wasTerminal && isRunTerminal(next.status)) {
@@ -480,6 +637,8 @@
     // An agent may now point at another host or profile, so its cached skills and models are stale.
     skillsByAgent = {};
     modelOptionsByAgent = {};
+    metricsBySession = {};
+    metricsFetchedAt.clear();
     void refreshAll();
   }
 
@@ -487,6 +646,7 @@
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
       unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
+      unlistenFolderDrops = await listenFolderDrops(handleFolderDrop);
       const data = await getAppBootstrap();
       bootstrap = data;
       groupBy = data.config.ui.groupBy;
@@ -496,10 +656,18 @@
       projectOrder = data.config.ui.projectOrder ?? [];
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
+      activityDetail = parseActivityDetail(data.config.ui.activityDetail);
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
+      statusBarVisible = data.config.ui.statusBarVisible !== false;
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
+      try {
+        seenMarkers = parseSeenMarkers(await getSessionSeen());
+      } catch {
+        // Unreadable markers: every session starts out as read.
+      }
+      seenReady = true;
       await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -509,6 +677,11 @@
   onDestroy(() => {
     unlistenRunEvents?.();
     unlistenConfigChanged?.();
+    unlistenFolderDrops?.();
+    if (seenSaveTimer) {
+      clearTimeout(seenSaveTimer);
+      void saveSessionSeen(seenMarkers).catch(() => {});
+    }
     for (const timer of reconnectTimers.values()) {
       clearTimeout(timer);
     }
@@ -560,11 +733,13 @@
   /** Apply a change from the Settings view (or a shortcut) at once and persist it. */
   async function handleSettingsChange(patch: Partial<SettingsUiState>) {
     if (patch.chatWidth !== undefined) chatWidth = patch.chatWidth;
+    if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.density !== undefined) density = patch.density;
     if (patch.groupBy !== undefined) groupBy = patch.groupBy;
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
     if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
+    if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     try {
       // Favorites and new-session defaults have their own save paths, which roll back and
       // rethrow on failure so the section that asked can show the error.
@@ -718,6 +893,7 @@
       await deleteSession(s.agentId, s.id);
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
+      setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -726,19 +902,63 @@
     }
   }
 
-  async function handleAddProject(name: string, path: string) {
-    const updated = await addProject(name, path);
-    if (bootstrap) {
+  // --- New project dialog -------------------------------------------------------------------
+
+  let showAddProject = $state(false);
+  /** A folder dropped from the file manager, handed to the dialog. */
+  let droppedFolder = $state<{ path: string; seq: number } | null>(null);
+  /** The drop target a dragged folder is over right now. */
+  let folderDropZone = $state<'projects' | 'dialog' | null>(null);
+  /** The project group the sidebar should bring into view. */
+  let projectReveal = $state<{ key: string; seq: number } | null>(null);
+  let folderSeq = 0;
+
+  function folderDropZoneAt(x: number, y: number): 'projects' | 'dialog' | null {
+    const zone = document
+      .elementFromPoint(x, y)
+      ?.closest<HTMLElement>('[data-folder-drop]')?.dataset.folderDrop;
+    return zone === 'projects' || zone === 'dialog' ? zone : null;
+  }
+
+  /** A folder dragged in from the file manager: dropped on the Projects section or the dialog. */
+  function handleFolderDrop(event: FolderDropEvent) {
+    if (event.type === 'leave') {
+      folderDropZone = null;
+      return;
+    }
+    const zone = folderDropZoneAt(event.x, event.y);
+    if (event.type === 'over') {
+      folderDropZone = zone;
+      return;
+    }
+    folderDropZone = null;
+    const folder = zone ? pickDroppedFolder(event.paths) : null;
+    if (!folder) return;
+    folderSeq += 1;
+    droppedFolder = { path: folder, seq: folderSeq };
+    showAddProject = true;
+  }
+
+  function closeAddProject() {
+    showAddProject = false;
+    droppedFolder = null;
+  }
+
+  /** Show a project in the sidebar: the one just added, or the one a chosen folder belongs to. */
+  function revealProjectGroup(project: ProjectConfig) {
+    if (bootstrap && !bootstrap.config.projects.some((p) => p.id === project.id)) {
+      // The saved configuration also arrives as an event; do not wait for it to list the project.
       bootstrap = {
         ...bootstrap,
-        config: {
-          ...bootstrap.config,
-          projects: updated,
-        },
+        config: { ...bootstrap.config, projects: [...bootstrap.config.projects, project] },
       };
     }
-    await refreshAll();
+    closeAddProject();
+    activeView = 'sessions';
+    folderSeq += 1;
+    projectReveal = { key: project.name.trim().toLowerCase(), seq: folderSeq };
   }
+
 
   async function handleCreateSession(agentId: string, req: CreateSessionRequest) {
     const created = await createSession(agentId, req);
@@ -778,6 +998,8 @@
       input,
     };
 
+    // Taken before the request, so the wait for the first token includes it.
+    const sentAtMs = Date.now();
     const res = await startRun(target.agentId, body, idempotencyKey);
     const runId = res.run_id;
     if (!runId) {
@@ -790,6 +1012,7 @@
       sessionId: target.id,
       userText: text,
       attachments,
+      nowMs: sentAtMs,
     });
     runIdToSessionKey.set(runId, key);
     activeRuns = { ...activeRuns, [key]: initial };
@@ -863,7 +1086,11 @@
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window
+  onkeydown={handleKeydown}
+  onfocus={() => (windowFocused = true)}
+  onblur={() => (windowFocused = false)}
+/>
 
 <div class="flex h-screen w-screen flex-col bg-transparent iris-text">
   <!-- Top Header Bar -->
@@ -998,7 +1225,15 @@
     </div>
   </header>
 
-  <DeployBanner activeRunsCount={inFlightRunsCount} onGatewayRestarted={refreshAll} />
+  <DeployBanner
+    activeRunsCount={inFlightRunsCount}
+    onGatewayRestarted={refreshAll}
+    revealRequest={deployRevealRequest}
+    onStatus={(status, checkedAtMs) => {
+      deployStatus = status;
+      deployCheckedAtMs = checkedAtMs;
+    }}
+  />
 
   {#if actionError}
     <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs">
@@ -1042,7 +1277,9 @@
           newSessionPreset = preset ?? null;
           showNewModal = true;
         }}
-        onAddProject={handleAddProject}
+        onAddProject={() => (showAddProject = true)}
+        revealProject={projectReveal}
+        folderDropHover={folderDropZone === 'projects'}
         onRefresh={refreshAll}
         onHostFilterChange={(id) => (hostFilter = id)}
         onDialsChange={handleDialsChange}
@@ -1083,6 +1320,7 @@
           activeRun={activeRuns[selKey] ?? null}
           historyVersion={historyVersions[selKey] ?? 0}
           lastUsage={lastUsageBySession[selKey] ?? null}
+          {activityDetail}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
@@ -1152,6 +1390,7 @@
           sectionId={settingsSectionId}
           ui={{
             chatWidth,
+            activityDetail,
             density,
             groupBy,
             orderBy,
@@ -1159,6 +1398,7 @@
             projectOrder,
             favoriteModels,
             newSessionDefaults,
+            statusBarVisible,
           }}
           config={{
             hosts: about.config.hosts,
@@ -1179,6 +1419,29 @@
       {/await}
     {/if}
   </div>
+
+  <!-- Status bar: below the sidebar, the chat and any side panel, across the whole window. -->
+  {#if statusBarVisible && bootstrap}
+    {@const barSession =
+      !settingsOpen && activeView === 'sessions' ? selectedSession : null}
+    {@const barKey = barSession ? sessionKey(barSession) : null}
+    <StatusBar
+      {density}
+      sessionActive={barSession !== null}
+      metrics={barKey ? (metricsBySession[barKey] ?? null) : null}
+      lastUsage={barKey ? (lastUsageBySession[barKey] ?? null) : null}
+      sessionModel={barSession?.model ?? null}
+      liveRate={selectedLiveRate}
+      lastRate={barKey ? (lastRateBySession[barKey] ?? null) : null}
+      streaming={selectedRunStreaming}
+      appVersion={bootstrap.appVersion}
+      buildSha={bootstrap.buildSha}
+      buildDate={bootstrap.buildDate}
+      {deployStatus}
+      {deployCheckedAtMs}
+      onOpenUpdate={() => (deployRevealRequest += 1)}
+    />
+  {/if}
 </div>
 
 {#if bootstrap}
@@ -1198,6 +1461,17 @@
       newSessionPreset = null;
     }}
     onCreate={handleCreateSession}
+  />
+  <AddProjectDialog
+    open={showAddProject}
+    hosts={bootstrap.config.hosts}
+    projects={bootstrap.config.projects}
+    preferredHostId={hostFilter}
+    dropped={droppedFolder}
+    dropHover={folderDropZone === 'dialog'}
+    onClose={closeAddProject}
+    onAdded={revealProjectGroup}
+    onJump={revealProjectGroup}
   />
 {/if}
 

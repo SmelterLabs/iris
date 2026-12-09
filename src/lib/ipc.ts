@@ -17,7 +17,9 @@ import type {
   ProjectConfig,
   ProviderAuthSnapshot,
   RunStreamPayload,
+  SeenMarkers,
   SessionListQuery,
+  SessionMetrics,
   SessionSummary,
   SkillInfo,
   SwitchAccepted,
@@ -67,6 +69,7 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
           density: 'comfortable',
           projectOrder: [],
           chatWidth: 'comfortable',
+          activityDetail: 'compact',
           sidebarWidth: 320,
           sidebarCollapsed: false,
           collapsedGroups: [],
@@ -97,8 +100,15 @@ export async function saveNewSessionDefaults(
   return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
 }
 
-export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {
-  return invoke<ProjectConfig[]>('add_project', { name, path });
+/** Seen markers of the unread state, stored beside the config file on this installation. */
+export async function getSessionSeen(): Promise<unknown> {
+  if (!isTauriRuntime()) return {};
+  return invoke<unknown>('get_session_seen');
+}
+
+export async function saveSessionSeen(markers: SeenMarkers): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('save_session_seen', { markers });
 }
 
 export async function removeProject(projectId: string): Promise<ProjectConfig[]> {
@@ -315,6 +325,9 @@ export async function getDeployStatus(): Promise<DeployStatus> {
       runningBuildSha: 'preview',
       runningBuildDate: '',
       repoHeadSha: null,
+      repoHeadVersion: null,
+      commitsBehind: null,
+      runningExeModifiedSecs: null,
       isDevMode: true,
       repoAvailable: false,
       appStale: false,
@@ -362,6 +375,17 @@ export async function dismissDeployError(): Promise<void> {
 /** Sign-in status per provider. `bridgeAvailable: false` when the gateway lacks the bridge plugin. */
 export async function getProviderAuth(agentId: string): Promise<ProviderAuthSnapshot> {
   return invoke<ProviderAuthSnapshot>('get_provider_auth', { agentId });
+}
+
+/**
+ * Context, token and prompt-cache figures for one session, from the optional gateway bridge
+ * plugin. `bridgeAvailable: false` when the gateway lacks it.
+ */
+export async function getSessionMetrics(
+  agentId: string,
+  sessionId: string,
+): Promise<SessionMetrics> {
+  return invoke<SessionMetrics>('get_session_metrics', { agentId, sessionId });
 }
 
 /** Model catalog with every provider re-probed by the gateway; slower than `getModelOptions`. */

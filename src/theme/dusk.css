@@ -57,6 +57,9 @@
   --info-soft: rgb(111 155 255 / 0.16);
   --info-edge: rgb(111 155 255 / 0.38);
 
+  /* Session status symbols: the light band that sweeps across a working title */
+  --status-sweep: #ffffff;
+
   /* Heavy Glass Surface Layers */
   --glass-panel: rgb(255 255 255 / 0.042);
   --glass-panel-strong: rgb(236 232 255 / 0.065);
