@@ -451,9 +451,9 @@ impl GatewayClient {
         };
         if let Some(choice) = choice {
             session.model = Some(choice.model);
-            if choice.provider.is_some() {
-                session.provider = choice.provider;
-            }
+            // The gateway's provider is the one that billed the last turn, which need not be
+            // the one that serves the chosen model, so it is never kept beside the choice.
+            session.provider = choice.provider;
         }
         session
     }
@@ -2823,6 +2823,18 @@ mod tests {
         // A session continued from it under a new id keeps the model.
         let continued = listed.sessions.iter().find(|s| s.id == "sess-continued").unwrap();
         assert_eq!(continued.model.as_deref(), Some("alpha-small"));
+
+        // A choice without a provider is not shown beside the provider of the last turn.
+        client
+            .session_models
+            .remember("agent-root", "sess-continued", SessionModelChoice::new("alpha-large", None, None).unwrap());
+        let listed = client
+            .list_sessions(&cfg, "agent-root", &SessionListQuery::default())
+            .await
+            .expect("list");
+        let continued = listed.sessions.iter().find(|s| s.id == "sess-continued").unwrap();
+        assert_eq!(continued.model.as_deref(), Some("alpha-large"));
+        assert_eq!(continued.provider, None);
 
         // A choice the gateway refused is not remembered.
         assert!(client

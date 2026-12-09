@@ -104,34 +104,34 @@ impl SessionModelStore {
         let Ok(mut guard) = self.choices.lock() else {
             return;
         };
-        let sessions = guard.entry(agent_id.to_string()).or_default();
-        sessions.insert(session_id.to_string(), choice);
-        while sessions.len() > SESSION_MODEL_LIMIT {
-            let Some(oldest) = sessions
-                .iter()
-                .min_by_key(|(_, c)| c.updated_at)
-                .map(|(sid, _)| sid.clone())
-            else {
-                break;
-            };
-            sessions.remove(&oldest);
-        }
+        insert_choice(&mut guard, agent_id, session_id, choice);
         self.persist(&guard);
     }
 
     /// Gives `session_id` the choice of `from_session_id` (a fork, or a session continued under
     /// a new id) unless it already has one of its own. Returns the choice it ends up with.
+    ///
+    /// The check and the copy happen under one lock, so a choice recorded for `session_id` at
+    /// the same moment is never replaced by the inherited one. The copy counts as chosen now,
+    /// so a full store does not drop it because the original was chosen long ago.
     pub fn inherit(
         &self,
         agent_id: &str,
         from_session_id: &str,
         session_id: &str,
     ) -> Option<SessionModelChoice> {
-        if let Some(own) = self.get(agent_id, session_id) {
-            return Some(own);
+        if agent_id.is_empty() || session_id.trim().is_empty() {
+            return None;
         }
-        let inherited = self.get(agent_id, from_session_id)?;
-        self.remember(agent_id, session_id, inherited.clone());
+        let mut guard = self.choices.lock().ok()?;
+        let sessions = guard.get(agent_id)?;
+        if let Some(own) = sessions.get(session_id) {
+            return Some(own.clone());
+        }
+        let mut inherited = sessions.get(from_session_id)?.clone();
+        inherited.updated_at = now_secs();
+        insert_choice(&mut guard, agent_id, session_id, inherited.clone());
+        self.persist(&guard);
         Some(inherited)
     }
 
@@ -185,6 +185,27 @@ impl SessionModelStore {
         if let Some(path) = self.path.as_deref() {
             let _ = write_store(path, choices);
         }
+    }
+}
+
+/// Stores a choice and drops the least recently chosen ones of that agent beyond the limit.
+fn insert_choice(
+    choices: &mut ChoiceMap,
+    agent_id: &str,
+    session_id: &str,
+    choice: SessionModelChoice,
+) {
+    let sessions = choices.entry(agent_id.to_string()).or_default();
+    sessions.insert(session_id.to_string(), choice);
+    while sessions.len() > SESSION_MODEL_LIMIT {
+        let Some(oldest) = sessions
+            .iter()
+            .min_by_key(|(_, c)| c.updated_at)
+            .map(|(sid, _)| sid.clone())
+        else {
+            break;
+        };
+        sessions.remove(&oldest);
     }
 }
 
@@ -345,6 +366,28 @@ mod tests {
         assert_eq!(own.model, "alpha-small");
 
         assert!(store.inherit("agent-alpha", "sess-unknown", "sess-other").is_none());
+    }
+
+    #[test]
+    fn a_fork_made_in_a_full_store_is_kept_although_its_original_is_the_oldest() {
+        let store = SessionModelStore::load(None);
+        let mut original = choice("alpha-small", "provider-alpha");
+        original.updated_at = 1;
+        store.remember("agent-alpha", "sess-original", original);
+        for i in 1..SESSION_MODEL_LIMIT {
+            let mut c = choice("alpha-large", "provider-alpha");
+            c.updated_at = 1000 + i as u64;
+            store.remember("agent-alpha", &format!("sess-{i}"), c);
+        }
+
+        let inherited = store
+            .inherit("agent-alpha", "sess-original", "sess-fork")
+            .expect("inherited");
+        assert_eq!(inherited.model, "alpha-small");
+        assert!(inherited.updated_at > 1000 + SESSION_MODEL_LIMIT as u64);
+        // The store was full: the oldest entry made room, and it was not the new fork.
+        assert_eq!(store.get("agent-alpha", "sess-fork").unwrap().model, "alpha-small");
+        assert!(store.get("agent-alpha", "sess-original").is_none());
     }
 
     #[test]
