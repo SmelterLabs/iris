@@ -66,6 +66,13 @@
     selectLeftoverCandidates,
     type PendingSession,
   } from './lib/pendingSessions';
+  import {
+    forgetSessionEffort,
+    parseSessionEfforts,
+    rememberSessionEffort,
+    resolveReasoningEffort,
+    type SessionEfforts,
+  } from './lib/reasoningEffort';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
@@ -316,6 +323,11 @@
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   let leftoverCleanupAgents = $state<string[]>([]);
   let localStateLoaded = $state(false);
+  /**
+   * Reasoning effort chosen per gateway session, so its picker reopens on that level. A
+   * session without an entry is on the default level (see reasoningEffort.ts).
+   */
+  let sessionEfforts = $state<SessionEfforts>({});
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
 
@@ -381,6 +393,7 @@
     pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession),
     orphanedSessions,
     leftoverCleanupAgents,
+    sessionEfforts,
   });
   let savedLocalSessionState = '';
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -421,6 +434,7 @@
     draftsBySession = { ...draftsBySession, ...restored.drafts };
     orphanedSessions = stored.orphanedSessions.filter((r) => agentIds.has(r.agentId));
     leftoverCleanupAgents = stored.leftoverCleanupAgents.filter((id) => agentIds.has(id));
+    sessionEfforts = parseSessionEfforts(stored.sessionEfforts);
     localStateLoaded = true;
   }
 
@@ -1206,6 +1220,7 @@
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+      sessionEfforts = forgetSessionEffort(sessionEfforts, key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -1339,18 +1354,28 @@
     if (!pending) throw new Error('This session is no longer open. Start a new one.');
 
     sendingPendingKeys.add(oldKey);
+    const effort = resolveReasoningEffort(pending.reasoningEffort);
     // Taken before the session is created, so the wait for the first token includes it.
     const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
     let runId: string;
     try {
       created = await createSession(pending.agentId, pending.request);
-      if (pending.reasoningEffort && pending.request.provider && pending.request.model) {
-        await setSessionModel(created.agentId, created.id, {
-          provider: pending.request.provider,
-          model: pending.request.model,
-          model_options: { reasoning_effort: pending.reasoningEffort },
+      // A new session with a chosen model starts on an explicit reasoning effort: the level
+      // picked for it, else the default level. The effort can only be sent together with a
+      // model, and sending one pins the session to it, so a session left on the agent's
+      // own default model is not touched.
+      const { provider, model } = pending.request;
+      if (provider && model) {
+        const applied = setSessionModel(created.agentId, created.id, {
+          provider,
+          model,
+          model_options: { reasoning_effort: effort },
         });
+        // A level the user picked must take effect before the message goes out. The default
+        // level nobody asked for must never be the reason a first message fails.
+        if (pending.reasoningEffort) await applied;
+        else await applied.catch(() => {});
       }
       runId = await requestRun(created, text, attachments);
     } catch (err) {
@@ -1380,6 +1405,7 @@
     if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
     sessions = [real, ...sessions];
+    sessionEfforts = rememberSessionEffort(sessionEfforts, newKey, effort);
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
@@ -1409,6 +1435,11 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      // The continuation stands in for the session it replaces, chosen effort included.
+      sessionEfforts = forgetSessionEffort(
+        rememberSessionEffort(sessionEfforts, sessionKey(mergedFork), sessionEfforts[oldKey]),
+        oldKey,
+      );
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
     } else {
@@ -1469,10 +1500,14 @@
       provider: selection.provider,
       model: selection.model,
     };
+    // The session picker always reports a level; a caller without the control reports none.
     if (selection.reasoningEffort) {
       body.model_options = { reasoning_effort: selection.reasoningEffort };
     }
     await setSessionModel(s.agentId, s.id, body);
+    if (selection.reasoningEffort) {
+      sessionEfforts = rememberSessionEffort(sessionEfforts, sessionKey(s), selection.reasoningEffort);
+    }
     replaceSession({
       ...s,
       model: selection.model,
@@ -1738,6 +1773,9 @@
           loadingSkills={Boolean(loadingSkillsByAgent[selectedSession.agentId])}
           modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
+          reasoningEffort={selectedSession.localOnly
+            ? (findPending(selKey)?.reasoningEffort ?? null)
+            : (sessionEfforts[selKey] ?? null)}
           onDraftChange={(text) => {
             draftsBySession = { ...draftsBySession, [selKey]: text };
           }}

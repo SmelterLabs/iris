@@ -153,6 +153,7 @@ describe('shared model picker', () => {
       loadError: null as string | null,
       favorites: [] as FavoriteModel[],
       defaultOption: { label: 'Agent default (alpha-large)' } as { label: string } | null,
+      reasoningEffort: null as string | null,
       onRefresh: vi.fn(),
       onToggleFavorite: vi.fn(),
       onSelect: vi.fn(),
@@ -304,6 +305,76 @@ describe('shared model picker', () => {
     renderPicker({ options: { model: null, provider: null, providers: [] } });
     const panel = await openPicker();
     expect(panel.textContent).toContain('The gateway returned no providers.');
+  });
+
+  const effortGroup = (panel: HTMLElement) => panel.querySelector<HTMLElement>('[aria-label="Reasoning effort"]')!;
+  const effortLabels = (panel: HTMLElement) =>
+    [...effortGroup(panel).querySelectorAll('button')].map((b) => b.textContent!.trim());
+  const pressedEffort = (panel: HTMLElement) =>
+    [...effortGroup(panel).querySelectorAll('button[aria-pressed="true"]')].map((b) => b.textContent!.trim());
+
+  async function pickBetaTwo(panel: HTMLElement) {
+    buttonByText(panel, 'Provider Beta').click();
+    flushSync();
+    buttonByText(panel, 'Beta Two').click();
+    await settle();
+  }
+
+  it('offers the reasoning levels without a Default choice and starts on Medium', async () => {
+    const props = renderPicker({ showReasoning: true });
+    const panel = await openPicker();
+    expect(effortLabels(panel)).toEqual(['Off', 'Low', 'Med', 'High']);
+    expect(pressedEffort(panel)).toEqual(['Med']);
+
+    await pickBetaTwo(panel);
+    expect(props.onSelect).toHaveBeenCalledWith({
+      provider: 'provider-beta',
+      model: 'beta-two',
+      reasoningEffort: 'medium',
+    });
+  });
+
+  it('reads a missing, empty or unknown reasoning effort as Medium', async () => {
+    for (const reasoningEffort of [null, '', 'default']) {
+      renderPicker({ showReasoning: true, reasoningEffort });
+      expect(pressedEffort(await openPicker())).toEqual(['Med']);
+      press('Escape');
+      for (const component of mounted.splice(0)) unmount(component);
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('reports the level picked before the model', async () => {
+    const props = renderPicker({ showReasoning: true });
+    const panel = await openPicker();
+    buttonByText(effortGroup(panel), 'High').click();
+    flushSync();
+    expect(pressedEffort(panel)).toEqual(['High']);
+    await pickBetaTwo(panel);
+    expect(props.onSelect).toHaveBeenCalledWith({
+      provider: 'provider-beta',
+      model: 'beta-two',
+      reasoningEffort: 'high',
+    });
+  });
+
+  it('reopens on the level the session already has', async () => {
+    const props = renderPicker({ showReasoning: true, reasoningEffort: 'low' });
+    let panel = await openPicker();
+    expect(pressedEffort(panel)).toEqual(['Low']);
+
+    // A level clicked without picking a model is not a choice: the next open shows what is in effect.
+    buttonByText(effortGroup(panel), 'High').click();
+    flushSync();
+    press('Escape');
+    panel = await openPicker();
+    expect(pressedEffort(panel)).toEqual(['Low']);
+    press('Escape');
+
+    // The surface owns the level, as it owns the model.
+    props.reasoningEffort = 'high';
+    flushSync();
+    expect(pressedEffort(await openPicker())).toEqual(['High']);
   });
 
   it('shows the reasoning control only where the surface asks for it', async () => {

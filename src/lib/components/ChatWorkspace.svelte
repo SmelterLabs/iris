@@ -65,6 +65,8 @@
     loadingSkills: boolean;
     modelOptions: ModelOptionsResponse | null;
     loadingModelOptions: boolean;
+    /** The reasoning effort chosen for this session; none reads as the default level. */
+    reasoningEffort?: string | null;
     onDraftChange: (text: string) => void;
     onAttachmentsChange: (items: ChatAttachment[]) => void;
     onSend: (text: string, attachments: ChatAttachment[]) => Promise<void>;
@@ -99,6 +101,7 @@
     loadingSkills,
     modelOptions,
     loadingModelOptions,
+    reasoningEffort = null,
     onDraftChange,
     onAttachmentsChange,
     onSend,
@@ -1053,6 +1056,7 @@
               title="Session Model & Provider"
               activeLabel="active"
               showReasoning
+              {reasoningEffort}
               prefer="above"
               currentModel={activeRun?.servedModel ?? session.model}
               currentProvider={activeRun?.servedProvider ?? session.provider}
