@@ -47,7 +47,7 @@
     orderDirection: OrderDirection;
     density: SessionDensity;
     /** Text size of the sidebar in percent (see `textZoom.ts`). */
-    textSize: number;
+    textSize?: number;
     projectOrder: string[];
     /** Remembered collapsed groups, each as `<groupBy>:<group key>`. */
     collapsedGroups: string[];
@@ -85,7 +85,7 @@
     orderBy,
     orderDirection,
     density,
-    textSize,
+    textSize = 100,
     projectOrder,
     collapsedGroups,
     onCollapsedGroupsChange,

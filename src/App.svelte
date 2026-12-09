@@ -23,12 +23,14 @@
     getModelOptions,
     getRun,
     getSession,
+    getSessionSeen,
     getSessionMetrics,
     listAllSessions,
     listSkills,
     listenRunEvents,
     patchSession,
     saveNewSessionDefaults,
+    saveSessionSeen,
     saveUiPreferences,
     setSessionModel,
     startRun,
@@ -45,6 +47,7 @@
     isRunTerminal,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
+  import { parseActivityDetail } from './lib/transcript';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import type { SettingsUiState } from './lib/settings/types';
   import {
@@ -54,6 +57,7 @@
   } from './lib/sessionDefaults';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
+  import { overlayRunOnSession } from './lib/sessionStatus';
   import {
     mergeSessionMetrics,
     toSessionMetricsView,
@@ -61,6 +65,13 @@
   } from './lib/statusBar';
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
   import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
+  import {
+    forgetSeenMarker,
+    isSessionUnread,
+    parseSeenMarkers,
+    pruneSeenMarkers,
+    reconcileSeenMarkers,
+  } from './lib/unread';
   import {
     SIDEBAR_DEFAULT_WIDTH,
     parseCollapsedGroups,
@@ -78,6 +89,7 @@
   } from './lib/textZoom';
   import type {
     ActiveRunState,
+    ActivityDetailMode,
     AgentFetchError,
     AppBootstrap,
     ChatAttachment,
@@ -94,8 +106,8 @@
     OrderDirection,
     RunStreamPayload,
     RunUsage,
+    SeenMarkers,
     SessionDensity,
-    SessionStatus,
     SessionSummary,
     SkillInfo,
     TurnRate,
@@ -129,6 +141,7 @@
   let projectOrder = $state<string[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
+  let activityDetail = $state<ActivityDetailMode>('compact');
   let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
@@ -151,6 +164,7 @@
       projectOrder,
       favoriteModels,
       chatWidth,
+      activityDetail,
       sidebarWidth,
       sidebarCollapsed,
       collapsedGroups,
@@ -271,26 +285,53 @@
     return `${s.agentId}:${s.id}`;
   }
 
-  // Overlay live run statuses onto sidebar session summaries so running & needs_approval
-  // sessions immediately surface across all hosts.
+  // Sessions each agent's list request asks for; a shorter answer is that agent's whole list.
+  const SESSION_PAGE_LIMIT = 100;
+
+  // Unread state: the last activity seen per session on this installation (`unread.ts`).
+  // Nothing is unread until the stored markers have loaded.
+  let seenMarkers = $state<SeenMarkers>({});
+  let seenReady = $state(false);
+  let windowFocused = $state(typeof document === 'undefined' ? true : document.hasFocus());
+  let seenSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // The session the user is looking at: open in the chat view of a focused window.
+  const onScreenSessionKey = $derived(
+    windowFocused && activeView === 'sessions' && !settingsOpen ? selectedSessionKey : null,
+  );
+
+  function scheduleSeenSave() {
+    if (seenSaveTimer) clearTimeout(seenSaveTimer);
+    seenSaveTimer = setTimeout(() => {
+      seenSaveTimer = null;
+      // Non-fatal: the markers are saved again with the next change.
+      void saveSessionSeen(seenMarkers).catch(() => {});
+    }, 400);
+  }
+
+  function setSeenMarkers(next: SeenMarkers) {
+    if (next === seenMarkers) return;
+    seenMarkers = next;
+    scheduleSeenSave();
+  }
+
+  // First sight of a session counts as read; the session on screen is read as it changes.
+  $effect(() => {
+    if (!seenReady) return;
+    const list = sessions;
+    const onScreen = onScreenSessionKey;
+    untrack(() => setSeenMarkers(reconcileSeenMarkers(seenMarkers, list, onScreen)));
+  });
+
+  // Overlay live run state and the unread flag onto sidebar session summaries, so working,
+  // waiting and unread sessions surface at once across all hosts.
   const sessionsWithLiveStatus = $derived.by(() =>
     sessions.map((s) => {
-      const run = activeRuns[sessionKey(s)];
-      if (!run) return s;
-      let status: SessionStatus = s.status;
-      if (run.status === 'waiting_for_approval') {
-        status = 'needs_approval';
-      } else if (run.status === 'queued' || run.status === 'running') {
-        status = 'running';
-      } else if (run.status === 'failed' || run.status === 'interrupted') {
-        status = 'error';
-      }
-      return {
-        ...s,
-        status,
-        model: run.servedModel ?? s.model,
-        provider: run.servedProvider ?? s.provider,
-      };
+      const key = sessionKey(s);
+      const live = overlayRunOnSession(s, activeRuns[key]);
+      return isSessionUnread(live, seenMarkers[key], key === onScreenSessionKey)
+        ? { ...live, unread: true }
+        : live;
     }),
   );
 
@@ -462,13 +503,14 @@
     try {
       const [health, sessRes] = await Promise.all([
         getHostsHealth(),
-        listAllSessions({ limit: 100 }),
+        listAllSessions({ limit: SESSION_PAGE_LIMIT }),
       ]);
       const prevSelected = selectedSession;
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
       sessions = sessRes.sessions;
       fetchErrors = sessRes.errors;
+      pruneSeenFor(sessRes.sessions, sessRes.errors);
       // Also the path taken after a gateway restart or reconnect.
       refreshSelectedSessionMetrics();
       if (prevSelected && prevKey && !activeRuns[prevKey]) {
@@ -489,6 +531,27 @@
     } finally {
       loadingSessions = false;
     }
+  }
+
+  /** Forget the seen markers of sessions that no longer exist (see `pruneSeenMarkers`). */
+  function pruneSeenFor(list: SessionSummary[], errors: AgentFetchError[]) {
+    if (!seenReady || !bootstrap) return;
+    const counts = new Map<string, number>();
+    for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
+    const failed = new Set(errors.map((e) => e.agentId));
+    const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
+    const completeAgentIds = new Set(
+      [...agentIds].filter(
+        (id) => !failed.has(id) && (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT,
+      ),
+    );
+    setSeenMarkers(
+      pruneSeenMarkers(seenMarkers, {
+        agentIds,
+        completeAgentIds,
+        liveKeys: new Set(list.map(sessionKey)),
+      }),
+    );
   }
 
   async function finalizeCompletedRun(key: string, run: ActiveRunState) {
@@ -652,12 +715,19 @@
       projectOrder = data.config.ui.projectOrder ?? [];
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
+      activityDetail = parseActivityDetail(data.config.ui.activityDetail);
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
+      try {
+        seenMarkers = parseSeenMarkers(await getSessionSeen());
+      } catch {
+        // Unreadable markers: every session starts out as read.
+      }
+      seenReady = true;
       await refreshAll();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -670,6 +740,10 @@
     textZoomInput?.destroy();
     if (zoomIndicatorTimer) clearTimeout(zoomIndicatorTimer);
     if (zoomSaveTimer) clearTimeout(zoomSaveTimer);
+    if (seenSaveTimer) {
+      clearTimeout(seenSaveTimer);
+      void saveSessionSeen(seenMarkers).catch(() => {});
+    }
     for (const timer of reconnectTimers.values()) {
       clearTimeout(timer);
     }
@@ -737,6 +811,7 @@
     if (patch.sidebarTextSize !== undefined) {
       setTextZoom('sidebar', { kind: 'set', percent: patch.sidebarTextSize }, false);
     }
+    if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.density !== undefined) density = patch.density;
     if (patch.groupBy !== undefined) groupBy = patch.groupBy;
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
@@ -896,6 +971,7 @@
       await deleteSession(s.agentId, s.id);
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
+      setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -1044,7 +1120,11 @@
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window
+  onkeydown={handleKeydown}
+  onfocus={() => (windowFocused = true)}
+  onblur={() => (windowFocused = false)}
+/>
 
 <div class="flex h-screen w-screen flex-col bg-transparent iris-text">
   <!-- Top Header Bar -->
@@ -1273,6 +1353,7 @@
           activeRun={activeRuns[selKey] ?? null}
           historyVersion={historyVersions[selKey] ?? 0}
           lastUsage={lastUsageBySession[selKey] ?? null}
+          {activityDetail}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
@@ -1344,6 +1425,7 @@
             chatWidth,
             chatTextSize,
             sidebarTextSize,
+            activityDetail,
             density,
             groupBy,
             orderBy,

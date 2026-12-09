@@ -2,6 +2,7 @@
   import { CHAT_WIDTH_OPTIONS, chatWidthOption } from '../../chatWidth';
   import { detectPlatform, formatChord, shortcutKeys, type ShortcutId } from '../../shortcuts';
   import { TEXT_ZOOM_MAX, TEXT_ZOOM_MIN, formatTextZoom } from '../../textZoom';
+  import { ACTIVITY_DETAIL_OPTIONS, activityDetailOption } from '../../transcript';
   import ChoiceGroup from '../ChoiceGroup.svelte';
   import { DENSITY_OPTIONS } from '../options';
   import SettingRow from '../SettingRow.svelte';
@@ -21,6 +22,12 @@
   const modifier = platform === 'mac' ? 'Cmd' : 'Ctrl';
   const firstKey = (id: ShortcutId) => formatChord(shortcutKeys(id)[0], platform);
   const sizeKeys = `${firstKey('app.textSizeIncrease')}, ${firstKey('app.textSizeDecrease')} and ${firstKey('app.textSizeReset')}`;
+  const activityChoices = ACTIVITY_DETAIL_OPTIONS.map((option) => ({
+    value: option.id,
+    label: option.label,
+    title: option.description,
+  }));
+
   const statusBarChoices: { value: 'show' | 'hide'; label: string }[] = [
     { value: 'show', label: 'Show' },
     { value: 'hide', label: 'Hide' },
@@ -58,6 +65,18 @@
     label="Sidebar text size"
     value={ui.sidebarTextSize}
     onChange={(sidebarTextSize) => onUiChange({ sidebarTextSize })}
+  />
+</SettingRow>
+
+<SettingRow
+  label="Activity detail"
+  description="{activityDetailOption(ui.activityDetail).description} Activity is the agent's tool calls, reasoning and status updates. A summary line you open or close yourself stays the way you left it."
+>
+  <ChoiceGroup
+    label="Activity detail"
+    value={ui.activityDetail}
+    choices={activityChoices}
+    onChange={(activityDetail) => onUiChange({ activityDetail })}
   />
 </SettingRow>
 

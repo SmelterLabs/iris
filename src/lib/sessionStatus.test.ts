@@ -1,0 +1,247 @@
+import { describe, expect, it } from 'vitest';
+import { applyRunStreamPayload, createInitialRunState } from './runs';
+import {
+  deriveRunActivity,
+  formatToolName,
+  overlayRunOnSession,
+  resolveSessionIndicator,
+} from './sessionStatus';
+import type { ActiveRunState, RunStreamPayload, SessionSummary } from './types';
+
+function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: 'session-1',
+    title: 'Demo session',
+    preview: '',
+    hostId: 'host-local',
+    agentId: 'agent-alpha',
+    agentName: 'Alpha',
+    agentColor: '#6366f1',
+    projectName: 'Demo App',
+    cwd: '/workspace/demo-app',
+    gitBranch: null,
+    model: 'model-a',
+    provider: 'provider-a',
+    status: 'idle',
+    pinned: false,
+    archived: false,
+    createdAt: 1_700_000_000,
+    updatedAt: 1_700_000_000,
+    messageCount: 2,
+    ...overrides,
+  };
+}
+
+function makeRun(): ActiveRunState {
+  return createInitialRunState({
+    runId: 'run-1',
+    agentId: 'agent-alpha',
+    sessionId: 'session-1',
+    userText: 'Hello',
+    nowMs: 1_000,
+  });
+}
+
+let seq = 0;
+function event(name: string, data: Record<string, unknown> = {}): RunStreamPayload {
+  seq += 1;
+  return {
+    agentId: 'agent-alpha',
+    runId: 'run-1',
+    kind: 'frame',
+    error: null,
+    frame: { event: name, id: String(seq), data: '', json: { event: name, ...data } },
+  };
+}
+
+function play(...events: RunStreamPayload[]): ActiveRunState {
+  return events.reduce((run, payload) => applyRunStreamPayload(run, payload, 2_000), makeRun());
+}
+
+describe('deriveRunActivity', () => {
+  it('is queued until the run starts', () => {
+    expect(deriveRunActivity(makeRun())).toEqual({ activity: 'queued', tool: null });
+    expect(deriveRunActivity(play(event('run.queued'))).activity).toBe('queued');
+  });
+
+  it('is thinking once started with nothing streamed, and while reasoning', () => {
+    expect(deriveRunActivity(play(event('run.started'))).activity).toBe('thinking');
+    expect(
+      deriveRunActivity(play(event('run.started'), event('reasoning.available', { text: 'Hm' })))
+        .activity,
+    ).toBe('thinking');
+  });
+
+  it('is using a tool while a tool call is running, and names it', () => {
+    const run = play(
+      event('run.started'),
+      event('message.delta', { delta: 'Let me look.' }),
+      event('tool.started', { tool: 'terminal', tool_call_id: 'call-1' }),
+    );
+    expect(deriveRunActivity(run)).toEqual({ activity: 'tool', tool: 'terminal' });
+  });
+
+  it('names the most recently started tool when several are running', () => {
+    const run = play(
+      event('tool.started', { tool: 'terminal', tool_call_id: 'call-1' }),
+      event('tool.started', { tool: 'read_file', tool_call_id: 'call-2' }),
+    );
+    expect(deriveRunActivity(run).tool).toBe('read_file');
+  });
+
+  it('goes back to thinking when the tool finishes', () => {
+    const run = play(
+      event('tool.started', { tool: 'terminal', tool_call_id: 'call-1' }),
+      event('tool.completed', { tool: 'terminal', tool_call_id: 'call-1' }),
+    );
+    expect(deriveRunActivity(run).activity).toBe('thinking');
+  });
+
+  it('is writing while the most recent streamed part is reply text', () => {
+    const run = play(
+      event('run.started'),
+      event('reasoning.available', { text: 'Plan' }),
+      event('message.delta', { delta: 'Here is ' }),
+      event('message.delta', { delta: 'the answer.' }),
+    );
+    expect(deriveRunActivity(run).activity).toBe('writing');
+  });
+
+  it('prefers a running tool over reply text streamed after it started', () => {
+    const run = play(
+      event('tool.started', { tool: 'subagent', tool_call_id: 'call-1' }),
+      event('message.delta', { delta: 'Still working on it.' }),
+    );
+    expect(deriveRunActivity(run).activity).toBe('tool');
+  });
+});
+
+describe('overlayRunOnSession', () => {
+  it('returns the same session object when there is no run', () => {
+    const session = makeSession();
+    expect(overlayRunOnSession(session, undefined)).toBe(session);
+    expect(overlayRunOnSession(session, null)).toBe(session);
+  });
+
+  it('marks a queued or running run as running with its activity', () => {
+    const queued = overlayRunOnSession(makeSession(), makeRun());
+    expect(queued.status).toBe('running');
+    expect(queued.activity).toBe('queued');
+
+    const tool = overlayRunOnSession(
+      makeSession(),
+      play(event('tool.started', { tool: 'terminal', tool_call_id: 'call-1' })),
+    );
+    expect(tool.status).toBe('running');
+    expect(tool.activity).toBe('tool');
+    expect(tool.activityTool).toBe('terminal');
+  });
+
+  it('marks a run waiting for approval', () => {
+    const run = play(event('approval.request', { command: 'rm -rf build' }));
+    const session = overlayRunOnSession(makeSession(), run);
+    expect(session.status).toBe('needs_approval');
+    expect(session.activity).toBeUndefined();
+  });
+
+  it('marks failed and interrupted runs as errors and says which', () => {
+    expect(overlayRunOnSession(makeSession(), play(event('run.failed')))).toMatchObject({
+      status: 'error',
+      failure: 'failed',
+    });
+    expect(overlayRunOnSession(makeSession(), play(event('run.interrupted')))).toMatchObject({
+      status: 'error',
+      failure: 'interrupted',
+    });
+  });
+
+  it('keeps the gateway status once the run completed, and shows the served model', () => {
+    const run = play(
+      event('run.completed', { output: 'Done', runtime: { model: 'model-b', provider: 'provider-b' } }),
+    );
+    const session = overlayRunOnSession(makeSession(), run);
+    expect(session.status).toBe('idle');
+    expect(session.model).toBe('model-b');
+    expect(session.provider).toBe('provider-b');
+  });
+});
+
+describe('resolveSessionIndicator', () => {
+  const indicator = (overrides: Partial<SessionSummary>) =>
+    resolveSessionIndicator(makeSession(overrides));
+
+  it('maps every state to its symbol and words', () => {
+    expect(indicator({ status: 'needs_approval' })).toEqual({
+      symbol: 'approval',
+      label: 'Waiting for approval',
+      sweep: false,
+    });
+    expect(indicator({ status: 'error', failure: 'failed' })).toMatchObject({
+      symbol: 'failed',
+      label: 'Failed',
+    });
+    expect(indicator({ status: 'error', failure: 'interrupted' })).toMatchObject({
+      symbol: 'failed',
+      label: 'Connection lost',
+    });
+    expect(indicator({ status: 'running', activity: 'queued' })).toEqual({
+      symbol: 'queued',
+      label: 'Queued',
+      sweep: false,
+    });
+    expect(indicator({ status: 'running', activity: 'thinking' })).toEqual({
+      symbol: 'thinking',
+      label: 'Thinking',
+      sweep: true,
+    });
+    expect(indicator({ status: 'running', activity: 'tool', activityTool: 'terminal' })).toEqual({
+      symbol: 'tool',
+      label: 'Using terminal',
+      sweep: true,
+    });
+    expect(indicator({ status: 'running', activity: 'writing' })).toEqual({
+      symbol: 'writing',
+      label: 'Writing',
+      sweep: true,
+    });
+    expect(indicator({ unread: true })).toEqual({ symbol: 'unread', label: 'Unread', sweep: false });
+    expect(indicator({})).toEqual({ symbol: 'read', label: null, sweep: false });
+    expect(indicator({ archived: true })).toMatchObject({ symbol: 'archived', label: 'Archived' });
+    expect(indicator({ status: 'archived' })).toMatchObject({ symbol: 'archived' });
+  });
+
+  it('shows thinking for a session the gateway reports as running with no live run', () => {
+    expect(indicator({ status: 'running' })).toMatchObject({ symbol: 'thinking', sweep: true });
+  });
+
+  it('reports a failure of unknown kind as Failed', () => {
+    expect(indicator({ status: 'error' }).label).toBe('Failed');
+  });
+
+  it('falls back to "Using a tool" when the tool has no usable name', () => {
+    expect(indicator({ status: 'running', activity: 'tool' }).label).toBe('Using a tool');
+    expect(indicator({ status: 'running', activity: 'tool', activityTool: 'tool' }).label).toBe(
+      'Using a tool',
+    );
+  });
+
+  it('lets the more urgent state win when several apply', () => {
+    expect(indicator({ status: 'needs_approval', unread: true, archived: true }).symbol).toBe(
+      'approval',
+    );
+    expect(indicator({ status: 'error', unread: true }).symbol).toBe('failed');
+    expect(indicator({ status: 'running', activity: 'writing', unread: true }).symbol).toBe(
+      'writing',
+    );
+    expect(indicator({ unread: true, archived: true }).symbol).toBe('unread');
+  });
+});
+
+describe('formatToolName', () => {
+  it('turns identifiers into words', () => {
+    expect(formatToolName('read_file')).toBe('read file');
+    expect(formatToolName('web-search')).toBe('web search');
+    expect(formatToolName('  ')).toBeNull();
+    expect(formatToolName(null)).toBeNull();
+  });
+});

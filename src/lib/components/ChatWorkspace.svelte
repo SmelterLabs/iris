@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
+  import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
   import { getSessionMessages } from '../ipc';
   import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
@@ -16,8 +17,26 @@
     parseBuiltinCommand,
     type SlashItem,
   } from '../slashCommands';
+  import {
+    buildHistoryTurns,
+    buildLiveTurn,
+    buildPendingTurn,
+    carryFoldChoices,
+    describeLiveStatus,
+    describeTurnAnnouncement,
+    findLiveTurnInHistory,
+    highestMessageId,
+    liveMatchContext,
+    liveTurnId,
+    mergeTurns,
+    type ActivityBlock,
+    type LiveMatchContext,
+    type LiveStatus,
+    type Turn,
+  } from '../transcript';
   import type {
     ActiveRunState,
+    ActivityDetailMode,
     ChatAttachment,
     FavoriteModel,
     ModelOptionsResponse,
@@ -26,6 +45,7 @@
     SessionSummary,
     SkillInfo,
   } from '../types';
+  import ActivityStream from './ActivityStream.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
   import ModelPicker from './ModelPicker.svelte';
@@ -37,6 +57,8 @@
     activeRun: ActiveRunState | null;
     historyVersion: number;
     lastUsage: RunUsage | null;
+    /** How much agent activity the transcript lists (Settings, Appearance). */
+    activityDetail?: ActivityDetailMode;
     draft: string;
     attachments: ChatAttachment[];
     skills: SkillInfo[];
@@ -70,6 +92,7 @@
     activeRun,
     historyVersion,
     lastUsage,
+    activityDetail = 'compact',
     draft,
     attachments,
     skills,
@@ -106,6 +129,7 @@
     sessionKey: string;
     text: string;
     attachments: ChatAttachment[];
+    startedAtMs: number;
   } | null>(null);
   let manualRefreshTick = $state(0);
   let steering = $state(false);
@@ -145,6 +169,8 @@
       modelError = null;
       modelPickerOpen = false;
       dragActive = false;
+      foldChoices = {};
+      expandedItems = {};
     }
     lastSessionKey = key;
   });
@@ -158,15 +184,20 @@
     let cancelled = false;
     loadingHistory = true;
     historyError = null;
+    const loadKey = `${aid}:${sid}`;
 
     getSessionMessages(aid, sid, 200)
       .then((res) => {
         if (cancelled) return;
         const raw = res as { data?: PersistedMessage[]; messages?: PersistedMessage[] };
         messages = raw?.data ?? raw?.messages ?? [];
-        pinnedToBottom = true;
+        // Opening a session starts at its end. Reloading the session in view (after a
+        // turn, or with Refresh) keeps the reading position.
+        const firstLoad = loadedSessionKey !== loadKey;
+        loadedSessionKey = loadKey;
+        if (firstLoad) pinnedToBottom = true;
         onHistoryLoaded?.();
-        tick().then(() => scrollToBottom(true));
+        tick().then(() => scrollToBottom(firstLoad));
       })
       .catch((err) => {
         if (cancelled) return;
@@ -181,12 +212,109 @@
     };
   });
 
-  // Keep scrolled to bottom while streaming if user hasn't scrolled up
+  // --- Transcript model: stored turns plus the turn in progress, in one structure ---
+
+  /** The user's own open or closed choice per activity block; it always wins. */
+  let foldChoices = $state<Record<string, boolean>>({});
+  /** Activity lines whose details are shown, by line id. */
+  let expandedItems = $state<Record<string, boolean>>({});
+  let loadedSessionKey: string | null = null;
+
+  // Highest stored message id at the moment a message was sent, and the same per run. It
+  // tells a stored copy of the running turn apart from an earlier, identical message.
+  let sendAnchor: { sessionKey: string; id: number | null } | null = null;
+  const anchorByRun = new Map<string, number | null>();
+
+  const viewKey = $derived(`${session.agentId}:${session.id}`);
+  const historyTurns = $derived(buildHistoryTurns(messages));
+  const pendingTurn = $derived(
+    !activeRun && pendingSend && pendingSend.sessionKey === viewKey
+      ? buildPendingTurn(pendingSend.text, pendingSend.attachments, pendingSend.startedAtMs)
+      : null,
+  );
+  const liveTurn = $derived(activeRun ? buildLiveTurn(activeRun) : pendingTurn);
+  const liveContext = $derived.by((): LiveMatchContext | null => {
+    if (!activeRun) return null;
+    if (!anchorByRun.has(activeRun.runId)) {
+      anchorByRun.set(
+        activeRun.runId,
+        sendAnchor && sendAnchor.sessionKey === activeRun.sessionKey ? sendAnchor.id : null,
+      );
+    }
+    return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId) ?? null, messages);
+  });
+  const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext));
+  const liveRunning = $derived(liveTurn !== null && liveTurn.outcome === 'running');
+  const liveStatus = $derived.by((): LiveStatus | null => {
+    if (!liveRunning) return null;
+    if (activeRun) return describeLiveStatus(activeRun);
+    return {
+      label: 'Sending',
+      detail: 'waiting for the gateway to accept the turn',
+      needsInput: false,
+    };
+  });
+  /** Read out by screen readers when the state of the turn in progress changes. */
+  const announcement = $derived(describeTurnAnnouncement(activeRun ? liveTurn : null));
+
+  // Once a run has ended and its turn comes from stored messages, the user's fold choices
+  // for the live turn move over to the stored turn, so nothing folds or unfolds by itself.
+  let lastLive: { turnId: string; context: LiveMatchContext } | null = null;
   $effect(() => {
-    const _contentLen = activeRun?.content.length ?? 0;
-    const _toolCount = activeRun?.toolCalls.length ?? 0;
+    const context = liveContext;
+    const stored = historyTurns;
+    if (activeRun && context) {
+      lastLive = { turnId: liveTurnId(activeRun.runId), context };
+      return;
+    }
+    if (!lastLive) return;
+    const index = findLiveTurnInHistory(stored, lastLive.context);
+    if (index === -1) return;
+    const from = lastLive.turnId;
+    lastLive = null;
+    foldChoices = carryFoldChoices(untrack(() => foldChoices), from, stored[index].id);
+  });
+
+  /** Whether a block is the place for the running turn's status line. */
+  function isLiveTail(turn: Turn, blockIndex: number): boolean {
+    return turn === liveTurn && liveRunning && blockIndex === turn.blocks.length - 1;
+  }
+
+  /** A running turn whose last block is not activity gets the status line on its own. */
+  function tailBlock(turn: Turn): ActivityBlock | null {
+    if (turn !== liveTurn || !liveRunning) return null;
+    const last = turn.blocks[turn.blocks.length - 1];
+    if (last && last.kind === 'activity') return null;
+    return { kind: 'activity', id: `${turn.id}/tail`, items: [], state: 'running', durationSec: null };
+  }
+
+  /** Whether a reply bubble is the first one of its turn (it carries the agent's name). */
+  function isFirstReply(turn: Turn, blockIndex: number): boolean {
+    for (let i = 0; i < blockIndex; i += 1) {
+      if (turn.blocks[i].kind === 'reply') return false;
+    }
+    return true;
+  }
+
+  function setFoldChoice(blockId: string, open: boolean) {
+    foldChoices = { ...foldChoices, [blockId]: open };
+    // The click changed the height below the clicked line; see where that leaves us.
+    void tick().then(handleTranscriptScroll);
+  }
+
+  function toggleItem(id: string) {
+    const next = { ...expandedItems };
+    if (next[id]) delete next[id];
+    else next[id] = true;
+    expandedItems = next;
+    void tick().then(handleTranscriptScroll);
+  }
+
+  // Keep the end in view while the turn grows, unless the user has scrolled up.
+  $effect(() => {
+    const _turns = turns;
     const _approval = activeRun?.pendingApproval?.requestId ?? '';
-    if (pinnedToBottom && (_contentLen > 0 || _toolCount > 0 || _approval)) {
+    if (pinnedToBottom) {
       tick().then(() => scrollToBottom(false));
     }
   });
@@ -219,70 +347,6 @@
       }, 1400);
     } catch {
       // Clipboard denied
-    }
-  }
-
-  function extractMessageParts(content: unknown): { text: string; images: string[] } {
-    if (typeof content === 'string') {
-      return { text: content, images: [] };
-    }
-    if (Array.isArray(content)) {
-      const texts: string[] = [];
-      const images: string[] = [];
-      for (const part of content) {
-        if (typeof part === 'string') {
-          texts.push(part);
-        } else if (part && typeof part === 'object') {
-          const obj = part as Record<string, unknown>;
-          if (typeof obj.text === 'string' && obj.text) {
-            texts.push(obj.text);
-          } else if (obj.type === 'image_url' && obj.image_url && typeof obj.image_url === 'object') {
-            const url = (obj.image_url as { url?: unknown }).url;
-            if (typeof url === 'string' && url) images.push(url);
-          } else if (obj.type === 'input_image' && typeof obj.image_url === 'string') {
-            images.push(obj.image_url);
-          }
-        }
-      }
-      return { text: texts.join('\n'), images };
-    }
-    if (content == null) return { text: '', images: [] };
-    return { text: JSON.stringify(content, null, 2), images: [] };
-  }
-
-  function formatToolResult(raw: string): { meta: string | null; body: string } {
-    const trimmed = raw.trim();
-    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
-      return { meta: null, body: raw };
-    }
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { meta: null, body: raw };
-      }
-      const metaParts: string[] = [];
-      if (typeof parsed.exit_code === 'number') {
-        metaParts.push(`exit ${parsed.exit_code}`);
-      }
-      if (typeof parsed.cwd === 'string' && parsed.cwd) {
-        metaParts.push(parsed.cwd);
-      }
-      const sections: string[] = [];
-      for (const key of ['output', 'stdout', 'stderr', 'error', 'result', 'content'] as const) {
-        const val = parsed[key];
-        if (typeof val === 'string' && val.length > 0) {
-          sections.push(key === 'error' || key === 'stderr' ? `[${key}]\n${val}` : val);
-        }
-      }
-      if (sections.length > 0) {
-        return {
-          meta: metaParts.length > 0 ? metaParts.join(' · ') : null,
-          body: sections.join('\n\n'),
-        };
-      }
-      return { meta: metaParts.length > 0 ? metaParts.join(' · ') : null, body: JSON.stringify(parsed, null, 2) };
-    } catch {
-      return { meta: null, body: raw };
     }
   }
 
@@ -455,7 +519,10 @@
       sessionKey: originKey,
       text: trimmed,
       attachments: currentAttachments,
+      startedAtMs: Date.now(),
     };
+    // Stored messages with a higher id than this were written after the send.
+    sendAnchor = { sessionKey: originKey, id: highestMessageId(messages) };
     try {
       onDraftChange('');
       onAttachmentsChange([]);
@@ -679,10 +746,11 @@
     bind:this={transcriptEl}
     class="iris-chat-scroll-gutter relative flex-1 overflow-y-auto bg-transparent py-4"
     data-zoom-scroll="follow"
+    data-transcript-scroll
     onscroll={handleTranscriptScroll}
     onclick={handleTranscriptClick}
   >
-    {#if loadingHistory && messages.length === 0}
+    {#if loadingHistory && messages.length === 0 && !liveTurn}
       <div class="iris-chat-column space-y-3">
         {#each [1, 2, 3] as _}
           <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>
@@ -692,7 +760,7 @@
       <div class="iris-tint-err iris-chat-column rounded-xl p-3 text-xs">
         Failed to load messages: {historyError}
       </div>
-    {:else if messages.length === 0 && !activeRun && !(pendingSend && pendingSend.sessionKey === `${session.agentId}:${session.id}`)}
+    {:else if turns.length === 0}
       <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
         <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
         <p class="mt-1.5 leading-relaxed iris-dim">
@@ -700,291 +768,149 @@
         </p>
       </div>
     {:else}
-      <div class="iris-chat-column space-y-3.5" data-zoom-anchors>
-        {#each messages as msg, idx (msg.id ?? idx)}
-          {@const role = msg.role ?? 'unknown'}
-          {@const parts = extractMessageParts(msg.content)}
-          {@const reasoning = msg.reasoning || msg.reasoning_content}
-
-          {#if role === 'tool'}
-            {@const formattedTool = formatToolResult(parts.text)}
-            <details class="iris-card-subtle px-3 py-1.5 text-xs iris-muted">
-              <summary class="cursor-pointer select-none font-mono text-scaled-[11px] iris-dim hover:opacity-100">
-                Tool result · <span class="iris-text">{msg.tool_name ?? 'tool'}</span>
-                {#if formattedTool.meta}
-                  <span class="ml-1.5 text-scaled-[10px] opacity-75">({formattedTool.meta})</span>
-                {/if}
-              </summary>
-              <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-scaled-[11px] iris-text">{formattedTool.body}</pre>
-            </details>
-          {:else if role === 'user'}
-            <div class="iris-card-user ml-10 px-4 py-3 text-scaled-[13px] iris-ink">
-              <div class="mb-1 text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
-                You
-              </div>
-              {#if parts.images.length > 0}
-                <div class="mb-2 flex flex-wrap gap-2">
-                  {#each parts.images as imgUrl}
-                    <img
-                      src={imgUrl}
-                      alt="User attachment"
-                      class="max-h-48 rounded-lg object-contain"
-                      style="border: 1px solid var(--glass-hairline-strong);"
-                    />
-                  {/each}
-                </div>
-              {/if}
-              {#if parts.text}
-                <div class="whitespace-pre-wrap break-words leading-relaxed">{parts.text}</div>
-              {/if}
-            </div>
-          {:else}
-            <div class="iris-card mr-6 px-4 py-3 text-scaled-[13px] iris-text">
-              <div class="mb-1.5 flex items-center justify-between text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
-                <span>{role === 'assistant' ? session.agentName : role}</span>
-                {#if msg.token_count}
-                  <span class="font-mono font-normal iris-dim">{msg.token_count} tok</span>
-                {/if}
-              </div>
-
-              {#if reasoning}
-                <details class="iris-card-subtle mb-2.5 px-3 py-1.5 text-xs">
-                  <summary class="cursor-pointer select-none text-scaled-[11px] iris-muted">
-                    Thinking / Reasoning
-                  </summary>
-                  <div class="mt-2 whitespace-pre-wrap break-words font-mono text-scaled-[11px] leading-relaxed iris-dim">
-                    {reasoning}
+      <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
+           turns and the turn in progress are the same structure and render the same way. -->
+      <div class="iris-chat-column space-y-4" data-zoom-anchors>
+        {#each turns as turn (turn.id)}
+          {@const tail = tailBlock(turn)}
+          <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
+            {#each turn.blocks as block, blockIndex (block.id)}
+              {#if block.kind === 'user'}
+                <div class="iris-card-user {bubbleClass('user')} px-4 py-3 text-scaled-[13px] iris-ink" data-block="user">
+                  <div class="mb-1 text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
+                    {block.steer ? 'You · steer' : 'You'}
                   </div>
-                </details>
-              {/if}
-
-              {#if msg.tool_calls && msg.tool_calls.length > 0}
-                <div class="mb-2.5 space-y-1">
-                  {#each msg.tool_calls as tc, tcIdx (tc.id ?? tcIdx)}
-                    {@const tcName = tc.function?.name ?? tc.name ?? 'tool_call'}
-                    {@const tcArgs = tc.function?.arguments ?? (tc.arguments ? JSON.stringify(tc.arguments) : '')}
-                    <details class="iris-card-subtle px-2.5 py-1 text-scaled-[11px]">
-                      <summary class="cursor-pointer select-none font-mono iris-text">
-                        ⚡ {tcName}
-                      </summary>
-                      {#if tcArgs}
-                        <pre class="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-scaled-[10.5px] iris-dim">{tcArgs}</pre>
-                      {/if}
-                    </details>
-                  {/each}
-                </div>
-              {/if}
-
-              {#if parts.text}
-                <div class="iris-md">
-                  {@html renderMarkdown(parts.text)}
-                </div>
-              {/if}
-
-              {#if parts.images.length > 0}
-                <div class="mt-2 flex flex-wrap gap-2">
-                  {#each parts.images as imgUrl}
-                    <img
-                      src={imgUrl}
-                      alt="Assistant attachment"
-                      class="max-h-72 rounded-lg object-contain"
-                      style="border: 1px solid var(--glass-hairline-strong);"
-                    />
-                  {/each}
-                </div>
-              {/if}
-            </div>
-          {/if}
-        {/each}
-
-        <!-- Optimistic Pending Send (visible immediately while POST /v1/runs is in flight) -->
-        {#if !activeRun && pendingSend && pendingSend.sessionKey === `${session.agentId}:${session.id}`}
-          <div class="iris-card-user ml-10 px-4 py-3 text-scaled-[13px] iris-ink">
-            <div class="mb-1 text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
-              You
-            </div>
-            {#if pendingSend.attachments.length > 0}
-              <div class="mb-2 flex flex-wrap gap-2">
-                {#each pendingSend.attachments as att (att.id)}
-                  {#if att.kind === 'image'}
-                    <img
-                      src={att.data}
-                      alt={att.name}
-                      class="max-h-36 rounded-lg object-contain"
-                      style="border: 1px solid var(--glass-hairline-strong);"
-                    />
-                  {:else}
-                    <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10.5px]">
-                      📄 {att.name}
-                    </span>
+                  {#if block.images.length > 0}
+                    <div class="mb-2 flex flex-wrap justify-end gap-2">
+                      {#each block.images as imgUrl}
+                        <img
+                          src={imgUrl}
+                          alt="User attachment"
+                          class="max-h-48 rounded-lg object-contain"
+                          style="border: 1px solid var(--glass-hairline-strong);"
+                        />
+                      {/each}
+                    </div>
                   {/if}
-                {/each}
-              </div>
-            {/if}
-            {#if pendingSend.text}
-              <div class="whitespace-pre-wrap break-words leading-relaxed">{pendingSend.text}</div>
-            {/if}
-          </div>
-          <div class="iris-card-streaming mr-6 px-4 py-3 text-scaled-[13px] iris-text">
-            <div class="flex items-center gap-2 text-xs iris-muted">
-              <span class="iris-dot-accent h-1.5 w-1.5 animate-pulse rounded-full"></span>
-              <span>Sending to gateway… (if another turn is finishing on this host, admission may take a moment)</span>
-            </div>
-          </div>
-        {/if}
-
-        <!-- Live Durable Run Overlay (survives session switches!) -->
-        {#if activeRun}
-          <!-- Optimistic User Turn -->
-          <div class="iris-card-user ml-10 px-4 py-3 text-scaled-[13px] iris-ink">
-            <div class="mb-1 text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
-              You
-            </div>
-            {#if activeRun.attachments.length > 0}
-              <div class="mb-2 flex flex-wrap gap-2">
-                {#each activeRun.attachments as att (att.id)}
-                  {#if att.kind === 'image'}
-                    <img
-                      src={att.data}
-                      alt={att.name}
-                      class="max-h-36 rounded-lg object-contain"
-                      style="border: 1px solid var(--glass-hairline-strong);"
-                    />
-                  {:else}
-                    <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10.5px]">
-                      📄 {att.name}
-                    </span>
-                  {/if}
-                {/each}
-              </div>
-            {/if}
-            {#if activeRun.userText}
-              <div class="whitespace-pre-wrap break-words leading-relaxed">{activeRun.userText}</div>
-            {/if}
-          </div>
-
-          <!-- Sent mid-turn steers -->
-          {#each activeRun.steers as steerText}
-            <div class="iris-tint-info ml-16 rounded-lg px-3 py-1.5 text-xs">
-              <span class="mr-1.5 text-scaled-[10px] font-semibold uppercase tracking-wider">
-                Steer
-              </span>
-              {steerText}
-            </div>
-          {/each}
-
-          <!-- Live Streaming Assistant Card -->
-          <div class="iris-card-streaming mr-6 px-4 py-3 text-scaled-[13px] iris-text">
-            <div class="mb-2 flex items-center justify-between text-scaled-[10px] font-semibold uppercase tracking-wider">
-              <span class="flex items-center gap-1.5 iris-accent-ink">
-                {#if !isRunTerminal(activeRun.status)}
-                  <span class="iris-dot-accent h-1.5 w-1.5 animate-pulse rounded-full"></span>
-                {/if}
-                {session.agentName} · {activeRun.status.replaceAll('_', ' ')}
-              </span>
-
-              {#if isRunTerminal(activeRun.status)}
-                <button
-                  type="button"
-                  class="iris-wash-hover rounded px-1.5 py-0.5 text-scaled-[10px] font-normal iris-dim"
-                  onclick={onDismissRun}
-                >
-                  Dismiss
-                </button>
-              {/if}
-            </div>
-
-            <!-- Streaming Reasoning -->
-            {#if activeRun.reasoning}
-              <details class="iris-card-subtle mb-2.5 px-3 py-1.5 text-xs">
-                <summary class="cursor-pointer select-none text-scaled-[11px] iris-muted">
-                  Thinking…
-                </summary>
-                <div class="mt-2 whitespace-pre-wrap break-words font-mono text-scaled-[11px] iris-dim">
-                  {activeRun.reasoning}
-                </div>
-              </details>
-            {/if}
-
-            <!-- Live Tool Call Timeline -->
-            {#if activeRun.toolCalls.length > 0}
-              <div class="mb-2.5 space-y-1">
-                {#each activeRun.toolCalls as tc (tc.id)}
-                  <details class="iris-card-subtle px-2.5 py-1.5 text-xs">
-                    <summary class="flex cursor-pointer list-none items-center justify-between gap-2 font-mono text-scaled-[11px]">
-                      <span class="flex min-w-0 items-center gap-1.5">
-                        {#if tc.status === 'running'}
-                          <span class="iris-dot-accent h-1.5 w-1.5 shrink-0 animate-pulse rounded-full"></span>
-                        {:else if tc.status === 'error'}
-                          <span class="shrink-0" style="color: var(--err-ink);">✕</span>
+                  {#if block.attachments.length > 0}
+                    <div class="mb-2 flex flex-wrap justify-end gap-2">
+                      {#each block.attachments as att (att.id)}
+                        {#if att.kind === 'image'}
+                          <img
+                            src={att.data}
+                            alt={att.name}
+                            class="max-h-36 rounded-lg object-contain"
+                            style="border: 1px solid var(--glass-hairline-strong);"
+                          />
                         {:else}
-                          <span class="shrink-0" style="color: var(--ok-ink);">✓</span>
+                          <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10.5px]">
+                            📄 {att.name}
+                          </span>
                         {/if}
-                        <span class="shrink-0 iris-ink">{tc.tool}</span>
-                        {#if tc.preview}
-                          <span class="truncate iris-dim">{tc.preview}</span>
-                        {/if}
-                      </span>
-                      {#if tc.duration !== undefined}
-                        <span class="shrink-0 text-scaled-[10px] iris-dim">{tc.duration.toFixed(1)}s</span>
+                      {/each}
+                    </div>
+                  {/if}
+                  {#if block.text}
+                    <div class="whitespace-pre-wrap break-words leading-relaxed">{block.text}</div>
+                  {/if}
+                </div>
+              {:else if block.kind === 'reply'}
+                {@const bubbleWidth = assistantBubbleWidth({
+                  text: block.text,
+                  hasImages: block.images.length > 0,
+                  streaming: turn.live && turn.outcome === 'running',
+                })}
+                <div class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-scaled-[13px] iris-text" data-block="reply">
+                  {#if isFirstReply(turn, blockIndex) || block.roleLabel}
+                    <div class="mb-1.5 flex items-center justify-between gap-3 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
+                      <span>{block.roleLabel ?? session.agentName}</span>
+                      {#if block.tokenCount}
+                        <span class="font-mono font-normal iris-dim">{block.tokenCount} tok</span>
                       {/if}
-                    </summary>
-                    {#if tc.resultPreview}
-                      <pre class="mt-1.5 max-h-44 overflow-auto whitespace-pre-wrap break-words font-mono text-scaled-[10.5px] iris-dim">{tc.resultPreview}</pre>
-                    {/if}
-                  </details>
-                {/each}
-              </div>
-            {/if}
-
-            <!-- Interim commentary -->
-            {#each activeRun.interim as note}
-              <div
-                class="mb-2 pl-2.5 text-xs italic iris-muted"
-                style="border-left: 2px solid var(--glass-selected-edge);"
-              >
-                {note}
-              </div>
+                    </div>
+                  {/if}
+                  {#if block.text}
+                    <div class="iris-md">
+                      {@html renderMarkdown(block.text)}
+                    </div>
+                  {/if}
+                  {#if block.images.length > 0}
+                    <div class="mt-2 flex flex-wrap gap-2">
+                      {#each block.images as imgUrl}
+                        <img
+                          src={imgUrl}
+                          alt="Assistant attachment"
+                          class="max-h-72 rounded-lg object-contain"
+                          style="border: 1px solid var(--glass-hairline-strong);"
+                        />
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {:else}
+                <ActivityStream
+                  {block}
+                  mode={activityDetail}
+                  choice={foldChoices[block.id]}
+                  {expandedItems}
+                  live={isLiveTail(turn, blockIndex) && liveStatus && turn.startedAtMs !== null
+                    ? { status: liveStatus, startedAtMs: turn.startedAtMs }
+                    : null}
+                  onToggle={(open) => setFoldChoice(block.id, open)}
+                  onToggleItem={toggleItem}
+                />
+              {/if}
             {/each}
 
-            <!-- Streaming Markdown Output -->
-            {#if activeRun.content}
-              <div class="iris-md">
-                {@html renderMarkdown(activeRun.content)}
-              </div>
-            {:else if !isRunTerminal(activeRun.status) && activeRun.toolCalls.length === 0 && !activeRun.pendingApproval}
-              <div class="flex items-center gap-2 text-xs iris-muted">
-                <span class="iris-dot-accent h-1.5 w-1.5 animate-bounce rounded-full"></span>
-                <span>Waiting for response…</span>
-              </div>
+            {#if tail && liveStatus && turn.startedAtMs !== null}
+              <ActivityStream
+                block={tail}
+                mode={activityDetail}
+                choice={undefined}
+                {expandedItems}
+                live={{ status: liveStatus, startedAtMs: turn.startedAtMs }}
+                onToggle={() => {}}
+                onToggleItem={toggleItem}
+              />
             {/if}
 
-            <!-- Error / Cancelled Banner -->
-            {#if activeRun.error}
-              <div class="iris-tint-err mt-2.5 rounded-lg px-3 py-2 text-xs">
-                {activeRun.error}
-              </div>
-            {/if}
-
-            {#if activeRun.pendingSteer}
-              <div class="iris-tint-warn mt-2 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-xs">
-                <span class="truncate">Undelivered steer: "{activeRun.pendingSteer}"</span>
-                <button
-                  type="button"
-                  class="iris-btn-warn shrink-0 px-2 py-0.5 text-scaled-[11px]"
-                  onclick={() => {
-                    onDraftChange(activeRun.pendingSteer ?? '');
-                    textareaEl?.focus();
-                  }}
-                >
-                  Restore to composer
-                </button>
-              </div>
+            {#if activeRun && turn === liveTurn}
+              {#if activeRun.pendingSteer}
+                <div class="iris-tint-warn flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-xs">
+                  <span class="truncate">Undelivered steer: "{activeRun.pendingSteer}"</span>
+                  <button
+                    type="button"
+                    class="iris-btn-warn shrink-0 px-2 py-0.5 text-scaled-[11px]"
+                    onclick={() => {
+                      onDraftChange(activeRun.pendingSteer ?? '');
+                      textareaEl?.focus();
+                    }}
+                  >
+                    Restore to composer
+                  </button>
+                </div>
+              {/if}
+              {#if isRunTerminal(activeRun.status) && (activeRun.status !== 'completed' || activeRun.pendingSteer)}
+                <div class="flex justify-end">
+                  <button
+                    type="button"
+                    class="iris-wash-hover rounded px-1.5 py-0.5 text-scaled-[10.5px] iris-dim"
+                    title="Clear this notice; the turn stays in the transcript"
+                    onclick={onDismissRun}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              {/if}
             {/if}
           </div>
-        {/if}
+        {/each}
       </div>
     {/if}
+
+    <!-- State changes of the turn in progress, for screen readers. Lines and the timer
+         are not announced. -->
+    <div class="sr-only" role="status" aria-live="polite">{announcement}</div>
 
     {#if !pinnedToBottom}
       <button

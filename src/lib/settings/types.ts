@@ -1,4 +1,5 @@
 import type {
+  ActivityDetailMode,
   AgentConfig,
   ChatWidthMode,
   FavoriteModel,
@@ -21,6 +22,7 @@ export interface SettingsUiState {
   chatTextSize: number;
   /** Text size of the session sidebar in percent. */
   sidebarTextSize: number;
+  activityDetail: ActivityDetailMode;
   density: SessionDensity;
   groupBy: GroupByDial;
   orderBy: OrderByDial;

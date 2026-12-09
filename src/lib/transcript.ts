@@ -1,0 +1,1087 @@
+/**
+ * Transcript model.
+ *
+ * Turns the two raw sources of a chat (messages stored by the gateway, and the event
+ * stream of a run in progress) into the same structure: a list of turns, each a sequence
+ * of blocks in the order things happened.
+ *
+ *   user bubble  ->  activity stream  ->  reply bubble  (->  activity stream  ->  reply ...)
+ *
+ * Tool calls, tool results, reasoning and status updates never get a bubble of their own:
+ * they are items of an activity block, which the UI renders as quiet gray lines and folds
+ * into one summary line once the turn has finished. A tool call and its result are one
+ * item. Because stored and live turns go through the same shape, a turn looks the same
+ * while it streams and after it is reloaded.
+ *
+ * Plain TypeScript, no Svelte or DOM dependency (tests in `transcript.test.ts`).
+ */
+import { isRunTerminal, runInputText } from './runs';
+import type {
+  ActiveRunState,
+  ActivityDetailMode,
+  ChatAttachment,
+  PersistedMessage,
+  RunApprovalRequest,
+  RunPart,
+} from './types';
+
+export type { ActivityDetailMode };
+
+// ---------------------------------------------------------------------------------------
+// Tunables
+// ---------------------------------------------------------------------------------------
+
+/** Height of the activity stream of a running turn before it becomes a rolling window. */
+export const ACTIVITY_WINDOW_HEIGHT_PX = 380;
+
+/** Lines of a running stream kept in the DOM; older ones are loaded on request. */
+export const ACTIVITY_LIVE_RENDER_LIMIT = 150;
+
+/** How many more lines one click on "earlier lines" adds. */
+export const ACTIVITY_RENDER_STEP = 300;
+
+/** Longest argument or result text shown in an expanded line. */
+export const ACTIVITY_DETAIL_LIMIT = 20_000;
+
+/** Longest one-line summary kept per line (the UI cuts it further with an ellipsis). */
+const SUMMARY_LIMIT = 200;
+
+/**
+ * How far a stored message may predate the local start time of a run and still be taken
+ * for that run's own message. Only used when no stored message id is known for the
+ * moment the run was started.
+ */
+const LIVE_MATCH_CLOCK_SLACK_SEC = 600;
+
+// ---------------------------------------------------------------------------------------
+// Activity detail setting
+// ---------------------------------------------------------------------------------------
+
+export const DEFAULT_ACTIVITY_DETAIL: ActivityDetailMode = 'compact';
+
+export interface ActivityDetailOption {
+  id: ActivityDetailMode;
+  label: string;
+  description: string;
+}
+
+export const ACTIVITY_DETAIL_OPTIONS: readonly ActivityDetailOption[] = [
+  {
+    id: 'compact',
+    label: 'Compact',
+    description:
+      'Activity is listed while the agent works, then folds into one summary line when the turn ends.',
+  },
+  {
+    id: 'expanded',
+    label: 'Expanded',
+    description: 'Activity is listed while the agent works and stays open afterwards.',
+  },
+  {
+    id: 'hidden',
+    label: 'Hidden',
+    description: 'Only the summary line and errors are shown, also while the agent works.',
+  },
+];
+
+/** Read a stored value; anything unknown (or missing) becomes the default mode. */
+export function parseActivityDetail(value: unknown): ActivityDetailMode {
+  const match = ACTIVITY_DETAIL_OPTIONS.find((option) => option.id === value);
+  return match ? match.id : DEFAULT_ACTIVITY_DETAIL;
+}
+
+export function activityDetailOption(mode: ActivityDetailMode): ActivityDetailOption {
+  return ACTIVITY_DETAIL_OPTIONS.find((option) => option.id === mode) ?? ACTIVITY_DETAIL_OPTIONS[0];
+}
+
+// ---------------------------------------------------------------------------------------
+// Model
+// ---------------------------------------------------------------------------------------
+
+/**
+ * `unknown` is a tool call with no recorded result: the turn ended (or was stopped)
+ * before one arrived.
+ */
+export type ActivityItemState = 'running' | 'done' | 'error' | 'unknown';
+
+export interface ToolActivity {
+  kind: 'tool';
+  id: string;
+  name: string;
+  /** One-line summary of the arguments. */
+  summary: string;
+  state: ActivityItemState;
+  durationSec: number | null;
+  /** Raw arguments (usually JSON); formatted only when the line is expanded. */
+  args: string | null;
+  /** Raw result; formatted only when the line is expanded. */
+  result: string | null;
+}
+
+export interface ReasoningActivity {
+  kind: 'reasoning';
+  id: string;
+  text: string;
+}
+
+export interface StatusActivity {
+  kind: 'status';
+  id: string;
+  /** The line. */
+  text: string;
+  /** Full text shown when the line is expanded, when it says more than the line. */
+  detail: string | null;
+  tone: 'info' | 'error';
+}
+
+export type ActivityItem = ToolActivity | ReasoningActivity | StatusActivity;
+
+export type TurnOutcome = 'running' | 'completed' | 'stopped' | 'failed';
+
+export interface UserBlock {
+  kind: 'user';
+  id: string;
+  text: string;
+  images: string[];
+  /** Attachments of a message that is still being sent (stored messages carry none). */
+  attachments: ChatAttachment[];
+  /** A course correction sent while the turn was running. */
+  steer: boolean;
+}
+
+export interface ReplyBlock {
+  kind: 'reply';
+  id: string;
+  text: string;
+  images: string[];
+  /** Label for a stored message whose role is neither user, assistant nor tool. */
+  roleLabel: string | null;
+  tokenCount: number | null;
+}
+
+export interface ActivityBlock {
+  kind: 'activity';
+  id: string;
+  items: ActivityItem[];
+  /** `completed` for work that was followed by more of the turn or ended normally. */
+  state: TurnOutcome;
+  /** Seconds from the previous boundary of the turn to the end of this block. */
+  durationSec: number | null;
+}
+
+export type TurnBlock = UserBlock | ReplyBlock | ActivityBlock;
+
+export interface Turn {
+  id: string;
+  blocks: TurnBlock[];
+  outcome: TurnOutcome;
+  /** Built from a run in this app (as opposed to stored messages). */
+  live: boolean;
+  /** Local start time of a live turn, for the elapsed timer. */
+  startedAtMs: number | null;
+  /**
+   * Something the user has to answer before the turn can go on. It is never an item of
+   * an activity block, so it cannot be folded away: the UI shows it as a card.
+   */
+  needsInput: RunApprovalRequest | null;
+}
+
+// ---------------------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------------------
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function clip(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+function toSeconds(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) return numeric;
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed / 1000;
+  }
+  return null;
+}
+
+function span(from: number | null, to: number | null): number | null {
+  if (from === null || to === null) return null;
+  return Math.max(0, to - from);
+}
+
+/** Text and images of a stored message's `content`, whatever shape the gateway used. */
+export function extractMessageParts(content: unknown): { text: string; images: string[] } {
+  if (typeof content === 'string') {
+    return { text: content, images: [] };
+  }
+  if (Array.isArray(content)) {
+    const texts: string[] = [];
+    const images: string[] = [];
+    for (const part of content) {
+      if (typeof part === 'string') {
+        texts.push(part);
+      } else if (part && typeof part === 'object') {
+        const obj = part as Record<string, unknown>;
+        if (typeof obj.text === 'string' && obj.text) {
+          texts.push(obj.text);
+        } else if (obj.type === 'image_url' && obj.image_url && typeof obj.image_url === 'object') {
+          const url = (obj.image_url as { url?: unknown }).url;
+          if (typeof url === 'string' && url) images.push(url);
+        } else if (obj.type === 'input_image' && typeof obj.image_url === 'string') {
+          images.push(obj.image_url);
+        }
+      }
+    }
+    return { text: texts.join('\n'), images };
+  }
+  if (content == null) return { text: '', images: [] };
+  return { text: JSON.stringify(content, null, 2), images: [] };
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Argument names that usually say what a tool call is about, most telling first. */
+const PRIMARY_ARG_KEYS = [
+  'command',
+  'code',
+  'query',
+  'pattern',
+  'url',
+  'urls',
+  'path',
+  'file_path',
+  'goal',
+  'prompt',
+  'question',
+  'name',
+  'target',
+  'message',
+  'action',
+  'text',
+];
+
+function summarizeValue(value: unknown): string {
+  if (typeof value === 'string') return oneLine(value);
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) {
+    const first = value.length > 0 ? summarizeValue(value[0]) : '';
+    return value.length > 1 && first ? `${first} +${value.length - 1}` : first;
+  }
+  if (value && typeof value === 'object') return oneLine(JSON.stringify(value));
+  return '';
+}
+
+/** One line saying what a tool call is about, from its arguments. */
+export function summarizeToolArgs(rawArgs: unknown): string {
+  if (rawArgs == null || rawArgs === '') return '';
+  let args: unknown = rawArgs;
+  if (typeof rawArgs === 'string') {
+    const parsed = parseJsonObject(rawArgs);
+    if (!parsed) return clip(oneLine(rawArgs), SUMMARY_LIMIT);
+    args = parsed;
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    return clip(summarizeValue(args), SUMMARY_LIMIT);
+  }
+  const record = args as Record<string, unknown>;
+  for (const key of PRIMARY_ARG_KEYS) {
+    const text = summarizeValue(record[key]);
+    if (text) return clip(text, SUMMARY_LIMIT);
+  }
+  for (const value of Object.values(record)) {
+    if (typeof value === 'string' && value.trim()) return clip(oneLine(value), SUMMARY_LIMIT);
+  }
+  const keys = Object.keys(record);
+  if (keys.length === 0) return '';
+  return clip(oneLine(JSON.stringify(record)), SUMMARY_LIMIT);
+}
+
+/**
+ * Whether a stored tool result reports a failure. Judged by the top-level shape of a JSON
+ * result only (a non-zero `exit_code`, `success: false`, or an `error` field), never by
+ * searching the text, so output that merely mentions an error does not count.
+ */
+export function isToolResultError(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const data = parseJsonObject(raw);
+  if (!data) return false;
+  if (typeof data.exit_code === 'number' && data.exit_code !== 0) return true;
+  const message = data.error ?? data.message;
+  const hasMessage = typeof message === 'string' ? message.trim().length > 0 : Boolean(message);
+  if (data.success === false && hasMessage) return true;
+  if ('error' in data) {
+    const err = data.error;
+    return typeof err === 'string' ? err.trim().length > 0 : Boolean(err);
+  }
+  return false;
+}
+
+function clipDetail(text: string): string {
+  if (text.length <= ACTIVITY_DETAIL_LIMIT) return text;
+  const rest = text.length - ACTIVITY_DETAIL_LIMIT;
+  return `${text.slice(0, ACTIVITY_DETAIL_LIMIT)}\n… ${rest.toLocaleString('en-US')} more characters not shown`;
+}
+
+/** Arguments of a tool call as shown in an expanded line. */
+export function formatToolArgs(raw: string | null): string {
+  if (!raw) return '';
+  const parsed = parseJsonObject(raw);
+  return clipDetail(parsed ? JSON.stringify(parsed, null, 2) : raw);
+}
+
+/**
+ * Result of a tool call as shown in an expanded line: the readable part of a JSON result
+ * (output, errors) as the body, and short facts such as the exit code as `meta`.
+ */
+export function formatToolResult(raw: string | null): { meta: string | null; body: string } {
+  if (!raw) return { meta: null, body: '' };
+  const parsed = parseJsonObject(raw);
+  if (!parsed) return { meta: null, body: clipDetail(raw) };
+
+  const metaParts: string[] = [];
+  if (typeof parsed.exit_code === 'number') metaParts.push(`exit ${parsed.exit_code}`);
+  if (typeof parsed.cwd === 'string' && parsed.cwd) metaParts.push(parsed.cwd);
+  const meta = metaParts.length > 0 ? metaParts.join(' · ') : null;
+
+  const sections: string[] = [];
+  for (const key of ['output', 'stdout', 'stderr', 'error', 'result', 'content'] as const) {
+    const val = parsed[key];
+    if (typeof val === 'string' && val.length > 0) {
+      sections.push(key === 'error' || key === 'stderr' ? `[${key}]\n${val}` : val);
+    }
+  }
+  const body = sections.length > 0 ? sections.join('\n\n') : JSON.stringify(parsed, null, 2);
+  return { meta, body: clipDetail(body) };
+}
+
+// ---------------------------------------------------------------------------------------
+// Durations and summary text
+// ---------------------------------------------------------------------------------------
+
+/** `0.4s`, `7.2s`, `41s`, `2m 13s`, `1h 4m`. */
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0s';
+  if (seconds < 10) return `${seconds.toFixed(1)}s`;
+  return formatElapsed(seconds);
+}
+
+/** Whole seconds only, for totals and the running timer: `41s`, `2m 13s`, `1h 4m`. */
+export function formatElapsed(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0s';
+  const total = Math.round(seconds);
+  if (total < 60) return `${total}s`;
+  if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`;
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
+}
+
+export function countTools(block: ActivityBlock): number {
+  let count = 0;
+  for (const item of block.items) if (item.kind === 'tool') count += 1;
+  return count;
+}
+
+/** An item that reports a failure. */
+export function isErrorItem(item: ActivityItem): boolean {
+  return item.kind === 'tool' ? item.state === 'error' : item.kind === 'status' && item.tone === 'error';
+}
+
+/** The lines that stay visible while a block is folded: errors are never hidden. */
+export function foldedVisibleItems(block: ActivityBlock): ActivityItem[] {
+  return block.items.filter(isErrorItem);
+}
+
+/**
+ * The one line a finished block folds into, for example `Worked for 2m 13s · 5 tool calls`,
+ * `Stopped after 41s · 3 tool calls` or `Failed after 12s · 2 tool calls · 1 failed`.
+ */
+export function activitySummary(block: ActivityBlock): string {
+  const tools = countTools(block);
+  const failedTools = block.items.filter((item) => item.kind === 'tool' && item.state === 'error').length;
+  const hasReasoning = block.items.some((item) => item.kind === 'reasoning');
+  const elapsed = block.durationSec !== null ? formatElapsed(Math.max(1, block.durationSec)) : null;
+
+  let head: string;
+  if (block.state === 'stopped') {
+    head = elapsed ? `Stopped after ${elapsed}` : 'Stopped';
+  } else if (block.state === 'failed') {
+    head = elapsed ? `Failed after ${elapsed}` : 'Failed';
+  } else if (block.state === 'running') {
+    head = elapsed ? `Working for ${elapsed}` : 'Working';
+  } else if (tools === 0 && hasReasoning) {
+    head = elapsed ? `Thought for ${elapsed}` : 'Thought';
+  } else {
+    head = elapsed ? `Worked for ${elapsed}` : 'Worked';
+  }
+
+  const parts = [head];
+  if (tools > 0) parts.push(`${tools} tool call${tools === 1 ? '' : 's'}`);
+  if (failedTools > 0) parts.push(`${failedTools} failed`);
+  return parts.join(' · ');
+}
+
+/**
+ * Whether a block's lines are listed. The user's own choice for that block always wins;
+ * without one, a running block is open unless activity is hidden, and a finished block is
+ * open only in expanded mode.
+ */
+export function isActivityOpen(
+  block: ActivityBlock,
+  mode: ActivityDetailMode,
+  userChoice: boolean | undefined,
+): boolean {
+  if (userChoice !== undefined) return userChoice;
+  if (block.state === 'running') return mode !== 'hidden';
+  return mode === 'expanded';
+}
+
+// ---------------------------------------------------------------------------------------
+// Turns from stored messages
+// ---------------------------------------------------------------------------------------
+
+/** Stored `display_kind` values of gateway notices that arrive in the user role. */
+const STATUS_DISPLAY_KINDS: Record<string, string> = {
+  model_switch: 'Model changed',
+  async_delegation_complete: 'Delegated task finished',
+  process_complete: 'Background process finished',
+};
+
+/**
+ * A gateway may store a steer inside a delivery envelope written for the model
+ * (`[OUT-OF-BAND USER MESSAGE ...]` ... `[/OUT-OF-BAND USER MESSAGE]`). The user typed
+ * only what is inside it.
+ */
+const STEER_ENVELOPE = /^\s*\[OUT-OF-BAND USER MESSAGE[^\]]*\]\s*([\s\S]*?)\s*\[\/OUT-OF-BAND USER MESSAGE\]\s*$/;
+
+export function unwrapSteer(text: string): string {
+  const match = STEER_ENVELOPE.exec(text);
+  return match ? match[1] : text;
+}
+
+interface OpenTurn {
+  turn: Turn;
+  /** Tool items of this turn that have no result yet, by call id. */
+  pending: Map<string, { item: ToolActivity; calledAt: number | null }>;
+  /** Start of the turn, in seconds. */
+  startAt: number | null;
+  /** Start of the block being filled, in seconds. */
+  boundary: number | null;
+  /** Start of the open activity block. */
+  activityStart: number | null;
+  lastAt: number | null;
+  serial: number;
+}
+
+function newTurn(id: string): OpenTurn {
+  return {
+    turn: { id, blocks: [], outcome: 'completed', live: false, startedAtMs: null, needsInput: null },
+    pending: new Map(),
+    startAt: null,
+    boundary: null,
+    activityStart: null,
+    lastAt: null,
+    serial: 0,
+  };
+}
+
+function openActivity(open: OpenTurn): ActivityBlock {
+  const last = open.turn.blocks[open.turn.blocks.length - 1];
+  if (last && last.kind === 'activity') return last;
+  const block: ActivityBlock = {
+    kind: 'activity',
+    id: `${open.turn.id}/a${open.serial}`,
+    items: [],
+    state: 'completed',
+    durationSec: null,
+  };
+  open.serial += 1;
+  open.activityStart = open.boundary;
+  open.turn.blocks.push(block);
+  return block;
+}
+
+/** Ends the open activity block (if any) at `at`, which becomes the next boundary. */
+function closeActivity(open: OpenTurn, at: number | null): void {
+  const last = open.turn.blocks[open.turn.blocks.length - 1];
+  if (last && last.kind === 'activity') {
+    last.durationSec = span(open.activityStart, at ?? open.lastAt);
+  }
+  if (at !== null) open.boundary = at;
+}
+
+/**
+ * Applies the turn's outcome to its blocks: unanswered tool calls stop "running", empty
+ * blocks are dropped, and the last activity block carries a stopped or failed outcome.
+ * `ActivityBlock.state` is `running` for every block of a turn that is still running.
+ */
+function finishTurn(open: OpenTurn, endAt: number | null): Turn | null {
+  const turn = open.turn;
+  const running = turn.outcome === 'running';
+  const last = turn.blocks[turn.blocks.length - 1];
+  if (last && last.kind === 'activity' && last.durationSec === null && !running) {
+    last.durationSec = span(open.activityStart, endAt ?? open.lastAt);
+  }
+  if (!running && turn.outcome !== 'completed' && (!last || last.kind !== 'activity')) {
+    // The turn stopped or failed outside an activity block: say so on a line of its own.
+    openActivity(open);
+  }
+  if (!running && turn.outcome !== 'completed') {
+    // "Stopped after" and "Failed after" state how long the whole turn had been going.
+    const final = turn.blocks[turn.blocks.length - 1];
+    if (final && final.kind === 'activity') {
+      final.durationSec = span(open.startAt ?? open.activityStart, endAt ?? open.lastAt);
+    }
+  }
+
+  const blocks: TurnBlock[] = [];
+  turn.blocks.forEach((block, index) => {
+    if (block.kind !== 'activity') {
+      blocks.push(block);
+      return;
+    }
+    const isLast = index === turn.blocks.length - 1;
+    // While the turn runs, every block of it stays "running" so that nothing folds (and
+    // the transcript does not jump) before the turn has ended.
+    block.state = running ? 'running' : isLast ? turn.outcome : 'completed';
+    if (block.state !== 'running') {
+      for (const item of block.items) {
+        if (item.kind === 'tool' && item.state === 'running') item.state = 'unknown';
+      }
+    }
+    const keepEmpty = isLast && turn.outcome !== 'completed';
+    if (block.items.length > 0 || keepEmpty) blocks.push(block);
+  });
+  turn.blocks = blocks;
+  return blocks.length > 0 ? turn : null;
+}
+
+function messageKey(msg: PersistedMessage, index: number): string {
+  return msg.id !== undefined && msg.id !== null ? `m${msg.id}` : `i${index}`;
+}
+
+/**
+ * Groups stored messages into turns. A turn starts at a user message; everything up to
+ * the next one belongs to it. A window that starts in the middle of a turn yields a first
+ * turn without a user bubble.
+ */
+export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
+  const turns: Turn[] = [];
+  let open: OpenTurn | null = null;
+
+  const flush = () => {
+    if (!open) return;
+    const done = finishTurn(open, null);
+    if (done) turns.push(done);
+    open = null;
+  };
+  const ensure = (key: string): OpenTurn => {
+    if (!open) open = newTurn(`orphan-${key}`);
+    return open;
+  };
+
+  messages.forEach((msg, index) => {
+    const role = msg.role ?? 'unknown';
+    const kind = msg.display_kind ?? null;
+    if (kind === 'hidden') {
+      // A stopped turn leaves a hidden row behind that only records the interruption.
+      const current = open as OpenTurn | null;
+      if (msg.finish_reason === 'interrupted' && current && current.turn.outcome === 'completed') {
+        current.turn.outcome = 'stopped';
+      }
+      return;
+    }
+    if (role === 'session_meta' || role === 'system') return;
+
+    const key = messageKey(msg, index);
+    const at = toSeconds(msg.timestamp);
+    const parts = extractMessageParts(msg.content);
+    const text = parts.text.trim() ? parts.text : '';
+
+    if (role === 'user') {
+      if (kind === 'steer' && open) {
+        if (!text && parts.images.length === 0) return;
+        closeActivity(open, at);
+        open.turn.blocks.push({
+          kind: 'user',
+          id: key,
+          text: unwrapSteer(text),
+          images: parts.images,
+          attachments: [],
+          steer: true,
+        });
+        open.lastAt = at ?? open.lastAt;
+        return;
+      }
+      if (!text && parts.images.length === 0) return;
+      flush();
+      open = newTurn(key);
+      open.startAt = at;
+      open.boundary = at;
+      open.lastAt = at;
+      const statusLabel = kind ? STATUS_DISPLAY_KINDS[kind] : undefined;
+      if (statusLabel) {
+        // A notice from the gateway, not something the user typed: a gray line.
+        const summary = clip(oneLine(text), SUMMARY_LIMIT);
+        openActivity(open).items.push({
+          kind: 'status',
+          id: `${key}/s`,
+          text: summary ? `${statusLabel}: ${summary}` : statusLabel,
+          detail: text.length > SUMMARY_LIMIT || text.includes('\n') ? text : null,
+          tone: 'info',
+        });
+        return;
+      }
+      open.turn.blocks.push({
+        kind: 'user',
+        id: key,
+        text,
+        images: parts.images,
+        attachments: [],
+        steer: false,
+      });
+      return;
+    }
+
+    if (role === 'tool') {
+      const current = ensure(key);
+      const callId = msg.tool_call_id ?? null;
+      const raw = parts.text;
+      let entry = callId ? current.pending.get(callId) : undefined;
+      if (!entry) {
+        // No id to pair on: the oldest unanswered call of the same tool, if there is one.
+        for (const candidate of current.pending.values()) {
+          if (!msg.tool_name || candidate.item.name === msg.tool_name) {
+            entry = candidate;
+            break;
+          }
+        }
+      }
+      if (entry) {
+        entry.item.result = raw;
+        entry.item.state = isToolResultError(raw) ? 'error' : 'done';
+        entry.item.durationSec = span(entry.calledAt, at);
+        current.pending.delete(entry.item.id);
+      } else {
+        // A result whose call is outside the loaded window: still one line.
+        openActivity(current).items.push({
+          kind: 'tool',
+          id: callId ?? `${key}/t`,
+          name: msg.tool_name ?? 'tool',
+          summary: '',
+          state: isToolResultError(raw) ? 'error' : 'done',
+          durationSec: null,
+          args: null,
+          result: raw,
+        });
+      }
+      current.lastAt = at ?? current.lastAt;
+      return;
+    }
+
+    // Assistant (and any other role that carries text): reasoning, then text, then calls.
+    const current = ensure(key);
+    const reasoning = (msg.reasoning || msg.reasoning_content || '').trim();
+    if (reasoning) {
+      openActivity(current).items.push({ kind: 'reasoning', id: `${key}/r`, text: reasoning });
+    }
+
+    if (kind === 'failed_turn') {
+      current.turn.outcome = 'failed';
+      if (text) {
+        openActivity(current).items.push({
+          kind: 'status',
+          id: `${key}/s`,
+          text: clip(oneLine(text), SUMMARY_LIMIT),
+          detail: text.length > SUMMARY_LIMIT || text.includes('\n') ? text : null,
+          tone: 'error',
+        });
+      }
+    } else if (text || parts.images.length > 0) {
+      closeActivity(current, at);
+      current.turn.blocks.push({
+        kind: 'reply',
+        id: key,
+        text,
+        images: parts.images,
+        roleLabel: role === 'assistant' ? null : role,
+        tokenCount: typeof msg.token_count === 'number' && msg.token_count > 0 ? msg.token_count : null,
+      });
+    }
+    if (msg.finish_reason === 'interrupted' && current.turn.outcome === 'completed') {
+      current.turn.outcome = 'stopped';
+    }
+
+    const calls = msg.tool_calls ?? [];
+    calls.forEach((call, callIndex) => {
+      const rawArgs =
+        call.function?.arguments ??
+        (call.arguments !== undefined && call.arguments !== null
+          ? typeof call.arguments === 'string'
+            ? call.arguments
+            : JSON.stringify(call.arguments)
+          : null);
+      const item: ToolActivity = {
+        kind: 'tool',
+        id: call.id ?? `${key}/c${callIndex}`,
+        name: call.function?.name ?? call.name ?? 'tool',
+        summary: summarizeToolArgs(rawArgs),
+        state: 'running',
+        durationSec: null,
+        args: rawArgs,
+        result: null,
+      };
+      openActivity(current).items.push(item);
+      current.pending.set(item.id, { item, calledAt: at });
+    });
+    current.lastAt = at ?? current.lastAt;
+  });
+
+  flush();
+  return turns;
+}
+
+// ---------------------------------------------------------------------------------------
+// Turn from a run in progress
+// ---------------------------------------------------------------------------------------
+
+function runOutcome(run: ActiveRunState): TurnOutcome {
+  switch (run.status) {
+    case 'completed':
+      return 'completed';
+    case 'cancelled':
+      return 'stopped';
+    case 'failed':
+    case 'interrupted':
+      return 'failed';
+    default:
+      return 'running';
+  }
+}
+
+/**
+ * The gateway reports the reasoning of a model response once that response is complete,
+ * so in the event stream it arrives after the text of the same response. A stored message
+ * holds them the other way round (reasoning, then text). Reasoning that directly follows
+ * text is therefore moved in front of it, which gives a live turn the stored order.
+ */
+function orderLikeStored(parts: RunPart[]): RunPart[] {
+  const ordered = [...parts];
+  for (let i = 1; i < ordered.length; i += 1) {
+    const previous = ordered[i - 1];
+    if (ordered[i].kind === 'reasoning' && (previous.kind === 'text' || previous.kind === 'note')) {
+      ordered[i - 1] = ordered[i];
+      ordered[i] = previous;
+    }
+  }
+  return ordered;
+}
+
+/** Id of the turn a run is shown as. */
+export function liveTurnId(runId: string): string {
+  return `run:${runId}`;
+}
+
+/**
+ * Builds the turn of a run from its event timeline. The result has the same shape as the
+ * turn `buildHistoryTurns` produces once the gateway has stored that run's messages.
+ */
+export function buildLiveTurn(run: ActiveRunState): Turn {
+  const open = newTurn(liveTurnId(run.runId));
+  const turn = open.turn;
+  turn.live = true;
+  turn.startedAtMs = run.startedAt;
+  turn.outcome = runOutcome(run);
+  turn.needsInput = run.pendingApproval;
+
+  const startSec = run.startedAt / 1000;
+  open.startAt = startSec;
+  open.boundary = startSec;
+  open.lastAt = startSec;
+  turn.blocks.push({
+    kind: 'user',
+    id: `${turn.id}/user`,
+    text: run.userText,
+    images: [],
+    attachments: run.attachments,
+    steer: false,
+  });
+
+  const tools = new Map(run.toolCalls.map((call) => [call.id, call]));
+  orderLikeStored(run.parts).forEach((part) => {
+    const at = typeof part.at === 'number' ? part.at / 1000 : null;
+    switch (part.kind) {
+      case 'text':
+      case 'note': {
+        if (!part.text.trim()) return;
+        const endedAt = part.kind === 'text' && typeof part.endAt === 'number' ? part.endAt / 1000 : at;
+        closeActivity(open, endedAt);
+        turn.blocks.push({
+          kind: 'reply',
+          id: `${turn.id}/${part.id}`,
+          text: part.text,
+          images: [],
+          roleLabel: null,
+          tokenCount: null,
+        });
+        open.lastAt = endedAt ?? open.lastAt;
+        return;
+      }
+      case 'steer': {
+        closeActivity(open, at);
+        turn.blocks.push({
+          kind: 'user',
+          id: `${turn.id}/${part.id}`,
+          text: part.text,
+          images: [],
+          attachments: [],
+          steer: true,
+        });
+        open.lastAt = at ?? open.lastAt;
+        return;
+      }
+      case 'reasoning': {
+        if (!part.text.trim()) return;
+        openActivity(open).items.push({ kind: 'reasoning', id: part.id, text: part.text });
+        open.lastAt = at ?? open.lastAt;
+        return;
+      }
+      case 'tool': {
+        const call = tools.get(part.id);
+        if (!call) return;
+        openActivity(open).items.push({
+          kind: 'tool',
+          id: call.id,
+          name: call.tool,
+          summary: clip(oneLine(call.preview), SUMMARY_LIMIT),
+          state: call.status === 'completed' ? 'done' : call.status,
+          durationSec: typeof call.duration === 'number' ? call.duration : null,
+          args: call.preview || null,
+          result: call.resultPreview ?? null,
+        });
+        const endSec =
+          typeof call.duration === 'number' ? call.startedAt / 1000 + call.duration : call.startedAt / 1000;
+        open.lastAt = Math.max(open.lastAt ?? endSec, endSec);
+        return;
+      }
+    }
+  });
+
+  const terminal = isRunTerminal(run.status);
+  if (terminal && run.error && turn.outcome !== 'completed') {
+    openActivity(open).items.push({
+      kind: 'status',
+      id: `${turn.id}/error`,
+      text: clip(oneLine(run.error), SUMMARY_LIMIT),
+      detail: run.error.length > SUMMARY_LIMIT || run.error.includes('\n') ? run.error : null,
+      tone: 'error',
+    });
+  }
+
+  const endAt = terminal ? (run.endedAt ?? run.updatedAt) / 1000 : null;
+  const finished = finishTurn(open, endAt);
+  return finished ?? turn;
+}
+
+/** The turn of a message that was sent but has not been accepted by the gateway yet. */
+export function buildPendingTurn(text: string, attachments: ChatAttachment[], nowMs: number): Turn {
+  const id = 'pending-send';
+  return {
+    id,
+    blocks: [{ kind: 'user', id: `${id}/user`, text, images: [], attachments, steer: false }],
+    outcome: 'running',
+    live: true,
+    startedAtMs: nowMs,
+    needsInput: null,
+  };
+}
+
+export interface LiveStatus {
+  /** State word: Working, Queued, Reconnecting, Waiting for your approval. */
+  label: string;
+  /** What is happening right now; may be empty. */
+  detail: string;
+  /** The turn cannot go on without the user. */
+  needsInput: boolean;
+}
+
+/** The single status line of a running turn. */
+export function describeLiveStatus(run: ActiveRunState): LiveStatus {
+  if (run.pendingApproval) {
+    const what = run.pendingApproval.command ?? run.pendingApproval.tool ?? run.pendingApproval.description;
+    return {
+      label: 'Waiting for your approval',
+      detail: what ? oneLine(what) : '',
+      needsInput: true,
+    };
+  }
+  if (run.error) {
+    return { label: 'Reconnecting', detail: oneLine(run.error), needsInput: false };
+  }
+  if (run.status === 'queued') {
+    return { label: 'Queued', detail: 'waiting for the gateway to start the turn', needsInput: false };
+  }
+  for (let i = run.toolCalls.length - 1; i >= 0; i -= 1) {
+    const call = run.toolCalls[i];
+    if (call.status === 'running') {
+      const preview = oneLine(call.preview);
+      return { label: 'Working', detail: preview ? `${call.tool} ${preview}` : call.tool, needsInput: false };
+    }
+  }
+  const last = run.parts[run.parts.length - 1];
+  if (last?.kind === 'reasoning') return { label: 'Working', detail: 'thinking', needsInput: false };
+  if (last?.kind === 'text') return { label: 'Working', detail: 'writing the reply', needsInput: false };
+  return { label: 'Working', detail: 'waiting for the model', needsInput: false };
+}
+
+/** What a screen reader is told when the state of the turn in view changes. */
+export function describeTurnAnnouncement(turn: Turn | null): string {
+  if (!turn) return '';
+  if (turn.needsInput) return 'The agent is waiting for your approval.';
+  if (turn.outcome === 'running') return 'The agent is working.';
+  let last: ActivityBlock | null = null;
+  for (const block of turn.blocks) if (block.kind === 'activity') last = block;
+  const summary = last ? activitySummary(last) : '';
+  if (turn.outcome === 'completed') return summary ? `Finished. ${summary}.` : 'Finished.';
+  // The summary of a stopped or failed turn already starts with that word.
+  if (summary) return `${summary}.`;
+  return turn.outcome === 'stopped' ? 'Stopped.' : 'Failed.';
+}
+
+// ---------------------------------------------------------------------------------------
+// Stored turns plus the live turn
+// ---------------------------------------------------------------------------------------
+
+function normalizeForMatch(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function firstUserBlock(turn: Turn): UserBlock | null {
+  const first = turn.blocks[0];
+  return first && first.kind === 'user' && !first.steer ? first : null;
+}
+
+function numericMessageId(turnId: string): number | null {
+  const match = /^m(\d+)$/.exec(turnId);
+  return match ? Number(match[1]) : null;
+}
+
+export interface LiveMatchContext {
+  /** Text of the run's message as it was sent (see `runInputText`). */
+  inputText: string;
+  /** Local start time of the run in milliseconds. */
+  startedAtMs: number;
+  /**
+   * Highest stored message id that was loaded when the run was started, or null when
+   * that is not known. A stored message with a higher id was written after the send.
+   */
+  historyAnchorId: number | null;
+  /** Timestamps of the stored turns' user messages in seconds, by turn id. */
+  turnStartedAt?: Record<string, number | null>;
+}
+
+/**
+ * Index of the stored turn that is the live run's own turn, or -1.
+ *
+ * The gateway stores a run's user message (and its steps) while the run is still going,
+ * so reloading history during a run returns the same turn the live view already shows.
+ * Only the last stored turn can be that one, and only when its message has the text that
+ * was sent and was written after the send.
+ */
+export function findLiveTurnInHistory(history: Turn[], context: LiveMatchContext): number {
+  const index = history.length - 1;
+  if (index < 0) return -1;
+  const turn = history[index];
+  const user = firstUserBlock(turn);
+  if (!user) return -1;
+  if (normalizeForMatch(user.text) !== normalizeForMatch(context.inputText)) return -1;
+
+  const storedId = numericMessageId(turn.id);
+  if (context.historyAnchorId !== null && storedId !== null) {
+    return storedId > context.historyAnchorId ? index : -1;
+  }
+  const startedAt = context.turnStartedAt?.[turn.id] ?? null;
+  if (startedAt !== null && startedAt < context.startedAtMs / 1000 - LIVE_MATCH_CLOCK_SLACK_SEC) {
+    return -1;
+  }
+  return index;
+}
+
+/** Start time in seconds of each stored turn's user message, by turn id. */
+export function historyTurnTimes(messages: PersistedMessage[]): Record<string, number | null> {
+  const times: Record<string, number | null> = {};
+  messages.forEach((msg, index) => {
+    if (msg.role === 'user') times[messageKey(msg, index)] = toSeconds(msg.timestamp);
+  });
+  return times;
+}
+
+/** Highest numeric id among stored messages, or null. */
+export function highestMessageId(messages: PersistedMessage[]): number | null {
+  let highest: number | null = null;
+  for (const msg of messages) {
+    const id = typeof msg.id === 'number' ? msg.id : typeof msg.id === 'string' && /^\d+$/.test(msg.id) ? Number(msg.id) : null;
+    if (id !== null && (highest === null || id > highest)) highest = id;
+  }
+  return highest;
+}
+
+/**
+ * The turns to show: stored turns, then the live turn. A stored copy of the live turn is
+ * left out, so a message is never shown twice.
+ */
+export function mergeTurns(history: Turn[], live: Turn | null, context: LiveMatchContext | null): Turn[] {
+  if (!live) return history;
+  if (!context) return [...history, live];
+  const duplicate = findLiveTurnInHistory(history, context);
+  return duplicate === -1 ? [...history, live] : [...history.slice(0, duplicate), live];
+}
+
+/** Match context of a run, for `mergeTurns`. */
+export function liveMatchContext(
+  run: ActiveRunState,
+  historyAnchorId: number | null,
+  messages: PersistedMessage[],
+): LiveMatchContext {
+  return {
+    inputText: runInputText(run.userText, run.attachments),
+    startedAtMs: run.startedAt,
+    historyAnchorId,
+    turnStartedAt: historyTurnTimes(messages),
+  };
+}
+
+/**
+ * Carries the user's fold choices of a live turn over to the stored turn that replaces
+ * it once the run has ended and history has been reloaded. Block ids differ only in the
+ * turn id prefix, so the choices move block by block.
+ */
+export function carryFoldChoices(
+  choices: Record<string, boolean>,
+  fromTurnId: string,
+  toTurnId: string,
+): Record<string, boolean> {
+  const prefix = `${fromTurnId}/`;
+  let next: Record<string, boolean> | null = null;
+  for (const [key, value] of Object.entries(choices)) {
+    if (!key.startsWith(prefix)) continue;
+    next ??= { ...choices };
+    delete next[key];
+    next[`${toTurnId}/${key.slice(prefix.length)}`] = value;
+  }
+  return next ?? choices;
+}
