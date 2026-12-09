@@ -72,7 +72,7 @@ export interface UiPreferences {
   /** How see-through menus and dialogs are; missing means `glass` (see `menuGlass.ts`). */
   menuTransparency?: MenuTransparency;
   /**
-   * Pre-fill for the new-session dialog. Saved through its own command; omit it when
+   * What a new session starts with. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
    */
   newSessionDefaults?: NewSessionDefaults | null;
@@ -186,7 +186,12 @@ export interface PendingSessionRecord {
   createdAt: number;
   draft: string;
   pinned: boolean;
+  /** Absent when no level was chosen, which reads as the default level (`reasoningEffort.ts`). */
   reasoningEffort?: string;
+  /** The folder follows the agent's default folder (see `PendingSession.folderAuto`). */
+  folderAuto?: boolean;
+  /** The model was decided by the user (see `PendingSession.modelChosen`). */
+  modelChosen?: boolean;
 }
 
 /** Contents of the local session state file next to the config file. */
@@ -197,6 +202,11 @@ export interface LocalSessionState {
   orphanedSessions: SessionRef[];
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   leftoverCleanupAgents: string[];
+  /**
+   * Reasoning effort chosen per gateway session, keyed by `<agentId>:<sessionId>`. Only
+   * levels other than the default are listed.
+   */
+  sessionEfforts: Record<string, string>;
 }
 
 /** The last activity of a session that was seen on this installation (see `unread.ts`). */

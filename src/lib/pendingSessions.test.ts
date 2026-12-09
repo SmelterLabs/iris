@@ -11,6 +11,7 @@ import {
   newPendingSessionId,
   parseLocalSessionState,
   pendingRecordsToPersist,
+  rekeyComposerState,
   restorePendingSessions,
   selectLeftoverCandidates,
   sessionKeyOf,
@@ -18,6 +19,7 @@ import {
   type LeaveState,
   type PendingSession,
 } from './pendingSessions';
+import { resolveReasoningEffort } from './reasoningEffort';
 import type { AgentConfig, ChatAttachment, ProjectConfig, SessionSummary } from './types';
 
 const agents: AgentConfig[] = [
@@ -209,6 +211,26 @@ describe('leaving a session', () => {
   });
 });
 
+describe('a new session that moves to another agent', () => {
+  it('takes its draft and attachments to its new key', () => {
+    const state = {
+      drafts: { 'agent-alpha:pending-a': 'half a thought', 'agent-alpha:sess-1': 'other' },
+      attachments: { 'agent-alpha:pending-a': [attachment] },
+    };
+    const next = rekeyComposerState(state, 'agent-alpha:pending-a', 'agent-beta:pending-a');
+    expect(next.drafts).toEqual({ 'agent-beta:pending-a': 'half a thought', 'agent-alpha:sess-1': 'other' });
+    expect(next.attachments).toEqual({ 'agent-beta:pending-a': [attachment] });
+  });
+
+  it('changes nothing when there is nothing to move', () => {
+    const state = { drafts: { 'agent-alpha:sess-1': 'other' }, attachments: {} };
+    const next = rekeyComposerState(state, 'agent-alpha:pending-a', 'agent-beta:pending-a');
+    expect(next.drafts).toBe(state.drafts);
+    expect(next.attachments).toBe(state.attachments);
+    expect(rekeyComposerState(state, 'agent-alpha:sess-1', 'agent-alpha:sess-1')).toBe(state);
+  });
+});
+
 describe('what survives a restart', () => {
   it('never writes an empty new session to disk', () => {
     const a = pending('a');
@@ -255,8 +277,44 @@ describe('what survives a restart', () => {
     );
     const restored = restorePendingSessions(stored.pendingSessions, agents);
     expect(restored.pending).toEqual([a]);
+    expect(resolveReasoningEffort(restored.pending[0].reasoningEffort)).toBe('high');
     expect(stored.orphanedSessions).toEqual([{ agentId: 'agent-alpha', sessionId: 'sess-9' }]);
     expect(stored.leftoverCleanupAgents).toEqual(['agent-alpha']);
+  });
+
+  it('keeps how the folder and the model were decided', () => {
+    const a = pending('a', { folderAuto: true, modelChosen: true });
+    const b = pending('b', { folderAuto: false, pinned: true });
+    const stored = parseLocalSessionState(
+      JSON.parse(
+        JSON.stringify({
+          version: 1,
+          pendingSessions: pendingRecordsToPersist([a, b], { [sessionKeyOf(a)]: 'text' }),
+        }),
+      ),
+    );
+    const restored = restorePendingSessions(stored.pendingSessions, agents).pending;
+    expect(restored[0]).toMatchObject({ folderAuto: true, modelChosen: true });
+    expect(restored[1].folderAuto).toBeUndefined();
+    expect(restored[1].modelChosen).toBeUndefined();
+  });
+
+  it('treats the model of a record written before the flag existed as picked by hand', () => {
+    const record = (request: object, extra: object = {}) => ({
+      id: 'pending-a',
+      agentId: 'agent-alpha',
+      request,
+      createdAt: 1,
+      draft: 'text',
+      pinned: false,
+      ...extra,
+    });
+    const read = (raw: object) => parseLocalSessionState({ pendingSessions: [raw] }).pendingSessions[0];
+    expect(read(record({ model: 'alpha-small', provider: 'provider-alpha' })).modelChosen).toBe(true);
+    expect(read(record({})).modelChosen).toBeUndefined();
+    expect(
+      read(record({ model: 'alpha-small', provider: 'provider-alpha' }, { modelChosen: false })).modelChosen,
+    ).toBeUndefined();
   });
 
   it('reads damaged content as an empty state', () => {
@@ -266,8 +324,40 @@ describe('what survives a restart', () => {
         pendingSessions: [],
         orphanedSessions: [],
         leftoverCleanupAgents: [],
+        sessionEfforts: {},
       });
     }
+  });
+
+  it('reads a new session saved without a reasoning effort as medium, and keeps a saved level', () => {
+    const stored = parseLocalSessionState({
+      pendingSessions: [
+        { id: 'pending-a', agentId: 'agent-alpha', request: {}, createdAt: 1, draft: 'x', pinned: false },
+        { id: 'pending-b', agentId: 'agent-alpha', request: {}, createdAt: 2, draft: 'x', pinned: false, reasoningEffort: '' },
+        { id: 'pending-c', agentId: 'agent-alpha', request: {}, createdAt: 3, draft: 'x', pinned: false, reasoningEffort: 'low' },
+        { id: 'pending-d', agentId: 'agent-alpha', request: {}, createdAt: 4, draft: 'x', pinned: false, reasoningEffort: 'none' },
+        { id: 'pending-e', agentId: 'agent-alpha', request: {}, createdAt: 5, draft: 'x', pinned: false, reasoningEffort: 'default' },
+      ],
+    });
+    const { pending: restored } = restorePendingSessions(stored.pendingSessions, agents);
+    expect(restored.map((p) => resolveReasoningEffort(p.reasoningEffort))).toEqual([
+      'medium',
+      'medium',
+      'low',
+      'none',
+      'medium',
+    ]);
+    // Nothing is written for a session that never had a level picked.
+    expect('reasoningEffort' in stored.pendingSessions[0]).toBe(false);
+  });
+
+  it('keeps the reasoning effort chosen per gateway session and drops entries that name none', () => {
+    const stored = parseLocalSessionState({
+      sessionEfforts: { 'agent-alpha:sess-1': 'high', 'agent-alpha:sess-2': '', 'agent-beta:sess-3': 7 },
+    });
+    expect(stored.sessionEfforts).toEqual({ 'agent-alpha:sess-1': 'high' });
+    // A state file written before the field existed has none.
+    expect(parseLocalSessionState({ version: 1, pendingSessions: [] }).sessionEfforts).toEqual({});
   });
 
   it('drops malformed records and null request fields', () => {

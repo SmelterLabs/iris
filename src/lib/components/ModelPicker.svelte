@@ -41,6 +41,8 @@
     sourceNote?: string | null;
     /** Show the reasoning effort control (only where the choice can carry it). */
     showReasoning?: boolean;
+    /** The reasoning effort already chosen; none reads as the default level (Medium). */
+    reasoningEffort?: string | null;
     /** Side of the trigger to open on when both sides have room. */
     prefer?: PopoverSide;
     triggerId?: string;
@@ -80,6 +82,7 @@
     activeLabel = 'selected',
     sourceNote = null,
     showReasoning = false,
+    reasoningEffort = null,
     prefer = 'below',
     triggerId,
     placeholder = 'Choose a model',
@@ -169,6 +172,7 @@
   {activeLabel}
   {sourceNote}
   {showReasoning}
+  {reasoningEffort}
   {defaultOption}
   {currentModel}
   {currentProvider}

@@ -2,7 +2,6 @@
   import ChatArea from '../lib/components/ChatArea.svelte';
   import ChatWorkspace from '../lib/components/ChatWorkspace.svelte';
   import ConfirmDialogHost from '../lib/components/ConfirmDialogHost.svelte';
-  import NewSessionModal from '../lib/components/NewSessionModal.svelte';
   import SessionSidebar from '../lib/components/SessionSidebar.svelte';
   import TextZoomIndicator from '../lib/components/TextZoomIndicator.svelte';
   import { confirmDialog } from '../lib/confirmDialog.svelte';
@@ -26,7 +25,7 @@
    * Floating surfaces check. The real sidebar and chat workspace over a text-heavy
    * transcript. Open each popup over it: the model picker and the slash palette (type `/`)
    * from the message box, the session actions menu (right-click a session), the view menu
-   * (the filter button of the sidebar), and the dialogs and the text size note from the
+   * (the filter button of the sidebar), and the confirmation dialog and the text size note from the
    * buttons above. "Bright backdrop" lays a white sheet with dark text under the popups,
    * the hardest background for the text on them. The three levels are the Menu
    * transparency setting. To check the opaque fallback, switch the system to reduced
@@ -34,7 +33,6 @@
    */
   let density = $state<SessionDensity>('comfortable');
   let draft = $state('');
-  let newSessionOpen = $state(false);
   let brightBackdrop = $state(false);
   let zoomNote = $state(0);
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
@@ -59,9 +57,6 @@
     <span class="text-xs font-semibold iris-ink">Floating surfaces check</span>
     <button type="button" class="iris-control px-2 py-0.5" data-check="confirm" onclick={askConfirm}>
       Confirmation dialog
-    </button>
-    <button type="button" class="iris-control px-2 py-0.5" data-check="new-session" onclick={() => (newSessionOpen = true)}>
-      New session dialog
     </button>
     <button type="button" class="iris-control px-2 py-0.5" data-check="zoom-note" onclick={() => (zoomNote += 1)}>
       Text size note
@@ -118,7 +113,7 @@
         collapsedGroups={[]}
         onCollapsedGroupsChange={noop}
         onSelectSession={noop}
-        onNewSession={() => (newSessionOpen = true)}
+        onNewSession={noop}
         onAddProject={noop}
         onRefresh={noop}
         onHostFilterChange={noop}
@@ -137,6 +132,11 @@
         <ChatWorkspace
           session={GLASS_SESSION}
           hostName="host-local"
+          hosts={GLASS_HOSTS}
+          agents={GLASS_AGENTS}
+          projects={[]}
+          onSelectAgent={noop}
+          onSelectFolder={noop}
           activeRun={null}
           historyVersion={0}
           lastUsage={null}
@@ -178,21 +178,6 @@
     {/if}
   </div>
 </div>
-
-<NewSessionModal
-  open={newSessionOpen}
-  hosts={GLASS_HOSTS}
-  agents={GLASS_AGENTS}
-  projects={[]}
-  defaultAgentId="agent-alpha"
-  defaultProjectPath={null}
-  favoriteModels={[]}
-  onToggleFavoriteModel={noopAsync}
-  onClose={() => (newSessionOpen = false)}
-  onCreate={async () => {
-    newSessionOpen = false;
-  }}
-/>
 
 {#if zoomNote > 0}
   <TextZoomIndicator region="chat" percent={110} serial={zoomNote} />
