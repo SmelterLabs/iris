@@ -2,8 +2,7 @@
  * New sessions that have not been created on the gateway yet, and the rules for when an
  * empty one is discarded.
  *
- * A session started from the New Session dialog exists only in Iris until its first message
- * is sent. While it is "pending" nothing has been written to the gateway, so an empty one can
+ * A new session exists only in Iris until its first message is sent. While it is "pending" nothing has been written to the gateway, so an empty one can
  * be dropped by simply forgetting it. Plain TypeScript, no Svelte or DOM dependency.
  */
 import { deriveSessionProject, isWritableApiSession } from './sessions';
@@ -41,6 +40,16 @@ export interface PendingSession {
   pinned: boolean;
   /** Reasoning effort picked with the model, applied once the session exists. */
   reasoningEffort?: string;
+  /**
+   * True while the folder was not chosen for this session: `request.cwd` is then the agent's
+   * default folder (or absent), and follows the agent when another one is chosen.
+   */
+  folderAuto?: boolean;
+  /**
+   * True once the user decided the model, including "the agent's own default". Until then the
+   * saved default model is applied whenever the agent's gateway offers it.
+   */
+  modelChosen?: boolean;
 }
 
 export function sessionKeyOf(s: { agentId: string; id: string }): string {
@@ -130,6 +139,26 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
   return next;
 }
 
+/**
+ * Move a session's composer state to another key. A pending session's key holds its agent, so
+ * choosing another agent changes the key; the draft and attachments go with it. Returns the
+ * same records when there is nothing to move.
+ */
+export function rekeyComposerState(
+  state: Pick<LeaveState, 'drafts' | 'attachments'>,
+  fromKey: string,
+  toKey: string,
+): Pick<LeaveState, 'drafts' | 'attachments'> {
+  if (fromKey === toKey) return state;
+  const move = <T>(record: Record<string, T>): Record<string, T> => {
+    if (!(fromKey in record)) return record;
+    const next = { ...record, [toKey]: record[fromKey] };
+    delete next[fromKey];
+    return next;
+  };
+  return { drafts: move(state.drafts), attachments: move(state.attachments) };
+}
+
 /** Forget one pending session together with its composer state. */
 export function removePendingSession(
   state: Pick<LeaveState, 'pending' | 'drafts' | 'attachments'>,
@@ -175,6 +204,8 @@ export function pendingRecordsToPersist(
       draft,
       pinned: p.pinned,
       ...(p.reasoningEffort ? { reasoningEffort: p.reasoningEffort } : {}),
+      ...(p.folderAuto ? { folderAuto: true } : {}),
+      ...(p.modelChosen ? { modelChosen: true } : {}),
     });
   }
   return records;
@@ -216,14 +247,20 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
       const agentId = cleanString(rec?.agentId);
       if (!rec || !id || !agentId || !id.startsWith(PENDING_ID_PREFIX)) continue;
       const reasoningEffort = cleanString(rec.reasoningEffort);
+      const request = parseRequest(rec.request);
+      // A record written before the flag existed carries a model only if one was picked.
+      const modelChosen =
+        rec.modelChosen === true || (rec.modelChosen === undefined && Boolean(request.model));
       pendingSessions.push({
         id,
         agentId,
-        request: parseRequest(rec.request),
+        request,
         createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : 0,
         draft: typeof rec.draft === 'string' ? rec.draft : '',
         pinned: rec.pinned === true,
         ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(rec.folderAuto === true ? { folderAuto: true } : {}),
+        ...(modelChosen ? { modelChosen: true } : {}),
       });
     }
   }
@@ -262,6 +299,8 @@ export function restorePendingSessions(
       createdAt: rec.createdAt,
       pinned: rec.pinned,
       ...(rec.reasoningEffort ? { reasoningEffort: rec.reasoningEffort } : {}),
+      ...(rec.folderAuto ? { folderAuto: true } : {}),
+      ...(rec.modelChosen ? { modelChosen: true } : {}),
     });
     if (hasDraft) drafts[key] = rec.draft;
   }

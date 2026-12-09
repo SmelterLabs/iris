@@ -1,9 +1,9 @@
 /**
- * New-session defaults: what the new-session dialog is pre-filled with.
+ * New-session defaults: what a new session starts with.
  *
  * Plain TypeScript with no Svelte or DOM dependency. Every default is optional, and one
  * that names a host, agent, project or model that no longer exists is ignored when a
- * session is started (the dialog behaves as if it were unset) and reported as `missing`
+ * session is started (the session starts as if it were unset) and reported as `missing`
  * so Settings can say so.
  */
 import { providerModels } from './modelPicker';
@@ -109,7 +109,7 @@ export interface NewSessionPrefillInput {
 
 export interface NewSessionPrefill {
   agentId: string | null;
-  /** Folder to pre-select; null leaves the dialog on the agent's default project. */
+  /** Folder to start in; null leaves the session on the agent's default folder, if any. */
   projectPath: string | null;
   /**
    * True when `projectPath` was chosen explicitly (sidebar project `+`, saved default project,
@@ -119,7 +119,7 @@ export interface NewSessionPrefill {
 }
 
 /**
- * Decide what the new-session dialog opens with. For each field the order is: the
+ * Decide what a new session starts with. For each field the order is: the
  * explicit context of the click, then the saved default, then what Iris did before
  * defaults existed (the agent and project of the session in view, then the first agent).
  */
