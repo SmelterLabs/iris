@@ -70,6 +70,7 @@ C:\Dev\Iris\
 │       ├── config.rs               # User config schema (hosts, agents, projects)
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
+│       ├── session_metrics.rs      # Per-session context and cache figures (bridge plugin client)
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
 │       ├── switcher.rs             # Optional local account-switcher bridge
@@ -80,6 +81,7 @@ C:\Dev\Iris\
         ├── plugin.yaml
         ├── __init__.py
         ├── provider_auth.py        # Provider sign-in status and sign-in routes
+        ├── session_metrics.py      # Per-session context, token and prompt-cache figures
         ├── README.md
         └── tests/
 ```
@@ -106,6 +108,7 @@ Endpoints Iris consumes:
 | Skills catalog | `GET /v1/skills` | Per-profile installed skills for `/` autocomplete |
 | Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock |
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
+| Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
 | Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
 
 ---
@@ -155,6 +158,7 @@ User configuration is stored outside the repository at the OS app-config directo
     "sidebarWidth": 320,
     "sidebarCollapsed": false,
     "collapsedGroups": ["project:demo-app"],
+    "statusBarVisible": true,
     "newSessionDefaults": {
       "hostId": "local",
       "agentId": "local-root",
@@ -174,6 +178,8 @@ User configuration is stored outside the repository at the OS app-config directo
 `ui.projectOrder` is the saved order of sidebar project groups, using the same project key as grouping (the trimmed project name, lowercased). An empty list means automatic order. Groups named in the list come first, in that order; projects that are not listed follow in automatic order; saved keys that match no current group are ignored. The Unassigned group is not part of this order and keeps its fixed position. The field is optional and defaults to an empty list, so older config files load unchanged. The sidebar only edits it while grouped by project with no search text and no agent filter.
 
 `ui.sidebarWidth` (whole pixels, default 320), `ui.sidebarCollapsed` (default `false`) and `ui.collapsedGroups` (default empty) hold the sidebar pane layout. All three are optional, so older config files load unchanged. Rust stores the values as given; the limits live in `src/lib/sidebarLayout.ts` (plain TypeScript, tests in `sidebarLayout.test.ts`): a saved width is clamped to 240–560 when read, and the width shown is clamped again to the window so the main pane always keeps 360 pixels, without rewriting the saved value. Each `collapsedGroups` entry is `<groupBy>:<group key>` for a group, or `section:pinned` / `section:sessions` for the two section headers, so collapse state is separate per grouping mode; the list is capped at 200 entries, oldest dropped first. `App.svelte` owns all `ui` state and writes the complete `ui` object on every save (`currentUi()`), so no preference drops another.
+
+`ui.statusBarVisible` shows or hides the bottom status bar (§8b). It is optional and defaults to `true`, so older config files load unchanged.
 
 `ui.newSessionDefaults` holds what the new-session dialog is pre-filled with (see §6). The object and each of its four fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
 
@@ -240,6 +246,8 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   - *Budget expiry:* if the gateway is still down or booting, the result is `still_starting`, not an error. The restart stays in flight: the action is rejected by the backend and not offered by the banner. Each `get_deploy_status` call reconciles this state and clears it as soon as the gateway is `Healthy`; dismissing the notice also ends it. If instead the gateway never went down, or came back unhealthy, the restart is reported as failed.
   - *No double restarts:* a new restart is refused while one is in flight and also while the previous restart command is still running, because a second `hermes gateway restart` stops the gateway the first one is starting.
   - *Testability:* `RestartWait::observe` is the pure decision step (elapsed time, command state, probe); `drive_restart_wait` is the loop with the probe, command state, clock and sleep injected, so tests run it with a scripted gateway and a fake clock.
+- **One update check for every surface:** `get_deploy_status` is the only update check. `DeployBanner` is its only caller and reports each answer through its `onStatus` prop; `App.svelte` keeps the latest answer and the time it arrived, and the status bar (§8b) renders from that. Do not call `get_deploy_status` from a second place or add another timer. Fields added for the status bar: `commitsBehind` (`git rev-list --count <build>..HEAD` in the checkout, cached in `DeployManager::behind_cache` and recomputed only when the checkout's head changes; `None` for an unstamped build or when git cannot answer), `repoHeadVersion` (the `[package]` version in the checkout's `src-tauri/Cargo.toml`) and `runningExeModifiedSecs`. "Latest" means the head of the local checkout, the same thing **Rebuild & Restart** builds; nothing is fetched from a remote.
+- **Bringing a dismissed banner back:** `DeployBanner` takes `revealRequest`, a counter. Increasing it clears the dismissal and checks again at once. The status bar's update marker does this.
 - **Top banner (`src/lib/components/DeployBanner.svelte` + `src/lib/deploy.ts`):** Polls lazily (pausing when hidden), warns when runs are active with inline confirmation, reloads the WebView directly for UI-only dev changes, runs `pnpm run tauri build --no-bundle` and relaunches for release/Rust updates, and syncs `iris-gateway-bridge` + restarts the local gateway in one click.
 
 ---
@@ -310,6 +318,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
+- **Appearance** also holds the status bar switch (`statusBarVisible`, §8b).
 - **Sections today:** Appearance, Sidebar, New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
@@ -369,15 +378,62 @@ Each Hermes helper is imported lazily. If one is missing (older or newer Hermes)
 
 ---
 
+## 8b. Status Bar
+
+A single line across the bottom of the window (`src/lib/components/StatusBar.svelte`), rendered by `App.svelte` as the last child of the root column, so it sits below the sidebar, the chat, the Settings layer and any future side panel. Session items are on the left, version items on the right.
+
+### Where each figure comes from
+
+| Segment | Source | Without the bridge plugin |
+|---|---|---|
+| Context window | Plugin route `GET /api/iris/sessions/{id}/metrics`: `context.used` is the size of the last prompt, `context.max` the model's context length, both read from the agent that ran the turn | Dash; tooltip names the plugin. The stock gateway reports neither figure |
+| Prompt cache | Same route: `cache.warm_until` from Hermes's own prompt-cache clock (last cache-reading or cache-writing request plus the lifetime that request declared or the provider proved) | `Cache —`; the last turn's cached-token counts still come from `run.completed.usage` |
+| Tokens per second | Iris, from the run event stream (`turnTiming.ts`) and `run.completed.usage.output_tokens` | Works unchanged |
+| Version, commit | `get_app_bootstrap` (`CARGO_PKG_VERSION`, `IRIS_BUILD_SHA`, `IRIS_BUILD_DATE`) | n/a |
+| N behind, update marker, tooltip | The existing update check, `get_deploy_status` (§4, Deploy / Reload Banner) | n/a |
+
+**Rule: an unknown figure is a dash with a tooltip saying what is needed.** No segment estimates silently or shows zero for "unknown". The two places where a number is approximate mark it with `~`: a context size the gateway estimated, and the tokens-per-second figure while a turn is streaming.
+
+### Bridge plugin (`plugins/iris-gateway-bridge/session_metrics.py`)
+
+- The API server builds a new agent for every request, so nothing about a turn survives it. `install` wraps `APIServerAdapter._create_agent`: `MetricsRegistry.attach` keeps a weak reference to the agent by session id and replaces `run_conversation` on that instance with a wrapper that records one snapshot in a `finally` block. A failed turn still leaves a snapshot and its error propagates unchanged.
+- The route answers from the running agent once it has made a model call (`source: "live"`; an agent that has not is never read, so the route cannot race the agent's own setup), else from the snapshot (`"last_turn"`). After a gateway restart both are gone and it answers from the session store (`"stored"`): cumulative token counters and the saved cache clock, validated by Hermes (`stored_prompt_cache_warm_until`), with `context: null`. An unknown session answers 200 with `source: "none"`, so a 404 always means "no plugin".
+- Figures come from `gateway.session_usage.usage_stats` and `agent.prompt_cache_clock`, imported lazily inside `HermesAccess`. A missing helper empties its part of the answer. `build_metrics` copies an allow-list of numbers and short labels.
+- A compression can move a turn to a new session id; the snapshot is filed under both ids. Snapshots are capped at 256 (oldest dropped first).
+- `now` (the gateway's clock) is returned with every answer because `warm_until` is on that clock.
+
+### Rust (`session_metrics.rs`)
+
+`get_session_metrics(agentId, sessionId)` calls the route through `GatewayClient::agent_json`. HTTP 404, 405 or 501 yields `bridgeAvailable: false`; an offline host or a rejected token is an error, which the frontend ignores and keeps what it shows. The session id is restricted to `[A-Za-z0-9._-]` because it becomes a path segment. The answer is rebuilt from an allow-list a second time (`parse_metrics`): negative or non-numeric values become `None`, context needs a positive limit.
+
+### Frontend
+
+- **`src/lib/statusBar.ts`** (plain TypeScript, tests in `statusBar.test.ts`) holds all logic. Each segment has one `describe…` function returning a `StatusSegment` (`id`, `side`, `icon`, `text`, `compactText`, `tone`, `tooltip`, `meter`, `action`). `StatusBar.svelte` renders the list and knows nothing about what a segment means.
+- **Adding a segment:** write its `describe…` function, add it to the `segments` list in `StatusBar.svelte`, and give it a place in `COLLAPSE_STEPS`. A new icon goes in `StatusBarIcon.svelte`. Nothing else changes.
+- **Tokens per second (`src/lib/turnTiming.ts`, tests in `turnTiming.test.ts`).** Definition: output tokens divided by generating time. `applyRunStreamPayload` folds every event into `ActiveRunState.timing`. A generating stretch opens at the first `message.delta` or `reasoning.available` after the run starts or after a tool, and closes at `tool.started`, `subagent.start`, `approval.request` or the terminal event. The wait for the first token of every model call, tool execution and approval waits are therefore excluded. Times are the gateway's `timestamp` on each event, so frames replayed in a burst after a reconnect measure the same as live ones.
+  - *While streaming:* the gateway reports token counts only at the end of a turn, so the live figure divides streamed characters by 4 and is always marked `~`.
+  - *When the turn ends:* `finalizeCompletedRun` computes `finalTurnRate` from `usage.output_tokens` and stores it per session. If the end of the run was learned by polling (`applyPolledRunStatus`) the last stretch is closed at the last event seen and the figure stays marked `~`.
+  - *Known limits:* a model call that streams no text before calling a tool contributes its output tokens but no generating time, and reasoning the provider does not stream is counted the same way, so the rate of such a turn reads slightly high. Time to first token is the one figure on the local clock: from just before `POST /v1/runs` to the arrival of the first token frame. The stream has no event marking the start of a run, and the gateway's clock need not agree with this computer's.
+- **Prompt cache countdown.** `toSessionMetricsView` converts `warm_until` to the local clock using the gateway's `now` at the moment the answer arrived, so a clock difference between the two machines does not shift the countdown. `cacheState` is `warm` before the deadline, `cold` at or after it (and for `0`), `unknown` for `null`. `StatusBar.svelte` runs the bar's only timer: one `setTimeout` armed for `cacheNextChangeDelayMs`, which is the moment the text next changes (once a minute, then once a second in the last minute), and only while the cache is warm and a session is in view. The time the state is judged against is read afresh on every tick and whenever the deadline changes.
+- **When figures are fetched (`App.svelte`, `refreshSessionMetrics`).** Never on a timer. A fetch happens when a session comes into view, when a tool finishes in the session in view (at most every 5 seconds), when a turn ends, and after `refreshAll`, which is also what runs after a gateway restart or an account switch. A request that arrives while one is in flight runs once it finishes.
+- **Across a gateway restart (`mergeSessionMetrics`).** A measured answer (`live`, `last_turn`) replaces what Iris holds. A `stored` or `none` answer never erases a measured one: the context figures are kept, and only a cache deadline the store still knows replaces the old one. If the plugin is gone after the restart the dashes return.
+- **Narrow windows (`resolveSegmentModes`).** `bind:clientWidth` on the bar gives its width; segment widths are estimated from text length. `COLLAPSE_STEPS` is the ordered list of what gives way (collapse to `compactText`, or hide) and steps are applied until the segments fit. The version is never hidden. The bar also has `overflow: hidden` and `white-space: nowrap`, so a wrong estimate can clip but never wrap.
+- **Visibility.** `ui.statusBarVisible`; the bar is not mounted while hidden. Session segments are produced only when a session is in view (`activeView === 'sessions'`, Settings closed, a session selected).
+- **Styling.** `.iris-statusbar*` and `.iris-status-*` in `src/theme/glass.css`, tokens only. Compact density uses a shorter bar. Tones map to the semantic inks: `ok` (warm cache), `warn` (cold cache, context from 70%, update available), `danger` (context from 90%).
+
+---
+
 ## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, SSE reducer, skill filtering, model picker filtering, placement and favorites, new-session defaults, the shortcut registry, chat width modes, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, SSE reducer, skill filtering, model picker filtering, placement and favorites, new-session defaults, the shortcut registry, chat width modes, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, status bar formatting, cache countdown, narrow-width collapsing and generation timing).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
 - `pnpm run tauri dev` — Launches native desktop window for interactive verification.
+- **Inspecting a test window without touching the mouse (Windows):** start it with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and attach any Chrome DevTools Protocol client to that port to read the DOM, click and take screenshots. When another Iris is already running, also set `WEBVIEW2_USER_DATA_FOLDER` to an empty scratch folder (with `IRIS_ALLOW_MULTI_INSTANCE=1` and, to leave your real settings alone, `IRIS_CONFIG_PATH`): two WebView2 processes cannot share a data folder with different arguments, and the second one fails to create its webview.
+- **Status bar states:** `pnpm run dev`, then open `/dev-checks/status-bar.html`. It mounts the real `StatusBar` over invented figures with a button per state (warm, last minute, cold, unknown, no plugin, streaming, update available, no session) and a width slider.
 - `pnpm run tauri build --no-bundle` — Builds the standalone release `iris.exe` with `dist/` embedded (always use Tauri CLI rather than bare `cargo build --release` so `custom-protocol` is enabled).
 
 ---
