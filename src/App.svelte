@@ -8,7 +8,6 @@
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
-  import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import TextZoomIndicator from './lib/components/TextZoomIndicator.svelte';
@@ -61,6 +60,7 @@
     newPendingSessionId,
     parseLocalSessionState,
     pendingRecordsToPersist,
+    rekeyComposerState,
     removePendingSession,
     restorePendingSessions,
     selectLeftoverCandidates,
@@ -79,6 +79,14 @@
     parseNewSessionDefaults,
     resolveNewSessionPrefill,
   } from './lib/sessionDefaults';
+  import {
+    recentSessionFolders,
+    startPendingSession,
+    withChosenModel,
+    withDefaultModel,
+    withPendingAgent,
+    withPendingFolder,
+  } from './lib/sessionSetup';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
@@ -120,7 +128,6 @@
     AppBootstrap,
     ChatAttachment,
     ChatWidthMode,
-    CreateSessionRequest,
     DeployStatus,
     FavoriteModel,
     GroupByDial,
@@ -155,12 +162,8 @@
 
   let selectedSessionKey = $state<string | null>(null);
   let hostFilter = $state<string | null>(null);
-  let showNewModal = $state(false);
-  let newSessionPreset = $state<{
-    agentId?: string;
-    projectPath?: string;
-    projectInferred?: boolean;
-  } | null>(null);
+  /** The new session that was just opened; the chat puts the cursor in its composer once. */
+  let composerFocusKey = $state<string | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
 
   let groupBy = $state<GroupByDial>('updated');
@@ -556,23 +559,27 @@
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
 
-  // What the new-session dialog opens with: the context of the click, then the saved
-  // defaults, then the session in view.
-  const newSessionPrefill = $derived.by(() => {
-    if (!bootstrap) return { agentId: null, projectPath: null, projectExplicit: false };
-    const { hosts, agents, projects } = bootstrap.config;
-    return resolveNewSessionPrefill({
-      preset: newSessionPreset,
-      defaults: newSessionDefaults,
-      roster: { hosts, agents, projects },
-      inView: selectedSession
-        ? {
-            agentId: selectedSession.agentId,
-            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
-            projectInferred: Boolean(selectedSession.projectInferred),
-          }
-        : null,
-    });
+  // What the chat's agent and folder controls need to know about the session in view.
+  const selectedPending = $derived(
+    selectedSession?.localOnly ? (findPending(sessionKey(selectedSession)) ?? null) : null,
+  );
+  const selectedRecentFolders = $derived(
+    selectedSession?.localOnly && bootstrap
+      ? recentSessionFolders(sessions, bootstrap.config.projects, selectedSession.hostId)
+      : [],
+  );
+
+  // A new session whose model the user has not decided starts on the saved default model,
+  // once its agent's gateway is known to offer it. This runs again when the agent changes.
+  $effect(() => {
+    const pending = selectedPending;
+    if (!pending) return;
+    const next = withDefaultModel(
+      pending,
+      newSessionDefaults.model,
+      modelOptionsByAgent[pending.agentId] ?? null,
+    );
+    if (next !== pending) untrack(() => updatePending(sessionKey(pending), () => next));
   });
 
   // What the status bar shows for the session in view.
@@ -895,7 +902,7 @@
   /**
    * Hosts, agents or projects were changed in Settings. Take over the new configuration at
    * once, drop anything that pointed at a removed host or agent, and reload sessions and
-   * host status so the sidebar, the new-session dialog and the header pills follow.
+   * host status so the sidebar, the chat's agent and folder controls and the header pills follow.
    */
   function handleConfigChanged(config: IrisConfig) {
     if (!bootstrap) return;
@@ -905,7 +912,6 @@
     const agentIds = new Set(config.agents.map((a) => a.id));
     if (hostFilter && !config.hosts.some((h) => h.id === hostFilter)) hostFilter = null;
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
-    if (newSessionPreset?.agentId && !agentIds.has(newSessionPreset.agentId)) newSessionPreset = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
     for (const p of pendingSessions) {
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
@@ -1007,8 +1013,7 @@
       toggleSidebar();
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
-      newSessionPreset = null;
-      showNewModal = true;
+      startNewSession(null);
     } else if (matchesShortcut(e, 'app.nextApproval')) {
       e.preventDefault();
       jumpToNextApproval();
@@ -1023,8 +1028,6 @@
     } else if (matchesShortcut(e, 'app.refresh')) {
       e.preventDefault();
       void refreshAll();
-    } else if (matchesShortcut(e, 'newSession.close') && showNewModal) {
-      showNewModal = false;
     } else if (matchesShortcut(e, 'settings.close') && settingsOpen) {
       e.preventDefault();
       setSettingsOpen(false);
@@ -1287,22 +1290,81 @@
   }
 
   /**
-   * Start a new session. Nothing is sent to the gateway here: the session is created there
-   * when its first message goes out (`sendFirstTurn`), so one that never gets content leaves
-   * nothing behind.
+   * Open a blank new session, with the cursor in its composer. It starts with what
+   * `resolveNewSessionPrefill` decides: the context of the click (`preset`: a project or
+   * agent group, an agent filter, `/new` in a chat), then the saved defaults, then the
+   * session in view. Agent, folder and model can be changed beside the composer until the
+   * first message is sent.
+   *
+   * Nothing is sent to the gateway here: the session is created there when its first message
+   * goes out (`sendFirstTurn`), so one that never gets content leaves nothing behind.
    */
-  async function handleCreateSession(agentId: string, req: CreateSessionRequest) {
-    const pending: PendingSession = {
+  function startNewSession(
+    preset: { agentId?: string; projectPath?: string; projectInferred?: boolean } | null,
+  ) {
+    if (!bootstrap) return;
+    const { hosts, agents, projects } = bootstrap.config;
+    const prefill = resolveNewSessionPrefill({
+      preset,
+      defaults: newSessionDefaults,
+      roster: { hosts, agents, projects },
+      inView: selectedSession
+        ? {
+            agentId: selectedSession.agentId,
+            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
+            projectInferred: Boolean(selectedSession.projectInferred),
+          }
+        : null,
+    });
+    const pending = startPendingSession(prefill, agents, {
       id: newPendingSessionId(),
-      agentId,
-      request: req,
       createdAt: Math.floor(Date.now() / 1000),
-      pinned: false,
-    };
+    });
+    if (!pending) {
+      actionError = 'Add an agent in Settings before starting a session.';
+      return;
+    }
+    actionError = null;
     pendingSessions = [pending, ...pendingSessions];
     selectedSessionKey = sessionKey(pending);
+    // The composer takes the focus, not whatever had it before Settings was opened.
+    focusBeforeSettings = null;
     setSettingsOpen(false);
     activeView = 'sessions';
+    composerFocusKey = sessionKey(pending);
+  }
+
+  /** Move a session that has not sent its first message to another agent. */
+  function handleSelectAgent(s: SessionSummary, agentId: string) {
+    const oldKey = sessionKey(s);
+    const pending = findPending(oldKey);
+    const agent = bootstrap?.config.agents.find((a) => a.id === agentId);
+    if (!pending || !agent || sendingPendingKeys.has(oldKey)) return;
+    const next = withPendingAgent(pending, agent);
+    const newKey = sessionKey(next);
+    if (newKey === oldKey) return;
+    // The key names the agent, so the draft, the attachments and the selection move with it.
+    const composer = rekeyComposerState(
+      { drafts: draftsBySession, attachments: attachmentsBySession },
+      oldKey,
+      newKey,
+    );
+    pendingSessions = pendingSessions.map((p) => (sessionKey(p) === oldKey ? next : p));
+    draftsBySession = composer.drafts;
+    attachmentsBySession = composer.attachments;
+    if (selectedSessionKey === oldKey) {
+      // Not a leave: the session in view is the same one under its new key.
+      previousSessionInView = newKey;
+      selectedSessionKey = newKey;
+    }
+  }
+
+  /** Choose the folder of a session that has not sent its first message. */
+  function handleSelectFolder(s: SessionSummary, path: string | null) {
+    const key = sessionKey(s);
+    if (sendingPendingKeys.has(key)) return;
+    const agent = bootstrap?.config.agents.find((a) => a.id === s.agentId);
+    updatePending(key, (p) => withPendingFolder(p, path, agent));
   }
 
   /** Ask the gateway to run a turn in an existing session; resolves with the run id. */
@@ -1485,17 +1547,15 @@
 
   async function handleSelectModel(
     s: SessionSummary,
-    selection: { provider: string; model: string; reasoningEffort?: string },
+    selection: { provider: string; model: string; reasoningEffort?: string } | null,
   ) {
     if (s.localOnly) {
       // Choosing a model is not content: it is kept with the new session and sent on creation.
-      updatePending(sessionKey(s), (p) => ({
-        ...p,
-        request: { ...p.request, provider: selection.provider, model: selection.model },
-        reasoningEffort: selection.reasoningEffort,
-      }));
+      // No selection means the agent's own default, which is a decision too.
+      updatePending(sessionKey(s), (p) => withChosenModel(p, selection));
       return;
     }
+    if (!selection) return;
     const body: Record<string, unknown> = {
       provider: selection.provider,
       model: selection.model,
@@ -1719,10 +1779,7 @@
           selectedSessionKey = sessionKey(s);
           activeView = 'sessions';
         }}
-        onNewSession={(preset) => {
-          newSessionPreset = preset ?? null;
-          showNewModal = true;
-        }}
+        onNewSession={(preset) => startNewSession(preset ?? null)}
         onAddProject={() => (showAddProject = true)}
         revealProject={projectReveal}
         folderDropHover={folderDropZone === 'projects'}
@@ -1776,6 +1833,15 @@
           reasoningEffort={selectedSession.localOnly
             ? (findPending(selKey)?.reasoningEffort ?? null)
             : (sessionEfforts[selKey] ?? null)}
+          hosts={bootstrap?.config.hosts ?? []}
+          agents={bootstrap?.config.agents ?? []}
+          projects={bootstrap?.config.projects ?? []}
+          recentFolders={selectedRecentFolders}
+          folderAuto={Boolean(selectedPending?.folderAuto)}
+          focusComposer={composerFocusKey === selKey}
+          onComposerFocused={() => (composerFocusKey = null)}
+          onSelectAgent={(agentId) => handleSelectAgent(selectedSession, agentId)}
+          onSelectFolder={(path) => handleSelectFolder(selectedSession, path)}
           onDraftChange={(text) => {
             draftsBySession = { ...draftsBySession, [selKey]: text };
           }}
@@ -1795,8 +1861,8 @@
           onRefreshModels={() => void ensureAgentMetadata(selectedSession.agentId, true)}
           {favoriteModels}
           onToggleFavoriteModel={handleToggleFavoriteModel}
-          onNewSession={() => {
-            newSessionPreset = {
+          onNewSession={() =>
+            startNewSession({
               agentId: selectedSession.agentId,
               projectPath: resolveProjectPathForSession(
                 selectedSession,
@@ -1804,9 +1870,7 @@
                 bootstrap?.config.agents ?? [],
               ),
               projectInferred: Boolean(selectedSession.projectInferred),
-            };
-            showNewModal = true;
-          }}
+            })}
           onForkSession={() => handleFork(selectedSession)}
           onRenameSession={(title) => handleRename(selectedSession, title)}
           onHistoryLoaded={() => handleHistoryLoaded(selKey)}
@@ -1904,23 +1968,6 @@
 {/if}
 
 {#if bootstrap}
-  <NewSessionModal
-    open={showNewModal}
-    hosts={bootstrap.config.hosts}
-    agents={bootstrap.config.agents}
-    projects={bootstrap.config.projects}
-    defaultAgentId={newSessionPrefill.agentId}
-    defaultProjectPath={newSessionPrefill.projectPath}
-    defaultProjectExplicit={newSessionPrefill.projectExplicit}
-    defaultModel={newSessionDefaults.model}
-    {favoriteModels}
-    onToggleFavoriteModel={handleToggleFavoriteModel}
-    onClose={() => {
-      showNewModal = false;
-      newSessionPreset = null;
-    }}
-    onCreate={handleCreateSession}
-  />
   <AddProjectDialog
     open={showAddProject}
     hosts={bootstrap.config.hosts}
