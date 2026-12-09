@@ -1,0 +1,168 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BUBBLE_FULL_WIDTH_BELOW_PROPERTY,
+  BUBBLE_FULL_WIDTH_BELOW_REM,
+  BUBBLE_MAX_SHARE,
+  BUBBLE_MAX_SHARE_PROPERTY,
+  assistantBubbleWidth,
+  bubbleAreaStyle,
+  bubbleClass,
+  hasWideContent,
+  resolveBubbleMaxWidth,
+} from './chatBubbles';
+import { CHAT_WIDTH_OPTIONS, resolveChatColumnWidth } from './chatWidth';
+
+interface NodeFsLike {
+  readFileSync: (path: URL, encoding: 'utf8') => string;
+}
+
+async function readSource(relativePath: string): Promise<string> {
+  const fsModuleId = 'node:fs';
+  const fs = (await import(/* @vite-ignore */ fsModuleId)) as NodeFsLike;
+  return fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8');
+}
+
+function rule(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+}
+
+describe('bubble width share', () => {
+  it('lets each side reach 80 to 85 percent of the chat column', () => {
+    expect(BUBBLE_MAX_SHARE).toBeGreaterThanOrEqual(0.8);
+    expect(BUBBLE_MAX_SHARE).toBeLessThanOrEqual(0.85);
+  });
+
+  it('hands the share and the small-column width to CSS as custom properties', () => {
+    expect(bubbleAreaStyle()).toBe(
+      `${BUBBLE_MAX_SHARE_PROPERTY}: ${BUBBLE_MAX_SHARE * 100}%; ` +
+        `${BUBBLE_FULL_WIDTH_BELOW_PROPERTY}: ${BUBBLE_FULL_WIDTH_BELOW_REM}rem;`,
+    );
+  });
+
+  it('overlaps long messages across the middle 60 to 70 percent at every chat width', () => {
+    for (const option of CHAT_WIDTH_OPTIONS) {
+      const column = resolveChatColumnWidth(option.id, 1600);
+      const bubble = resolveBubbleMaxWidth(column);
+      const exclusive = column - bubble; // strip only one side can reach
+      const overlap = column - 2 * exclusive;
+      expect(bubble / column).toBeCloseTo(BUBBLE_MAX_SHARE, 5);
+      expect(exclusive / column).toBeGreaterThanOrEqual(0.15);
+      expect(exclusive / column).toBeLessThanOrEqual(0.2);
+      expect(overlap / column).toBeGreaterThanOrEqual(0.6);
+      expect(overlap / column).toBeLessThanOrEqual(0.7);
+    }
+  });
+
+  it('keeps the share when a sidebar or side panel squeezes the column', () => {
+    for (const column of [700, 560, 480]) {
+      expect(resolveBubbleMaxWidth(column)).toBeCloseTo(column * BUBBLE_MAX_SHARE, 5);
+    }
+  });
+
+  it('lets both sides use the full width in a very narrow column', () => {
+    const floor = BUBBLE_FULL_WIDTH_BELOW_REM * 16;
+    for (const column of [floor, 340, 300, 0]) {
+      expect(resolveBubbleMaxWidth(column)).toBe(column);
+    }
+  });
+
+  it('never exceeds the column and changes without a jump on the way down', () => {
+    let previous = Number.POSITIVE_INFINITY;
+    for (let column = 1200; column >= 0; column -= 4) {
+      const bubble = resolveBubbleMaxWidth(column);
+      expect(bubble).toBeLessThanOrEqual(column);
+      expect(bubble).toBeLessThanOrEqual(previous);
+      expect(previous === Number.POSITIVE_INFINITY ? 0 : previous - bubble).toBeLessThanOrEqual(4);
+      previous = bubble;
+    }
+  });
+
+  it('follows the root font size', () => {
+    expect(resolveBubbleMaxWidth(500, 20)).toBe(480);
+    expect(resolveBubbleMaxWidth(-10)).toBe(0);
+  });
+});
+
+describe('bubble classes', () => {
+  it('puts each side on its own edge', () => {
+    expect(bubbleClass('user')).toBe('iris-bubble iris-bubble-user');
+    expect(bubbleClass('assistant')).toBe('iris-bubble iris-bubble-assistant');
+    expect(bubbleClass('assistant', 'wide')).toBe(
+      'iris-bubble iris-bubble-assistant iris-bubble-wide',
+    );
+  });
+});
+
+describe('wide content detection', () => {
+  it('finds fenced code, tables, images and the matching raw HTML', () => {
+    expect(hasWideContent('Run this:\n\n```sh\npnpm run test\n```')).toBe(true);
+    expect(hasWideContent('~~~\nplain fence\n~~~')).toBe(true);
+    expect(hasWideContent('| Mode | Limit |\n|---|---|\n| Narrow | 40rem |')).toBe(true);
+    expect(hasWideContent('Mode | Limit\n:-- | --:\nNarrow | 40rem')).toBe(true);
+    expect(hasWideContent('Here it is: ![diagram](https://example.com/diagram.png)')).toBe(true);
+    expect(hasWideContent('<table><tr><td>cell</td></tr></table>')).toBe(true);
+  });
+
+  it('leaves plain text, lists, inline code and rules alone', () => {
+    expect(hasWideContent('Done.')).toBe(false);
+    expect(hasWideContent('Use `pnpm run check` first.')).toBe(false);
+    expect(hasWideContent('- one\n- two\n\n1. three')).toBe(false);
+    expect(hasWideContent('Above\n\n---\n\nBelow')).toBe(false);
+    expect(hasWideContent('either a | b or c')).toBe(false);
+    expect(hasWideContent('')).toBe(false);
+    expect(hasWideContent(null)).toBe(false);
+  });
+});
+
+describe('agent bubble width', () => {
+  it('shrinks a finished plain-text reply to its content', () => {
+    expect(assistantBubbleWidth({ text: 'Done.' })).toBe('fit');
+    expect(assistantBubbleWidth({ text: 'A long paragraph. '.repeat(60) })).toBe('fit');
+  });
+
+  it('gives code, tables, images and expandable sections the full allowed width', () => {
+    expect(assistantBubbleWidth({ text: '```ts\nconst a = 1;\n```' })).toBe('wide');
+    expect(assistantBubbleWidth({ text: '|a|b|\n|-|-|\n|1|2|' })).toBe('wide');
+    expect(assistantBubbleWidth({ text: 'Done.', hasImages: true })).toBe('wide');
+    expect(assistantBubbleWidth({ text: 'Done.', hasExpandable: true })).toBe('wide');
+  });
+
+  it('keeps one width for a streaming reply, whatever has arrived so far', () => {
+    expect(assistantBubbleWidth({ text: '', streaming: true })).toBe('wide');
+    expect(assistantBubbleWidth({ text: 'Do', streaming: true })).toBe('wide');
+    expect(assistantBubbleWidth({ text: 'Done.', streaming: true })).toBe('wide');
+  });
+});
+
+describe('bubble stylesheet contract', () => {
+  it('sizes a bubble to its content, capped by the share of the chat column', async () => {
+    const css = await readSource('../app.css');
+    const bubble = rule(css, '.iris-bubble');
+    expect(bubble).toMatch(/width:\s*fit-content/);
+    expect(bubble).toContain(
+      `max-width: min(100%, max(var(${BUBBLE_MAX_SHARE_PROPERTY}), var(${BUBBLE_FULL_WIDTH_BELOW_PROPERTY})))`,
+    );
+    expect(bubble).not.toMatch(/\d(vw|vh|vmin|vmax|svw|lvw|dvw)\b/);
+    expect(bubble).not.toMatch(/text-align/);
+  });
+
+  it('anchors yours to the right edge and the agent to the left edge', async () => {
+    const css = await readSource('../app.css');
+    expect(rule(css, '.iris-bubble-user')).toMatch(/margin-left:\s*auto/);
+    expect(rule(css, '.iris-bubble-assistant')).toMatch(/margin-right:\s*auto/);
+    expect(rule(css, '.iris-bubble-wide')).toMatch(/width:\s*100%/);
+  });
+
+  it('writes the share in one place only', async () => {
+    const css = await readSource('../app.css');
+    const area = await readSource('./components/ChatArea.svelte');
+    const workspace = await readSource('./components/ChatWorkspace.svelte');
+    expect(css).not.toMatch(/--iris-bubble-max-share\s*:/);
+    expect(area).toContain('bubbleAreaStyle()');
+    // No per-bubble indents or width utilities left beside the shared classes.
+    for (const line of workspace.split('\n').filter((l) => l.includes('bubbleClass('))) {
+      expect(line).not.toMatch(/\b(ml|mr|mx|w|max-w)-\S+/);
+    }
+  });
+});

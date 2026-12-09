@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
   import { getSessionMessages } from '../ipc';
   import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
@@ -717,12 +718,12 @@
               <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] iris-text">{formattedTool.body}</pre>
             </details>
           {:else if role === 'user'}
-            <div class="iris-card-user ml-10 px-4 py-3 text-[13px] iris-ink">
-              <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
+            <div class="iris-card-user {bubbleClass('user')} px-4 py-3 text-[13px] iris-ink">
+              <div class="mb-1 text-right text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
                 You
               </div>
               {#if parts.images.length > 0}
-                <div class="mb-2 flex flex-wrap gap-2">
+                <div class="mb-2 flex flex-wrap justify-end gap-2">
                   {#each parts.images as imgUrl}
                     <img
                       src={imgUrl}
@@ -738,8 +739,13 @@
               {/if}
             </div>
           {:else}
-            <div class="iris-card mr-6 px-4 py-3 text-[13px] iris-text">
-              <div class="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider iris-dim">
+            {@const bubbleWidth = assistantBubbleWidth({
+              text: parts.text,
+              hasExpandable: Boolean(reasoning) || Boolean(msg.tool_calls?.length),
+              hasImages: parts.images.length > 0,
+            })}
+            <div class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-[13px] iris-text">
+              <div class="mb-1.5 flex items-center justify-between gap-3 text-[10px] font-semibold uppercase tracking-wider iris-dim">
                 <span>{role === 'assistant' ? session.agentName : role}</span>
                 {#if msg.token_count}
                   <span class="font-mono font-normal iris-dim">{msg.token_count} tok</span>
@@ -798,12 +804,12 @@
 
         <!-- Optimistic Pending Send (visible immediately while POST /v1/runs is in flight) -->
         {#if !activeRun && pendingSend && pendingSend.sessionKey === `${session.agentId}:${session.id}`}
-          <div class="iris-card-user ml-10 px-4 py-3 text-[13px] iris-ink">
-            <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
+          <div class="iris-card-user {bubbleClass('user')} px-4 py-3 text-[13px] iris-ink">
+            <div class="mb-1 text-right text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
               You
             </div>
             {#if pendingSend.attachments.length > 0}
-              <div class="mb-2 flex flex-wrap gap-2">
+              <div class="mb-2 flex flex-wrap justify-end gap-2">
                 {#each pendingSend.attachments as att (att.id)}
                   {#if att.kind === 'image'}
                     <img
@@ -824,7 +830,7 @@
               <div class="whitespace-pre-wrap break-words leading-relaxed">{pendingSend.text}</div>
             {/if}
           </div>
-          <div class="iris-card-streaming mr-6 px-4 py-3 text-[13px] iris-text">
+          <div class="iris-card-streaming {bubbleClass('assistant', 'wide')} px-4 py-3 text-[13px] iris-text">
             <div class="flex items-center gap-2 text-xs iris-muted">
               <span class="iris-dot-accent h-1.5 w-1.5 animate-pulse rounded-full"></span>
               <span>Sending to gateway… (if another turn is finishing on this host, admission may take a moment)</span>
@@ -835,12 +841,12 @@
         <!-- Live Durable Run Overlay (survives session switches!) -->
         {#if activeRun}
           <!-- Optimistic User Turn -->
-          <div class="iris-card-user ml-10 px-4 py-3 text-[13px] iris-ink">
-            <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
+          <div class="iris-card-user {bubbleClass('user')} px-4 py-3 text-[13px] iris-ink">
+            <div class="mb-1 text-right text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
               You
             </div>
             {#if activeRun.attachments.length > 0}
-              <div class="mb-2 flex flex-wrap gap-2">
+              <div class="mb-2 flex flex-wrap justify-end gap-2">
                 {#each activeRun.attachments as att (att.id)}
                   {#if att.kind === 'image'}
                     <img
@@ -864,7 +870,7 @@
 
           <!-- Sent mid-turn steers -->
           {#each activeRun.steers as steerText}
-            <div class="iris-tint-info ml-16 rounded-lg px-3 py-1.5 text-xs">
+            <div class="iris-tint-info {bubbleClass('user')} rounded-lg px-3 py-1.5 text-xs">
               <span class="mr-1.5 text-[10px] font-semibold uppercase tracking-wider">
                 Steer
               </span>
@@ -873,7 +879,7 @@
           {/each}
 
           <!-- Live Streaming Assistant Card -->
-          <div class="iris-card-streaming mr-6 px-4 py-3 text-[13px] iris-text">
+          <div class="iris-card-streaming {bubbleClass('assistant', 'wide')} px-4 py-3 text-[13px] iris-text">
             <div class="mb-2 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider">
               <span class="flex items-center gap-1.5 iris-accent-ink">
                 {#if !isRunTerminal(activeRun.status)}

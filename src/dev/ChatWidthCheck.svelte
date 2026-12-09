@@ -7,12 +7,17 @@
     resolveChatColumnWidth,
     type ChatWidthMode,
   } from '../lib/chatWidth';
-  import { CHECK_SESSION } from './chatWidthFixtures';
+  import { resolveBubbleMaxWidth } from '../lib/chatBubbles';
+  import { createInitialRunState } from '../lib/runs';
+  import type { ActiveRunState } from '../lib/types';
+  import { CHECK_SESSION, STREAM_REPLY, STREAM_USER_TEXT } from './chatWidthFixtures';
 
   /**
    * Chat width layout check. The chat area sits between a stand-in sidebar and a stand-in
    * side panel. Drag the sliders to squeeze it, or press "Run check" to measure every
-   * width mode against a set of panel widths.
+   * width mode against a set of panel widths: the column itself, and every bubble in it
+   * (which edge it is anchored to and how wide it may be). "Stream a reply" plays a reply
+   * word by word and reports whether any bubble changed width or moved while it ran.
    */
   interface Scenario {
     name: string;
@@ -50,6 +55,11 @@
   let liveArea = $state(0);
   let liveColumn = $state(0);
   let draft = $state('');
+  let run = $state<ActiveRunState | null>(null);
+  let streamVerdict = $state<'idle' | 'running' | 'pass' | 'fail'>('idle');
+  let streamDetail = $state('');
+  /** Pause between two streamed words, in milliseconds. */
+  const STREAM_WORD_DELAY = 30;
 
   function px(value: string): number {
     return Number.parseFloat(value) || 0;
@@ -107,6 +117,34 @@
       problems.push('content overflows sideways');
     }
 
+    // Bubbles: yours touch the right edge of the column, the agent's the left edge, none
+    // is wider than its share, and the ones marked wide use all of it.
+    const bubbles = Array.from(columns[0].querySelectorAll<HTMLElement>('.iris-bubble'));
+    const maxBubble = resolveBubbleMaxWidth(first.width, remPx);
+    if (bubbles.length === 0) problems.push('no bubbles were found in the transcript');
+    for (const bubble of bubbles) {
+      const box = bubble.getBoundingClientRect();
+      const mine = bubble.classList.contains('iris-bubble-user');
+      if (box.width > maxBubble + TOLERANCE) {
+        problems.push(`a bubble is ${box.width.toFixed(1)}px, more than its ${maxBubble.toFixed(1)}px share`);
+      }
+      if (mine && Math.abs(box.right - first.right) > TOLERANCE) {
+        problems.push('one of your bubbles does not touch the right edge');
+      }
+      if (!mine && Math.abs(box.left - first.left) > TOLERANCE) {
+        problems.push('an agent bubble does not touch the left edge');
+      }
+      if (
+        bubble.classList.contains('iris-bubble-wide') &&
+        Math.abs(box.width - maxBubble) > TOLERANCE
+      ) {
+        problems.push('a wide bubble does not use the full allowed width');
+      }
+      if (!['start', 'left'].includes(getComputedStyle(bubble).textAlign)) {
+        problems.push('bubble text is not left-aligned');
+      }
+    }
+
     return {
       scenario,
       mode: current,
@@ -150,6 +188,56 @@
     (window as unknown as { __chatWidthCheck?: CheckRow[] }).__chatWidthCheck = result;
   }
 
+  /** Position and width of every bubble except the streaming one, to detect reflow. */
+  function settledBubbles(): string {
+    const column = rowEl?.querySelector<HTMLElement>('.iris-chat-column');
+    return Array.from(column?.querySelectorAll<HTMLElement>('.iris-bubble') ?? [])
+      .filter((el) => !el.classList.contains('iris-card-streaming'))
+      .map((el) => `${el.offsetTop}:${el.offsetWidth}`)
+      .join(' ');
+  }
+
+  async function streamReply() {
+    if (streamVerdict === 'running') return;
+    streamVerdict = 'running';
+    streamDetail = '';
+    run = {
+      ...createInitialRunState({
+        runId: 'run-demo',
+        agentId: CHECK_SESSION.agentId,
+        sessionId: CHECK_SESSION.id,
+        userText: STREAM_USER_TEXT,
+      }),
+      status: 'running',
+    };
+    await settle();
+    const streamingCard = () => rowEl?.querySelector<HTMLElement>('.iris-card-streaming');
+    const widths = new Set<number>([Math.round(streamingCard()?.offsetWidth ?? 0)]);
+    const settled = new Set<string>([settledBubbles()]);
+    for (const word of STREAM_REPLY.split(/(?<=\s)/)) {
+      if (!run) break;
+      run = { ...run, content: run.content + word };
+      await new Promise((resolve) => setTimeout(resolve, STREAM_WORD_DELAY));
+      await settle();
+      widths.add(Math.round(streamingCard()?.offsetWidth ?? 0));
+      settled.add(settledBubbles());
+    }
+    if (run) run = { ...run, status: 'completed' };
+    await settle();
+    widths.add(Math.round(streamingCard()?.offsetWidth ?? 0));
+    const problems: string[] = [];
+    if (widths.size !== 1) {
+      problems.push(`the streaming bubble changed width (${Array.from(widths).join(', ')}px)`);
+    }
+    if (settled.size !== 1) problems.push('earlier messages moved or changed width');
+    streamVerdict = problems.length === 0 ? 'pass' : 'fail';
+    streamDetail =
+      problems.length === 0
+        ? `Streaming bubble stayed ${Array.from(widths)[0]}px wide; earlier messages did not move`
+        : problems.join('; ');
+    document.body.dataset.streamCheck = streamVerdict;
+  }
+
   function updateLive() {
     const area = rowEl?.querySelector<HTMLElement>('.iris-chat-area');
     const column = area?.querySelector<HTMLElement>('.iris-chat-column');
@@ -166,9 +254,13 @@
 
   onMount(() => {
     window.addEventListener('resize', updateLive);
-    if (new URLSearchParams(window.location.search).has('auto')) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('auto')) {
       // Give the transcript a moment to load its messages before measuring.
       setTimeout(() => void runCheck(), 400);
+    }
+    if (params.has('stream')) {
+      setTimeout(() => void streamReply(), 400);
     }
     return () => window.removeEventListener('resize', updateLive);
   });
@@ -209,6 +301,26 @@
     <button type="button" class="iris-btn-primary px-2.5 py-0.5" onclick={runCheck}>
       Run check
     </button>
+    <button
+      type="button"
+      class="iris-control px-2.5 py-0.5"
+      disabled={streamVerdict === 'running'}
+      onclick={streamReply}
+    >
+      Stream a reply
+    </button>
+    {#if streamVerdict !== 'idle'}
+      <span
+        class="rounded-full px-2 py-0.5 font-medium {streamVerdict === 'pass'
+          ? 'iris-tint-ok'
+          : streamVerdict === 'fail'
+            ? 'iris-tint-err'
+            : 'iris-tint-info'}"
+        data-stream-verdict={streamVerdict}
+      >
+        {streamVerdict === 'running' ? 'Streaming…' : streamDetail}
+      </span>
+    {/if}
     {#if verdict !== 'idle'}
       <span
         class="rounded-full px-2 py-0.5 font-medium {verdict === 'pass'
@@ -237,7 +349,7 @@
         <ChatWorkspace
           session={CHECK_SESSION}
           hostName="host-local"
-          activeRun={null}
+          activeRun={run}
           historyVersion={0}
           lastUsage={null}
           {draft}
@@ -252,7 +364,10 @@
           onSteer={noopAsync}
           onStop={noopAsync}
           onApprove={noopAsync}
-          onDismissRun={noop}
+          onDismissRun={() => {
+            run = null;
+            streamVerdict = 'idle';
+          }}
           onSelectModel={noopAsync}
           onRefreshModels={noop}
           favoriteModels={[]}
