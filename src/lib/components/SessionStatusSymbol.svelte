@@ -16,7 +16,7 @@
 </script>
 
 <!--
-  The status symbol of one session row: a fixed 18px slot, drawn on a 16-unit grid.
+  The status symbol of one session row: a fixed 16px slot, drawn on a 16-unit grid.
   The color belongs to the state alone. A read session keeps the slot empty so titles
   stay aligned. Every animation stops under prefers-reduced-motion; the shapes and
   colors alone still tell the states apart.
@@ -25,7 +25,7 @@
   <span class="slot" data-symbol="read"></span>
 {:else}
   <span class="slot {symbol}" data-symbol={symbol} role="status" aria-label={label ?? undefined}>
-    <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
       {#if symbol === 'approval'}
         <rect
           x="3.6"
@@ -56,22 +56,25 @@
           stroke-dasharray="2.8 2.85"
         />
       {:else if symbol === 'thinking'}
-        <g stroke="currentColor" stroke-width="1" stroke-linejoin="round" stroke-linecap="round">
-          <path class="lobe" d={HEMISPHERE} fill="currentColor" />
-          <path d={FOLDS} fill="none" />
-          <g transform="translate(16 0) scale(-1 1)">
+        <!-- The halves sit a quarter unit apart so the seam between them stays open at 16px. -->
+        <g stroke="currentColor" stroke-width=".9" stroke-linejoin="round" stroke-linecap="round">
+          <g transform="translate(-.25 0)">
+            <path class="lobe" d={HEMISPHERE} fill="currentColor" />
+            <path d={FOLDS} fill="none" />
+          </g>
+          <g transform="translate(16.25 0) scale(-1 1)">
             <path class="lobe lobe-late" d={HEMISPHERE} fill="currentColor" />
             <path d={FOLDS} fill="none" />
           </g>
         </g>
       {:else if symbol === 'tool'}
         <g class="crank" fill="none" stroke="currentColor" stroke-linecap="round">
-          <path d="M8.9 7.1L3.6 12.4" stroke-width="3" />
+          <path d="M8.9 7.1L3.6 12.4" stroke-width="2.8" />
           <circle
             cx="10.6"
             cy="5.4"
             r="2.7"
-            stroke-width="2.5"
+            stroke-width="2.2"
             stroke-dasharray="12.6 4.4"
             transform="rotate(-8 10.6 5.4)"
           />
@@ -115,8 +118,8 @@
 <style>
   .slot {
     display: grid;
-    width: calc(18px * var(--iris-text-scale, 1));
-    height: calc(18px * var(--iris-text-scale, 1));
+    width: calc(16px * var(--iris-text-scale, 1));
+    height: calc(16px * var(--iris-text-scale, 1));
     flex-shrink: 0;
     place-items: center;
   }
@@ -157,8 +160,8 @@
   }
 
   .archived svg {
-    width: calc(12px * var(--iris-text-scale, 1));
-    height: calc(12px * var(--iris-text-scale, 1));
+    width: calc(11px * var(--iris-text-scale, 1));
+    height: calc(11px * var(--iris-text-scale, 1));
   }
 
   .ring {
