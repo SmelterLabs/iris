@@ -395,8 +395,11 @@ def run_title_call(call_llm: Callable[..., Any], request: dict[str, Any]) -> Any
         kwargs["model"] = request["model"]
     try:
         return call_llm(**kwargs, reasoning_config={"enabled": False})
-    except TypeError:
-        # An older auxiliary client without the reasoning switch.
+    except TypeError as exc:
+        # An older auxiliary client without the reasoning switch. Any other TypeError comes
+        # from inside the call and is not asked a second time.
+        if "reasoning_config" not in str(exc):
+            raise
         return call_llm(**kwargs)
 
 

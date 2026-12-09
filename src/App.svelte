@@ -1059,6 +1059,12 @@
       if (record.thin && !record.retried) titleReplies.set(key, replyTextOf(run));
       return;
     }
+    if (!newSessionDefaults.autoName) {
+      // Naming is off: nothing is asked and nothing is written. Storing the stand-in would
+      // mark the session as renamed by hand and stop the gateway from naming it later.
+      if (record.phase === 'named') settleTitle(key);
+      return;
+    }
     const caps = await ensureTitleCapabilities(session.agentId);
     const latest = titleRecords[key];
     if (!latest || latest.phase === 'pending') return;

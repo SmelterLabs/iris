@@ -324,6 +324,18 @@ def test_an_older_client_without_the_reasoning_switch_is_called_again_without_it
     assert len(seen) == 2 and "reasoning_config" not in seen[1]
 
 
+def test_a_type_error_from_inside_the_call_is_not_asked_a_second_time():
+    seen: list[dict] = []
+
+    def broken_call_llm(**kwargs):
+        seen.append(kwargs)
+        raise TypeError("'NoneType' object is not subscriptable")
+
+    with pytest.raises(TypeError):
+        st.run_title_call(broken_call_llm, st.parse_request(PROMPT))
+    assert len(seen) == 1
+
+
 def test_read_usage_understands_both_naming_schemes():
     assert st.read_usage(_reply("x")) == {"input": 310, "output": 9}
     assert st.read_usage(_reply("x", usage={"input_tokens": 12, "output_tokens": 3})) == {"input": 12, "output": 3}
