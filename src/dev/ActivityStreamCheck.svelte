@@ -183,7 +183,7 @@
         onSelectAgent={noop}
         onSelectFolder={noop}
         onDraftChange={(text) => (draft = text)}
-        onAttachmentsChange={noop}
+        onAttachmentsPatch={noop}
         onSend={async (text) => start('short', text)}
         onSteer={async (text) => player?.steer(text)}
         onStop={async () => player?.stop()}

@@ -1,10 +1,63 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import {
+    addChips,
+    applyUploadProgress,
+    buildAttachMenu,
+    chipFromHostPath,
+    chipFromUrl,
+    isReferenceChip,
+    chipFromStaged,
+    clipboardImageName,
+    formatBytes,
+    formatMention,
+    insertMention,
+    isLongPaste,
+    markFailed,
+    markUploaded,
+    markUploading,
+    mentionQueryAt,
+    needsUpload,
+    uploadBlockReason,
+    parseRecentFiles,
+    pastedTextName,
+    rejectionSummary,
+    rememberRecentFiles,
+    removeChip,
+    screenshotName,
+    sendBlocker,
+    visionWarning,
+    MAX_PASTE_BYTES,
+    type AttachActionId,
+    type RecentFile,
+    type Rejection,
+    type SentFile,
+    type SentPicture,
+  } from '../attachments';
+  import {
+    captureTarget,
+    discardAttachment,
+    getHostCapabilities,
+    getModelVision,
+    getSentImagePreview,
+    getSentImageThumbnails,
+    listenUploadProgress,
+    pickFiles,
+    previewAttachment,
+    readClipboard,
+    searchProjectFiles,
+    stagePaths,
+    stageText,
+    uploadAttachment,
+    type CaptureTarget,
+    type ProjectEntry,
+    type StageOutcome,
+  } from '../attachmentsIpc';
   import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
   import { getSessionMessages } from '../ipc';
   import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
-  import { matchesShortcut } from '../shortcuts';
+  import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import { modelAccessibleName } from '../modelDisplay';
   import {
     formatRelativeTime,
@@ -41,6 +94,7 @@
     AgentConfig,
     ChatAttachment,
     FavoriteModel,
+    HostCapabilities,
     HostConfig,
     ModelOptionsResponse,
     ProjectConfig,
@@ -51,6 +105,14 @@
   } from '../types';
   import ActivityStream from './ActivityStream.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
+  import AttachMenu from './AttachMenu.svelte';
+  import AttachmentChips from './AttachmentChips.svelte';
+  import AttachmentPreviewDialog, { type PreviewSubject } from './AttachmentPreviewDialog.svelte';
+  import MentionPalette from './MentionPalette.svelte';
+  import ProjectFilePicker from './ProjectFilePicker.svelte';
+  import AttachUrlDialog from './AttachUrlDialog.svelte';
+  import ScreenshotPicker from './ScreenshotPicker.svelte';
+  import SidebarIcon from './SidebarIcon.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
   import ModelPicker from './ModelPicker.svelte';
   import SessionAgentControl from './SessionAgentControl.svelte';
@@ -90,7 +152,18 @@
     /** Change the folder of such a session; `null` hands it back to the agent's default. */
     onSelectFolder: (path: string | null) => void;
     onDraftChange: (text: string) => void;
-    onAttachmentsChange: (items: ChatAttachment[]) => void;
+    /**
+     * Change the chips of a session, named by its key. Staging and uploads finish later, maybe
+     * after the user moved to another session, so a change always says which session it is for.
+     */
+    onAttachmentsPatch: (
+      sessionKey: string,
+      patch: (items: ChatAttachment[]) => ChatAttachment[],
+    ) => void;
+    /** Files are being dragged over the chat from the file manager. */
+    dropActive?: boolean;
+    /** Files dropped on the chat; `seq` changes with every drop. */
+    droppedFiles?: { paths: string[]; seq: number } | null;
     onSend: (text: string, attachments: ChatAttachment[]) => Promise<void>;
     onSteer: (text: string) => Promise<void>;
     onStop: () => Promise<void>;
@@ -133,7 +206,9 @@
     onSelectAgent,
     onSelectFolder,
     onDraftChange,
-    onAttachmentsChange,
+    onAttachmentsPatch,
+    dropActive = false,
+    droppedFiles = null,
     onSend,
     onSteer,
     onStop,
@@ -169,12 +244,10 @@
   let stopping = $state(false);
   let approving = $state(false);
   let composerError = $state<string | null>(null);
-  let dragActive = $state(false);
 
   let slashIndex = $state(0);
   let transcriptEl = $state<HTMLDivElement | null>(null);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
-  let fileInputEl = $state<HTMLInputElement | null>(null);
   let pinnedToBottom = $state(true);
 
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
@@ -208,6 +281,514 @@
   );
   const showSlashPalette = $derived(slashQuery !== null && !isRunning);
 
+  // --- Attachments ---------------------------------------------------------------------------
+
+  const RECENTS_KEY = 'iris.recentAttachments';
+  const MENU_RECENTS = 5;
+
+  let attachMenuOpen = $state(false);
+  let projectPickerOpen = $state(false);
+  let screenshotPickerOpen = $state(false);
+  let urlDialogOpen = $state(false);
+  let previewSubject = $state<PreviewSubject | null>(null);
+  let attachBusy = $state(0);
+  let caps = $state<HostCapabilities | null>(null);
+  let recents = $state<RecentFile[]>(loadRecents());
+  /** Whether the session's model accepts pictures; null when that is not known. */
+  let modelVision = $state<boolean | null>(null);
+  /** Thumbnails of pictures stored messages name by path; null when Iris has no copy. */
+  let storedThumbs = $state<Record<string, string | null>>({});
+
+  const sessionFolder = $derived(session.cwd?.trim() || null);
+  const attachMenuEntries = $derived(
+    buildAttachMenu({
+      caps,
+      projectFolder: sessionFolder,
+      hints: {
+        clipboard: shortcutLabel('composer.pasteAttachment'),
+        screenshot: shortcutLabel('composer.screenshot'),
+        mention: '@',
+      },
+    }),
+  );
+  const visionNote = $derived(visionWarning(attachments, modelVision));
+  const attachedHostPaths = $derived(
+    attachments.filter((c) => c.kind === 'path' && c.hostPath).map((c) => c.hostPath as string),
+  );
+
+  function loadRecents(): RecentFile[] {
+    try {
+      return parseRecentFiles(JSON.parse(localStorage.getItem(RECENTS_KEY) ?? '[]'));
+    } catch {
+      return [];
+    }
+  }
+
+  function saveRecents(next: RecentFile[]) {
+    recents = next;
+    try {
+      localStorage.setItem(RECENTS_KEY, JSON.stringify(next));
+    } catch {
+      // The list is a convenience; attaching works without it.
+    }
+  }
+
+  // What the agent's host can do. Asked again whenever the menu opens, so installing the
+  // bridge plugin on a host shows up without a restart.
+  const capsByAgent = new Map<string, HostCapabilities>();
+  function refreshCaps(agentId: string) {
+    getHostCapabilities(agentId)
+      .then((found) => {
+        capsByAgent.set(agentId, found);
+        if (session.agentId === agentId) caps = found;
+      })
+      .catch(() => {
+        // Unknown capabilities leave the host-dependent entries out.
+      });
+  }
+  $effect(() => {
+    const agentId = session.agentId;
+    caps = capsByAgent.get(agentId) ?? null;
+    refreshCaps(agentId);
+  });
+  $effect(() => {
+    if (attachMenuOpen) untrack(() => refreshCaps(session.agentId));
+  });
+
+  // Whether the model accepts pictures, asked only while pictures are attached.
+  const visionByModel = new Map<string, boolean | null>();
+  $effect(() => {
+    const hasImages = attachments.some((c) => c.kind === 'image');
+    const provider = activeRun?.servedProvider ?? session.provider;
+    const model = activeRun?.servedModel ?? session.model;
+    const agentId = session.agentId;
+    if (!hasImages || !provider || !model || !caps?.visionLookup) {
+      modelVision = null;
+      return;
+    }
+    const key = `${agentId}|${provider}|${model}`;
+    if (visionByModel.has(key)) {
+      modelVision = visionByModel.get(key) ?? null;
+      return;
+    }
+    modelVision = null;
+    let cancelled = false;
+    getModelVision(agentId, provider, model)
+      .then((answer) => {
+        visionByModel.set(key, answer);
+        if (!cancelled) modelVision = answer;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  $effect(() => {
+    let unlisten: (() => void) | null = null;
+    let closed = false;
+    void listenUploadProgress(({ id, sent, total }) => {
+      // Progress belongs to the session the upload started in, whichever one is on screen now.
+      const key = uploadKeys.get(id);
+      if (key) onAttachmentsPatch(key, (chips) => applyUploadProgress(chips, id, sent, total));
+    }).then((fn) => {
+      if (closed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      closed = true;
+      unlisten?.();
+    };
+  });
+
+  function errorText(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  /** Show a problem in the composer, unless the user has moved to another session meanwhile. */
+  function reportFor(key: string, message: string | null) {
+    if (message && key === viewKey) composerError = message;
+  }
+
+  /** The session each running upload belongs to, by chip id. */
+  const uploadKeys = new Map<string, string>();
+
+  async function startUpload(key: string, agentId: string, chip: ChatAttachment) {
+    if (uploadKeys.has(chip.id)) return;
+    uploadKeys.set(chip.id, key);
+    onAttachmentsPatch(key, (chips) => markUploading(chips, chip.id));
+    try {
+      await uploadAttachment(agentId, chip.id);
+      onAttachmentsPatch(key, (chips) => markUploaded(chips, chip.id, agentId));
+    } catch (err) {
+      onAttachmentsPatch(key, (chips) => markFailed(chips, chip.id, errorText(err)));
+    } finally {
+      uploadKeys.delete(chip.id);
+    }
+  }
+
+  // Files that still have to reach a remote host: attached before the host's capabilities were
+  // known, or restored with a draft. Started here, or marked with the reason they cannot be sent.
+  $effect(() => {
+    const agentId = session.agentId;
+    const chips = attachments;
+    // `caps` is the signal; the per-agent map is read so a stale value never applies to a new agent.
+    if (!caps) return;
+    const hostCaps = capsByAgent.get(agentId);
+    if (!hostCaps) return;
+    const waiting = chips.filter((chip) => chip.status === 'ready' && needsUpload(chip, agentId, hostCaps));
+    if (waiting.length === 0) return;
+    untrack(() => {
+      const key = viewKey;
+      for (const chip of waiting) {
+        const blocked = uploadBlockReason(chip, hostCaps);
+        if (blocked) onAttachmentsPatch(key, (current) => markFailed(current, chip.id, blocked));
+        else void startUpload(key, agentId, chip);
+      }
+    });
+  });
+
+  /** Add chips to a session, apply the rules, and start the uploads a remote host needs. */
+  function addToSession(key: string, agentId: string, incoming: ChatAttachment[], problems: Rejection[] = []) {
+    const hostCaps = capsByAgent.get(agentId) ?? null;
+    let added: ChatAttachment[] = [];
+    let rejected: Rejection[] = [];
+    onAttachmentsPatch(key, (chips) => {
+      const result = addChips(chips, incoming, hostCaps);
+      added = result.added;
+      rejected = result.rejected;
+      return result.chips;
+    });
+    const kept = new Set(added.map((c) => c.id));
+    for (const chip of incoming) {
+      if (!isReferenceChip(chip) && !kept.has(chip.id)) void discardAttachment(chip.id);
+    }
+    if (hostCaps) {
+      for (const chip of added) {
+        if (needsUpload(chip, agentId, hostCaps)) void startUpload(key, agentId, chip);
+      }
+    }
+    reportFor(key, rejectionSummary([...problems, ...rejected]));
+  }
+
+  /** Turn what Rust staged into chips of the session. */
+  function addStaged(
+    key: string,
+    agentId: string,
+    outcome: Pick<StageOutcome, 'attachments' | 'folders' | 'errors'>,
+    source: string,
+  ) {
+    const incoming = outcome.attachments.map((staged) => ({ ...chipFromStaged(staged), source }));
+    const problems: Rejection[] = outcome.errors.map((e) => ({ name: e.name, message: e.message }));
+    const local = capsByAgent.get(agentId)?.local ?? false;
+    for (const folder of outcome.folders) {
+      // A folder is never copied: the agent is pointed at it, which needs it on the same computer.
+      if (local) incoming.push(chipFromHostPath(folder, true, source));
+      else {
+        const name = folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? folder;
+        problems.push({
+          name,
+          message: `"${name}" is a folder. Folders can be added from the session's project, not uploaded.`,
+        });
+      }
+    }
+    addToSession(key, agentId, incoming, problems);
+  }
+
+  async function attachPaths(paths: string[], source: string) {
+    if (paths.length === 0) return;
+    const key = viewKey;
+    const agentId = session.agentId;
+    attachBusy += 1;
+    try {
+      addStaged(key, agentId, await stagePaths(paths, source), source);
+    } catch (err) {
+      reportFor(key, errorText(err));
+    } finally {
+      attachBusy -= 1;
+    }
+  }
+
+  async function attachFromDialog(imagesOnly: boolean) {
+    const key = viewKey;
+    try {
+      const paths = await pickFiles(imagesOnly);
+      if (key !== viewKey) return;
+      await attachPaths(paths, imagesOnly ? 'photos' : 'upload');
+    } catch (err) {
+      reportFor(key, errorText(err));
+    } finally {
+      textareaEl?.focus();
+    }
+  }
+
+  async function attachText(text: string, source: string) {
+    const key = viewKey;
+    const agentId = session.agentId;
+    if (new Blob([text]).size > MAX_PASTE_BYTES) {
+      composerError = `The text is too large to attach (over ${formatBytes(MAX_PASTE_BYTES)}). Save it as a file and attach the file.`;
+      return;
+    }
+    attachBusy += 1;
+    try {
+      const staged = await stageText(pastedTextName(), text, source);
+      addStaged(key, agentId, { attachments: [staged], folders: [], errors: [] }, source);
+    } catch (err) {
+      reportFor(key, errorText(err));
+    } finally {
+      attachBusy -= 1;
+    }
+  }
+
+  function insertAtCaret(text: string) {
+    const el = textareaEl;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    onDraftChange(`${draft.slice(0, start)}${text}${draft.slice(end)}`);
+    caret = start + text.length;
+    void tick().then(() => {
+      el?.focus();
+      el?.setSelectionRange(start + text.length, start + text.length);
+    });
+  }
+
+  /** Attach what the system clipboard holds: copied files, a picture, or text. */
+  async function attachFromClipboard() {
+    const key = viewKey;
+    const agentId = session.agentId;
+    attachBusy += 1;
+    try {
+      const found = await readClipboard(clipboardImageName());
+      if (found.kind === 'files' || found.kind === 'image') {
+        addStaged(key, agentId, found, 'clipboard');
+      } else if (found.kind === 'text' && found.text) {
+        if (isLongPaste(found.text)) await attachText(found.text, 'paste');
+        else if (key === viewKey) insertAtCaret(found.text);
+      } else {
+        reportFor(key, 'The clipboard holds nothing that can be attached.');
+      }
+    } catch (err) {
+      reportFor(key, errorText(err));
+    } finally {
+      attachBusy -= 1;
+      textareaEl?.focus();
+    }
+  }
+
+  async function takeScreenshot(target: CaptureTarget) {
+    const key = viewKey;
+    const agentId = session.agentId;
+    attachBusy += 1;
+    try {
+      const staged = await captureTarget(target, screenshotName());
+      addStaged(key, agentId, { attachments: [staged], folders: [], errors: [] }, 'screenshot');
+    } catch (err) {
+      reportFor(key, errorText(err));
+    } finally {
+      attachBusy -= 1;
+      textareaEl?.focus();
+    }
+  }
+
+  function attachProjectEntries(entries: ProjectEntry[]) {
+    addToSession(
+      viewKey,
+      session.agentId,
+      entries.map((entry) => chipFromHostPath(entry.hostPath, entry.kind === 'folder', 'project', entry.size)),
+    );
+    textareaEl?.focus();
+  }
+
+  /** Start an `@` mention at the caret; the file list opens as for a typed `@`. */
+  function startMention() {
+    const start = textareaEl?.selectionStart ?? draft.length;
+    const needsSpace = start > 0 && !/[\s([{]/.test(draft[start - 1]);
+    mentionDismissedAt = null;
+    insertAtCaret(needsSpace ? ' @' : '@');
+  }
+
+  function handleAttachAction(id: AttachActionId) {
+    composerError = null;
+    switch (id) {
+      case 'files':
+        void attachFromDialog(false);
+        return;
+      case 'images':
+        void attachFromDialog(true);
+        return;
+      case 'project':
+        projectPickerOpen = true;
+        return;
+      case 'clipboard':
+        void attachFromClipboard();
+        return;
+      case 'screenshot':
+        screenshotPickerOpen = true;
+        return;
+      case 'mention':
+        startMention();
+        return;
+      case 'url':
+        urlDialogOpen = true;
+        return;
+    }
+  }
+
+  function attachPage(url: string) {
+    addToSession(viewKey, session.agentId, [chipFromUrl(url)]);
+    textareaEl?.focus();
+  }
+
+  function removeAttachment(chip: ChatAttachment) {
+    onAttachmentsPatch(viewKey, (chips) => removeChip(chips, chip.id));
+    if (!isReferenceChip(chip)) void discardAttachment(chip.id);
+    textareaEl?.focus();
+  }
+
+  function previewChip(chip: ChatAttachment) {
+    const where = chip.hostPath ?? chip.localPath;
+    previewSubject = {
+      title: chip.name,
+      details: [
+        [
+          chip.kind === 'url' ? 'Web page' : chip.kind === 'path' ? (chip.isDir ? 'Folder' : 'Project file') : chip.mimeType,
+          formatBytes(chip.size),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        ...(where ? [where] : []),
+        ...(chip.error ? [chip.error] : []),
+      ].filter(Boolean),
+      load: async () => {
+        if (isReferenceChip(chip)) return { kind: 'none' };
+        const found = await previewAttachment(chip.id);
+        if (found.kind === 'image') return { kind: 'image', url: found.data_url };
+        return found;
+      },
+    };
+  }
+
+  function previewSentFile(file: SentFile) {
+    previewSubject = {
+      title: file.name,
+      details: [file.detail, file.path].filter((line): line is string => Boolean(line)),
+      load: async () =>
+        file.content !== null ? { kind: 'text', text: file.content, truncated: false } : { kind: 'none' },
+    };
+  }
+
+  function pictureSource(picture: SentPicture): string | null {
+    return picture.thumbnail ?? (picture.path ? (storedThumbs[picture.path] ?? null) : null);
+  }
+
+  function previewSentPicture(picture: SentPicture) {
+    const shown = pictureSource(picture);
+    previewSubject = {
+      title: picture.name ?? 'Picture',
+      details: picture.path ? [picture.path] : [],
+      load: async () => {
+        const larger = picture.hash ? await getSentImagePreview(picture.hash).catch(() => null) : null;
+        const url = larger ?? shown;
+        return url ? { kind: 'image', url } : { kind: 'none' };
+      },
+    };
+  }
+
+  // Files dropped on the chat arrive from the app shell with their paths.
+  let lastDropSeq = 0;
+  $effect(() => {
+    const drop = droppedFiles;
+    if (!drop || drop.seq === lastDropSeq) return;
+    lastDropSeq = drop.seq;
+    untrack(() => {
+      composerError = null;
+      void attachPaths(drop.paths, 'drop');
+    });
+  });
+
+  // --- @ mentions of project files -----------------------------------------------------------
+
+  const MENTION_LIMIT = 30;
+  let caret = $state(0);
+  let mentionItems = $state<ProjectEntry[]>([]);
+  let mentionLoading = $state(false);
+  let mentionMessage = $state<string | null>(null);
+  let mentionIndex = $state(0);
+  /** Position of the `@` whose list was closed with Esc; it stays closed until another is typed. */
+  let mentionDismissedAt = $state<number | null>(null);
+
+  const mentionQuery = $derived(
+    caps?.projectFiles && sessionFolder && !showSlashPalette ? mentionQueryAt(draft, caret) : null,
+  );
+  const showMentionPalette = $derived(mentionQuery !== null && mentionQuery.start !== mentionDismissedAt);
+
+  $effect(() => {
+    const query = mentionQuery?.query ?? null;
+    const folder = sessionFolder;
+    const agentId = session.agentId;
+    if (query === null || !folder || !showMentionPalette) {
+      mentionItems = [];
+      mentionLoading = false;
+      mentionMessage = null;
+      return;
+    }
+    let cancelled = false;
+    mentionLoading = true;
+    const timer = setTimeout(() => {
+      searchProjectFiles(agentId, folder, query, MENTION_LIMIT)
+        .then((outcome) => {
+          if (cancelled) return;
+          mentionItems = outcome.status === 'ok' ? outcome.entries : [];
+          mentionMessage =
+            outcome.status === 'ok' ? null : (outcome.message ?? 'The project folder could not be searched.');
+          mentionIndex = 0;
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          mentionItems = [];
+          mentionMessage = errorText(err);
+        })
+        .finally(() => {
+          if (!cancelled) mentionLoading = false;
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  });
+
+  function trackCaret() {
+    caret = textareaEl?.selectionStart ?? draft.length;
+  }
+
+  function applyMention(item: ProjectEntry) {
+    if (!mentionQuery) return;
+    const mention = formatMention(item.kind === 'folder' ? 'folder' : 'file', item.path);
+    const next = insertMention(draft, mentionQuery, caret, mention);
+    onDraftChange(next.text);
+    caret = next.caret;
+    void tick().then(() => {
+      textareaEl?.focus();
+      textareaEl?.setSelectionRange(next.caret, next.caret);
+    });
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented) return;
+    const openMenu = matchesShortcut(e, 'composer.openAttachMenu');
+    const screenshot = !openMenu && matchesShortcut(e, 'composer.screenshot');
+    if (!openMenu && !screenshot) return;
+    // A dialog owns the keyboard while it is open.
+    if (document.querySelector('[aria-modal="true"]')) return;
+    e.preventDefault();
+    if (openMenu) attachMenuOpen = !attachMenuOpen;
+    else {
+      attachMenuOpen = false;
+      screenshotPickerOpen = true;
+    }
+  }
+
   $effect(() => {
     if (slashIndex >= slashItems.length) {
       slashIndex = 0;
@@ -222,7 +803,12 @@
       composerError = null;
       modelError = null;
       modelPickerOpen = false;
-      dragActive = false;
+      attachMenuOpen = false;
+      projectPickerOpen = false;
+      screenshotPickerOpen = false;
+      urlDialogOpen = false;
+      previewSubject = null;
+      mentionDismissedAt = null;
       foldChoices = {};
       expandedItems = {};
     }
@@ -294,6 +880,35 @@
       : null,
   );
   const liveTurn = $derived(activeRun ? buildLiveTurn(activeRun) : pendingTurn);
+
+  // Pictures of stored messages are named by path; ask once per path for a thumbnail.
+  const askedThumbs = new Set<string>();
+  $effect(() => {
+    const agentId = session.agentId;
+    const wanted: string[] = [];
+    for (const turn of historyTurns) {
+      for (const block of turn.blocks) {
+        if (block.kind !== 'user') continue;
+        for (const picture of block.pictures) {
+          if (picture.thumbnail || !picture.path) continue;
+          const key = `${agentId}|${picture.path}`;
+          if (askedThumbs.has(key)) continue;
+          askedThumbs.add(key);
+          wanted.push(picture.path);
+        }
+      }
+    }
+    if (wanted.length === 0) return;
+    getSentImageThumbnails(agentId, wanted)
+      .then((found) => {
+        const next = { ...untrack(() => storedThumbs) };
+        for (const image of found) next[image.path] = image.thumbnail;
+        storedThumbs = next;
+      })
+      .catch(() => {
+        // The pictures stay shown as named placeholders.
+      });
+  });
   const liveContext = $derived.by((): LiveMatchContext | null => {
     if (!activeRun) return null;
     if (!anchorByRun.has(activeRun.runId)) {
@@ -420,83 +1035,26 @@
     return String(n);
   }
 
-  // 7 MB raw stays under the gateway's 10 MB JSON body limit after base64 expansion (~1.33x)
-  const MAX_IMAGE_BYTES = 7 * 1024 * 1024;
-  const MAX_TEXT_BYTES = 256 * 1024;
-  const TEXT_EXT_RE = /\.(txt|md|markdown|json|ya?ml|toml|xml|csv|tsv|log|ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|c|cpp|h|hpp|cs|rb|php|sh|bash|zsh|ps1|sql|html|css|svelte|vue|env\.example|ini|cfg)$/i;
-
-  async function addFiles(fileList: FileList | File[]) {
-    composerError = null;
-    const files = Array.from(fileList);
-    if (files.length === 0) return;
-
-    const next = [...attachments];
-    for (const file of files) {
-      if (file.type.startsWith('image/')) {
-        if (file.size > MAX_IMAGE_BYTES) {
-          composerError = `Image "${file.name}" exceeds 7 MB limit (10 MB encoded gateway cap).`;
-          continue;
-        }
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result ?? ''));
-          reader.onerror = () => reject(reader.error ?? new Error('Failed to read image'));
-          reader.readAsDataURL(file);
-        });
-        next.push({
-          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          kind: 'image',
-          name: file.name || 'pasted-image.png',
-          mimeType: file.type,
-          size: file.size,
-          data: dataUrl,
-        });
-      } else if (file.type.startsWith('text/') || TEXT_EXT_RE.test(file.name)) {
-        if (file.size > MAX_TEXT_BYTES) {
-          composerError = `Text file "${file.name}" exceeds 256 KB limit.`;
-          continue;
-        }
-        const text = await file.text();
-        next.push({
-          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          kind: 'text',
-          name: file.name,
-          mimeType: file.type || 'text/plain',
-          size: file.size,
-          data: text,
-        });
-      } else {
-        composerError = `Unsupported attachment "${file.name}" (attach images or text/code files).`;
-      }
-    }
-    onAttachmentsChange(next);
-  }
-
-  function removeAttachment(id: string) {
-    onAttachmentsChange(attachments.filter((a) => a.id !== id));
-  }
-
+  /**
+   * Ctrl+V in the message: copied files and pictures become attachments, and so does long text.
+   * Short text is pasted into the message as usual.
+   */
   function handlePaste(e: ClipboardEvent) {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const imageFiles: File[] = [];
-    for (const item of Array.from(items)) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
-        const f = item.getAsFile();
-        if (f) imageFiles.push(f);
-      }
-    }
-    if (imageFiles.length > 0) {
+    const data = e.clipboardData;
+    if (!data) return;
+    const hasFiles = data.files.length > 0 || Array.from(data.items).some((item) => item.kind === 'file');
+    if (hasFiles) {
+      // The webview only gets a copy of the bytes; Rust reads the clipboard itself, with paths.
       e.preventDefault();
-      addFiles(imageFiles);
+      composerError = null;
+      void attachFromClipboard();
+      return;
     }
-  }
-
-  function handleDrop(e: DragEvent) {
-    e.preventDefault();
-    dragActive = false;
-    if (e.dataTransfer?.files?.length) {
-      addFiles(e.dataTransfer.files);
+    const text = data.getData('text/plain');
+    if (isLongPaste(text)) {
+      e.preventDefault();
+      composerError = null;
+      void attachText(text, 'paste');
     }
   }
 
@@ -561,6 +1119,7 @@
 
     if (isRunning) {
       if (!trimmed) return;
+      // Steering carries text only; chips stay for the next message.
       steering = true;
       try {
         await onSteer(trimmed);
@@ -570,6 +1129,12 @@
       } finally {
         steering = false;
       }
+      return;
+    }
+
+    const blocker = sendBlocker(attachments);
+    if (blocker) {
+      composerError = blocker;
       return;
     }
 
@@ -586,15 +1151,20 @@
     sendAnchor = { sessionKey: originKey, id: highestMessageId(messages) };
     try {
       onDraftChange('');
-      onAttachmentsChange([]);
+      onAttachmentsPatch(originKey, () => []);
       pinnedToBottom = true;
       void tick().then(() => scrollToBottom(true));
       await onSend(trimmed, currentAttachments);
+      saveRecents(rememberRecentFiles(recents, currentAttachments, Date.now()));
     } catch (err) {
       // Only restore draft/error if the user is still viewing the same session
       if (`${session.agentId}:${session.id}` === originKey) {
         onDraftChange(trimmed);
-        onAttachmentsChange(currentAttachments);
+        // Anything attached while the message was on its way stays, after the restored chips.
+        onAttachmentsPatch(originKey, (later) => [
+          ...currentAttachments,
+          ...later.filter((chip) => !currentAttachments.some((c) => c.id === chip.id)),
+        ]);
         composerError = err instanceof Error ? err.message : String(err);
       }
     } finally {
@@ -663,6 +1233,31 @@
     'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted';
 
   function handleComposerKeydown(e: KeyboardEvent) {
+    if (showMentionPalette) {
+      if (mentionItems.length > 0) {
+        if (matchesShortcut(e, 'mention.next')) {
+          e.preventDefault();
+          mentionIndex = (mentionIndex + 1) % mentionItems.length;
+          return;
+        }
+        if (matchesShortcut(e, 'mention.previous')) {
+          e.preventDefault();
+          mentionIndex = (mentionIndex - 1 + mentionItems.length) % mentionItems.length;
+          return;
+        }
+        if (matchesShortcut(e, 'mention.complete') || matchesShortcut(e, 'mention.accept')) {
+          e.preventDefault();
+          applyMention(mentionItems[mentionIndex]);
+          return;
+        }
+      }
+      if (matchesShortcut(e, 'mention.dismiss')) {
+        e.preventDefault();
+        mentionDismissedAt = mentionQuery?.start ?? null;
+        return;
+      }
+    }
+
     if (showSlashPalette && slashItems.length > 0) {
       if (matchesShortcut(e, 'slash.next')) {
         e.preventDefault();
@@ -701,21 +1296,19 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div
-  class="relative flex min-h-0 flex-1 flex-col"
-  ondragover={(e) => {
-    e.preventDefault();
-    dragActive = true;
-  }}
-  ondragleave={(e) => {
-    if (e.currentTarget === e.target) dragActive = false;
-  }}
-  ondrop={handleDrop}
->
-  {#if dragActive}
-    <div class="iris-drag-overlay pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-xl text-sm font-medium">
-      Drop images or text/code files to attach
+<svelte:window onkeydown={handleWindowKeydown} />
+
+<!-- Files dragged in from the file manager are followed by the app shell, which finds this
+     area by its `data-folder-drop` mark and hands the dropped paths over. -->
+<div class="relative flex min-h-0 flex-1 flex-col" data-folder-drop="chat">
+  {#if dropActive}
+    <div
+      class="iris-drag-overlay pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-1 rounded-xl text-sm font-medium"
+      data-chat-drop-overlay
+    >
+      <SidebarIcon name="upload" size={22} />
+      <span>Drop to attach to this message</span>
+      <span class="text-xs font-normal iris-muted">Pictures, text and code, or any other file</span>
     </div>
   {/if}
 
@@ -813,6 +1406,7 @@
 
   <!-- Transcript Scroll Container -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     bind:this={transcriptEl}
     class="iris-chat-scroll-gutter relative flex-1 overflow-y-auto bg-transparent py-4"
@@ -835,7 +1429,7 @@
       <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
         <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
         <p class="mt-1.5 leading-relaxed iris-dim">
-          Send a message below, type <code class="iris-accent-ink">/</code> for this agent's skills and commands, or paste/drop screenshots directly into the composer.
+          Send a message below, type <code class="iris-accent-ink">/</code> for this agent's skills and commands, or attach files with the plus button, by pasting, or by dropping them on the chat.
         </p>
       </div>
     {:else}
@@ -851,33 +1445,72 @@
                   <div class="mb-1 text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
                     {block.steer ? 'You · steer' : 'You'}
                   </div>
-                  {#if block.images.length > 0}
-                    <div class="mb-2 flex flex-wrap justify-end gap-2">
+                  {#if block.images.length > 0 || block.pictures.length > 0}
+                    <div class="mb-2 flex flex-wrap justify-end gap-2" data-sent-pictures>
                       {#each block.images as imgUrl}
-                        <img
-                          src={imgUrl}
-                          alt="User attachment"
-                          class="max-h-48 rounded-lg object-contain"
-                          style="border: 1px solid var(--glass-hairline-strong);"
-                        />
+                        <button
+                          type="button"
+                          class="iris-focus-ring rounded-lg"
+                          aria-label="Open picture"
+                          onclick={() =>
+                            previewSentPicture({ key: imgUrl, name: null, hash: null, path: null, thumbnail: imgUrl })}
+                        >
+                          <img
+                            src={imgUrl}
+                            alt="Attached to the message"
+                            class="max-h-48 rounded-lg object-contain"
+                            style="border: 1px solid var(--glass-hairline-strong);"
+                          />
+                        </button>
+                      {/each}
+                      {#each block.pictures as picture (picture.key)}
+                        {@const src = pictureSource(picture)}
+                        {#if src}
+                          <button
+                            type="button"
+                            class="iris-focus-ring rounded-lg"
+                            aria-label="Open {picture.name ?? 'picture'}"
+                            title={picture.name ?? picture.path ?? undefined}
+                            data-sent-picture={picture.hash ?? ''}
+                            onclick={() => previewSentPicture(picture)}
+                          >
+                            <img
+                              {src}
+                              alt={picture.name ?? 'Attached to the message'}
+                              class="max-h-48 rounded-lg object-contain"
+                              style="border: 1px solid var(--glass-hairline-strong);"
+                            />
+                          </button>
+                        {:else}
+                          <span
+                            class="iris-pill inline-flex items-center gap-1.5 px-2 py-1 text-scaled-[10.5px]"
+                            title={picture.path ?? undefined}
+                            data-sent-picture={picture.hash ?? ''}
+                          >
+                            <SidebarIcon name="image" size={12} class="iris-dim" />
+                            {picture.name ?? 'Picture'}
+                          </span>
+                        {/if}
                       {/each}
                     </div>
                   {/if}
-                  {#if block.attachments.length > 0}
-                    <div class="mb-2 flex flex-wrap justify-end gap-2">
-                      {#each block.attachments as att (att.id)}
-                        {#if att.kind === 'image'}
-                          <img
-                            src={att.data}
-                            alt={att.name}
-                            class="max-h-36 rounded-lg object-contain"
-                            style="border: 1px solid var(--glass-hairline-strong);"
+                  {#if block.files.length > 0}
+                    <div class="mb-2 flex flex-wrap justify-end gap-1.5" data-sent-files>
+                      {#each block.files as file, fileIndex (fileIndex)}
+                        <button
+                          type="button"
+                          class="iris-pill iris-focus-ring inline-flex max-w-full items-center gap-1.5 px-2 py-1 text-scaled-[10.5px]"
+                          title={[file.detail, file.path].filter(Boolean).join('\n') || file.name}
+                          data-sent-file={file.kind}
+                          onclick={() => previewSentFile(file)}
+                        >
+                          <SidebarIcon
+                            name={file.kind === 'folder' ? 'folder' : file.kind === 'url' ? 'link' : file.kind === 'text' ? 'text' : 'file'}
+                            size={12}
+                            class="iris-dim"
                           />
-                        {:else}
-                          <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10.5px]">
-                            📄 {att.name}
-                          </span>
-                        {/if}
+                          <span class="truncate">{file.name}</span>
+                        </button>
                       {/each}
                     </div>
                   {/if}
@@ -1009,6 +1642,16 @@
   <!-- Composer Area -->
   <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2">
     <div class="iris-chat-column relative">
+      {#if showMentionPalette}
+        <MentionPalette
+          items={mentionItems}
+          selectedIndex={mentionIndex}
+          loading={mentionLoading}
+          message={mentionMessage}
+          onSelect={applyMention}
+          onHover={(i) => (mentionIndex = i)}
+        />
+      {/if}
       {#if showSlashPalette}
         <SlashPalette
           items={slashItems}
@@ -1040,69 +1683,60 @@
         </div>
       {/if}
 
-      <!-- Attachment Previews -->
-      {#if attachments.length > 0}
-        <div class="mb-2 flex flex-wrap gap-2">
-          {#each attachments as att (att.id)}
-            <div class="iris-pill relative flex items-center gap-1.5 px-2.5 py-1 text-xs">
-              {#if att.kind === 'image'}
-                <img src={att.data} alt={att.name} class="h-7 w-7 rounded object-cover" />
-              {:else}
-                <span class="iris-dim">📄</span>
-              {/if}
-              <span class="max-w-35 truncate text-scaled-[11px] iris-text">{att.name}</span>
-              <button
-                type="button"
-                class="iris-wash-hover rounded px-1 iris-dim"
-                onclick={() => removeAttachment(att.id)}
-                title="Remove attachment"
-              >
-                ×
-              </button>
-            </div>
-          {/each}
+      {#if visionNote}
+        <div class="iris-tint-warn mb-2 flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs" role="status" data-vision-note>
+          <SidebarIcon name="warning" size={13} />
+          <span>{visionNote}</span>
         </div>
       {/if}
 
-      <div class="iris-composer p-2">
+      {#if attachments.length > 0}
+        <AttachmentChips
+          chips={attachments}
+          onRemove={removeAttachment}
+          onPreview={previewChip}
+          onRetry={(chip) => void startUpload(viewKey, session.agentId, chip)}
+        />
+      {/if}
+
+      <div class="iris-composer p-2" data-composer>
         <textarea
           bind:this={textareaEl}
           value={draft}
-          oninput={(e) => onDraftChange((e.currentTarget as HTMLTextAreaElement).value)}
+          oninput={(e) => {
+            const el = e.currentTarget as HTMLTextAreaElement;
+            caret = el.selectionStart;
+            onDraftChange(el.value);
+          }}
           onkeydown={handleComposerKeydown}
+          onkeyup={trackCaret}
+          onclick={trackCaret}
+          onselect={trackCaret}
           onpaste={handlePaste}
           rows="2"
           placeholder={isRunning
             ? 'Type course-correction and press Enter to steer this run…'
-            : `Message ${session.agentName}… (type / for skills & commands, paste or drop images)`}
+            : `Message ${session.agentName}… (type / for skills & commands, @ for project files, paste or drop files)`}
           class="max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
         ></textarea>
 
         <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5">
           <div class="flex min-w-0 items-center gap-1.5">
-            <input
-              bind:this={fileInputEl}
-              type="file"
-              multiple
-              accept="image/*,.txt,.md,.json,.yaml,.yml,.ts,.js,.py,.rs,.csv,.log,.sql,.html,.css,.svelte"
-              class="hidden"
-              onchange={(e) => {
-                const input = e.currentTarget as HTMLInputElement;
-                if (input.files?.length) {
-                  void addFiles(input.files);
-                  input.value = '';
-                }
+            <AttachMenu
+              bind:open={attachMenuOpen}
+              entries={attachMenuEntries}
+              recents={recents.slice(0, MENU_RECENTS)}
+              shortcutLabel={shortcutLabel('composer.openAttachMenu')}
+              focusOnClose={() => textareaEl}
+              onAction={handleAttachAction}
+              onRecent={(file) => {
+                composerError = null;
+                void attachPaths([file.path], 'recent');
               }}
             />
-            <button
-              type="button"
-              class="iris-control shrink-0 whitespace-nowrap px-2 py-1 text-scaled-[11px] disabled:opacity-45"
-              onclick={() => fileInputEl?.click()}
-              disabled={isRunning}
-              title="Attach image or text file"
-            >
-              + Attach
-            </button>
+            {#if attachBusy > 0}
+              <span class="shrink-0 text-scaled-[10px] iris-dim" role="status">Attaching…</span>
+            {/if}
             <!-- Agent, folder and model read as one set. Agent and folder can be changed
                  until the first message is sent; after that they are shown as fixed. -->
             <SessionAgentControl
@@ -1200,7 +1834,7 @@
             {:else}
               <button
                 type="button"
-                disabled={sending || (!draft.trim() && attachments.length === 0)}
+                disabled={sending || attachBusy > 0 || (!draft.trim() && attachments.length === 0)}
                 class="iris-btn-primary whitespace-nowrap px-3.5 py-1 text-xs disabled:opacity-40"
                 onclick={() => void handleSubmit()}
               >
@@ -1213,3 +1847,25 @@
     </div>
   </div>
 </div>
+
+<ProjectFilePicker
+  open={projectPickerOpen && sessionFolder !== null}
+  agentId={session.agentId}
+  root={sessionFolder ?? ''}
+  {hostName}
+  attached={attachedHostPaths}
+  onClose={() => (projectPickerOpen = false)}
+  onAttach={attachProjectEntries}
+/>
+<ScreenshotPicker
+  open={screenshotPickerOpen}
+  onClose={() => (screenshotPickerOpen = false)}
+  onCapture={(target) => void takeScreenshot(target)}
+/>
+<AttachUrlDialog
+  open={urlDialogOpen}
+  focusOnClose={() => textareaEl}
+  onClose={() => (urlDialogOpen = false)}
+  onAttach={attachPage}
+/>
+<AttachmentPreviewDialog subject={previewSubject} onClose={() => (previewSubject = null)} />

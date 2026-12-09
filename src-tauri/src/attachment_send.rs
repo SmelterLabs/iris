@@ -1,0 +1,1073 @@
+//! Turning a draft with attachments into the `input` of `POST /v1/runs`.
+//!
+//! What the gateway accepts decides the shape (see TECHNICAL-GUIDE, "Attachments"):
+//!
+//! - **Pictures** go as `image_url` parts with a `data:` URL. At most ten per message, only PNG,
+//!   JPEG, GIF and WebP, and the whole request must stay under 10 MB, so large or unsupported
+//!   pictures are re-encoded here.
+//! - **Small text files** are written into the message text as a fenced section.
+//! - **Everything else** cannot travel in the request at all: the gateway has no upload route and
+//!   no file part. The agent is told where the file is on *its* host and opens it with its own
+//!   tools. On this computer that is the file's own path; on another computer it is the copy the
+//!   bridge plugin received (`upload_file`).
+//! - **References** (`@file:` / `@folder:` mentions, project files picked by path) are resolved to
+//!   absolute paths on the agent's host, because the API server neither expands them nor runs
+//!   tools in the session's folder.
+//!
+//! The composed text is returned to the webview, which shows the sent message from it. The same
+//! text comes back from the gateway's history, so a message looks the same live and reloaded.
+
+use crate::attachments::{decode_picture, encode_picture, sniff_image, AttachmentKind, StagedAttachment};
+use base64::Engine;
+use image::DynamicImage;
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The gateway refuses more pictures than this in one message.
+pub const MAX_IMAGES_PER_MESSAGE: usize = 10;
+/// Request size the gateway accepts (`MAX_REQUEST_BYTES` of the API server).
+pub const GATEWAY_REQUEST_LIMIT: usize = 10_000_000;
+/// What Iris allows itself, leaving room for JSON framing and headers.
+const REQUEST_BUDGET: usize = 9_400_000;
+/// A supported picture at most this large is sent exactly as it is.
+const PASSTHROUGH_IMAGE_BYTES: usize = 3_000_000;
+/// Longest edge after each round of shrinking, with the JPEG quality used.
+const SHRINK_STEPS: [(u32, u8); 3] = [(2048, 85), (1568, 80), (1024, 72)];
+/// Longest edge of the picture shown in the transcript, and of the larger view.
+const SENT_THUMBNAIL_EDGE: u32 = 480;
+const SENT_PREVIEW_EDGE: u32 = 1600;
+/// How many sent pictures keep a local copy for the transcript.
+const SENT_CACHE_LIMIT: usize = 400;
+pub const SENT_DIR_NAME: &str = "sent";
+
+/// Text sent when a message holds pictures and nothing typed. The gateway would add the first
+/// wording itself; sending it keeps the stored message equal to what Iris shows.
+pub const DEFAULT_IMAGE_PROMPT: &str = "What do you see in this image?";
+pub const DEFAULT_IMAGES_PROMPT: &str = "What do you see in these images?";
+
+pub const FILES_BLOCK_HEADER: &str =
+    "[Attached files: these paths are on your host. Open them with your file tools when you need their content.]";
+pub const FILES_BLOCK_FOOTER: &str = "[End of attached files]";
+/// Web pages are named with the reference a Hermes gateway fetches by itself; one that does not
+/// leaves the address for the agent's own web tools.
+pub const PAGES_BLOCK_HEADER: &str =
+    "[Attached web pages: read them with your web tools if their content is not included with this message.]";
+pub const PAGES_BLOCK_FOOTER: &str = "[End of attached web pages]";
+/// The most web pages one message carries.
+pub const MAX_PAGES_PER_MESSAGE: usize = 5;
+
+// --- References ------------------------------------------------------------------------------
+
+/// One `@file:` or `@folder:` mention found in the typed text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mention {
+    /// `file` or `folder`.
+    pub kind: String,
+    /// The path as written, without quotes and without a line range.
+    pub value: String,
+    /// The mention exactly as typed, e.g. `@file:src/app.ts:10-20`.
+    pub raw: String,
+}
+
+fn strip_line_range(value: &str) -> &str {
+    // `path:10` or `path:10-20`; a drive letter (`C:\...`) is not a range.
+    if let Some((path, range)) = value.rsplit_once(':') {
+        let numeric = !range.is_empty()
+            && range.split('-').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+            && range.split('-').count() <= 2;
+        if numeric && !path.is_empty() {
+            return path;
+        }
+    }
+    value
+}
+
+/// Find the `@file:` and `@folder:` mentions in a message, in order, without duplicates. The
+/// value may be bare (up to the next whitespace) or wrapped in backticks or quotes, which is the
+/// convention Hermes uses for paths with spaces.
+pub fn parse_mentions(text: &str) -> Vec<Mention> {
+    let mut found: Vec<Mention> = Vec::new();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (pos, c) = chars[i];
+        let at_boundary = i == 0 || chars[i - 1].1.is_whitespace() || matches!(chars[i - 1].1, '(' | '[' | '{' | '"' | '\'');
+        if c != '@' || !at_boundary {
+            i += 1;
+            continue;
+        }
+        let rest = &text[pos + 1..];
+        let Some(kind) = ["file", "folder"].into_iter().find(|k| {
+            rest.starts_with(k) && rest[k.len()..].starts_with(':')
+        }) else {
+            i += 1;
+            continue;
+        };
+        let value_start = pos + 1 + kind.len() + 1;
+        let tail = &text[value_start..];
+        let (value, consumed) = match tail.chars().next() {
+            Some(q @ ('"' | '\'' | '`')) => match tail[1..].find(|ch| ch == q || ch == '\n') {
+                Some(end) if tail[1 + end..].starts_with(q) => (tail[1..1 + end].to_string(), end + 2),
+                _ => (String::new(), 0),
+            },
+            Some(_) => {
+                let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+                let bare = tail[..end].trim_end_matches([',', ';', '.', ')', ']', '}', '!', '?']);
+                (bare.to_string(), bare.len())
+            }
+            None => (String::new(), 0),
+        };
+        if value.is_empty() {
+            i += 1;
+            continue;
+        }
+        let raw = text[pos..value_start + consumed].to_string();
+        let value = if kind == "file" { strip_line_range(&value).to_string() } else { value };
+        if !value.is_empty() && !found.iter().any(|m| m.raw == raw) {
+            found.push(Mention { kind: kind.to_string(), value, raw });
+        }
+        // Continue after the mention.
+        let next = value_start + consumed;
+        while i < chars.len() && chars[i].0 < next {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// What a mention becomes in the text that is sent. A Hermes gateway looks a `@file:` reference up
+/// in its own working folder, which is not the session's project folder, so Iris resolves the
+/// path itself (see the files block) and leaves a plain `@path` in the sentence.
+pub fn mention_as_sent(mention: &Mention) -> String {
+    let written = &mention.raw[mention.kind.len() + 2..];
+    // `@word:rest` could be read as a reference of another kind (a drive letter, for one).
+    let reads_as_reference = written
+        .split_once(':')
+        .is_some_and(|(head, _)| {
+            head.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        });
+    if reads_as_reference {
+        format!("`{}`", written.replace('`', "'"))
+    } else {
+        format!("@{written}")
+    }
+}
+
+/// A web address Iris sends: `http` or `https`, no spaces, no sign-in details.
+pub fn checked_page_url(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or_else(|| "A web page address must start with http:// or https://.".to_string())?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || url.len() > 2000 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("That web page address is not valid.".to_string());
+    }
+    if host.contains('@') {
+        return Err("A web page address with a user name or password in it cannot be attached.".to_string());
+    }
+    Ok(url.to_string())
+}
+
+fn is_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':') || path.starts_with("\\\\")
+}
+
+fn is_absolute_host_path(path: &str) -> bool {
+    path.starts_with('/') || path.starts_with('~') || is_windows_path(path)
+}
+
+/// The absolute path on the agent's host that a mention or project-relative path names. `cwd` is
+/// the session's folder; without one, a relative path cannot be resolved.
+pub fn resolve_host_path(cwd: Option<&str>, value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if is_absolute_host_path(value) {
+        return Some(value.to_string());
+    }
+    let cwd = cwd.map(str::trim).filter(|c| !c.is_empty())?;
+    let windows = is_windows_path(cwd) || (cwd.contains('\\') && !cwd.contains('/'));
+    let sep = if windows { '\\' } else { '/' };
+    let base = cwd.trim_end_matches(['/', '\\']);
+    let mut parts: Vec<&str> = Vec::new();
+    for part in value.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            // Never climb out of the session's folder through a relative reference.
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return Some(if base.is_empty() { sep.to_string() } else { base.to_string() });
+    }
+    Some(format!("{base}{sep}{}", parts.join(&sep.to_string())))
+}
+
+// --- Text ------------------------------------------------------------------------------------
+
+/// A size as people read it: `812 B`, `1.2 MB`.
+pub fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value >= 100.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn quoted_name(name: &str) -> String {
+    name.replace(['"', '\n', '\r'], "'")
+}
+
+/// A text file written into the message. The same wording older versions of Iris used, so
+/// messages sent before this module read the same.
+pub fn inline_text_section(name: &str, content: &str) -> String {
+    format!("--- Attached file: {name} ---\n{content}\n--- End of {name} ---")
+}
+
+// --- What a message is made of ---------------------------------------------------------------
+
+/// One attachment with everything needed to send it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Payload {
+    /// A picture's bytes as staged; fitted to the request before sending.
+    Image { bytes: Vec<u8> },
+    /// Text written into the message.
+    Text { content: String },
+    /// A file the agent opens on its own host.
+    HostFile { path: String, mime: String, size: u64 },
+    /// A project file or folder named by path.
+    HostPath { path: String, is_dir: bool },
+    /// A web page, named by its address.
+    Page { url: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub name: String,
+    pub payload: Payload,
+}
+
+/// A picture as it went out, for the transcript.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SentImage {
+    /// The first 32 hex characters of the SHA-256 of the bytes sent: the name the gateway stores
+    /// the picture under, and the key of the local copy.
+    pub hash: String,
+    pub name: String,
+    /// `data:` picture for the transcript.
+    pub thumbnail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Composed {
+    /// The `input` of `POST /v1/runs`.
+    pub input: Value,
+    /// The message text as the gateway stores it (before its own picture markers).
+    pub input_text: String,
+    /// Pictures in the order sent: name, MIME type and the bytes that went out.
+    pub images: Vec<FittedImage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FittedImage {
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+impl FittedImage {
+    pub fn hash(&self) -> String {
+        image_hash(&self.bytes)
+    }
+}
+
+pub fn image_hash(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+fn base64_len(raw: usize) -> usize {
+    raw.div_ceil(3) * 4
+}
+
+fn reencode(original: &[u8], edge: u32, quality: u8) -> Result<(Vec<u8>, &'static str), String> {
+    let image: DynamicImage = image::load_from_memory(original)
+        .map_err(|e| format!("could not be read as a picture ({e})"))?;
+    let fitted = if image.width().max(image.height()) > edge {
+        image.resize(edge, edge, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    };
+    encode_picture(&fitted, quality)
+}
+
+/// Make the pictures fit the request: formats the gateway accepts, and together no more than
+/// `budget` characters of base64. Pictures are sent as they are when possible and shrunk, largest
+/// first, only as far as needed.
+pub fn fit_images(originals: Vec<(String, Vec<u8>)>, budget: usize) -> Result<Vec<FittedImage>, String> {
+    if originals.len() > MAX_IMAGES_PER_MESSAGE {
+        return Err(format!(
+            "A message can carry at most {MAX_IMAGES_PER_MESSAGE} pictures. Remove {} and send again.",
+            originals.len() - MAX_IMAGES_PER_MESSAGE
+        ));
+    }
+    let mut fitted: Vec<FittedImage> = Vec::with_capacity(originals.len());
+    // Which shrink step each picture has been through; 0 means untouched.
+    let mut step_of: Vec<usize> = Vec::with_capacity(originals.len());
+    for (name, bytes) in &originals {
+        let supported = sniff_image(bytes)
+            .map(|(mime, _)| mime)
+            .filter(|mime| matches!(*mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp"));
+        match supported {
+            Some(mime) if bytes.len() <= PASSTHROUGH_IMAGE_BYTES => {
+                fitted.push(FittedImage { name: name.clone(), mime: mime.to_string(), bytes: bytes.clone() });
+                step_of.push(0);
+            }
+            _ => {
+                let (edge, quality) = SHRINK_STEPS[0];
+                let (out, mime) = reencode(bytes, edge, quality).map_err(|e| format!("\"{name}\" {e}."))?;
+                fitted.push(FittedImage { name: name.clone(), mime: mime.to_string(), bytes: out });
+                step_of.push(1);
+            }
+        }
+    }
+
+    let total = |list: &[FittedImage]| list.iter().map(|f| base64_len(f.bytes.len())).sum::<usize>();
+    // Shrink whichever picture is largest right now, one step at a time, so a small picture is
+    // only touched once the large ones cannot give any more.
+    while total(&fitted) > budget {
+        let Some(target) = (0..fitted.len())
+            .filter(|&i| step_of[i] < SHRINK_STEPS.len())
+            .max_by_key(|&i| fitted[i].bytes.len())
+        else {
+            break;
+        };
+        let (edge, quality) = SHRINK_STEPS[step_of[target]];
+        step_of[target] += 1;
+        if let Ok((out, mime)) = reencode(&originals[target].1, edge, quality) {
+            if out.len() < fitted[target].bytes.len() {
+                fitted[target].bytes = out;
+                fitted[target].mime = mime.to_string();
+            }
+        }
+    }
+    if total(&fitted) > budget {
+        return Err(
+            "These pictures are too large to send in one message, even after shrinking them. Remove one or send them in separate messages."
+                .to_string(),
+        );
+    }
+    Ok(fitted)
+}
+
+/// Build the request `input` and the message text from what was typed and attached.
+pub fn compose(text: &str, items: Vec<Item>, cwd: Option<&str>) -> Result<Composed, String> {
+    let mut typed = text.trim().to_string();
+    let mut sections: Vec<String> = Vec::new();
+    let mut block: Vec<String> = Vec::new();
+    let mut listed: Vec<String> = Vec::new();
+    let mut pages: Vec<String> = Vec::new();
+    let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
+
+    for item in items {
+        match item.payload {
+            Payload::Image { bytes } => pictures.push((item.name, bytes)),
+            Payload::Text { content } => sections.push(inline_text_section(&item.name, &content)),
+            Payload::HostFile { path, mime, size } => block.push(format!(
+                "- file \"{}\" ({mime}, {}): {path}",
+                quoted_name(&item.name),
+                format_size(size)
+            )),
+            Payload::HostPath { path, is_dir } => {
+                block.push(format!(
+                    "- {} \"{}\": {path}",
+                    if is_dir { "folder" } else { "file" },
+                    quoted_name(&item.name)
+                ));
+                listed.push(path);
+            }
+            Payload::Page { url } => {
+                let url = checked_page_url(&url)?;
+                if !pages.contains(&url) {
+                    pages.push(url);
+                }
+            }
+        }
+    }
+    if pages.len() > MAX_PAGES_PER_MESSAGE {
+        return Err(format!("A message can carry up to {MAX_PAGES_PER_MESSAGE} web pages."));
+    }
+
+    let mut mentions = parse_mentions(&typed);
+    for mention in &mentions {
+        let path = resolve_host_path(cwd, &mention.value).ok_or_else(|| {
+            format!(
+                "{} cannot be found: this session has no project folder. Use a full path, or attach the file instead.",
+                mention.raw
+            )
+        })?;
+        // A file that is also attached as a chip is listed once.
+        if !listed.contains(&path) {
+            block.push(format!("- {} \"{}\": {path}", mention.kind, quoted_name(&mention.value)));
+            listed.push(path);
+        }
+    }
+    // Longest first, so a mention that begins like another one is not cut in two.
+    mentions.sort_by_key(|m| std::cmp::Reverse(m.raw.len()));
+    for mention in &mentions {
+        typed = typed.replace(&mention.raw, &mention_as_sent(mention));
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if !typed.is_empty() {
+        parts.push(typed.clone());
+    } else if !pictures.is_empty() && sections.is_empty() && block.is_empty() && pages.is_empty() {
+        parts.push(
+            if pictures.len() == 1 { DEFAULT_IMAGE_PROMPT } else { DEFAULT_IMAGES_PROMPT }.to_string(),
+        );
+    }
+    parts.extend(sections);
+    if !block.is_empty() {
+        parts.push(format!("{FILES_BLOCK_HEADER}\n{}\n{FILES_BLOCK_FOOTER}", block.join("\n")));
+    }
+    if !pages.is_empty() {
+        let lines: Vec<String> = pages.iter().map(|url| format!("- @url:{url}")).collect();
+        parts.push(format!("{PAGES_BLOCK_HEADER}\n{}\n{PAGES_BLOCK_FOOTER}", lines.join("\n")));
+    }
+    let input_text = parts.join("\n\n");
+    if input_text.is_empty() && pictures.is_empty() {
+        return Err("There is nothing to send.".to_string());
+    }
+
+    // JSON escaping makes text a little longer than its byte count.
+    let text_cost = input_text.len() + input_text.len() / 8 + 2048;
+    if text_cost > REQUEST_BUDGET {
+        return Err("The message is too large to send. Attach large text files as files instead of pasting them.".to_string());
+    }
+    if pictures.is_empty() {
+        return Ok(Composed { input: Value::String(input_text.clone()), input_text, images: Vec::new() });
+    }
+
+    let images = fit_images(pictures, REQUEST_BUDGET - text_cost)?;
+    let mut content = vec![json!({ "type": "text", "text": input_text })];
+    for image in &images {
+        let url = format!(
+            "data:{};base64,{}",
+            image.mime,
+            base64::engine::general_purpose::STANDARD.encode(&image.bytes)
+        );
+        content.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+    }
+    Ok(Composed {
+        input: json!([{ "role": "user", "content": content }]),
+        input_text,
+        images,
+    })
+}
+
+/// Read a staged attachment into what `compose` needs. `on_this_computer` says whether the
+/// agent's host is this computer, which decides how a plain file reaches it.
+pub fn load_item(staged: &StagedAttachment, on_this_computer: bool, agent_id: &str) -> Result<Item, String> {
+    let path = Path::new(&staged.path);
+    let unreadable = |e: std::io::Error| format!("\"{}\" could not be read: {e}. Remove it and attach it again.", staged.name);
+    let payload = match staged.kind {
+        AttachmentKind::Image => Payload::Image { bytes: fs::read(path).map_err(unreadable)? },
+        AttachmentKind::Text => {
+            let bytes = fs::read(path).map_err(unreadable)?;
+            Payload::Text { content: String::from_utf8_lossy(&bytes).into_owned() }
+        }
+        AttachmentKind::File => {
+            let host_path = if on_this_computer {
+                if !path.is_file() {
+                    return Err(format!("\"{}\" is no longer where it was. Remove it and attach it again.", staged.name));
+                }
+                staged.path.clone()
+            } else {
+                staged
+                    .uploaded
+                    .as_ref()
+                    .filter(|copy| copy.agent_id == agent_id)
+                    .map(|copy| copy.path.clone())
+                    .ok_or_else(|| format!("\"{}\" has not been uploaded to this host yet.", staged.name))?
+            };
+            Payload::HostFile { path: host_path, mime: staged.mime_type.clone(), size: staged.size }
+        }
+    };
+    Ok(Item { name: staged.name.clone(), payload })
+}
+
+// --- Local copies of sent pictures -----------------------------------------------------------
+
+fn is_hash(value: &str) -> bool {
+    value.len() == 32 && value.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+/// The hash in a picture path the gateway recorded (`.../api_<32 hex>.png`), if it is one.
+pub fn hash_from_stored_path(path: &str) -> Option<String> {
+    let base = path.rsplit(['/', '\\']).next()?;
+    let stem = base.strip_prefix("api_")?;
+    let (hash, ext) = stem.split_once('.')?;
+    (is_hash(hash) && matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp")).then(|| hash.to_string())
+}
+
+fn picture_data_url(bytes: &[u8], mime: &str) -> String {
+    format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// Small pictures of what was sent, kept so the transcript can show them after a reload: the
+/// gateway's history holds only a marker and a path on its own host.
+pub struct SentImageCache {
+    dir: PathBuf,
+}
+
+impl SentImageCache {
+    pub fn new(attachments_dir: &Path) -> Self {
+        Self { dir: attachments_dir.join(SENT_DIR_NAME) }
+    }
+
+    fn file(&self, hash: &str, role: &str) -> PathBuf {
+        self.dir.join(format!("{hash}.{role}"))
+    }
+
+    fn read(&self, hash: &str, role: &str) -> Option<String> {
+        if !is_hash(hash) {
+            return None;
+        }
+        let bytes = fs::read(self.file(hash, role)).ok()?;
+        let mime = sniff_image(&bytes).map(|(mime, _)| mime)?;
+        Some(picture_data_url(&bytes, mime))
+    }
+
+    /// Keep a transcript-sized and a larger copy of a picture. Returns the transcript picture.
+    pub fn store(&self, hash: &str, bytes: &[u8]) -> Option<String> {
+        if !is_hash(hash) {
+            return None;
+        }
+        if let Some(existing) = self.read(hash, "thumb") {
+            return Some(existing);
+        }
+        let image = image::load_from_memory(bytes).ok()?;
+        fs::create_dir_all(&self.dir).ok()?;
+        let (thumb, thumb_mime) =
+            encode_picture(&image.thumbnail(SENT_THUMBNAIL_EDGE, SENT_THUMBNAIL_EDGE), 82).ok()?;
+        fs::write(self.file(hash, "thumb"), &thumb).ok()?;
+        let larger = if image.width().max(image.height()) > SENT_PREVIEW_EDGE {
+            image.thumbnail(SENT_PREVIEW_EDGE, SENT_PREVIEW_EDGE)
+        } else {
+            image
+        };
+        if let Ok((preview, _)) = encode_picture(&larger, 86) {
+            let _ = fs::write(self.file(hash, "full"), preview);
+        }
+        Some(picture_data_url(&thumb, thumb_mime))
+    }
+
+    pub fn thumbnail(&self, hash: &str) -> Option<String> {
+        self.read(hash, "thumb")
+    }
+
+    pub fn preview(&self, hash: &str) -> Option<String> {
+        self.read(hash, "full").or_else(|| self.read(hash, "thumb"))
+    }
+
+    /// A picture the gateway on this computer recorded but that was not sent from this Iris: read
+    /// it from the recorded path. Only a file named like the gateway names pictures is opened.
+    pub fn adopt_from_disk(&self, hash: &str, stored_path: &str) -> Option<String> {
+        if hash_from_stored_path(stored_path).as_deref() != Some(hash) {
+            return None;
+        }
+        let path = Path::new(stored_path);
+        if !path.is_absolute() || !path.is_file() {
+            return None;
+        }
+        let image = decode_picture(path).ok()?;
+        let mut bytes = Vec::new();
+        image
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .ok()?;
+        self.store(hash, &bytes)
+    }
+
+    /// Drop the oldest copies beyond the limit.
+    pub fn prune(&self) -> usize {
+        self.prune_to(SENT_CACHE_LIMIT)
+    }
+
+    pub fn prune_to(&self, limit: usize) -> usize {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        let mut thumbs: Vec<(std::time::SystemTime, String)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_string();
+                let hash = name.strip_suffix(".thumb").filter(|h| is_hash(h))?.to_string();
+                Some((entry.metadata().and_then(|m| m.modified()).ok()?, hash))
+            })
+            .collect();
+        if thumbs.len() <= limit {
+            return 0;
+        }
+        thumbs.sort();
+        let excess = thumbs.len() - limit;
+        for (_, hash) in thumbs.iter().take(excess) {
+            let _ = fs::remove_file(self.file(hash, "thumb"));
+            let _ = fs::remove_file(self.file(hash, "full"));
+        }
+        excess
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn picture(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+        // Noise, so the encoded size grows with the dimensions like a photograph's does.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let image = image::RgbImage::from_fn(width, height, |_, _| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            image::Rgb([(seed & 0xff) as u8, ((seed >> 8) & 0xff) as u8, ((seed >> 16) & 0xff) as u8])
+        });
+        let mut out = Vec::new();
+        DynamicImage::ImageRgb8(image)
+            .write_to(&mut std::io::Cursor::new(&mut out), format)
+            .unwrap();
+        out
+    }
+
+    fn item(name: &str, payload: Payload) -> Item {
+        Item { name: name.to_string(), payload }
+    }
+
+    #[test]
+    fn mentions_are_found_with_bare_and_quoted_paths() {
+        let text = "Compare @file:src/app.ts:10-20 with @file:`docs/user guide.md`, then list @folder:\"src/lib\" (see @file:README.md).";
+        let found = parse_mentions(text);
+        let pairs: Vec<(&str, &str)> = found.iter().map(|m| (m.kind.as_str(), m.value.as_str())).collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("file", "src/app.ts"),
+                ("file", "docs/user guide.md"),
+                ("folder", "src/lib"),
+                ("file", "README.md"),
+            ]
+        );
+        assert_eq!(found[0].raw, "@file:src/app.ts:10-20");
+        assert_eq!(found[1].raw, "@file:`docs/user guide.md`");
+        assert_eq!(found[3].raw, "@file:README.md");
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_mention_is_left_alone() {
+        assert!(parse_mentions("mail me at demo@file:server or see user@folder:x").is_empty());
+        assert!(parse_mentions("@file: nothing, @folder:, @url:https://example.test, @filesystem").is_empty());
+        assert!(parse_mentions("an unclosed @file:`docs/guide").is_empty());
+        // The same mention twice is one reference.
+        assert_eq!(parse_mentions("@file:a.txt and again @file:a.txt").len(), 1);
+        // A drive letter is not a line range.
+        assert_eq!(parse_mentions("@file:D:\\work\\a.txt")[0].value, "D:\\work\\a.txt");
+    }
+
+    #[test]
+    fn relative_paths_resolve_against_the_session_folder() {
+        assert_eq!(
+            resolve_host_path(Some("/workspace/demo-app"), "src/app.ts").as_deref(),
+            Some("/workspace/demo-app/src/app.ts")
+        );
+        assert_eq!(
+            resolve_host_path(Some("/workspace/demo-app/"), "./src/../README.md").as_deref(),
+            Some("/workspace/demo-app/README.md")
+        );
+        assert_eq!(
+            resolve_host_path(Some("D:\\work\\demo-app"), "src/lib/a.ts").as_deref(),
+            Some("D:\\work\\demo-app\\src\\lib\\a.ts")
+        );
+        assert_eq!(resolve_host_path(Some("/workspace/demo-app"), ".").as_deref(), Some("/workspace/demo-app"));
+        // Absolute paths are kept; a path that climbs out of the folder is refused.
+        assert_eq!(resolve_host_path(None, "/etc/hosts").as_deref(), Some("/etc/hosts"));
+        assert_eq!(resolve_host_path(Some("/workspace"), "D:\\x.txt").as_deref(), Some("D:\\x.txt"));
+        assert_eq!(resolve_host_path(Some("/workspace/demo-app"), "../other/secret.txt"), None);
+        assert_eq!(resolve_host_path(None, "src/app.ts"), None);
+        assert_eq!(resolve_host_path(Some("  "), "src/app.ts"), None);
+    }
+
+    #[test]
+    fn sizes_read_naturally() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(812), "812 B");
+        assert_eq!(format_size(1536), "1.5 KB");
+        assert_eq!(format_size(1_258_291), "1.2 MB");
+        assert_eq!(format_size(250 * 1024 * 1024), "250 MB");
+    }
+
+    #[test]
+    fn plain_text_is_sent_as_a_string() {
+        let composed = compose("  Hello there  ", Vec::new(), None).unwrap();
+        assert_eq!(composed.input, Value::String("Hello there".to_string()));
+        assert_eq!(composed.input_text, "Hello there");
+        assert!(compose("   ", Vec::new(), None).is_err());
+    }
+
+    #[test]
+    fn text_files_are_written_into_the_message() {
+        let composed = compose(
+            "Review this",
+            vec![item("notes.md", Payload::Text { content: "hello".to_string() })],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            composed.input_text,
+            "Review this\n\n--- Attached file: notes.md ---\nhello\n--- End of notes.md ---"
+        );
+        assert!(composed.input.is_string());
+    }
+
+    #[test]
+    fn files_and_references_are_listed_with_their_host_paths() {
+        let composed = compose(
+            "Summarise the report and check @file:src/app.ts",
+            vec![
+                item(
+                    "report.pdf",
+                    Payload::HostFile {
+                        path: "/srv/hermes/attachments/iris_0123456789ab_report.pdf".to_string(),
+                        mime: "application/pdf".to_string(),
+                        size: 1_258_291,
+                    },
+                ),
+                item("src/lib", Payload::HostPath { path: "/workspace/demo-app/src/lib".to_string(), is_dir: true }),
+                item(
+                    "docs/a \"b\".md",
+                    Payload::HostPath { path: "/workspace/demo-app/docs/a \"b\".md".to_string(), is_dir: false },
+                ),
+            ],
+            Some("/workspace/demo-app"),
+        )
+        .unwrap();
+        let expected = [
+            "Summarise the report and check @src/app.ts",
+            "",
+            FILES_BLOCK_HEADER,
+            "- file \"report.pdf\" (application/pdf, 1.2 MB): /srv/hermes/attachments/iris_0123456789ab_report.pdf",
+            "- folder \"src/lib\": /workspace/demo-app/src/lib",
+            "- file \"docs/a 'b'.md\": /workspace/demo-app/docs/a \"b\".md",
+            "- file \"src/app.ts\": /workspace/demo-app/src/app.ts",
+            FILES_BLOCK_FOOTER,
+        ]
+        .join("\n");
+        assert_eq!(composed.input_text, expected);
+    }
+
+    #[test]
+    fn mentions_are_sent_as_paths_the_gateway_does_not_look_up_itself() {
+        let composed = compose(
+            "Compare @file:src/app.ts:10-20 with @file:src/app.ts.bak, @file:`docs/user guide.md`, @folder:src and @file:D:\\work\\a.txt",
+            vec![item("src", Payload::HostPath { path: "/workspace/demo-app/src".to_string(), is_dir: true })],
+            Some("/workspace/demo-app"),
+        )
+        .unwrap();
+        let expected = [
+            "Compare @src/app.ts:10-20 with @src/app.ts.bak, @`docs/user guide.md`, @src and `D:\\work\\a.txt`",
+            "",
+            FILES_BLOCK_HEADER,
+            "- folder \"src\": /workspace/demo-app/src",
+            "- file \"src/app.ts\": /workspace/demo-app/src/app.ts",
+            "- file \"src/app.ts.bak\": /workspace/demo-app/src/app.ts.bak",
+            "- file \"docs/user guide.md\": /workspace/demo-app/docs/user guide.md",
+            "- file \"D:\\work\\a.txt\": D:\\work\\a.txt",
+            FILES_BLOCK_FOOTER,
+        ]
+        .join("\n");
+        assert_eq!(composed.input_text, expected);
+        // Nothing is left that a gateway would expand against its own folder.
+        assert!(parse_mentions(&composed.input_text).is_empty());
+    }
+
+    #[test]
+    fn web_pages_are_named_with_the_reference_the_gateway_fetches() {
+        let page = |url: &str| item(url, Payload::Page { url: url.to_string() });
+        let composed = compose(
+            "Summarise these",
+            vec![page("https://example.test/guide?page=2"), page(" https://example.test/guide?page=2 "), page("http://example.test")],
+            None,
+        )
+        .unwrap();
+        let expected = [
+            "Summarise these",
+            "",
+            PAGES_BLOCK_HEADER,
+            "- @url:https://example.test/guide?page=2",
+            "- @url:http://example.test",
+            PAGES_BLOCK_FOOTER,
+        ]
+        .join("\n");
+        assert_eq!(composed.input_text, expected);
+        assert!(composed.input.is_string());
+
+        for bad in ["example.test", "ftp://example.test/a", "https://", "https://example.test/a b", "https://user:secret@example.test/"] {
+            assert!(compose("x", vec![page(bad)], None).is_err(), "{bad}");
+        }
+        let many: Vec<Item> = (0..=MAX_PAGES_PER_MESSAGE).map(|i| page(&format!("https://example.test/{i}"))).collect();
+        assert!(compose("x", many, None).unwrap_err().contains("up to 5 web pages"));
+    }
+
+    #[test]
+    fn a_relative_mention_without_a_session_folder_is_refused() {
+        let err = compose("see @file:src/app.ts", Vec::new(), None).unwrap_err();
+        assert!(err.contains("@file:src/app.ts") && err.contains("no project folder"), "{err}");
+        assert!(compose("see @file:/workspace/demo-app/a.ts", Vec::new(), None).is_ok());
+    }
+
+    #[test]
+    fn pictures_become_image_parts_after_the_text() {
+        let png = picture(32, 32, image::ImageFormat::Png);
+        let composed = compose("Look", vec![item("shot.png", Payload::Image { bytes: png.clone() })], None).unwrap();
+        let content = composed.input[0]["content"].as_array().unwrap();
+        assert_eq!(composed.input[0]["role"], "user");
+        assert_eq!(content[0], json!({ "type": "text", "text": "Look" }));
+        let url = content[1]["image_url"]["url"].as_str().unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
+        assert_eq!(content[1]["type"], "image_url");
+        // A small supported picture goes out untouched, so its hash is the staged file's.
+        assert_eq!(composed.images[0].bytes, png);
+        assert_eq!(composed.images[0].hash(), image_hash(&png));
+        assert_eq!(composed.images[0].hash().len(), 32);
+    }
+
+    #[test]
+    fn a_message_of_only_pictures_gets_the_default_question() {
+        let png = picture(8, 8, image::ImageFormat::Png);
+        let one = compose("", vec![item("a.png", Payload::Image { bytes: png.clone() })], None).unwrap();
+        assert_eq!(one.input_text, DEFAULT_IMAGE_PROMPT);
+        let two = compose(
+            "",
+            vec![
+                item("a.png", Payload::Image { bytes: png.clone() }),
+                item("b.png", Payload::Image { bytes: png.clone() }),
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(two.input_text, DEFAULT_IMAGES_PROMPT);
+        // With a file beside the picture, nothing is invented.
+        let mixed = compose(
+            "",
+            vec![
+                item("a.png", Payload::Image { bytes: png }),
+                item("notes.md", Payload::Text { content: "hi".to_string() }),
+            ],
+            None,
+        )
+        .unwrap();
+        assert!(mixed.input_text.starts_with("--- Attached file: notes.md ---"));
+    }
+
+    #[test]
+    fn unsupported_picture_formats_are_converted() {
+        let bmp = picture(40, 30, image::ImageFormat::Bmp);
+        let fitted = fit_images(vec![("scan.bmp".to_string(), bmp)], 1_000_000).unwrap();
+        assert_eq!(fitted[0].mime, "image/jpeg");
+        assert!(fitted[0].bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+        let err = fit_images(vec![("broken.png".to_string(), vec![1, 2, 3])], 1_000_000).unwrap_err();
+        assert!(err.contains("broken.png"), "{err}");
+    }
+
+    #[test]
+    fn pictures_are_shrunk_only_as_far_as_the_budget_needs() {
+        let large = picture(1800, 1400, image::ImageFormat::Png);
+        let small = picture(64, 64, image::ImageFormat::Png);
+        assert!(large.len() > PASSTHROUGH_IMAGE_BYTES, "fixture must exceed the passthrough size");
+
+        // Plenty of room: the small one is untouched, the large one is only re-encoded.
+        let roomy = fit_images(
+            vec![("large.png".to_string(), large.clone()), ("small.png".to_string(), small.clone())],
+            REQUEST_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(roomy[1].bytes, small);
+        assert_eq!(roomy[0].mime, "image/jpeg");
+        assert!(roomy[0].bytes.len() < large.len());
+
+        // A tight budget shrinks the large picture further and still leaves the small one alone.
+        let tight_budget = base64_len(roomy[0].bytes.len()) / 2 + base64_len(small.len());
+        let tight = fit_images(
+            vec![("large.png".to_string(), large.clone()), ("small.png".to_string(), small.clone())],
+            tight_budget,
+        )
+        .unwrap();
+        assert!(tight[0].bytes.len() < roomy[0].bytes.len());
+        assert_eq!(tight[1].bytes, small);
+        let total: usize = tight.iter().map(|f| base64_len(f.bytes.len())).sum();
+        assert!(total <= tight_budget);
+
+        // No budget can be met: a clear refusal instead of a request the gateway would reject.
+        let err = fit_images(vec![("large.png".to_string(), large)], 2_000).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+    }
+
+    #[test]
+    fn more_pictures_than_the_gateway_accepts_are_refused() {
+        let png = picture(4, 4, image::ImageFormat::Png);
+        let eleven: Vec<(String, Vec<u8>)> = (0..11).map(|i| (format!("p{i}.png"), png.clone())).collect();
+        let err = fit_images(eleven, REQUEST_BUDGET).unwrap_err();
+        assert!(err.contains("at most 10") && err.contains("Remove 1"), "{err}");
+    }
+
+    fn staged(kind: AttachmentKind, path: &Path) -> StagedAttachment {
+        StagedAttachment {
+            id: "att-1".to_string(),
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            mime_type: "application/pdf".to_string(),
+            size: 13,
+            kind,
+            source: "upload".to_string(),
+            path: path.display().to_string(),
+            owned: false,
+            width: None,
+            height: None,
+            thumbnail: None,
+            uploaded: None,
+        }
+    }
+
+    #[test]
+    fn a_file_reaches_the_agent_by_the_path_on_its_host() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        fs::write(&file, "%PDF-1.7 demo").unwrap();
+        let mut meta = staged(AttachmentKind::File, &file);
+
+        // On this computer the agent opens the file where it is.
+        let local = load_item(&meta, true, "agent-alpha").unwrap();
+        assert_eq!(
+            local.payload,
+            Payload::HostFile { path: file.display().to_string(), mime: "application/pdf".to_string(), size: 13 }
+        );
+
+        // On another computer it must have been uploaded to that agent's host first.
+        let err = load_item(&meta, false, "agent-alpha").unwrap_err();
+        assert!(err.contains("not been uploaded"), "{err}");
+        meta.uploaded = Some(crate::attachments::UploadedCopy {
+            agent_id: "agent-alpha".to_string(),
+            host_id: "host-remote".to_string(),
+            path: "/srv/hermes/attachments/iris_0123456789ab_report.pdf".to_string(),
+        });
+        match load_item(&meta, false, "agent-alpha").unwrap().payload {
+            Payload::HostFile { path, .. } => assert_eq!(path, "/srv/hermes/attachments/iris_0123456789ab_report.pdf"),
+            other => panic!("unexpected payload {other:?}"),
+        }
+        // A copy uploaded for another agent's host does not count.
+        assert!(load_item(&meta, false, "agent-beta").is_err());
+
+        fs::remove_file(&file).unwrap();
+        let gone = load_item(&meta, true, "agent-alpha").unwrap_err();
+        assert!(gone.contains("no longer where it was"), "{gone}");
+    }
+
+    #[test]
+    fn text_and_pictures_are_read_when_the_message_is_sent() {
+        let dir = tempdir().unwrap();
+        let notes = dir.path().join("notes.md");
+        fs::write(&notes, "# Demo").unwrap();
+        let text = load_item(&staged(AttachmentKind::Text, &notes), false, "agent-alpha").unwrap();
+        assert_eq!(text.payload, Payload::Text { content: "# Demo".to_string() });
+        let missing = load_item(&staged(AttachmentKind::Image, &dir.path().join("gone.png")), true, "agent-alpha");
+        assert!(missing.unwrap_err().contains("gone.png"));
+    }
+
+    #[test]
+    fn stored_picture_paths_give_up_their_hash() {
+        let hash = "45a0845fee8283a7ffb6eee7c12913a4";
+        assert_eq!(
+            hash_from_stored_path(&format!("/srv/hermes/cache/documents/native-inputs/abc/api_{hash}.png")).as_deref(),
+            Some(hash)
+        );
+        assert_eq!(
+            hash_from_stored_path(&format!("D:\\hermes\\cache\\images\\api_{hash}.jpg")).as_deref(),
+            Some(hash)
+        );
+        for bad in ["/srv/hermes/notes.txt", "/srv/api_short.png", "/srv/api_45A0845FEE8283A7FFB6EEE7C12913A4.png", "api_45a0845fee8283a7ffb6eee7c12913a4.exe"] {
+            assert_eq!(hash_from_stored_path(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn sent_pictures_keep_a_local_copy_for_the_transcript() {
+        let dir = tempdir().unwrap();
+        let cache = SentImageCache::new(dir.path());
+        let png = picture(900, 600, image::ImageFormat::Png);
+        let hash = image_hash(&png);
+
+        assert!(cache.thumbnail(&hash).is_none());
+        let thumb = cache.store(&hash, &png).expect("stored");
+        assert!(thumb.starts_with("data:image/jpeg;base64,"));
+        assert_eq!(cache.thumbnail(&hash), Some(thumb.clone()));
+        assert_eq!(cache.store(&hash, &png), Some(thumb), "storing again reuses the copy");
+        assert!(cache.preview(&hash).unwrap().len() > cache.thumbnail(&hash).unwrap().len());
+        assert!(cache.store("not-a-hash", &png).is_none());
+        assert!(cache.thumbnail("../../config").is_none());
+    }
+
+    #[test]
+    fn a_picture_recorded_by_the_local_gateway_is_adopted_by_name_only() {
+        let dir = tempdir().unwrap();
+        let cache = SentImageCache::new(&dir.path().join("attachments"));
+        let png = picture(60, 40, image::ImageFormat::Png);
+        let hash = image_hash(&png);
+        let recorded = dir.path().join(format!("api_{hash}.png"));
+        fs::write(&recorded, &png).unwrap();
+        let other = dir.path().join("notes.png");
+        fs::write(&other, &png).unwrap();
+
+        assert!(cache.adopt_from_disk(&hash, &other.display().to_string()).is_none());
+        assert!(cache.adopt_from_disk("0".repeat(32).as_str(), &recorded.display().to_string()).is_none());
+        assert!(cache.adopt_from_disk(&hash, &recorded.display().to_string()).is_some());
+        assert!(cache.thumbnail(&hash).is_some());
+    }
+
+    #[test]
+    fn the_oldest_sent_pictures_are_dropped_beyond_the_limit() {
+        let dir = tempdir().unwrap();
+        let cache = SentImageCache::new(dir.path());
+        let mut hashes = Vec::new();
+        for i in 0..3u32 {
+            let png = picture(20 + i, 20, image::ImageFormat::Png);
+            let hash = image_hash(&png);
+            cache.store(&hash, &png).unwrap();
+            hashes.push(hash);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert_eq!(cache.prune_to(5), 0);
+        assert_eq!(cache.prune_to(2), 1);
+        assert!(cache.thumbnail(&hashes[0]).is_none());
+        assert!(cache.thumbnail(&hashes[2]).is_some());
+    }
+}

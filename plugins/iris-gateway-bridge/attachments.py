@@ -1,0 +1,663 @@
+"""Attachment support for the Iris composer, served on the gateway's own listener.
+
+Routes (behind the gateway's bearer-token check, mirrored under ``/p/<profile>``):
+
+- ``GET    /api/iris/attachments/capabilities``
+- ``PUT    /api/iris/attachments/uploads?name=<file name>`` (body: the raw file bytes)
+- ``DELETE /api/iris/attachments/uploads?path=<absolute path>``
+- ``GET    /api/iris/fs/files?root=<absolute folder>&q=<search text>&limit=<n>&hidden=0|1``
+- ``GET    /api/iris/models/vision?provider=<slug>&model=<id>``
+
+They let Iris hand a file to an agent that runs on another computer (the file is copied to the
+gateway host and the agent is given its path there), offer a picker for the files of a project
+folder on that host, and ask whether a model accepts images.
+
+Design rules:
+
+- The same bearer token as every other gateway route. A request without a usable bearer-token
+  check is refused (fail closed).
+- Uploads go to one folder, ``<HERMES_HOME>/attachments``, under a name this module chooses
+  (``iris_<random>_<cleaned name>``). The caller's name never selects a folder.
+- An upload is read as a stream and written to a temporary file that is renamed when complete,
+  so a large file is never held in memory and a broken upload leaves nothing behind.
+- Only files this module wrote can be deleted: directly inside the upload folder, with the
+  ``iris_`` prefix. Uploads older than 14 days are removed when the next upload arrives.
+- The file search names files and folders and reports sizes. File contents are never opened or
+  read, symlinked folders are never followed, and only absolute roots are accepted.
+- The vision answer comes from Hermes's own lookup. When that helper is missing or fails the
+  answer is ``null`` (unknown), never a guess.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import json
+import logging
+import os
+import secrets
+import stat
+import time
+import unicodedata
+from collections import deque
+from types import SimpleNamespace
+from typing import Any, Callable, Optional
+
+logger = logging.getLogger(__name__)
+
+BRIDGE_API_VERSION = 1
+CAPABILITIES_PATH = "/api/iris/attachments/capabilities"
+UPLOADS_PATH = "/api/iris/attachments/uploads"
+FILES_PATH = "/api/iris/fs/files"
+VISION_PATH = "/api/iris/models/vision"
+
+MAX_UPLOAD_BYTES = 256 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 65536
+UPLOAD_FOLDER_NAME = "attachments"
+UPLOAD_PREFIX = "iris_"
+UPLOAD_TEMP_SUFFIX = ".part"
+MAX_NAME_LENGTH = 120
+FALLBACK_NAME = "file"
+UPLOAD_MAX_AGE_SECONDS = 14 * 24 * 60 * 60
+
+MAX_PATH_LENGTH = 4096
+DEFAULT_SEARCH_LIMIT = 200
+MAX_SEARCH_LIMIT = 500
+MAX_SCAN = 20000
+MAX_DEPTH = 12
+MAX_QUERY_LENGTH = 512
+
+# Folders that hold dependencies, build output or tool state rather than a project's own files.
+SKIPPED_DIRECTORIES = frozenset(
+    {
+        ".git",
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+        "out",
+        ".venv",
+        "venv",
+        "env",
+        "__pycache__",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".cache",
+        ".idea",
+        ".vscode",
+        ".gradle",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".tox",
+        "coverage",
+    }
+)
+# Skipped only as this pair: a folder named like the second directly inside the first.
+SKIPPED_NESTED_DIRECTORIES = frozenset({("vendor", "bundle")})
+
+_FORBIDDEN_NAME_CHARACTERS = frozenset('\\/:*?"<>|')
+_WINDOWS_HIDDEN_OR_SYSTEM = 0x2 | 0x4
+
+
+class AttachmentError(Exception):
+    """A request these routes refuse, with the HTTP status and a stable error code."""
+
+    def __init__(self, message: str, status: int, code: str) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.code = code
+
+
+# --------------------------------------------------------------------------- upload helpers
+
+
+def hermes_home() -> Optional[str]:
+    """The Hermes home folder of the running gateway (the profile's, under ``/p/<profile>``)."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        home = get_hermes_home()
+        if home:
+            return str(home)
+    except Exception:
+        pass
+    configured = os.environ.get("HERMES_HOME", "").strip()
+    return configured or None
+
+
+def uploads_dir() -> Optional[str]:
+    """The folder uploads are written to, or None when the Hermes home cannot be determined."""
+    home = hermes_home()
+    if not home:
+        return None
+    return os.path.join(os.path.abspath(os.path.expanduser(home)), UPLOAD_FOLDER_NAME)
+
+
+def clean_name(raw: Any) -> Optional[str]:
+    """A safe single file name from the caller's name, or None when no name was given.
+
+    Keeps the last path segment only, drops control characters and the characters no common
+    file system accepts, and shortens the result while keeping a short extension.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    base = raw.replace("\\", "/").rsplit("/", 1)[-1]
+    kept = "".join(
+        ch for ch in base if ch not in _FORBIDDEN_NAME_CHARACTERS and unicodedata.category(ch) != "Cc"
+    )
+    name = kept.strip().rstrip(". ")
+    if len(name) > MAX_NAME_LENGTH:
+        stem, extension = os.path.splitext(name)
+        if stem and 0 < len(extension) <= 20:
+            name = stem[: MAX_NAME_LENGTH - len(extension)].rstrip(". ") + extension
+        else:
+            name = name[:MAX_NAME_LENGTH].rstrip(". ")
+    return name or FALLBACK_NAME
+
+
+def sweep_old_uploads(folder: str, now: Optional[float] = None, max_age: float = UPLOAD_MAX_AGE_SECONDS) -> int:
+    """Delete ``iris_*`` files in ``folder`` older than ``max_age`` seconds. Best effort."""
+    cutoff = (time.time() if now is None else now) - max_age
+    removed = 0
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if not entry.name.startswith(UPLOAD_PREFIX):
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                        continue
+                    os.unlink(entry.path)
+                    removed += 1
+                except OSError:
+                    continue
+    except OSError:
+        return removed
+    return removed
+
+
+def _prepare_uploads_dir(folder: str) -> None:
+    os.makedirs(folder, exist_ok=True)
+    try:
+        sweep_old_uploads(folder)
+    except Exception:  # cleanup never fails an upload
+        pass
+
+
+def _discard(handle: Any, temp_path: Optional[str]) -> None:
+    """Close and remove an unfinished upload. Safe to call for one that never started."""
+    if handle is not None:
+        try:
+            handle.close()
+        except Exception:
+            pass
+    if temp_path:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+
+
+def _same_path(left: str, right: str) -> bool:
+    return os.path.normcase(os.path.normpath(left)) == os.path.normcase(os.path.normpath(right))
+
+
+def delete_upload(raw_path: Any, folder: Optional[str]) -> bool:
+    """Delete one uploaded file. True when it was removed, False when it was already gone.
+
+    Refuses anything that is not a file this module wrote: after resolving links the path must
+    lie directly inside ``folder`` and carry the upload prefix.
+    """
+    refusal = AttachmentError("This path is not a file uploaded through Iris.", 400, "not_an_upload")
+    if not folder or not isinstance(raw_path, str):
+        raise refusal
+    text = raw_path.strip()
+    if not text or len(text) > MAX_PATH_LENGTH or "\x00" in text or not os.path.isabs(text):
+        raise refusal
+    try:
+        real = os.path.realpath(text)
+        real_folder = os.path.realpath(folder)
+    except (OSError, ValueError):
+        raise refusal from None
+    if not _same_path(os.path.dirname(real), real_folder):
+        raise refusal
+    if not os.path.basename(real).startswith(UPLOAD_PREFIX):
+        raise refusal
+    try:
+        mode = os.lstat(real).st_mode
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise refusal from None
+    if not stat.S_ISREG(mode):
+        raise refusal
+    try:
+        os.unlink(real)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+# --------------------------------------------------------------------------- file search
+
+
+def _flag(value: Any, default: bool) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _is_hidden(entry: Any) -> bool:
+    if entry.name.startswith("."):
+        return True
+    try:
+        attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & _WINDOWS_HIDDEN_OR_SYSTEM)
+
+
+def _is_link(entry: Any) -> bool:
+    try:
+        if entry.is_symlink():
+            return True
+        is_junction = getattr(entry, "is_junction", None)
+        return bool(is_junction()) if callable(is_junction) else False
+    except OSError:
+        return True
+
+
+def clean_root(raw: Any) -> str:
+    """The absolute, normalized folder a search starts from."""
+    if not isinstance(raw, str):
+        raise AttachmentError("The folder path must be text.", 400, "invalid_path")
+    text = raw.strip()
+    if len(text) > MAX_PATH_LENGTH or "\x00" in text:
+        raise AttachmentError("The folder path is not valid.", 400, "invalid_path")
+    if not text or not os.path.isabs(text):
+        raise AttachmentError(
+            "Enter the full path of the folder, starting from the top of the disk.",
+            400,
+            "path_not_absolute",
+        )
+    return os.path.normpath(text)
+
+
+def clamp_limit(raw: Any, default: int = DEFAULT_SEARCH_LIMIT) -> int:
+    try:
+        value = int(str(raw).strip()) if raw is not None and str(raw).strip() else default
+    except (TypeError, ValueError):
+        value = default
+    return max(1, min(MAX_SEARCH_LIMIT, value))
+
+
+def _is_skipped_directory(name: str, parent_name: str) -> bool:
+    folded = name.casefold()
+    return folded in SKIPPED_DIRECTORIES or (parent_name.casefold(), folded) in SKIPPED_NESTED_DIRECTORIES
+
+
+def _rank(entry: dict[str, Any], words: list[str]) -> tuple:
+    path = entry["path"]
+    name = entry["name"].casefold()
+    in_name = all(word in name for word in words)
+    return (0 if in_name else 1, path.count("/"), len(path), path.casefold(), path)
+
+
+def search_files(
+    root: Any,
+    query: Any = "",
+    limit: int = DEFAULT_SEARCH_LIMIT,
+    show_hidden: bool = False,
+    max_scan: int = MAX_SCAN,
+    max_depth: int = MAX_DEPTH,
+) -> tuple[list[dict[str, Any]], bool, int]:
+    """Files and folders under ``root`` matching ``query``: ``(entries, truncated, scanned)``.
+
+    Blocking: call from a worker thread. Names and sizes only; no file is opened.
+    """
+    top = clean_root(root)
+    try:
+        mode = os.stat(top).st_mode
+    except FileNotFoundError:
+        raise AttachmentError("This folder does not exist on the host.", 404, "folder_not_found") from None
+    except PermissionError:
+        raise AttachmentError("The gateway is not allowed to open this folder.", 403, "permission_denied") from None
+    except OSError:
+        raise AttachmentError("This folder cannot be opened on the host.", 400, "invalid_path") from None
+    if not stat.S_ISDIR(mode):
+        raise AttachmentError("This path is a file, not a folder.", 400, "not_a_directory")
+
+    words = query.casefold().split() if isinstance(query, str) else []
+    limit = clamp_limit(limit)
+    found: list[dict[str, Any]] = []
+    scanned = 0
+    truncated = False
+    # (absolute folder, its path relative to the root, its name, its depth below the root)
+    pending: deque[tuple[str, str, str, int]] = deque([(top, "", "", 0)])
+
+    out_of_budget = False
+    while pending and not out_of_budget:
+        folder, relative, folder_name, depth = pending.popleft()
+        folders: list[tuple[str, dict[str, Any], str]] = []
+        files: list[tuple[str, dict[str, Any]]] = []
+        try:
+            iterator = os.scandir(folder)
+        except PermissionError:
+            if depth == 0:
+                raise AttachmentError(
+                    "The gateway is not allowed to open this folder.", 403, "permission_denied"
+                ) from None
+            continue
+        except OSError:
+            if depth == 0:
+                raise AttachmentError("This folder cannot be listed on the host.", 400, "invalid_path") from None
+            continue
+        with iterator as entries:
+            for entry in entries:
+                if scanned >= max_scan:
+                    out_of_budget = truncated = True
+                    break
+                scanned += 1
+                try:
+                    is_link = _is_link(entry)
+                    is_dir = entry.is_dir()
+                    if is_dir and _is_skipped_directory(entry.name, folder_name):
+                        continue
+                    if not show_hidden and _is_hidden(entry):
+                        continue
+                    path = f"{relative}/{entry.name}" if relative else entry.name
+                    if is_dir:
+                        item = {"path": path, "name": entry.name, "kind": "folder", "size": None}
+                        # A linked folder is named but never entered.
+                        folders.append((entry.name, item, "" if is_link else entry.path))
+                    elif entry.is_file():
+                        try:
+                            size: Optional[int] = entry.stat().st_size
+                        except OSError:
+                            size = None
+                        files.append((entry.name, {"path": path, "name": entry.name, "kind": "file", "size": size}))
+                except OSError:
+                    continue
+
+        folders.sort(key=lambda row: (row[0].casefold(), row[0]))
+        files.sort(key=lambda row: (row[0].casefold(), row[0]))
+        for name, item, enter in folders:
+            if not enter:
+                continue
+            if depth + 1 >= max_depth:
+                truncated = True
+            else:
+                pending.append((enter, item["path"], name, depth + 1))
+        for item in [row[1] for row in folders] + [row[1] for row in files]:
+            if words:
+                folded = item["path"].casefold()
+                if not all(word in folded for word in words):
+                    continue
+            found.append(item)
+        if not words and len(found) > limit:
+            # Walk order is the answer order, so nothing later can displace these.
+            break
+
+    if words:
+        found.sort(key=lambda item: _rank(item, words))
+    if len(found) > limit:
+        truncated = True
+    return found[:limit], truncated, scanned
+
+
+def describe_files(raw_root: Any, raw_query: Any, raw_limit: Any, show_hidden: bool) -> dict[str, Any]:
+    """The ``GET /api/iris/fs/files`` payload. Blocking: call from a worker thread."""
+    root = clean_root(raw_root if raw_root is not None else "")
+    query = raw_query if isinstance(raw_query, str) else ""
+    entries, truncated, scanned = search_files(
+        root, query[:MAX_QUERY_LENGTH], clamp_limit(raw_limit), show_hidden, MAX_SCAN, MAX_DEPTH
+    )
+    return {
+        "bridge": {"version": BRIDGE_API_VERSION},
+        "root": root,
+        "separator": os.sep,
+        "entries": entries,
+        "truncated": truncated,
+        "scanned": scanned,
+    }
+
+
+# --------------------------------------------------------------------------- vision lookup
+
+
+def _vision_lookup() -> Optional[Callable[..., Any]]:
+    """Hermes's own model capability lookup, or None in a Hermes version without it."""
+    try:
+        from agent.image_routing import _lookup_supports_vision
+    except Exception:
+        return None
+    return _lookup_supports_vision if callable(_lookup_supports_vision) else None
+
+
+def _hermes_config() -> Optional[dict[str, Any]]:
+    """The gateway's merged configuration, read-only. None when it cannot be loaded."""
+    try:
+        from hermes_cli import config as hermes_config
+    except Exception:
+        return None
+    for loader_name in ("load_config_readonly", "load_config"):
+        loader = getattr(hermes_config, loader_name, None)
+        if not callable(loader):
+            continue
+        try:
+            loaded = loader()
+        except Exception:
+            return None
+        return loaded if isinstance(loaded, dict) else None
+    return None
+
+
+def supports_vision(provider: Any, model: Any) -> Optional[bool]:
+    """True/False when Hermes knows whether the model accepts images, None when it does not.
+
+    Blocking: the lookup may query a model catalog, so call from a worker thread.
+    """
+    if not isinstance(provider, str) or not isinstance(model, str):
+        return None
+    provider, model = provider.strip(), model.strip()
+    if not provider or not model:
+        return None
+    try:
+        lookup = _vision_lookup()
+        if lookup is None:
+            return None
+        verdict = lookup(provider, model, _hermes_config())
+    except Exception as exc:
+        logger.debug("iris-gateway-bridge: vision lookup failed: %s", type(exc).__name__)
+        return None
+    return verdict if isinstance(verdict, bool) else None
+
+
+# --------------------------------------------------------------------------- HTTP handlers
+
+
+def _json(payload: dict[str, Any], status: int = 200) -> Any:
+    try:
+        from aiohttp import web
+
+        return web.json_response(payload, status=status)
+    except ImportError:  # unit tests without aiohttp
+        return SimpleNamespace(status=status, text=json.dumps(payload), body=json.dumps(payload).encode())
+
+
+def _error(message: str, status: int, code: str) -> Any:
+    return _json({"error": {"message": message, "type": "iris_bridge_error", "code": code}}, status)
+
+
+def _denied(adapter: Any, request: Any) -> Any:
+    """The gateway's own bearer check; refuse when it is missing rather than serve unauthenticated."""
+    check = getattr(adapter, "_check_auth", None)
+    if not callable(check):
+        return _error("Gateway auth check unavailable.", 503, "auth_check_unavailable")
+    return check(request)
+
+
+def _query(request: Any) -> Any:
+    return getattr(request, "query", None) or {}
+
+
+def _too_large() -> AttachmentError:
+    return AttachmentError(
+        f"This file is larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB an upload may be.",
+        413,
+        "too_large",
+    )
+
+
+async def handle_capabilities(adapter: Any, request: Any) -> Any:
+    if (denied := _denied(adapter, request)) is not None:
+        return denied
+    return _json(
+        {
+            "bridge": {"version": BRIDGE_API_VERSION},
+            "uploads": {"enabled": uploads_dir() is not None, "max_bytes": MAX_UPLOAD_BYTES},
+            "files": True,
+            "vision": _vision_lookup() is not None,
+            "separator": os.sep,
+        }
+    )
+
+
+async def handle_upload(adapter: Any, request: Any) -> Any:
+    if (denied := _denied(adapter, request)) is not None:
+        return denied
+    name = clean_name(_query(request).get("name"))
+    if name is None:
+        return _error("Name the file being uploaded.", 400, "invalid_name")
+    declared = getattr(request, "content_length", None)
+    if isinstance(declared, int) and declared > MAX_UPLOAD_BYTES:
+        error = _too_large()
+        return _error(error.message, error.status, error.code)
+    folder = uploads_dir()
+    if not folder:
+        return _error("The gateway has no folder to keep uploads in.", 503, "uploads_unavailable")
+
+    token = secrets.token_hex(6)
+    final_path = os.path.join(folder, f"{UPLOAD_PREFIX}{token}_{name}")
+    temp_path = os.path.join(folder, f"{UPLOAD_PREFIX}{token}{UPLOAD_TEMP_SUFFIX}")
+    handle: Any = None
+    size = 0
+    stored = False
+    try:
+        await asyncio.to_thread(_prepare_uploads_dir, folder)
+        handle = await asyncio.to_thread(open, temp_path, "xb")
+        async for chunk in request.content.iter_chunked(UPLOAD_CHUNK_BYTES):
+            if not chunk:
+                continue
+            size += len(chunk)
+            if size > MAX_UPLOAD_BYTES:
+                raise _too_large()
+            await asyncio.to_thread(handle.write, chunk)
+        if size == 0:
+            raise AttachmentError("The uploaded file is empty.", 400, "empty_upload")
+        await asyncio.to_thread(handle.close)
+        handle = None
+        await asyncio.to_thread(os.replace, temp_path, final_path)
+        stored = True
+    except AttachmentError as exc:
+        return _error(exc.message, exc.status, exc.code)
+    except Exception as exc:
+        # The exception text is not forwarded: it can quote paths on the host.
+        logger.warning("iris-gateway-bridge: upload failed: %s", type(exc).__name__)
+        return _error("The file could not be stored on the host.", 500, "upload_failed")
+    finally:
+        # Also reached when the client disconnects and the handler is cancelled, so this stays
+        # synchronous: a cancelled task cannot be relied on to finish another await.
+        if not stored:
+            _discard(handle, temp_path)
+    return _json({"path": final_path, "name": name, "size": size}, 201)
+
+
+async def handle_delete_upload(adapter: Any, request: Any) -> Any:
+    if (denied := _denied(adapter, request)) is not None:
+        return denied
+    try:
+        deleted = await asyncio.to_thread(delete_upload, _query(request).get("path"), uploads_dir())
+    except AttachmentError as exc:
+        return _error(exc.message, exc.status, exc.code)
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: upload removal failed: %s", type(exc).__name__)
+        return _error("The uploaded file could not be removed.", 500, "delete_failed")
+    return _json({"deleted": deleted})
+
+
+async def handle_search_files(adapter: Any, request: Any) -> Any:
+    if (denied := _denied(adapter, request)) is not None:
+        return denied
+    query = _query(request)
+    try:
+        payload = await asyncio.to_thread(
+            describe_files,
+            query.get("root", ""),
+            query.get("q", ""),
+            query.get("limit"),
+            _flag(query.get("hidden"), False),
+        )
+    except AttachmentError as exc:
+        return _error(exc.message, exc.status, exc.code)
+    except Exception as exc:
+        # The exception text is not forwarded: it can quote paths the caller did not ask about.
+        logger.warning("iris-gateway-bridge: file search failed: %s", type(exc).__name__)
+        return _error("The files could not be listed.", 500, "file_search_failed")
+    return _json(payload)
+
+
+async def handle_vision(adapter: Any, request: Any) -> Any:
+    if (denied := _denied(adapter, request)) is not None:
+        return denied
+    query = _query(request)
+    try:
+        verdict = await asyncio.to_thread(supports_vision, query.get("provider"), query.get("model"))
+    except Exception:
+        verdict = None
+    return _json({"supports_vision": verdict})
+
+
+ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (
+    ("GET", CAPABILITIES_PATH, handle_capabilities),
+    ("PUT", UPLOADS_PATH, handle_upload),
+    ("DELETE", UPLOADS_PATH, handle_delete_upload),
+    ("GET", FILES_PATH, handle_search_files),
+    ("GET", VISION_PATH, handle_vision),
+)
+
+
+def _bind(handler: Callable[..., Any], adapter: Any) -> Callable[[Any], Any]:
+    async def _route(request: Any) -> Any:
+        return await handler(adapter, request)
+
+    _route.__name__ = f"iris_{handler.__name__}"
+    return _route
+
+
+def install_routes(adapter_cls: Any) -> bool:
+    """Extend the adapter's route table idempotently. The gateway registers each row natively and
+    under ``/p/<profile>``."""
+    orig = adapter_cls.__dict__.get("_http_route_table") if adapter_cls is not None else None
+    if not callable(orig):
+        logger.warning("iris-gateway-bridge: route table layout changed upstream; attachment routes skipped")
+        return False
+    if getattr(orig, "_iris_attachment_routes_patched", False):
+        return True
+
+    @functools.wraps(orig)
+    def _wrapped_route_table(self: Any, *args: Any, **kwargs: Any) -> list[tuple]:
+        routes = list(orig(self, *args, **kwargs))
+        taken = {(row[0], row[1]) for row in routes if len(row) >= 2}
+        for method, path, handler in ROUTES:
+            if (method, path) not in taken:
+                routes.append((method, path, _bind(handler, self)))
+        return routes
+
+    _wrapped_route_table._iris_attachment_routes_patched = True  # type: ignore[attr-defined]
+    adapter_cls._http_route_table = _wrapped_route_table
+    return True
