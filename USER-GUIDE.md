@@ -195,6 +195,11 @@ Sessions sidebar:
 - `Right-click` on any session row — Pin/Unpin, Rename, Fork, Archive/Unarchive, or Delete
 - `Shift+click` on any session row — Pin or unpin it
 
+Confirmation dialogs (Iris asks before it deletes a session or a scheduled job):
+- `Enter` — Press the highlighted button. The dialog opens on **Cancel**, so `Enter` alone never deletes
+- `Tab` / `Shift+Tab` — Move between **Cancel** and the action button
+- `Esc`, or a click outside the dialog — Cancel
+
 Composer:
 - `Enter` — Send the message, or steer the running turn
 - `Shift+Enter` — Insert a new line
@@ -208,7 +213,7 @@ Model picker:
 ## Account Switcher & Crons
 
 - **Account Switcher pill (Header):** When the account switcher is turned on (see **Settings: Accounts** below), Iris displays the active Claude and Codex accounts in the top bar. Click the pill to run a live preflight check, pick target accounts, and switch—Iris stays open through any gateway restart and reconnects automatically when `/health` returns `200`.
-- **Crons tab:** Click **Crons** in the top bar (`Ctrl+2`) to view, search, and filter scheduled jobs across all connected hosts and agents, or create, edit, pause, resume, delete, and **Run Now** from one screen.
+- **Crons tab:** Click **Crons** in the top bar (`Ctrl+2`) to view, search, and filter scheduled jobs across all connected hosts and agents, or create, edit, pause, resume, delete, and **Run Now** from one screen. Deleting a job asks first, naming the job and its agent; a deleted job cannot be restored.
 - **Background Approval Alerts:** When an unselected session (or unfocused window) pauses for tool approval, Iris flags the window title and raises a native desktop notification so you can jump straight to the approval card.
 - **Deploy / Reload Banner:** When running from a local Iris checkout, a top banner appears automatically whenever Iris (UI or Rust backend) has newer commits or a newly compiled binary on disk, or when the `iris-gateway-bridge` plugin or local Hermes gateway needs a restart. Click **Reload UI**, **Rebuild & Restart**, or **Sync & Restart Gateway** directly from the banner (with an inline safeguard whenever agent runs are active).
   - **Restarting the local gateway takes a while:** stopping the running gateway and booting a new one usually takes 2 to 4 minutes. During that time the banner stays blue and shows what Iris sees, with the elapsed time: **Stopping local gateway…** while the old gateway still answers, then **Local gateway is starting…** once its port has closed. The banner disappears when the gateway is healthy again and Iris reconnects by itself.
