@@ -142,6 +142,9 @@ pub struct UiPreferences {
     /// Collapsed sidebar groups, each as `<groupBy>:<group key>`.
     #[serde(default)]
     pub collapsed_groups: Vec<String>,
+    /// Whether the status bar along the bottom of the window is shown.
+    #[serde(default = "default_true")]
+    pub status_bar_visible: bool,
     /// Pre-fill for the new-session dialog. `None` in a `save_ui_preferences` payload
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -194,6 +197,7 @@ impl Default for UiPreferences {
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             collapsed_groups: Vec::new(),
+            status_bar_visible: true,
             new_session_defaults: None,
             extra: serde_json::Map::new(),
         }

@@ -57,6 +57,8 @@ export interface UiPreferences {
   sidebarCollapsed?: boolean;
   /** Collapsed sidebar groups, each as `<groupBy>:<group key>`. */
   collapsedGroups?: string[];
+  /** Whether the bottom status bar is shown; missing means shown. */
+  statusBarVisible?: boolean;
   /**
    * Pre-fill for the new-session dialog. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
@@ -291,6 +293,75 @@ export interface RunUsage {
   cache_write_tokens?: number;
 }
 
+/**
+ * When a run generated output (see `turnTiming.ts`). All times are milliseconds since the
+ * epoch. Generating time is measured on the gateway's event clock; the wait for the first
+ * token is measured on this computer's clock, from the moment the message was sent.
+ */
+export interface RunTiming {
+  /** Local time the message was sent. */
+  sentAt: number | null;
+  /** Local time the first streamed token of the run arrived. */
+  firstTokenSeenAt: number | null;
+  /** First token of the stretch being generated now; null while waiting or running tools. */
+  phaseTokenAt: number | null;
+  /** Generating time of the stretches that have ended. */
+  generationMs: number;
+  /** Characters of answer and reasoning text streamed so far. */
+  streamedChars: number;
+  lastEventAt: number | null;
+  /** The timings are incomplete (the end of the run was not seen on the stream). */
+  approximate: boolean;
+}
+
+/** Tokens per second for one turn, measured from its stream. */
+export interface TurnRate {
+  tokensPerSecond: number;
+  /** An estimate from streamed text; replaced when the turn reports its real token count. */
+  approximate: boolean;
+  /** Milliseconds from sending the message to its first token arriving; null when none was seen. */
+  timeToFirstTokenMs: number | null;
+  /** Output tokens the rate is based on (estimated while `approximate`). */
+  outputTokens: number;
+  generationMs: number;
+}
+
+export interface SessionTokenCounts {
+  /** Prompt tokens that were not served from the cache. */
+  input: number | null;
+  /** The whole prompt, cached tokens included. */
+  prompt: number | null;
+  output: number | null;
+  cacheRead: number | null;
+  cacheWrite: number | null;
+  reasoning: number | null;
+  total: number | null;
+  apiCalls: number | null;
+}
+
+/** Per-session figures from the optional gateway bridge plugin. */
+export interface SessionMetrics {
+  /** False when the gateway does not have the bridge plugin's metrics route. */
+  bridgeAvailable: boolean;
+  source: 'live' | 'last_turn' | 'stored' | 'none';
+  capturedAt: number | null;
+  /** The gateway's clock (epoch seconds) when it answered. */
+  gatewayNow: number | null;
+  model: string | null;
+  provider: string | null;
+  /** `turn`: one turn's counters. `session`: the session's running totals. */
+  tokenScope: 'turn' | 'session';
+  tokens: SessionTokenCounts;
+  context: { used: number; max: number; estimated: boolean; compressions: number } | null;
+  cache: {
+    /** Epoch seconds on the gateway's clock; 0 means certainly cold; null means unknown. */
+    warmUntil: number | null;
+    tier: string | null;
+    confidence: string | null;
+    reason: string | null;
+  };
+}
+
 export interface RunToolCall {
   id: string;
   tool: string;
@@ -360,6 +431,7 @@ export interface ActiveRunState {
   updatedAt: number;
   /** Local time in milliseconds the run reached a terminal status; null while it runs. */
   endedAt?: number | null;
+  timing: RunTiming;
 }
 
 export interface SwitcherAccount {
@@ -423,6 +495,12 @@ export interface DeployStatus {
   runningBuildSha: string;
   runningBuildDate: string;
   repoHeadSha: string | null;
+  /** App version declared by the checkout the update check reads. */
+  repoHeadVersion: string | null;
+  /** Commits in that checkout the running build does not contain; null when unknown. */
+  commitsBehind: number | null;
+  /** Modification time of the running executable, epoch seconds. */
+  runningExeModifiedSecs: number | null;
   isDevMode: boolean;
   repoAvailable: boolean;
   appStale: boolean;

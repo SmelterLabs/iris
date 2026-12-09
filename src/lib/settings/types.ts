@@ -26,6 +26,7 @@ export interface SettingsUiState {
   projectOrder: string[];
   favoriteModels: FavoriteModel[];
   newSessionDefaults: NewSessionDefaults;
+  statusBarVisible: boolean;
 }
 
 /** The configured roster, for sections that offer hosts, agents or projects to choose from. */
