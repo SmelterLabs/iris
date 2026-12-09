@@ -1,0 +1,158 @@
+/**
+ * Unread sessions. Iris remembers, per session, the last activity that was seen on this
+ * installation (a "seen marker"); a session with more messages than its marker is unread.
+ *
+ * The message count is the activity marker. The activity time is not used for the
+ * decision, because renaming, pinning or archiving a session moves it without adding
+ * anything to read. It is stored only to decide which markers to drop first.
+ *
+ * Plain TypeScript with no Svelte or DOM dependency (tests in `unread.test.ts`).
+ */
+import { isWorkingStatus } from './sessions';
+import type { SeenMarker, SeenMarkers, SessionSummary } from './types';
+
+/** Most markers kept; beyond it the ones with the oldest activity are dropped. */
+export const SEEN_MARKER_LIMIT = 5000;
+
+type KeyedSession = Pick<SessionSummary, 'agentId' | 'id' | 'updatedAt' | 'messageCount'>;
+
+export function seenKey(session: Pick<SessionSummary, 'agentId' | 'id'>): string {
+  return `${session.agentId}:${session.id}`;
+}
+
+function markerOf(session: KeyedSession): SeenMarker {
+  return { updatedAt: session.updatedAt, messageCount: session.messageCount };
+}
+
+/** Whether the session has activity its marker has not seen. No marker means never seen. */
+export function hasUnseenActivity(
+  session: Pick<SessionSummary, 'messageCount'>,
+  marker: SeenMarker | undefined,
+): boolean {
+  return marker !== undefined && session.messageCount > marker.messageCount;
+}
+
+/**
+ * A session is unread when it has unseen activity, is not working, and is not the session
+ * on screen (`onScreen`: open in the chat view of a focused window).
+ */
+export function isSessionUnread(
+  session: Pick<SessionSummary, 'messageCount' | 'status'>,
+  marker: SeenMarker | undefined,
+  onScreen: boolean,
+): boolean {
+  return !onScreen && !isWorkingStatus(session.status) && hasUnseenActivity(session, marker);
+}
+
+/**
+ * Bring the markers up to date with the current session list.
+ *
+ * - A session with no marker gets one at its current activity: the first time Iris sees a
+ *   session it counts as read.
+ * - The session on screen (`onScreenKey`) is marked as seen up to its current activity.
+ * - A marker never stays above the session's message count (a gateway may shorten a
+ *   history), so later activity is not missed.
+ *
+ * Returns the same object when nothing changed.
+ */
+export function reconcileSeenMarkers(
+  markers: SeenMarkers,
+  sessions: readonly KeyedSession[],
+  onScreenKey: string | null,
+): SeenMarkers {
+  let next: SeenMarkers | null = null;
+  const set = (key: string, marker: SeenMarker) => {
+    next ??= { ...markers };
+    next[key] = marker;
+  };
+
+  for (const session of sessions) {
+    const key = seenKey(session);
+    const marker = markers[key];
+    if (!marker) {
+      set(key, markerOf(session));
+    } else if (key === onScreenKey) {
+      if (
+        marker.messageCount !== session.messageCount ||
+        marker.updatedAt < session.updatedAt
+      ) {
+        set(key, {
+          messageCount: session.messageCount,
+          updatedAt: Math.max(marker.updatedAt, session.updatedAt),
+        });
+      }
+    } else if (marker.messageCount > session.messageCount) {
+      set(key, { ...marker, messageCount: session.messageCount });
+    }
+  }
+
+  return next ?? markers;
+}
+
+function agentOfKey(key: string): string {
+  const colon = key.indexOf(':');
+  return colon === -1 ? key : key.slice(0, colon);
+}
+
+/**
+ * Drop markers of sessions that no longer exist.
+ *
+ * - Markers of agents that are no longer configured are dropped.
+ * - For an agent in `completeAgentIds` (its whole session list was just loaded), markers of
+ *   sessions missing from `liveKeys` are dropped. Other agents (offline, or with more
+ *   sessions than one page) keep theirs: a session that is merely not listed still exists.
+ * - Beyond `limit` markers, the ones with the oldest activity go first.
+ *
+ * Returns the same object when nothing changed.
+ */
+export function pruneSeenMarkers(
+  markers: SeenMarkers,
+  opts: {
+    agentIds: ReadonlySet<string>;
+    completeAgentIds: ReadonlySet<string>;
+    liveKeys: ReadonlySet<string>;
+    limit?: number;
+  },
+): SeenMarkers {
+  const limit = opts.limit ?? SEEN_MARKER_LIMIT;
+  let kept = Object.entries(markers).filter(([key]) => {
+    const agentId = agentOfKey(key);
+    if (!opts.agentIds.has(agentId)) return false;
+    if (opts.completeAgentIds.has(agentId) && !opts.liveKeys.has(key)) return false;
+    return true;
+  });
+
+  if (kept.length > limit) {
+    kept = kept.sort(([, a], [, b]) => b.updatedAt - a.updatedAt).slice(0, limit);
+  }
+  if (kept.length === Object.keys(markers).length) return markers;
+  return Object.fromEntries(kept);
+}
+
+/** Remove one session's marker (the session was deleted). */
+export function forgetSeenMarker(markers: SeenMarkers, key: string): SeenMarkers {
+  if (!(key in markers)) return markers;
+  const next = { ...markers };
+  delete next[key];
+  return next;
+}
+
+function asCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : null;
+}
+
+/** Read stored markers, dropping anything that is not a well-formed entry. */
+export function parseSeenMarkers(raw: unknown): SeenMarkers {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: SeenMarkers = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key || !value || typeof value !== 'object') continue;
+    const entry = value as Record<string, unknown>;
+    const messageCount = asCount(entry.messageCount);
+    if (messageCount === null) continue;
+    out[key] = { messageCount, updatedAt: asCount(entry.updatedAt) ?? 0 };
+  }
+  return out;
+}
