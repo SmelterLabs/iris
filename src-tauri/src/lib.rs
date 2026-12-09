@@ -774,6 +774,10 @@ fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // When relaunched by Rebuild & Restart, wait for the exiting instance to finish
+    // releasing its single-instance lock before initializing Tauri plugins.
+    deploy::wait_for_relaunch_parent_if_requested();
+
     let state = AppState::load().expect("failed to initialize Iris state");
     let allow_multi = std::env::var("IRIS_ALLOW_MULTI_INSTANCE")
         .ok()
