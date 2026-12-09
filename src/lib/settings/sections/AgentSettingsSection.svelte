@@ -14,7 +14,6 @@
     describeChoice,
     findAgentOverride,
     groupAgentsByHost,
-    isNoneChoice,
     orphanedOverrides,
     resolveAgentFallback,
     sameModelId,
@@ -451,7 +450,7 @@
                   The fallback model is the same as the default model, so it has no effect.
                 </p>
               {/if}
-              {#if own && isNoneChoice(own) && gateway && gateway.chain.length > 0 && sync?.status === 'read-only'}
+              {#if view.resolved.explicitNone && gateway && gateway.chain.length > 0 && sync?.status === 'read-only'}
                 <p class="w-full text-[11px] iris-dim" data-fallback-sync="read-only">
                   This gateway still has a fallback of its own, and its configuration cannot be changed from Iris.
                 </p>

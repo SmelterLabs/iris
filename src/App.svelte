@@ -421,6 +421,29 @@
     fallbackSyncByAgent.set(agentId, { signature, status: result.status });
   }
 
+  /** How long a turn waits for the gateway to take the fallback model before it is sent anyway. */
+  const FALLBACK_SYNC_WAIT_MS = 1500;
+
+  /**
+   * Run the fallback sync ahead of a turn, so the gateway holds the fallback before the run
+   * reaches it. The wait is bounded and never fails the turn: a slow or failing sync finishes
+   * in the background. Without a sync to do this resolves at once.
+   */
+  async function fallbackSyncedBeforeRun(agentId: string, options: ModelOptionsResponse | null) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sync = ensureFallbackSynced(agentId, options).catch(() => {
+      // The turn is sent without it; the next turn asks again.
+    });
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, FALLBACK_SYNC_WAIT_MS);
+    });
+    try {
+      await Promise.race([sync, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
    * After a turn: say so when another model answered than the one it was sent to, or offer
    * the fallback when the turn failed because of its model and the gateway had none to
@@ -1550,7 +1573,7 @@
         resolvedDefault = resolveDefaultModelFor(pending.agentId, options);
         if (resolvedDefault) request = withResolvedDefaultModel(request, resolvedDefault);
       }
-      void ensureFallbackSynced(pending.agentId, options);
+      await fallbackSyncedBeforeRun(pending.agentId, options);
       created = await createSession(pending.agentId, request);
       if (pending.reasoningEffort && request.provider && request.model) {
         await setSessionModel(created.agentId, created.id, {
@@ -1643,7 +1666,7 @@
     // Taken before the request, so the wait for the first token includes it.
     const sentAtMs = Date.now();
     const options = modelOptionsByAgent[target.agentId] ?? null;
-    void ensureFallbackSynced(target.agentId, options);
+    await fallbackSyncedBeforeRun(target.agentId, options);
     // A session continued as a fork keeps the model it was started on.
     const startModel = findSessionModel(sessionModels, s);
     if (startModel && target !== s) {
@@ -1666,7 +1689,6 @@
     const notice = modelNotices[sessionKey(s)];
     if (notice?.kind !== 'turn-failed') return;
     await handleSelectModel(s, notice.fallback);
-    setModelNotice(sessionKey(s), null);
   }
 
   async function handleSteerTurn(s: SessionSummary, text: string) {
@@ -1731,6 +1753,8 @@
       model: selection.model,
       provider: selection.provider,
     });
+    // A notice about the previous model, such as the offer after a failed turn, no longer applies.
+    setModelNotice(sessionKey(s), null);
   }
 
   function jumpToNextApproval() {

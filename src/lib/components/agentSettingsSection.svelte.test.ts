@@ -414,6 +414,21 @@ describe('agent settings: the fallback model', () => {
     expect(backend.setAgentFallback).not.toHaveBeenCalledWith('agent-beta', expect.anything());
   });
 
+  it('does not offer a switch when no fallback is set for all agents on a gateway that cannot be changed', async () => {
+    chains['agent-alpha'] = { ...bridge([BETA_ONE]), canWrite: false };
+    renderSection({
+      settings: {
+        ...EMPTY_AGENT_SETTINGS,
+        global: { ...EMPTY_AGENT_SETTINGS.global, fallbackModel: { none: true } },
+      },
+    });
+    await settle();
+    const line = text(row(card('agent-alpha'), 'fallback').querySelector('[data-fallback-sync="read-only"]'));
+    expect(line).toContain('This gateway still has a fallback of its own');
+    expect(line).not.toContain('offers this model');
+    expect(backend.setAgentFallback).not.toHaveBeenCalled();
+  });
+
   it('reports a failed first read of the gateway fallback and still syncs later changes', async () => {
     backend.getAgentFallback.mockImplementationOnce(async () => {
       throw new Error('gateway returned HTTP 502');

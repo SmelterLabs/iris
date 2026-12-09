@@ -28,6 +28,7 @@ import asyncio
 import functools
 import json
 import logging
+import threading
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
@@ -120,6 +121,11 @@ class HermesAccess:
     """The Hermes helpers this module uses, imported on first use so a renamed one only disables
     its own capability."""
 
+    def __init__(self) -> None:
+        # Writes are read-modify-write on config.yaml and run on worker threads: one at a time,
+        # so two changes sent close together are stored in the order they arrive.
+        self._write_lock = threading.Lock()
+
     def _chain_reader(self) -> Optional[Callable[[Any], list[dict[str, Any]]]]:
         try:
             from hermes_cli.fallback_config import get_fallback_chain
@@ -169,13 +175,14 @@ class HermesAccess:
                 409,
                 "config_managed",
             )
-        config = load()
-        chain = plan_chain(reader(config), choice)
-        # One source of truth, as `hermes fallback` leaves it: the list, without the legacy key.
-        config["fallback_providers"] = chain
-        config.pop("fallback_model", None)
-        save(config)
-        return reader(load())
+        with self._write_lock:
+            config = load()
+            chain = plan_chain(reader(config), choice)
+            # One source of truth, as `hermes fallback` leaves it: the list, without the legacy key.
+            config["fallback_providers"] = chain
+            config.pop("fallback_model", None)
+            save(config)
+            return reader(load())
 
 
 def describe(access: Any, chain: list[dict[str, Any]]) -> dict[str, Any]:

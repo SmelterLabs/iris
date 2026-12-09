@@ -291,6 +291,45 @@ def test_hermes_access_writes_the_list_and_drops_the_legacy_key(monkeypatch):
     assert len(saved) == 1
 
 
+def test_hermes_access_stores_one_change_at_a_time(monkeypatch):
+    import threading
+
+    stored = {"fallback_providers": []}
+    loads = []
+    first_is_writing = threading.Event()
+    release = threading.Event()
+
+    def load():
+        loads.append(threading.get_ident())
+        return json.loads(json.dumps(stored))
+
+    def save(config):
+        first_is_writing.set()
+        release.wait(timeout=5)
+        stored.clear()
+        stored.update(config)
+
+    access = fb.HermesAccess()
+    monkeypatch.setattr(access, "_chain_reader", lambda: lambda config: list(config.get("fallback_providers", [])))
+    monkeypatch.setattr(access, "_config_io", lambda: (load, save))
+    monkeypatch.setattr(access, "managed", lambda: False)
+
+    first = threading.Thread(target=access.write_choice, args=(ALPHA,))
+    first.start()
+    assert first_is_writing.wait(timeout=5)
+    second = threading.Thread(target=access.write_choice, args=(BETA,))
+    second.start()
+    second.join(timeout=0.2)
+    # The second change waits for the first instead of reading the file from under it.
+    assert second.is_alive()
+    assert set(loads) == {first.ident}
+    release.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert stored["fallback_providers"] == [BETA, ALPHA]
+
+
 # --------------------------------------------------------------------------- route table
 
 
