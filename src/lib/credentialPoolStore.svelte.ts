@@ -2,14 +2,14 @@
  * Shared reactive state for Hermes's native credential pools (via `iris-gateway-bridge`).
  * Loads on demand for the chosen agent — never polls in the background.
  */
-import { replaceProviderInSnapshot } from './credentialPool';
+import { findMatchingCredential, replaceProviderInSnapshot } from './credentialPool';
 import {
   getCredentialPool,
   renameCredentialLabel,
   resetCredentialPool,
   setCredentialPriority,
 } from './ipc';
-import type { CredentialPoolSnapshot } from './types';
+import type { AgentConfig, CredentialPoolEntry, CredentialPoolSnapshot } from './types';
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -83,6 +83,101 @@ class CredentialPoolStore {
     } catch (err) {
       this.error = messageOf(err);
       return false;
+    } finally {
+      this.busyKey = null;
+    }
+  }
+
+  async makeActiveAll(
+    agents: AgentConfig[],
+    providerId: string,
+    target: CredentialPoolEntry,
+    displayName: string,
+  ): Promise<boolean> {
+    if (agents.length === 0 || this.busyKey) return false;
+    this.busyKey = `${providerId}:${target.id}:priority-all`;
+    this.error = null;
+    this.notice = null;
+    try {
+      let switched = 0;
+      let skipped = 0;
+      let failed = 0;
+      await Promise.all(
+        agents.map(async (agent) => {
+          try {
+            const snap =
+              agent.id === this.agentId && this.snapshot
+                ? this.snapshot
+                : await getCredentialPool(agent.id);
+            if (!snap.bridgeAvailable || !snap.available) {
+              skipped += 1;
+              return;
+            }
+            const prov = snap.providers.find((p) => p.id === providerId);
+            const match = prov ? findMatchingCredential(prov, target) : null;
+            if (!match || match.status === 'dead') {
+              skipped += 1;
+              return;
+            }
+            const updated = await setCredentialPriority(agent.id, providerId, match.id, 0);
+            if (agent.id === this.agentId) {
+              this.snapshot = replaceProviderInSnapshot(this.snapshot, updated);
+            }
+            switched += 1;
+          } catch {
+            failed += 1;
+          }
+        }),
+      );
+      if (switched === 0 && failed > 0) {
+        this.error = `Could not switch ${displayName} on any agent (${failed} failed).`;
+        return false;
+      }
+      const parts = [`Switched to ${displayName} on ${switched} of ${agents.length} agents`];
+      if (skipped > 0) parts.push(`${skipped} without this account`);
+      if (failed > 0) parts.push(`${failed} offline/failed`);
+      this.notice = `${parts.join(' · ')} (live, no gateway restart).`;
+      return switched > 0;
+    } finally {
+      this.busyKey = null;
+    }
+  }
+
+  async resetCooldownAll(
+    agents: AgentConfig[],
+    providerId: string,
+    target?: CredentialPoolEntry | null,
+  ): Promise<boolean> {
+    if (agents.length === 0 || this.busyKey) return false;
+    this.busyKey = `${providerId}:${target?.id ?? 'all'}:reset-all`;
+    this.error = null;
+    this.notice = null;
+    try {
+      let cleared = 0;
+      await Promise.all(
+        agents.map(async (agent) => {
+          try {
+            const snap =
+              agent.id === this.agentId && this.snapshot
+                ? this.snapshot
+                : await getCredentialPool(agent.id);
+            if (!snap.bridgeAvailable || !snap.available) return;
+            const prov = snap.providers.find((p) => p.id === providerId);
+            if (!prov) return;
+            const match = target ? findMatchingCredential(prov, target) : null;
+            if (target && !match) return;
+            const updated = await resetCredentialPool(agent.id, providerId, match?.id ?? null);
+            if (agent.id === this.agentId) {
+              this.snapshot = replaceProviderInSnapshot(this.snapshot, updated);
+            }
+            cleared += 1;
+          } catch {
+            // Skip offline/unavailable agents during bulk reset.
+          }
+        }),
+      );
+      this.notice = `Cleared cooldowns across ${cleared} of ${agents.length} agents.`;
+      return cleared > 0;
     } finally {
       this.busyKey = null;
     }

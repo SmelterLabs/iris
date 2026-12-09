@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  findMatchingCredential,
   formatCooldownDuration,
   hasPoolWarnings,
   partitionPoolProviders,
@@ -54,7 +55,8 @@ describe('credentialPool helpers', () => {
     const { multiAccount, singleAccount } = partitionPoolProviders(snap.providers);
     expect(multiAccount.map((p) => p.id)).toEqual(['openai-codex']);
     expect(singleAccount.map((p) => p.id)).toEqual(['nous']);
-    expect(hasPoolWarnings(snap)).toBe(true);
+    // Only backup #2 is exhausted while active #1 is healthy, so the pill stays normal.
+    expect(hasPoolWarnings(snap)).toBe(false);
     expect(poolPillSummary(snap)).toEqual([{ provider: 'Codex', label: 'user@example.com' }]);
   });
 
@@ -68,5 +70,16 @@ describe('credentialPool helpers', () => {
     const next = replaceProviderInSnapshot(snap, updated);
     expect(next?.providers[0].activeId).toBe('alpha-2');
     expect(snap.providers[0].activeId).toBe('alpha-1');
+  });
+
+  it('matches credentials across profiles by email or label', () => {
+    const otherProfile = makeProvider('openai-codex', 'OpenAI Codex', 2);
+    otherProfile.credentials[0].id = 'other-id-1';
+    const match = findMatchingCredential(otherProfile, {
+      id: 'different-id',
+      label: 'personal-old',
+      email: 'USER@EXAMPLE.COM',
+    });
+    expect(match?.id).toBe('other-id-1');
   });
 });

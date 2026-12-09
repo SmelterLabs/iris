@@ -19,9 +19,19 @@
 
   let { agents, selectedAgentId, onSelectAgent, compact = false }: Props = $props();
 
+  const ALL_AGENTS = '__all__';
+
   let showSingleAccount = $state(false);
+  let scope = $state<string>(ALL_AGENTS);
   let editingKey = $state<string | null>(null);
   let editDraft = $state('');
+
+  const isAllAgents = $derived(agents.length > 1 && scope === ALL_AGENTS);
+  const effectiveAgentId = $derived(
+    isAllAgents
+      ? (selectedAgentId ?? agents[0]?.id ?? null)
+      : (scope !== ALL_AGENTS ? scope : null) ?? selectedAgentId ?? agents[0]?.id ?? null,
+  );
 
   function startRename(providerId: string, credId: string, current: string) {
     editingKey = `${providerId}:${credId}`;
@@ -40,7 +50,6 @@
     if (ok) cancelRename();
   }
 
-  const effectiveAgentId = $derived(selectedAgentId ?? agents[0]?.id ?? null);
   const partitioned = $derived(
     pool.snapshot ? partitionPoolProviders(pool.snapshot.providers) : { multiAccount: [], singleAccount: [] },
   );
@@ -60,8 +69,14 @@
   function handleAgentChange(event: Event) {
     const next = (event.currentTarget as HTMLSelectElement).value;
     if (!next) return;
-    onSelectAgent?.(next);
-    void pool.load(next);
+    scope = next;
+    if (next === ALL_AGENTS) {
+      const refId = selectedAgentId ?? agents[0]?.id ?? null;
+      if (refId) void pool.load(refId);
+    } else {
+      onSelectAgent?.(next);
+      void pool.load(next);
+    }
   }
 
   function hasAnyIssue(provider: CredentialPoolProvider): boolean {
@@ -75,11 +90,12 @@
       <label class="flex min-w-0 flex-1 items-center gap-2 text-[11px] iris-muted">
         <span class="shrink-0">Agent</span>
         <select
-          value={effectiveAgentId ?? ''}
+          value={isAllAgents ? ALL_AGENTS : (effectiveAgentId ?? '')}
           onchange={handleAgentChange}
           disabled={pool.loading || pool.busyKey !== null}
           class="iris-input min-w-0 flex-1 px-2 py-1 text-xs"
         >
+          <option value={ALL_AGENTS}>All agents ({agents.length})</option>
           {#each agents as agent (agent.id)}
             <option value={agent.id}>{agent.name}{agent.profile ? ` (${agent.profile})` : ''}</option>
           {/each}
@@ -153,9 +169,12 @@
                 type="button"
                 class="iris-btn shrink-0 rounded-md px-2 py-0.5 text-[10px]"
                 disabled={pool.busyKey !== null}
-                onclick={() => void pool.resetCooldown(provider.id)}
+                onclick={() =>
+                  void (isAllAgents
+                    ? pool.resetCooldownAll(agents, provider.id)
+                    : pool.resetCooldown(provider.id))}
               >
-                Reset cooldowns
+                {isAllAgents ? 'Reset all agents' : 'Reset cooldowns'}
               </button>
             {/if}
           </div>
@@ -169,7 +188,9 @@
 
           <ul class="space-y-1.5">
             {#each provider.credentials as cred (cred.id)}
-              {@const isBusy = pool.busyKey === `${provider.id}:${cred.id}:priority`}
+              {@const isBusy =
+                pool.busyKey === `${provider.id}:${cred.id}:priority` ||
+                pool.busyKey === `${provider.id}:${cred.id}:priority-all`}
               {@const isEditing = editingKey === `${provider.id}:${cred.id}`}
               {@const displayName = credentialDisplayName(cred)}
               <li
@@ -255,19 +276,25 @@
                         type="button"
                         class="iris-btn rounded-md px-2 py-1 text-[10px]"
                         disabled={pool.busyKey !== null}
-                        onclick={() => void pool.resetCooldown(provider.id, cred.id)}
+                        onclick={() =>
+                          void (isAllAgents
+                            ? pool.resetCooldownAll(agents, provider.id, cred)
+                            : pool.resetCooldown(provider.id, cred.id))}
                       >
                         Reset
                       </button>
                     {/if}
-                    {#if !cred.active && cred.status !== 'dead'}
+                    {#if (!cred.active || isAllAgents) && cred.status !== 'dead'}
                       <button
                         type="button"
                         class="iris-btn-primary rounded-md px-2 py-1 text-[10px] font-medium"
                         disabled={pool.busyKey !== null}
-                        onclick={() => void pool.makeActive(provider.id, cred.id, displayName)}
+                        onclick={() =>
+                          void (isAllAgents
+                            ? pool.makeActiveAll(agents, provider.id, cred, displayName)
+                            : pool.makeActive(provider.id, cred.id, displayName))}
                       >
-                        {isBusy ? 'Switching…' : 'Make active'}
+                        {isBusy ? 'Switching…' : isAllAgents ? 'Use on all' : 'Make active'}
                       </button>
                     {/if}
                   </div>
