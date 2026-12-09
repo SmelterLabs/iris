@@ -151,6 +151,7 @@ User configuration is stored outside the repository at the OS app-config directo
     "orderDirection": "desc",
     "density": "comfortable",
     "chatWidth": "comfortable",
+    "activityDetail": "compact",
     "projectOrder": ["demo-app", "docs-site"],
     "favoriteModels": [
       { "provider": "provider-alpha", "model": "alpha-large" }
@@ -172,6 +173,8 @@ User configuration is stored outside the repository at the OS app-config directo
 `ui.groupBy` is one of `updated` (the default for a new config file), `project`, `status`, `agent` or `none`; `ui.orderBy` is one of `updated`, `created`, `status`, `title`, `project` or `agent`; `ui.orderDirection` is `desc` or `asc`; `ui.density` is `comfortable` (two-line rows) or `compact`. An existing config file keeps whatever it already stores.
 
 `ui.chatWidth` is the width of the chat column: `narrow`, `comfortable` (default), `wide` or `full` (see §8). It is optional with a serde default, so config files written before the setting existed load unchanged. It is stored as a string, like the other `ui` dials; the frontend reads it through `parseChatWidth`, which turns an unknown value into `comfortable` instead of failing the whole config load.
+
+`ui.activityDetail` is how much agent activity the chat transcript lists: `compact` (default), `expanded` or `hidden` (see §8c). It is optional with a serde default and stored as a string; the frontend reads it through `parseActivityDetail`, which turns an unknown value into `compact`.
 
 `ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
 
@@ -334,7 +337,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
-- **Appearance** also holds the status bar switch (`statusBarVisible`, §8b).
+- **Appearance** holds chat width, activity detail (§8c), session list density and the status bar switch (`statusBarVisible`, §8b).
 - **Sections today:** Appearance, Sidebar, New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
@@ -439,11 +442,78 @@ A single line across the bottom of the window (`src/lib/components/StatusBar.sve
 
 ---
 
+## 8c. Chat Transcript & Activity Stream
+
+**Rule: only a user message and a written reply get a bubble.** Tool calls, tool results, reasoning and status updates are items of an activity stream: small gray lines with no background, border or pill. Do not put a box inside the transcript for them, and do not render an assistant bubble that has no text.
+
+### One model for stored and live turns (`src/lib/transcript.ts`)
+
+Plain TypeScript with no Svelte or DOM dependency (tests in `transcript.test.ts`). Two builders produce the same structure, which is why a turn looks the same while it streams and after it is reloaded:
+
+- `buildHistoryTurns(messages)` groups the rows of `GET /api/sessions/{id}/messages`. A turn starts at a user message and runs to the next one.
+- `buildLiveTurn(run)` builds the turn of an `ActiveRunState` from its event timeline (`run.parts`).
+
+A `Turn` is a list of blocks in the order things happened: `user` (a bubble; `steer: true` for a mid-turn steer), `reply` (a bubble, never empty) and `activity` (the stream). Text, tools, text is three blocks: reply, activity, reply. `mergeTurns` appends the live turn to the stored ones.
+
+| Source | Becomes |
+|---|---|
+| Assistant row with `tool_calls` and no text | tool items only; no bubble |
+| Assistant `tool_calls` entry plus the `tool` row with the same `tool_call_id` | **one** tool item (arguments, result, state, duration) |
+| `tool` row whose call is outside the loaded window | one tool item without arguments |
+| `reasoning` / `reasoning_content` | a reasoning item, before the text of the same row |
+| `display_kind: hidden`, role `session_meta` or `system` | nothing |
+| User row with `display_kind: steer` | a `user` block inside the running turn (a delivery envelope around the text is removed by `unwrapSteer`) |
+| User row with `display_kind` `model_switch`, `async_delegation_complete`, `process_complete` | a status item (a gateway notice, not something the user typed) |
+| Assistant row with `display_kind: failed_turn` | turn outcome `failed`, the text as an error status item |
+| Hidden row with `finish_reason: interrupted` | turn outcome `stopped` |
+
+- **Tool state in stored turns:** there is no error flag on a stored result, so `isToolResultError` judges the top-level shape of a JSON result (non-zero `exit_code`, `success: false` with a message, or a non-empty `error`), never words in the text. A call with no result is `unknown`, not `running`.
+- **Live order:** the gateway reports `reasoning.available` once a model response is complete, so it arrives after that response's text. `buildLiveTurn` moves reasoning that directly follows text in front of it, which is the stored order.
+- **Timing:** `applyRunStreamPayload` stamps every timeline part with `at` (and `endAt` for text) and the run with `endedAt`. A block's duration runs from the previous boundary of the turn (the user message, or the end of the previous text) to the end of the block; stored turns use message timestamps for the same boundaries. Stopped and failed blocks state the time since the start of the turn. Live and reloaded figures can differ by about a second. A `tool.completed` event with no duration (or 0) is timed with the local clock.
+- **Summary line:** `activitySummary(block)` gives `Worked for 2m 13s · 5 tool calls`, `Stopped after …`, `Failed after …`, `Thought for …` (reasoning only), with `· N failed` when tool calls failed.
+- **Folding:** `isActivityOpen(block, mode, userChoice)` is the single rule. The user's choice for that block always wins; otherwise a running block is open unless the mode is `hidden`, and a finished block is open only in `expanded`. Every block of a running turn has state `running`, so nothing folds before the turn ends. `foldedVisibleItems` returns the items that stay on screen while folded: failed tools and error status items.
+- **Needs the user:** a pending approval is `Turn.needsInput` and is never an activity item, so no mode or fold can hide it. It is rendered as `ApprovalCard`.
+
+### The live turn is not shown twice
+
+The gateway stores a run's user message when the run starts and each step as it completes. Reloading history while a run is going (Refresh, switching sessions and back, a run that ended without `completed`) therefore returns part of the same turn that the live view shows. That used to render the message twice; it was a rendering duplicate, not a second send.
+
+`findLiveTurnInHistory` identifies the stored copy: only the last stored turn can be it, its user text must equal what was sent (`runInputText`, the same text `buildRunInputPayload` sends), and its message id must be higher than the highest stored id known when the message was sent (`highestMessageId`, kept per run id in `ChatWorkspace.svelte`). When no id is known for the send, the message timestamp must not be older than the run's start by more than ten minutes. An earlier message with the same text is therefore kept. `mergeTurns` leaves the copy out and shows the live turn, which holds everything the copy does.
+
+When a completed run is replaced by its stored turn, `carryFoldChoices` moves the user's fold choices from the live block ids (`run:<runId>/a0`) to the stored ones (`m<messageId>/a0`); block ids differ only in the turn id.
+
+### Components
+
+- `ChatWorkspace.svelte` derives `turns` and renders them. It owns the fold choices and the set of expanded lines (reset when the session changes), and the transcript's `role="status"` live region, which announces `describeTurnAnnouncement` (working, waiting for approval, finished with the summary). Lines and the timer are not announced.
+- `ActivityStream.svelte` renders one activity block. Running: the lines in a window capped at `ACTIVITY_WINDOW_HEIGHT_PX` (380) that follows its newest line until the user scrolls back inside it, with older lines fading out at the top (`mask-image`), and `LiveStatusLine` underneath. Finished: the summary line as a toggle, the lines when open, and `foldedVisibleItems` when folded.
+- `ActivityLine.svelte` is one line: state glyph, tool name, one-line summary, duration. Clicking it shows arguments and result in a plain `<pre>` with its own scroll. `formatToolArgs` and `formatToolResult` run only while the line is expanded.
+- `LiveStatusLine.svelte` holds the only timer of the transcript (one `setInterval` per running turn). Lines have no timers.
+- Styles are the `iris-activity-*` rules in `app.css`.
+
+### Layout stability
+
+- Reloading the session in view keeps the scroll position; only opening a session jumps to its end.
+- When a block folds without a click (the turn ended) and it lies above the visible part of the transcript, `ActivityStream` corrects the transcript's `scrollTop` by the change in height, so text the user is reading does not move. With the end of the transcript in view, the end stays in view.
+- The activity window is `position: relative`. Visually hidden labels inside it are absolutely positioned; without a positioned ancestor they would not scroll with the window and would add blank height to the transcript.
+
+### Limits
+
+- A running stream keeps the newest `ACTIVITY_LIVE_RENDER_LIMIT` (150) lines in the DOM and a finished one the first 150; a button adds `ACTIVITY_RENDER_STEP` more.
+- Live tool previews and result previews are capped at `LIVE_DETAIL_LIMIT` (4,000 characters) in the reducer. Expanded details are cut at `ACTIVITY_DETAIL_LIMIT` (20,000 characters) with a note of how much is not shown.
+- While a tool runs, only the gateway's short `preview` is known. Full arguments and results come from the stored messages, so the one-line summary of a line can read differently live (the gateway's wording) and after a reload (`summarizeToolArgs`).
+- Motion is a fade-in for new lines of a running stream and a spinner; both are off under `prefers-reduced-motion` (the spinner becomes a still dot).
+
+### Dev check
+
+`pnpm run dev`, then open `/dev-checks/activity-stream.html`. It mounts the real `ChatWorkspace` over an invented transcript and a stand-in gateway (`src/dev/activityStreamBackend.ts`) that plays scripted runs with the real reducer and stores messages the way a gateway does: a short run, a run with 70 tool calls, one that asks for approval and one that fails. The chat's own Stop, Steer, Refresh and approval buttons work on the scripted run. **Run check** verifies the structure on screen (no empty reply bubble, nothing boxed inside a stream, no stream inside a bubble, the running window within its cap, no user message twice in a row) and sets `document.body.dataset.activityStreamCheck` to `pass` or `fail`. It is not part of the production bundle.
+
+---
+
 ## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, SSE reducer, skill filtering, model picker filtering, placement and favorites, new-session defaults, the shortcut registry, chat width modes, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model picker filtering, placement and favorites, new-session defaults, the shortcut registry, chat width modes, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.

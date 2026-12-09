@@ -41,6 +41,12 @@ Every change applies at once and is saved to your config file. There is no Save 
     - **Full:** from one edge of the chat area to the other.
 
     The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
+  - **Activity detail:** how much of the agent's work (tool calls, reasoning, status updates) the transcript lists. See **Reading a turn** under **Chat Workspace** below.
+    - **Compact:** the work is listed while the agent is working and folds into one summary line when the turn ends (default).
+    - **Expanded:** the work is listed while the agent is working and stays open afterwards.
+    - **Hidden:** only the summary line and errors are shown, also while the agent is working.
+
+    A summary line you open or close yourself stays the way you left it, whatever this setting says.
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
@@ -129,6 +135,23 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
 
 ## Chat Workspace & Slash Commands
+
+### Reading a turn
+
+Only what was written to be read sits in a bubble: your message on the right, the agent's reply on the left. Everything the agent did to get there (tool calls, their results, reasoning, status updates) is shown between the bubbles as small gray lines with no box around them.
+
+- **One line per event.** A tool line shows a state mark (a spinner while it runs, `✓` when done, `✕` in red when it failed), the tool's name, a short summary of what it was called with, and how long it took. A tool call and its result are one line. Reasoning is in italics. If the agent writes some text, uses tools and writes again, you see bubble, gray lines, bubble, in that order.
+- **While the agent is working,** lines appear as they happen. The list grows to about 380 pixels (roughly four inches) and then becomes a rolling window that keeps the newest lines in view, with older ones fading out at its top. Scroll back inside the window to read earlier lines; it stops following until you scroll back to its end. One status line at the bottom says what the agent is doing right now and how long the turn has been going. Click it to hide or show the lines.
+- **When the turn ends,** the lines fold into one summary line, for example **Worked for 2m 13s · 5 tool calls**. A stopped turn reads **Stopped after …**, a failed one **Failed after …**. Click the summary line to list the lines again, and click it once more to fold them.
+- **Errors stay visible.** A failed tool call, or the reason a turn failed, stays on screen in red under the summary line even when everything else is folded.
+- **Details on demand.** Click a tool line to see its arguments and its result underneath, in plain monospace text with its own scroll bar; click again to close. Long reasoning opens the same way.
+- **Anything that needs your answer is a card,** never a gray line: an approval request appears as the amber card above the message box.
+- **The same after a reload.** A turn looks the same while it streams, after it has finished, after **Refresh**, and after restarting Iris. Durations of a reloaded turn come from the times the gateway stored, so they can differ from the live figure by a second or so. While a tool is running Iris shows the gateway's short preview of it; the full arguments and result are available once the turn has been stored.
+- **Your choice wins.** Open or fold a summary line and it stays that way. **Settings → Appearance → Activity detail** sets what happens when you have not chosen: Compact, Expanded or Hidden.
+
+Mid-turn steering messages appear as your own bubbles, labelled **You · steer**, at the point in the turn where you sent them.
+
+### Controls
 
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.

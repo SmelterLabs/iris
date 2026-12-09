@@ -4,6 +4,8 @@ export type OrderDirection = 'asc' | 'desc';
 export type SessionDensity = 'compact' | 'comfortable';
 /** Width of the chat column inside the chat area (see `chatWidth.ts`). */
 export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
+/** How much agent activity the chat transcript lists (see `transcript.ts`). */
+export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
 
 export interface HostConfig {
@@ -47,6 +49,8 @@ export interface UiPreferences {
   favoriteModels?: FavoriteModel[];
   /** Chat column width; missing in config files written before the setting existed. */
   chatWidth?: ChatWidthMode;
+  /** Activity detail in the transcript; missing in config files written before the setting existed. */
+  activityDetail?: ActivityDetailMode;
   /** Sidebar width in pixels; clamped by the UI when read and when shown. */
   sidebarWidth?: number;
   /** Whether the sidebar is hidden. */
@@ -381,14 +385,15 @@ export interface RunApprovalRequest {
 /**
  * One entry of a live run's ordered timeline. Text, reasoning and tool activity are
  * recorded in arrival order so a turn can be rendered as one continuous flow.
- * A `tool` part refers to the entry of `toolCalls` with the same id.
+ * A `tool` part refers to the entry of `toolCalls` with the same id. `at` is the local
+ * time in milliseconds the part began; a text part also records when it last grew.
  */
 export type RunPart =
-  | { kind: 'text'; id: string; text: string }
-  | { kind: 'reasoning'; id: string; text: string }
-  | { kind: 'note'; id: string; text: string }
-  | { kind: 'steer'; id: string; text: string }
-  | { kind: 'tool'; id: string };
+  | { kind: 'text'; id: string; text: string; at?: number; endAt?: number }
+  | { kind: 'reasoning'; id: string; text: string; at?: number }
+  | { kind: 'note'; id: string; text: string; at?: number }
+  | { kind: 'steer'; id: string; text: string; at?: number }
+  | { kind: 'tool'; id: string; at?: number };
 
 export type ActiveRunStatus =
   | 'queued'
@@ -424,6 +429,8 @@ export interface ActiveRunState {
   reconnectAttempts: number;
   startedAt: number;
   updatedAt: number;
+  /** Local time in milliseconds the run reached a terminal status; null while it runs. */
+  endedAt?: number | null;
   timing: RunTiming;
 }
 
