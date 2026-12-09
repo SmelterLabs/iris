@@ -6,6 +6,7 @@
     computePopoverPlacement,
     isActiveModel,
     isFavorite,
+    providerModels,
     resolveFavorites,
     resolvePickerSelection,
     type ModelPickerSelection,
@@ -13,8 +14,16 @@
     type PopoverPlacement,
     type PopoverSide,
   } from '../modelPicker';
+  import {
+    describeProvider,
+    labelModelIds,
+    labelModels,
+    modelAccessibleName,
+  } from '../modelDisplay';
   import { matchesShortcut } from '../shortcuts';
   import type { FavoriteModel, ModelOptionsResponse } from '../types';
+  import LabIcon from './LabIcon.svelte';
+  import ModelLabel from './ModelLabel.svelte';
 
   /**
    * The popover half of the shared model picker. Surfaces do not use it directly: they
@@ -99,6 +108,13 @@
   const searching = $derived(search.trim().length > 0);
   const groups = $derived(buildProviderGroups(options, search, expanded, active));
   const resolvedFavorites = $derived(resolveFavorites(favorites, options));
+  // Favorites mix providers, so the same model can be listed twice; the labels tell them apart.
+  const favoriteLabels = $derived(labelModels(resolvedFavorites));
+  const activeProviderName = $derived(
+    active.provider
+      ? (options?.providers.find((p) => p.slug === active.provider)?.name ?? active.provider)
+      : null,
+  );
 
   /** Keep the popover inside the window: beside the trigger, flipped and clamped as needed. */
   function reposition() {
@@ -203,6 +219,7 @@
 </script>
 
 {#snippet star(provider: string, model: string, starred: boolean)}
+  {@const starName = modelAccessibleName(model, { provider })}
   <button
     type="button"
     class="iris-wash-hover shrink-0 rounded px-1.5 py-1 text-xs leading-none iris-focus-ring focus:outline-none {starred
@@ -211,8 +228,8 @@
     style={starred ? 'color: var(--warn);' : ''}
     aria-pressed={starred}
     aria-label={starred
-      ? `Remove ${model} (${provider}) from favorites`
-      : `Add ${model} (${provider}) to favorites`}
+      ? `Remove ${starName} (${provider}) from favorites`
+      : `Add ${starName} (${provider}) to favorites`}
     title={starred ? 'Remove from favorites' : 'Add to favorites'}
     onclick={() => onToggleFavorite({ provider, model })}
   >
@@ -239,15 +256,20 @@
     <div class="iris-hairline-b flex shrink-0 items-center justify-between gap-2 px-3 py-2">
       <div class="min-w-0">
         <h3 class="text-xs font-semibold iris-ink">{title}</h3>
-        <p class="truncate text-[11px] iris-dim">
-          <span class="capitalize">{activeLabel}</span>:
+        <p class="flex min-w-0 items-center gap-1 text-[11px] iris-dim" data-picker-current>
+          <span class="shrink-0 capitalize">{activeLabel}:</span>
           {#if noSelection}
-            <span class="iris-text">{defaultOption?.label}</span>
+            <span class="truncate iris-text">{defaultOption?.label}</span>
+          {:else if active.model}
+            <ModelLabel
+              model={active.model}
+              provider={active.provider}
+              providerName={activeProviderName}
+              size="dense"
+              class="iris-text"
+            />
           {:else}
-            <span class="font-mono iris-text">{active.model ?? 'default'}</span>
-            {#if active.provider}
-              <span class="iris-dim">({active.provider})</span>
-            {/if}
+            <span class="truncate iris-text">default</span>
           {/if}
         </p>
         {#if sourceNote}
@@ -331,8 +353,16 @@
               onclick={() => pick()}
             >
               <span class="min-w-0">
-                <span class="block truncate text-[11px] font-medium {noSelection ? 'iris-ink' : 'iris-text'}">
-                  {defaultOption.label}
+                <span class="flex min-w-0 items-center gap-1.5 text-[11px] font-medium {noSelection ? 'iris-ink' : 'iris-text'}">
+                  <span class="truncate">{defaultOption.label}</span>
+                  {#if defaultOption.model}
+                    <ModelLabel
+                      model={defaultOption.model}
+                      provider={defaultOption.provider ?? null}
+                      size="dense"
+                      class="font-normal iris-dim"
+                    />
+                  {/if}
                 </span>
                 {#if defaultOption.hint}
                   <span class="block truncate text-[10px] iris-dim">{defaultOption.hint}</span>
@@ -355,7 +385,7 @@
           <p class="px-1.5 py-1 text-[11px] iris-dim">Star a model to pin it here.</p>
         {:else}
           <div class="space-y-0.5">
-            {#each resolvedFavorites as fav (fav.provider + ':' + fav.model)}
+            {#each resolvedFavorites as fav, favIdx (fav.provider + ':' + fav.model)}
               {@const favActive = fav.available && isActiveModel(active, fav.provider, fav.model)}
               <div
                 class="flex items-center {favActive
@@ -371,21 +401,20 @@
                   class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:cursor-not-allowed {fav.available
                     ? 'disabled:opacity-50'
                     : ''}"
-                  title={fav.available ? `${fav.model} (${fav.providerName})` : 'No longer offered by the gateway'}
+                  title={fav.available ? undefined : 'No longer offered by the gateway'}
                   onclick={() => pick(fav.provider, fav.model)}
                 >
-                  <span class="flex min-w-0 items-baseline gap-1.5">
-                    <span
-                      class="truncate font-mono text-[11px] {favActive
-                        ? 'iris-ink'
-                        : fav.available
-                          ? 'iris-text'
-                          : 'iris-dim line-through'}"
-                    >
-                      {fav.model}
-                    </span>
-                    <span class="shrink-0 text-[10px] iris-dim">{fav.providerName}</span>
-                  </span>
+                  <ModelLabel
+                    model={fav.model}
+                    provider={fav.provider}
+                    providerName={fav.providerName}
+                    tag={favoriteLabels[favIdx]?.tag ?? null}
+                    class="text-[11.5px] {favActive
+                      ? 'iris-ink'
+                      : fav.available
+                        ? 'iris-text'
+                        : 'iris-dim line-through'}"
+                  />
                   {#if !fav.available}
                     <span class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim">
                       unavailable
@@ -422,6 +451,7 @@
         <div class="space-y-0.5">
           {#each groups as group, groupIdx (group.provider.slug)}
             {@const listId = `iris-model-group-${groupIdx}`}
+            {@const brand = describeProvider(group.provider.slug, providerModels(group.provider))}
             <div>
               <button
                 type="button"
@@ -437,6 +467,11 @@
                   <span class="w-3 shrink-0 text-center text-[10px] iris-dim" aria-hidden="true">
                     {group.expanded ? '▾' : '▸'}
                   </span>
+                  <LabIcon
+                    icon={brand.icon}
+                    label={brand.iconLabel}
+                    class="text-[11px] {group.connected ? 'iris-ink' : 'iris-muted'}"
+                  />
                   <span class="truncate text-[11px] font-semibold {group.connected ? 'iris-ink' : 'iris-muted'}">
                     {group.provider.name}
                   </span>
@@ -478,6 +513,8 @@
               </button>
 
               {#if group.expanded}
+                <!-- Labelled over the provider's whole list, so a search never changes a name. -->
+                {@const rowLabels = labelModelIds(providerModels(group.provider), group.provider.slug)}
                 <div
                   id={listId}
                   class="mb-1 ml-3 space-y-0.5 pl-1.5"
@@ -500,7 +537,13 @@
                         class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:opacity-50"
                         onclick={() => pick(group.provider.slug, modelId)}
                       >
-                        <span class="truncate font-mono text-[11px]">{modelId}</span>
+                        <ModelLabel
+                          model={modelId}
+                          provider={group.provider.slug}
+                          providerName={group.provider.name}
+                          tag={rowLabels.get(modelId)?.tag ?? null}
+                          class="text-[11.5px]"
+                        />
                         {#if isActive}
                           <span class="shrink-0 text-[10px] iris-accent-ink">{activeLabel}</span>
                         {/if}

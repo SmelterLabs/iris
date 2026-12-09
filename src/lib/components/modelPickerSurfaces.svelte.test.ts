@@ -124,7 +124,9 @@ function press(key: string, target: EventTarget = document.activeElement ?? docu
 
 /** Model ids currently listed as rows, in order (favorites first, then provider groups). */
 function modelRows(panel: HTMLElement): string[] {
-  return [...panel.querySelectorAll('button[data-nav]:not([aria-expanded]) .font-mono')].map((el) => el.textContent!.trim());
+  return [
+    ...panel.querySelectorAll('button[data-nav]:not([aria-expanded]):not([data-picker-default]) [data-model-id]'),
+  ].map((el) => el.getAttribute('data-model-id')!);
 }
 
 beforeEach(() => {
@@ -161,7 +163,7 @@ describe('shared model picker', () => {
 
   it('shows the current choice on its trigger and stays closed until clicked', () => {
     renderPicker({ currentModel: 'beta-two', currentProvider: 'provider-beta' });
-    expect(trigger().textContent).toContain('beta-two');
+    expect(trigger().textContent).toContain('Beta Two');
     expect(trigger().textContent).toContain('Provider Beta');
     expect(trigger().getAttribute('aria-expanded')).toBe('false');
     expect(popover()).toBeNull();
@@ -218,7 +220,7 @@ describe('shared model picker', () => {
     const panel = await openPicker();
     buttonByText(panel, 'Provider Beta').click();
     flushSync();
-    buttonByText(panel, 'beta-two').click();
+    buttonByText(panel, 'Beta Two').click();
     await settle();
     expect(props.onSelect).toHaveBeenCalledWith({
       provider: 'provider-beta',
@@ -269,17 +271,17 @@ describe('shared model picker', () => {
     const props = renderPicker({ favorites: [{ provider: 'provider-beta', model: 'beta-two' }] });
     const panel = await openPicker();
     const favorites = panel.querySelector<HTMLElement>('section[aria-label="Favorites"]')!;
-    expect(favorites.textContent).toContain('beta-two');
+    expect(favorites.textContent).toContain('Beta Two');
 
     buttonByText(panel, 'Provider Alpha').click();
     flushSync();
-    panel.querySelector<HTMLElement>('[aria-label="Add alpha-small (provider-alpha) to favorites"]')!.click();
+    panel.querySelector<HTMLElement>('[aria-label="Add Alpha Small (provider-alpha) to favorites"]')!.click();
     expect(props.onToggleFavorite).toHaveBeenCalledWith({ provider: 'provider-alpha', model: 'alpha-small' });
 
     // The surface owns the list; the picker shows whatever it is given next.
     props.favorites = toggleFavorite(props.favorites, { provider: 'provider-alpha', model: 'alpha-small' });
     flushSync();
-    expect(favorites.textContent).toContain('alpha-small');
+    expect(favorites.textContent).toContain('Alpha Small');
   });
 
   it('says so while the model list is loading', async () => {
@@ -345,7 +347,7 @@ describe('new-session dialog', () => {
     expect(document.querySelectorAll('select').length).toBe(2);
     expect(trigger().id).toBe('iris-new-model');
     expect(document.querySelector('label[for="iris-new-model"]')).not.toBeNull();
-    expect(trigger().textContent).toContain('Agent default (alpha-large)');
+    expect(trigger().textContent).toMatch(/Agent default\s+Alpha Large/);
   });
 
   it("lists the chosen agent's models and starts the session on the picked one", async () => {
@@ -357,9 +359,9 @@ describe('new-session dialog', () => {
     expect(panel.textContent).toContain('Models offered by Alpha on Local Host');
     buttonByText(panel, 'Provider Alpha').click();
     flushSync();
-    buttonByText(panel, 'alpha-small').click();
+    buttonByText(panel, 'Alpha Small').click();
     await settle();
-    expect(trigger().textContent).toContain('alpha-small');
+    expect(trigger().textContent).toContain('Alpha Small');
 
     submit();
     await settle();
@@ -372,12 +374,12 @@ describe('new-session dialog', () => {
   it('sends no model after the agent default row is picked', async () => {
     const props = renderDialog({ defaultModel: { provider: 'provider-alpha', model: 'alpha-small' } });
     await settle();
-    expect(trigger().textContent).toContain('alpha-small');
+    expect(trigger().textContent).toContain('Alpha Small');
 
     const panel = await openPicker();
     panel.querySelector<HTMLElement>('[data-picker-default]')!.click();
     await settle();
-    expect(trigger().textContent).toContain('Agent default (alpha-large)');
+    expect(trigger().textContent).toMatch(/Agent default\s+Alpha Large/);
 
     submit();
     await settle();
@@ -394,7 +396,7 @@ describe('new-session dialog', () => {
     agentSelect.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
     expect(getModelOptions).toHaveBeenLastCalledWith('agent-beta');
-    expect(trigger().textContent).toContain('Agent default (beta-one)');
+    expect(trigger().textContent).toMatch(/Agent default\s+Beta One/);
 
     const panel = await openPicker();
     expect(panel.textContent).toContain('Models offered by Beta on Remote Host');
@@ -425,10 +427,10 @@ describe('new-session dialog', () => {
     const panel = await openPicker();
     buttonByText(panel, 'Provider Beta').click();
     flushSync();
-    panel.querySelector<HTMLElement>('[aria-label="Add beta-two (provider-beta) to favorites"]')!.click();
+    panel.querySelector<HTMLElement>('[aria-label="Add Beta Two (provider-beta) to favorites"]')!.click();
     await settle();
     expect(props.onToggleFavoriteModel).toHaveBeenCalledWith({ provider: 'provider-beta', model: 'beta-two' });
-    expect(panel.querySelector('section[aria-label="Favorites"]')!.textContent).toContain('beta-two');
+    expect(panel.querySelector('section[aria-label="Favorites"]')!.textContent).toContain('Beta Two');
   });
 
   it('keeps the dialog open when Escape closes the picker', async () => {
@@ -495,12 +497,12 @@ describe('new session defaults settings section', () => {
     expect(panel.textContent).toContain('Models offered by Alpha on Local Host');
     buttonByText(panel, 'Provider Beta').click();
     flushSync();
-    buttonByText(panel, 'beta-two').click();
+    buttonByText(panel, 'Beta Two').click();
     await settle();
     expect(props.onUiChange).toHaveBeenCalledWith({
       newSessionDefaults: { ...NO_DEFAULTS, model: { provider: 'provider-beta', model: 'beta-two' } },
     });
-    expect(trigger().textContent).toContain('beta-two');
+    expect(trigger().textContent).toContain('Beta Two');
   });
 
   it("clears the default through the agent's own default row", async () => {
@@ -508,7 +510,7 @@ describe('new session defaults settings section', () => {
       defaults: { ...NO_DEFAULTS, model: { provider: 'provider-alpha', model: 'alpha-small' } },
     });
     await settle();
-    expect(trigger().textContent).toContain('alpha-small');
+    expect(trigger().textContent).toContain('Alpha Small');
     const panel = await openPicker();
     panel.querySelector<HTMLElement>('[data-picker-default]')!.click();
     await settle();
@@ -530,7 +532,7 @@ describe('new session defaults settings section', () => {
     const saved = { provider: 'provider-alpha', model: 'alpha-small' };
     const props = renderSection({ defaults: { ...NO_DEFAULTS, agentId: 'agent-gamma', model: saved } });
     await settle();
-    expect(trigger().textContent).toContain('alpha-small');
+    expect(trigger().textContent).toContain('Alpha Small');
     const panel = await openPicker();
     expect(panel.textContent).toContain('Models could not be loaded: Gateway is offline.');
     expect(props.onUiChange).not.toHaveBeenCalled();
@@ -550,13 +552,13 @@ describe('new session defaults settings section', () => {
     const panel = await openPicker();
     buttonByText(panel, 'Provider Alpha').click();
     flushSync();
-    panel.querySelector<HTMLElement>('[aria-label="Add alpha-small (provider-alpha) to favorites"]')!.click();
+    panel.querySelector<HTMLElement>('[aria-label="Add Alpha Small (provider-alpha) to favorites"]')!.click();
     await settle();
     expect(props.onUiChange).toHaveBeenCalledWith({
       favoriteModels: [{ provider: 'provider-alpha', model: 'alpha-small' }],
     });
-    expect(document.querySelector('section[aria-label="Favorite models"]')!.textContent).toContain('alpha-small');
-    expect(panel.querySelector('section[aria-label="Favorites"]')!.textContent).toContain('alpha-small');
+    expect(document.querySelector('section[aria-label="Favorite models"]')!.textContent).toContain('Alpha Small');
+    expect(panel.querySelector('section[aria-label="Favorites"]')!.textContent).toContain('Alpha Small');
   });
 });
 
@@ -605,17 +607,17 @@ describe('favorites shared between surfaces', () => {
     const settingsPanel = await openPicker(sectionTarget);
     buttonByText(settingsPanel, 'Provider Beta').click();
     flushSync();
-    settingsPanel.querySelector<HTMLElement>('[aria-label="Add beta-one (provider-beta) to favorites"]')!.click();
+    settingsPanel.querySelector<HTMLElement>('[aria-label="Add Beta One (provider-beta) to favorites"]')!.click();
     await settle();
     press('Escape');
     expect(popover()).toBeNull();
 
     const dialogPanel = await openPicker(dialogTarget);
     const favorites = dialogPanel.querySelector<HTMLElement>('section[aria-label="Favorites"]')!;
-    expect(favorites.textContent).toContain('beta-one');
+    expect(favorites.textContent).toContain('Beta One');
 
     // And back: removing the star in the dialog removes it from the settings list.
-    favorites.querySelector<HTMLElement>('[aria-label="Remove beta-one (provider-beta) from favorites"]')!.click();
+    favorites.querySelector<HTMLElement>('[aria-label="Remove Beta One (provider-beta) from favorites"]')!.click();
     await settle();
     expect(shared.favorites).toEqual([]);
     expect(sectionTarget.querySelector('section[aria-label="Favorite models"]')!.textContent).toContain(

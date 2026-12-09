@@ -28,6 +28,9 @@ export const CHECK_FAVORITES: FavoriteModel[] = [
   { provider: 'provider-alpha', model: 'alpha-large' },
   { provider: 'provider-beta', model: 'beta-one' },
   { provider: 'provider-alpha', model: 'alpha-retired' },
+  // The same model through two providers: the list tells them apart.
+  { provider: 'anthropic', model: 'claude-fable-5-2' },
+  { provider: 'openrouter', model: 'anthropic/claude-fable-5.2' },
 ];
 
 /** Defaults that all point at things the roster and the gateway no longer have. */
@@ -60,6 +63,33 @@ export const CHECK_MODEL_OPTIONS: Record<string, ModelOptionsResponse> = {
         isUserDefined: false,
         authenticated: true,
         models: ['beta-one', 'beta-two'],
+        featuredModels: [],
+      },
+      // Real public model ids, so the page also shows lab logos, readable names, a dated
+      // build next to an undated one, and a model whose lab is not known.
+      {
+        slug: 'anthropic',
+        name: 'Anthropic',
+        isCurrent: false,
+        isUserDefined: false,
+        authenticated: true,
+        models: ['claude-fable-5-2', 'claude-opus-5-5[1m]', 'claude-haiku-4-5', 'claude-haiku-4-5-20251001'],
+        featuredModels: [],
+      },
+      {
+        slug: 'openrouter',
+        name: 'OpenRouter',
+        isCurrent: false,
+        isUserDefined: false,
+        authenticated: true,
+        models: [
+          'anthropic/claude-fable-5.2',
+          'openai/gpt-6.2-sol',
+          'google/gemini-4-neon',
+          'x-ai/grok-4.7',
+          'deepseek/deepseek-v4-pro',
+          'stealth/tinsel-alpha',
+        ],
         featuredModels: [],
       },
     ],
