@@ -3,6 +3,7 @@ pub mod deploy;
 pub mod gateway;
 pub mod provider_auth;
 pub mod secrets;
+pub mod session_seen;
 pub mod switcher;
 pub mod switcher_settings;
 pub mod workspace_settings;
@@ -841,6 +842,8 @@ pub fn run() {
             reload_or_restart_app,
             restart_local_gateway,
             dismiss_deploy_error,
+            session_seen::get_session_seen,
+            session_seen::save_session_seen,
             provider_auth::get_provider_auth,
             provider_auth::refresh_model_options,
             provider_auth::start_provider_login,

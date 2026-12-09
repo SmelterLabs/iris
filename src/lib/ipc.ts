@@ -17,6 +17,7 @@ import type {
   ProjectConfig,
   ProviderAuthSnapshot,
   RunStreamPayload,
+  SeenMarkers,
   SessionListQuery,
   SessionSummary,
   SkillInfo,
@@ -95,6 +96,17 @@ export async function saveNewSessionDefaults(
 ): Promise<NewSessionDefaults> {
   if (!isTauriRuntime()) return defaults;
   return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
+}
+
+/** Seen markers of the unread state, stored beside the config file on this installation. */
+export async function getSessionSeen(): Promise<unknown> {
+  if (!isTauriRuntime()) return {};
+  return invoke<unknown>('get_session_seen');
+}
+
+export async function saveSessionSeen(markers: SeenMarkers): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('save_session_seen', { markers });
 }
 
 export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {

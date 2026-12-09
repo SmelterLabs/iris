@@ -111,15 +111,38 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 - **Grouping**
   - **Updated** (the default): one list by last activity. The most recent run of sessions comes first without a caption, then captions for **Earlier today**, **Yesterday**, **Earlier this week**, **Last week**, **Earlier this month**, and one per earlier month.
   - **Project:** one row per project with its three most recent sessions underneath; **Show all N sessions** lists the rest. Configured projects appear even before they have a session. Sessions without a project are under **Unassigned**, always last.
-  - **Status:** **Working** (running or waiting for approval) above **Done**.
+  - **Status:** **Working** (running or waiting for approval), then **Failed**, **Unread** and **Done**. A group with no sessions is left out.
   - **Agent:** one row per agent, with the same three-session preview.
   - **None:** a plain list.
-- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
+- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first: waiting for approval, working, failed, unread, read, archived), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
 - **Compact rows:** one line per session instead of two.
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all**, **Reset project order** (when you have reordered projects) and **Refresh all hosts**.
 
-**Session rows.** The first line has a status dot, the title and the time since the last activity. The dot is amber when the session waits for your approval, pulses in the accent color while it runs, is red after an error, and otherwise carries the agent's color. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model; hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model; hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+
+**Status symbols.** The symbol in front of a title says what the session is doing. Its color belongs to the state, never to the agent; the agent keeps its own color on the second line. Hover a row to read the state in words.
+
+| Symbol | Meaning |
+|---|---|
+| Amber diamond, blinking | **Waiting for approval.** The agent needs your answer before it continues. The only symbol that blinks. |
+| Red X | **Failed** or **Connection lost.** The run ended with an error, or its connection to the gateway dropped. The tooltip says which. |
+| Dim blue dashed ring, slowly turning | **Queued.** Sent, not started yet. |
+| Blue brain, pulsing | **Thinking.** |
+| Blue wrench, cranking | **Using a tool.** The tooltip names the tool when it is known, for example **Using terminal**. |
+| Blue pencil drawing a line | **Writing** the reply. |
+| Green speech bubble, with the title in bold | **Unread.** There is something new you have not looked at. |
+| No symbol | **Read.** Nothing new and nothing running. |
+| Archive box | **Archived.** |
+
+When more than one applies, the one higher in the table is shown. While a session is thinking, using a tool or writing, a soft band of light also moves back and forth across its title. With the system setting for reduced motion switched on, every symbol holds still and the band is off; the shapes and colors alone still tell the states apart. The thinking, tool and writing symbols follow a reply that this Iris window is receiving. A session that is busy somewhere else (started from another client, or by a schedule) shows **Thinking** until it is done.
+
+**Unread sessions.** A session becomes unread when new messages arrive in it while you are not looking at it: it finished in the background, it finished while Iris was not the focused window, or something was added to it from another client. Opening the session marks it read. A session that finishes while it is open in the focused Iris window never becomes unread; if Iris was in the background at that moment, the session is unread until you come back to it. A session that is still working is never shown as unread.
+
+- Unread is kept **per installation**, on this computer. It is not stored on the gateway and does not follow you to Iris on another computer.
+- The first time Iris sees a session (the first launch, a newly added host or agent) the session counts as read, so an existing history does not light up.
+- Renaming, pinning or archiving a session does not make it unread.
+- Other clients' activity shows up when the session list is refreshed (`Ctrl+R`, or **Refresh all hosts** in the view menu).
 
 **Collapsing.** Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it; a small arrow appears on hover. Collapsed groups are remembered separately for each grouping and stay collapsed after a restart.
 
