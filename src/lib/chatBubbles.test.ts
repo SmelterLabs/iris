@@ -121,11 +121,10 @@ describe('agent bubble width', () => {
     expect(assistantBubbleWidth({ text: 'A long paragraph. '.repeat(60) })).toBe('fit');
   });
 
-  it('gives code, tables, images and expandable sections the full allowed width', () => {
+  it('gives code, tables and images the full allowed width', () => {
     expect(assistantBubbleWidth({ text: '```ts\nconst a = 1;\n```' })).toBe('wide');
     expect(assistantBubbleWidth({ text: '|a|b|\n|-|-|\n|1|2|' })).toBe('wide');
     expect(assistantBubbleWidth({ text: 'Done.', hasImages: true })).toBe('wide');
-    expect(assistantBubbleWidth({ text: 'Done.', hasExpandable: true })).toBe('wide');
   });
 
   it('keeps one width for a streaming reply, whatever has arrived so far', () => {

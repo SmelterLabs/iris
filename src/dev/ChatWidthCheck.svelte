@@ -188,11 +188,17 @@
     (window as unknown as { __chatWidthCheck?: CheckRow[] }).__chatWidthCheck = result;
   }
 
+  /** The reply bubble of the turn that is streaming: the last reply in the transcript. */
+  function streamingBubble(): HTMLElement | null {
+    const replies = rowEl?.querySelectorAll<HTMLElement>('.iris-chat-column [data-block="reply"]');
+    return replies && replies.length > 0 ? replies[replies.length - 1] : null;
+  }
+
   /** Position and width of every bubble except the streaming one, to detect reflow. */
   function settledBubbles(): string {
     const column = rowEl?.querySelector<HTMLElement>('.iris-chat-column');
     return Array.from(column?.querySelectorAll<HTMLElement>('.iris-bubble') ?? [])
-      .filter((el) => !el.classList.contains('iris-card-streaming'))
+      .filter((el) => el !== streamingBubble())
       .map((el) => `${el.offsetTop}:${el.offsetWidth}`)
       .join(' ');
   }
@@ -211,12 +217,17 @@
       status: 'running',
     };
     await settle();
-    const streamingCard = () => rowEl?.querySelector<HTMLElement>('.iris-card-streaming');
-    const widths = new Set<number>([Math.round(streamingCard()?.offsetWidth ?? 0)]);
-    const settled = new Set<string>([settledBubbles()]);
+    const streamingCard = streamingBubble;
+    const widths = new Set<number>();
+    const settled = new Set<string>();
     for (const word of STREAM_REPLY.split(/(?<=\s)/)) {
       if (!run) break;
-      run = { ...run, content: run.content + word };
+      const content: string = run.content + word;
+      run = {
+        ...run,
+        content,
+        parts: [{ kind: 'text', id: 'text-0', text: content, at: run.startedAt }],
+      };
       await new Promise((resolve) => setTimeout(resolve, STREAM_WORD_DELAY));
       await settle();
       widths.add(Math.round(streamingCard()?.offsetWidth ?? 0));

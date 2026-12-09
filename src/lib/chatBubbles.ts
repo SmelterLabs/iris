@@ -77,8 +77,6 @@ export interface AssistantBubbleInput {
   text?: string | null;
   /** The reply is still streaming, or waiting to start. */
   streaming?: boolean;
-  /** The bubble holds expandable sections (reasoning, tool calls) that open in place. */
-  hasExpandable?: boolean;
   /** The bubble holds images. */
   hasImages?: boolean;
 }
@@ -86,11 +84,11 @@ export interface AssistantBubbleInput {
 /**
  * Width behaviour of an agent bubble.
  *
- * A streaming bubble is always `wide`, so it has one width from the first token to the
- * last and never grows sideways while text arrives. A finished reply shrinks to fit only
+ * A reply in a turn that is still running is always `wide`, so it has one width from the
+ * first token to the last and never grows sideways while text arrives. A finished reply shrinks to fit only
  * when it is plain text; a long one still reaches the full allowed width by itself.
  */
 export function assistantBubbleWidth(input: AssistantBubbleInput): BubbleWidth {
-  if (input.streaming || input.hasExpandable || input.hasImages) return 'wide';
+  if (input.streaming || input.hasImages) return 'wide';
   return hasWideContent(input.text) ? 'wide' : 'fit';
 }
