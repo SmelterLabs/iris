@@ -114,11 +114,11 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 
 - **What it starts with:** the agent, project folder and model from **Settings → New session defaults**. Without saved defaults it starts on the agent of the session you have open (otherwise the first agent), in that session's project folder when it stays on the same agent, otherwise in the agent's default folder. If none of these gives a folder, the session starts with **No folder**.
 - **From a project or agent group:** the **+** on a project group, an agent group, or `/new` inside a chat opens the same blank chat with that project or agent already filled in.
-- **Agent, folder and model sit in one row under the composer**, next to **+ Attach**. Each is a button showing the current choice; click it (or press `Tab` from the composer, then `Enter`) to change it.
+- **Agent, folder and model sit in one row under the composer**, next to the **+** (Attach) button. Each is a button showing the current choice; click it (or press `Tab` from the composer, then `Enter`) to change it.
   - **Agent:** lists every agent under its host. Choosing another agent moves the session there. A folder you did not choose yourself follows the new agent's default folder; a folder you chose stays.
   - **Project folder:** shows the project or folder name, or **No folder**. The chooser lists **Agent default** (or **No folder** when the agent has no default folder), your configured projects, **Recent folders** (folders of your latest sessions on that host that are not a project), and **Another folder** with the same **Choose folder** control as everywhere else: the system folder dialog for a host on this computer, the folder browser for a host on another computer, and **Enter path manually**. A folder you browse to is checked first and is only used when it exists.
   - **Model:** the model picker described under **One model picker everywhere**. In a new session its first row is **Agent default**.
-- **Keyboard:** `Tab` from the composer reaches **+ Attach**, then agent, folder and model. In an open chooser `↑`/`↓` or `Tab` move between rows, `Enter` picks the focused row, and `Esc` closes the chooser. After a pick the cursor returns to the composer.
+- **Keyboard:** `Tab` from the composer reaches the **+** (Attach) button, then agent, folder and model. In an open chooser `↑`/`↓` or `Tab` move between rows, `Enter` picks the focused row, and `Esc` closes the chooser. After a pick the cursor returns to the composer.
 - **Until the first message, everything can be changed.** Sending the first message creates the session on the gateway with the agent, folder and model shown.
 - **After the first message, agent and folder are fixed.** A gateway keeps a session with the agent it was created on and has no way to move it to another folder, so both are then shown as plain labels with a small lock on the folder. Rest the pointer on one to read why. To work in another folder or with another agent, start a new session. The model can still be changed at any time.
 - **Title:** a new session is titled from its first message. To name it yourself, type `/title Your title` in the composer or rename it in the sidebar, before or after the first message.
@@ -146,9 +146,9 @@ If a default points at a host, agent or project that has since been removed, or 
 A new session is only kept once it has content. Until you send its first message, a new session exists only in Iris: nothing is created on the gateway.
 
 - **Leaving an empty new session removes it.** If you open a new session, send nothing, and then select another session, start another new session, open Settings or Crons, or close Iris, the session disappears from the sidebar and is not restored at the next launch. There is no prompt and no notice.
-- **What counts as content:** a sent message, text in the composer, or a queued attachment. Text made only of spaces or line breaks does not count. Choosing the model, agent, project folder or a title does not count either.
+- **What counts as content:** a sent message, text in the composer, or an attachment. Text made only of spaces or line breaks does not count. Choosing the model, agent, project folder or a title does not count either.
 - **A draft keeps the session.** A new session with unsent text stays in the sidebar with the text intact, and is still there after a restart. If you delete the text again, the session is empty and is removed when you leave it.
-- **Attachments keep the session while Iris is open.** Queued attachments are not stored on disk, so a new session that holds only attachments is gone after a restart.
+- **Attachments keep the session.** A new session that holds only attachments stays in the sidebar and is still there, with its attachments, after a restart.
 - **Pinned sessions are never removed.** Pinning a new session keeps it, also across restarts.
 - **Until the first message,** a new session shows **0 msgs** and has no **Refresh**, **Fork** or **Archive**. If the first message cannot be sent, the text returns to the composer and nothing is left on the gateway.
 - **Empty sessions from earlier versions** (untitled, no messages, not pinned or archived) are removed once per agent when Iris starts. Iris first loads each session's message history and deletes it only if that history is confirmed empty; if the host cannot be reached, the session is left alone and checked again at the next launch. Only the 100 most recent sessions of each agent are examined.
@@ -257,7 +257,7 @@ Mid-turn steering messages appear as your own bubbles, labelled **You · steer**
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
 - **Inline approvals:** When an agent pauses for tool consent, an amber approval card appears above the composer (and a badge lights up in the header & sidebar) with one-click **Approve Once**, **Allow Session**, **Always Allow**, and **Deny** actions.
 - **`/` palette:** Type `/` in the composer to fuzzy-search that agent's installed skills (`GET /v1/skills`) alongside built-in Iris commands (`/new`, `/model`, `/fork`, `/stop`, `/title <name>`).
-- **Per-session model picker:** The active model's name sits in the composer bar at the bottom of the chat, next to **+ Attach**. Click it (or type `/model`) to open the picker just above the composer. Click a model to switch the session to it; optionally choose a reasoning effort (Off, Low, Med, High) first. **Med** is selected until you choose another level, and the level you chose is the one selected the next time you open the picker for that session, also after a restart. The level is sent together with the model you click, so click a level first and then a model (the current one to change only the level). A new session for which a model was chosen starts on **Med**; one left on **Agent default** gets the level when you first pick a model for it. The picker closes after a pick, on `Esc`, or when you click outside it.
+- **Per-session model picker:** The active model's name sits in the composer bar at the bottom of the chat, next to the **+** (Attach) button. Click it (or type `/model`) to open the picker just above the composer. Click a model to switch the session to it; optionally choose a reasoning effort (Off, Low, Med, High) first. **Med** is selected until you choose another level, and the level you chose is the one selected the next time you open the picker for that session, also after a restart. The level is sent together with the model you click, so click a level first and then a model (the current one to change only the level). A new session for which a model was chosen starts on **Med**; one left on **Agent default** gets the level when you first pick a model for it. The picker closes after a pick, on `Esc`, or when you click outside it.
   - **The choice sticks:** A model you pick for a session stays that session's model until you pick another. Iris remembers it and sends it with every message, so it holds across list refreshes, gateway restarts, account switches, restarts of Iris and forks of the session, and the sidebar, the composer bar and the status bar show the model your next message will use. A session you never picked a model for uses the agent's default. If the provider of your chosen model is no longer signed in, the message fails with the gateway's error instead of quietly going to another model. The choice is stored on this computer (`session-models.json` next to the config file), so another computer running Iris does not see it.
   - **Every provider, collapsed:** All providers your gateway reports are listed, each as a collapsed row showing its name, badges (**connected**, **custom**, **default**, or **not connected**) and model count. Click a row to expand its full model list. Providers that are not connected are listed last. An **active** badge marks the provider that holds the session's current model.
   - **Search:** Type in the search box to see matching models across all providers, with their providers expanded automatically. A search matches the readable name (`fable 5.2`), the model's technical id (`claude-fable-5-2`) and the lab (`anthropic`). Clear the search to return to the collapsed list.
@@ -277,7 +277,45 @@ Mid-turn steering messages appear as your own bubbles, labelled **You · steer**
   - **Provider rows** in the model picker and in **Settings → Models & providers** carry a logo as well: the lab's for a provider that serves one lab, the service's own for a reseller.
   - **Unknown makers:** a model whose lab Iris does not recognize gets a neutral stack icon and a tidied-up version of its id. Iris never guesses a logo.
   - **Screen readers** hear the lab's name before the model name; the lab's name is not shown as text.
-- **Attachments:** Paste screenshots (`Ctrl+V`), drag-and-drop images or text/code files onto the chat window, or click **+ Attach**.
+- **Attachments:** Click the **+** button in the composer bar, paste (`Ctrl+V`), or drop files on the chat. See [Attachments](#attachments) below.
+
+### Attachments
+
+The **+** button at the left of the composer bar (tooltip **Attach**, `Ctrl+U`) opens a menu just above the composer:
+
+| Entry | What it does |
+|---|---|
+| **Upload files** | Opens the system file dialog. Choose one or more files of any kind. |
+| **Upload photos or images** | The same dialog, showing images only. |
+| **Add folder or files from the project** | Opens a search over the session's project folder. Choose files and folders; the agent is pointed at them by path and nothing is copied. |
+| **Paste from clipboard** (`Ctrl+V`) | Attaches copied files or a copied picture. Clipboard text longer than about 3000 characters becomes a text attachment; shorter text goes into the message. |
+| **Take a screenshot** (`Ctrl+Shift+S`) | Lists your screens and open windows. Iris hides itself while the picture is taken and comes back with the screenshot attached. |
+| **Reference an item with @** | Types `@` for you and opens the list of project files. Pick one to insert a reference such as `@file:src/app.ts`. You can also just type `@` in the message. |
+| **Attach a web page** | Asks for the address of a page. The agent's gateway reads the page and gives its text to the agent together with your message. |
+| **Recent files** | The files you attached lately, to attach again with one click. |
+
+- **Keyboard:** `Ctrl+U` opens the menu from anywhere in a session. `↑`/`↓`, `Home` and `End` move, `Enter` chooses, `Esc` closes. The project search uses `↑`/`↓` to move, `Enter` to choose an item and `Ctrl+Enter` to attach what is chosen.
+- **Drag and drop:** drop files anywhere on the chat. A frame shows where they will land. Dropping on the **Projects** heading of the sidebar still starts a new project instead.
+- **Chips:** every attachment appears above the message as a chip with a thumbnail or a file icon, its name and its size. Click a chip to preview it, or the **×** to remove it. Chips stay with the session when you switch to another one and come back.
+- **`@` references after sending:** Iris looks the file up in the session's project folder and tells the agent its full path. In the sent message the reference reads `@src/app.ts`, with the file listed under the message.
+- **Limits:** a message carries up to 20 attachments, of which up to 10 pictures and up to 5 web pages. Large pictures are made smaller automatically so the message fits what the gateway accepts; if they still do not fit, Iris says so before sending. Attaching the same file twice is refused.
+- **Models that cannot see pictures:** when the gateway knows that the session's model does not accept pictures, a note above the chips says so before you send. Hermes then describes the pictures to the model in text.
+- **After sending:** pictures appear in your message as thumbnails (click one to see it larger) and files as small labels (click a text file to read it again). The message looks the same after you reload the session. Pictures you sent from another computer or another app may show as a label instead of a thumbnail.
+
+**How each kind of attachment reaches the agent**
+
+| Attachment | Agent on this computer | Agent on another computer |
+|---|---|---|
+| Pictures | Sent with the message | Sent with the message |
+| Text and code files up to 256 KB | Sent with the message | Sent with the message |
+| Any other file | The agent opens it where it is | Uploaded to that host first; the chip shows the progress. Needs the Iris bridge plugin on that host's gateway |
+| Project files, folders and `@` references | By path | By path. Needs the Iris bridge plugin on that host's gateway; without it these entries are not in the menu |
+| Web pages | Read by the gateway | Read by the gateway |
+
+- **Uploads:** while a file is uploading, its chip shows a progress bar and the message waits. If an upload fails, the chip turns red and says why; choose **Retry** or remove it.
+- **Without the plugin on a remote host:** pictures, text files, pasting, screenshots and drag and drop of those all work. A file of another kind is refused with an explanation. Install `plugins/iris-gateway-bridge` on that host (see its README) to send any file and to browse the project there. Iris notices the plugin the next time you open the menu.
+- **Sessions without a project folder:** the two project entries are shown but disabled, with the reason in their tooltip.
+- **Web pages:** only `http` and `https` addresses, without a user name or password in them. If the gateway cannot read a page, the agent is still given the address and can open it with its own web tools.
 
 ## Text Size
 
@@ -350,6 +388,11 @@ Composer:
 - `Shift+Enter` — Insert a new line
 - `/` as the first character — Open the skill and command palette
 - `Up` / `Down`, `Tab` or `Enter`, `Esc` — In the palette: move the highlight, insert the highlighted item, or close the palette and clear what you typed
+- `Ctrl+U` — Open the attach menu (works anywhere while a session is open)
+- `Up` / `Down`, `Home` / `End`, `Enter`, `Esc` — In the attach menu: move, choose, or close
+- `Ctrl+V` — Attach files or a picture from the clipboard; long text becomes a text attachment
+- `Ctrl+Shift+S` — Take a screenshot and attach it
+- `@` — Open the list of project files to reference one; `Up` / `Down` move, `Tab` or `Enter` inserts, `Esc` closes
 
 Model picker:
 - `Up` / `Down` — Move through the rows

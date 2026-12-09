@@ -1161,6 +1161,55 @@ impl GatewayClient {
         Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
     }
 
+    /// One call against an agent's base URL (profile prefix included), for optional gateway
+    /// extensions that need the error body as well as the status. Returns the HTTP status and the
+    /// JSON body (`Null` when the body is not JSON). The bearer token is attached here and never
+    /// returned.
+    pub(crate) async fn agent_call_raw(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<(u16, Value), GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}{path}");
+        let resp = self
+            .authed_request(&self.http, method, &url, host)?
+            .query(query)
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await?;
+        Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+    }
+
+    /// Send a streamed body to an agent's base URL with `PUT`. The body goes out with chunked
+    /// transfer encoding, so a large file is never held in memory, and there is no overall
+    /// timeout: the caller reports progress and may drop the future to cancel.
+    pub(crate) async fn agent_upload(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: reqwest::Body,
+    ) -> Result<(u16, Value), GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}{path}");
+        let resp = self
+            .authed_request(&self.stream_http, Method::PUT, &url, host)?
+            .query(query)
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .body(body)
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await?;
+        Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+    }
+
     pub async fn set_session_model(
         &self,
         cfg: &IrisConfig,

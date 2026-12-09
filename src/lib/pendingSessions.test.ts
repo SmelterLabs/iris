@@ -48,7 +48,15 @@ const attachment: ChatAttachment = {
   name: 'notes.txt',
   mimeType: 'text/plain',
   size: 5,
-  data: 'hello',
+  source: 'upload',
+  thumbnail: null,
+  localPath: '/workspace/demo-app/notes.txt',
+  hostPath: null,
+  isDir: false,
+  status: 'ready',
+  progress: null,
+  error: null,
+  uploadedFor: null,
 };
 
 function leaveState(over: Partial<LeaveState> = {}): LeaveState {
@@ -545,5 +553,38 @@ describe('cleanup helpers', () => {
       unresolved: [],
     });
     expect(done).toEqual(['agent-alpha', 'agent-beta']);
+  });
+});
+
+describe('attachments of a draft', () => {
+  const a = pending('pending-a');
+  const key = sessionKeyOf(a);
+
+  it('are stored with the draft, without upload state', () => {
+    const uploading: ChatAttachment = { ...attachment, kind: 'file', status: 'uploading', progress: 0.4 };
+    const records = pendingRecordsToPersist([a], {}, { [key]: [uploading] });
+    expect(records).toHaveLength(1);
+    expect(records[0].draft).toBe('');
+    expect(records[0].attachments).toEqual([{ ...uploading, status: 'ready', progress: null }]);
+  });
+
+  it('keep a new session that holds nothing else alive across a restart', () => {
+    const records = pendingRecordsToPersist([a], {}, { [key]: [attachment] });
+    const stored = parseLocalSessionState(JSON.parse(JSON.stringify({ version: 1, pendingSessions: records })));
+    const restored = restorePendingSessions(stored.pendingSessions, agents);
+    expect(restored.pending.map((p) => p.id)).toEqual([a.id]);
+    expect(restored.drafts).toEqual({});
+    expect(restored.attachments[key]).toEqual([attachment]);
+  });
+
+  it('are left out of the record when there are none, and damaged ones are dropped', () => {
+    const [record] = pendingRecordsToPersist([a], { [key]: 'text' });
+    expect('attachments' in record).toBe(false);
+
+    const stored = parseLocalSessionState({
+      version: 1,
+      pendingSessions: [{ ...record, attachments: [{ id: 'x' }, 'nonsense', { ...attachment, id: 'att-2' }] }],
+    });
+    expect(stored.pendingSessions[0].attachments?.map((c) => c.id)).toEqual(['att-2']);
   });
 });

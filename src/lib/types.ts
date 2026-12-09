@@ -201,6 +201,8 @@ export interface PendingSessionRecord {
   pinned: boolean;
   /** Absent when no level was chosen, which reads as the default level (`reasoningEffort.ts`). */
   reasoningEffort?: string;
+  /** Chips of the draft. Files are named by id; their content stays in the staging folder. */
+  attachments?: ChatAttachment[];
   /** The folder follows the agent's default folder (see `PendingSession.folderAuto`). */
   folderAuto?: boolean;
   /** The model was decided by the user (see `PendingSession.modelChosen`). */
@@ -406,14 +408,69 @@ export interface SessionGroup {
   headless?: boolean;
 }
 
-export interface ChatAttachment {
+/** A file Rust has staged for sending. The webview never sees its content. */
+export interface StagedAttachment {
   id: string;
-  kind: 'image' | 'text';
   name: string;
   mimeType: string;
   size: number;
-  /** For images: data:image/... URL; for text files: UTF-8 text content */
-  data: string;
+  /** `image`: shown to the model. `text`: written into the message. `file`: opened by the agent on its host. */
+  kind: 'image' | 'text' | 'file';
+  source: string;
+  /** Where the file is on this computer. */
+  path: string;
+  /** Iris made the file (clipboard, screenshot, pasted text). */
+  owned: boolean;
+  width: number | null;
+  height: number | null;
+  thumbnail: string | null;
+  uploaded: { agentId: string; hostId: string; path: string } | null;
+}
+
+/** What the host of an agent can do with attachments. */
+export interface HostCapabilities {
+  /** The gateway runs on this computer, so files are opened where they are. */
+  local: boolean;
+  reachable: boolean;
+  /** The Iris bridge plugin serves the attachment routes. */
+  bridge: boolean;
+  uploads: boolean;
+  maxUploadBytes: number | null;
+  projectFiles: boolean;
+  visionLookup: boolean;
+}
+
+/** One chip above the composer input. */
+export interface ChatAttachment {
+  /** Id of the staged file, or `path:<host path>` for a project file or folder. */
+  id: string;
+  /** `path`: a file or folder of the project, named by where it is on the agent's host. */
+  kind: 'image' | 'text' | 'file' | 'path' | 'url';
+  name: string;
+  mimeType: string;
+  size: number | null;
+  /** `upload`, `photos`, `project`, `clipboard`, `paste`, `screenshot`, `drop` or `recent`. */
+  source: string;
+  /** Small `data:` picture; images only. */
+  thumbnail: string | null;
+  /** The user's own file on this computer; null for files Iris made and for path references. */
+  localPath: string | null;
+  hostPath: string | null;
+  isDir: boolean;
+  status: 'ready' | 'uploading' | 'error';
+  /** Upload progress from 0 to 1 while uploading. */
+  progress: number | null;
+  error: string | null;
+  /** The agent whose host holds an uploaded copy. */
+  uploadedFor: string | null;
+}
+
+/** A picture of a message that was sent, as Rust reports it. */
+export interface SentImage {
+  /** First 32 hex characters of the SHA-256 of the bytes sent; the gateway names the file after it. */
+  hash: string;
+  name: string;
+  thumbnail: string | null;
 }
 
 export interface PersistedMessage {
@@ -564,6 +621,10 @@ export interface ActiveRunState {
   sessionKey: string;
   userText: string;
   attachments: ChatAttachment[];
+  /** The message text exactly as it was sent, once the gateway accepted it. */
+  sentText?: string | null;
+  /** The message's pictures as they were sent. */
+  sentImages?: SentImage[];
   status: ActiveRunStatus;
   content: string;
   interim: string[];

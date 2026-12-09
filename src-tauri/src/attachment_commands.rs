@@ -1,0 +1,659 @@
+//! Tauri commands for attachments.
+//!
+//! The webview only ever holds an attachment's id, name, size and a small thumbnail. Files are
+//! read, fitted, uploaded and sent from here, so file bytes and the gateway token stay in Rust.
+
+use crate::attachment_host::{self, HostCapabilities};
+use crate::attachment_send::{
+    compose, hash_from_stored_path, load_item, Composed, Item, Payload, SentImage, SentImageCache,
+};
+use crate::attachments::{
+    capture_target, list_capture_targets, read_clipboard, AttachmentKind, AttachmentPreview,
+    AttachmentStore, CaptureTarget, ClipboardContent, StageOutcome, StagedAttachment, UploadedCopy,
+};
+use crate::deploy::is_local_base_url;
+use crate::project_files::{self, ProjectFilesOutcome};
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tokio::task::AbortHandle;
+
+/// Largest pasted or dropped text accepted as an attachment.
+const MAX_STAGED_TEXT_BYTES: usize = 8 * 1024 * 1024;
+/// Time the desktop gets to repaint after Iris hides itself for a capture.
+const HIDE_SETTLE: Duration = Duration::from_millis(350);
+const PROGRESS_EVENT: &str = "iris://attachment-progress";
+
+pub struct AttachmentState {
+    pub store: Arc<AttachmentStore>,
+    pub sent: Arc<SentImageCache>,
+    uploads: Mutex<HashMap<String, AbortHandle>>,
+}
+
+impl AttachmentState {
+    pub fn beside_config(config_path: &Path) -> Self {
+        let store = AttachmentStore::beside_config(config_path);
+        let sent = SentImageCache::new(store.dir());
+        Self {
+            store: Arc::new(store),
+            sent: Arc::new(sent),
+            uploads: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn cancel_upload(&self, id: &str) {
+        if let Ok(mut uploads) = self.uploads.lock() {
+            if let Some(handle) = uploads.remove(id) {
+                handle.abort();
+            }
+        }
+    }
+}
+
+async fn blocking<T, F>(work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())
+}
+
+/// Stage files by path: files picked in the native dialog, dropped on the window, or chosen from
+/// the recent list. The user's files stay where they are.
+#[tauri::command]
+pub async fn attachments_stage_paths(
+    attachments: State<'_, AttachmentState>,
+    paths: Vec<String>,
+    source: String,
+) -> Result<StageOutcome, String> {
+    let store = Arc::clone(&attachments.store);
+    blocking(move || store.stage_paths(&paths, &source)).await
+}
+
+/// Stage text (a long paste) as a text attachment.
+#[tauri::command]
+pub async fn attachments_stage_text(
+    attachments: State<'_, AttachmentState>,
+    name: String,
+    text: String,
+    source: String,
+) -> Result<StagedAttachment, String> {
+    if text.len() > MAX_STAGED_TEXT_BYTES {
+        return Err("The text is too large to attach. Save it as a file and attach the file.".to_string());
+    }
+    let store = Arc::clone(&attachments.store);
+    blocking(move || store.stage_bytes(&name, text.as_bytes(), &source).map_err(|e| e.message)).await?
+}
+
+#[tauri::command]
+pub async fn attachments_read_clipboard(
+    attachments: State<'_, AttachmentState>,
+    image_name: String,
+) -> Result<ClipboardContent, String> {
+    let store = Arc::clone(&attachments.store);
+    blocking(move || read_clipboard(&store, &image_name)).await?
+}
+
+#[tauri::command]
+pub async fn attachments_capture_targets() -> Result<Vec<CaptureTarget>, String> {
+    blocking(list_capture_targets).await?
+}
+
+/// Capture a screen or window. Iris hides itself first so it is not in the picture, and always
+/// comes back, also when the capture fails.
+#[tauri::command]
+pub async fn attachments_capture(
+    window: WebviewWindow,
+    attachments: State<'_, AttachmentState>,
+    kind: String,
+    id: u32,
+    name: String,
+) -> Result<StagedAttachment, String> {
+    let _ = window.hide();
+    tokio::time::sleep(HIDE_SETTLE).await;
+    let store = Arc::clone(&attachments.store);
+    let captured = blocking(move || {
+        let png = capture_target(&kind, id)?;
+        store.stage_bytes(&name, &png, "screenshot").map_err(|e| e.message)
+    })
+    .await;
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    captured?
+}
+
+#[tauri::command]
+pub async fn attachments_preview(
+    attachments: State<'_, AttachmentState>,
+    id: String,
+) -> Result<AttachmentPreview, String> {
+    let store = Arc::clone(&attachments.store);
+    blocking(move || store.preview(&id)).await?
+}
+
+/// The staged attachments among `ids` that still exist, with their files. Used after a restart
+/// to drop chips whose file has gone.
+#[tauri::command]
+pub async fn attachments_lookup(
+    attachments: State<'_, AttachmentState>,
+    ids: Vec<String>,
+) -> Result<Vec<StagedAttachment>, String> {
+    let store = Arc::clone(&attachments.store);
+    blocking(move || {
+        ids.iter()
+            .filter_map(|id| store.get(id))
+            .filter(|staged| Path::new(&staged.path).is_file())
+            .collect()
+    })
+    .await
+}
+
+/// Remove a chip: stop its upload, remove an uploaded copy from the host and forget it.
+#[tauri::command]
+pub async fn attachments_discard(
+    state: State<'_, AppState>,
+    attachments: State<'_, AttachmentState>,
+    id: String,
+) -> Result<(), String> {
+    attachments.cancel_upload(&id);
+    if let Some(copy) = attachments.store.get(&id).and_then(|staged| staged.uploaded) {
+        let cfg = state.snapshot_config()?;
+        attachment_host::delete_upload(&state.gateway, &cfg, &copy.agent_id, &copy.path).await;
+    }
+    attachments.store.discard(&id);
+    Ok(())
+}
+
+/// Clear staged attachments no saved draft refers to, and old copies of sent pictures.
+#[tauri::command]
+pub async fn attachments_prune(
+    attachments: State<'_, AttachmentState>,
+    keep: Vec<String>,
+) -> Result<(), String> {
+    let store = Arc::clone(&attachments.store);
+    let sent = Arc::clone(&attachments.sent);
+    blocking(move || {
+        let keep: HashSet<String> = keep.into_iter().collect();
+        store.prune(&keep);
+        sent.prune();
+    })
+    .await
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadProgress {
+    id: String,
+    sent: u64,
+    total: u64,
+}
+
+/// Copy a staged file to the agent's host. Progress arrives as `iris://attachment-progress`
+/// events. Resolves with the attachment, now carrying where its copy is.
+#[tauri::command]
+pub async fn attachments_upload(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    attachments: State<'_, AttachmentState>,
+    agent_id: String,
+    id: String,
+) -> Result<StagedAttachment, String> {
+    let cfg = state.snapshot_config()?;
+    let host_id = cfg
+        .host_for_agent(&agent_id)
+        .map(|(_, host)| host.id.clone())
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    let staged = attachments
+        .store
+        .get(&id)
+        .ok_or_else(|| "This attachment is no longer available.".to_string())?;
+    if staged.uploaded.as_ref().is_some_and(|copy| copy.agent_id == agent_id) {
+        return Ok(staged);
+    }
+    attachments.cancel_upload(&id);
+
+    let gateway = Arc::clone(&state.gateway);
+    let (progress_id, total) = (id.clone(), staged.size);
+    let (aid, file) = (agent_id.clone(), staged.clone());
+    let task = tokio::spawn(async move {
+        attachment_host::upload_file(&gateway, &cfg, &aid, &file, move |sent| {
+            let _ = app.emit(PROGRESS_EVENT, UploadProgress { id: progress_id.clone(), sent, total });
+        })
+        .await
+    });
+    if let Ok(mut uploads) = attachments.uploads.lock() {
+        uploads.insert(id.clone(), task.abort_handle());
+    }
+    let outcome = task.await;
+    if let Ok(mut uploads) = attachments.uploads.lock() {
+        uploads.remove(&id);
+    }
+    let path = match outcome {
+        Ok(result) => result?,
+        Err(err) if err.is_cancelled() => return Err("The upload was cancelled.".to_string()),
+        Err(err) => return Err(err.to_string()),
+    };
+    match attachments.store.set_uploaded(&id, UploadedCopy { agent_id: agent_id.clone(), host_id, path: path.clone() }) {
+        Ok(updated) => Ok(updated),
+        Err(err) => {
+            // The chip was removed while the file was on its way: do not leave the copy behind.
+            let cfg = state.snapshot_config()?;
+            attachment_host::delete_upload(&state.gateway, &cfg, &agent_id, &path).await;
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn attachments_cancel_upload(attachments: State<'_, AttachmentState>, id: String) {
+    attachments.cancel_upload(&id);
+}
+
+#[tauri::command]
+pub async fn attachments_capabilities(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<HostCapabilities, String> {
+    let cfg = state.snapshot_config()?;
+    attachment_host::host_capabilities(&state.gateway, &cfg, &agent_id).await
+}
+
+/// Whether the model accepts pictures: `true`, `false`, or `null` when the host cannot tell.
+#[tauri::command]
+pub async fn attachments_model_vision(
+    state: State<'_, AppState>,
+    agent_id: String,
+    provider: String,
+    model: String,
+) -> Result<Option<bool>, String> {
+    let cfg = state.snapshot_config()?;
+    Ok(attachment_host::model_supports_vision(&state.gateway, &cfg, &agent_id, &provider, &model).await)
+}
+
+#[tauri::command]
+pub async fn search_project_files(
+    state: State<'_, AppState>,
+    agent_id: String,
+    root: String,
+    query: String,
+    limit: Option<usize>,
+    show_hidden: Option<bool>,
+) -> Result<ProjectFilesOutcome, String> {
+    let cfg = state.snapshot_config()?;
+    project_files::search_project_files(
+        &state.gateway,
+        &cfg,
+        &agent_id,
+        &root,
+        &query,
+        limit.unwrap_or(200),
+        show_hidden.unwrap_or(false),
+    )
+    .await
+}
+
+// --- Sending ---------------------------------------------------------------------------------
+
+/// One chip of the message being sent, in the order shown.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SendItem {
+    /// A staged attachment, by id.
+    Staged { id: String },
+    /// A file or folder of the project, named by its path on the agent's host.
+    #[serde(rename_all = "camelCase")]
+    Path { name: String, path: String, is_dir: bool },
+    /// A web page, named by its address.
+    Url { url: String },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendTurnRequest {
+    /// The body of `POST /v1/runs` without `input`.
+    pub body: Value,
+    pub text: String,
+    #[serde(default)]
+    pub items: Vec<SendItem>,
+    /// The session's project folder on the agent's host; `@file:` mentions are resolved in it.
+    pub cwd: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendTurnResult {
+    pub run_id: String,
+    pub status: String,
+    /// The message text exactly as sent. The transcript shows the message by reading this the
+    /// same way it reads a stored message.
+    pub input_text: String,
+    pub images: Vec<SentImage>,
+}
+
+fn is_plain_host_path(path: &str) -> bool {
+    let path = path.trim();
+    !path.is_empty() && path.len() <= 4096 && !path.chars().any(|c| c.is_control())
+}
+
+/// Read every chip and build the request input. `on_this_computer` says whether the agent's host
+/// is this computer.
+pub fn prepare_turn(
+    store: &AttachmentStore,
+    text: &str,
+    items: &[SendItem],
+    cwd: Option<&str>,
+    on_this_computer: bool,
+    agent_id: &str,
+) -> Result<(Composed, Vec<StagedAttachment>), String> {
+    let mut loaded: Vec<Item> = Vec::with_capacity(items.len());
+    let mut staged_items: Vec<StagedAttachment> = Vec::new();
+    for item in items {
+        match item {
+            SendItem::Staged { id } => {
+                let staged = store
+                    .get(id)
+                    .ok_or_else(|| "An attachment is no longer available. Remove it and attach it again.".to_string())?;
+                loaded.push(load_item(&staged, on_this_computer, agent_id)?);
+                staged_items.push(staged);
+            }
+            SendItem::Path { name, path, is_dir } => {
+                if !is_plain_host_path(path) {
+                    return Err(format!("\"{name}\" has a path Iris cannot send."));
+                }
+                loaded.push(Item {
+                    name: name.clone(),
+                    payload: Payload::HostPath { path: path.trim().to_string(), is_dir: *is_dir },
+                });
+            }
+            SendItem::Url { url } => {
+                loaded.push(Item { name: url.clone(), payload: Payload::Page { url: url.clone() } });
+            }
+        }
+    }
+    Ok((compose(text, loaded, cwd)?, staged_items))
+}
+
+/// Start a run whose message is built here from the typed text and the chips.
+#[tauri::command]
+pub async fn send_turn(
+    state: State<'_, AppState>,
+    attachments: State<'_, AttachmentState>,
+    agent_id: String,
+    request: SendTurnRequest,
+) -> Result<SendTurnResult, String> {
+    let cfg = state.snapshot_config()?;
+    let on_this_computer = cfg
+        .host_for_agent(&agent_id)
+        .map(|(_, host)| is_local_base_url(&host.base_url))
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if !request.body.is_object() {
+        return Err("The run request is not valid.".to_string());
+    }
+
+    let store = Arc::clone(&attachments.store);
+    let SendTurnRequest { mut body, text, items, cwd, idempotency_key } = request;
+    let aid = agent_id.clone();
+    let (composed, staged) = blocking(move || {
+        prepare_turn(&store, &text, &items, cwd.as_deref(), on_this_computer, &aid)
+    })
+    .await??;
+
+    let Composed { input, input_text, images } = composed;
+    body["input"] = input;
+    let answer = state
+        .gateway
+        .start_run(&cfg, &agent_id, &body, idempotency_key.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(body);
+    let run_id = answer
+        .get("run_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "The gateway did not return a run id.".to_string())?
+        .to_string();
+    let status = answer.get("status").and_then(Value::as_str).unwrap_or("started").to_string();
+
+    // The message is on its way: keep a small copy of each picture for the transcript, and let
+    // go of the staged files.
+    let store = Arc::clone(&attachments.store);
+    let sent = Arc::clone(&attachments.sent);
+    let images = blocking(move || {
+        let sent_images: Vec<SentImage> = images
+            .iter()
+            .map(|image| {
+                let hash = image.hash();
+                SentImage { thumbnail: sent.store(&hash, &image.bytes), hash, name: image.name.clone() }
+            })
+            .collect();
+        for item in &staged {
+            // A file Iris made that the agent was pointed at by path must stay readable.
+            let by_path = on_this_computer && item.kind == AttachmentKind::File;
+            store.release(&item.id, by_path);
+        }
+        sent_images
+    })
+    .await?;
+
+    Ok(SendTurnResult { run_id, status, input_text, images })
+}
+
+/// A picture of a stored message, found by the path the gateway recorded for it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredImage {
+    pub path: String,
+    pub hash: Option<String>,
+    pub thumbnail: Option<String>,
+}
+
+pub fn stored_images(cache: &SentImageCache, paths: &[String], on_this_computer: bool) -> Vec<StoredImage> {
+    paths
+        .iter()
+        .map(|path| {
+            let hash = hash_from_stored_path(path);
+            let thumbnail = hash.as_deref().and_then(|hash| {
+                cache.thumbnail(hash).or_else(|| {
+                    on_this_computer.then(|| cache.adopt_from_disk(hash, path)).flatten()
+                })
+            });
+            StoredImage { path: path.clone(), hash, thumbnail }
+        })
+        .collect()
+}
+
+/// Thumbnails for the pictures of stored messages. A picture sent from this Iris is in its local
+/// copy; one recorded by a gateway on this computer is read from the recorded path; anything else
+/// has no thumbnail and the transcript shows a named placeholder.
+#[tauri::command]
+pub async fn sent_image_thumbnails(
+    state: State<'_, AppState>,
+    attachments: State<'_, AttachmentState>,
+    agent_id: String,
+    paths: Vec<String>,
+) -> Result<Vec<StoredImage>, String> {
+    let cfg = state.snapshot_config()?;
+    let on_this_computer = cfg
+        .host_for_agent(&agent_id)
+        .map(|(_, host)| is_local_base_url(&host.base_url))
+        .unwrap_or(false);
+    let cache = Arc::clone(&attachments.sent);
+    blocking(move || stored_images(&cache, &paths[..paths.len().min(200)], on_this_computer)).await
+}
+
+/// The larger view of a sent picture, as a `data:` URL.
+#[tauri::command]
+pub async fn sent_image_preview(
+    attachments: State<'_, AttachmentState>,
+    hash: String,
+) -> Result<Option<String>, String> {
+    let cache = Arc::clone(&attachments.sent);
+    blocking(move || cache.preview(&hash)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attachment_send::{DEFAULT_IMAGE_PROMPT, FILES_BLOCK_FOOTER, FILES_BLOCK_HEADER};
+    use tempfile::tempdir;
+
+    fn tiny_png() -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(4, 3, image::Rgba([200, 30, 30, 255]));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn send_items_are_read_from_the_webview_shape() {
+        let items: Vec<SendItem> = serde_json::from_value(serde_json::json!([
+            {"type": "staged", "id": "att-1"},
+            {"type": "path", "name": "app.ts", "path": "/workspace/demo-app/src/app.ts", "isDir": false},
+            {"type": "url", "url": "https://example.test/guide"}
+        ]))
+        .unwrap();
+        assert_eq!(items[0], SendItem::Staged { id: "att-1".to_string() });
+        assert_eq!(
+            items[1],
+            SendItem::Path {
+                name: "app.ts".to_string(),
+                path: "/workspace/demo-app/src/app.ts".to_string(),
+                is_dir: false
+            }
+        );
+        assert_eq!(items[2], SendItem::Url { url: "https://example.test/guide".to_string() });
+        let dir = tempfile::tempdir().unwrap();
+        let (composed, staged) = prepare_turn(
+            &AttachmentStore::new(dir.path().join("attachments")),
+            "Read this",
+            &items[2..],
+            None,
+            false,
+            "agent-alpha",
+        )
+        .unwrap();
+        assert!(composed.input_text.ends_with("- @url:https://example.test/guide
+[End of attached web pages]"));
+        assert!(staged.is_empty());
+    }
+
+    #[test]
+    fn a_turn_is_built_from_chips_in_order() {
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let picture = store.stage_bytes("shot.png", &tiny_png(), "clipboard").unwrap();
+        let notes = store.stage_bytes("notes.txt", b"alpha\nbeta", "upload").unwrap();
+        let items = vec![
+            SendItem::Staged { id: picture.id.clone() },
+            SendItem::Staged { id: notes.id.clone() },
+            SendItem::Path {
+                name: "src".to_string(),
+                path: "/workspace/demo-app/src".to_string(),
+                is_dir: true,
+            },
+        ];
+        let (composed, staged) = prepare_turn(
+            &store,
+            "Review @file:README.md",
+            &items,
+            Some("/workspace/demo-app"),
+            false,
+            "agent-alpha",
+        )
+        .unwrap();
+        assert_eq!(staged.len(), 2);
+        assert_eq!(composed.images.len(), 1);
+        let text = &composed.input_text;
+        assert!(text.starts_with("Review @README.md\n\n--- Attached file: notes.txt ---\nalpha\nbeta\n"), "{text}");
+        assert!(text.contains(FILES_BLOCK_HEADER) && text.ends_with(FILES_BLOCK_FOOTER));
+        assert!(text.contains("- folder \"src\": /workspace/demo-app/src"));
+        assert!(text.contains("- file \"README.md\": /workspace/demo-app/README.md"));
+        let content = composed.input[0]["content"].as_array().unwrap();
+        assert_eq!(content[0]["text"], *text);
+        assert!(content[1]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn a_picture_alone_gets_the_default_question() {
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let picture = store.stage_bytes("shot.png", &tiny_png(), "screenshot").unwrap();
+        let (composed, _) =
+            prepare_turn(&store, "  ", &[SendItem::Staged { id: picture.id }], None, true, "agent-alpha").unwrap();
+        assert_eq!(composed.input_text, DEFAULT_IMAGE_PROMPT);
+    }
+
+    #[test]
+    fn a_turn_is_refused_with_a_reason() {
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let gone = prepare_turn(&store, "hi", &[SendItem::Staged { id: "att-missing".to_string() }], None, true, "agent-alpha");
+        assert!(gone.unwrap_err().contains("no longer available"));
+
+        // A plain file for an agent on another computer must be uploaded first.
+        let archive = store.stage_bytes("data.bin", &[0u8, 159, 146, 150, 0, 1, 2, 3], "upload").unwrap();
+        assert_eq!(archive.kind, AttachmentKind::File);
+        let items = [SendItem::Staged { id: archive.id.clone() }];
+        let waiting = prepare_turn(&store, "hi", &items, None, false, "agent-alpha");
+        assert!(waiting.unwrap_err().contains("has not been uploaded"));
+
+        store
+            .set_uploaded(
+                &archive.id,
+                UploadedCopy {
+                    agent_id: "agent-alpha".to_string(),
+                    host_id: "host-remote".to_string(),
+                    path: "/srv/hermes/attachments/iris_0123456789ab_data.bin".to_string(),
+                },
+            )
+            .unwrap();
+        let (composed, _) = prepare_turn(&store, "hi", &items, None, false, "agent-alpha").unwrap();
+        assert!(composed.input_text.contains("/srv/hermes/attachments/iris_0123456789ab_data.bin"));
+        // The copy belongs to one agent's host; another agent needs its own.
+        assert!(prepare_turn(&store, "hi", &items, None, false, "agent-beta").is_err());
+
+        let odd = [SendItem::Path { name: "x".to_string(), path: "/workspace/a\nb".to_string(), is_dir: false }];
+        assert!(prepare_turn(&store, "hi", &odd, None, true, "agent-alpha").unwrap_err().contains("cannot send"));
+        assert!(prepare_turn(&store, " ", &[], None, true, "agent-alpha").is_err());
+    }
+
+    #[test]
+    fn stored_pictures_are_found_by_the_recorded_name() {
+        let dir = tempdir().unwrap();
+        let cache = SentImageCache::new(&dir.path().join("attachments"));
+        let png = tiny_png();
+        let hash = crate::attachment_send::image_hash(&png);
+        let thumb = cache.store(&hash, &png).expect("stored");
+
+        // Sent from this Iris: found for any host, by the name alone.
+        let remote_path = format!("/srv/hermes/cache/documents/native-inputs/{hash}00/api_{hash}.png");
+        let found = stored_images(&cache, &[remote_path.clone(), "/srv/other/picture.png".to_string()], false);
+        assert_eq!(found[0].hash.as_deref(), Some(hash.as_str()));
+        assert_eq!(found[0].thumbnail.as_deref(), Some(thumb.as_str()));
+        assert_eq!(found[1], StoredImage { path: "/srv/other/picture.png".to_string(), hash: None, thumbnail: None });
+
+        // Recorded by a gateway on this computer but not sent from here: read from the path.
+        let other = {
+            let image = image::RgbaImage::from_pixel(5, 5, image::Rgba([10, 120, 220, 255]));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgba8(image)
+                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        let other_hash = crate::attachment_send::image_hash(&other);
+        let on_disk = dir.path().join(format!("api_{other_hash}.png"));
+        std::fs::write(&on_disk, &other).unwrap();
+        let path = on_disk.display().to_string();
+        assert!(stored_images(&cache, &[path.clone()], false)[0].thumbnail.is_none());
+        assert!(stored_images(&cache, &[path], true)[0].thumbnail.is_some());
+    }
+}
