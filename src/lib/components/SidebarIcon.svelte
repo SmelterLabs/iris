@@ -12,6 +12,7 @@
     grabber: 'M6 4v.01M10 4v.01M6 8v.01M10 8v.01M6 12v.01M10 12v.01',
     archive: 'M2 3.25h12v2.5H2zM3 5.75v7h10v-7M6.5 8.5h3',
     check: 'm3.5 8.5 3 3 6-7',
+    lock: 'M4.5 7.25h7v5.5h-7zM6 7.25V5.5a2 2 0 0 1 4 0v1.75',
   } as const;
 
   export type SidebarIconName = keyof typeof PATHS;
