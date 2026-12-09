@@ -13,6 +13,9 @@ function baseStatus(overrides: Partial<DeployStatus> = {}): DeployStatus {
     runningBuildSha: 'aaaa1111bbbb',
     runningBuildDate: '2026-12-08T00:00:00Z',
     repoHeadSha: 'aaaa1111bbbb',
+    repoHeadVersion: null,
+    commitsBehind: 0,
+    runningExeModifiedSecs: null,
     isDevMode: false,
     repoAvailable: true,
     appStale: false,
@@ -109,12 +112,28 @@ describe('describeDeployBanner', () => {
     expect(model.secondaryAction?.kind).toBe('restart_gateway');
   });
 
-  it('surfaces active run warning from max of backend and frontend counts', () => {
-    const model = describeDeployBanner(
+  it('surfaces active run warning only when relevant to the offered action', () => {
+    // App-only rebuild does not interrupt background gateway runs, so ignore gateway-only activeRuns.
+    const appOnlyWithGatewayRun = describeDeployBanner(
+      baseStatus({ appStale: true, rustStale: true, activeRuns: 1 }),
+      0,
+    );
+    expect(appOnlyWithGatewayRun.activeRunsWarning).toBeNull();
+
+    // App-only rebuild DOES warn when this Iris window has active streaming runs.
+    const appOnlyWithFrontendRuns = describeDeployBanner(
       baseStatus({ appStale: true, rustStale: true, activeRuns: 1 }),
       2,
     );
-    expect(model.activeRunsWarning).toBe('2 runs active');
+    expect(appOnlyWithFrontendRuns.activeRunsWarning).toBe('2 runs active');
+
+    // Gateway restart DOES warn for gateway-side active runs even when Iris itself is idle.
+    const gatewayWithRun = describeDeployBanner(
+      baseStatus({ pluginStale: true, gatewayNeedsRestart: true, activeRuns: 1 }),
+      0,
+    );
+    expect(gatewayWithRun.activeRunsWarning).toBe('1 run active');
+
     expect(formatActiveRunsWarning(1)).toBe('1 run active');
     expect(formatActiveRunsWarning(0)).toBeNull();
   });

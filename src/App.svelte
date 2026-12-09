@@ -4,11 +4,13 @@
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
   import ChatArea from './lib/components/ChatArea.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
+  import ConfirmDialogHost from './lib/components/ConfirmDialogHost.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
+  import StatusBar from './lib/components/StatusBar.svelte';
   import {
     addProject,
     approveRun,
@@ -21,6 +23,7 @@
     getRun,
     getSession,
     getSessionMessages,
+    getSessionMetrics,
     listAllSessions,
     listSkills,
     listenRunEvents,
@@ -44,6 +47,7 @@
     isRunTerminal,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
+  import { parseActivityDetail } from './lib/transcript';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import {
     agentsDoneAfterCleanup,
@@ -67,6 +71,12 @@
   } from './lib/sessionDefaults';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
+  import {
+    mergeSessionMetrics,
+    toSessionMetricsView,
+    type SessionMetricsView,
+  } from './lib/statusBar';
+  import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
   import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
   import {
     SIDEBAR_DEFAULT_WIDTH,
@@ -75,11 +85,13 @@
   } from './lib/sidebarLayout';
   import type {
     ActiveRunState,
+    ActivityDetailMode,
     AgentFetchError,
     AppBootstrap,
     ChatAttachment,
     ChatWidthMode,
     CreateSessionRequest,
+    DeployStatus,
     FavoriteModel,
     GroupByDial,
     HostHealthStatus,
@@ -96,6 +108,7 @@
     SessionStatus,
     SessionSummary,
     SkillInfo,
+    TurnRate,
     UiPreferences,
   } from './lib/types';
 
@@ -112,7 +125,11 @@
   let selectedSessionKey = $state<string | null>(null);
   let hostFilter = $state<string | null>(null);
   let showNewModal = $state(false);
-  let newSessionPreset = $state<{ agentId?: string; projectPath?: string } | null>(null);
+  let newSessionPreset = $state<{
+    agentId?: string;
+    projectPath?: string;
+    projectInferred?: boolean;
+  } | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
 
   let groupBy = $state<GroupByDial>('updated');
@@ -122,9 +139,11 @@
   let projectOrder = $state<string[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
+  let activityDetail = $state<ActivityDetailMode>('compact');
   let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
+  let statusBarVisible = $state(true);
 
   /** The complete `ui` section as it stands now; every save writes all of it. */
   function currentUi(): UiPreferences {
@@ -136,9 +155,11 @@
       projectOrder,
       favoriteModels,
       chatWidth,
+      activityDetail,
       sidebarWidth,
       sidebarCollapsed,
       collapsedGroups,
+      statusBarVisible,
     };
   }
 
@@ -182,6 +203,20 @@
   let lastUsageBySession = $state<Record<string, RunUsage>>({});
   let draftsBySession = $state<Record<string, string>>({});
   let attachmentsBySession = $state<Record<string, ChatAttachment[]>>({});
+
+  // Status bar data. Session figures are fetched on events (a session comes into view, a tool
+  // finishes, a turn ends, the gateway reconnects), never on a timer. The update check is the
+  // one the update banner already runs; the banner reports each answer here.
+  let metricsBySession = $state<Record<string, SessionMetricsView>>({});
+  let lastRateBySession = $state<Record<string, TurnRate>>({});
+  let deployStatus = $state<DeployStatus | null>(null);
+  let deployCheckedAtMs = $state<number | null>(null);
+  let deployRevealRequest = $state(0);
+  const metricsFetchedAt = new Map<string, number>();
+  const metricsInFlight = new Set<string>();
+  const metricsQueued = new Set<string>();
+  /** Least time between two fetches triggered by tool activity in one session. */
+  const METRICS_TOOL_INTERVAL_MS = 5000;
 
   // Per-agent caches for live `/v1/skills` and `/api/model/options`
   let skillsByAgent = $state<Record<string, SkillInfo[]>>({});
@@ -408,7 +443,7 @@
   // What the new-session dialog opens with: the context of the click, then the saved
   // defaults, then the session in view.
   const newSessionPrefill = $derived.by(() => {
-    if (!bootstrap) return { agentId: null, projectPath: null };
+    if (!bootstrap) return { agentId: null, projectPath: null, projectExplicit: false };
     const { hosts, agents, projects } = bootstrap.config;
     return resolveNewSessionPrefill({
       preset: newSessionPreset,
@@ -418,9 +453,58 @@
         ? {
             agentId: selectedSession.agentId,
             projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
+            projectInferred: Boolean(selectedSession.projectInferred),
           }
         : null,
     });
+  });
+
+  // What the status bar shows for the session in view.
+  const selectedRun = $derived(selectedSessionKey ? (activeRuns[selectedSessionKey] ?? null) : null);
+  const selectedRunStreaming = $derived(Boolean(selectedRun && !isRunTerminal(selectedRun.status)));
+  const selectedLiveRate = $derived(
+    selectedRun && selectedRunStreaming ? liveTurnRate(selectedRun.timing) : null,
+  );
+
+  /**
+   * Fetch one session's figures from the gateway bridge plugin. A fetch already under way is
+   * not doubled; a request that arrives meanwhile runs once it finishes, so the figures of a
+   * turn that just ended are never skipped. A failed fetch keeps what is shown: the gateway
+   * may be restarting, and the next event fetches again.
+   */
+  async function refreshSessionMetrics(agentId: string, sessionId: string, minIntervalMs = 0) {
+    const key = `${agentId}:${sessionId}`;
+    if (minIntervalMs > 0 && Date.now() - (metricsFetchedAt.get(key) ?? 0) < minIntervalMs) return;
+    if (metricsInFlight.has(key)) {
+      metricsQueued.add(key);
+      return;
+    }
+    metricsInFlight.add(key);
+    metricsFetchedAt.set(key, Date.now());
+    try {
+      const raw = await getSessionMetrics(agentId, sessionId);
+      const view = toSessionMetricsView(raw, Date.now());
+      metricsBySession = {
+        ...metricsBySession,
+        [key]: mergeSessionMetrics(metricsBySession[key], view),
+      };
+    } catch {
+      // Non-fatal
+    } finally {
+      metricsInFlight.delete(key);
+      if (metricsQueued.delete(key)) void refreshSessionMetrics(agentId, sessionId);
+    }
+  }
+
+  function refreshSelectedSessionMetrics(minIntervalMs = 0) {
+    const current = sessions.find((s) => sessionKey(s) === selectedSessionKey);
+    if (current) void refreshSessionMetrics(current.agentId, current.id, minIntervalMs);
+  }
+
+  // A session coming into view loads its figures once.
+  $effect(() => {
+    if (!selectedSessionKey) return;
+    untrack(() => refreshSelectedSessionMetrics(3000));
   });
 
   const pendingApprovalsCount = $derived(
@@ -527,6 +611,8 @@
       hostHealth = health;
       sessions = sessRes.sessions;
       fetchErrors = sessRes.errors;
+      // Also the path taken after a gateway restart or reconnect.
+      refreshSelectedSessionMetrics();
       if (prevSelected && prevKey && !activeRuns[prevKey]) {
         const nextSelected = sessRes.sessions.find((s) => sessionKey(s) === prevKey);
         if (
@@ -551,6 +637,11 @@
     if (run.usage) {
       lastUsageBySession = { ...lastUsageBySession, [key]: run.usage };
     }
+    const rate = finalTurnRate(run.timing, run.usage?.output_tokens);
+    if (rate) {
+      lastRateBySession = { ...lastRateBySession, [key]: rate };
+    }
+    void refreshSessionMetrics(run.agentId, run.sessionId);
     historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
 
     // Refresh session metadata (updated title, message count, updatedAt)
@@ -629,6 +720,10 @@
     }
   }
 
+  function finishedToolCount(run: ActiveRunState): number {
+    return run.toolCalls.filter((t) => t.status !== 'running').length;
+  }
+
   function handleRunStreamEvent(payload: RunStreamPayload) {
     const key = runIdToSessionKey.get(payload.runId);
     if (!key) return;
@@ -642,6 +737,11 @@
 
     if (!wasWaitingApproval && next.status === 'waiting_for_approval') {
       notifyApprovalNeeded(next);
+    }
+
+    // A finished tool means a model call has completed, so the context size has moved.
+    if (key === selectedSessionKey && finishedToolCount(next) > finishedToolCount(prev)) {
+      void refreshSessionMetrics(next.agentId, next.sessionId, METRICS_TOOL_INTERVAL_MS);
     }
 
     if (!wasTerminal && isRunTerminal(next.status)) {
@@ -676,6 +776,8 @@
     // An agent may now point at another host or profile, so its cached skills and models are stale.
     skillsByAgent = {};
     modelOptionsByAgent = {};
+    metricsBySession = {};
+    metricsFetchedAt.clear();
     void refreshAll();
   }
 
@@ -692,9 +794,11 @@
       projectOrder = data.config.ui.projectOrder ?? [];
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
+      activityDetail = parseActivityDetail(data.config.ui.activityDetail);
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
+      statusBarVisible = data.config.ui.statusBarVisible !== false;
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       await restoreLocalSessionState(data.config);
       window.addEventListener('beforeunload', flushLocalSessionState);
@@ -763,11 +867,13 @@
   /** Apply a change from the Settings view (or a shortcut) at once and persist it. */
   async function handleSettingsChange(patch: Partial<SettingsUiState>) {
     if (patch.chatWidth !== undefined) chatWidth = patch.chatWidth;
+    if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.density !== undefined) density = patch.density;
     if (patch.groupBy !== undefined) groupBy = patch.groupBy;
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
     if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
+    if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     try {
       // Favorites and new-session defaults have their own save paths, which roll back and
       // rethrow on failure so the section that asked can show the error.
@@ -1002,6 +1108,8 @@
     runId: string,
     text: string,
     attachments: ChatAttachment[],
+    /** When the message was sent, so the wait for the first token includes the request. */
+    sentAtMs: number,
   ) {
     const key = sessionKey(target);
     const initial = createInitialRunState({
@@ -1010,6 +1118,7 @@
       sessionId: target.id,
       userText: text,
       attachments,
+      nowMs: sentAtMs,
     });
     runIdToSessionKey.set(runId, key);
     activeRuns = { ...activeRuns, [key]: initial };
@@ -1027,6 +1136,8 @@
     if (!pending) throw new Error('This session is no longer open. Start a new one.');
 
     sendingPendingKeys.add(oldKey);
+    // Taken before the session is created, so the wait for the first token includes it.
+    const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
     let runId: string;
     try {
@@ -1075,7 +1186,7 @@
           // The pin can be set again from the sidebar.
         });
     }
-    await trackRun(real, runId, text, attachments);
+    await trackRun(real, runId, text, attachments, sentAtMs);
   }
 
   async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
@@ -1101,8 +1212,10 @@
       replaceSession({ ...target, updatedAt: nowSec });
     }
 
+    // Taken before the request, so the wait for the first token includes it.
+    const sentAtMs = Date.now();
     const runId = await requestRun(target, text, attachments);
-    await trackRun(target, runId, text, attachments);
+    await trackRun(target, runId, text, attachments, sentAtMs);
   }
 
   async function handleSteerTurn(s: SessionSummary, text: string) {
@@ -1315,7 +1428,15 @@
     </div>
   </header>
 
-  <DeployBanner activeRunsCount={inFlightRunsCount} onGatewayRestarted={refreshAll} />
+  <DeployBanner
+    activeRunsCount={inFlightRunsCount}
+    onGatewayRestarted={refreshAll}
+    revealRequest={deployRevealRequest}
+    onStatus={(status, checkedAtMs) => {
+      deployStatus = status;
+      deployCheckedAtMs = checkedAtMs;
+    }}
+  />
 
   {#if actionError}
     <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs">
@@ -1400,6 +1521,7 @@
           activeRun={activeRuns[selKey] ?? null}
           historyVersion={historyVersions[selKey] ?? 0}
           lastUsage={lastUsageBySession[selKey] ?? null}
+          {activityDetail}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
@@ -1433,6 +1555,7 @@
                 bootstrap?.config.projects ?? [],
                 bootstrap?.config.agents ?? [],
               ),
+              projectInferred: Boolean(selectedSession.projectInferred),
             };
             showNewModal = true;
           }}
@@ -1468,6 +1591,7 @@
           sectionId={settingsSectionId}
           ui={{
             chatWidth,
+            activityDetail,
             density,
             groupBy,
             orderBy,
@@ -1475,6 +1599,7 @@
             projectOrder,
             favoriteModels,
             newSessionDefaults,
+            statusBarVisible,
           }}
           config={{
             hosts: about.config.hosts,
@@ -1495,6 +1620,29 @@
       {/await}
     {/if}
   </div>
+
+  <!-- Status bar: below the sidebar, the chat and any side panel, across the whole window. -->
+  {#if statusBarVisible && bootstrap}
+    {@const barSession =
+      !settingsOpen && activeView === 'sessions' ? selectedSession : null}
+    {@const barKey = barSession ? sessionKey(barSession) : null}
+    <StatusBar
+      {density}
+      sessionActive={barSession !== null}
+      metrics={barKey ? (metricsBySession[barKey] ?? null) : null}
+      lastUsage={barKey ? (lastUsageBySession[barKey] ?? null) : null}
+      sessionModel={barSession?.model ?? null}
+      liveRate={selectedLiveRate}
+      lastRate={barKey ? (lastRateBySession[barKey] ?? null) : null}
+      streaming={selectedRunStreaming}
+      appVersion={bootstrap.appVersion}
+      buildSha={bootstrap.buildSha}
+      buildDate={bootstrap.buildDate}
+      {deployStatus}
+      {deployCheckedAtMs}
+      onOpenUpdate={() => (deployRevealRequest += 1)}
+    />
+  {/if}
 </div>
 
 {#if bootstrap}
@@ -1505,6 +1653,7 @@
     projects={bootstrap.config.projects}
     defaultAgentId={newSessionPrefill.agentId}
     defaultProjectPath={newSessionPrefill.projectPath}
+    defaultProjectExplicit={newSessionPrefill.projectExplicit}
     defaultModel={newSessionDefaults.model}
     {favoriteModels}
     onToggleFavoriteModel={handleToggleFavoriteModel}
@@ -1515,3 +1664,6 @@
     onCreate={handleCreateSession}
   />
 {/if}
+
+<!-- Every confirmation in the app is shown here; see lib/confirmDialog.svelte.ts. -->
+<ConfirmDialogHost />

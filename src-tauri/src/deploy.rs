@@ -189,6 +189,12 @@ pub struct DeployStatus {
     pub running_build_sha: String,
     pub running_build_date: String,
     pub repo_head_sha: Option<String>,
+    /// App version declared by the checkout the update check reads, when it can be read.
+    pub repo_head_version: Option<String>,
+    /// Commits in the checkout that the running build does not contain; `None` when unknown.
+    pub commits_behind: Option<u32>,
+    /// Modification time of the running executable (epoch seconds), captured at startup.
+    pub running_exe_modified_secs: Option<u64>,
     pub is_dev_mode: bool,
     pub repo_available: bool,
     pub app_stale: bool,
@@ -245,6 +251,9 @@ pub struct DeployManager {
     /// It must not be re-read later: once a rebuild moves the running executable aside,
     /// the original path names the freshly built binary instead of the running one.
     running_exe_mtime: Option<SystemTime>,
+    /// Commits-behind count and the checkout head it was counted against, so the count is
+    /// only recomputed when the head moves.
+    behind_cache: Mutex<Option<(String, Option<u32>)>>,
     runtime: Mutex<DeployRuntimeState>,
 }
 
@@ -268,6 +277,7 @@ impl DeployManager {
                 .ok()
                 .and_then(|p| fs::metadata(p).ok())
                 .and_then(|m| m.modified().ok()),
+            behind_cache: Mutex::new(None),
             runtime: Mutex::new(DeployRuntimeState::default()),
         }
     }
@@ -354,19 +364,34 @@ impl DeployManager {
 
         let repo_dir_clone = repo_dir.clone();
         let not_installable = PluginInstall::Absent { installable: false };
-        let (repo_shas, binary_newer_on_disk, plugin_install) =
+        let build_sha = stamps.build_sha.clone();
+        let cached_behind = self.behind_cache.lock().ok().and_then(|c| c.clone());
+        let (repo_shas, binary_newer_on_disk, plugin_install, behind, repo_head_version) =
             tokio::task::spawn_blocking(move || {
                 let Some(ref dir) = repo_dir_clone else {
-                    return (RepoShas::default(), false, not_installable);
+                    return (RepoShas::default(), false, not_installable, None, None);
                 };
                 let shas = read_repo_shas(dir);
                 let newer_bin = is_release_binary_newer(dir, binary_baseline);
                 let plugin_install =
                     inspect_installed_plugin(dir, hermes_home.as_deref(), hermes_home_explicit);
-                (shas, newer_bin, plugin_install)
+                // Counting commits is one more git call, so it runs only when the head moved.
+                let behind = shas.head_sha.clone().map(|head| match cached_behind {
+                    Some((cached_head, count)) if cached_head == head => (head, count),
+                    _ => {
+                        let count = count_commits_behind(dir, &build_sha, &head);
+                        (head, count)
+                    }
+                });
+                let version = read_repo_version(dir);
+                (shas, newer_bin, plugin_install, behind, version)
             })
             .await
-            .unwrap_or_else(|_| (RepoShas::default(), false, not_installable));
+            .unwrap_or_else(|_| (RepoShas::default(), false, not_installable, None, None));
+        let commits_behind = behind.as_ref().and_then(|(_, count)| *count);
+        if let Ok(mut cache) = self.behind_cache.lock() {
+            *cache = behind;
+        }
 
         let local_gateway_online = local_health.as_ref().map(|h| h.online).unwrap_or(true);
         let local_gateway_status = local_health.as_ref().map(|h| {
@@ -393,6 +418,12 @@ impl DeployManager {
             running_build_sha: stamps.build_sha,
             running_build_date: stamps.build_date,
             repo_head_sha: repo_shas.head_sha,
+            repo_head_version,
+            commits_behind,
+            running_exe_modified_secs: self
+                .running_exe_mtime
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
             is_dev_mode: cfg!(debug_assertions),
             repo_available: repo_dir.is_some(),
             app_stale: flags.app_stale,
@@ -976,6 +1007,58 @@ fn read_repo_shas(repo_dir: &Path) -> RepoShas {
     }
 }
 
+/// How many commits `head` has that the running build (`build_sha`) does not. `None` when the
+/// build is unstamped or git cannot answer (for example the build commit is not in the checkout).
+fn count_commits_behind(repo_dir: &Path, build_sha: &str, head: &str) -> Option<u32> {
+    let build_sha = build_sha.trim();
+    if !is_plain_sha(build_sha) || !is_plain_sha(head) {
+        return None;
+    }
+    if build_sha == head {
+        return Some(0);
+    }
+    parse_commit_count(&run_git(
+        repo_dir,
+        &["rev-list", "--count", &format!("{build_sha}..{head}")],
+    )?)
+}
+
+/// A hexadecimal commit id; rejects `unstamped` and anything git could read as an option.
+fn is_plain_sha(value: &str) -> bool {
+    (7..=40).contains(&value.len()) && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn parse_commit_count(output: &str) -> Option<u32> {
+    output.trim().parse::<u32>().ok()
+}
+
+/// The `version` of the `[package]` table in the checkout's `src-tauri/Cargo.toml`.
+fn read_repo_version(repo_dir: &Path) -> Option<String> {
+    let manifest = fs::read_to_string(repo_dir.join("src-tauri").join("Cargo.toml")).ok()?;
+    parse_package_version(&manifest)
+}
+
+fn parse_package_version(manifest: &str) -> Option<String> {
+    let mut in_package = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if !in_package {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "version" {
+                let version = value.trim().trim_matches('"').trim();
+                return (!version.is_empty()).then(|| version.to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn release_binary_path(repo_dir: &Path) -> PathBuf {
     let bin_name = if cfg!(windows) { "iris.exe" } else { "iris" };
     repo_dir
@@ -1405,76 +1488,111 @@ fn spawn_gateway_restart_command(
 }
 
 #[cfg(windows)]
-fn spawn_windows_detached_powershell(ps_cmd: &str) -> Result<(), String> {
-    // Win32 forbids combining CREATE_NO_WINDOW with DETACHED_PROCESS.
-    // Try breaking away from any parent job object first so the helper survives
-    // parent exit, falling back to CREATE_NEW_PROCESS_GROUP if breakaway is denied.
-    let args = [
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        ps_cmd,
-    ];
-    let try_spawn = |flags: u32| {
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args(args)
+fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
+    // SYNCHRONIZE = 0x0010_0000
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+        fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle != 0 {
+            let _ = WaitForSingleObject(handle, timeout_ms);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+    while Instant::now() < deadline {
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(flags);
-        cmd.spawn()
-    };
-
-    try_spawn(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
-        .or_else(|_| try_spawn(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP))
-        .map(|_| ())
-        .map_err(|e| format!("Failed spawning relaunch helper: {e}"))
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !alive {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
-fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<(), String> {
-    let current_pid = std::process::id();
+/// Parse `--wait-pid <PID>` from process args and wait until that parent process exits
+/// before continuing startup (used during in-app Rebuild & Restart so the new binary
+/// launches directly without any intermediate shell script).
+pub fn wait_for_relaunch_parent_if_requested() {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--wait-pid" {
+            if let Some(pid_str) = args.next() {
+                if let Ok(pid) = pid_str.parse::<u32>() {
+                    if pid > 0 && pid != std::process::id() {
+                        wait_for_pid_exit(pid, 15_000);
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }
+            break;
+        }
+    }
+}
+
+fn spawn_relaunch_binary(exe_path: &Path, wait_pid: u32) -> Result<(), String> {
+    let wait_pid_str = wait_pid.to_string();
+    let work_dir = exe_path.parent();
 
     #[cfg(windows)]
     {
-        let exe_escaped = exe_path.display().to_string().replace('\'', "''");
-        let work_dir_arg = exe_path
-            .parent()
-            .map(|p| {
-                let escaped = p.display().to_string().replace('\'', "''");
-                format!(" -WorkingDirectory '{escaped}'")
-            })
-            .unwrap_or_default();
-        // Wait for the exiting instance to release its single-instance lock before launching
-        // the updated binary, with a small fallback sleep if Wait-Process returns immediately.
-        let ps_cmd = format!(
-            "Wait-Process -Id {current_pid} -Timeout 5 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300; Start-Process -FilePath '{exe_escaped}'{work_dir_arg}"
-        );
-        spawn_windows_detached_powershell(&ps_cmd)?;
+        let try_spawn = |flags: u32| {
+            let mut cmd = Command::new(exe_path);
+            cmd.args(["--wait-pid", &wait_pid_str])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(flags);
+            if let Some(dir) = work_dir {
+                cmd.current_dir(dir);
+            }
+            cmd.spawn()
+        };
+        // Launch the updated GUI binary directly (no PowerShell/shell wrapper, no hidden window).
+        // Try breaking away from any parent job object first, falling back to a new process group.
+        try_spawn(CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+            .or_else(|_| try_spawn(CREATE_NEW_PROCESS_GROUP))
+            .map(|_| ())
+            .map_err(|e| format!("Failed spawning updated Iris binary: {e}"))
     }
 
     #[cfg(not(windows))]
     {
-        let exe_str = exe_path.display().to_string();
-        let pid_str = current_pid.to_string();
-        Command::new("sh")
-            .args([
-                "-c",
-                "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.2; exec \"$2\"",
-                "iris-relaunch",
-                &pid_str,
-                &exe_str,
-            ])
+        let mut cmd = Command::new(exe_path);
+        cmd.args(["--wait-pid", &wait_pid_str])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Failed spawning relaunch helper: {e}"))?;
+            .stderr(Stdio::null());
+        if let Some(dir) = work_dir {
+            cmd.current_dir(dir);
+        }
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed spawning updated Iris binary: {e}"))
     }
+}
+
+fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<(), String> {
+    let current_pid = std::process::id();
+    spawn_relaunch_binary(&exe_path, current_pid)?;
 
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
         app.exit(0);
     });
     Ok(())
@@ -2333,20 +2451,88 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_detached_relaunch_helper_executes_cleanly() {
-        let dir = tempdir().expect("tempdir");
-        let marker = dir.path().join("relaunch-marker.txt");
-        let escaped = marker.display().to_string().replace('\'', "''");
-        let ps_cmd = format!("Set-Content -LiteralPath '{escaped}' -Value 'ok' -NoNewline");
-        spawn_windows_detached_powershell(&ps_cmd).expect("helper should spawn");
+    fn wait_for_pid_exit_returns_promptly_for_exited_child() {
+        let mut child = Command::new("cmd.exe")
+            .args(["/C", "exit", "0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("spawn short-lived child");
+        let pid = child.id();
+        let started = Instant::now();
+        wait_for_pid_exit(pid, 5_000);
+        let _ = child.wait();
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
 
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !marker.is_file() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
+    #[test]
+    fn commit_count_parses_git_output_and_rejects_noise() {
+        assert_eq!(parse_commit_count("3\n"), Some(3));
+        assert_eq!(parse_commit_count("0"), Some(0));
+        assert_eq!(parse_commit_count(""), None);
+        assert_eq!(parse_commit_count("fatal: bad revision"), None);
+    }
+
+    #[test]
+    fn only_plain_commit_ids_are_passed_to_git() {
+        assert!(is_plain_sha("678bce9"));
+        assert!(is_plain_sha("0123456789abcdef0123456789abcdef01234567"));
+        assert!(!is_plain_sha("unstamped"));
+        assert!(!is_plain_sha("--all"));
+        assert!(!is_plain_sha("abc"));
+        assert!(!is_plain_sha(""));
+    }
+
+    #[test]
+    fn commits_behind_is_zero_for_the_same_commit_and_unknown_when_unstamped() {
+        let dir = std::env::temp_dir();
+        assert_eq!(count_commits_behind(&dir, "678bce9aaaaa", "678bce9aaaaa"), Some(0));
+        assert_eq!(count_commits_behind(&dir, "unstamped", "678bce9aaaaa"), None);
+    }
+
+    /// Counts against a real repository. Skipped when git is not installed.
+    #[test]
+    fn commits_behind_counts_the_commits_the_build_lacks() {
+        let dir = tempdir().expect("tempdir");
+        let repo = dir.path();
+        let git = |args: &[&str]| -> Option<String> {
+            let output = Command::new("git")
+                .current_dir(repo)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+        if git(&["init", "--quiet"]).is_none() {
+            return;
         }
-        assert_eq!(
-            fs::read_to_string(&marker).expect("marker written"),
-            "ok"
-        );
+        let mut shas = Vec::new();
+        for n in 0..4 {
+            fs::write(repo.join("file.txt"), format!("revision {n}")).expect("write");
+            git(&["add", "file.txt"]).expect("git add");
+            git(&["commit", "--quiet", "-m", &format!("revision {n}")]).expect("git commit");
+            shas.push(git(&["rev-parse", "--short=12", "HEAD"]).expect("rev-parse"));
+        }
+        let head = shas.last().expect("head").clone();
+
+        assert_eq!(count_commits_behind(repo, &shas[0], &head), Some(3));
+        assert_eq!(count_commits_behind(repo, &shas[2], &head), Some(1));
+        assert_eq!(count_commits_behind(repo, &head, &head), Some(0));
+        // A build commit the checkout does not contain cannot be counted.
+        assert_eq!(count_commits_behind(repo, "0123456789ab", &head), None);
+    }
+
+    #[test]
+    fn package_version_is_read_from_the_package_table_only() {
+        let manifest = "[workspace]\nversion = \"9.9.9\"\n\n[package]\nname = \"iris\"\nversion = \"0.4.2\"\n\n[dependencies]\nversion = \"1\"\n";
+        assert_eq!(parse_package_version(manifest).as_deref(), Some("0.4.2"));
+        assert_eq!(parse_package_version("[dependencies]\nserde = \"1\"\n"), None);
     }
 }

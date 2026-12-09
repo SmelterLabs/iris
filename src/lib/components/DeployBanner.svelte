@@ -17,9 +17,13 @@
   interface Props {
     activeRunsCount?: number;
     onGatewayRestarted?: () => Promise<void> | void;
+    /** Receives every answer of the update check, so other surfaces reuse it instead of polling. */
+    onStatus?: (status: DeployStatus, checkedAtMs: number) => void;
+    /** Increase to bring a dismissed banner back and check again at once. */
+    revealRequest?: number;
   }
 
-  let { activeRunsCount = 0, onGatewayRestarted }: Props = $props();
+  let { activeRunsCount = 0, onGatewayRestarted, onStatus, revealRequest = 0 }: Props = $props();
 
   let status = $state<DeployStatus | null>(null);
   let dismissedKey = $state<string | null>(null);
@@ -72,6 +76,7 @@
       const finishedGatewayRestart = wasRestartingGateway && !restartInFlight && !next.lastError;
       wasRestartingGateway = restartInFlight;
       status = next;
+      onStatus?.(next, Date.now());
       if (finishedGatewayRestart) {
         void onGatewayRestarted?.();
       }
@@ -89,6 +94,15 @@
       clearPoll();
     }
   }
+
+  // A request from elsewhere (the status bar's update marker) undoes a dismissal.
+  let seenRevealRequest = 0;
+  $effect(() => {
+    if (revealRequest === seenRevealRequest) return;
+    seenRevealRequest = revealRequest;
+    dismissedKey = null;
+    void pollStatus();
+  });
 
   onMount(() => {
     void pollStatus();
@@ -112,9 +126,15 @@
   });
 
   function needsRunConfirmation(action: DeployBannerAction): boolean {
-    if (totalActiveRuns <= 0) return false;
-    // Instant dev WebView reload still interrupts streaming UI, and app/gateway restarts definitely do.
-    return action.kind === 'reload_app' || action.kind === 'restart_gateway';
+    if (action.kind === 'restart_gateway') {
+      return totalActiveRuns > 0;
+    }
+    if (action.kind === 'reload_app') {
+      // Rebuilding or reloading Iris does not stop the local Hermes gateway, so only warn
+      // when this Iris window itself has an active streaming run.
+      return activeRunsCount > 0;
+    }
+    return false;
   }
 
   async function executeAction(action: DeployBannerAction) {

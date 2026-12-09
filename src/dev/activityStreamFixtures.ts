@@ -1,0 +1,265 @@
+import type { PersistedMessage, SessionSummary } from '../lib/types';
+
+/** Invented session, transcript and scripted runs for the activity stream check. */
+export const CHECK_SESSION: SessionSummary = {
+  id: 'session-demo',
+  title: 'Demo session for the activity stream check',
+  preview: '',
+  hostId: 'host-local',
+  agentId: 'agent-alpha',
+  agentName: 'Agent Alpha',
+  agentColor: '#6366f1',
+  projectName: 'demo-app',
+  cwd: '/workspace/demo-app',
+  gitBranch: 'main',
+  model: 'alpha-large',
+  provider: 'provider-alpha',
+  status: 'idle',
+  pinned: false,
+  archived: false,
+  createdAt: 1_767_225_600,
+  updatedAt: 1_767_225_600,
+  messageCount: 16,
+  source: 'api_server',
+};
+
+function call(id: string, name: string, args: Record<string, unknown>) {
+  return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } };
+}
+
+const T0 = 1_767_225_600;
+
+/** Stored messages the check starts with: every shape the transcript has to handle. */
+export function initialMessages(): PersistedMessage[] {
+  return [
+    { id: 1, role: 'user', content: 'What does the demo app do?', timestamp: T0 },
+    {
+      id: 2,
+      role: 'assistant',
+      content: 'It is a small calculator library with a command line front end.',
+      timestamp: T0 + 3,
+    },
+
+    { id: 3, role: 'user', content: 'The test for `sum` fails. Find out why and fix it.', timestamp: T0 + 60 },
+    {
+      id: 4,
+      role: 'assistant',
+      content: '',
+      reasoning:
+        'The user reports a failing test for sum. I should run the test suite first to see the actual failure, then read the implementation.\nLikely an operator mistake.',
+      tool_calls: [call('h-1', 'terminal', { command: 'cd /workspace/demo-app && npm test' })],
+      finish_reason: 'tool_calls',
+      timestamp: T0 + 64,
+    },
+    {
+      id: 5,
+      role: 'tool',
+      tool_call_id: 'h-1',
+      tool_name: 'terminal',
+      content: JSON.stringify({
+        output: 'FAIL src/sum.test.ts\n  expected 5, received -1\n\n1 failed, 7 passed',
+        exit_code: 1,
+        cwd: '/workspace/demo-app',
+      }),
+      timestamp: T0 + 71,
+    },
+    {
+      id: 6,
+      role: 'assistant',
+      content: '',
+      tool_calls: [
+        call('h-2', 'read_file', { path: '/workspace/demo-app/src/sum.ts' }),
+        call('h-3', 'search_files', { pattern: 'sum\\(', path: '/workspace/demo-app/src' }),
+      ],
+      finish_reason: 'tool_calls',
+      timestamp: T0 + 74,
+    },
+    {
+      id: 7,
+      role: 'tool',
+      tool_call_id: 'h-2',
+      tool_name: 'read_file',
+      content: JSON.stringify({ content: '1|export const sum = (a: number, b: number) => a - b;' }),
+      timestamp: T0 + 74.4,
+    },
+    {
+      id: 8,
+      role: 'tool',
+      tool_call_id: 'h-3',
+      tool_name: 'search_files',
+      content: JSON.stringify({ total_count: 3, matches: ['src/sum.ts:1', 'src/cli.ts:12', 'src/sum.test.ts:4'] }),
+      timestamp: T0 + 75.1,
+    },
+    {
+      id: 9,
+      role: 'assistant',
+      content: 'The implementation subtracts instead of adding. Patching it and running the tests again.',
+      tool_calls: [
+        call('h-4', 'patch', { path: '/workspace/demo-app/src/sum.ts', old_text: 'a - b', new_text: 'a + b' }),
+      ],
+      finish_reason: 'tool_calls',
+      timestamp: T0 + 80,
+    },
+    {
+      id: 10,
+      role: 'tool',
+      tool_call_id: 'h-4',
+      tool_name: 'patch',
+      content: JSON.stringify({ success: true, replaced: 1 }),
+      timestamp: T0 + 80.6,
+    },
+    { id: 11, role: 'user', content: 'Also add a test for negative numbers.', display_kind: 'steer', timestamp: T0 + 82 },
+    {
+      id: 12,
+      role: 'assistant',
+      content: '',
+      tool_calls: [call('h-5', 'terminal', { command: 'cd /workspace/demo-app && npm test' })],
+      finish_reason: 'tool_calls',
+      timestamp: T0 + 90,
+    },
+    {
+      id: 13,
+      role: 'tool',
+      tool_call_id: 'h-5',
+      tool_name: 'terminal',
+      content: JSON.stringify({ output: '9 passed', exit_code: 0, cwd: '/workspace/demo-app' }),
+      timestamp: T0 + 98,
+    },
+    {
+      id: 14,
+      role: 'assistant',
+      content:
+        'Fixed. `sum` used `-` where it needed `+`.\n\n- Changed `src/sum.ts`\n- Added a test for negative numbers\n- All 9 tests pass',
+      finish_reason: 'stop',
+      timestamp: T0 + 103,
+    },
+
+    { id: 15, role: 'user', content: 'Publish the package.', timestamp: T0 + 300 },
+    {
+      id: 16,
+      role: 'assistant',
+      content: '',
+      tool_calls: [call('h-6', 'terminal', { command: 'cd /workspace/demo-app && npm publish --dry-run' })],
+      finish_reason: 'tool_calls',
+      timestamp: T0 + 303,
+    },
+    {
+      id: 17,
+      role: 'tool',
+      tool_call_id: 'h-6',
+      tool_name: 'terminal',
+      content: JSON.stringify({ output: 'npm notice package: demo-app@1.0.1', exit_code: 0 }),
+      timestamp: T0 + 309,
+    },
+    {
+      id: 18,
+      role: 'assistant',
+      content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+      display_kind: 'failed_turn',
+      timestamp: T0 + 312,
+    },
+  ];
+}
+
+export interface ScriptTool {
+  name: string;
+  args: Record<string, unknown>;
+  result: Record<string, unknown> | string;
+  /** How long the tool appears to run, in milliseconds. */
+  ms: number;
+  error?: boolean;
+  /** Ask for the user's approval before the tool runs. */
+  approval?: boolean;
+}
+
+/** One model response of a scripted run: optional reasoning and text, then tool calls. */
+export interface ScriptStep {
+  reasoning?: string;
+  text?: string;
+  tools?: ScriptTool[];
+  /** End the run here with this error instead of going on. */
+  fail?: string;
+}
+
+export type ScenarioId = 'short' | 'long' | 'approval' | 'failing';
+
+export const SCENARIOS: Array<{ id: ScenarioId; label: string; prompt: string }> = [
+  { id: 'short', label: 'Play a run', prompt: 'Add a `multiply` function with a test.' },
+  { id: 'long', label: 'Play a long run (70 tools)', prompt: 'Rename `sum` to `add` everywhere.' },
+  { id: 'approval', label: 'Play a run that needs approval', prompt: 'Clean the build folder and rebuild.' },
+  { id: 'failing', label: 'Play a run that fails', prompt: 'Deploy the demo app.' },
+];
+
+const FINAL_SHORT = [
+  'Added `multiply` with a test.',
+  '',
+  '| File | Change |',
+  '|---|---|',
+  '| `src/multiply.ts` | new function |',
+  '| `src/multiply.test.ts` | two cases |',
+  '',
+  '```ts',
+  'export const multiply = (a: number, b: number) => a * b;',
+  '```',
+].join('\n');
+
+export function scenarioSteps(id: ScenarioId): ScriptStep[] {
+  switch (id) {
+    case 'short':
+      return [
+        {
+          reasoning:
+            'The user wants a multiply function next to sum, with a test. I will look at how sum is laid out so the new file matches, then write both files and run the tests.',
+          tools: [
+            { name: 'read_file', args: { path: '/workspace/demo-app/src/sum.ts' }, result: { content: '1|export const sum = (a: number, b: number) => a + b;' }, ms: 500 },
+            { name: 'terminal', args: { command: 'cd /workspace/demo-app && cat src/multiply.ts' }, result: { output: '', error: 'cat: src/multiply.ts: No such file or directory', exit_code: 1 }, ms: 900, error: true },
+          ],
+        },
+        {
+          text: 'There is no `multiply` yet. Writing it now, in the same style as `sum`.',
+          tools: [
+            { name: 'write_file', args: { path: '/workspace/demo-app/src/multiply.ts', content: 'export const multiply = (a: number, b: number) => a * b;\n' }, result: { bytes_written: 57 }, ms: 400 },
+            { name: 'write_file', args: { path: '/workspace/demo-app/src/multiply.test.ts', content: "import { multiply } from './multiply';\n" }, result: { bytes_written: 210 }, ms: 400 },
+            { name: 'terminal', args: { command: 'cd /workspace/demo-app && npm test' }, result: { output: '11 passed', exit_code: 0, cwd: '/workspace/demo-app' }, ms: 2600 },
+          ],
+        },
+        { text: FINAL_SHORT },
+      ];
+    case 'long': {
+      const files = Array.from({ length: 70 }, (_, i) => `/workspace/demo-app/src/module-${String(i + 1).padStart(2, '0')}.ts`);
+      return [
+        {
+          reasoning: 'A rename across the whole source tree. I will go file by file and run the tests at the end.',
+          tools: files.map((path, i) => ({
+            name: i % 5 === 4 ? 'patch' : 'read_file',
+            args: i % 5 === 4 ? { path, old_text: 'sum(', new_text: 'add(' } : { path },
+            result: i === 33 ? { error: `Could not find the text to replace in ${path}` } : { success: true },
+            ms: 160,
+            error: i === 33,
+          })),
+        },
+        { text: 'Renamed `sum` to `add` in 13 files. One file had no match and was left as it was.' },
+      ];
+    }
+    case 'approval':
+      return [
+        {
+          tools: [
+            { name: 'terminal', args: { command: 'rm -rf /workspace/demo-app/build' }, result: { output: '', exit_code: 0 }, ms: 600, approval: true },
+            { name: 'terminal', args: { command: 'cd /workspace/demo-app && npm run build' }, result: { output: 'build finished in 1.9s', exit_code: 0 }, ms: 1900 },
+          ],
+        },
+        { text: 'The build folder was removed and rebuilt.' },
+      ];
+    case 'failing':
+      return [
+        {
+          text: 'Starting the deploy.',
+          tools: [
+            { name: 'terminal', args: { command: 'cd /workspace/demo-app && npm run build' }, result: { output: 'build finished in 1.9s', exit_code: 0 }, ms: 1200 },
+          ],
+        },
+        { fail: 'The model provider returned an error (HTTP 529). The turn was not completed.' },
+      ];
+  }
+}

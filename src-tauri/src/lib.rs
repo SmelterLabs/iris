@@ -4,6 +4,7 @@ pub mod gateway;
 pub mod local_state;
 pub mod provider_auth;
 pub mod secrets;
+pub mod session_metrics;
 pub mod switcher;
 pub mod switcher_settings;
 pub mod workspace_settings;
@@ -42,7 +43,11 @@ impl AppState {
     fn load() -> Result<Self, String> {
         let config_path = default_config_path().map_err(|e| e.to_string())?;
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
-        let gateway = Arc::new(GatewayClient::new(Arc::new(OsSecretStore::new())));
+        let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
+        let gateway = Arc::new(GatewayClient::with_session_cwd_store(
+            Arc::new(OsSecretStore::new()),
+            session_cwds_path,
+        ));
         Ok(Self {
             config_path,
             config: RwLock::new(cfg),
@@ -788,6 +793,10 @@ fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // When relaunched by Rebuild & Restart, wait for the exiting instance to finish
+    // releasing its single-instance lock before initializing Tauri plugins.
+    deploy::wait_for_relaunch_parent_if_requested();
+
     let state = AppState::load().expect("failed to initialize Iris state");
     let allow_multi = std::env::var("IRIS_ALLOW_MULTI_INSTANCE")
         .ok()
@@ -860,6 +869,7 @@ pub fn run() {
             provider_auth::cancel_provider_login,
             provider_auth::set_provider_api_key,
             provider_auth::open_external_url,
+            session_metrics::get_session_metrics,
             switcher_settings::get_account_switcher_config,
             switcher_settings::validate_account_switcher_config,
             switcher_settings::save_account_switcher_config,

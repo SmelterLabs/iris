@@ -100,17 +100,22 @@ export function resolveDefaultModel(
 
 export interface NewSessionPrefillInput {
   /** Explicit context of the click: "+" on a sidebar group, `/new` in a chat, an agent filter. */
-  preset: { agentId?: string | null; projectPath?: string | null } | null;
+  preset: { agentId?: string | null; projectPath?: string | null; projectInferred?: boolean } | null;
   defaults: NewSessionDefaults;
   roster: Roster;
   /** The session in view, with the project folder resolved for it. */
-  inView: { agentId: string; projectPath: string | null } | null;
+  inView: { agentId: string; projectPath: string | null; projectInferred?: boolean } | null;
 }
 
 export interface NewSessionPrefill {
   agentId: string | null;
   /** Folder to pre-select; null leaves the dialog on the agent's default project. */
   projectPath: string | null;
+  /**
+   * True when `projectPath` was chosen explicitly (sidebar project `+`, saved default project,
+   * or a recorded session in view) rather than inferred from an agent's default folder.
+   */
+  projectExplicit: boolean;
 }
 
 /**
@@ -131,16 +136,24 @@ export function resolveNewSessionPrefill(input: NewSessionPrefillInput): NewSess
     null;
 
   const presetPath = preset?.projectPath?.trim();
-  if (presetPath) return { agentId, projectPath: presetPath };
+  if (presetPath) {
+    return { agentId, projectPath: presetPath, projectExplicit: !preset?.projectInferred };
+  }
 
   const defaultProject = resolveDefaultProject(defaults, roster.projects);
-  if (defaultProject?.path.trim()) return { agentId, projectPath: defaultProject.path };
+  if (defaultProject?.path.trim()) {
+    return { agentId, projectPath: defaultProject.path, projectExplicit: true };
+  }
 
   // The project in view only carries over when the new session stays on the same agent.
   if (inView && inView.agentId === agentId && inView.projectPath?.trim()) {
-    return { agentId, projectPath: inView.projectPath };
+    return {
+      agentId,
+      projectPath: inView.projectPath,
+      projectExplicit: !inView.projectInferred,
+    };
   }
-  return { agentId, projectPath: null };
+  return { agentId, projectPath: null, projectExplicit: false };
 }
 
 /** `unknown` is only used for the model while the gateway's offer could not be read. */
