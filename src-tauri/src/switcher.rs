@@ -360,6 +360,18 @@ pub fn run_preflight(
     Ok(parse_preflight_payload(&raw))
 }
 
+fn build_switch_payload(req: &SwitchAccountsRequest) -> Value {
+    let mut body = serde_json::Map::new();
+    body.insert("confirmed".to_string(), Value::Bool(true));
+    if let Some(c) = &req.codex {
+        body.insert("codex".to_string(), Value::String(c.clone()));
+    }
+    if let Some(c) = &req.claude {
+        body.insert("claude".to_string(), Value::String(c.clone()));
+    }
+    Value::Object(body)
+}
+
 pub fn start_switch(
     cfg: Option<&AccountSwitcherConfig>,
     req: &SwitchAccountsRequest,
@@ -367,14 +379,8 @@ pub fn start_switch(
     let Some(sw) = cfg.filter(|c| c.enabled) else {
         return Err(SwitcherError::NotConfigured);
     };
-    let mut body = serde_json::Map::new();
-    if let Some(c) = &req.codex {
-        body.insert("codex".to_string(), Value::String(c.clone()));
-    }
-    if let Some(c) = &req.claude {
-        body.insert("claude".to_string(), Value::String(c.clone()));
-    }
-    let raw = run_bridge(sw, "switch", &Value::Object(body))?;
+    let payload = build_switch_payload(req);
+    let raw = run_bridge(sw, "switch", &payload)?;
     Ok(SwitchAccepted {
         accepted: raw.get("accepted").and_then(Value::as_bool).unwrap_or(false),
         operation_id: raw
@@ -501,6 +507,17 @@ mod tests {
         let pre = parse_preflight_payload(&raw_pre);
         assert!(pre.ok);
         assert_eq!(pre.restarts, Some(false));
+    }
+
+    #[test]
+    fn build_switch_payload_sets_confirmed_and_selected_providers() {
+        let payload = build_switch_payload(&SwitchAccountsRequest {
+            codex: None,
+            claude: Some("acct-team".to_string()),
+        });
+        assert_eq!(payload["confirmed"], Value::Bool(true));
+        assert_eq!(payload["claude"], Value::String("acct-team".to_string()));
+        assert!(payload.get("codex").is_none());
     }
 
     /// Read-only live integration smoke test for the configured local Account Switcher.

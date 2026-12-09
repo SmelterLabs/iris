@@ -24,7 +24,22 @@ function visibleLength(text: string): number {
 }
 
 function file(name: string, kind: ChatAttachment['kind'] = 'text'): ChatAttachment {
-  return { id: `att-${name}`, kind, name, mimeType: 'text/plain', size: 1, data: 'x' };
+  return {
+    id: `att-${name}`,
+    kind,
+    name,
+    mimeType: 'text/plain',
+    size: 1,
+    source: 'upload',
+    thumbnail: null,
+    localPath: null,
+    hostPath: null,
+    isDir: false,
+    status: 'ready',
+    progress: null,
+    error: null,
+    uploadedFor: null,
+  };
 }
 
 function summary(over: Partial<SessionSummary> = {}): SessionSummary {

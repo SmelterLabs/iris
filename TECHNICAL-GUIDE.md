@@ -68,6 +68,11 @@ C:\Dev\Iris\
 │   └── src/
 │       ├── main.rs
 │       ├── lib.rs                  # Tauri IPC commands & SSE stream emitter
+│       ├── attachments.rs          # Staging attachments, clipboard, screenshots, previews
+│       ├── attachment_send.rs      # Building a message from text and attachments; copies of sent pictures
+│       ├── attachment_host.rs      # What a host can receive; streamed upload to a remote host
+│       ├── attachment_commands.rs  # Tauri commands for attachments and `send_turn`
+│       ├── project_files.rs        # Project file search (local walk, remote plugin client)
 │       ├── config.rs               # User config schema (hosts, agents, projects)
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── folders.rs              # Folder checks, remote folder listing client, remembered start folder
@@ -88,6 +93,7 @@ C:\Dev\Iris\
         ├── provider_auth.py        # Provider sign-in status and sign-in routes
         ├── session_metrics.py      # Per-session context, token and prompt-cache figures
         ├── folders.py              # Folder listing route for the in-app folder browser
+        ├── attachments.py          # File upload, project file search and model vision routes
         ├── README.md
         └── tests/
 ```
@@ -108,7 +114,7 @@ Endpoints Iris consumes:
 | Session list | `GET /api/sessions` | Supports `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children` |
 | Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete. `POST /api/sessions` is sent with a new session's first message, not when the session is opened (§6a). `PATCH` accepts `title`, `pinned`, `archived`, `hidden`, `unread` and `end_reason` only and answers 400 for any other field, so the folder (and the agent) of an existing session cannot be changed (§6b). It carries `cwd` (selected/in-view project, else `agent.defaultProject`, else omitted). Stock Hermes ignores `cwd` on create; `iris-gateway-bridge` persists it to the session store. |
 | Messages | `GET /api/sessions/{id}/messages` | Full message history with tool calls & reasoning. `order=latest` (the default in Iris) pages back from the newest message; `order=oldest` reads from the first one and is used to name a session that was stored without a title (§6c) |
-| Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches. A run is served by the `provider` and `model` its own request names, else by the agent's default model; Rust adds the session's chosen model to every run (§5b) |
+| Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches. `input` is a string, or one user message whose content holds a text part and up to 10 `image_url` parts with `data:` URLs (§8f). The request body is limited to 10 MB. A run is served by the `provider` and `model` its own request names, else by the agent's default model; Rust adds the session's chosen model to every run (§5b) |
 | Mid-turn control | `POST /v1/runs/{id}/approval`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/stop` | Inline tool approvals, steering, cancellation |
 | Fallback stream | `POST /api/sessions/{id}/chat/stream` | Compatible SSE streaming endpoint |
 | Skills catalog | `GET /v1/skills` | Per-profile installed skills for `/` autocomplete |
@@ -116,6 +122,9 @@ Endpoints Iris consumes:
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
 | Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
 | Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8d) |
+| Attachment uploads (optional plugin) | `GET /api/iris/attachments/capabilities`, `PUT /api/iris/attachments/uploads?name=`, `DELETE /api/iris/attachments/uploads?path=` | Served by `iris-gateway-bridge`; receives a file for an agent on another computer as a streamed request body. A gateway without it answers 404; pictures and small text files still travel inside the message (§8f) |
+| Project file search (optional plugin) | `GET /api/iris/fs/files?root=&q=&limit=&hidden=` | Served by `iris-gateway-bridge`; names and sizes of files and folders below a project folder on another computer, for the project file picker and `@` references |
+| Model vision (optional plugin) | `GET /api/iris/models/vision?provider=&model=` | Served by `iris-gateway-bridge`; `supports_vision` is `true`, `false` or `null` (unknown) |
 | Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
 
 ---
@@ -209,6 +218,7 @@ User configuration is stored outside the repository at the OS app-config directo
   - *Status:* Working, Failed, Unread and Done (see **Session Status Symbols & Unread** below).
 - **Pinned and search:** pinned sessions are removed from the groups and listed in the Pinned section in the current ordering. A search replaces both sections with one flat list in the current ordering.
 - **New project and reveal:** the `+` of the Projects header calls `onAddProject`, and `App.svelte` opens `AddProjectDialog.svelte` (§8d). After a project is added or jumped to, `App.svelte` passes `revealProject` (`{ key, seq }`); the sidebar clears the search text and agent filter, uncollapses the section and the group, marks the group header as selected until a session is picked, focuses it and scrolls it into view. While grouped by project the list is a drop target for folders (`data-folder-drop="projects"`).
+- **Offline banner (`OfflineBanner.svelte`, tests in `offlineBanner.svelte.test.ts`):** shown while `errors` (the agents whose session list failed to load) is not empty. Its Retry button calls `onRetry` (the sidebar's `onRefresh`, `refreshAll` in `App.svelte`) and stays disabled, with a spinner and `Retrying…`, until the returned promise settles and at least `MIN_RETRYING_MS` has passed, so an attempt that is refused at once is still visible. A rejected promise also returns the button to `Retry`. Under `prefers-reduced-motion` the spinner is a still dot.
 - **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. `moveMenuFocus` provides arrow-key navigation.
 
 ### Session Status Symbols & Unread
@@ -414,7 +424,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 - **Why deferred creation instead of delete-on-leave:** deleting needs a reachable gateway at the moment the user navigates or closes the app, which cannot be guaranteed and must never block navigation. A session that was never created needs no cleanup at all. Delete-on-leave survives only as the fallback for the one case deferral cannot cover (see *First message* below).
 - **Logic module:** `src/lib/pendingSessions.ts` is plain TypeScript (tests in `pendingSessions.test.ts`). `App.svelte` holds the state (`pendingSessions`) and calls it.
 - **Shape:** a `PendingSession` is `{ id, agentId, request, createdAt, pinned, reasoningEffort?, folderAuto?, modelChosen? }`, where `request` is the `CreateSessionRequest` that will be sent later and `id` starts with `pending-`. `folderAuto` and `modelChosen` record how the folder and the model were decided (§6b) and are stored with the record. `reasoningEffort` is absent until a level is picked in the composer picker, and an absent, empty or unknown value is read as `medium` (§5). `buildPendingSummary` turns it into a `SessionSummary` with `localOnly: true`, which is what the sidebar and chat render; pending summaries are prepended to the gateway sessions in `sessionsWithLiveStatus`. Any code that would call the gateway for a session must check `localOnly` first: rename, pin and the choice of agent, folder and model are stored on the pending session, delete forgets it, and history is not loaded. Fork, Archive and Refresh are not offered.
-- **Empty:** no sent message, a composer draft that is blank after trimming, and no queued attachments (`hasComposerContent`). Model, agent, project and title are not content.
+- **Empty:** no sent message, a composer draft that is blank after trimming, and no attachment chips (`hasComposerContent`). Model, agent, project and title are not content.
 - **Leaving:** `App.svelte` derives `sessionInView` (the selected session, or nothing while Settings or the Crons view is shown). One effect watches it and calls `leaveSession` for the session that was just left, which covers every way of leaving with a single code path. `shouldDiscardOnLeave` discards only a pending session that is empty, not pinned, and not in the middle of sending its first message. Gateway sessions are never discarded on leave.
 - **First message (`sendFirstTurn`):** create the session, apply its reasoning effort (the level picked, else `medium`), start the run, and only then replace the pending session with the real one (moving the selection and any draft typed meanwhile to the new key). The effort is sent only when a model was chosen for the new session (from the saved default model, or in the composer picker): the gateway takes it together with a model, and sending a model pins the session to it, so a session left on the agent's own default model gets no request and follows the gateway's configuration. A level the user picked must be accepted before the run starts (a failure fails the send, as before); the `medium` nobody picked is sent best-effort, so a gateway that rejects it never blocks a first message. The swap happens after the run is accepted so the composer's own error handling still sees the session it sent from. If the run cannot be started, the pending session stays as it was and the session just created is deleted again; if that delete fails, its id is kept in `orphanedSessions` and retried at the next launch.
 - **Local session state (`src-tauri/src/local_state.rs`):** `session-state.json` in the same folder as the config file (so `IRIS_CONFIG_PATH` isolates it too), read and written by `load_local_session_state` / `save_local_session_state` as temp file plus rename. Rust treats the content as an opaque JSON object; `parseLocalSessionState` owns the shape and drops anything malformed. A missing or damaged file is an empty state, never an error.
@@ -434,7 +444,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
   `sessionEfforts` holds the reasoning effort chosen per gateway session (§5). It and a pending session's `reasoningEffort` are optional, so a file written by an earlier version loads unchanged and reads as `medium`.
 
-  Only pending sessions with a non-blank draft or a pin are written (`pendingRecordsToPersist`), and only those are restored (`restorePendingSessions`), so closing the app is what removes an empty one. Attachments are not stored. Saves are debounced by 250 ms and flushed on `beforeunload`; a failed save is silent and retried on the next change. Drafts of sessions that already exist on a gateway are still kept in memory only.
+  Only pending sessions with a non-blank draft, attachment chips or a pin are written (`pendingRecordsToPersist`), and only those are restored (`restorePendingSessions`), so closing the app is what removes an empty one. A record's optional `attachments` array holds the chips (id, name, size, thumbnail), never file content; see §8f for what happens to them at launch. Saves are debounced by 250 ms and flushed on `beforeunload`; a failed save is silent and retried on the next change. Drafts of sessions that already exist on a gateway are still kept in memory only.
 - **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that have no title on the gateway (`titleSource: 'none'`, §6c), no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
 
 ---
@@ -466,7 +476,7 @@ A session key is `<agentId>:<sessionId>`, and drafts, attachments and the select
 
 ### Components
 
-- **`SessionAgentControl.svelte`, `SessionFolderControl.svelte`:** rendered by `ChatWorkspace.svelte` between **+ Attach** and the model picker, with the same trigger classes as the model picker's trigger (`SETUP_TRIGGER_CLASS`), so the three read as one set. Both report a choice through a callback (`onSelectAgent`, `onSelectFolder`) and own no session state.
+- **`SessionAgentControl.svelte`, `SessionFolderControl.svelte`:** rendered by `ChatWorkspace.svelte` between the attach menu button and the model picker, with the same trigger classes as the model picker's trigger (`SETUP_TRIGGER_CLASS`), so the three read as one set. Both report a choice through a callback (`onSelectAgent`, `onSelectFolder`) and own no session state.
 - **`SetupPopover.svelte`:** the popover of both. It is placed with `computePopoverPlacement`, rendered under `<body>`, layered at `z-[60]`, closed by `Esc` in the capture phase or by a press outside, and walks `[data-nav]` elements with the arrow keys, all exactly as `ModelPickerPopover.svelte` does. Focus starts on the row marked `data-current`. On close by `Esc` or a pick, focus goes to the composer (`focusOnClose`).
 - **Folder rows:** the first row is **Agent default: <name>** when the agent has a `defaultProject` and **No folder** otherwise (Rust fills in `defaultProject` when `cwd` is omitted, so "no folder" cannot be sent for such an agent). Then the configured projects, then recent folders. The shared `FolderChooser` (§8d) for any other folder is the popover's `footer`, outside the scrolling rows, so it stays in view however many projects are configured. A folder picked there is applied only after its check came back usable (`handleVerdict` waits for the `checking` verdict of that folder first, so a verdict left over from the folder before is never taken for it); a refused folder stays in the chooser with the reason and the session keeps its folder.
 - **Cursor in the composer:** `startNewSession` stores the new session's key in `composerFocusKey`; `ChatWorkspace.svelte` receives `focusComposer` while it shows that session, focuses its text box (also when it is mounted for it, which is the case when no session was open before) and calls `onComposerFocused`, which clears the key. Selecting a session in the sidebar does not set it, so keyboard navigation in the sidebar keeps its focus.
@@ -539,6 +549,7 @@ A provisional title is **not** sent to the gateway when the message is sent: a `
 - **One source:** `src/lib/shortcuts.ts` defines every shortcut as `{ id, description, area, scope, when?, keys, kind }`. Keydown handlers do not compare keys themselves; they call `matchesShortcut(event, id)`. The Keyboard shortcuts section of Settings (`src/lib/settings/sections/KeyboardShortcutsSection.svelte`) renders `buildShortcutGroups` from the same list, so the reference cannot drift from behavior. To add a shortcut, add one entry and call `matchesShortcut` with its id in the handler.
 - **Chords:** a `KeyChord` is `{ key, mod?, shift?, alt? }`. `key` is compared with `KeyboardEvent.key`, case-insensitively. `mod` is the primary modifier: Ctrl or Cmd both satisfy it on every platform. A modifier that is `true` must be held, `false` must not be held, and one that is left out is not checked.
 - **Where handlers live:** global shortcuts in `App.svelte` (`handleKeydown`); the new-project dialog's `Esc` in `AddProjectDialog.svelte` (window listener in the capture phase, so the key does not reach the app underneath); composer and slash palette keys in `ChatWorkspace.svelte` (`handleComposerKeydown`); project move and drag cancel in `SessionSidebar.svelte`, rename keys in `SidebarSessionRow.svelte`; close and row navigation in `ModelPickerPopover.svelte` (every model picker, §5) and in `SetupPopover.svelte` (the agent and folder choosers, §6b). The confirmation dialog's `Esc` and `Tab` handling (§7a) is fixed dialog behaviour and is not in the registry. `scope` records this, and the registry test rejects two shortcuts with the same keys in one scope.
+- **Attach menu and file list:** `composer.openAttachMenu` and `composer.screenshot` are global and handled by a window listener in `ChatWorkspace.svelte` (ignored while a modal dialog is open); the menu's own keys are in `AttachMenu.svelte`, and the `@` file list's keys (`mention.*`) in `handleComposerKeydown`.
 - **`kind: 'builtin'`:** behavior Iris does not intercept (`Shift+Enter` for a new line, `/` opening the palette as the draft starts with it). These entries are listed for reference and are never dispatched or overridden.
 - **Labels:** `shortcutLabel(id)` and `chordParts` produce platform-correct text (`Ctrl`/`Alt` on Windows and Linux, `Cmd`/`Option` on macOS) from `detectPlatform()`. Use them rather than writing a key name into markup.
 - **Rebinding (not offered yet):** handlers and labels both read keys through `shortcutKeys(id)`, which returns an entry from the overrides map set by `setShortcutOverrides` before falling back to the default. Adding rebinding means: store a map of shortcut id to chords in the `ui` section of the config, call `setShortcutOverrides` with it at startup and after each change, and add an editor to the Settings section that rejects a chord already used in the same scope. No handler needs to change.
@@ -796,6 +807,8 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 - The webview's native drag-and-drop events (`getCurrentWebview().onDragDropEvent`, wrapped by `listenFolderDrops`) carry full paths, which a DOM `drop` event does not. `App.svelte` listens once, converts the physical position to CSS pixels, and hit-tests `document.elementFromPoint(...).closest('[data-folder-drop]')`. Targets are the sidebar list while grouped by project (`projects`) and the open dialog (`dialog`); a drop anywhere else is ignored.
 - A drop opens the dialog (or updates the open one) with the first dropped path and the first local host. The path is checked like any other, so a dropped file is refused. With no local host configured, the dialog explains that a dropped folder is on this computer.
 
+- The same listener serves the chat: the chat workspace is marked `data-folder-drop="chat"`, and anything dropped there is handed to the composer as attachments (§8f). The Projects section and an open dialog keep their own marks, so a folder dropped on them still starts a project.
+
 ### Plugin route (`plugins/iris-gateway-bridge/folders.py`)
 
 - `GET /api/iris/fs/dirs?path=<absolute folder>&hidden=0|1&entries=0|1`, registered through `_http_route_table` like the provider routes, so it also exists under `/p/<profile>`. An empty `path` means the home folder of the account the gateway runs as.
@@ -836,6 +849,85 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 - **Indicator:** `TextZoomIndicator.svelte`, rendered by `App.svelte` while `zoomIndicator` is set. It is `pointer-events: none`, positioned over the top of the region's scroller, and removed after 1.4 s, the length of the `iris-zoom-indicator` animation.
 - **Tests:** `textZoom.test.ts` (Node) covers limits, stored values, actions, region lookup, accumulation, the anchoring arithmetic and the stylesheet contract. `textZoomInput.test.ts` (jsdom) covers the window wiring: which events change which region, that Ctrl+wheel is cancelled everywhere while ordinary wheel events are not, when the non-passive listener exists, and `captureReadingPosition` with supplied geometry.
 - **Checking by hand:** jsdom does no layout, so proportions, clipping and the reading position are checked in the running app. Use Ctrl+wheel over each region at 70%, 100% and 200%, in both session list densities and all four chat widths, while an answer is streaming, and after a restart. A window started with `IRIS_ALLOW_MULTI_INSTANCE=1` and `IRIS_CONFIG_PATH` set to a scratch copy of the config keeps the real config untouched.
+
+---
+
+## 8f. Attachments (`src/lib/attachments.ts`, `src-tauri/src/attachment*.rs`)
+
+**Rule: the webview never holds file content.** It names a file by path or by id and shows a chip made of a name, a size and, for pictures, a small thumbnail. Rust reads, fits, uploads and sends the file. This keeps large files out of the webview's memory and keeps the gateway token in Rust, since the request that carries the file is built there.
+
+### What the gateway accepts, and what Iris does with it
+
+Hermes's API server takes pictures as `image_url` parts with `data:` URLs (PNG, JPEG, GIF and WebP, at most 10, in a request of at most 10 MB) and has no route for any other file. It stores a message as text, with one `[Image attached at: <path>]` line per picture, the path ending in `api_<first 32 hex characters of the SHA-256 of the bytes>.<ext>`; newer gateways add one `[screenshot]` line per picture after those. A gateway that expands `@` references does so for API clients in its own working folder, not in the session's project folder, so a `@file:` reference sent as typed is looked up in the wrong place (and answered with a `file not found` warning, or with another file of the same name). A `@url:` reference has no such problem: the gateway fetches the page and appends its text for the model. From that follows how each kind of attachment travels:
+
+| Kind (`StagedAttachment.kind`) | How it reaches the agent | Local host | Remote host |
+|---|---|---|---|
+| `image` | `image_url` part, fitted to the request in Rust (`fit_images`) | yes | yes |
+| `text` (text file up to 256 KB) | Written into the message as `--- Attached file: name ---` … `--- End of name ---` | yes | yes |
+| `file` (anything else) | Named in the message by its path on the agent's host | the file's own path | uploaded first through the plugin; without the plugin the chip is refused with the reason |
+| project file, folder, `@file:` / `@folder:` reference | Named in the message by its path on the agent's host | yes | yes when the plugin serves the search; otherwise the menu entries are left out |
+| web page | A `@url:` reference, which the gateway fetches; a gateway that does not leaves the address for the agent's web tools | yes | yes |
+
+Paths are listed in one block at the end of the message:
+
+```text
+[Attached files: these paths are on your host. Open them with your file tools when you need their content.]
+- file "report.pdf" (application/pdf, 1.2 MB): /workspace/demo-app/report.pdf
+- folder "src": /workspace/demo-app/src
+- file "README.md": /workspace/demo-app/README.md
+[End of attached files]
+
+[Attached web pages: read them with your web tools if their content is not included with this message.]
+- @url:https://example.com/guide
+[End of attached web pages]
+```
+
+A reference typed as `@file:README.md` is listed in the files block with its resolved path and left in the sentence as `@README.md`, a form no gateway expands (`mention_as_sent`; a value that could be read as another kind of reference, such as a drive letter, is put in backticks instead).
+
+A message with pictures and nothing typed is sent with the question the gateway would add itself (`What do you see in this image?`), so the stored text equals what Iris sent.
+
+### Rust
+
+- **Staging (`attachments.rs`, `AttachmentStore`):** files live under `attachments/` beside the config file (so `IRIS_CONFIG_PATH` isolates them). `<id>.json` describes a staged attachment; `<id>.bin` exists only for bytes Iris made itself (a clipboard picture, a screenshot, pasted text). A file the user picked stays where it is and is never copied or removed. `classify` tells kinds apart from the first bytes, not from the extension.
+- **Clipboard and screenshots:** `read_clipboard` (`arboard`) returns copied files, else a picture, else text. `list_capture_targets` and `capture_target` (`xcap`) list and capture screens and windows; `attachments_capture` hides the Iris window, waits for the desktop to repaint, captures, and always shows the window again.
+- **Sending (`attachment_send.rs`, `send_turn`):** `compose` builds the `input` and the message text from the typed text and the chips, in chip order. `fit_images` sends a supported picture of up to 3 MB as it is, re-encodes anything else, and shrinks the largest picture step by step until the request fits; when it cannot fit, the send is refused with a message instead of a request the gateway would reject. `@file:` and `@folder:` references in the text are resolved against the session's project folder (`resolve_host_path`), added to the path block and rewritten in the text; web pages are checked (`checked_page_url`: `http` or `https`, no sign-in details, at most 5) and listed as `@url:` references. `send_turn` returns `{ runId, inputText, images }`; staged files are released only after the gateway accepted the run, so a failed send leaves the chips usable.
+- **Uploads (`attachment_host.rs`):** `upload_file` streams the file from disk with chunked transfer encoding (the gateway's size check applies to `Content-Length`; the plugin enforces its own limit while reading). Progress is emitted as `iris://attachment-progress` events; `attachments_cancel_upload` and removing a chip abort the transfer and delete an uploaded copy. `host_capabilities` reports `{ local, reachable, bridge, uploads, maxUploadBytes, projectFiles, visionLookup }` per agent.
+- **Project files (`project_files.rs`):** a breadth-first walk of the project folder for a local host, the plugin route for a remote one, with the same rules on both sides (dependency and build folders skipped, hidden entries off by default, bounded depth and count). Only names and sizes are read.
+- **Copies of sent pictures (`SentImageCache`):** `attachments/sent/<hash>.thumb` and `.full`, keyed by the same hash the gateway uses in the stored file name. That is how a reloaded message finds its picture again without asking the gateway for it. For a local host a picture that was not sent from this Iris is read from the recorded path, but only when the file name has the gateway's `api_<hash>.<ext>` form.
+- **Cleanup:** `attachments_prune` runs at launch with the ids saved drafts still use; staged records older than a day that nothing refers to are removed, and the cache of sent pictures is bounded.
+
+### Frontend
+
+- **`attachments.ts` (plain TypeScript):** chips and the rules for adding them (`addChips`: duplicates, at most 20 chips, 10 pictures and 5 web pages, what a remote host can receive), web addresses (`checkPageUrl`, `chipFromUrl`), chip state while uploading (`markUploading`, `applyUploadProgress`, `markUploaded`, `markFailed`, `sendBlocker`), the menu (`buildAttachMenu`), `@` references (`mentionQueryAt`, `formatMention`, `insertMention`), draft persistence (`parseStoredChips`, `reconcileStoredChips`), recent files, and reading a sent message (`parseSentMessage`).
+- **`attachmentsIpc.ts`:** the commands above, and the system file dialog. It is the second file allowed to load the Tauri dialog plugin, for `open` only (§7a, `nativeDialogs.test.ts`).
+- **Components:** `AttachMenu.svelte` (the plus button and its menu, built on the shared menu styling and `menuKeys.ts`), `AttachmentChips.svelte`, `AttachmentPreviewDialog.svelte`, `ProjectFilePicker.svelte`, `ScreenshotPicker.svelte`, `AttachUrlDialog.svelte`, `MentionPalette.svelte`. `ChatWorkspace.svelte` owns the actions.
+- **Chips belong to a session, not to the view:** staging and uploads finish later, possibly after the user moved on, so every change goes through `onAttachmentsPatch(sessionKey, patch)` and lands in the right session's draft.
+- **Menu entries are left out, not disabled, when the host cannot serve them:** the two project entries need `projectFiles`. With no project folder on the session they are shown disabled with the reason. Capabilities are asked again each time the menu opens, so installing the plugin on a host shows up without a restart.
+- **Paste:** `Ctrl+V` with files or a picture on the clipboard is cancelled in the webview and read again in Rust, which gets real paths. Text longer than `LONG_PASTE_CHARS` (3000) becomes a text attachment; shorter text is pasted as usual.
+- **One reading of a message for live and stored turns:** `send_turn` returns the text exactly as sent, and the live turn's user block is built from it with `parseSentMessage`, the same function `buildHistoryTurns` uses for stored messages. `findLiveTurnInHistory` compares `sentMatchKey` of both, which ignores what the gateway appends to the stored text: its picture lines, and the `--- Context Warnings ---` / `--- Attached Context ---` sections it writes after a message that holds a reference. Text that only resembles the format is left untouched.
+- **Model and pictures:** while pictures are attached, the host is asked once per model whether it accepts them. `false` shows a note above the chips; Hermes then describes the pictures to the model in text. `null` (unknown, or no plugin) shows nothing.
+- **When an upload starts:** an effect in `ChatWorkspace.svelte` starts the upload of every `ready` chip that `needsUpload` once the host's capabilities are known, so a file attached before they loaded or restored with a draft is uploaded too; a file the host can never receive (`uploadBlockReason`) is marked failed with the reason instead. Progress events are routed by chip id to the session the upload started in.
+- **Chips without a staged file:** a project path and a web page are chips of kind `path` and `url` (`isReferenceChip`); nothing is staged, uploaded or discarded for them.
+- **Persistence:** chips are saved with the draft of a pending session in `session-state.json`. At launch `attachments_lookup` says which staged files still exist; chips without one are dropped. Drafts of sessions that exist on the gateway are kept in memory, like their text. Recently attached files are a list of paths in the webview's local storage.
+
+### Plugin routes (`plugins/iris-gateway-bridge/attachments.py`)
+
+- `GET /api/iris/attachments/capabilities` → `{ bridge, uploads: { enabled, max_bytes }, files, vision, separator }`.
+- `PUT /api/iris/attachments/uploads?name=<file name>` with the raw file as the body → `201 { path, name, size }`. The file is written to `<Hermes home>/attachments/iris_<12 hex>_<cleaned name>` through a temporary file, with a size limit enforced while reading; `DELETE ...?path=` removes a copy, and only a file of that form in that folder. Old uploads are cleared by the plugin.
+- `GET /api/iris/fs/files?root=<absolute folder>&q=&limit=&hidden=` → `{ root, separator, entries: [{ path, name, kind, size }], truncated, scanned }`. Symbolic links to folders are listed but never entered.
+- `GET /api/iris/models/vision?provider=&model=` → `{ supports_vision }` from Hermes's own capability lookup.
+- All are registered through the gateway's route table (so they exist under `/p/<profile>`), run the gateway's bearer check first and answer 503 when that check is missing.
+
+### Tests
+
+- `src/lib/attachments.test.ts`: validation and its messages, chip state, the menu per host capability, `@` references, draft persistence, recent files, reading sent messages.
+- `src/lib/components/attachmentSurfaces.svelte.test.ts` (jsdom): the menu and its keyboard operation, chips, both pickers, and the composer with Rust mocked, one test per menu action plus paste, drop, upload, failure, the vision note, sending, and a stored message rendered with its pictures and files.
+- `src-tauri/src/attachments.rs`, `attachment_send.rs`, `attachment_host.rs`, `attachment_commands.rs`, `project_files.rs`: classification, staging and cleanup, message composition and picture fitting, the streamed upload against a scripted gateway, capability and vision answers, project search.
+- `plugins/iris-gateway-bridge/tests/test_attachments.py`: every route, including limits, name cleaning, refused deletes and unauthenticated calls.
+
+### Checking by hand
+
+Start a test window as described in §9 and, for an agent on this computer and one on another computer, use each menu entry, send, and ask the agent to describe the picture or quote the file. Reload the session and compare the message with how it looked when sent.
 
 ---
 
