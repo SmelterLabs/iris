@@ -1,5 +1,6 @@
 pub mod config;
 pub mod deploy;
+pub mod folders;
 pub mod gateway;
 pub mod provider_auth;
 pub mod secrets;
@@ -169,62 +170,6 @@ fn save_new_session_defaults(
         *guard = cfg;
     }
     Ok(defaults)
-}
-
-#[tauri::command]
-fn add_project(
-    state: State<'_, AppState>,
-    name: String,
-    path: String,
-) -> Result<Vec<ProjectConfig>, String> {
-    let trimmed_path = path.trim();
-    if trimmed_path.is_empty() {
-        return Err("Project folder path cannot be empty.".to_string());
-    }
-    let trimmed_name = name.trim();
-    let effective_name = if trimmed_name.is_empty() {
-        std::path::Path::new(trimmed_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(trimmed_path)
-            .to_string()
-    } else {
-        trimmed_name.to_string()
-    };
-
-    let mut cfg = state.snapshot_config()?;
-    let norm_new = trimmed_path.replace('\\', "/").trim_end_matches('/').to_lowercase();
-    if let Some(existing) = cfg.projects.iter_mut().find(|p| {
-        p.path.replace('\\', "/").trim_end_matches('/').to_lowercase() == norm_new
-    }) {
-        existing.name = effective_name;
-    } else {
-        let slug: String = effective_name
-            .to_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let id = format!(
-            "{}-{}",
-            slug.trim_matches('-'),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() % 100_000)
-                .unwrap_or(1)
-        );
-        cfg.projects.push(ProjectConfig {
-            id,
-            name: effective_name,
-            path: trimmed_path.to_string(),
-        });
-    }
-
-    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
-    let updated = cfg.projects.clone();
-    if let Ok(mut guard) = state.config.write() {
-        *guard = cfg;
-    }
-    Ok(updated)
 }
 
 #[tauri::command]
@@ -799,13 +744,13 @@ pub fn run() {
     }
 
     builder
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
             open_config_folder,
             save_new_session_defaults,
-            add_project,
             remove_project,
             set_host_secret,
             delete_host_secret,
@@ -871,6 +816,10 @@ pub fn run() {
             workspace_settings::settings_create_project,
             workspace_settings::settings_update_project,
             workspace_settings::settings_remove_project,
+            folders::inspect_folder,
+            folders::list_host_folders,
+            folders::get_folder_start_dir,
+            folders::remember_folder_start_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Iris application");

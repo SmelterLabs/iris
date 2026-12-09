@@ -7,12 +7,12 @@
   import ConfirmDialogHost from './lib/components/ConfirmDialogHost.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
+  import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
   import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
   import {
-    addProject,
     approveRun,
     createSession,
     deleteSession,
@@ -55,6 +55,8 @@
     resolveNewSessionPrefill,
   } from './lib/sessionDefaults';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
+  import { pickDroppedFolder } from './lib/projectFolder';
+  import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
   import {
@@ -89,6 +91,7 @@
     GroupByDial,
     HostHealthStatus,
     IrisConfig,
+    ProjectConfig,
     ModelOptionsResponse,
     NewSessionDefaults,
     OrderByDial,
@@ -217,6 +220,7 @@
 
   let unlistenRunEvents: UnlistenFn | null = null;
   let unlistenConfigChanged: UnlistenFn | null = null;
+  let unlistenFolderDrops: UnlistenFn | null = null;
   const runIdToSessionKey = new Map<string, string>();
   const reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -642,6 +646,7 @@
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
       unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
+      unlistenFolderDrops = await listenFolderDrops(handleFolderDrop);
       const data = await getAppBootstrap();
       bootstrap = data;
       groupBy = data.config.ui.groupBy;
@@ -672,6 +677,7 @@
   onDestroy(() => {
     unlistenRunEvents?.();
     unlistenConfigChanged?.();
+    unlistenFolderDrops?.();
     if (seenSaveTimer) {
       clearTimeout(seenSaveTimer);
       void saveSessionSeen(seenMarkers).catch(() => {});
@@ -896,19 +902,63 @@
     }
   }
 
-  async function handleAddProject(name: string, path: string) {
-    const updated = await addProject(name, path);
-    if (bootstrap) {
+  // --- New project dialog -------------------------------------------------------------------
+
+  let showAddProject = $state(false);
+  /** A folder dropped from the file manager, handed to the dialog. */
+  let droppedFolder = $state<{ path: string; seq: number } | null>(null);
+  /** The drop target a dragged folder is over right now. */
+  let folderDropZone = $state<'projects' | 'dialog' | null>(null);
+  /** The project group the sidebar should bring into view. */
+  let projectReveal = $state<{ key: string; seq: number } | null>(null);
+  let folderSeq = 0;
+
+  function folderDropZoneAt(x: number, y: number): 'projects' | 'dialog' | null {
+    const zone = document
+      .elementFromPoint(x, y)
+      ?.closest<HTMLElement>('[data-folder-drop]')?.dataset.folderDrop;
+    return zone === 'projects' || zone === 'dialog' ? zone : null;
+  }
+
+  /** A folder dragged in from the file manager: dropped on the Projects section or the dialog. */
+  function handleFolderDrop(event: FolderDropEvent) {
+    if (event.type === 'leave') {
+      folderDropZone = null;
+      return;
+    }
+    const zone = folderDropZoneAt(event.x, event.y);
+    if (event.type === 'over') {
+      folderDropZone = zone;
+      return;
+    }
+    folderDropZone = null;
+    const folder = zone ? pickDroppedFolder(event.paths) : null;
+    if (!folder) return;
+    folderSeq += 1;
+    droppedFolder = { path: folder, seq: folderSeq };
+    showAddProject = true;
+  }
+
+  function closeAddProject() {
+    showAddProject = false;
+    droppedFolder = null;
+  }
+
+  /** Show a project in the sidebar: the one just added, or the one a chosen folder belongs to. */
+  function revealProjectGroup(project: ProjectConfig) {
+    if (bootstrap && !bootstrap.config.projects.some((p) => p.id === project.id)) {
+      // The saved configuration also arrives as an event; do not wait for it to list the project.
       bootstrap = {
         ...bootstrap,
-        config: {
-          ...bootstrap.config,
-          projects: updated,
-        },
+        config: { ...bootstrap.config, projects: [...bootstrap.config.projects, project] },
       };
     }
-    await refreshAll();
+    closeAddProject();
+    activeView = 'sessions';
+    folderSeq += 1;
+    projectReveal = { key: project.name.trim().toLowerCase(), seq: folderSeq };
   }
+
 
   async function handleCreateSession(agentId: string, req: CreateSessionRequest) {
     const created = await createSession(agentId, req);
@@ -1227,7 +1277,9 @@
           newSessionPreset = preset ?? null;
           showNewModal = true;
         }}
-        onAddProject={handleAddProject}
+        onAddProject={() => (showAddProject = true)}
+        revealProject={projectReveal}
+        folderDropHover={folderDropZone === 'projects'}
         onRefresh={refreshAll}
         onHostFilterChange={(id) => (hostFilter = id)}
         onDialsChange={handleDialsChange}
@@ -1409,6 +1461,17 @@
       newSessionPreset = null;
     }}
     onCreate={handleCreateSession}
+  />
+  <AddProjectDialog
+    open={showAddProject}
+    hosts={bootstrap.config.hosts}
+    projects={bootstrap.config.projects}
+    preferredHostId={hostFilter}
+    dropped={droppedFolder}
+    dropHover={folderDropZone === 'dialog'}
+    onClose={closeAddProject}
+    onAdded={revealProjectGroup}
+    onJump={revealProjectGroup}
   />
 {/if}
 

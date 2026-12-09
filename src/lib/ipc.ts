@@ -111,10 +111,6 @@ export async function saveSessionSeen(markers: SeenMarkers): Promise<void> {
   return invoke<void>('save_session_seen', { markers });
 }
 
-export async function addProject(name: string, path: string): Promise<ProjectConfig[]> {
-  return invoke<ProjectConfig[]>('add_project', { name, path });
-}
-
 export async function removeProject(projectId: string): Promise<ProjectConfig[]> {
   return invoke<ProjectConfig[]>('remove_project', { projectId });
 }
