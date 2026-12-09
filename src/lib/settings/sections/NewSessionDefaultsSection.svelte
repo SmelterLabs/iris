@@ -88,7 +88,9 @@
     const chosen = defaults.namingModel;
     if (!chosen || !modelOptions) return false;
     const provider = modelOptions.providers.find((p) => p.slug === chosen.provider);
-    return !provider || ![...provider.models, ...provider.featuredModels].includes(chosen.model);
+    // The same test naming applies: a signed-out provider's model is not used either.
+    if (!provider || provider.authenticated === false) return true;
+    return ![...provider.models, ...provider.featuredModels].includes(chosen.model);
   });
   const resolvedFavorites = $derived(resolveFavorites(favorites, modelOptions));
   // The same model can be a favorite through two providers; the labels tell them apart.
@@ -366,7 +368,7 @@
     {#if !defaults.autoName}
       Auto-naming is off; this model is still used when you choose Regenerate title.
     {:else if defaults.namingModel && namingMissing && probeAgent}
-      {probeAgent.name} does not offer this model, so its sessions are named by the automatic choice.
+      {probeAgent.name} does not offer this model or is not signed in to its provider, so its sessions are named by the automatic choice.
     {:else if defaults.namingModel}
       Used wherever a gateway offers it; other gateways use the automatic choice.
     {:else if automaticNaming}

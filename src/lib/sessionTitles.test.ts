@@ -175,11 +175,32 @@ describe('cleanGeneratedTitle', () => {
     expect(long[(title as string).length]).toBe(' ');
   });
 
+  it('keeps long identifiers that are not secrets', () => {
+    for (const raw of [
+      'Fix POSTGRES_CONNECTION_POOL_EXHAUSTION error',
+      'Review feature-session-naming-from-first-message branch',
+      'Refactor AbstractSingletonProxyFactoryBeanGenerator',
+    ]) {
+      expect(cleanGeneratedTitle(raw), raw).toEqual({ title: raw, reason: null });
+    }
+  });
+
+  it('treats reasoning that was cut off before it closed as no title', () => {
+    expect(cleanGeneratedTitle('<think>The user wants a fix for the login')).toEqual({
+      title: null,
+      reason: 'empty',
+    });
+    expect(cleanGeneratedTitle('<thinking>\nLet me see.\nFix the login').reason).toBe('empty');
+    expect(cleanGeneratedTitle('<think>a</think>\n<think>cut off').reason).toBe('empty');
+  });
+
   it('never returns a secret, an email address, a long path or a full URL', () => {
     expect(cleanGeneratedTitle('Rotate key sk-abcdefghijklmnop1234').reason).toBe('secret');
     expect(cleanGeneratedTitle('Use Bearer abcdefghijkl for the API').reason).toBe('secret');
     expect(cleanGeneratedTitle('Email person@example.com the report').reason).toBe('secret');
     expect(cleanGeneratedTitle('Debug 0123456789abcdef0123456789abcdef token').reason).toBe('secret');
+    expect(cleanGeneratedTitle('Check aB3dEfGh1jKlMn0pQrStUvWx-Yz_12345678 value').reason).toBe('secret');
+    expect(cleanGeneratedTitle('Check q7wertyuiopasdfghjklzxcvbnmqwertyuiop value').reason).toBe('secret');
     expect(cleanGeneratedTitle('Fix /workspace/demo-app/src/routes/login.ts redirect').title).toBe(
       'Fix login.ts redirect',
     );

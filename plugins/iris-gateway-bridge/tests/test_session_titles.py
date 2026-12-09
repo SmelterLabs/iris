@@ -174,10 +174,36 @@ def test_clean_title_caps_the_length_at_a_word_boundary():
         "Use Bearer abcdefghijkl for the API",
         "Email person@example.com the report",
         "Debug 0123456789abcdef0123456789abcdef token",
+        "Check aB3dEfGh1jKlMn0pQrStUvWx-Yz_12345678 value",
+        "Check q7wertyuiopasdfghjklzxcvbnmqwertyuiop value",
     ],
 )
 def test_clean_title_never_returns_a_secret(raw):
     assert st.clean_title(raw) == (None, "secret")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Fix POSTGRES_CONNECTION_POOL_EXHAUSTION error",
+        "Review feature-session-naming-from-first-message branch",
+        "Refactor AbstractSingletonProxyFactoryBeanGenerator",
+    ],
+)
+def test_clean_title_keeps_long_identifiers_that_are_not_secrets(raw):
+    assert st.clean_title(raw) == (raw, None)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "<think>The user wants a fix for the login",
+        "<thinking>\nLet me see.\nFix the login",
+        "<think>a</think>\n<think>cut off",
+    ],
+)
+def test_clean_title_treats_cut_off_reasoning_as_no_title(raw):
+    assert st.clean_title(raw) == (None, "empty")
 
 
 # --------------------------------------------------------------------------- request parsing

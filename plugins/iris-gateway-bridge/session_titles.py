@@ -88,6 +88,8 @@ _LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _THINK_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.IGNORECASE | re.DOTALL)
+# A reply cut off inside its reasoning never closes the block: everything from the tag on goes.
+_OPEN_THINK_RE = re.compile(r"<think(?:ing)?>.*\Z", re.IGNORECASE | re.DOTALL)
 _FENCE_RE = re.compile(r"^```[a-zA-Z]*\s*(.*?)\s*```$", re.DOTALL)
 _JSON_TITLE_RE = re.compile(r'"title"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _QUOTES = "\"'`‘’“”«»「」『』‹›"
@@ -102,11 +104,15 @@ _REFUSAL_RE = re.compile(
     r"i\s+need\s+more\b|no\s+title\b|there\s+is\s+no\b|untitled\b|n/?a$|none$|null$)",
     re.IGNORECASE,
 )
+# The two generic branches want the mix a random token has (digits with both letter cases, or
+# digits and letters in one unbroken run), so a long branch name, constant or class name passes.
 _SECRET_RE = re.compile(
     r"(?:\b(?:sk|pk|rk|ghp|gho|ghs|xox[abp])[-_][A-Za-z0-9_\-]{8,}"
     r"|\bBearer\s+\S{8,}"
     r"|\bAKIA[0-9A-Z]{12,}"
-    r"|\b[A-Za-z0-9+/_\-]{32,}={0,2}"
+    r"|\b(?=[A-Za-z0-9+/_\-]*[0-9])(?=[A-Za-z0-9+/_\-]*[a-z])(?=[A-Za-z0-9+/_\-]*[A-Z])"
+    r"[A-Za-z0-9+/_\-]{32,}={0,2}"
+    r"|\b(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{32,}\b"
     r"|\b[0-9a-fA-F]{24,}\b)"
 )
 _EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
@@ -220,7 +226,7 @@ def _first_line(text: str) -> str:
 
 def _extract(raw: str) -> str:
     """The title text inside whatever wrapping the model added."""
-    text = _THINK_RE.sub("", raw or "").strip()
+    text = _OPEN_THINK_RE.sub("", _THINK_RE.sub("", raw or "")).strip()
     fenced = _FENCE_RE.match(text)
     if fenced:
         text = fenced.group(1).strip()

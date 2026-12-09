@@ -55,6 +55,8 @@ export interface CleanedTitle {
 const LABEL_RE =
   /^\s*(?:session\s+title|chat\s+title|conversation\s+title|title|session\s+name|name|session|chat)\s*[:\-–—]\s*/i;
 const THINK_RE = /<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi;
+/** A reply cut off inside its reasoning never closes the block: everything from the tag on goes. */
+const OPEN_THINK_RE = /<think(?:ing)?>[\s\S]*$/i;
 const FENCE_RE = /^```[a-zA-Z]*\s*([\s\S]*?)\s*```$/;
 const JSON_TITLE_RE = /"title"\s*:\s*"((?:[^"\\]|\\.)*)"/;
 const QUOTE_CHARS = '"\'`‘’“”«»「」『』‹›';
@@ -64,8 +66,10 @@ const EMOJI_RE =
 const CONTROL_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}]/gu;
 const REFUSAL_RE =
   /^(?:i\s*(?:am|'m|’m)\s+(?:sorry|unable|not\s+able|afraid)|i\s+(?:can\s*not|cannot|can't|can’t|won't|won’t|do\s+not|don't|don’t|apologi[sz]e)|sorry\b|as\s+an\s+ai\b|unable\s+to\b|i\s+need\s+more\b|no\s+title\b|there\s+is\s+no\b|untitled\b|n\/?a$|none$|null$)/i;
+// The two generic branches want the mix a random token has (digits with both letter cases, or
+// digits and letters in one unbroken run), so a long branch name, constant or class name passes.
 const SECRET_RE =
-  /(?:\b(?:sk|pk|rk|ghp|gho|ghs|xox[abp])[-_][A-Za-z0-9_-]{8,}|\bBearer\s+\S{8,}|\bAKIA[0-9A-Z]{12,}|\b[A-Za-z0-9+/_-]{32,}={0,2}|\b[0-9a-fA-F]{24,}\b)/;
+  /(?:\b(?:sk|pk|rk|ghp|gho|ghs|xox[abp])[-_][A-Za-z0-9_-]{8,}|\bBearer\s+\S{8,}|\bAKIA[0-9A-Z]{12,}|\b(?=[A-Za-z0-9+/_-]*[0-9])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[A-Z])[A-Za-z0-9+/_-]{32,}={0,2}|\b(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{32,}\b|\b[0-9a-fA-F]{24,}\b)/;
 const EMAIL_RE = /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/;
 const URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/([^\s/]+)\S*/gi;
 /** A path with at least two separators: only its last segment is kept. */
@@ -92,7 +96,7 @@ function firstLine(text: string): string {
 
 /** The title text inside whatever wrapping the model added. */
 function extractTitleText(raw: string): string {
-  let text = raw.replace(THINK_RE, '').trim();
+  let text = raw.replace(THINK_RE, '').replace(OPEN_THINK_RE, '').trim();
   const fenced = FENCE_RE.exec(text);
   if (fenced) text = fenced[1].trim();
   if (text.startsWith('{')) {
