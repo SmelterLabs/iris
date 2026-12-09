@@ -154,7 +154,7 @@ describe('the plus button and its menu', () => {
   it('is an icon button with a tooltip and an accessible name, not a text button', () => {
     const { trigger } = renderMenu();
     expect(trigger.getAttribute('aria-label')).toBe('Attach');
-    expect(trigger.title).toBe('Attach');
+    expect(trigger.title).toBe('Attach (Ctrl+U)');
     expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
     expect(trigger.querySelector('svg')).not.toBeNull();
     expect(trigger.textContent?.replace(/​/g, '').trim()).toBe('');
@@ -702,10 +702,16 @@ describe('the composer', () => {
     expect(state.chips).toEqual([]);
     expect(rust.discardAttachment).not.toHaveBeenCalled();
 
-    await openMenuAndChoose('url');
+    // Cancelling gives focus back to where it was.
+    q<HTMLTextAreaElement>('textarea')!.focus();
+    key(document.body, 'u', { ctrlKey: true });
+    await settle();
+    click(q('[data-attach-action="url"]'));
+    await settle();
     key(q('[data-attach-url-dialog] input')!, 'Escape');
     await settle();
     expect(q('[data-attach-url-dialog]')).toBeNull();
+    expect(document.activeElement).toBe(q('textarea'));
   });
 
   it('attaches files dropped on the chat and shows a drop overlay while they hover', async () => {
@@ -776,6 +782,44 @@ describe('the composer', () => {
     click(q('[aria-label="Remove report.pdf"]'));
     expect(state.chips).toEqual([]);
     expect(rust.discardAttachment).toHaveBeenCalledWith('report');
+  });
+
+  it('uploads a restored file once the host is known, and follows its progress', async () => {
+    rust.getHostCapabilities.mockResolvedValue(REMOTE);
+    let progress: (event: { id: string; sent: number; total: number }) => void = () => {};
+    rust.listenUploadProgress.mockImplementation(async (fn: typeof progress) => {
+      progress = fn;
+      return () => {};
+    });
+    let finish: (value: StagedAttachment) => void = () => {};
+    rust.uploadAttachment.mockReturnValue(new Promise<StagedAttachment>((resolve) => (finish = resolve)));
+    // As a draft brings it back after a restart: ready, and not yet on the host.
+    const restored = chipFromStaged(staged('report', { kind: 'file', name: 'report.pdf', mimeType: 'application/pdf', size: 4096 }));
+    const { state } = renderComposer({ attachments: [restored] });
+    await settle();
+    expect(rust.uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(rust.uploadAttachment).toHaveBeenCalledWith('agent-alpha', 'report');
+    expect(state.chips[0].status).toBe('uploading');
+
+    progress({ id: 'report', sent: 1024, total: 4096 });
+    progress({ id: 'something-else', sent: 1, total: 2 });
+    await settle();
+    expect(state.chips[0].progress).toBe(0.25);
+
+    finish(staged('report', { kind: 'file' }));
+    await settle();
+    expect(state.chips[0]).toMatchObject({ status: 'ready', uploadedFor: 'agent-alpha' });
+    expect(rust.uploadAttachment).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a restored file the host cannot receive instead of leaving it to fail on send', async () => {
+    rust.getHostCapabilities.mockResolvedValue({ ...REMOTE, bridge: false, uploads: false });
+    const restored = chipFromStaged(staged('report', { kind: 'file', name: 'report.pdf', mimeType: 'application/pdf' }));
+    const { state } = renderComposer({ attachments: [restored] });
+    await settle();
+    expect(rust.uploadAttachment).not.toHaveBeenCalled();
+    expect(state.chips[0].status).toBe('error');
+    expect(state.chips[0].error).toContain('cannot be sent to this host');
   });
 
   it('warns before sending when the model is known not to accept pictures', async () => {

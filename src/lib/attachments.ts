@@ -145,6 +145,21 @@ export function needsUpload(chip: ChatAttachment, agentId: string, caps: Pick<Ho
   return chip.kind === 'file' && !caps.local && chip.uploadedFor !== agentId;
 }
 
+/** Why a plain file can never be copied to the agent's host, or null when it can be. */
+export function uploadBlockReason(
+  chip: Pick<ChatAttachment, 'kind' | 'name' | 'size'>,
+  caps: Pick<HostCapabilities, 'local' | 'uploads' | 'maxUploadBytes'>,
+): string | null {
+  if (chip.kind !== 'file' || caps.local) return null;
+  if (!caps.uploads) {
+    return `"${chip.name}" cannot be sent to this host: it only accepts pictures and small text files until the Iris bridge plugin is installed on its gateway.`;
+  }
+  if (typeof caps.maxUploadBytes === 'number' && typeof chip.size === 'number' && chip.size > caps.maxUploadBytes) {
+    return `"${chip.name}" is too large (${formatBytes(chip.size)}). This host accepts files up to ${formatBytes(caps.maxUploadBytes)}.`;
+  }
+  return null;
+}
+
 export interface Rejection {
   name: string;
   message: string;
@@ -201,21 +216,10 @@ export function addChips(
       rejected.push({ name: chip.name, message: `A message can carry at most ${MAX_PAGES} web pages.` });
       continue;
     }
-    if (chip.kind === 'file' && caps && !caps.local) {
-      if (!caps.uploads) {
-        rejected.push({
-          name: chip.name,
-          message: `"${chip.name}" cannot be sent to this host: it only accepts pictures and small text files until the Iris bridge plugin is installed on its gateway.`,
-        });
-        continue;
-      }
-      if (typeof caps.maxUploadBytes === 'number' && typeof chip.size === 'number' && chip.size > caps.maxUploadBytes) {
-        rejected.push({
-          name: chip.name,
-          message: `"${chip.name}" is too large (${formatBytes(chip.size)}). This host accepts files up to ${formatBytes(caps.maxUploadBytes)}.`,
-        });
-        continue;
-      }
+    const blocked = caps ? uploadBlockReason(chip, caps) : null;
+    if (blocked) {
+      rejected.push({ name: chip.name, message: blocked });
+      continue;
     }
     if (chip.kind === 'image') images += 1;
     if (chip.kind === 'url') pages += 1;

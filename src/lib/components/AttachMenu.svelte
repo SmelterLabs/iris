@@ -113,7 +113,7 @@
   aria-label="Attach"
   aria-haspopup="menu"
   aria-expanded={open}
-  title="Attach"
+  title={shortcutLabel ? `Attach (${shortcutLabel})` : 'Attach'}
   aria-keyshortcuts={shortcutLabel ? shortcutLabel.replace(/Ctrl/g, 'Control') : undefined}
   data-attach-trigger
   {disabled}

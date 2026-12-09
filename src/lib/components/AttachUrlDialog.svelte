@@ -8,16 +8,30 @@
     onClose: () => void;
     /** Called with a checked `http(s)` address. */
     onAttach: (url: string) => void;
+    /** Where focus goes on cancel when what had it before the dialog is gone (a closed menu entry). */
+    focusOnClose?: () => HTMLElement | null;
   }
 
-  let { open, onClose, onAttach }: Props = $props();
+  let { open, onClose, onAttach, focusOnClose }: Props = $props();
 
   let value = $state('');
   let error = $state<string | null>(null);
   let inputEl = $state<HTMLInputElement | null>(null);
 
+  let returnFocusTo: HTMLElement | null = null;
+  /** True from opening until the dialog closes without attaching. */
+  let cancelled = false;
+
   $effect(() => {
-    if (!open) return;
+    if (!open) {
+      if (cancelled) (returnFocusTo?.isConnected ? returnFocusTo : focusOnClose?.())?.focus();
+      cancelled = false;
+      returnFocusTo = null;
+      return;
+    }
+    cancelled = true;
+    const active = document.activeElement;
+    returnFocusTo = active instanceof HTMLElement && active !== document.body ? active : null;
     value = '';
     error = null;
     void tick().then(() => inputEl?.focus());
@@ -30,6 +44,8 @@
       inputEl?.focus();
       return;
     }
+    // Attaching moves focus to the composer; only a cancel goes back to where it was.
+    cancelled = false;
     onClose();
     onAttach(checked.url);
   }

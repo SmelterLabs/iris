@@ -18,6 +18,7 @@
     markUploading,
     mentionQueryAt,
     needsUpload,
+    uploadBlockReason,
     parseRecentFiles,
     pastedTextName,
     rejectionSummary,
@@ -339,7 +340,9 @@
     let unlisten: (() => void) | null = null;
     let closed = false;
     void listenUploadProgress(({ id, sent, total }) => {
-      onAttachmentsPatch(untrack(() => viewKey), (chips) => applyUploadProgress(chips, id, sent, total));
+      // Progress belongs to the session the upload started in, whichever one is on screen now.
+      const key = uploadKeys.get(id);
+      if (key) onAttachmentsPatch(key, (chips) => applyUploadProgress(chips, id, sent, total));
     }).then((fn) => {
       if (closed) fn();
       else unlisten = fn;
@@ -359,15 +362,43 @@
     if (message && key === viewKey) composerError = message;
   }
 
+  /** The session each running upload belongs to, by chip id. */
+  const uploadKeys = new Map<string, string>();
+
   async function startUpload(key: string, agentId: string, chip: ChatAttachment) {
+    if (uploadKeys.has(chip.id)) return;
+    uploadKeys.set(chip.id, key);
     onAttachmentsPatch(key, (chips) => markUploading(chips, chip.id));
     try {
       await uploadAttachment(agentId, chip.id);
       onAttachmentsPatch(key, (chips) => markUploaded(chips, chip.id, agentId));
     } catch (err) {
       onAttachmentsPatch(key, (chips) => markFailed(chips, chip.id, errorText(err)));
+    } finally {
+      uploadKeys.delete(chip.id);
     }
   }
+
+  // Files that still have to reach a remote host: attached before the host's capabilities were
+  // known, or restored with a draft. Started here, or marked with the reason they cannot be sent.
+  $effect(() => {
+    const agentId = session.agentId;
+    const chips = attachments;
+    // `caps` is the signal; the per-agent map is read so a stale value never applies to a new agent.
+    if (!caps) return;
+    const hostCaps = capsByAgent.get(agentId);
+    if (!hostCaps) return;
+    const waiting = chips.filter((chip) => chip.status === 'ready' && needsUpload(chip, agentId, hostCaps));
+    if (waiting.length === 0) return;
+    untrack(() => {
+      const key = viewKey;
+      for (const chip of waiting) {
+        const blocked = uploadBlockReason(chip, hostCaps);
+        if (blocked) onAttachmentsPatch(key, (current) => markFailed(current, chip.id, blocked));
+        else void startUpload(key, agentId, chip);
+      }
+    });
+  });
 
   /** Add chips to a session, apply the rules, and start the uploads a remote host needs. */
   function addToSession(key: string, agentId: string, incoming: ChatAttachment[], problems: Rejection[] = []) {
@@ -727,6 +758,7 @@
       attachMenuOpen = false;
       projectPickerOpen = false;
       screenshotPickerOpen = false;
+      urlDialogOpen = false;
       previewSubject = null;
       mentionDismissedAt = null;
       foldChoices = {};
@@ -1732,5 +1764,10 @@
   onClose={() => (screenshotPickerOpen = false)}
   onCapture={(target) => void takeScreenshot(target)}
 />
-<AttachUrlDialog open={urlDialogOpen} onClose={() => (urlDialogOpen = false)} onAttach={attachPage} />
+<AttachUrlDialog
+  open={urlDialogOpen}
+  focusOnClose={() => textareaEl}
+  onClose={() => (urlDialogOpen = false)}
+  onAttach={attachPage}
+/>
 <AttachmentPreviewDialog subject={previewSubject} onClose={() => (previewSubject = null)} />
