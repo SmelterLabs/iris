@@ -73,6 +73,12 @@
     onProjectOrderChange: (order: string[]) => void;
     onPinToggle: (session: SessionSummary) => Promise<void>;
     onRename: (session: SessionSummary, title: string) => Promise<void>;
+    /** Write a new name for the session from its conversation so far. */
+    onRegenerateTitle?: ((session: SessionSummary) => Promise<void>) | null;
+    /** Whether the session's gateway can write names; the menu item is disabled otherwise. */
+    canRegenerateTitle?: (session: SessionSummary) => boolean;
+    /** A session without a name of its own came on screen. */
+    onTitleWanted?: ((session: SessionSummary) => void) | null;
     onFork: (session: SessionSummary) => Promise<void>;
     onArchiveToggle: (session: SessionSummary) => Promise<void>;
     onDelete: (session: SessionSummary) => Promise<void>;
@@ -107,6 +113,9 @@
     onProjectOrderChange,
     onPinToggle,
     onRename,
+    onRegenerateTitle = null,
+    canRegenerateTitle = () => true,
+    onTitleWanted = null,
     onFork,
     onArchiveToggle,
     onDelete,
@@ -495,7 +504,13 @@
     if (confirmed) await runAction(session, () => onDelete(session));
   }
 
-  const CONTEXT_MENU_SIZE = { width: 160, height: 190 };
+  const CONTEXT_MENU_SIZE = { width: 160, height: 220 };
+
+  /** Naming runs in the background: the row shows its own placeholder, not the busy state. */
+  function regenerateTitle(session: SessionSummary) {
+    contextMenu = null;
+    void onRegenerateTitle?.(session);
+  }
   /** What had focus when the actions menu opened (the row's actions button, if used). */
   let contextMenuOpener: HTMLElement | null = null;
 
@@ -613,6 +628,7 @@
     onOpenMenu={(at, viaKeyboard) => openContextMenu(s, at, viaKeyboard)}
     onCommitRename={(title) => commitRename(s, title)}
     onCancelRename={() => (renamingKey = null)}
+    onNeedsTitle={onTitleWanted ? () => onTitleWanted(s) : null}
   />
 {/snippet}
 
@@ -1066,8 +1082,24 @@
       <span>Rename</span>
       <span class="iris-dim">✎</span>
     </button>
-    <!-- A new session without a first message has nothing to fork or archive. -->
+    <!-- A new session without a first message has nothing to name, fork or archive. -->
     {#if !s.localOnly}
+      {#if onRegenerateTitle}
+        {@const canName = canRegenerateTitle(s)}
+        <button
+          type="button"
+          role="menuitem"
+          class="iris-menu-item justify-between disabled:opacity-50"
+          disabled={!canName || s.titlePending}
+          title={canName
+            ? 'Write a new name from the conversation so far'
+            : "This agent's gateway cannot write names. Install the Iris gateway bridge plugin to enable it."}
+          onclick={() => regenerateTitle(s)}
+        >
+          <span>Regenerate title</span>
+          <span class="iris-dim" aria-hidden="true">↻</span>
+        </button>
+      {/if}
       <button
         type="button"
         role="menuitem"

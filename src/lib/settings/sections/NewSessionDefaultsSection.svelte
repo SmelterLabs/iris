@@ -12,6 +12,7 @@
     resolveDefaultAgent,
     withDefaultHost,
   } from '../../sessionDefaults';
+  import { pickNamingModel } from '../../sessionTitles';
   import type {
     AgentConfig,
     FavoriteModel,
@@ -81,6 +82,14 @@
   const agentChoices = $derived(
     defaultHost ? config.agents.filter((a) => a.hostId === defaultHost.id) : config.agents,
   );
+  /** The small model naming falls back to on this agent when none is chosen. */
+  const automaticNaming = $derived(pickNamingModel(modelOptions));
+  const namingMissing = $derived.by(() => {
+    const chosen = defaults.namingModel;
+    if (!chosen || !modelOptions) return false;
+    const provider = modelOptions.providers.find((p) => p.slug === chosen.provider);
+    return !provider || ![...provider.models, ...provider.featuredModels].includes(chosen.model);
+  });
   const resolvedFavorites = $derived(resolveFavorites(favorites, modelOptions));
   // The same model can be a favorite through two providers; the labels tell them apart.
   const favoriteLabels = $derived(labelModels(resolvedFavorites));
@@ -287,6 +296,89 @@
       () => setDefaults({ ...defaults, model: null }),
     )}
   {/if}
+</div>
+
+<!-- Auto-name sessions -->
+<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
+  <div class="min-w-[12rem] flex-1">
+    <div class="text-[13px] font-medium iris-ink">Auto-name sessions</div>
+    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
+      Gives each new session a short name written by a model from your first message, a few
+      seconds after you send it. A name you type yourself is never replaced. When this is off,
+      a session shows the start of its first message until you rename it or the gateway names it.
+    </p>
+  </div>
+  <button
+    type="button"
+    role="switch"
+    aria-checked={defaults.autoName}
+    aria-label="Auto-name sessions"
+    class="px-3 py-1.5 text-xs {defaults.autoName ? 'iris-control-active font-medium' : 'iris-control'}"
+    onclick={() => setDefaults({ ...defaults, autoName: !defaults.autoName })}
+  >
+    {defaults.autoName ? 'On' : 'Off'}
+  </button>
+</div>
+
+<!-- Naming model -->
+<div
+  class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5"
+  class:opacity-60={!defaults.autoName}
+>
+  <div class="min-w-[12rem] flex-1">
+    <label for="settings-naming-model" class="text-[13px] font-medium iris-ink">Naming model</label>
+    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
+      The model that writes session names. Naming uses a small number of tokens per session,
+      so a small, fast model is the best fit. The request runs on the gateway, beside your
+      turn, and never appears in the conversation.
+    </p>
+  </div>
+  <div class="min-w-0 max-w-full">
+    <ModelPicker
+      triggerId="settings-naming-model"
+      title="Naming Model"
+      sourceNote={probeAgent
+        ? `Models offered by ${probeAgent.name} on ${hostName(probeAgent.hostId)}. Naming uses a small number of tokens per session.`
+        : null}
+      defaultOption={{
+        label: 'Automatic (a small, fast model)',
+        hint: 'Iris picks a small model from what each gateway offers. Naming uses a small number of tokens per session.',
+      }}
+      currentModel={defaults.namingModel?.model ?? null}
+      currentProvider={defaults.namingModel?.provider ?? null}
+      options={modelOptions}
+      loading={loadingModels}
+      loadError={probeAgent ? modelsError : 'Add an agent to list its models.'}
+      {favorites}
+      triggerClass="iris-control flex min-w-0 max-w-[22rem] items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
+      triggerAriaLabel={defaults.namingModel
+        ? `Naming model: ${modelAccessibleName(defaults.namingModel.model, { provider: defaults.namingModel.provider })}. Change model`
+        : 'Naming model: automatic. Change model'}
+      onRefresh={probeAgentId ? () => (reloadTick += 1) : null}
+      onToggleFavorite={(fav) => void apply({ favoriteModels: toggleFavorite(favorites, fav) })}
+      onSelect={(selection) =>
+        setDefaults({
+          ...defaults,
+          namingModel: selection ? { provider: selection.provider, model: selection.model } : null,
+        })}
+    />
+  </div>
+  <p class="w-full text-[11px] iris-dim" aria-live="polite">
+    {#if !defaults.autoName}
+      Auto-naming is off; this model is still used when you choose Regenerate title.
+    {:else if defaults.namingModel && namingMissing && probeAgent}
+      {probeAgent.name} does not offer this model, so its sessions are named by the automatic choice.
+    {:else if defaults.namingModel}
+      Used wherever a gateway offers it; other gateways use the automatic choice.
+    {:else if automaticNaming}
+      Automatic currently picks {modelDisplayName(automaticNaming.model, { provider: automaticNaming.provider })}
+      on {probeAgent?.name ?? 'this agent'}.
+    {:else if modelOptions}
+      No small model is listed, so the gateway's own naming model is used.
+    {:else}
+      A small model is picked from what each gateway offers.
+    {/if}
+  </p>
 </div>
 
 <!-- Favorite models -->

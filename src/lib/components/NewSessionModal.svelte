@@ -145,7 +145,7 @@
           modelOptions = res;
           // Apply the saved default model unless a model was already chosen by hand.
           const preferred = defaultModel
-            ? resolveDefaultModel({ hostId: null, agentId: null, projectId: null, model: defaultModel }, res)
+            ? resolveDefaultModel({ model: defaultModel }, res)
             : null;
           if (preferred && !selectedModel) {
             autoAppliedModel = modelSelectValue(preferred);

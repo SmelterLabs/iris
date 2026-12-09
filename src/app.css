@@ -506,3 +506,24 @@
     animation-timing-function: step-end;
   }
 }
+
+/* A session title that is still being written: a quiet placeholder that breathes. */
+.iris-title-naming {
+  animation: iris-title-naming 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes iris-title-naming {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-title-naming {
+    animation: none;
+    opacity: 0.7;
+  }
+}

@@ -82,6 +82,10 @@ export interface NewSessionDefaults {
   projectId: string | null;
   /** null means the agent's own default model. */
   model: FavoriteModel | null;
+  /** Name a new session from its first message. Missing in older config files, which means on. */
+  autoName: boolean;
+  /** The model that writes session names; null means automatic (see `sessionTitles.ts`). */
+  namingModel: FavoriteModel | null;
 }
 
 export interface AccountSwitcherConfig {
@@ -155,7 +159,20 @@ export interface SessionSummary {
   updatedAt: number;
   messageCount: number;
   source?: string | null;
+  /**
+   * Where `title` comes from: `gateway` (the session has a title of its own), `preview` (cut
+   * from its first message) or `none`. Missing means `gateway`.
+   */
+  titleOrigin?: 'gateway' | 'preview' | 'none';
+  /** Who named the session on the gateway, when the gateway says (bridge plugin). */
+  titleSource?: 'derived' | 'llm' | 'user' | null;
   // The fields below are set by Iris itself and never come from a gateway.
+  /** A name is being written: the row shows a placeholder instead of `title`. */
+  titlePending?: boolean;
+  /** `title` is a stand-in that a model title may still replace. */
+  titleProvisional?: boolean;
+  /** The session has messages but no name yet; naming it is asked for once it is on screen. */
+  titleWanted?: boolean;
   /** Sub-state of a `running` session, from the run Iris is streaming. */
   activity?: SessionActivity;
   /** Name of the tool in use while `activity` is `tool`, when known. */
@@ -193,7 +210,78 @@ export interface LocalSessionState {
   orphanedSessions: SessionRef[];
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   leftoverCleanupAgents: string[];
+  /** Sessions whose name is not final yet (see `sessionTitles.ts`), by session key. */
+  titleRecords?: TitleRecords;
 }
+
+/** What a gateway can do about session names (`GET /api/iris/titles`). */
+export interface TitleCapabilities {
+  /** False when the gateway does not have the bridge plugin's title routes. */
+  bridgeAvailable: boolean;
+  /** The gateway can run a title request. */
+  available: boolean;
+  /** Hermes names sessions itself; null when the gateway could not tell. */
+  nativeEnabled: boolean | null;
+  /** Hermes's own naming uses a model, not only a cut of the first message. */
+  nativeModel: boolean | null;
+}
+
+export interface TitleMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface TitleRequest {
+  messages: TitleMessage[];
+  /** File names of attachments sent with the first message. */
+  attachments?: string[];
+  provider?: string | null;
+  model?: string | null;
+  /** The current title, when the user asked for a different one. */
+  avoid?: string | null;
+}
+
+export interface TitleResult {
+  outcome: 'ok' | 'no_title' | 'no_bridge' | 'unreachable' | 'failed';
+  title: string | null;
+  reason: string | null;
+  model: string | null;
+  provider: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+/**
+ * Iris's own note about a session whose name is not final. A session without a record is
+ * settled: whatever title its gateway holds stays.
+ */
+export interface TitleRecord {
+  /** `first`: named from its first message. `backfill`: an older session. `regenerate`: asked for by the user. */
+  kind: 'first' | 'backfill' | 'regenerate';
+  /**
+   * `pending`: a name is being written. `provisional`: `title` is a stand-in cut from the
+   * first message. `named`: a model named it from a thin first message, and it is named once
+   * more after the first reply.
+   */
+  phase: 'pending' | 'provisional' | 'named';
+  /** The stand-in shown while `provisional`. */
+  title: string | null;
+  /** The title Iris last stored on the gateway for this session, if any. */
+  written: string | null;
+  /** The first message, shortened; what a later attempt names the session from. */
+  prompt: string;
+  attachments: string[];
+  /** The first message says too little to name the session well. */
+  thin: boolean;
+  /** The one retry at the end of the first turn has been used. */
+  retried: boolean;
+  /** The gateway could not be reached; try again when it answers. */
+  retryWhenOnline: boolean;
+  /** Milliseconds. */
+  startedAt: number;
+}
+
+export type TitleRecords = Record<string, TitleRecord>;
 
 /** The last activity of a session that was seen on this installation (see `unread.ts`). */
 export interface SeenMarker {
