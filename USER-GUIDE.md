@@ -122,6 +122,18 @@ If a default points at a host, agent or project that has since been removed, or 
 
 **Favorite models** on the same page lists the models you starred in any model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. Every model picker shows favorites in this order, and stars you add or remove in a picker appear here.
 
+### Empty New Sessions
+
+A new session is only kept once it has content. Until you send its first message, a new session exists only in Iris: nothing is created on the gateway.
+
+- **Leaving an empty new session removes it.** If you open a new session, send nothing, and then select another session, start another new session, open Settings or Crons, or close Iris, the session disappears from the sidebar and is not restored at the next launch. There is no prompt and no notice.
+- **What counts as content:** a sent message, text in the composer, or a queued attachment. Text made only of spaces or line breaks does not count. Choosing the model, agent, project or a title does not count either.
+- **A draft keeps the session.** A new session with unsent text stays in the sidebar with the text intact, and is still there after a restart. If you delete the text again, the session is empty and is removed when you leave it.
+- **Attachments keep the session while Iris is open.** Queued attachments are not stored on disk, so a new session that holds only attachments is gone after a restart.
+- **Pinned sessions are never removed.** Pinning a new session keeps it, also across restarts.
+- **Until the first message,** a new session shows **0 msgs** and has no **Refresh**, **Fork** or **Archive**. If the first message cannot be sent, the text returns to the composer and nothing is left on the gateway.
+- **Empty sessions from earlier versions** (untitled, no messages, not pinned or archived) are removed once per agent when Iris starts. Iris first loads each session's message history and deletes it only if that history is confirmed empty; if the host cannot be reached, the session is left alone and checked again at the next launch. Only the 100 most recent sessions of each agent are examined.
+
 Host tokens are normally set in **Settings → Hosts & gateways**. To store one from a terminal instead, without writing it to shell history or disk:
 ```powershell
 $env:IRIS_SECRET_REF = "iris:host:local"
