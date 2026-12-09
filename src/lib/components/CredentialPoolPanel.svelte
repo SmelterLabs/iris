@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import {
     credentialDisplayName,
     formatCooldownDuration,
@@ -43,6 +44,12 @@
   const partitioned = $derived(
     pool.snapshot ? partitionPoolProviders(pool.snapshot.providers) : { multiAccount: [], singleAccount: [] },
   );
+
+  onMount(() => {
+    if (effectiveAgentId && !pool.loading) {
+      void pool.load(effectiveAgentId);
+    }
+  });
 
   $effect(() => {
     if (effectiveAgentId && pool.agentId !== effectiveAgentId && !pool.loading) {
