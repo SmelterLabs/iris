@@ -83,6 +83,11 @@ class FakePool:
             entry.model_cooldowns = {}
         return len(self._entries)
 
+    def _adopt(self, entry: FakeEntry, *, persist: bool = True, **updates: Any) -> FakeEntry:
+        for key, value in updates.items():
+            setattr(entry, key, value)
+        return entry
+
 
 class FakeAccess:
     def __init__(self, pools: dict[str, FakePool], *, available: bool = True) -> None:
@@ -219,4 +224,19 @@ def test_install_routes_is_idempotent() -> None:
     assert ("GET", "/api/iris/credential-pool") in paths
     assert ("POST", "/api/iris/credential-pool/{provider_id}/priority") in paths
     assert ("POST", "/api/iris/credential-pool/{provider_id}/reset") in paths
-    assert len(paths) == 4
+    assert ("POST", "/api/iris/credential-pool/{provider_id}/label") in paths
+    assert len(paths) == 5
+
+
+def test_set_label_renames_credential() -> None:
+    access = FakeAccess({
+        "beta-codex": FakePool([
+            FakeEntry("b1", "device_code", priority=0),
+            FakeEntry("b2", "device_code_2", priority=1),
+        ]),
+    })
+    req = FakeRequest(match_info={"provider_id": "beta-codex"}, body={"credential_id": "b1", "label": "Personal"})
+    resp = asyncio.run(cp.handle_set_label(FakeAdapter(), req, access))
+    assert resp.status == 200
+    creds = _body(resp)["provider"]["credentials"]
+    assert creds[0]["label"] == "Personal"

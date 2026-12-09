@@ -31,6 +31,7 @@ pub struct ModelCooldown {
 pub struct CredentialPoolEntry {
     pub id: String,
     pub label: String,
+    pub email: Option<String>,
     pub auth_type: String,
     pub priority: u32,
     pub source: Option<String>,
@@ -133,6 +134,7 @@ fn parse_entry(raw: &Value) -> Option<CredentialPoolEntry> {
     Some(CredentialPoolEntry {
         id,
         label,
+        email: text(raw.get("email"), 160),
         auth_type,
         priority,
         source: text(raw.get("source"), 120),
@@ -260,6 +262,32 @@ pub async fn reset_credential_pool(
     };
     let cfg = snapshot_config(&state);
     let path = format!("{ROUTE_PREFIX}/{pid}/reset");
+    let raw = state
+        .gateway
+        .agent_json(&cfg, &agent_id, Method::POST, &path, Some(&body))
+        .await
+        .map_err(action_error)?;
+    parse_provider(raw.get("provider").unwrap_or(&Value::Null))
+        .ok_or_else(|| "The gateway returned an unexpected credential pool response.".to_string())
+}
+
+#[tauri::command]
+pub async fn rename_credential_label(
+    agent_id: String,
+    provider_id: String,
+    credential_id: String,
+    label: String,
+    state: State<'_, AppState>,
+) -> Result<CredentialPoolProvider, String> {
+    let pid = validate_path_id("provider", &provider_id)?.to_lowercase();
+    let cid = validate_path_id("credential", &credential_id)?;
+    let cleaned = label.trim();
+    if cleaned.is_empty() || cleaned.len() > 120 {
+        return Err("Account label must be between 1 and 120 characters.".to_string());
+    }
+    let cfg = snapshot_config(&state);
+    let path = format!("{ROUTE_PREFIX}/{pid}/label");
+    let body = json!({ "credential_id": cid, "label": cleaned });
     let raw = state
         .gateway
         .agent_json(&cfg, &agent_id, Method::POST, &path, Some(&body))

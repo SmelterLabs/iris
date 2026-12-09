@@ -623,6 +623,7 @@ export interface ModelCooldown {
 export interface CredentialPoolEntry {
   id: string;
   label: string;
+  email: string | null;
   authType: string;
   priority: number;
   source: string | null;

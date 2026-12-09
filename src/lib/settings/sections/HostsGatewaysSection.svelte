@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
-  import { getHostsHealth, restartLocalGateway } from '../../ipc';
+  import { getHostsHealth, restartHostGateway } from '../../ipc';
   import type { HostHealthStatus } from '../../types';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
@@ -165,7 +165,7 @@
     restartingHostId = host.id;
     restartNotice = null;
     try {
-      const res = await restartLocalGateway();
+      const res = await restartHostGateway(host.id);
       restartNotice = {
         hostId: host.id,
         tone: res.action === 'noop' ? 'warn' : 'ok',
@@ -579,16 +579,14 @@
           {/if}
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
-          {#if showsLocalHostFields(hostFormFrom(host))}
-            <button
-              type="button"
-              class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
-              disabled={restartingHostId !== null}
-              onclick={() => void handleRestartLocalGateway(host)}
-            >
-              {restartingHostId === host.id ? 'Restarting…' : 'Restart gateway'}
-            </button>
-          {/if}
+          <button
+            type="button"
+            class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
+            disabled={restartingHostId !== null}
+            onclick={() => void handleRestartLocalGateway(host)}
+          >
+            {restartingHostId === host.id ? 'Restarting…' : 'Restart gateway'}
+          </button>
           <button
             type="button"
             class="{editing ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"

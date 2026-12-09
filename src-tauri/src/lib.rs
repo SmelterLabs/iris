@@ -741,6 +741,48 @@ async fn restart_local_gateway(
 }
 
 #[tauri::command]
+async fn restart_host_gateway(
+    host_id: String,
+    state: State<'_, AppState>,
+) -> Result<DeployActionResult, String> {
+    let cfg = state.snapshot_config()?;
+    let host = cfg
+        .hosts
+        .iter()
+        .find(|h| h.id == host_id)
+        .ok_or_else(|| format!("Unknown host '{host_id}'."))?
+        .clone();
+    let is_local = host.hermes_home.as_deref().is_some_and(|v| !v.trim().is_empty())
+        || host.base_url.contains("127.0.0.1")
+        || host.base_url.contains("localhost")
+        || host.base_url.contains("[::1]");
+    if is_local {
+        return state
+            .deploy
+            .restart_local_gateway(&cfg, &state.gateway)
+            .await;
+    }
+    match state
+        .gateway
+        .host_json(&cfg, &host.id, reqwest::Method::POST, "/api/iris/gateway/restart", None)
+        .await
+    {
+        Ok(_) => Ok(DeployActionResult {
+            action: "restarted".to_string(),
+            message: format!(
+                "Restart requested on {}. Iris will reconnect automatically when it comes back.",
+                host.name
+            ),
+        }),
+        Err(gateway::GatewayError::Api { status: 404 | 405, .. }) => Err(format!(
+            "{} does not support remote restart yet. Update iris-gateway-bridge (v0.5.0+) on that host.",
+            host.name
+        )),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[tauri::command]
 fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
     state.deploy.dismiss_error();
     Ok(())
@@ -819,6 +861,7 @@ pub fn run() {
             get_deploy_status,
             reload_or_restart_app,
             restart_local_gateway,
+            restart_host_gateway,
             dismiss_deploy_error,
             session_seen::get_session_seen,
             session_seen::save_session_seen,
@@ -832,6 +875,7 @@ pub fn run() {
             credential_pool::get_credential_pool,
             credential_pool::set_credential_priority,
             credential_pool::reset_credential_pool,
+            credential_pool::rename_credential_label,
             session_metrics::get_session_metrics,
             switcher_settings::get_account_switcher_config,
             switcher_settings::validate_account_switcher_config,

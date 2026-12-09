@@ -1102,6 +1102,30 @@ impl GatewayClient {
 
     /// One JSON call against an agent's base URL, for optional gateway extensions whose payloads
     /// are normalized by their own module. The bearer token is attached here and never returned.
+    pub(crate) async fn host_json(
+        &self,
+        cfg: &IrisConfig,
+        host_id: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, GatewayError> {
+        let host = cfg
+            .hosts
+            .iter()
+            .find(|h| h.id == host_id)
+            .ok_or_else(|| GatewayError::UnknownHost(host_id.to_string()))?;
+        let base_url = host.base_url.trim_end_matches('/');
+        let url = format!("{base_url}{path}");
+        let mut req = self.authed_request(&self.http, method, &url, host)?;
+        if let Some(payload) = body {
+            req = req
+                .header(CONTENT_TYPE, "application/json")
+                .json(payload);
+        }
+        Self::send_json(req).await
+    }
+
     pub(crate) async fn agent_json(
         &self,
         cfg: &IrisConfig,

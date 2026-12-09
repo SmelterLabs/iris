@@ -19,6 +19,7 @@ Design rules:
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
 import json
 import logging
@@ -59,6 +60,46 @@ def _redact(value: Any, redactor: Optional[Callable[[str], str]] = None, limit: 
 def display_source(source: Any) -> str:
     raw = _text(source, limit=120)
     return raw.split(":", 1)[1] if raw.startswith("manual:") else raw
+
+
+def _jwt_email(token: Any) -> Optional[str]:
+    """Decode only the unverified OIDC payload email claim locally; never returns the token."""
+    if not isinstance(token, str) or token.count(".") < 2:
+        return None
+    part = token.split(".")[1]
+    if not part or len(part) > 16384:
+        return None
+    part += "=" * (-len(part) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(part).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(claims, dict):
+        return None
+    direct = claims.get("email")
+    if isinstance(direct, str) and "@" in direct and direct.strip():
+        return _text(direct, limit=160)
+    profile = claims.get("https://api.openai.com/profile")
+    if isinstance(profile, dict):
+        nested = profile.get("email")
+        if isinstance(nested, str) and "@" in nested and nested.strip():
+            return _text(nested, limit=160)
+    return None
+
+
+def extract_entry_email(entry: Any) -> Optional[str]:
+    """Best-effort account email from entry metadata or OAuth JWT claims (never returns secrets)."""
+    extra = getattr(entry, "extra", None)
+    if isinstance(extra, dict):
+        for key in ("email", "account_email", "user_email"):
+            val = extra.get(key)
+            if isinstance(val, str) and "@" in val and val.strip():
+                return _text(val, limit=160)
+    for attr in ("access_token", "api_key"):
+        found = _jwt_email(getattr(entry, attr, None))
+        if found:
+            return found
+    return None
 
 
 def active_model_cooldowns(entry: Any, now: Optional[float] = None) -> list[dict[str, Any]]:
@@ -103,6 +144,7 @@ def sanitize_credential(
     return {
         "id": cid,
         "label": _redact(getattr(entry, "label", None), redactor, limit=160) or cid,
+        "email": extract_entry_email(entry),
         "auth_type": _text(getattr(entry, "auth_type", None), limit=40) or "unknown",
         "priority": max(0, priority),
         "source": display_source(getattr(entry, "source", None)) or None,
@@ -324,6 +366,37 @@ def reset_provider_pool(access: Any, provider_id: str, credential_id: Optional[s
     return {"bridge": {"version": BRIDGE_API_VERSION}, "provider": row}
 
 
+def rename_credential_label(access: Any, provider_id: str, credential_id: str, label: str) -> dict[str, Any]:
+    """Update the human label of ``credential_id`` and persist through Hermes's own pool lock."""
+    cleaned = _text(label, limit=120)
+    if not cleaned:
+        raise ValueError("Account label cannot be empty.")
+    pool = access.load_pool(provider_id)
+    entries = list(pool.entries() or [])
+    if not entries:
+        raise KeyError(f"No pooled credentials found for provider '{provider_id}'.")
+    target = next((e for e in entries if getattr(e, "id", None) == credential_id), None)
+    if target is None:
+        raise LookupError(f"No credential '{credential_id}' found for provider '{provider_id}'.")
+    rename_fn = getattr(pool, "rename_entry", None)
+    if callable(rename_fn):
+        rename_fn(credential_id, cleaned)
+    else:
+        adopt_fn = getattr(pool, "_adopt", None)
+        lock = getattr(pool, "_lock", None)
+        if not callable(adopt_fn):
+            raise RuntimeError("Credential pool does not support renaming on this gateway.")
+        if lock is not None:
+            with lock:
+                adopt_fn(target, label=cleaned, persist=True)
+        else:
+            adopt_fn(target, label=cleaned, persist=True)
+    row = _snapshot_provider(access, provider_id)
+    if row is None:
+        raise KeyError(f"No pooled credentials found for provider '{provider_id}'.")
+    return {"bridge": {"version": BRIDGE_API_VERSION}, "provider": row}
+
+
 # --------------------------------------------------------------------------- HTTP handlers
 
 
@@ -417,10 +490,45 @@ async def handle_reset(adapter: Any, request: Any, access: Any) -> Any:
     return _json(payload)
 
 
+async def handle_set_label(adapter: Any, request: Any, access: Any) -> Any:
+    if (denied := _denied(adapter, request)) is not None:
+        return denied
+    if not access.available():
+        return _error("Native credential pool is not available on this gateway.", 501, "pool_unavailable")
+    provider_id = _text(request.match_info.get("provider_id"), limit=120).lower()
+    if not provider_id:
+        return _error("Missing provider id.", 400, "invalid_provider_id")
+    try:
+        body = await request.json()
+    except Exception:
+        return _error("Request body must be JSON.", 400, "invalid_json")
+    if not isinstance(body, dict):
+        return _error("Request body must be a JSON object.", 400, "invalid_json")
+    credential_id = _text(body.get("credential_id"), limit=120)
+    if not credential_id:
+        return _error("Missing credential_id.", 400, "invalid_credential_id")
+    label = _text(body.get("label"), limit=120)
+    if not label:
+        return _error("Account label cannot be empty.", 400, "invalid_label")
+    try:
+        payload = await asyncio.to_thread(rename_credential_label, access, provider_id, credential_id, label)
+    except ValueError as exc:
+        return _error(str(exc), 400, "invalid_label")
+    except KeyError as exc:
+        return _error(str(exc), 404, "unknown_provider")
+    except LookupError as exc:
+        return _error(str(exc), 404, "unknown_credential")
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: label update failed for %s: %s", provider_id, type(exc).__name__)
+        return _error("Failed to rename credential.", 500, "label_update_failed")
+    return _json(payload)
+
+
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (
     ("GET", ROUTE_PREFIX, handle_list),
     ("POST", f"{ROUTE_PREFIX}/{{provider_id}}/priority", handle_set_priority),
     ("POST", f"{ROUTE_PREFIX}/{{provider_id}}/reset", handle_reset),
+    ("POST", f"{ROUTE_PREFIX}/{{provider_id}}/label", handle_set_label),
 )
 
 

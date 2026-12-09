@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    credentialDisplayName,
     formatCooldownDuration,
     hasCredentialIssue,
     partitionPoolProviders,
@@ -18,6 +19,25 @@
   let { agents, selectedAgentId, onSelectAgent, compact = false }: Props = $props();
 
   let showSingleAccount = $state(false);
+  let editingKey = $state<string | null>(null);
+  let editDraft = $state('');
+
+  function startRename(providerId: string, credId: string, current: string) {
+    editingKey = `${providerId}:${credId}`;
+    editDraft = current;
+  }
+
+  function cancelRename() {
+    editingKey = null;
+    editDraft = '';
+  }
+
+  async function saveRename(providerId: string, credId: string) {
+    const next = editDraft.trim();
+    if (!next) return;
+    const ok = await pool.renameLabel(providerId, credId, next);
+    if (ok) cancelRename();
+  }
 
   const effectiveAgentId = $derived(selectedAgentId ?? agents[0]?.id ?? null);
   const partitioned = $derived(
@@ -143,22 +163,58 @@
           <ul class="space-y-1.5">
             {#each provider.credentials as cred (cred.id)}
               {@const isBusy = pool.busyKey === `${provider.id}:${cred.id}:priority`}
+              {@const isEditing = editingKey === `${provider.id}:${cred.id}`}
+              {@const displayName = credentialDisplayName(cred)}
               <li
                 class="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 {cred.active
                   ? 'iris-tint-accent'
                   : 'iris-wash'}"
               >
                 <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-1.5">
-                    <span class="truncate font-medium iris-ink">{cred.label}</span>
-                    {#if cred.active}
-                      <span class="rounded-full px-1.5 py-0.2 text-[10px] font-medium iris-tint-ok">
-                        Active
+                  {#if isEditing}
+                    <form
+                      class="flex items-center gap-1.5"
+                      onsubmit={(e) => {
+                        e.preventDefault();
+                        void saveRename(provider.id, cred.id);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        bind:value={editDraft}
+                        class="iris-input min-w-0 flex-1 px-2 py-0.5 text-xs"
+                        maxlength={120}
+                        aria-label="Account name"
+                      />
+                      <button
+                        type="submit"
+                        class="iris-btn-primary rounded px-2 py-0.5 text-[10px]"
+                        disabled={!editDraft.trim() || pool.busyKey !== null}
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        class="iris-btn rounded px-1.5 py-0.5 text-[10px]"
+                        onclick={cancelRename}
+                      >
+                        Cancel
+                      </button>
+                    </form>
+                  {:else}
+                    <div class="flex items-center gap-1.5">
+                      <span class="truncate font-medium iris-ink" title={cred.label}>
+                        {displayName}
                       </span>
-                    {:else}
-                      <span class="text-[10px] iris-dim">#{cred.priority + 1}</span>
-                    {/if}
-                  </div>
+                      {#if cred.active}
+                        <span class="rounded-full px-1.5 py-0.2 text-[10px] font-medium iris-tint-ok">
+                          Active
+                        </span>
+                      {:else}
+                        <span class="text-[10px] iris-dim">#{cred.priority + 1}</span>
+                      {/if}
+                    </div>
+                  {/if}
                   <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] iris-dim">
                     <span>{cred.authType}{cred.source ? ` · ${cred.source}` : ''}</span>
                     {#if cred.status !== 'ok'}
@@ -175,28 +231,40 @@
                   </div>
                 </div>
 
-                <div class="flex shrink-0 items-center gap-1">
-                  {#if hasCredentialIssue(cred)}
-                    <button
-                      type="button"
-                      class="iris-btn rounded-md px-2 py-1 text-[10px]"
-                      disabled={pool.busyKey !== null}
-                      onclick={() => void pool.resetCooldown(provider.id, cred.id)}
-                    >
-                      Reset
-                    </button>
-                  {/if}
-                  {#if !cred.active && cred.status !== 'dead'}
-                    <button
-                      type="button"
-                      class="iris-btn-primary rounded-md px-2 py-1 text-[10px] font-medium"
-                      disabled={pool.busyKey !== null}
-                      onclick={() => void pool.makeActive(provider.id, cred.id, cred.label)}
-                    >
-                      {isBusy ? 'Switching…' : 'Make active'}
-                    </button>
-                  {/if}
-                </div>
+                {#if !isEditing}
+                  <div class="flex shrink-0 items-center gap-1">
+                    {#if !cred.email}
+                      <button
+                        type="button"
+                        class="iris-btn rounded-md px-1.5 py-1 text-[10px]"
+                        disabled={pool.busyKey !== null}
+                        onclick={() => startRename(provider.id, cred.id, cred.label)}
+                      >
+                        Rename
+                      </button>
+                    {/if}
+                    {#if hasCredentialIssue(cred)}
+                      <button
+                        type="button"
+                        class="iris-btn rounded-md px-2 py-1 text-[10px]"
+                        disabled={pool.busyKey !== null}
+                        onclick={() => void pool.resetCooldown(provider.id, cred.id)}
+                      >
+                        Reset
+                      </button>
+                    {/if}
+                    {#if !cred.active && cred.status !== 'dead'}
+                      <button
+                        type="button"
+                        class="iris-btn-primary rounded-md px-2 py-1 text-[10px] font-medium"
+                        disabled={pool.busyKey !== null}
+                        onclick={() => void pool.makeActive(provider.id, cred.id, displayName)}
+                      >
+                        {isBusy ? 'Switching…' : 'Make active'}
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
               </li>
             {/each}
           </ul>

@@ -46,6 +46,11 @@ export function partitionPoolProviders(providers: CredentialPoolProvider[]): {
   return { multiAccount, singleAccount };
 }
 
+/** Human-readable account identifier: associated email when available, else label. */
+export function credentialDisplayName(entry: CredentialPoolEntry): string {
+  return entry.email?.trim() || entry.label;
+}
+
 /** Compact summary label for the header pill when showing native credential pools. */
 export function poolPillSummary(snapshot: CredentialPoolSnapshot | null): Array<{
   provider: string;
@@ -61,7 +66,7 @@ export function poolPillSummary(snapshot: CredentialPoolSnapshot | null): Array<
       .trim();
     return {
       provider: shortName || p.id,
-      label: active?.label ?? '—',
+      label: active ? credentialDisplayName(active) : '—',
     };
   });
 }
