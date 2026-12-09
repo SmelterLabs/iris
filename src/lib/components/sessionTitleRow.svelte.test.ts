@@ -56,7 +56,7 @@ let mounted: Record<string, unknown> | null = null;
 
 function render(
   overrides: Partial<SessionSummary>,
-  opts: { renaming?: boolean; onNeedsTitle?: (() => void) | null } = {},
+  opts: { renaming?: boolean; onNeedsTitle?: ((session: SessionSummary) => void) | null } = {},
 ) {
   document.body.innerHTML = '';
   mounted = mount(SidebarSessionRow, {
@@ -153,6 +153,35 @@ describe('session row that still needs a name', () => {
     observer.show(true);
     expect(onNeedsTitle).toHaveBeenCalledTimes(1);
     expect(observer.disconnected).toBe(true);
+  });
+
+  it('keeps one observer while the session details change, and reports the latest session', () => {
+    const onNeedsTitle = vi.fn();
+    const props = $state({
+      session: session({ titleWanted: true, titleProvisional: true }),
+      selected: false,
+      busy: false,
+      density: 'comfortable' as const,
+      showAgent: true,
+      showProject: true,
+      renaming: false,
+      onSelect: () => {},
+      onPinToggle: () => {},
+      onOpenMenu: () => {},
+      onCommitRename: () => {},
+      onCancelRename: () => {},
+      onNeedsTitle,
+    });
+    mounted = mount(SidebarSessionRow, { target: document.body, props });
+    flushSync();
+    expect(FakeObserver.instances).toHaveLength(1);
+    props.session = session({ titleWanted: true, titleProvisional: true, messageCount: 5 });
+    flushSync();
+    expect(FakeObserver.instances).toHaveLength(1);
+    expect(FakeObserver.instances[0].disconnected).toBe(false);
+    FakeObserver.instances[0].show(true);
+    expect(onNeedsTitle).toHaveBeenCalledTimes(1);
+    expect(onNeedsTitle.mock.calls[0][0].messageCount).toBe(5);
   });
 
   it('does not watch a row whose session has a name', () => {

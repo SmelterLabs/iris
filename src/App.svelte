@@ -1215,7 +1215,9 @@
       regenerate: true,
       avoid: hasOwnTitle ? session.title : null,
     });
-    if (named || !isCurrentTitleAttempt(key, attempt)) return;
+    // A failed request has already dropped the regenerate record, so only the attempt number
+    // tells whether something newer (a rename, another regenerate) took over meanwhile.
+    if (named || titleAttempts.get(key) !== attempt || !rawSession(key)) return;
     // Back to how it was, including a stand-in that was showing.
     setTitleRecord(key, previous && previous.phase !== 'pending' ? previous : null);
   }

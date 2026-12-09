@@ -630,7 +630,7 @@
     onOpenMenu={(at, viaKeyboard) => openContextMenu(s, at, viaKeyboard)}
     onCommitRename={(title) => commitRename(s, title)}
     onCancelRename={() => (renamingKey = null)}
-    onNeedsTitle={onTitleWanted ? () => onTitleWanted(s) : null}
+    onNeedsTitle={onTitleWanted}
   />
 {/snippet}
 

@@ -216,7 +216,9 @@ pub fn classify_error(err: &GatewayError) -> TitleResult {
         GatewayError::Http(_) | GatewayError::Stream(_) => {
             TitleResult::without_title("unreachable", None)
         }
-        // The gateway is up but restarting or overloaded: worth one more try later.
+        // The gateway is up but busy, or its title route could not get an answer from the
+        // model. Iris asks once more at the end of the turn; it is not retried on reconnect,
+        // because a title route that keeps failing would then be asked on every list refresh.
         GatewayError::Api { status: 502 | 503 | 504, .. } => {
             TitleResult::without_title("failed", Some("gateway_busy".to_string()))
         }

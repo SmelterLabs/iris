@@ -27,7 +27,7 @@
     onCommitRename: (title: string) => void;
     onCancelRename: () => void;
     /** Called once the row is on screen while its session still has no name of its own. */
-    onNeedsTitle?: (() => void) | null;
+    onNeedsTitle?: ((session: SessionSummary) => void) | null;
   }
 
   let {
@@ -51,14 +51,18 @@
 
   // A session without a name asks for one only when its row is actually seen, so a long list
   // of old sessions is named as it is scrolled through and never all at once.
+  // The effect depends on this flag alone, so the observer is not rebuilt each time the
+  // session's other details (message count, last activity) change.
+  const wantsTitle = $derived(Boolean(session.titleWanted));
+
   $effect(() => {
-    if (!session.titleWanted || !onNeedsTitle || !rowEl) return;
+    if (!wantsTitle || !onNeedsTitle || !rowEl) return;
     if (typeof IntersectionObserver === 'undefined') return;
     const notify = onNeedsTitle;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
         observer.disconnect();
-        notify();
+        notify(session);
       }
     });
     observer.observe(rowEl);
