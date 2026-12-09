@@ -68,7 +68,9 @@ Every change applies at once and is saved to your config file. There is no Save 
 
 ### Project Folders, Inferred Badges & `Unassigned`
 
-- **Per-agent default folder (`defaultProject`):** Each agent can have a default project (**Settings → Agents & projects**), stored as the `defaultProject` folder path in `config.json`. When you click **+ New** (`Ctrl+N`), Iris uses the project you selected or currently have in view, and otherwise falls back to that agent's `defaultProject`.
+- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open the New Session dialog pre-filled with that project's folder (or choose any project folder or custom path after clicking **+ New** / `Ctrl+N`). Changing the **Agent** in the dialog keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
+- **Per-agent default folder (`defaultProject`):** Each agent can have a default project (**Settings → Agents & projects**), stored as the `defaultProject` folder path in `config.json`. When no project folder is selected or in view, Iris falls back to that agent's `defaultProject`.
+- **Gateways without `iris-gateway-bridge`:** Stock Hermes `:8642` does not echo or store `cwd` on `POST /api/sessions`. Iris remembers the folder you chose for each created session locally (in `session-folders.json` beside `config.json`) across refreshes and restarts, showing it with the dashed **inferred** tag until the gateway records a real folder. Installing `plugins/iris-gateway-bridge` is recommended so Hermes persists `cwd` directly in its own session store across devices.
 - **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
 - **Unassigned:** **Unassigned** means no working folder was recorded for the session and the session's agent has no `defaultProject` configured.
 

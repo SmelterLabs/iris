@@ -12,6 +12,7 @@
     isSessionViewCustomized,
     organizeSessions,
     reorderProjectKeys,
+    resolveProjectPathForGroup,
   } from '../sessions';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import SidebarIcon from './SidebarIcon.svelte';
@@ -488,24 +489,18 @@
     moveMenuFocus(contextMenuEl, e);
   }
 
-  function projectPathForGroup(groupLabel: string, sample: SessionSummary | undefined): string | undefined {
-    const configured = projects.find(
-      (p) => p.name.trim().toLowerCase() === groupLabel.trim().toLowerCase(),
-    );
-    if (configured?.path) return configured.path;
-    if (sample?.cwd) return sample.cwd;
-    if (sample) {
-      const agentDefault = agents.find((a) => a.id === sample.agentId)?.defaultProject?.trim();
-      if (agentDefault) return agentDefault;
-    }
-    return undefined;
-  }
-
-  function quickNewForGroup(groupLabel: string, sample: SessionSummary | undefined) {
+  function quickNewForGroup(group: { key: string; label: string; sessions: SessionSummary[] }) {
+    const sample = group.sessions[0];
     if (groupBy === 'agent' && sample) {
       onNewSession({ agentId: sample.agentId });
     } else if (groupBy === 'project') {
-      const path = projectPathForGroup(groupLabel, sample);
+      const path = resolveProjectPathForGroup(
+        group.key,
+        group.label,
+        group.sessions,
+        projects,
+        agents,
+      );
       onNewSession({ projectPath: path, agentId: agentFilter ?? undefined });
     } else {
       onNewSession({ agentId: agentFilter ?? undefined });
@@ -709,7 +704,7 @@
         class="iris-focus-ring iris-wash-hover grid size-5 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100"
         aria-label="New session in {group.label}"
         title="New session in {group.label}"
-        onclick={() => quickNewForGroup(group.label, group.sessions[0])}
+        onclick={() => quickNewForGroup(group)}
       >
         <SidebarIcon name="plus" size={12} />
       </button>

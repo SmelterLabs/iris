@@ -41,7 +41,11 @@ impl AppState {
     fn load() -> Result<Self, String> {
         let config_path = default_config_path().map_err(|e| e.to_string())?;
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
-        let gateway = Arc::new(GatewayClient::new(Arc::new(OsSecretStore::new())));
+        let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
+        let gateway = Arc::new(GatewayClient::with_session_cwd_store(
+            Arc::new(OsSecretStore::new()),
+            session_cwds_path,
+        ));
         Ok(Self {
             config_path,
             config: RwLock::new(cfg),

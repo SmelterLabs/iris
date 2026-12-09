@@ -12,6 +12,7 @@ Applies clean, idempotent wrappers to ``gateway.platforms.api_server`` at plugin
 from __future__ import annotations
 
 import functools
+import inspect
 import json
 import logging
 from typing import Any
@@ -62,19 +63,53 @@ def extract_requested_cwd(payload: Any) -> str | None:
     return cleaned or None
 
 
-def persist_session_cwd(adapter: Any, session_id: str, cwd: str) -> bool:
+def _is_usable_session_store(candidate: Any) -> bool:
+    """Return True when ``candidate`` exposes a known session-cwd update method or DB connection."""
+    if candidate is None or inspect.isawaitable(candidate):
+        return False
+    for method_name in ("update_session_cwd", "set_session_cwd", "update_session"):
+        if callable(getattr(candidate, method_name, None)):
+            return True
+    conn = getattr(candidate, "_conn", None) or getattr(candidate, "conn", None)
+    return conn is not None and callable(getattr(conn, "execute", None))
+
+
+def _resolve_session_store(adapter: Any, request: Any = None) -> Any:
+    """Find the session store for ``adapter`` (preferring a request-scoped resolver if usable)."""
+    if request is not None:
+        for getter_name in ("_session_db_for_request", "_get_session_db", "_resolve_session_db"):
+            getter = getattr(adapter, getter_name, None)
+            if callable(getter):
+                try:
+                    candidate = getter(request)
+                except TypeError:
+                    try:
+                        candidate = getter()
+                    except Exception:
+                        candidate = None
+                except Exception:
+                    candidate = None
+                if inspect.isawaitable(candidate):
+                    if inspect.iscoroutine(candidate):
+                        candidate.close()
+                    continue
+                if _is_usable_session_store(candidate):
+                    return candidate
+
+    for attr in ("_db", "db", "_session_db", "session_db", "_session_store", "session_store"):
+        candidate = getattr(adapter, attr, None)
+        if _is_usable_session_store(candidate):
+            return candidate
+    return None
+
+
+def persist_session_cwd(adapter: Any, session_id: str, cwd: str, request: Any = None) -> bool:
     """Persist ``cwd`` for ``session_id`` on the adapter's session store without forking Hermes."""
     cleaned = cwd.strip()
     if not session_id or not cleaned:
         return False
 
-    store = None
-    for attr in ("_db", "db", "_session_db", "session_db", "_session_store", "session_store"):
-        candidate = getattr(adapter, attr, None)
-        if candidate is not None:
-            store = candidate
-            break
-
+    store = _resolve_session_store(adapter, request=request)
     if store is None:
         return False
 
@@ -152,48 +187,120 @@ def _inject_cwd_into_response(response: Any, cwd: str) -> str | None:
     return session_id
 
 
+async def _run_with_cwd_persistence(
+    adapter: Any,
+    request: Any,
+    call_orig: Any,
+) -> Any:
+    requested_cwd: str | None = None
+    json_fn = getattr(request, "json", None)
+    if callable(json_fn):
+        try:
+            payload = await json_fn()
+            requested_cwd = extract_requested_cwd(payload)
+        except Exception:
+            requested_cwd = None
+
+    response = await call_orig()
+    status = getattr(response, "status", 200)
+    if requested_cwd and isinstance(status, int) and 200 <= status < 300:
+        session_id = _inject_cwd_into_response(response, requested_cwd)
+        if session_id:
+            try:
+                persist_session_cwd(adapter, session_id, requested_cwd, request=request)
+            except Exception as exc:
+                logger.warning(
+                    "iris-gateway-bridge: failed persisting cwd for session %s: %s",
+                    session_id,
+                    exc,
+                )
+    return response
+
+
+def _patch_create_session_route_table(adapter_cls: Any) -> bool:
+    """Wrap the ``POST /api/sessions`` route in ``_http_route_table`` regardless of handler name."""
+    orig = adapter_cls.__dict__.get("_http_route_table")
+    if not callable(orig):
+        return False
+    if getattr(orig, "_iris_create_session_route_patched", False):
+        return True
+
+    @functools.wraps(orig)
+    def _wrapped_route_table(self: Any, *args: Any, **kwargs: Any) -> list[Any]:
+        routes = list(orig(self, *args, **kwargs))
+        out: list[Any] = []
+        handled_create_route = False
+        for row in routes:
+            if (
+                isinstance(row, (tuple, list))
+                and len(row) >= 3
+                and isinstance(row[0], str)
+                and row[0].upper() == "POST"
+                and row[1] == "/api/sessions"
+                and callable(row[2])
+            ):
+                handled_create_route = True
+                if getattr(row[2], "_iris_bridge_patched", False):
+                    out.append(row)
+                    continue
+                orig_route = row[2]
+
+                @functools.wraps(orig_route)
+                async def _wrapped_route(
+                    request: Any, *r_args: Any, __adapter: Any = self, __orig: Any = orig_route, **r_kwargs: Any
+                ) -> Any:
+                    return await _run_with_cwd_persistence(
+                        __adapter,
+                        request,
+                        lambda: __orig(request, *r_args, **r_kwargs),
+                    )
+
+                _wrapped_route._iris_bridge_patched = True  # type: ignore[attr-defined]
+                updated = (row[0], row[1], _wrapped_route, *row[3:])
+                out.append(list(updated) if isinstance(row, list) else updated)
+            else:
+                out.append(row)
+        if not handled_create_route:
+            logger.debug(
+                "iris-gateway-bridge: no POST /api/sessions route found in _http_route_table"
+            )
+        return out
+
+    _wrapped_route_table._iris_create_session_route_patched = True  # type: ignore[attr-defined]
+    adapter_cls._http_route_table = _wrapped_route_table
+    return True
+
+
 def patch_create_session_handler(adapter_cls: Any) -> bool:
     """Wrap the adapter's ``POST /api/sessions`` handler idempotently so ``cwd`` is persisted."""
+    patched = False
     for name in CREATE_SESSION_HANDLER_NAMES:
         orig_handler = adapter_cls.__dict__.get(name)
         if not callable(orig_handler):
             continue
         if getattr(orig_handler, "_iris_bridge_patched", False):
-            return True
+            patched = True
+            break
 
         @functools.wraps(orig_handler)
         async def _wrapped_create_session(
             self: Any, request: Any, *args: Any, __orig: Any = orig_handler, **kwargs: Any
         ) -> Any:
-            requested_cwd: str | None = None
-            json_fn = getattr(request, "json", None)
-            if callable(json_fn):
-                try:
-                    payload = await json_fn()
-                    requested_cwd = extract_requested_cwd(payload)
-                except Exception:
-                    requested_cwd = None
-
-            response = await __orig(self, request, *args, **kwargs)
-            status = getattr(response, "status", 200)
-            if requested_cwd and isinstance(status, int) and 200 <= status < 300:
-                session_id = _inject_cwd_into_response(response, requested_cwd)
-                if session_id:
-                    try:
-                        persist_session_cwd(self, session_id, requested_cwd)
-                    except Exception as exc:
-                        logger.warning(
-                            "iris-gateway-bridge: failed persisting cwd for session %s: %s",
-                            session_id,
-                            exc,
-                        )
-            return response
+            return await _run_with_cwd_persistence(
+                self,
+                request,
+                lambda: __orig(self, request, *args, **kwargs),
+            )
 
         _wrapped_create_session._iris_bridge_patched = True  # type: ignore[attr-defined]
         setattr(adapter_cls, name, _wrapped_create_session)
-        return True
+        patched = True
+        break
 
-    return False
+    if _patch_create_session_route_table(adapter_cls):
+        patched = True
+
+    return patched
 
 
 def apply_api_server_patches(api_server_module: Any) -> bool:
