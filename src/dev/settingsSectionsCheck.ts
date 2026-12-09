@@ -2,9 +2,9 @@
  * Entry of the settings sections check (`/dev-checks/settings-sections.html` under
  * `pnpm run dev`). Not imported by the app, so it is not part of the production bundle.
  *
- * It mounts the real "New session defaults", "Agents" and "Keyboard shortcuts" sections and the
- * real new-session dialog over an invented roster, and answers their backend calls from
- * fixtures. One agent's gateway is unreachable, to show how the sections degrade.
+ * It mounts the real "New session defaults", "Agents" and "Keyboard shortcuts" sections over
+ * an invented roster, and answers their backend calls from fixtures. One agent's gateway is
+ * unreachable, to show how the sections degrade.
  */
 import { mount } from 'svelte';
 import '../app.css';

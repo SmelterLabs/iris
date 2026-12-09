@@ -1,11 +1,6 @@
 /**
- * The model chosen for each session in Iris, and the chat notices that say a turn ran on
- * another model.
- *
- * A gateway run uses the model named in its request; it does not read the model stored
- * with the session. Iris therefore remembers the model chosen for a session (when it was
- * created, or later in the composer) and sends it with every turn. Plain TypeScript with
- * no Svelte or DOM dependency.
+ * The chat notices that say a turn ran on another model than it started on, or that no
+ * model could answer. Plain TypeScript with no Svelte or DOM dependency.
  */
 import type {
   ActiveRunState,
@@ -15,60 +10,6 @@ import type {
   NoticeModel,
   SessionModelEvents,
 } from './types';
-
-/** Most sessions whose model is remembered; the oldest entries go first. */
-export const MAX_SESSION_MODELS = 500;
-
-/** Sanitize the stored map; anything malformed is dropped. */
-export function parseSessionModels(raw: unknown): Record<string, FavoriteModel> {
-  const out: Record<string, FavoriteModel> = {};
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
-  const entries = Object.entries(raw as Record<string, unknown>).slice(-MAX_SESSION_MODELS);
-  for (const [key, value] of entries) {
-    if (!key.includes(':') || !value || typeof value !== 'object') continue;
-    const { provider, model } = value as Record<string, unknown>;
-    if (typeof provider !== 'string' || typeof model !== 'string') continue;
-    if (!provider.trim() || !model.trim()) continue;
-    out[key] = { provider: provider.trim(), model: model.trim() };
-  }
-  return out;
-}
-
-/** Record the model of a session. The newest entry is last; the map never outgrows its cap. */
-export function rememberSessionModel(
-  map: Record<string, FavoriteModel>,
-  key: string,
-  choice: FavoriteModel,
-): Record<string, FavoriteModel> {
-  const current = map[key];
-  if (current && current.provider === choice.provider && current.model === choice.model) return map;
-  const next: Record<string, FavoriteModel> = {};
-  for (const [k, v] of Object.entries(map)) if (k !== key) next[k] = v;
-  next[key] = { provider: choice.provider, model: choice.model };
-  const keys = Object.keys(next);
-  for (const k of keys.slice(0, Math.max(0, keys.length - MAX_SESSION_MODELS))) delete next[k];
-  return next;
-}
-
-export function forgetSessionModel(
-  map: Record<string, FavoriteModel>,
-  key: string,
-): Record<string, FavoriteModel> {
-  if (!(key in map)) return map;
-  const next = { ...map };
-  delete next[key];
-  return next;
-}
-
-/** The `model` and `provider` fields of a run request; empty when no model is known. */
-export function runModelFields(choice: FavoriteModel | null | undefined): {
-  model?: string;
-  provider?: string;
-} {
-  return choice ? { model: choice.model, provider: choice.provider } : {};
-}
-
-// --- Notices ---------------------------------------------------------------------------
 
 /** Clocks of the gateway and this machine are compared loosely, to this many seconds. */
 const RUN_WINDOW_SLACK_SEC = 3;

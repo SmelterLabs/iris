@@ -62,7 +62,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'new-session',
     label: 'New session defaults',
-    summary: 'The host, agent and project the New Session dialog opens with, and your favorite models.',
+    summary: 'The host, agent and project a new session starts with, and your favorite models.',
     component: NewSessionDefaultsSection,
   },
   {

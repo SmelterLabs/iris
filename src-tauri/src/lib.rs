@@ -6,6 +6,7 @@ pub mod gateway;
 pub mod local_state;
 pub mod provider_auth;
 pub mod secrets;
+pub mod session_models;
 pub mod session_seen;
 pub mod session_metrics;
 pub mod switcher;
@@ -48,9 +49,11 @@ impl AppState {
         let config_path = default_config_path().map_err(|e| e.to_string())?;
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
-        let gateway = Arc::new(GatewayClient::with_session_cwd_store(
+        let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
+        let gateway = Arc::new(GatewayClient::with_local_stores(
             Arc::new(OsSecretStore::new()),
             session_cwds_path,
+            session_models_path,
         ));
         Ok(Self {
             config_path,

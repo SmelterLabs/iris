@@ -1,18 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { parseLocalSessionState, settlePendingModel, type PendingSession } from './pendingSessions';
 import {
-  MAX_SESSION_MODELS,
   anchorModelNotice,
   deriveModelNotice,
-  forgetSessionModel,
   noticesForTurn,
-  parseSessionModels,
-  rememberSessionModel,
-  runModelFields,
   switchesOfRun,
   triedFromSwitches,
   upsertModelNotice,
-} from './sessionModels';
+} from './modelNotices';
 import type { FavoriteModel, ModelNotice, ModelSwitchEvent, SessionModelEvents } from './types';
 
 const LARGE: FavoriteModel = { provider: 'provider-alpha', model: 'alpha-large' };
@@ -28,99 +22,6 @@ function hop(
 ): ModelSwitchEvent {
   return { seq, at, from, to, reason };
 }
-
-describe('the model of a session', () => {
-  it('is sent with a run only when known', () => {
-    expect(runModelFields(LARGE)).toEqual({ model: 'alpha-large', provider: 'provider-alpha' });
-    expect(runModelFields(null)).toEqual({});
-    expect(runModelFields(undefined)).toEqual({});
-  });
-
-  it('is remembered per session, newest last, and forgotten on request', () => {
-    let map = rememberSessionModel({}, 'agent-alpha:sess-1', LARGE);
-    map = rememberSessionModel(map, 'agent-alpha:sess-2', BETA);
-    expect(rememberSessionModel(map, 'agent-alpha:sess-2', BETA)).toBe(map);
-    map = rememberSessionModel(map, 'agent-alpha:sess-1', GAMMA);
-    expect(Object.keys(map)).toEqual(['agent-alpha:sess-2', 'agent-alpha:sess-1']);
-    expect(map['agent-alpha:sess-1']).toEqual(GAMMA);
-    expect(forgetSessionModel(map, 'agent-alpha:sess-2')).toEqual({ 'agent-alpha:sess-1': GAMMA });
-    expect(forgetSessionModel(map, 'agent-alpha:none')).toBe(map);
-  });
-
-  it('never outgrows its cap; the oldest entries go first', () => {
-    let map: Record<string, FavoriteModel> = {};
-    for (let i = 0; i < MAX_SESSION_MODELS + 5; i += 1) {
-      map = rememberSessionModel(map, `agent-alpha:sess-${i}`, LARGE);
-    }
-    const keys = Object.keys(map);
-    expect(keys).toHaveLength(MAX_SESSION_MODELS);
-    expect(keys[0]).toBe('agent-alpha:sess-5');
-  });
-
-  it('survives a restart in the local session state, and damaged entries are dropped', () => {
-    const stored = parseLocalSessionState({
-      sessionModels: {
-        'agent-alpha:sess-1': { provider: ' provider-alpha ', model: 'alpha-large', extra: 1 },
-        'agent-alpha:sess-2': { provider: 'provider-alpha' },
-        'no-colon': LARGE,
-        'agent-alpha:sess-3': 'text',
-      },
-    });
-    expect(stored.sessionModels).toEqual({ 'agent-alpha:sess-1': LARGE });
-    expect(parseSessionModels([LARGE])).toEqual({});
-    expect(parseSessionModels(null)).toEqual({});
-  });
-});
-
-describe('a new session started before its models were known', () => {
-  const pending: PendingSession = {
-    id: 'pending-1',
-    agentId: 'agent-alpha',
-    request: { title: 'Demo', cwd: '/workspace/demo-app' },
-    createdAt: 10,
-    pinned: false,
-    modelUnresolved: true,
-  };
-
-  it('gets the default model once it can be resolved', () => {
-    const settled = settlePendingModel(pending, LARGE);
-    expect(settled.request).toEqual({ title: 'Demo', cwd: '/workspace/demo-app', ...LARGE });
-    expect(settled.modelUnresolved).toBeUndefined();
-  });
-
-  it('is left to the host when no saved model applies', () => {
-    const settled = settlePendingModel(pending, null);
-    expect(settled.request.model).toBeUndefined();
-    expect(settled.modelUnresolved).toBeUndefined();
-  });
-
-  it('keeps a model chosen by hand in the meantime', () => {
-    const chosen = { ...pending, request: { ...pending.request, ...BETA } };
-    expect(settlePendingModel(chosen, LARGE).request).toMatchObject(BETA);
-  });
-
-  it('is untouched when nothing is left to settle', () => {
-    const done: PendingSession = { ...pending, modelUnresolved: undefined };
-    expect(settlePendingModel(done, LARGE)).toBe(done);
-  });
-
-  it('keeps the marker across a restart', () => {
-    const stored = parseLocalSessionState({
-      pendingSessions: [
-        {
-          id: 'pending-1',
-          agentId: 'agent-alpha',
-          request: {},
-          createdAt: 1,
-          draft: 'hi',
-          pinned: false,
-          modelUnresolved: true,
-        },
-      ],
-    });
-    expect(stored.pendingSessions[0].modelUnresolved).toBe(true);
-  });
-});
 
 describe('model notices', () => {
   const run = {

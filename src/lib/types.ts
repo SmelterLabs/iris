@@ -68,7 +68,7 @@ export interface UiPreferences {
   /** Whether the bottom status bar is shown; missing means shown. */
   statusBarVisible?: boolean;
   /**
-   * Pre-fill for the new-session dialog. Saved through its own command; omit it when
+   * What a new session starts with. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
    */
   newSessionDefaults?: NewSessionDefaults | null;
@@ -209,8 +209,12 @@ export interface PendingSessionRecord {
   createdAt: number;
   draft: string;
   pinned: boolean;
+  /** Absent when no level was chosen, which reads as the default level (`reasoningEffort.ts`). */
   reasoningEffort?: string;
-  modelUnresolved?: boolean;
+  /** The folder follows the agent's default folder (see `PendingSession.folderAuto`). */
+  folderAuto?: boolean;
+  /** The model was decided by the user (see `PendingSession.modelChosen`). */
+  modelChosen?: boolean;
 }
 
 /** Contents of the local session state file next to the config file. */
@@ -222,11 +226,10 @@ export interface LocalSessionState {
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   leftoverCleanupAgents: string[];
   /**
-   * The model chosen for a session in Iris, by session key (`agentId:sessionId`). It is sent
-   * with every turn of that session, because the gateway's runs do not read a session's
-   * stored model. Sessions without an entry run on what the host decides.
+   * Reasoning effort chosen per gateway session, keyed by `<agentId>:<sessionId>`. Only
+   * levels other than the default are listed.
    */
-  sessionModels: Record<string, FavoriteModel>;
+  sessionEfforts: Record<string, string>;
 }
 
 /** The fallback chain a gateway profile uses now (optional `iris-gateway-bridge` route). */

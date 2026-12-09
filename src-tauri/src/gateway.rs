@@ -1,5 +1,6 @@
 use crate::config::{AgentConfig, HostConfig, IrisConfig};
 use crate::secrets::{SecretError, SecretStore};
+use crate::session_models::{SessionModelChoice, SessionModelStore};
 use futures_util::future::join_all;
 use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
@@ -284,6 +285,7 @@ struct RawSession {
     git_branch: Option<String>,
     git_repo_root: Option<String>,
     billing_provider: Option<String>,
+    parent_session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -377,16 +379,30 @@ pub struct GatewayClient {
     /// and prune the fallback entry.
     session_cwds: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     session_cwds_path: Option<PathBuf>,
+    /// The model the user chose per session. A turn started through `/v1/runs` is served by
+    /// the model the request names, so the choice is kept here, sent with every run of the
+    /// session and shown on it.
+    session_models: SessionModelStore,
 }
 
 impl GatewayClient {
     pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
-        Self::with_session_cwd_store(secrets, None)
+        Self::with_local_stores(secrets, None, None)
     }
 
     pub fn with_session_cwd_store(
         secrets: Arc<dyn SecretStore>,
         session_cwds_path: Option<PathBuf>,
+    ) -> Self {
+        Self::with_local_stores(secrets, session_cwds_path, None)
+    }
+
+    /// `session_cwds_path` and `session_models_path` name the files the folder fallback and
+    /// the session model choices are kept in; without a path each lives in memory only.
+    pub fn with_local_stores(
+        secrets: Arc<dyn SecretStore>,
+        session_cwds_path: Option<PathBuf>,
+        session_models_path: Option<PathBuf>,
     ) -> Self {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(4))
@@ -412,7 +428,43 @@ impl GatewayClient {
             secrets,
             session_cwds: Mutex::new(initial_cwds),
             session_cwds_path,
+            session_models: SessionModelStore::load(session_models_path),
         }
+    }
+
+    /// Normalizes a gateway session and lays the model chosen for it in Iris over the model
+    /// the gateway reports, which is the model of the last turn, not the one the next turn
+    /// will ask for. A session without a choice of its own takes over its parent's (a fork,
+    /// or a session continued under a new id).
+    fn finish_session(
+        &self,
+        raw: RawSession,
+        agent: &AgentConfig,
+        cfg: &IrisConfig,
+        cwd_from_fallback: bool,
+    ) -> NormalizedSession {
+        let parent_id = raw.parent_session_id.clone().filter(|p| !p.trim().is_empty());
+        let mut session = normalize_session(raw, agent, cfg, cwd_from_fallback);
+        let choice = match parent_id {
+            Some(parent) => self.session_models.inherit(&agent.id, &parent, &session.id),
+            None => self.session_models.get(&agent.id, &session.id),
+        };
+        if let Some(choice) = choice {
+            session.model = Some(choice.model);
+            // The gateway's provider is the one that billed the last turn, which need not be
+            // the one that serves the chosen model, so it is never kept beside the choice.
+            session.provider = choice.provider;
+        }
+        session
+    }
+
+    /// The model chosen for a session in Iris, if any.
+    pub fn session_model_choice(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+    ) -> Option<SessionModelChoice> {
+        self.session_models.get(agent_id, session_id)
     }
 
     fn persist_session_cwds_locked(
@@ -733,7 +785,7 @@ impl GatewayClient {
                     apply_local_meta(&mut s, meta);
                 }
                 let from_fallback = self.apply_cached_cwd(&agent.id, &mut s);
-                normalize_session(s, agent, cfg, from_fallback)
+                self.finish_session(s, agent, cfg, from_fallback)
             })
             .collect();
 
@@ -829,7 +881,16 @@ impl GatewayClient {
                 from_fallback = true;
             }
         }
-        Ok(normalize_session(env.session, agent, cfg, from_fallback))
+        // A starting model is the session's first model choice.
+        if let Some(choice) = body
+            .model
+            .as_deref()
+            .and_then(|model| SessionModelChoice::new(model, body.provider.as_deref(), None))
+        {
+            self.session_models
+                .remember(&agent.id, &env.session.id, choice);
+        }
+        Ok(self.finish_session(env.session, agent, cfg, from_fallback))
     }
 
     pub async fn get_session(
@@ -847,7 +908,7 @@ impl GatewayClient {
             apply_local_meta(&mut raw, &meta);
         }
         let from_fallback = self.apply_cached_cwd(&agent.id, &mut raw);
-        Ok(normalize_session(raw, agent, cfg, from_fallback))
+        Ok(self.finish_session(raw, agent, cfg, from_fallback))
     }
 
     pub async fn patch_session(
@@ -879,7 +940,7 @@ impl GatewayClient {
             apply_local_meta(&mut raw, &meta);
         }
         let from_fallback = self.apply_cached_cwd(&agent.id, &mut raw);
-        Ok(normalize_session(raw, agent, cfg, from_fallback))
+        Ok(self.finish_session(raw, agent, cfg, from_fallback))
     }
 
     pub async fn delete_session(
@@ -901,6 +962,7 @@ impl GatewayClient {
             });
         }
         self.forget_session_cwd(agent_id, session_id);
+        self.session_models.forget(agent_id, session_id);
         Ok(())
     }
 
@@ -937,7 +999,10 @@ impl GatewayClient {
                 from_fallback = true;
             }
         }
-        Ok(normalize_session(env.session, agent, cfg, from_fallback))
+        // The gateway copies the transcript to the fork but not the model choice.
+        self.session_models
+            .inherit(&agent.id, session_id, &env.session.id);
+        Ok(self.finish_session(env.session, agent, cfg, from_fallback))
     }
 
     pub async fn get_session_messages(
@@ -1089,13 +1154,19 @@ impl GatewayClient {
         session_id: &str,
         body: &Value,
     ) -> Result<Value, GatewayError> {
-        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/api/sessions/{session_id}/model");
         let req = self
             .authed_request(&self.http, Method::POST, &url, host)?
             .header(CONTENT_TYPE, "application/json")
             .json(body);
-        Self::send_json(req).await
+        let ack: Value = Self::send_json(req).await?;
+        // The gateway has accepted the model. Runs do not read that record, so the choice is
+        // kept here and sent with each of them (`start_run`).
+        if let Some(choice) = SessionModelChoice::from_request_body(body) {
+            self.session_models.remember(&agent.id, session_id, choice);
+        }
+        Ok(ack)
     }
 
     pub async fn list_jobs(
@@ -1188,8 +1259,11 @@ impl GatewayClient {
         body: &Value,
         idempotency_key: Option<&str>,
     ) -> Result<Value, GatewayError> {
-        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/v1/runs");
+        // A run is served by the model its request names, and by the agent's default model
+        // when it names none, whatever was chosen for the session earlier.
+        let body = self.session_models.apply_to_run_body(&agent.id, body);
         // Admission on a busy gateway with serialized session writes + media staging can take
         // well over 20s; use a generous per-request timeout so we never strand an admitted run.
         let mut req = self
@@ -1199,7 +1273,7 @@ impl GatewayClient {
         if let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) {
             req = req.header("Idempotency-Key", key.trim());
         }
-        Self::send_json(req.json(body)).await
+        Self::send_json(req.json(body.as_ref())).await
     }
 
     pub async fn get_run(
@@ -2584,6 +2658,255 @@ mod tests {
             .await
             .expect("delete_session");
         assert!(client.cached_session_cwd("agent-root", "sess-created").is_none());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        handle.abort();
+    }
+
+    /// Reads one HTTP request (headers and the whole body) from a test socket.
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut data = Vec::new();
+        let mut buf = vec![0u8; 8192];
+        loop {
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&data);
+            if let Some(head_end) = text.find("\r\n\r\n") {
+                let wanted = text[..head_end]
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if data.len() >= head_end + 4 + wanted {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_chosen_session_model_is_sent_with_every_run_and_survives_refresh_restart_and_fork() {
+        // A gateway that accepts a per-session model but, like `/v1/runs` does, serves each run
+        // with whatever the run request names and reports the agent default on the session.
+        let run_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = run_bodies.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let recorded = recorded.clone();
+                tokio::spawn(async move {
+                    let req = read_http_request(&mut socket).await;
+                    let first_line = req.lines().next().unwrap_or("").to_string();
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("/");
+                    let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+
+                    const SESSION: &str = r#"{"id":"sess-1","source":"api_server","title":"Demo","model":"default-model","billing_provider":"provider-default","started_at":1700000100.0,"last_active":1700000100.0,"message_count":2,"pinned":false,"archived":false}"#;
+                    const FORK: &str = r#"{"id":"sess-fork","source":"api_server","title":"Demo fork","model":"default-model","billing_provider":"provider-default","parent_session_id":"sess-1","started_at":1700000200.0,"last_active":1700000200.0,"message_count":2,"pinned":false,"archived":false}"#;
+                    const CONTINUED: &str = r#"{"id":"sess-continued","source":"api_server","title":"Demo","model":"default-model","billing_provider":"provider-default","parent_session_id":"sess-1","started_at":1700000300.0,"last_active":1700000300.0,"message_count":2,"pinned":false,"archived":false}"#;
+
+                    let (status, response_body) = match (method, path) {
+                        ("POST", "/api/sessions/sess-1/model") => (
+                            "200 OK",
+                            r#"{"object":"hermes.session.model_lock","session_id":"sess-1","runtime":{"model_lock":"accepted"}}"#.to_string(),
+                        ),
+                        ("POST", "/api/sessions/sess-missing/model") => (
+                            "404 Not Found",
+                            r#"{"error":{"message":"Session not found"}}"#.to_string(),
+                        ),
+                        ("POST", "/v1/runs") => {
+                            if let Ok(parsed) = serde_json::from_str::<Value>(body) {
+                                recorded.lock().unwrap().push(parsed);
+                            }
+                            ("202 Accepted", r#"{"run_id":"run-1","status":"queued"}"#.to_string())
+                        }
+                        ("POST", "/api/sessions/sess-1/fork") => {
+                            ("201 Created", format!(r#"{{"session":{FORK}}}"#))
+                        }
+                        ("POST", "/api/sessions") => (
+                            "201 Created",
+                            r#"{"session":{"id":"sess-new","source":"api_server","title":"New","started_at":1700000400.0,"last_active":1700000400.0,"message_count":0,"pinned":false,"archived":false}}"#.to_string(),
+                        ),
+                        ("GET", "/api/sessions/sess-1") => {
+                            ("200 OK", format!(r#"{{"session":{SESSION}}}"#))
+                        }
+                        ("GET", p) if p.starts_with("/api/sessions") => (
+                            "200 OK",
+                            format!(
+                                r#"{{"object":"list","data":[{SESSION},{CONTINUED}],"limit":50,"offset":0,"has_more":false}}"#
+                            ),
+                        ),
+                        ("DELETE", "/api/sessions/sess-1") => {
+                            ("200 OK", r#"{"deleted":true}"#.to_string())
+                        }
+                        _ => ("404 Not Found", r#"{"error":{"message":"Not found"}}"#.to_string()),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                        response_body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let cfg = test_config(format!("http://{addr}"));
+        let secrets = Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret"),
+        );
+        let temp_dir = std::env::temp_dir().join(format!(
+            "iris-session-models-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store_path = temp_dir.join("session-models.json");
+        let client =
+            GatewayClient::with_local_stores(secrets.clone(), None, Some(store_path.clone()));
+        let last_run_body = || run_bodies.lock().unwrap().last().cloned().expect("a run body");
+        let run = serde_json::json!({ "session_id": "sess-1", "input": "Hi" });
+
+        // Before a choice, a run names no model and the session shows what the gateway reports.
+        client.start_run(&cfg, "agent-root", &run, None).await.expect("start_run");
+        assert!(last_run_body().get("model").is_none());
+        let before = client.get_session(&cfg, "agent-root", "sess-1").await.expect("get");
+        assert_eq!(before.model.as_deref(), Some("default-model"));
+
+        client
+            .set_session_model(
+                &cfg,
+                "agent-root",
+                "sess-1",
+                &serde_json::json!({
+                    "provider": "provider-alpha",
+                    "model": "alpha-small",
+                    "model_options": { "reasoning_effort": "high" },
+                }),
+            )
+            .await
+            .expect("set_session_model");
+
+        // Every later run of the session names the chosen model, not only the next one.
+        for _ in 0..3 {
+            client.start_run(&cfg, "agent-root", &run, None).await.expect("start_run");
+            let sent = last_run_body();
+            assert_eq!(sent["model"], "alpha-small");
+            assert_eq!(sent["provider"], "provider-alpha");
+            assert_eq!(sent["model_options"]["reasoning_effort"], "high");
+            assert_eq!(sent["input"], "Hi");
+        }
+
+        // The session shows the choice although the gateway still reports its default, on a
+        // single fetch and across a list refresh.
+        let fetched = client.get_session(&cfg, "agent-root", "sess-1").await.expect("get");
+        assert_eq!(fetched.model.as_deref(), Some("alpha-small"));
+        assert_eq!(fetched.provider.as_deref(), Some("provider-alpha"));
+        let listed = client
+            .list_sessions(&cfg, "agent-root", &SessionListQuery::default())
+            .await
+            .expect("list");
+        let row = listed.sessions.iter().find(|s| s.id == "sess-1").unwrap();
+        assert_eq!(row.model.as_deref(), Some("alpha-small"));
+        assert_eq!(row.provider.as_deref(), Some("provider-alpha"));
+        // A session continued from it under a new id keeps the model.
+        let continued = listed.sessions.iter().find(|s| s.id == "sess-continued").unwrap();
+        assert_eq!(continued.model.as_deref(), Some("alpha-small"));
+
+        // A choice without a provider is not shown beside the provider of the last turn.
+        client
+            .session_models
+            .remember("agent-root", "sess-continued", SessionModelChoice::new("alpha-large", None, None).unwrap());
+        let listed = client
+            .list_sessions(&cfg, "agent-root", &SessionListQuery::default())
+            .await
+            .expect("list");
+        let continued = listed.sessions.iter().find(|s| s.id == "sess-continued").unwrap();
+        assert_eq!(continued.model.as_deref(), Some("alpha-large"));
+        assert_eq!(continued.provider, None);
+
+        // A choice the gateway refused is not remembered.
+        assert!(client
+            .set_session_model(
+                &cfg,
+                "agent-root",
+                "sess-missing",
+                &serde_json::json!({ "provider": "provider-alpha", "model": "alpha-small" }),
+            )
+            .await
+            .is_err());
+        assert!(client.session_model_choice("agent-root", "sess-missing").is_none());
+
+        // After an app restart the choice is still shown and still sent.
+        let restarted =
+            GatewayClient::with_local_stores(secrets.clone(), None, Some(store_path.clone()));
+        let after_restart = restarted.get_session(&cfg, "agent-root", "sess-1").await.expect("get");
+        assert_eq!(after_restart.model.as_deref(), Some("alpha-small"));
+        restarted.start_run(&cfg, "agent-root", &run, None).await.expect("start_run");
+        assert_eq!(last_run_body()["model"], "alpha-small");
+
+        // A fork of the session keeps the model, on screen and in its runs.
+        let forked = restarted
+            .fork_session(&cfg, "agent-root", "sess-1")
+            .await
+            .expect("fork_session");
+        assert_eq!(forked.id, "sess-fork");
+        assert_eq!(forked.model.as_deref(), Some("alpha-small"));
+        restarted
+            .start_run(
+                &cfg,
+                "agent-root",
+                &serde_json::json!({ "session_id": "sess-fork", "input": "Hi" }),
+                None,
+            )
+            .await
+            .expect("start_run");
+        assert_eq!(last_run_body()["model"], "alpha-small");
+        assert_eq!(last_run_body()["provider"], "provider-alpha");
+
+        // A new session's starting model is its first choice.
+        let created = restarted
+            .create_session(
+                &cfg,
+                "agent-root",
+                &CreateSessionRequest {
+                    model: Some("alpha-large".to_string()),
+                    provider: Some("provider-alpha".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("create_session");
+        assert_eq!(created.model.as_deref(), Some("alpha-large"));
+        restarted
+            .start_run(
+                &cfg,
+                "agent-root",
+                &serde_json::json!({ "session_id": "sess-new", "input": "Hi" }),
+                None,
+            )
+            .await
+            .expect("start_run");
+        assert_eq!(last_run_body()["model"], "alpha-large");
+
+        // Deleting the session forgets its choice.
+        restarted
+            .delete_session(&cfg, "agent-root", "sess-1")
+            .await
+            .expect("delete_session");
+        assert!(restarted.session_model_choice("agent-root", "sess-1").is_none());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
         handle.abort();
