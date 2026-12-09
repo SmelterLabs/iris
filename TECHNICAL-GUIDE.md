@@ -73,6 +73,7 @@ C:\Dev\Iris\
 │       ├── folders.rs              # Folder checks, remote folder listing client, remembered start folder
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
 │       ├── session_seen.rs         # Seen markers of the unread state (session-seen.json)
+│       ├── session_models.rs       # Model chosen per session (session-models.json), sent with every run
 │       ├── session_metrics.rs      # Per-session context and cache figures (bridge plugin client)
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 │       ├── local_state.rs          # session-state.json: unsent new sessions and cleanup bookkeeping
@@ -107,11 +108,11 @@ Endpoints Iris consumes:
 | Session list | `GET /api/sessions` | Supports `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children` |
 | Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete. `POST /api/sessions` is sent with a new session's first message, not when the session is opened (§6a). `PATCH` accepts `title`, `pinned`, `archived`, `hidden`, `unread` and `end_reason` only and answers 400 for any other field, so the folder (and the agent) of an existing session cannot be changed (§6b). It carries `cwd` (selected/in-view project, else `agent.defaultProject`, else omitted). Stock Hermes ignores `cwd` on create; `iris-gateway-bridge` persists it to the session store. |
 | Messages | `GET /api/sessions/{id}/messages` | Full message history with tool calls & reasoning |
-| Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches |
+| Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches. A run is served by the `provider` and `model` its own request names, else by the agent's default model; Rust adds the session's chosen model to every run (§5b) |
 | Mid-turn control | `POST /v1/runs/{id}/approval`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/stop` | Inline tool approvals, steering, cancellation |
 | Fallback stream | `POST /api/sessions/{id}/chat/stream` | Compatible SSE streaming endpoint |
 | Skills catalog | `GET /v1/skills` | Per-profile installed skills for `/` autocomplete |
-| Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock |
+| Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock. The lock validates the choice but is not read by `/v1/runs` (§5b) |
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
 | Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
 | Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8d) |
@@ -346,6 +347,45 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   - *A provider logo:* add a rule to `PROVIDER_ICONS` (and `BRAND_NAMES` when it is not a lab).
   - *A wrong name:* fix the rule if it is general, otherwise add the id (without prefix, date and tags) to `NAME_OVERRIDES`. Add a row to the tables in `modelDisplay.test.ts` either way.
 - **Guard tests:** `modelDisplaySites.test.ts` reads the source of every component and fails when markup prints a model id, or puts one in `title`, `aria-label` or similar, without going through the helpers above. `components/modelLabel.svelte.test.ts` mounts the label, the picker and a sidebar row in jsdom and checks that no raw id is visible text.
+
+---
+
+## 5b. Session Model Choice
+
+**Rule: the model the user picks for a session is kept by Iris, sent with every run of that session, and is the model the session shows.** Do not rely on the gateway to remember it, and do not start a run for a session through any path other than `GatewayClient::start_run`.
+
+- **Why Iris keeps it:** `POST /api/sessions/{id}/model` stores a model lock on the gateway, but `POST /v1/runs`, the path every turn uses, does not read that lock. It serves a run with the `provider` and `model` the run request names and falls back to the agent's default model when the request names none. The session's `model` in `GET /api/sessions` is the model of the last turn, so it follows the run back to the default. Only the fallback endpoint `POST /api/sessions/{id}/chat/stream` honours the lock. The gateway's fork route copies the transcript but not the lock.
+- **Storage (`src-tauri/src/session_models.rs`):** `session-models.json` beside `config.json` (so it follows `IRIS_CONFIG_PATH`), written as temp file plus rename on every change. It holds model and provider ids only, no credential, and is never sent to a gateway as a whole. A missing or damaged file is an empty store.
+
+  ```json
+  {
+    "version": 1,
+    "sessions": {
+      "local-root": {
+        "sess-1": {
+          "model": "alpha-large",
+          "provider": "provider-alpha",
+          "modelOptions": { "reasoning_effort": "high" },
+          "updatedAt": 1700000000
+        }
+      }
+    }
+  }
+  ```
+
+- **When a choice is recorded (`GatewayClient`, all in Rust):**
+  - `set_session_model`, after the gateway has accepted the request. A refused choice (unknown session, a model that cannot be routed) is not recorded and the error reaches the picker. `model_options` (the reasoning effort) is stored with it.
+  - `create_session`, when the request carries a starting model.
+  - `fork_session`, which copies the choice of the forked session to the fork. This also covers the automatic fork made when a message is sent in a session that is not writable.
+  - A session whose `parent_session_id` names a session with a choice, and that has none of its own, takes over the parent's the first time it is listed or fetched (`SessionModelStore::inherit`). That covers a fork made elsewhere and a session the gateway continued under a new id. The copy is made once; later changes to either session do not affect the other.
+- **How it is applied:**
+  - *Runs:* `start_run` passes the body through `SessionModelStore::apply_to_run_body`, which adds `model`, `provider` and the stored `model_options` for the body's `session_id`. A body that already names a model or provider, or a session without a choice, is sent unchanged. Because the model travels with every run, nothing needs to be re-applied after a gateway restart, a reconnect or an account switch.
+  - *Display:* `finish_session` wraps `normalize_session` for every session Rust returns (list, get, patch, create, fork) and replaces `model` and `provider` with the choice. The sidebar row, the composer's model button and the status bar read those fields, so they show the model the next turn will ask for. The frontend holds no second copy and needs no logic for this.
+- **What the user still sees of the served model:** `run.completed` reports the model that served the turn (`ActiveRunState.servedModel`), which `overlayRunOnSession` and the composer show until the finished turn has been reloaded from history. If the gateway's fallback chain served the turn with another model, that model is visible for that moment; the session then shows the choice again, which is what the next run asks for. A choice whose provider is no longer signed in fails the run with the gateway's error instead of being served by the default.
+- **A session without a choice** sends no model, runs on the agent's default, and shows what the gateway reports.
+- **Removal:** deleting a session through Iris removes its choice. Choices are not pruned against the session list, because a session missing from one list answer still exists; instead each agent keeps at most `SESSION_MODEL_LIMIT` (2000) choices and the least recently chosen are dropped beyond that.
+- **Pending sessions (§6a):** before its first message a new session exists only in Iris and its model is kept on the pending session. `sendFirstTurn` creates the session with that model (recorded by `create_session`) and applies a chosen reasoning effort with `set_session_model` before it starts the run.
+- **Tests:** `session_models.rs` (store, restart, inheritance, run body), and `a_chosen_session_model_is_sent_with_every_run_and_survives_refresh_restart_and_fork` in `gateway.rs`, which runs the client against a scripted gateway that, like the real one, reports its default model on the session and serves each run with what the run names.
 
 ---
 
@@ -747,7 +787,7 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 - `pnpm run check` — TypeScript + Svelte compilation checks.
 - `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
-- `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
+- `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests, including the session model choice (§5b).
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
 - `pnpm run tauri dev` — Launches native desktop window for interactive verification.
 - **Inspecting a test window without touching the mouse (Windows):** start it with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and attach any Chrome DevTools Protocol client to that port to read the DOM, click and take screenshots. When another Iris is already running, also set `WEBVIEW2_USER_DATA_FOLDER` to an empty scratch folder (with `IRIS_ALLOW_MULTI_INSTANCE=1` and, to leave your real settings alone, `IRIS_CONFIG_PATH`): two WebView2 processes cannot share a data folder with different arguments, and the second one fails to create its webview.
