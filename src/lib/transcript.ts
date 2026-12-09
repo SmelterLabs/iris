@@ -15,7 +15,15 @@
  *
  * Plain TypeScript, no Svelte or DOM dependency (tests in `transcript.test.ts`).
  */
-import { isRunTerminal, runInputText } from './runs';
+import {
+  parseSentMessage,
+  picturesFromPaths,
+  sentMatchKey,
+  sentViewOfChips,
+  type SentFile,
+  type SentPicture,
+} from './attachments';
+import { isRunTerminal } from './runs';
 import type {
   ActiveRunState,
   ActivityDetailMode,
@@ -141,12 +149,33 @@ export type TurnOutcome = 'running' | 'completed' | 'stopped' | 'failed';
 export interface UserBlock {
   kind: 'user';
   id: string;
+  /** What the user typed, without the attachment sections Iris and the gateway add. */
   text: string;
+  /** Pictures that arrived inside the message content. */
   images: string[];
-  /** Attachments of a message that is still being sent (stored messages carry none). */
-  attachments: ChatAttachment[];
+  /** Files sent with the message: inline text, files and folders named by path, `@` references. */
+  files: SentFile[];
+  /** Pictures sent with the message, shown from a local copy or looked up by path. */
+  pictures: SentPicture[];
+  /** The message as it was sent, for telling a stored copy of the live turn from another message. */
+  matchText: string;
   /** A course correction sent while the turn was running. */
   steer: boolean;
+}
+
+/** The user block of a message as the gateway stored it. */
+function storedUserBlock(id: string, raw: string, images: string[]): UserBlock {
+  const sent = parseSentMessage(raw);
+  return {
+    kind: 'user',
+    id,
+    text: sent.text,
+    images,
+    files: sent.files,
+    pictures: picturesFromPaths(sent.imagePaths),
+    matchText: sentMatchKey(raw),
+    steer: false,
+  };
 }
 
 export interface ReplyBlock {
@@ -621,7 +650,9 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
           id: key,
           text: unwrapSteer(text),
           images: parts.images,
-          attachments: [],
+          files: [],
+          pictures: [],
+          matchText: text,
           steer: true,
         });
         open.lastAt = at ?? open.lastAt;
@@ -646,14 +677,7 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
         });
         return;
       }
-      open.turn.blocks.push({
-        kind: 'user',
-        id: key,
-        text,
-        images: parts.images,
-        attachments: [],
-        steer: false,
-      });
+      open.turn.blocks.push(storedUserBlock(key, text, parts.images));
       return;
     }
 
@@ -797,6 +821,43 @@ export function liveTurnId(runId: string): string {
 }
 
 /**
+ * The user block of a run. Once the gateway accepted the message, it is read from the text that
+ * was sent, the same way a stored message is read, so the two look the same.
+ */
+function liveUserBlock(id: string, run: ActiveRunState): UserBlock {
+  if (typeof run.sentText === 'string') {
+    const sent = parseSentMessage(run.sentText);
+    return {
+      kind: 'user',
+      id,
+      text: sent.text,
+      images: [],
+      files: sent.files,
+      pictures: (run.sentImages ?? []).map((image) => ({
+        key: image.hash,
+        name: image.name,
+        hash: image.hash,
+        path: null,
+        thumbnail: image.thumbnail,
+      })),
+      matchText: sentMatchKey(run.sentText),
+      steer: false,
+    };
+  }
+  const view = sentViewOfChips(run.attachments);
+  return {
+    kind: 'user',
+    id,
+    text: run.userText,
+    images: [],
+    files: view.files,
+    pictures: view.pictures,
+    matchText: sentMatchKey(run.userText),
+    steer: false,
+  };
+}
+
+/**
  * Builds the turn of a run from its event timeline. The result has the same shape as the
  * turn `buildHistoryTurns` produces once the gateway has stored that run's messages.
  */
@@ -812,14 +873,7 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
   open.startAt = startSec;
   open.boundary = startSec;
   open.lastAt = startSec;
-  turn.blocks.push({
-    kind: 'user',
-    id: `${turn.id}/user`,
-    text: run.userText,
-    images: [],
-    attachments: run.attachments,
-    steer: false,
-  });
+  turn.blocks.push(liveUserBlock(`${turn.id}/user`, run));
 
   const tools = new Map(run.toolCalls.map((call) => [call.id, call]));
   orderLikeStored(run.parts).forEach((part) => {
@@ -848,7 +902,9 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
           id: `${turn.id}/${part.id}`,
           text: part.text,
           images: [],
-          attachments: [],
+          files: [],
+          pictures: [],
+          matchText: part.text,
           steer: true,
         });
         open.lastAt = at ?? open.lastAt;
@@ -900,9 +956,21 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
 /** The turn of a message that was sent but has not been accepted by the gateway yet. */
 export function buildPendingTurn(text: string, attachments: ChatAttachment[], nowMs: number): Turn {
   const id = 'pending-send';
+  const view = sentViewOfChips(attachments);
   return {
     id,
-    blocks: [{ kind: 'user', id: `${id}/user`, text, images: [], attachments, steer: false }],
+    blocks: [
+      {
+        kind: 'user',
+        id: `${id}/user`,
+        text,
+        images: [],
+        files: view.files,
+        pictures: view.pictures,
+        matchText: text,
+        steer: false,
+      },
+    ],
     outcome: 'running',
     live: true,
     startedAtMs: nowMs,
@@ -981,7 +1049,7 @@ function numericMessageId(turnId: string): number | null {
 }
 
 export interface LiveMatchContext {
-  /** Text of the run's message as it was sent (see `runInputText`). */
+  /** Text of the run's message as it was sent. */
   inputText: string;
   /** Local start time of the run in milliseconds. */
   startedAtMs: number;
@@ -1008,7 +1076,7 @@ export function findLiveTurnInHistory(history: Turn[], context: LiveMatchContext
   const turn = history[index];
   const user = firstUserBlock(turn);
   if (!user) return -1;
-  if (normalizeForMatch(user.text) !== normalizeForMatch(context.inputText)) return -1;
+  if (normalizeForMatch(user.matchText) !== normalizeForMatch(sentMatchKey(context.inputText))) return -1;
 
   const storedId = numericMessageId(turn.id);
   if (context.historyAnchorId !== null && storedId !== null) {
@@ -1058,7 +1126,7 @@ export function liveMatchContext(
   messages: PersistedMessage[],
 ): LiveMatchContext {
   return {
-    inputText: runInputText(run.userText, run.attachments),
+    inputText: run.sentText ?? run.userText,
     startedAtMs: run.startedAt,
     historyAnchorId,
     turnStartedAt: historyTurnTimes(messages),

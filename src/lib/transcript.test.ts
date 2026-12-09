@@ -633,9 +633,7 @@ describe('stored turns plus the live turn', () => {
       agentId: 'agent-alpha',
       sessionId: 'session-demo',
       userText: 'Review this',
-      attachments: [
-        { id: 'att-1', kind: 'text', name: 'notes.md', mimeType: 'text/markdown', size: 5, data: 'hello' },
-      ],
+      sentText: 'Review this\n\n--- Attached file: notes.md ---\nhello\n--- End of notes.md ---',
       nowMs: 1_000_000,
     });
     const stored: PersistedMessage[] = [
