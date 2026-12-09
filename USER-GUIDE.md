@@ -123,6 +123,16 @@ If a default points at a host, agent or project that has since been removed, or 
 
 **Favorite models** on the same page lists the models you starred in any model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. Every model picker shows favorites in this order, and stars you add or remove in a picker appear here.
 
+### Session Names
+
+A session gets a name as soon as you send its first message. **Untitled session** is shown only for a session that has no message yet.
+
+- **At once:** the moment you send the first message, the sidebar and the chat header show a name taken from it: its first line, without Markdown marks or a leading slash command, shortened at a word to about 60 characters with an ellipsis. If the message is only an attachment, the name is the attachment's file name. The message count and the time of the last activity update at the same moment, and keep updating while the agent works.
+- **The agent's name replaces it.** Hermes writes its own short title for a new session a little after the turn starts. Iris shows it as soon as it is there, usually within the first seconds of the answer, and checks once more shortly after the turn ends. Iris does not keep asking after that.
+- **Your name always wins.** A name you give with **Rename**, with `/title <name>`, or in the New Session dialog is never replaced, neither by the name taken from the message nor by the agent's title, even if you rename while the first answer is still being written.
+- **If the agent writes no title** (for example when title generation is turned off on the gateway), Iris saves the name it took from the message to the gateway after the first turn, so it is still there after a restart and in other clients. If the gateway refuses it because another session already has that exact name, Iris still shows the name, but only in Iris.
+- **Older sessions without a name** that already hold messages are named the same way from their first message when the session list loads. Up to 20 are looked up per load. These names are shown in Iris and not saved to the gateway.
+
 ### Empty New Sessions
 
 A new session is only kept once it has content. Until you send its first message, a new session exists only in Iris: nothing is created on the gateway.

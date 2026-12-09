@@ -103,6 +103,10 @@ pub struct SessionListQuery {
 pub struct NormalizedSession {
     pub id: String,
     pub title: String,
+    /// Where `title` comes from: `gateway` (the gateway stores a title), `preview` (cut from
+    /// the gateway's preview of the first message) or `none` (the placeholder).
+    #[serde(default = "default_title_source")]
+    pub title_source: String,
     pub preview: String,
     pub host_id: String,
     pub agent_id: String,
@@ -125,6 +129,17 @@ pub struct NormalizedSession {
     pub message_count: u64,
     pub source: Option<String>,
 }
+
+fn default_title_source() -> String {
+    TITLE_SOURCE_GATEWAY.to_string()
+}
+
+/// The gateway stores a title for the session.
+pub const TITLE_SOURCE_GATEWAY: &str = "gateway";
+/// The gateway stores no title; `title` is the start of its preview of the first message.
+pub const TITLE_SOURCE_PREVIEW: &str = "preview";
+/// The gateway stores neither a title nor a preview; `title` is the placeholder.
+pub const TITLE_SOURCE_NONE: &str = "none";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -947,11 +962,15 @@ impl GatewayClient {
         session_id: &str,
         limit: Option<u32>,
         offset: Option<u32>,
+        oldest_first: bool,
     ) -> Result<Value, GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/api/sessions/{session_id}/messages");
         let mut req = self.authed_request(&self.http, Method::GET, &url, host)?;
-        let mut params: Vec<(&str, String)> = vec![("order", "latest".to_string())];
+        // `latest` is the end of the transcript; `oldest` its start (used to read the first
+        // message of a session that has no title).
+        let order = if oldest_first { "oldest" } else { "latest" };
+        let mut params: Vec<(&str, String)> = vec![("order", order.to_string())];
         if let Some(l) = limit {
             params.push(("limit", l.to_string()));
         }
@@ -1576,17 +1595,15 @@ fn normalize_session(
     let project_inferred = derived.inferred || cwd_from_fallback;
 
     let preview = raw.preview.unwrap_or_default().trim().to_string();
-    let title = raw
+    let stored_title = raw
         .title
         .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| {
-            if !preview.is_empty() {
-                truncate_chars(&preview, 64)
-            } else {
-                "Untitled session".to_string()
-            }
-        });
+        .filter(|t| !t.is_empty());
+    let (title, title_source) = match stored_title {
+        Some(title) => (title, TITLE_SOURCE_GATEWAY),
+        None if !preview.is_empty() => (truncate_chars(&preview, 64), TITLE_SOURCE_PREVIEW),
+        None => ("Untitled session".to_string(), TITLE_SOURCE_NONE),
+    };
 
     let created_at = raw.started_at.unwrap_or(0.0) as i64;
     let updated_at = raw
@@ -1604,6 +1621,7 @@ fn normalize_session(
     NormalizedSession {
         id: raw.id,
         title,
+        title_source: title_source.to_string(),
         preview,
         host_id: agent.host_id.clone(),
         agent_id: agent.id.clone(),
@@ -1950,6 +1968,8 @@ mod tests {
 
         let worker_sess = all.sessions.iter().find(|s| s.id == "sess-2").unwrap();
         assert_eq!(worker_sess.title, "Worker preview text");
+        assert_eq!(worker_sess.title_source, TITLE_SOURCE_PREVIEW);
+        assert_eq!(root_sess.title_source, TITLE_SOURCE_GATEWAY);
         assert_eq!(worker_sess.project_name, "worker-proj");
         assert!(worker_sess.project_inferred);
         assert_eq!(worker_sess.cwd, None);
@@ -2055,6 +2075,89 @@ mod tests {
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].event.as_deref(), Some("delta"));
         assert_eq!(frames[0].data, "{\"text\":\"hi\"}");
+    }
+
+    #[test]
+    fn normalize_session_reports_where_the_title_comes_from() {
+        let cfg = test_config("http://127.0.0.1:8642".to_string());
+        let agent = &cfg.agents[0];
+        let normalize = |json: &str| {
+            let raw: RawSession = serde_json::from_str(json).expect("raw session");
+            normalize_session(raw, agent, &cfg, false)
+        };
+
+        let titled = normalize(r#"{"id":"sess-a","title":"  Plan the release  ","preview":"hello"}"#);
+        assert_eq!(titled.title, "Plan the release");
+        assert_eq!(titled.title_source, TITLE_SOURCE_GATEWAY);
+
+        // A blank title counts as no title: the preview of the first message stands in.
+        let from_preview = normalize(r#"{"id":"sess-b","title":"  ","preview":"Compare the two drafts"}"#);
+        assert_eq!(from_preview.title, "Compare the two drafts");
+        assert_eq!(from_preview.title_source, TITLE_SOURCE_PREVIEW);
+
+        // A session read on its own carries no preview, and a new one has neither.
+        let untitled = normalize(r#"{"id":"sess-c","title":null,"message_count":3}"#);
+        assert_eq!(untitled.title, "Untitled session");
+        assert_eq!(untitled.title_source, TITLE_SOURCE_NONE);
+        assert_eq!(untitled.message_count, 3);
+    }
+
+    #[tokio::test]
+    async fn session_messages_are_read_from_either_end() {
+        use std::sync::Mutex;
+
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_srv = Arc::clone(&seen);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_conn = Arc::clone(&seen_srv);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let request_line = req.lines().next().unwrap_or("").to_string();
+                    seen_conn.lock().unwrap().push(request_line);
+                    let body = r#"{"data":[]}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let cfg = test_config(format!("http://{addr}"));
+        let secrets = Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret-123456"),
+        );
+        let client = GatewayClient::new(secrets);
+        let agent_id = cfg.agents[0].id.clone();
+
+        client
+            .get_session_messages(&cfg, &agent_id, "sess-1", Some(200), None, false)
+            .await
+            .expect("latest page");
+        client
+            .get_session_messages(&cfg, &agent_id, "sess-1", Some(20), None, true)
+            .await
+            .expect("oldest page");
+
+        let lines = seen.lock().unwrap().clone();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("order=latest") && lines[0].contains("limit=200"));
+        assert!(lines[1].contains("order=oldest") && lines[1].contains("limit=20"));
+        handle.abort();
     }
 
     #[test]

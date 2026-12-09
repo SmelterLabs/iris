@@ -181,12 +181,15 @@ export async function getSessionMessages(
   sessionId: string,
   limit?: number,
   offset?: number,
+  /** Read from the start of the transcript instead of its end. */
+  oldestFirst = false,
 ): Promise<unknown> {
   return invoke<unknown>('get_session_messages', {
     agentId,
     sessionId,
     limit: limit ?? null,
     offset: offset ?? null,
+    oldestFirst,
   });
 }
 

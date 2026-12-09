@@ -136,6 +136,11 @@ export interface SessionListQuery {
 export interface SessionSummary {
   id: string;
   title: string;
+  /**
+   * Where `title` comes from: `gateway` (the gateway stores a title), `preview` (cut from
+   * its preview of the first message) or `none` (the placeholder). See `sessionTitle.ts`.
+   */
+  titleSource?: 'gateway' | 'preview' | 'none';
   preview: string;
   hostId: string;
   agentId: string;

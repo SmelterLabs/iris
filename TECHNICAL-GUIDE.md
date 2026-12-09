@@ -106,7 +106,7 @@ Endpoints Iris consumes:
 | Host health | `GET /health`, `GET /health/detailed` | Used for status indicators and auto-reconnect after gateway restarts |
 | Session list | `GET /api/sessions` | Supports `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children` |
 | Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete. `POST /api/sessions` is sent with a new session's first message, not when the dialog is confirmed (§6a). It carries `cwd` (selected/in-view project, else `agent.defaultProject`, else omitted). Stock Hermes ignores `cwd` on create; `iris-gateway-bridge` persists it to the session store. |
-| Messages | `GET /api/sessions/{id}/messages` | Full message history with tool calls & reasoning |
+| Messages | `GET /api/sessions/{id}/messages` | Full message history with tool calls & reasoning. `order=latest` (the default in Iris) pages back from the newest message; `order=oldest` reads from the first one and is used to name a session that was stored without a title (§6b) |
 | Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches |
 | Mid-turn control | `POST /v1/runs/{id}/approval`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/stop` | Inline tool approvals, steering, cancellation |
 | Fallback stream | `POST /api/sessions/{id}/chat/stream` | Compatible SSE streaming endpoint |
@@ -389,7 +389,57 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   ```
 
   Only pending sessions with a non-blank draft or a pin are written (`pendingRecordsToPersist`), and only those are restored (`restorePendingSessions`), so closing the app is what removes an empty one. Attachments are not stored. Saves are debounced by 250 ms and flushed on `beforeunload`; a failed save is silent and retried on the next change. Drafts of sessions that already exist on a gateway are still kept in memory only.
-- **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that are untitled, have no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
+- **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that have no title on the gateway (`titleSource: 'none'`, §6b), no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
+
+---
+
+## 6b. Session Names
+
+**Rule: a session that has a message never shows "Untitled session".** Iris names it from the first message the moment that message is sent, and the gateway's own title takes over when it arrives.
+
+### What the gateway does (Hermes 0.23)
+
+- `POST /api/sessions` stores no title. The session gets one when its first turn *starts work*, which can be many seconds after `POST /v1/runs` was accepted: first a placeholder cut from the message (48 characters and an ellipsis), then, from a background thread a second or two later, a title written by a model. A title set with `PATCH /api/sessions/{id}` has the user's authority and is never replaced by either.
+- No title at all is written for a first message that starts with a machine prefix such as `[System note:`, for cron sessions, or when title generation is switched off in the gateway's configuration. A first message that is only an attachment gets no placeholder, only the generated title.
+- Titles are unique across an agent's sessions and at most 100 characters long; a `PATCH` with a title another session holds is refused with HTTP 400.
+- The run event stream announces neither title. `message_count` and the title change only in the stored summary, and `last_active` does not move during a turn. `GET /api/sessions/{id}` answers without `preview` and `last_active`; only list rows carry them.
+
+So a client that reads the summary only when a turn ends shows no title and "0 msgs" for the whole first turn. That was the cause of the bug this section replaces.
+
+### Where the shown title comes from
+
+- **Rust (`normalize_session`)** adds `titleSource` to every summary: `gateway` (a stored title), `preview` (no stored title; `title` repeats the start of the conversation, as before) or `none` (neither; `title` is the placeholder text). Code must test `titleSource`, never compare `title` with the placeholder text.
+- **`src/lib/sessionTitle.ts`** (plain TypeScript, tests in `sessionTitle.test.ts`) holds the rules:
+  - `deriveProvisionalTitle(text, attachments)`: first non-blank line, slash-command prefix and Markdown markers removed, whitespace collapsed, cut at a word boundary at 60 characters (`PROVISIONAL_TITLE_MAX`) with an ellipsis. Cutting counts grapheme clusters (`Intl.Segmenter`), so an emoji or a combined character is never split, and text without spaces is cut at the limit. A message without usable text takes the name of its first attachment.
+  - `resolveSessionTitle(summary, local)`: the order is **user rename, then gateway title, then provisional title, then preview, then the placeholder**.
+  - `reconcileLocalTitle(local, summary, settled)`: decides whether a local title is still needed after a new summary. A provisional title is dropped when the gateway stores a real one. The gateway's placeholder, recognised by `isEchoOfMessage` as a repeat of the start of the same message, does not replace it, so the title changes on screen once (to the generated one) rather than twice. A user title is dropped only once no turn or follow-up is pending and the gateway answers with that same title.
+  - `mergeSessionSummary(existing, fresh, live)`: takes over an answer without losing what it lacks (`preview`, a preview-derived title) and without letting `updatedAt` or, during a turn, `messageCount` go backwards.
+- **`App.svelte`** keeps `localTitles`, a map from session key to `{ title, source: 'user' | 'provisional', basis? }`, in memory only. `sessions` stays exactly what the gateway sent; the shown title is applied in `sessionsWithLiveStatus` (`withShownTitle`), which is the list the sidebar and the chat header render. Nothing else may write a provisional title into `sessions`.
+
+### When the summary is read again (`src/lib/sessionTitleSync.ts`)
+
+There is no polling. `createSessionTitleSync` reads `GET /api/sessions/{id}` only at these moments of a turn Iris follows (tests in `sessionTitleSync.test.ts`, under fake timers):
+
+| Moment | Read | Condition |
+|---|---|---|
+| First event of the turn | at once, and again after 3 s (`TITLE_EARLY_CHECK_MS`) | only while the session's name is still open |
+| A tool finished | at once | at most every 5 s for the session in view, 15 s for others |
+| The turn ended | at once | always |
+| After the turn ended | once, 4 s later (`TITLE_FOLLOW_UP_MS`) | only while the session's name is still open |
+
+Reads of one session run one after another, and an answer requested before a rename does not bring the old title back (`noteRename` / `renamedSince`). `refreshAll` applies the same guards when it merges a full list.
+
+### Saving the provisional title
+
+A provisional title is **not** sent to the gateway when the message is sent: a `PATCH` would mark it as the user's choice and stop the gateway from ever writing its better, generated title. Instead the follow-up read after the first turn decides. If the gateway then still stores no title and the session has messages (`shouldPersistProvisionalTitle`), Iris saves the provisional title through the rename path, so it survives a restart and other clients show it. A refused save (for example a title another session already holds) is silent and leaves the title local to Iris. A failed read decides nothing.
+
+### Other paths
+
+- **First message of a pending session (`sendFirstTurn`):** the provisional title is set on the pending key before any request, and the sent message is counted at once (`firstTurnSentAt`), so the row reads "1 msgs" during creation. A title typed in the New Session dialog or with `/title` before sending is a user title: it is sent with `POST /api/sessions` and kept as a `user` entry. If the send fails, the provisional title and the count are taken back, so the session is empty again for the rules of §6a.
+- **Rename (`handleRename`):** sets a `user` entry and records the time before the request; a failed request restores the previous entry.
+- **Message count and last activity:** `withSentMessage` adds one message and the current time when a run is accepted; later reads carry the gateway's count.
+- **Sessions already stored without a title (`backfillMissingTitles`):** after each session list, sessions with `titleSource: 'none'` and at least one message get a title from their first stored user message (`GET …/messages?order=oldest&limit=20`, `titleFromStoredMessages`), at most 20 sessions per load and once per session per launch. Sessions with a preview need no request. These titles are shown only; they are not written to the gateway.
+- **Empty-session cleanup (§6a)** tests `titleSource` and the gateway's message count, never the shown title, so a provisional title cannot keep an empty session or remove one with content.
 
 ---
 
@@ -702,7 +752,7 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, session names (deriving a title from a message, which title wins, when the summary is read again), the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.

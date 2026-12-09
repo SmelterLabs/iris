@@ -78,6 +78,18 @@
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
   import {
+    deriveProvisionalTitle,
+    gatewayTitleSource,
+    isUntitledOnGateway,
+    mergeSessionSummary,
+    reconcileLocalTitle,
+    resolveSessionTitle,
+    titleFromStoredMessages,
+    withSentMessage,
+    type LocalTitle,
+  } from './lib/sessionTitle';
+  import { createSessionTitleSync } from './lib/sessionTitleSync';
+  import {
     mergeSessionMetrics,
     toSessionMetricsView,
     type SessionMetricsView,
@@ -125,6 +137,7 @@
     NewSessionDefaults,
     OrderByDial,
     OrderDirection,
+    PersistedMessage,
     RunStreamPayload,
     RunUsage,
     SeenMarkers,
@@ -318,14 +331,99 @@
   let localStateLoaded = $state(false);
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
+  /** When the first message of a pending session went out (Unix seconds), while it is sent. */
+  let firstTurnSentAt = $state<Record<string, number>>({});
 
   const pendingSummaries = $derived.by(() => {
     if (!bootstrap) return [] as SessionSummary[];
     const { agents, projects } = bootstrap.config;
     return pendingSessions
       .map((p) => buildPendingSummary(p, agents, projects))
-      .filter((s): s is SessionSummary => s !== null);
+      .filter((s): s is SessionSummary => s !== null)
+      .map((s) => {
+        // The message is on screen from the moment it is sent, so it is counted from then.
+        const sentAt = firstTurnSentAt[sessionKey(s)];
+        return sentAt === undefined ? s : withSentMessage(s, sentAt);
+      });
   });
+
+  // --- Session names (see sessionTitle.ts) --------------------------------------------------
+  // Titles Iris holds next to the gateway's: the provisional title derived from a first
+  // message, and a rename the gateway has not confirmed yet. Keyed by session key. The
+  // summaries in `sessions` stay as the gateway sent them; the title to show is resolved in
+  // `sessionsWithLiveStatus`.
+  let localTitles = $state<Record<string, LocalTitle>>({});
+  /** Sessions whose first message was already read to name them; never read twice. */
+  const titleBackfillTried = new Set<string>();
+  /** Sessions named from their stored first message per list load. */
+  const TITLE_BACKFILL_LIMIT = 20;
+
+  function setLocalTitle(key: string, value: LocalTitle | null) {
+    if (value) {
+      if (localTitles[key] !== value) localTitles = { ...localTitles, [key]: value };
+    } else if (key in localTitles) {
+      const next = { ...localTitles };
+      delete next[key];
+      localTitles = next;
+    }
+  }
+
+  /** The summary as the gateway sent it, without the status, unread and title Iris adds. */
+  function gatewaySummary(s: Pick<SessionSummary, 'agentId' | 'id'>): SessionSummary | undefined {
+    const key = sessionKey(s);
+    return sessions.find((item) => sessionKey(item) === key);
+  }
+
+  // When the summary of a session is re-read during and after a turn, and when a provisional
+  // title is saved on the gateway (sessionTitleSync.ts). Driven by turn events, never polling.
+  const titleSync = createSessionTitleSync({
+    getSession,
+    renameSession: (agentId, sessionId, title) => patchSession(agentId, sessionId, { title }),
+    getSummary: (key) => sessions.find((s) => sessionKey(s) === key),
+    putSummary: (summary) => replaceSession(summary),
+    getLocalTitle: (key) => localTitles[key],
+    setLocalTitle,
+    isRunning: (key) => {
+      const run = activeRuns[key];
+      return Boolean(run && !isRunTerminal(run.status));
+    },
+  });
+
+  /**
+   * Sessions that hold messages but have neither a title nor a preview are named from their
+   * first message. Each is read once; sessions with a preview are named from it without
+   * a request (`resolveSessionTitle`).
+   */
+  async function backfillMissingTitles(list: readonly SessionSummary[]) {
+    const targets = list
+      .filter((s) => {
+        const key = sessionKey(s);
+        return (
+          s.messageCount > 0 &&
+          gatewayTitleSource(s) === 'none' &&
+          !localTitles[key] &&
+          !activeRuns[key] &&
+          !titleBackfillTried.has(key)
+        );
+      })
+      .slice(0, TITLE_BACKFILL_LIMIT);
+    for (const s of targets) {
+      const key = sessionKey(s);
+      titleBackfillTried.add(key);
+      try {
+        const res = (await getSessionMessages(s.agentId, s.id, 20, 0, true)) as {
+          data?: PersistedMessage[];
+          messages?: PersistedMessage[];
+        };
+        const found = titleFromStoredMessages(res?.data ?? res?.messages ?? []);
+        if (found && !localTitles[key]) {
+          setLocalTitle(key, { title: found.title, source: 'provisional', basis: found.basis });
+        }
+      } catch {
+        // Left with its placeholder; the next launch looks again.
+      }
+    }
+  }
 
   function findPending(key: string): PendingSession | undefined {
     return pendingSessions.find((p) => sessionKey(p) === key);
@@ -527,11 +625,17 @@
 
   // Overlay live run state and the unread flag onto sidebar session summaries, so working,
   // waiting and unread sessions surface at once across all hosts.
+  /** The session with the title to show: the user's, the gateway's, or a provisional one. */
+  function withShownTitle(s: SessionSummary): SessionSummary {
+    const title = resolveSessionTitle(s, localTitles[sessionKey(s)]);
+    return title === s.title ? s : { ...s, title };
+  }
+
   const sessionsWithLiveStatus = $derived.by(() => [
-    ...pendingSummaries,
+    ...pendingSummaries.map(withShownTitle),
     ...sessions.map((s) => {
       const key = sessionKey(s);
-      const live = overlayRunOnSession(s, activeRuns[key]);
+      const live = overlayRunOnSession(withShownTitle(s), activeRuns[key]);
       return isSessionUnread(live, seenMarkers[key], key === onScreenSessionKey)
         ? { ...live, unread: true }
         : live;
@@ -703,6 +807,7 @@
   async function refreshAll() {
     loadingSessions = true;
     actionError = null;
+    const requestedAtMs = Date.now();
     try {
       const [health, sessRes] = await Promise.all([
         getHostsHealth(),
@@ -711,7 +816,28 @@
       const prevSelected = selectedSession;
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
-      sessions = sessRes.sessions;
+      const previous = new Map(sessions.map((s) => [sessionKey(s), s]));
+      sessions = sessRes.sessions.map((fresh) => {
+        const key = sessionKey(fresh);
+        const existing = previous.get(key);
+        const run = activeRuns[key];
+        const live = Boolean(run && !isRunTerminal(run.status));
+        const renamedMeanwhile = titleSync.renamedSince(key, requestedAtMs);
+        if (!existing || (!live && !renamedMeanwhile)) return fresh;
+        // A running turn keeps the message Iris already counted; a rename made while the
+        // list was on its way keeps its title.
+        const merged = mergeSessionSummary(existing, fresh, live);
+        return renamedMeanwhile
+          ? { ...merged, title: existing.title, titleSource: existing.titleSource }
+          : merged;
+      });
+      for (const s of sessions) {
+        const key = sessionKey(s);
+        if (localTitles[key]) {
+          setLocalTitle(key, reconcileLocalTitle(localTitles[key], s, titleSync.isSettled(key)));
+        }
+      }
+      void backfillMissingTitles(sessions);
       fetchErrors = sessRes.errors;
       pruneSeenFor(sessRes.sessions, sessRes.errors);
       // Also the path taken after a gateway restart or reconnect.
@@ -768,16 +894,17 @@
     void refreshSessionMetrics(run.agentId, run.sessionId);
     historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
 
-    // Refresh session metadata (updated title, message count, updatedAt)
-    try {
-      const fresh = await getSession(run.agentId, run.sessionId);
+    // The turn just ended, so the session was active now, whatever the gateway reports.
+    const current = sessions.find((s) => sessionKey(s) === key);
+    if (current) {
       replaceSession({
-        ...fresh,
-        updatedAt: Math.max(fresh.updatedAt, Math.floor(Date.now() / 1000)),
+        ...current,
+        updatedAt: Math.max(current.updatedAt, Math.floor(Date.now() / 1000)),
       });
-    } catch {
-      // Non-fatal
     }
+    // Session metadata as the gateway has it now (title, message count), and once more
+    // shortly after while the session's name is still open.
+    await titleSync.onTurnEnded({ agentId: run.agentId, sessionId: run.sessionId });
     // Note: completed activeRun overlay is cleared only after ChatWorkspace finishes
     // reloading persisted messages (handleHistoryLoaded), so a turn can never vanish.
   }
@@ -868,6 +995,17 @@
       void refreshSessionMetrics(next.agentId, next.sessionId, METRICS_TOOL_INTERVAL_MS);
     }
 
+    if (!isRunTerminal(next.status)) {
+      const ref = { agentId: next.agentId, sessionId: next.sessionId };
+      if (prev.status === 'queued' && next.status !== 'queued') {
+        // The gateway names the session as the turn starts and announces nothing.
+        titleSync.onTurnAlive(ref);
+      } else if (finishedToolCount(next) > finishedToolCount(prev)) {
+        // The gateway has stored more messages; the count and the title follow.
+        titleSync.onToolFinished(ref, key === selectedSessionKey);
+      }
+    }
+
     if (!wasTerminal && isRunTerminal(next.status)) {
       void finalizeCompletedRun(key, next);
       return;
@@ -902,6 +1040,12 @@
     modelOptionsByAgent = {};
     metricsBySession = {};
     metricsFetchedAt.clear();
+    for (const key of Object.keys(localTitles)) {
+      if (!agentIds.has(key.slice(0, key.indexOf(':')))) {
+        titleSync.forget(key);
+        setLocalTitle(key, null);
+      }
+    }
     void refreshAll();
   }
 
@@ -963,6 +1107,7 @@
       clearTimeout(timer);
     }
     reconnectTimers.clear();
+    titleSync.dispose();
   });
 
   function handleKeydown(e: KeyboardEvent) {
@@ -1163,10 +1308,20 @@
       }));
       return;
     }
+    // The user's title is shown at once and wins over anything the gateway reports until
+    // the gateway holds it too. An empty title hands naming back to the gateway.
+    const key = sessionKey(s);
+    const typed = title.trim();
+    const previous = localTitles[key] ?? null;
+    titleSync.noteRename(key);
+    setLocalTitle(key, typed ? { title: typed, source: 'user' } : null);
     try {
       const updated = await patchSession(s.agentId, s.id, { title });
-      replaceSession(updated);
+      const answeredAtMs = Date.now();
+      titleSync.noteRename(key, answeredAtMs);
+      titleSync.applyFresh(updated, answeredAtMs);
     } catch (err) {
+      setLocalTitle(key, previous);
       actionError = err instanceof Error ? err.message : String(err);
     }
   }
@@ -1206,6 +1361,8 @@
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+      titleSync.forget(key);
+      setLocalTitle(key, null);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -1341,6 +1498,20 @@
     sendingPendingKeys.add(oldKey);
     // Taken before the session is created, so the wait for the first token includes it.
     const sentAtMs = Date.now();
+    // The session is named after its first message at once, before any request is made. A
+    // title the user gave the new session is theirs and stays.
+    const namedByUser = pending.request.title?.trim() || null;
+    const provisional = namedByUser ? null : deriveProvisionalTitle(text, attachments);
+    if (provisional) {
+      setLocalTitle(oldKey, { title: provisional, source: 'provisional', basis: text });
+    }
+    firstTurnSentAt = { ...firstTurnSentAt, [oldKey]: Math.floor(sentAtMs / 1000) };
+    const endFirstTurnSend = () => {
+      sendingPendingKeys.delete(oldKey);
+      const next = { ...firstTurnSentAt };
+      delete next[oldKey];
+      firstTurnSentAt = next;
+    };
     let created: SessionSummary | null = null;
     let runId: string;
     try {
@@ -1354,7 +1525,9 @@
       }
       runId = await requestRun(created, text, attachments);
     } catch (err) {
-      sendingPendingKeys.delete(oldKey);
+      endFirstTurnSend();
+      // Nothing was sent, so the session has no message to be named after.
+      if (provisional) setLocalTitle(oldKey, null);
       if (created) void removeUnusedGatewaySession(created.agentId, created.id);
       // The composer puts the text back itself while this session is in view. If the user
       // has moved on, keep it as the session's draft so nothing typed is lost.
@@ -1364,14 +1537,22 @@
       }
       throw err;
     }
-    sendingPendingKeys.delete(oldKey);
+    endFirstTurnSend();
 
-    const real: SessionSummary = {
-      ...created,
-      pinned: created.pinned || pending.pinned,
-      updatedAt: Math.max(created.updatedAt, Math.floor(Date.now() / 1000)),
-    };
+    // The gateway stores the message a moment after accepting the turn; it counts from now.
+    const real: SessionSummary = withSentMessage(
+      { ...created, pinned: created.pinned || pending.pinned },
+      Math.floor(Date.now() / 1000),
+    );
     const newKey = sessionKey(real);
+    // The session's name moves with it. A title typed while the message was on its way is
+    // the user's too, and is sent on as a rename below.
+    const typedMeanwhile = findPending(oldKey)?.request.title?.trim() || null;
+    const carriedTitle: LocalTitle | null = namedByUser
+      ? { title: namedByUser, source: 'user' }
+      : (localTitles[oldKey] ?? null);
+    setLocalTitle(oldKey, null);
+    setLocalTitle(newKey, carriedTitle);
     // Anything typed while the message was on its way moves over with the session.
     const draft = draftsBySession[oldKey];
     const queued = attachmentsBySession[oldKey];
@@ -1388,6 +1569,9 @@
         .catch(() => {
           // The pin can be set again from the sidebar.
         });
+    }
+    if (typedMeanwhile && typedMeanwhile !== namedByUser) {
+      void handleRename(real, typedMeanwhile);
     }
     await trackRun(real, runId, text, attachments, sentAtMs);
   }
@@ -1411,13 +1595,32 @@
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
-    } else {
-      replaceSession({ ...target, updatedAt: nowSec });
+    }
+
+    // A session that exists on the gateway without a message or a name (created by another
+    // client, for example) is named after this message, like a new one.
+    const key = sessionKey(target);
+    const before = gatewaySummary(target);
+    const provisional =
+      before && before.messageCount === 0 && isUntitledOnGateway(before) && !localTitles[key]
+        ? deriveProvisionalTitle(text, attachments)
+        : null;
+    if (provisional) {
+      setLocalTitle(key, { title: provisional, source: 'provisional', basis: text });
     }
 
     // Taken before the request, so the wait for the first token includes it.
     const sentAtMs = Date.now();
-    const runId = await requestRun(target, text, attachments);
+    let runId: string;
+    try {
+      runId = await requestRun(target, text, attachments);
+    } catch (err) {
+      if (provisional) setLocalTitle(key, null);
+      throw err;
+    }
+    // One more message and active now, without waiting for the gateway to report it.
+    const accepted = gatewaySummary(target);
+    if (accepted) replaceSession(withSentMessage(accepted, Math.floor(Date.now() / 1000)));
     await trackRun(target, runId, text, attachments, sentAtMs);
   }
 
@@ -1474,7 +1677,7 @@
     }
     await setSessionModel(s.agentId, s.id, body);
     replaceSession({
-      ...s,
+      ...(gatewaySummary(s) ?? s),
       model: selection.model,
       provider: selection.provider,
     });

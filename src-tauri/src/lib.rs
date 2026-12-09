@@ -369,11 +369,19 @@ async fn get_session_messages(
     session_id: String,
     limit: Option<u32>,
     offset: Option<u32>,
+    oldest_first: Option<bool>,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
     state
         .gateway
-        .get_session_messages(&cfg, &agent_id, &session_id, limit, offset)
+        .get_session_messages(
+            &cfg,
+            &agent_id,
+            &session_id,
+            limit,
+            offset,
+            oldest_first.unwrap_or(false),
+        )
         .await
         .map_err(|e| e.to_string())
 }
