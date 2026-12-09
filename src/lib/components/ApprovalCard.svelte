@@ -44,7 +44,7 @@
       </span>
     </div>
     {#if approval.reason}
-      <span class="iris-tint-warn rounded-full px-2 py-0.5 text-[10px]">
+      <span class="iris-tint-warn rounded-full px-2 py-0.5 text-scaled-[10px]">
         {approval.reason}
       </span>
     {/if}
@@ -58,7 +58,7 @@
 
   {#if approval.command}
     <pre
-      class="mt-2 max-h-32 overflow-auto rounded-lg px-3 py-2 font-mono text-[11px] whitespace-pre-wrap break-all"
+      class="mt-2 max-h-32 overflow-auto rounded-lg px-3 py-2 font-mono text-scaled-[11px] whitespace-pre-wrap break-all"
       style="background: var(--glass-code-bg); border: 1px solid var(--warn-edge); color: var(--warn-ink);"
     >{approval.command}</pre>
   {/if}

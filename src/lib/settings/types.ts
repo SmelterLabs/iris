@@ -17,6 +17,10 @@ import type {
  */
 export interface SettingsUiState {
   chatWidth: ChatWidthMode;
+  /** Text size of the chat area in percent. */
+  chatTextSize: number;
+  /** Text size of the session sidebar in percent. */
+  sidebarTextSize: number;
   density: SessionDensity;
   groupBy: GroupByDial;
   orderBy: OrderByDial;

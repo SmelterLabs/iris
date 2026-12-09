@@ -1,8 +1,11 @@
 <script lang="ts">
   import { CHAT_WIDTH_OPTIONS, chatWidthOption } from '../../chatWidth';
+  import { detectPlatform, formatChord, shortcutKeys, type ShortcutId } from '../../shortcuts';
+  import { TEXT_ZOOM_MAX, TEXT_ZOOM_MIN, formatTextZoom } from '../../textZoom';
   import ChoiceGroup from '../ChoiceGroup.svelte';
   import { DENSITY_OPTIONS } from '../options';
   import SettingRow from '../SettingRow.svelte';
+  import TextSizeControl from '../TextSizeControl.svelte';
   import type { SettingsSectionProps } from '../types';
 
   let { ui, onUiChange }: SettingsSectionProps = $props();
@@ -12,6 +15,12 @@
     label: option.label,
     title: option.description,
   }));
+
+  const sizeRange = `${formatTextZoom(TEXT_ZOOM_MIN)} to ${formatTextZoom(TEXT_ZOOM_MAX)}`;
+  const platform = detectPlatform();
+  const modifier = platform === 'mac' ? 'Cmd' : 'Ctrl';
+  const firstKey = (id: ShortcutId) => formatChord(shortcutKeys(id)[0], platform);
+  const sizeKeys = `${firstKey('app.textSizeIncrease')}, ${firstKey('app.textSizeDecrease')} and ${firstKey('app.textSizeReset')}`;
 </script>
 
 <SettingRow
@@ -23,6 +32,28 @@
     value={ui.chatWidth}
     choices={widthChoices}
     onChange={(chatWidth) => onUiChange({ chatWidth })}
+  />
+</SettingRow>
+
+<SettingRow
+  label="Chat text size"
+  description="Size of the transcript and the message box, {sizeRange}. Hold {modifier} and turn the mouse wheel over the chat to change it there. The chat width stays the same."
+>
+  <TextSizeControl
+    label="Chat text size"
+    value={ui.chatTextSize}
+    onChange={(chatTextSize) => onUiChange({ chatTextSize })}
+  />
+</SettingRow>
+
+<SettingRow
+  label="Sidebar text size"
+  description="Size of the session list, {sizeRange}, separate from the chat. Hold {modifier} and turn the mouse wheel over the sidebar. {sizeKeys} make whichever of the two you last pointed at larger, smaller or 100% again."
+>
+  <TextSizeControl
+    label="Sidebar text size"
+    value={ui.sidebarTextSize}
+    onChange={(sidebarTextSize) => onUiChange({ sidebarTextSize })}
   />
 </SettingRow>
 

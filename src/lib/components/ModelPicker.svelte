@@ -123,11 +123,11 @@
     <span class="flex min-w-0 items-baseline gap-1.5">
       <span class="min-w-0 truncate {text.isPlaceholder ? '' : 'font-mono'}">{text.primary}</span>
       {#if text.secondary}
-        <span class="min-w-0 shrink-1000 truncate text-[10px] iris-dim">{text.secondary}</span>
+        <span class="min-w-0 shrink-1000 truncate text-scaled-[10px] iris-dim">{text.secondary}</span>
       {/if}
     </span>
   {/if}
-  <span class="shrink-0 text-[9px] iris-dim" aria-hidden="true">{chevron}</span>
+  <span class="shrink-0 text-scaled-[9px] iris-dim" aria-hidden="true">{chevron}</span>
 </button>
 
 <ModelPickerPopover

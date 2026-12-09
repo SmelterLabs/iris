@@ -142,7 +142,7 @@
   background-color: var(--glass-code-header);
   border-bottom: 1px solid var(--glass-hairline);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--iris-text-scale, 1));
   color: var(--text-dim);
 }
 
@@ -152,8 +152,8 @@
   background-color: var(--glass-pill);
   color: var(--text);
   border-radius: 4px;
-  padding: 1px 7px;
-  font-size: 10px;
+  padding: calc(1px * var(--iris-text-scale, 1)) calc(7px * var(--iris-text-scale, 1));
+  font-size: calc(10px * var(--iris-text-scale, 1));
   transition: background var(--g-ease), color var(--g-ease);
 }
 
@@ -167,7 +167,7 @@
   padding: 0.75em 0.9em;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--iris-text-scale, 1));
   line-height: 1.5;
 }
 
@@ -222,4 +222,53 @@
 .iris-settings-surface {
   background: var(--glass-ambient), var(--bg);
   background-attachment: fixed;
+}
+
+/* ============================================================================
+ * Text size of a region (chat area, session sidebar)
+ *
+ * A region root carries .iris-text-scale and sets the unitless --iris-text-scale
+ * (1 is the standard size; see lib/textZoom.ts). Inside it, the Tailwind theme
+ * values that sizes are built from are multiplied by that factor: --spacing
+ * (padding, margins, gaps, heights, icon boxes) and the --text-* font sizes.
+ * Sizes given in pixels use the text-scaled-[..] utility below, or multiply by
+ * the property themselves. Widths that must not follow the text (the chat column
+ * limit, its gutters, the sidebar pane) are set in rem or px outside this
+ * mechanism. Outside a region the property is unset and everything is 1x.
+ * ============================================================================ */
+.iris-text-scale {
+  --spacing: calc(0.25rem * var(--iris-text-scale, 1));
+  --text-xs: calc(0.75rem * var(--iris-text-scale, 1));
+  --text-sm: calc(0.875rem * var(--iris-text-scale, 1));
+  --text-base: calc(1rem * var(--iris-text-scale, 1));
+  --text-lg: calc(1.125rem * var(--iris-text-scale, 1));
+  --text-xl: calc(1.25rem * var(--iris-text-scale, 1));
+  --text-2xl: calc(1.5rem * var(--iris-text-scale, 1));
+  font-size: calc(1rem * var(--iris-text-scale, 1));
+}
+
+/* A pixel font size that follows the region's text size: text-scaled-[11px]. */
+@utility text-scaled-* {
+  font-size: calc(--value([length]) * var(--iris-text-scale, 1));
+}
+
+/* Brief note of the size a region was just set to ("Chat 110%"). */
+.iris-zoom-indicator {
+  animation: iris-zoom-indicator 1.4s ease forwards;
+}
+
+@keyframes iris-zoom-indicator {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-zoom-indicator {
+    animation-timing-function: step-end;
+  }
 }

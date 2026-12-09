@@ -20,7 +20,7 @@
 <script lang="ts">
   interface Props {
     name: SidebarIconName;
-    /** Rendered size in pixels. */
+    /** Size in pixels at the standard text size; it follows the region's text size. */
     size?: number;
     class?: string;
   }
@@ -36,6 +36,7 @@
   width={size}
   height={size}
   class="shrink-0 {className}"
+  style="width: calc({size}px * var(--iris-text-scale, 1)); height: calc({size}px * var(--iris-text-scale, 1));"
   fill="none"
   stroke="currentColor"
   stroke-width={dotted ? 1.9 : 1.3}

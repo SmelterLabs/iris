@@ -53,6 +53,10 @@ export interface UiPreferences {
   sidebarCollapsed?: boolean;
   /** Collapsed sidebar groups, each as `<groupBy>:<group key>`. */
   collapsedGroups?: string[];
+  /** Text size of the chat area in percent; 100 when missing (see `textZoom.ts`). */
+  chatTextSize?: number;
+  /** Text size of the session sidebar in percent; 100 when missing. */
+  sidebarTextSize?: number;
   /**
    * Pre-fill for the new-session dialog. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
