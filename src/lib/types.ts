@@ -7,6 +7,10 @@ export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
 /** How much agent activity the chat transcript lists (see `transcript.ts`). */
 export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
+/** What a working session is doing right now (see `sessionStatus.ts`). */
+export type SessionActivity = 'queued' | 'thinking' | 'tool' | 'writing';
+/** Why a session shows as failed: the run failed, or its connection was lost. */
+export type SessionFailure = 'failed' | 'interrupted';
 
 export interface HostConfig {
   id: string;
@@ -147,7 +151,25 @@ export interface SessionSummary {
   updatedAt: number;
   messageCount: number;
   source?: string | null;
+  // The fields below are set by Iris itself and never come from a gateway.
+  /** Sub-state of a `running` session, from the run Iris is streaming. */
+  activity?: SessionActivity;
+  /** Name of the tool in use while `activity` is `tool`, when known. */
+  activityTool?: string | null;
+  /** Which kind of failure an `error` status stands for. */
+  failure?: SessionFailure;
+  /** The session has activity that has not been seen on this installation. */
+  unread?: boolean;
 }
+
+/** The last activity of a session that was seen on this installation (see `unread.ts`). */
+export interface SeenMarker {
+  updatedAt: number;
+  messageCount: number;
+}
+
+/** Seen markers keyed by session key (`<agentId>:<sessionId>`). */
+export type SeenMarkers = Record<string, SeenMarker>;
 
 export interface AgentFetchError {
   hostId: string;
