@@ -370,7 +370,7 @@
           modelOptions={null}
           loadingModelOptions={false}
           onDraftChange={(text) => (draft = text)}
-          onAttachmentsChange={noop}
+          onAttachmentsPatch={noop}
           onSend={noopAsync}
           onSteer={noopAsync}
           onStop={noopAsync}
