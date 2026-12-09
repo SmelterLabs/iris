@@ -42,7 +42,8 @@ Every change applies at once and is saved to your config file. There is no Save 
 
     The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
   - **Chat text size** and **Sidebar text size:** how large the text is in the chat (transcript, message box and the session header above them) and in the session sidebar. The two are separate, each from 70% to 200% in steps of 10%, and each has **Reset** to go back to 100%. See **Text Size** below for changing them with the mouse wheel or the keyboard.
-  - **Session list density:** Comfortable shows two lines for each session, Compact shows one.
+  - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
+  - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
 - **New session defaults:** what the New Session dialog opens with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
@@ -166,6 +167,26 @@ What to expect:
 - `Ctrl` + wheel never zooms the whole window. Over the top bar, a banner, Settings or a dialog it does nothing.
 - Menus and dialogs that open on top of the window (the session actions menu, the sidebar view menu, the model picker) stay at the standard size.
 
+## Status Bar
+
+A single line along the very bottom of the window. The left side describes the session you have open; the right side describes Iris itself. Hover any item for the details. Turn the bar off in **Settings → Appearance → Status bar**.
+
+**Session items (left).** Shown while a session is open. They follow the session you select, and are hidden on the Crons tab, in Settings and when no session is selected.
+
+- **Context window** — how much of the model's context window the session uses, for example `84k / 200k · 42%`, with a thin meter. The text turns amber from 70% and red from 90%. A leading `~` means the size is the gateway's estimate. It updates after every turn, and during a turn each time a tool finishes. The tooltip gives the exact figures, the model, and the last turn's input, output, cached and reasoning tokens.
+- **Prompt cache** — `Cache warm · 4m` while your next message can reuse the provider's cached prompt (cheaper and faster), with the time left counting down: minutes, then seconds in the last minute. It switches to `Cache cold` when the time runs out. The time comes from the gateway's own cache clock for that session. `Cache —` means the expiry is not known, and the tooltip says why: the model or provider used no prompt caching on the last turn, or it publishes no cache lifetime. Iris does not guess one. The tooltip also shows the cached tokens read and written on the last turn.
+- **Tokens per second** — while a reply is streaming, an estimate such as `~37 t/s`; when the turn ends it is replaced by the measured rate of that turn, such as `42 t/s`. The rate is output tokens divided by the time the model spent generating. The wait for the first token, tool runs and time waiting for your approval are not counted. The tooltip shows the time to first token.
+
+A dash (`—`) means Iris does not have the figure, never that it is zero. Context usage and cache expiry need the optional **iris-gateway-bridge** plugin on the gateway (see `plugins/iris-gateway-bridge/README.md`); without it both show a dash and the tooltip says so. Tokens per second works with any gateway. After a gateway restart the bar keeps the last figures it had and refreshes them when the gateway is back; you do not need to restart Iris.
+
+**Version items (right).** Always shown.
+
+- **Update available** — appears when a newer Iris is ready to install. Click it to open the update banner at the top of the window, including one you dismissed earlier.
+- **N behind** — how many commits the build you are running is behind the latest in its source checkout, for example `3 behind`. Shown only when the count is above zero.
+- **Version** — the Iris version and the short commit of the build, for example `v0.4.1 · 678bce9`. The tooltip shows when the build you are running was made, the latest available version and commit, and when Iris last checked. A copy of Iris installed without its source checkout has nothing to compare with and says so.
+
+**Narrow windows.** The bar always stays on one line. As the window gets narrower, items give way in this order: the version drops its commit, the cache item becomes an icon, **N behind** hides, tokens per second hides, context usage shrinks to its percentage, the update marker becomes an icon, then the cache item and context usage hide. The version is never hidden.
+
 ## Keyboard Shortcuts
 
 **Settings → Keyboard shortcuts** lists every shortcut, grouped by area, with a search box that matches descriptions and keys (try `esc` or `ctrl+n`). On macOS the list shows `Cmd` where Windows and Linux show `Ctrl`, and `Option` for `Alt`. Shortcuts cannot be changed yet.
@@ -189,6 +210,11 @@ Sessions sidebar:
 - `Right-click` on any session row — Pin/Unpin, Rename, Fork, Archive/Unarchive, or Delete
 - `Shift+click` on any session row — Pin or unpin it
 
+Confirmation dialogs (Iris asks before it deletes a session or a scheduled job):
+- `Enter` — Press the highlighted button. The dialog opens on **Cancel**, so `Enter` alone never deletes
+- `Tab` / `Shift+Tab` — Move between **Cancel** and the action button
+- `Esc`, or a click outside the dialog — Cancel
+
 Composer:
 - `Enter` — Send the message, or steer the running turn
 - `Shift+Enter` — Insert a new line
@@ -202,7 +228,7 @@ Model picker:
 ## Account Switcher & Crons
 
 - **Account Switcher pill (Header):** When the account switcher is turned on (see **Settings: Accounts** below), Iris displays the active Claude and Codex accounts in the top bar. Click the pill to run a live preflight check, pick target accounts, and switch—Iris stays open through any gateway restart and reconnects automatically when `/health` returns `200`.
-- **Crons tab:** Click **Crons** in the top bar (`Ctrl+2`) to view, search, and filter scheduled jobs across all connected hosts and agents, or create, edit, pause, resume, delete, and **Run Now** from one screen.
+- **Crons tab:** Click **Crons** in the top bar (`Ctrl+2`) to view, search, and filter scheduled jobs across all connected hosts and agents, or create, edit, pause, resume, delete, and **Run Now** from one screen. Deleting a job asks first, naming the job and its agent; a deleted job cannot be restored.
 - **Background Approval Alerts:** When an unselected session (or unfocused window) pauses for tool approval, Iris flags the window title and raises a native desktop notification so you can jump straight to the approval card.
 - **Deploy / Reload Banner:** When running from a local Iris checkout, a top banner appears automatically whenever Iris (UI or Rust backend) has newer commits or a newly compiled binary on disk, or when the `iris-gateway-bridge` plugin or local Hermes gateway needs a restart. Click **Reload UI**, **Rebuild & Restart**, or **Sync & Restart Gateway** directly from the banner (with an inline safeguard whenever agent runs are active).
   - **Restarting the local gateway takes a while:** stopping the running gateway and booting a new one usually takes 2 to 4 minutes. During that time the banner stays blue and shows what Iris sees, with the elapsed time: **Stopping local gateway…** while the old gateway still answers, then **Local gateway is starting…** once its port has closed. The banner disappears when the gateway is healthy again and Iris reconnects by itself.

@@ -408,6 +408,46 @@ select optgroup {
   -webkit-backdrop-filter: var(--g-blur-pill);
 }
 
+/* Confirmation dialog (ConfirmDialogHost.svelte). */
+.iris-confirm-backdrop {
+  animation: iris-confirm-fade var(--g-ease) both;
+}
+
+.iris-confirm-dialog {
+  animation: iris-confirm-rise var(--g-ease) both;
+}
+
+/* A long item name wraps inside the dialog instead of widening it. */
+.iris-confirm-body {
+  overflow-wrap: anywhere;
+}
+
+/* Always visible, also after a mouse click: it shows which button Enter will press. */
+.iris-confirm-dialog button:focus {
+  outline: 2px solid var(--glass-input-focus);
+  outline-offset: 2px;
+}
+
+@keyframes iris-confirm-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes iris-confirm-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-confirm-backdrop,
+  .iris-confirm-dialog {
+    animation: none;
+  }
+}
+
 .iris-drag-overlay {
   background: var(--glass-drag-overlay);
   backdrop-filter: var(--g-blur-pane);
@@ -579,4 +619,121 @@ select optgroup {
 
 .iris-skeleton {
   background: var(--glass-wash);
+}
+
+/* ============================================================================
+ * Status Bar (full-width single line along the bottom of the window)
+ * ============================================================================ */
+
+.iris-statusbar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  height: 1.625rem;
+  padding-inline: 0.5rem;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 0.71875rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  background: var(--glass-panel-strong);
+  backdrop-filter: var(--g-blur-pane);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  border-top: 1px solid var(--glass-hairline);
+}
+
+.iris-statusbar-compact {
+  height: 1.375rem;
+}
+
+.iris-statusbar-side {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.25rem;
+  overflow: hidden;
+}
+
+.iris-statusbar-side-end {
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+
+.iris-status-segment {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.3125rem;
+  height: 1.25rem;
+  padding-inline: 0.4375rem;
+  border-radius: 0.3125rem;
+  cursor: default;
+}
+
+.iris-status-action {
+  cursor: pointer;
+  background: var(--warn-soft);
+  transition: background-color 120ms ease;
+}
+
+.iris-status-action:hover {
+  background: var(--glass-wash-active);
+}
+
+.iris-status-action:focus-visible {
+  outline: 2px solid var(--glass-input-focus);
+  outline-offset: -1px;
+}
+
+.iris-status-tone-normal {
+  color: var(--text-muted);
+}
+
+.iris-status-tone-dim {
+  color: var(--text-dim);
+}
+
+.iris-status-tone-ok {
+  color: var(--ok-ink);
+}
+
+.iris-status-tone-warn {
+  color: var(--warn-ink);
+}
+
+.iris-status-tone-danger {
+  color: var(--err-ink);
+}
+
+.iris-status-tone-accent {
+  color: var(--accent-ink);
+}
+
+/* Thin meter after a segment's text; the fill takes the segment's tone. */
+.iris-status-meter {
+  display: inline-block;
+  width: 2.5rem;
+  height: 0.1875rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--glass-wash-active);
+}
+
+.iris-status-meter-fill {
+  display: block;
+  height: 100%;
+  min-width: 1px;
+  border-radius: inherit;
+  background: currentColor;
+  transition: width 240ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-status-meter-fill,
+  .iris-status-action {
+    transition: none;
+  }
 }

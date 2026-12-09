@@ -1,0 +1,631 @@
+import { shortSha } from './deploy';
+import type { DeployStatus, RunUsage, SessionMetrics, TurnRate } from './types';
+
+/**
+ * Everything the bottom status bar shows, as plain functions with no Svelte or DOM dependency.
+ *
+ * The bar is a list of segments. Each segment is produced by one `describe…` function that
+ * turns data into a `StatusSegment` (text, tone, tooltip). `StatusBar.svelte` renders the list
+ * and knows nothing about what a segment means, so a new item is one function plus one entry
+ * in `COLLAPSE_STEPS`.
+ *
+ * Rule for every segment: a figure that is not known is shown as a dash with a tooltip saying
+ * what is needed. Nothing is estimated silently and nothing defaults to zero.
+ */
+
+export const DASH = '—';
+export const BRIDGE_PLUGIN = 'iris-gateway-bridge';
+
+export type SegmentTone = 'normal' | 'dim' | 'ok' | 'warn' | 'danger' | 'accent';
+export type SegmentIcon = 'context' | 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind';
+export type SegmentMode = 'full' | 'compact' | 'hidden';
+export type SegmentAction = 'open-update';
+
+export interface StatusSegment {
+  id: string;
+  side: 'left' | 'right';
+  icon: SegmentIcon | null;
+  /** The text shown at full width. */
+  text: string;
+  /** The text shown when collapsed; '' means the icon alone. Null: this segment has no collapsed form. */
+  compactText: string | null;
+  tone: SegmentTone;
+  tooltip: string;
+  /** 0–100 for a thin meter after the text; null for none. */
+  meter: number | null;
+  /** Makes the segment a button. */
+  action: SegmentAction | null;
+  /** Short name for assistive technology, e.g. "Context window". */
+  label: string;
+}
+
+// --------------------------------------------------------------------------- formatting
+
+function trimZero(value: string): string {
+  return value.endsWith('.0') ? value.slice(0, -2) : value;
+}
+
+/** `842`, `8.4k`, `84k`, `1.2M`: short enough for a status bar, never more than two significant steps. */
+export function formatCompactTokens(count: number): string {
+  if (!Number.isFinite(count) || count < 0) return DASH;
+  const n = Math.round(count);
+  if (n < 1000) return String(n);
+  if (n < 10_000) return `${trimZero((Math.floor(n / 100) / 10).toFixed(1))}k`;
+  if (n < 1_000_000) return `${Math.floor(n / 1000)}k`;
+  if (n < 10_000_000) return `${trimZero((Math.floor(n / 100_000) / 10).toFixed(1))}M`;
+  return `${Math.floor(n / 1_000_000)}M`;
+}
+
+/** `84,000`: exact figures for tooltips. */
+export function formatExactTokens(count: number): string {
+  return Math.round(count).toLocaleString('en-US');
+}
+
+/** `0.8s`, `12s`, `1m 05s`. */
+export function formatSeconds(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return DASH;
+  const seconds = ms / 1000;
+  if (seconds < 10) return `${seconds.toFixed(1)}s`;
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / 60)}m ${String(whole % 60).padStart(2, '0')}s`;
+}
+
+/** A local date and time for tooltips; '' for a value that is not a date. */
+export function formatDateTime(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+// --------------------------------------------------------------------------- session metrics
+
+/** `SessionMetrics` plus what Iris adds when it receives them. */
+export interface SessionMetricsView extends SessionMetrics {
+  /** Local time the answer arrived. */
+  fetchedAtMs: number;
+  /**
+   * When the prompt cache goes cold on this computer's clock. 0 means certainly cold; null
+   * means unknown.
+   */
+  cacheWarmUntilMs: number | null;
+}
+
+/**
+ * Translates the gateway's cache deadline onto the local clock. The gateway reports its own
+ * `now` with the deadline, so the time left is right even when the two clocks disagree.
+ */
+export function toSessionMetricsView(metrics: SessionMetrics, fetchedAtMs: number): SessionMetricsView {
+  const warmUntil = metrics.cache.warmUntil;
+  let cacheWarmUntilMs: number | null = null;
+  if (typeof warmUntil === 'number' && Number.isFinite(warmUntil)) {
+    if (warmUntil <= 0) {
+      cacheWarmUntilMs = 0;
+    } else if (typeof metrics.gatewayNow === 'number' && metrics.gatewayNow > 0) {
+      cacheWarmUntilMs = fetchedAtMs + (warmUntil - metrics.gatewayNow) * 1000;
+    } else {
+      cacheWarmUntilMs = warmUntil * 1000;
+    }
+  }
+  return { ...metrics, fetchedAtMs, cacheWarmUntilMs };
+}
+
+/**
+ * Decides what to keep when a new answer arrives for a session.
+ *
+ * After a gateway restart the gateway no longer remembers the last turn: it answers from its
+ * session store (`stored`) or with nothing (`none`). Those answers carry no context size, so
+ * the figures of the last turn Iris already holds are kept, and only a cache deadline the
+ * store still knows replaces the old one. Anything measured from a turn replaces everything.
+ */
+export function mergeSessionMetrics(
+  prev: SessionMetricsView | null | undefined,
+  next: SessionMetricsView,
+): SessionMetricsView {
+  if (!prev || !prev.bridgeAvailable || !next.bridgeAvailable) return next;
+  if (next.source === 'live' || next.source === 'last_turn') return next;
+  if (prev.source === 'stored' || prev.source === 'none') return next;
+  if (next.cacheWarmUntilMs === null) return prev;
+  return { ...prev, cache: next.cache, cacheWarmUntilMs: next.cacheWarmUntilMs };
+}
+
+// --------------------------------------------------------------------------- context
+
+export const CONTEXT_WARN_PERCENT = 70;
+export const CONTEXT_DANGER_PERCENT = 90;
+
+/** Whole percent of the context window in use, 0–100; null when either figure is unusable. */
+export function contextPercent(used: number, max: number): number | null {
+  if (!Number.isFinite(used) || !Number.isFinite(max) || max <= 0 || used < 0) return null;
+  return Math.max(0, Math.min(100, Math.round((used / max) * 100)));
+}
+
+export function contextTone(percent: number): SegmentTone {
+  if (percent >= CONTEXT_DANGER_PERCENT) return 'danger';
+  if (percent >= CONTEXT_WARN_PERCENT) return 'warn';
+  return 'normal';
+}
+
+/** One line per known figure: `Last turn: input 1,200 · output 640 · …`. Null when none is known. */
+export function tokenBreakdownLine(
+  metrics: SessionMetricsView | null,
+  lastUsage: RunUsage | null,
+): string | null {
+  const parts: string[] = [];
+  const add = (label: string, value: number | null | undefined) => {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      parts.push(`${label} ${formatExactTokens(value)}`);
+    }
+  };
+  const fromBridge = metrics?.bridgeAvailable && metrics.source !== 'none' ? metrics : null;
+  if (fromBridge) {
+    add('input', fromBridge.tokens.input);
+    add('output', fromBridge.tokens.output);
+    add('cached', fromBridge.tokens.cacheRead);
+    add('cache write', fromBridge.tokens.cacheWrite);
+    add('reasoning', fromBridge.tokens.reasoning);
+    if (parts.length === 0) return null;
+    const scope = fromBridge.tokenScope === 'session' ? 'Whole session' : 'Last turn';
+    return `${scope}: ${parts.join(' · ')}`;
+  }
+  if (lastUsage) {
+    // The stock gateway reports the whole prompt as input and does not report reasoning.
+    add('prompt', lastUsage.input_tokens);
+    add('output', lastUsage.output_tokens);
+    add('cached', lastUsage.cache_read_tokens);
+    add('cache write', lastUsage.cache_write_tokens);
+    if (parts.length > 0) return `Last turn: ${parts.join(' · ')}`;
+  }
+  return null;
+}
+
+export interface SessionSegmentInput {
+  metrics: SessionMetricsView | null;
+  /** Token totals of the last turn from the gateway's own run stream; works without the plugin. */
+  lastUsage: RunUsage | null;
+  /** The model the session is set to, used until the gateway names the one that served a turn. */
+  sessionModel: string | null;
+}
+
+export function describeContext(input: SessionSegmentInput): StatusSegment {
+  const { metrics, lastUsage, sessionModel } = input;
+  const base = {
+    id: 'context',
+    side: 'left' as const,
+    icon: 'context' as const,
+    action: null,
+    label: 'Context window',
+  };
+  const model = metrics?.model ?? sessionModel;
+  const modelLine = model ? `Model: ${model}` : null;
+  const breakdown = tokenBreakdownLine(metrics, lastUsage);
+
+  const unavailable = (reason: string): StatusSegment => ({
+    ...base,
+    text: DASH,
+    compactText: DASH,
+    tone: 'dim',
+    meter: null,
+    tooltip: ['Context window', reason, modelLine, breakdown].filter(Boolean).join('\n'),
+  });
+
+  if (!metrics) return unavailable('Not loaded yet.');
+  if (!metrics.bridgeAvailable) {
+    return unavailable(
+      `Not reported by this gateway.\nInstall the optional ${BRIDGE_PLUGIN} plugin on the gateway to see it.`,
+    );
+  }
+  const context = metrics.context;
+  const percent = context ? contextPercent(context.used, context.max) : null;
+  if (!context || percent === null) {
+    return unavailable('Known after the next turn in this session.');
+  }
+
+  const approx = context.estimated ? '~' : '';
+  const figures = `${approx}${formatCompactTokens(context.used)} / ${formatCompactTokens(context.max)}`;
+  const tooltip = [
+    `Context window: ${approx}${formatExactTokens(context.used)} of ${formatExactTokens(context.max)} tokens (${percent}%)`,
+    context.estimated ? 'The size is the gateway’s estimate, not the provider’s count.' : null,
+    metrics.source === 'live' ? 'Updating during this turn.' : null,
+    context.compressions > 0
+      ? `Compressed ${context.compressions} time${context.compressions === 1 ? '' : 's'}.`
+      : null,
+    modelLine,
+    breakdown,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return {
+    ...base,
+    text: `${figures} · ${percent}%`,
+    compactText: `${percent}%`,
+    tone: contextTone(percent),
+    meter: percent,
+    tooltip,
+  };
+}
+
+// --------------------------------------------------------------------------- prompt cache
+
+export type CacheState = 'warm' | 'cold' | 'unknown';
+
+export function cacheState(warmUntilMs: number | null | undefined, nowMs: number): CacheState {
+  if (typeof warmUntilMs !== 'number' || !Number.isFinite(warmUntilMs)) return 'unknown';
+  return nowMs < warmUntilMs ? 'warm' : 'cold';
+}
+
+/**
+ * Time left on a warm cache: `1h 5m`, `4m`, then seconds in the last minute (`60s` … `1s`).
+ * Minutes are whole minutes left; seconds are rounded up, so `1s` is the last text before cold.
+ */
+export function cacheTimeLeftLabel(remainingMs: number): string {
+  const remaining = Math.max(0, remainingMs);
+  if (remaining <= 60_000) return `${Math.ceil(remaining / 1000)}s`;
+  const totalMinutes = Math.floor(remaining / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) return `${minutes}m`;
+  return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
+}
+
+/**
+ * Milliseconds until the countdown text next changes (or the cache goes cold), so the bar can
+ * run one timer that fires only when there is something new to draw: once a minute, then once
+ * a second in the last minute. Null when nothing is counting down.
+ */
+export function cacheNextChangeDelayMs(
+  warmUntilMs: number | null | undefined,
+  nowMs: number,
+): number | null {
+  if (cacheState(warmUntilMs, nowMs) !== 'warm') return null;
+  const remaining = (warmUntilMs as number) - nowMs;
+  if (remaining <= 60_000) {
+    const step = remaining % 1000;
+    return step === 0 ? 1000 : step;
+  }
+  // The label shows whole minutes, so it changes when the next lower minute is reached.
+  return (remaining % 60_000) + 1;
+}
+
+const CACHE_UNKNOWN_REASONS: Record<string, string> = {
+  no_cache_activity: 'The last turn used no prompt cache.\nThis model or provider may not cache prompts.',
+  storage_unavailable: 'The gateway could not read this session’s cache record.',
+};
+
+function cacheTokensLine(metrics: SessionMetricsView | null, lastUsage: RunUsage | null): string | null {
+  const known = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
+  if (metrics?.bridgeAvailable && metrics.source !== 'none') {
+    const { cacheRead, cacheWrite } = metrics.tokens;
+    if (!known(cacheRead) && !known(cacheWrite)) return null;
+    const scope = metrics.tokenScope === 'session' ? 'Whole session' : 'Last turn';
+    return `${scope}: ${known(cacheRead) ? formatExactTokens(cacheRead) : DASH} cached tokens read, ${
+      known(cacheWrite) ? formatExactTokens(cacheWrite) : DASH
+    } written`;
+  }
+  if (lastUsage && (known(lastUsage.cache_read_tokens) || known(lastUsage.cache_write_tokens))) {
+    return `Last turn: ${
+      known(lastUsage.cache_read_tokens) ? formatExactTokens(lastUsage.cache_read_tokens) : DASH
+    } cached tokens read, ${
+      known(lastUsage.cache_write_tokens) ? formatExactTokens(lastUsage.cache_write_tokens) : DASH
+    } written`;
+  }
+  return null;
+}
+
+export function describeCache(input: SessionSegmentInput, nowMs: number): StatusSegment {
+  const { metrics, lastUsage } = input;
+  const base = { id: 'cache', side: 'left' as const, action: null, meter: null, label: 'Prompt cache' };
+  const tokens = cacheTokensLine(metrics, lastUsage);
+  const state = metrics?.bridgeAvailable ? cacheState(metrics.cacheWarmUntilMs, nowMs) : 'unknown';
+
+  if (state === 'warm' && metrics) {
+    const warmUntilMs = metrics.cacheWarmUntilMs as number;
+    const until = new Date(warmUntilMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const lifetime = metrics.cache.tier
+      ? `Cache lifetime: ${metrics.cache.tier}${metrics.cache.confidence ? ` (${metrics.cache.confidence})` : ''}`
+      : null;
+    const left = cacheTimeLeftLabel(warmUntilMs - nowMs);
+    return {
+      ...base,
+      icon: 'flame',
+      text: `Cache warm · ${left}`,
+      compactText: left,
+      tone: 'ok',
+      tooltip: [
+        `Prompt cache is warm until ${until}: your next message reuses it, so it costs less and starts faster.`,
+        lifetime,
+        tokens,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    };
+  }
+
+  if (state === 'cold') {
+    return {
+      ...base,
+      icon: 'snowflake',
+      text: 'Cache cold',
+      compactText: '',
+      tone: 'warn',
+      tooltip: [
+        'Prompt cache is cold: your next message re-processes the whole prompt at full price.',
+        tokens,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    };
+  }
+
+  let reason: string;
+  if (!metrics) {
+    reason = 'Not loaded yet.';
+  } else if (!metrics.bridgeAvailable) {
+    reason = `Expiry not reported by this gateway.\nInstall the optional ${BRIDGE_PLUGIN} plugin on the gateway to see it.`;
+  } else if (metrics.source === 'none') {
+    reason = 'Known after the next turn in this session.';
+  } else {
+    reason =
+      CACHE_UNKNOWN_REASONS[metrics.cache.reason ?? ''] ??
+      'How long this model or provider keeps its cache is not known,\nso no expiry is shown.';
+  }
+  return {
+    ...base,
+    icon: 'cache',
+    text: `Cache ${DASH}`,
+    compactText: '',
+    tone: 'dim',
+    tooltip: ['Prompt cache', reason, tokens].filter(Boolean).join('\n'),
+  };
+}
+
+// --------------------------------------------------------------------------- tokens per second
+
+export function formatRate(rate: TurnRate): string {
+  const value = rate.tokensPerSecond;
+  const shown = value < 10 ? trimZero(value.toFixed(1)) : String(Math.round(value));
+  return `${rate.approximate ? '~' : ''}${shown} t/s`;
+}
+
+export interface RateInput {
+  /** The estimate for a turn that is streaming now; null when idle or not measurable yet. */
+  live: TurnRate | null;
+  /** The measured rate of the last finished turn. */
+  last: TurnRate | null;
+  streaming: boolean;
+}
+
+export function describeRate(input: RateInput): StatusSegment {
+  const base = {
+    id: 'rate',
+    side: 'left' as const,
+    icon: 'bolt' as const,
+    action: null,
+    meter: null,
+    compactText: null,
+    label: 'Tokens per second',
+  };
+  const definition = 'Output tokens per second while generating; the wait for the first token is not counted.';
+  const rate = input.streaming ? input.live : input.last;
+
+  if (!rate) {
+    return {
+      ...base,
+      text: `${DASH} t/s`,
+      tone: 'dim',
+      tooltip: [
+        'Tokens per second',
+        input.streaming ? 'Waiting for the first tokens of this turn.' : 'Shown after a turn finishes in this window.',
+        definition,
+      ].join('\n'),
+    };
+  }
+
+  const ttft =
+    rate.timeToFirstTokenMs === null
+      ? 'Time to first token: not measured'
+      : `Time to first token: ${formatSeconds(rate.timeToFirstTokenMs)}`;
+  const basis = input.streaming
+    ? `About ${formatExactTokens(rate.outputTokens)} tokens in ${formatSeconds(rate.generationMs)} so far, estimated from the streamed text. The measured rate replaces it when the turn ends.`
+    : `${formatExactTokens(rate.outputTokens)} output tokens in ${formatSeconds(rate.generationMs)} of generation${
+        rate.approximate ? ' (approximate: the end of the turn was not seen on the stream)' : ''
+      }.`;
+  return {
+    ...base,
+    text: formatRate(rate),
+    tone: input.streaming ? 'accent' : 'normal',
+    tooltip: [input.streaming ? 'Tokens per second, this turn' : 'Tokens per second, last turn', basis, ttft, definition].join('\n'),
+  };
+}
+
+// --------------------------------------------------------------------------- version
+
+export interface VersionInput {
+  appVersion: string;
+  buildSha: string;
+  buildDate: string;
+  /** The latest answer of the update check the update banner already runs; null before the first. */
+  status: DeployStatus | null;
+  /** Local time of that answer. */
+  checkedAtMs: number | null;
+}
+
+/** `3 behind`; null when the count is zero or unknown. */
+export function commitsBehindLabel(count: number | null | undefined): string | null {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) return null;
+  return `${Math.floor(count)} behind`;
+}
+
+/** True when the update check found something to install. */
+export function updateAvailable(status: DeployStatus | null): boolean {
+  return Boolean(status && status.appStale && !status.buildingApp);
+}
+
+export function describeVersion(input: VersionInput): StatusSegment {
+  const sha = shortSha(input.status?.runningBuildSha ?? input.buildSha);
+  const version = `v${input.appVersion}`;
+  const status = input.status;
+
+  const built = formatDateTime(input.buildDate === 'unstamped' ? null : input.buildDate);
+  const installed = formatDateTime(
+    status?.runningExeModifiedSecs ? status.runningExeModifiedSecs * 1000 : null,
+  );
+  // Lines are kept short: a tooltip next to the right edge of the screen cannot grow leftwards.
+  const updatedLine = built
+    ? `Last updated: ${built} (built)`
+    : installed
+      ? `Last updated: ${installed} (installed)`
+      : 'Last updated: unknown';
+
+  let latestLine: string;
+  if (!status) {
+    latestLine = 'Latest available: not checked yet';
+  } else if (!status.repoAvailable) {
+    latestLine = 'Latest available: unknown (no source folder to compare with)';
+  } else {
+    const latestSha = shortSha(status.repoHeadSha);
+    const latest = [status.repoHeadVersion ? `v${status.repoHeadVersion}` : null, latestSha]
+      .filter(Boolean)
+      .join(' · ');
+    const behind = commitsBehindLabel(status.commitsBehind);
+    latestLine = `Latest available: ${latest || 'unknown'}${behind ? ` (${behind})` : latestSha && latestSha === sha ? ' (up to date)' : ''}`;
+  }
+  const checked = formatDateTime(input.checkedAtMs);
+
+  return {
+    id: 'version',
+    side: 'right',
+    icon: null,
+    text: sha ? `${version} · ${sha}` : version,
+    compactText: version,
+    tone: 'normal',
+    meter: null,
+    action: null,
+    label: 'Iris version',
+    tooltip: [
+      `Iris ${version}${sha ? `, build ${sha}` : ''}`,
+      updatedLine,
+      latestLine,
+      checked ? `Last checked: ${checked}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  };
+}
+
+/** The `3 behind` segment; null when there is nothing to show. */
+export function describeBehind(status: DeployStatus | null): StatusSegment | null {
+  const label = commitsBehindLabel(status?.commitsBehind);
+  if (!label || !status) return null;
+  const count = status.commitsBehind as number;
+  return {
+    id: 'behind',
+    side: 'right',
+    icon: 'behind',
+    text: label,
+    compactText: null,
+    tone: 'normal',
+    meter: null,
+    action: null,
+    label: 'Commits behind',
+    tooltip: `${count} newer change${count === 1 ? '' : 's'} (commit${count === 1 ? '' : 's'}) ${
+      count === 1 ? 'is' : 'are'
+    } available that this build does not include.`,
+  };
+}
+
+/** The new-version marker; null when the update check found nothing to install. */
+export function describeUpdate(status: DeployStatus | null): StatusSegment | null {
+  if (!updateAvailable(status)) return null;
+  return {
+    id: 'update',
+    side: 'right',
+    icon: 'update',
+    text: 'Update available',
+    compactText: '',
+    tone: 'warn',
+    meter: null,
+    action: 'open-update',
+    label: 'Update available',
+    tooltip: 'A newer Iris is ready. Click to open the update banner.',
+  };
+}
+
+// --------------------------------------------------------------------------- narrow windows
+
+/**
+ * What gives way, in order, when the bar is too narrow for everything. Each step either
+ * collapses a segment to its short form or hides it. Steps are applied one at a time until
+ * the bar fits. The version itself is never hidden.
+ */
+export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<SegmentMode, 'full'>]> = [
+  ['version', 'compact'],
+  ['cache', 'compact'],
+  ['behind', 'hidden'],
+  ['rate', 'hidden'],
+  ['context', 'compact'],
+  ['update', 'compact'],
+  ['cache', 'hidden'],
+  ['context', 'hidden'],
+];
+
+const CHAR_WIDTH_PX = 6.3;
+const ICON_WIDTH_PX = 17;
+const METER_WIDTH_PX = 46;
+const SEGMENT_PADDING_PX = 14;
+const SEGMENT_GAP_PX = 4;
+/** Horizontal padding of the bar plus the minimum space kept between the two sides. */
+const BAR_RESERVED_PX = 32;
+
+/** Width a segment needs in a mode, from its text length. Deliberately a little generous. */
+export function segmentWidth(segment: StatusSegment, mode: SegmentMode): number {
+  if (mode === 'hidden') return 0;
+  const text = mode === 'compact' ? (segment.compactText ?? segment.text) : segment.text;
+  const meter = segment.meter !== null ? METER_WIDTH_PX : 0;
+  const icon = segment.icon ? ICON_WIDTH_PX : 0;
+  return Math.ceil(SEGMENT_PADDING_PX + icon + text.length * CHAR_WIDTH_PX + meter);
+}
+
+function totalWidth(segments: StatusSegment[], modes: Record<string, SegmentMode>): number {
+  let total = BAR_RESERVED_PX;
+  let shown = 0;
+  for (const segment of segments) {
+    const mode = modes[segment.id] ?? 'full';
+    if (mode === 'hidden') continue;
+    total += segmentWidth(segment, mode);
+    shown += 1;
+  }
+  return total + Math.max(0, shown - 1) * SEGMENT_GAP_PX;
+}
+
+/**
+ * The mode of every segment for a bar of `availableWidth` pixels. Applies `COLLAPSE_STEPS` in
+ * order until the segments fit. A step for a segment that is absent, or that has no collapsed
+ * form, is skipped.
+ */
+export function resolveSegmentModes(
+  segments: StatusSegment[],
+  availableWidth: number,
+): Record<string, SegmentMode> {
+  const modes: Record<string, SegmentMode> = {};
+  for (const segment of segments) modes[segment.id] = 'full';
+  if (!Number.isFinite(availableWidth) || availableWidth <= 0) return modes;
+
+  const byId = new Map(segments.map((segment) => [segment.id, segment]));
+  for (const [id, mode] of COLLAPSE_STEPS) {
+    if (totalWidth(segments, modes) <= availableWidth) break;
+    const segment = byId.get(id);
+    if (!segment || modes[id] === 'hidden') continue;
+    if (mode === 'compact' && segment.compactText === null) continue;
+    modes[id] = mode;
+  }
+  return modes;
+}

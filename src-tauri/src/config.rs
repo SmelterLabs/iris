@@ -145,6 +145,9 @@ pub struct UiPreferences {
     /// Text size of the session sidebar in percent, independent of the chat text size.
     #[serde(default = "default_text_size")]
     pub sidebar_text_size: u32,
+    /// Whether the status bar along the bottom of the window is shown.
+    #[serde(default = "default_true")]
+    pub status_bar_visible: bool,
     /// Pre-fill for the new-session dialog. `None` in a `save_ui_preferences` payload
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,6 +201,7 @@ impl Default for UiPreferences {
             collapsed_groups: Vec::new(),
             chat_text_size: default_text_size(),
             sidebar_text_size: default_text_size(),
+            status_bar_visible: true,
             new_session_defaults: None,
             extra: serde_json::Map::new(),
         }

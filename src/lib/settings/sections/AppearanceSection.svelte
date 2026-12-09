@@ -21,6 +21,10 @@
   const modifier = platform === 'mac' ? 'Cmd' : 'Ctrl';
   const firstKey = (id: ShortcutId) => formatChord(shortcutKeys(id)[0], platform);
   const sizeKeys = `${firstKey('app.textSizeIncrease')}, ${firstKey('app.textSizeDecrease')} and ${firstKey('app.textSizeReset')}`;
+  const statusBarChoices: { value: 'show' | 'hide'; label: string }[] = [
+    { value: 'show', label: 'Show' },
+    { value: 'hide', label: 'Hide' },
+  ];
 </script>
 
 <SettingRow
@@ -66,5 +70,17 @@
     value={ui.density}
     choices={DENSITY_OPTIONS}
     onChange={(density) => onUiChange({ density })}
+  />
+</SettingRow>
+
+<SettingRow
+  label="Status bar"
+  description="The line along the bottom of the window with the session's context usage, prompt cache state and tokens per second, and the Iris version."
+>
+  <ChoiceGroup
+    label="Status bar"
+    value={ui.statusBarVisible ? 'show' : 'hide'}
+    choices={statusBarChoices}
+    onChange={(choice) => onUiChange({ statusBarVisible: choice === 'show' })}
   />
 </SettingRow>
