@@ -128,6 +128,50 @@ describe('durable run SSE reducer', () => {
     expect(state.lastSeq).toBe(7);
   });
 
+  it('times the parts of the timeline and falls back to its own clock for tool durations', () => {
+    let state = createInitialRunState({
+      runId: 'run_t',
+      agentId: 'agent-alpha',
+      sessionId: 'sess_1',
+      userText: 'List the files',
+      nowMs: 1000,
+    });
+    state = applyRunStreamPayload(
+      state,
+      framePayload('run_t', 0, { event: 'tool.started', tool: 'terminal', preview: 'ls', tool_call_id: 'tc_1' }),
+      2000,
+    );
+    // A gateway that does not time its tools reports a duration of 0.
+    state = applyRunStreamPayload(
+      state,
+      framePayload('run_t', 1, { event: 'tool.completed', tool: 'terminal', tool_call_id: 'tc_1', duration: 0 }),
+      3500,
+    );
+    state = applyRunStreamPayload(
+      state,
+      framePayload('run_t', 2, { event: 'tool.started', tool: 'terminal', preview: 'pwd', tool_call_id: 'tc_2' }),
+      3600,
+    );
+    state = applyRunStreamPayload(
+      state,
+      framePayload('run_t', 3, { event: 'tool.completed', tool: 'terminal', tool_call_id: 'tc_2', duration: 0.25 }),
+      4000,
+    );
+    state = applyRunStreamPayload(state, framePayload('run_t', 4, { event: 'message.delta', delta: 'Two ' }), 5000);
+    state = applyRunStreamPayload(state, framePayload('run_t', 5, { event: 'message.delta', delta: 'files.' }), 5400);
+
+    expect(state.toolCalls.map((call) => call.duration)).toEqual([1.5, 0.25]);
+    expect(state.parts).toEqual([
+      { kind: 'tool', id: 'tc_1', at: 2000 },
+      { kind: 'tool', id: 'tc_2', at: 3600 },
+      { kind: 'text', id: 'text-2', text: 'Two files.', at: 5000, endAt: 5400 },
+    ]);
+    expect(state.endedAt).toBeNull();
+
+    state = applyRunStreamPayload(state, framePayload('run_t', 6, { event: 'run.completed', output: 'Two files.' }), 6000);
+    expect(state.endedAt).toBe(6000);
+  });
+
   it('reconciles a polled run snapshot after stream disconnect', () => {
     const initial = createInitialRunState({
       runId: 'run_2',

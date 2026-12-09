@@ -1,5 +1,6 @@
 <script lang="ts">
   import { CHAT_WIDTH_OPTIONS, chatWidthOption } from '../../chatWidth';
+  import { ACTIVITY_DETAIL_OPTIONS, activityDetailOption } from '../../transcript';
   import ChoiceGroup from '../ChoiceGroup.svelte';
   import { DENSITY_OPTIONS } from '../options';
   import SettingRow from '../SettingRow.svelte';
@@ -8,6 +9,12 @@
   let { ui, onUiChange }: SettingsSectionProps = $props();
 
   const widthChoices = CHAT_WIDTH_OPTIONS.map((option) => ({
+    value: option.id,
+    label: option.label,
+    title: option.description,
+  }));
+
+  const activityChoices = ACTIVITY_DETAIL_OPTIONS.map((option) => ({
     value: option.id,
     label: option.label,
     title: option.description,
@@ -28,6 +35,18 @@
     value={ui.chatWidth}
     choices={widthChoices}
     onChange={(chatWidth) => onUiChange({ chatWidth })}
+  />
+</SettingRow>
+
+<SettingRow
+  label="Activity detail"
+  description="{activityDetailOption(ui.activityDetail).description} Activity is the agent's tool calls, reasoning and status updates. A summary line you open or close yourself stays the way you left it."
+>
+  <ChoiceGroup
+    label="Activity detail"
+    value={ui.activityDetail}
+    choices={activityChoices}
+    onChange={(activityDetail) => onUiChange({ activityDetail })}
   />
 </SettingRow>
 

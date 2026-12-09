@@ -129,6 +129,10 @@ pub struct UiPreferences {
     /// `full`. The UI treats any other value as `comfortable`.
     #[serde(default = "default_chat_width")]
     pub chat_width: String,
+    /// How much agent activity the chat transcript lists: `compact`, `expanded` or
+    /// `hidden`. The UI treats any other value as `compact`.
+    #[serde(default = "default_activity_detail")]
+    pub activity_detail: String,
     /// Sidebar width in pixels. The UI clamps it to its own limits and to the window.
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
@@ -175,6 +179,10 @@ fn default_chat_width() -> String {
     "comfortable".to_string()
 }
 
+fn default_activity_detail() -> String {
+    "compact".to_string()
+}
+
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
@@ -185,6 +193,7 @@ impl Default for UiPreferences {
             project_order: Vec::new(),
             favorite_models: Vec::new(),
             chat_width: default_chat_width(),
+            activity_detail: default_activity_detail(),
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             collapsed_groups: Vec::new(),
@@ -655,6 +664,29 @@ mod tests {
         assert_eq!(cfg.ui.group_by, "agent");
         assert_eq!(cfg.ui.density, "compact");
         assert_eq!(cfg.ui.project_order, vec!["demo-app".to_string()]);
+    }
+
+    #[test]
+    fn activity_detail_defaults_to_compact_and_round_trips() {
+        assert_eq!(UiPreferences::default().activity_detail, "compact");
+
+        // A config file written before the setting existed loads with the default.
+        let older: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact"}"#,
+        )
+        .expect("parse ui section");
+        assert_eq!(older.activity_detail, "compact");
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.activity_detail = "hidden".to_string();
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"activityDetail\": \"hidden\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui, cfg.ui);
     }
 
     #[test]
