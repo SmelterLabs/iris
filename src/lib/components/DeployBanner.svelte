@@ -17,9 +17,13 @@
   interface Props {
     activeRunsCount?: number;
     onGatewayRestarted?: () => Promise<void> | void;
+    /** Receives every answer of the update check, so other surfaces reuse it instead of polling. */
+    onStatus?: (status: DeployStatus, checkedAtMs: number) => void;
+    /** Increase to bring a dismissed banner back and check again at once. */
+    revealRequest?: number;
   }
 
-  let { activeRunsCount = 0, onGatewayRestarted }: Props = $props();
+  let { activeRunsCount = 0, onGatewayRestarted, onStatus, revealRequest = 0 }: Props = $props();
 
   let status = $state<DeployStatus | null>(null);
   let dismissedKey = $state<string | null>(null);
@@ -72,6 +76,7 @@
       const finishedGatewayRestart = wasRestartingGateway && !restartInFlight && !next.lastError;
       wasRestartingGateway = restartInFlight;
       status = next;
+      onStatus?.(next, Date.now());
       if (finishedGatewayRestart) {
         void onGatewayRestarted?.();
       }
@@ -89,6 +94,15 @@
       clearPoll();
     }
   }
+
+  // A request from elsewhere (the status bar's update marker) undoes a dismissal.
+  let seenRevealRequest = 0;
+  $effect(() => {
+    if (revealRequest === seenRevealRequest) return;
+    seenRevealRequest = revealRequest;
+    dismissedKey = null;
+    void pollStatus();
+  });
 
   onMount(() => {
     void pollStatus();

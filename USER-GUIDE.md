@@ -41,7 +41,8 @@ Every change applies at once and is saved to your config file. There is no Save 
     - **Full:** from one edge of the chat area to the other.
 
     The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
-  - **Session list density:** Comfortable shows two lines for each session, Compact shows one.
+  - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
+  - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
 - **New session defaults:** what the New Session dialog opens with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
@@ -146,6 +147,26 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
   - **Esc:** Closes the picker only. The dialog or Settings page underneath stays open, and focus returns to the button. Press `Esc` again to close the dialog.
   - **Reasoning effort** is offered only in the composer picker, because it applies to a running session.
 - **Attachments:** Paste screenshots (`Ctrl+V`), drag-and-drop images or text/code files onto the chat window, or click **+ Attach**.
+
+## Status Bar
+
+A single line along the very bottom of the window. The left side describes the session you have open; the right side describes Iris itself. Hover any item for the details. Turn the bar off in **Settings → Appearance → Status bar**.
+
+**Session items (left).** Shown while a session is open. They follow the session you select, and are hidden on the Crons tab, in Settings and when no session is selected.
+
+- **Context window** — how much of the model's context window the session uses, for example `84k / 200k · 42%`, with a thin meter. The text turns amber from 70% and red from 90%. A leading `~` means the size is the gateway's estimate. It updates after every turn, and during a turn each time a tool finishes. The tooltip gives the exact figures, the model, and the last turn's input, output, cached and reasoning tokens.
+- **Prompt cache** — `Cache warm · 4m` while your next message can reuse the provider's cached prompt (cheaper and faster), with the time left counting down: minutes, then seconds in the last minute. It switches to `Cache cold` when the time runs out. The time comes from the gateway's own cache clock for that session. `Cache —` means the expiry is not known, and the tooltip says why: the model or provider used no prompt caching on the last turn, or it publishes no cache lifetime. Iris does not guess one. The tooltip also shows the cached tokens read and written on the last turn.
+- **Tokens per second** — while a reply is streaming, an estimate such as `~37 t/s`; when the turn ends it is replaced by the measured rate of that turn, such as `42 t/s`. The rate is output tokens divided by the time the model spent generating. The wait for the first token, tool runs and time waiting for your approval are not counted. The tooltip shows the time to first token.
+
+A dash (`—`) means Iris does not have the figure, never that it is zero. Context usage and cache expiry need the optional **iris-gateway-bridge** plugin on the gateway (see `plugins/iris-gateway-bridge/README.md`); without it both show a dash and the tooltip says so. Tokens per second works with any gateway. After a gateway restart the bar keeps the last figures it had and refreshes them when the gateway is back; you do not need to restart Iris.
+
+**Version items (right).** Always shown.
+
+- **Update available** — appears when a newer Iris is ready to install. Click it to open the update banner at the top of the window, including one you dismissed earlier.
+- **N behind** — how many commits the build you are running is behind the latest in its source checkout, for example `3 behind`. Shown only when the count is above zero.
+- **Version** — the Iris version and the short commit of the build, for example `v0.4.1 · 678bce9`. The tooltip shows when the build you are running was made, the latest available version and commit, and when Iris last checked. A copy of Iris installed without its source checkout has nothing to compare with and says so.
+
+**Narrow windows.** The bar always stays on one line. As the window gets narrower, items give way in this order: the version drops its commit, the cache item becomes an icon, **N behind** hides, tokens per second hides, context usage shrinks to its percentage, the update marker becomes an icon, then the cache item and context usage hide. The version is never hidden.
 
 ## Keyboard Shortcuts
 
