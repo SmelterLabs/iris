@@ -11,6 +11,7 @@ import type {
   DeviceLoginStart,
   DeviceLoginStatus,
   HostHealthStatus,
+  LocalSessionState,
   ModelOptionsResponse,
   NewSessionDefaults,
   PatchSessionRequest,
@@ -98,6 +99,17 @@ export async function saveNewSessionDefaults(
 ): Promise<NewSessionDefaults> {
   if (!isTauriRuntime()) return defaults;
   return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
+}
+
+/** Raw contents of the local session state file; parse with `parseLocalSessionState`. */
+export async function loadLocalSessionState(): Promise<unknown> {
+  if (!isTauriRuntime()) return null;
+  return invoke<unknown>('load_local_session_state');
+}
+
+export async function saveLocalSessionState(state: LocalSessionState): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>('save_local_session_state', { state });
 }
 
 /** Seen markers of the unread state, stored beside the config file on this installation. */

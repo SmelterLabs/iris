@@ -74,6 +74,7 @@ C:\Dev\Iris\
 │       ├── session_seen.rs         # Seen markers of the unread state (session-seen.json)
 │       ├── session_metrics.rs      # Per-session context and cache figures (bridge plugin client)
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
+│       ├── local_state.rs          # session-state.json: unsent new sessions and cleanup bookkeeping
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
 │       ├── switcher.rs             # Optional local account-switcher bridge
 │       ├── switcher_settings.rs    # Account-switcher configuration: validation and save
@@ -103,7 +104,7 @@ Endpoints Iris consumes:
 |---|---|---|
 | Host health | `GET /health`, `GET /health/detailed` | Used for status indicators and auto-reconnect after gateway restarts |
 | Session list | `GET /api/sessions` | Supports `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children` |
-| Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete. `POST /api/sessions` carries `cwd` (selected/in-view project, else `agent.defaultProject`, else omitted). Stock Hermes ignores `cwd` on create; `iris-gateway-bridge` persists it to the session store. |
+| Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete. `POST /api/sessions` is sent with a new session's first message, not when the dialog is confirmed (§6a). It carries `cwd` (selected/in-view project, else `agent.defaultProject`, else omitted). Stock Hermes ignores `cwd` on create; `iris-gateway-bridge` persists it to the session store. |
 | Messages | `GET /api/sessions/{id}/messages` | Full message history with tool calls & reasoning |
 | Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches |
 | Mid-turn control | `POST /v1/runs/{id}/approval`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/stop` | Inline tool approvals, steering, cancellation |
@@ -323,6 +324,35 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 - **Settings section (`src/lib/settings/sections/NewSessionDefaultsSection.svelte`):** asks one agent's gateway for its models (the agent new sessions would start on) when the section is shown, when that agent changes, and on the picker's refresh button. There is no timer, and nothing runs while Settings is closed. If the gateway is unreachable the model status is `unknown`, not `missing`, and the saved value is kept.
 - **Favorites:** the same section lists `ui.favoriteModels` with move up, move down and remove (`moveFavorite`, `removeFavoriteAt`). It edits the list `App.svelte` owns, the same list the model picker stars write to, so both views always agree.
 - **Dev check:** `pnpm run dev`, then open `/dev-checks/settings-sections.html` (add `?missing=1` for defaults that no longer exist). It mounts both sections below and the real new-session dialog (so also the shared model picker of §5 in two of its surfaces) over an invented roster with a faked backend, one agent of which is offline. It is not part of the production build.
+
+---
+
+## 6a. Pending Sessions and Empty-Session Cleanup
+
+**Rule: a session is created on the gateway when its first message is sent, not when the New Session dialog is confirmed.** Until then it is a *pending session* that exists only in Iris, so a session that never gets content leaves nothing on any gateway or disk and can be dropped by forgetting it.
+
+- **Why deferred creation instead of delete-on-leave:** deleting needs a reachable gateway at the moment the user navigates or closes the app, which cannot be guaranteed and must never block navigation. A session that was never created needs no cleanup at all. Delete-on-leave survives only as the fallback for the one case deferral cannot cover (see *First message* below).
+- **Logic module:** `src/lib/pendingSessions.ts` is plain TypeScript (tests in `pendingSessions.test.ts`). `App.svelte` holds the state (`pendingSessions`) and calls it.
+- **Shape:** a `PendingSession` is `{ id, agentId, request, createdAt, pinned, reasoningEffort? }`, where `request` is the `CreateSessionRequest` that will be sent later and `id` starts with `pending-`. `buildPendingSummary` turns it into a `SessionSummary` with `localOnly: true`, which is what the sidebar and chat render; pending summaries are prepended to the gateway sessions in `sessionsWithLiveStatus`. Any code that would call the gateway for a session must check `localOnly` first: rename, pin and model choice are stored on the pending session, delete forgets it, and history is not loaded. Fork, Archive and Refresh are not offered.
+- **Empty:** no sent message, a composer draft that is blank after trimming, and no queued attachments (`hasComposerContent`). Model, agent, project and title are not content.
+- **Leaving:** `App.svelte` derives `sessionInView` (the selected session, or nothing while Settings or the Crons view is shown). One effect watches it and calls `leaveSession` for the session that was just left, which covers every way of leaving with a single code path. `shouldDiscardOnLeave` discards only a pending session that is empty, not pinned, and not in the middle of sending its first message. Gateway sessions are never discarded on leave.
+- **First message (`sendFirstTurn`):** create the session, apply a chosen reasoning effort, start the run, and only then replace the pending session with the real one (moving the selection and any draft typed meanwhile to the new key). The swap happens after the run is accepted so the composer's own error handling still sees the session it sent from. If the run cannot be started, the pending session stays as it was and the session just created is deleted again; if that delete fails, its id is kept in `orphanedSessions` and retried at the next launch.
+- **Local session state (`src-tauri/src/local_state.rs`):** `session-state.json` in the same folder as the config file (so `IRIS_CONFIG_PATH` isolates it too), read and written by `load_local_session_state` / `save_local_session_state` as temp file plus rename. Rust treats the content as an opaque JSON object; `parseLocalSessionState` owns the shape and drops anything malformed. A missing or damaged file is an empty state, never an error.
+
+  ```json
+  {
+    "version": 1,
+    "pendingSessions": [
+      { "id": "pending-abc", "agentId": "local-root", "request": { "cwd": "/path/to/demo-app" },
+        "createdAt": 1700000000, "draft": "unsent text", "pinned": false }
+    ],
+    "orphanedSessions": [{ "agentId": "local-root", "sessionId": "sess-1" }],
+    "leftoverCleanupAgents": ["local-root"]
+  }
+  ```
+
+  Only pending sessions with a non-blank draft or a pin are written (`pendingRecordsToPersist`), and only those are restored (`restorePendingSessions`), so closing the app is what removes an empty one. Attachments are not stored. Saves are debounced by 250 ms and flushed on `beforeunload`; a failed save is silent and retried on the next change. Drafts of sessions that already exist on a gateway are still kept in memory only.
+- **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that are untitled, have no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
 
 ---
 
@@ -608,7 +638,7 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model picker filtering, placement and favorites, new-session defaults, the shortcut registry, chat width modes, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the shortcut registry, chat width modes, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
