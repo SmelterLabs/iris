@@ -216,6 +216,34 @@
   padding-right: calc(var(--iris-chat-gutter, 1.25rem) + var(--iris-chat-scrollbar, 7px));
 }
 
+/* ----------------------------------------------------------------------------
+ * Chat bubbles: yours on the right, the agent's on the left. Each shrinks to its
+ * content and may grow to the same share of the chat column, so long messages
+ * from both sides overlap across the middle. The share and the width under which
+ * a bubble may fill the column come from lib/chatBubbles.ts through the two
+ * custom properties on the chat area root. Percentages resolve against the chat
+ * column, never the window.
+ * ---------------------------------------------------------------------------- */
+.iris-bubble {
+  width: fit-content;
+  min-width: 0;
+  max-width: min(100%, max(var(--iris-bubble-max-share), var(--iris-bubble-full-below)));
+}
+
+.iris-bubble-user {
+  margin-left: auto;
+}
+
+.iris-bubble-assistant {
+  margin-right: auto;
+}
+
+/* Full allowed width whatever the content: streaming replies (one width from the first
+   token to the last), and replies holding code, tables or images. */
+.iris-bubble-wide {
+  width: 100%;
+}
+
 /* ============================================================================
  * Activity stream
  *

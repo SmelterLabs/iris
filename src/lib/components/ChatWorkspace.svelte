@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
   import { getSessionMessages } from '../ipc';
   import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
@@ -774,12 +775,12 @@
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
             {#each turn.blocks as block, blockIndex (block.id)}
               {#if block.kind === 'user'}
-                <div class="iris-card-user ml-10 px-4 py-3 text-[13px] iris-ink" data-block="user">
-                  <div class="mb-1 text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
+                <div class="iris-card-user {bubbleClass('user')} px-4 py-3 text-[13px] iris-ink" data-block="user">
+                  <div class="mb-1 text-right text-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
                     {block.steer ? 'You · steer' : 'You'}
                   </div>
                   {#if block.images.length > 0}
-                    <div class="mb-2 flex flex-wrap gap-2">
+                    <div class="mb-2 flex flex-wrap justify-end gap-2">
                       {#each block.images as imgUrl}
                         <img
                           src={imgUrl}
@@ -791,7 +792,7 @@
                     </div>
                   {/if}
                   {#if block.attachments.length > 0}
-                    <div class="mb-2 flex flex-wrap gap-2">
+                    <div class="mb-2 flex flex-wrap justify-end gap-2">
                       {#each block.attachments as att (att.id)}
                         {#if att.kind === 'image'}
                           <img
@@ -813,9 +814,14 @@
                   {/if}
                 </div>
               {:else if block.kind === 'reply'}
-                <div class="iris-card mr-6 px-4 py-3 text-[13px] iris-text" data-block="reply">
+                {@const bubbleWidth = assistantBubbleWidth({
+                  text: block.text,
+                  hasImages: block.images.length > 0,
+                  streaming: turn.live && turn.outcome === 'running',
+                })}
+                <div class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-[13px] iris-text" data-block="reply">
                   {#if isFirstReply(turn, blockIndex) || block.roleLabel}
-                    <div class="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider iris-dim">
+                    <div class="mb-1.5 flex items-center justify-between gap-3 text-[10px] font-semibold uppercase tracking-wider iris-dim">
                       <span>{block.roleLabel ?? session.agentName}</span>
                       {#if block.tokenCount}
                         <span class="font-mono font-normal iris-dim">{block.tokenCount} tok</span>
