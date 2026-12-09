@@ -2,6 +2,7 @@ pub mod config;
 pub mod deploy;
 pub mod folders;
 pub mod gateway;
+pub mod local_state;
 pub mod provider_auth;
 pub mod secrets;
 pub mod session_seen;
@@ -170,6 +171,23 @@ fn save_new_session_defaults(
         *guard = cfg;
     }
     Ok(defaults)
+}
+
+/// Read the local session state file (see `local_state.rs`). Never fails: a missing or
+/// damaged file is an empty state.
+#[tauri::command]
+fn load_local_session_state(state: State<'_, AppState>) -> Value {
+    local_state::load_local_state(&local_state::local_state_path(&state.config_path))
+}
+
+/// Replace the local session state file. The path is derived from the config path in Rust.
+#[tauri::command]
+fn save_local_session_state(app_state: State<'_, AppState>, state: Value) -> Result<(), String> {
+    local_state::save_local_state(
+        &local_state::local_state_path(&app_state.config_path),
+        &state,
+    )
+    .map_err(|e| format!("Could not save session state: {e}"))
 }
 
 #[tauri::command]
@@ -751,6 +769,8 @@ pub fn run() {
             save_ui_preferences,
             open_config_folder,
             save_new_session_defaults,
+            load_local_session_state,
+            save_local_session_state,
             remove_project,
             set_host_secret,
             delete_host_secret,
