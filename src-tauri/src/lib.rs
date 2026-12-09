@@ -3,6 +3,7 @@ pub mod attachment_host;
 pub mod attachment_send;
 pub mod attachments;
 pub mod config;
+pub mod credential_pool;
 pub mod deploy;
 pub mod folders;
 pub mod gateway;
@@ -828,6 +829,9 @@ pub fn run() {
             provider_auth::cancel_provider_login,
             provider_auth::set_provider_api_key,
             provider_auth::open_external_url,
+            credential_pool::get_credential_pool,
+            credential_pool::set_credential_priority,
+            credential_pool::reset_credential_pool,
             session_metrics::get_session_metrics,
             switcher_settings::get_account_switcher_config,
             switcher_settings::validate_account_switcher_config,

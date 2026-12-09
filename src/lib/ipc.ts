@@ -6,6 +6,8 @@ import type {
   AllSessionsResponse,
   AppBootstrap,
   CreateSessionRequest,
+  CredentialPoolProvider,
+  CredentialPoolSnapshot,
   DeployActionResult,
   DeployStatus,
   DeviceLoginStart,
@@ -268,6 +270,39 @@ export async function startAccountSwitch(
   request: SwitchAccountsRequest,
 ): Promise<SwitchAccepted> {
   return invoke<SwitchAccepted>('start_account_switch', { request });
+}
+
+export async function getCredentialPool(agentId: string): Promise<CredentialPoolSnapshot> {
+  if (!isTauriRuntime()) {
+    return { bridgeAvailable: false, available: false, providers: [] };
+  }
+  return invoke<CredentialPoolSnapshot>('get_credential_pool', { agentId });
+}
+
+export async function setCredentialPriority(
+  agentId: string,
+  providerId: string,
+  credentialId: string,
+  priority = 0,
+): Promise<CredentialPoolProvider> {
+  return invoke<CredentialPoolProvider>('set_credential_priority', {
+    agentId,
+    providerId,
+    credentialId,
+    priority,
+  });
+}
+
+export async function resetCredentialPool(
+  agentId: string,
+  providerId: string,
+  credentialId?: string | null,
+): Promise<CredentialPoolProvider> {
+  return invoke<CredentialPoolProvider>('reset_credential_pool', {
+    agentId,
+    providerId,
+    credentialId: credentialId ?? null,
+  });
 }
 
 export async function startRun(

@@ -2,20 +2,29 @@
   import { onMount } from 'svelte';
   import { accountLabel, hasSwitcherWarnings } from '../accountSwitcher';
   import { accountSwitcher as sw } from '../accountSwitcherStore.svelte';
+  import { hasPoolWarnings, poolPillSummary } from '../credentialPool';
+  import { credentialPool as pool } from '../credentialPoolStore.svelte';
+  import type { AgentConfig } from '../types';
   import AccountSwitchPanel from './AccountSwitchPanel.svelte';
+  import CredentialPoolPanel from './CredentialPoolPanel.svelte';
 
   /**
-   * Header quick switcher. State lives in the shared account-switcher store, which the
-   * Accounts settings section also uses, so both always agree.
+   * Header quick switcher. Supports Hermes's native multi-login credential pools (live switch,
+   * no gateway restart, any host/profile via `iris-gateway-bridge`) alongside the optional
+   * legacy local account-switcher plugin.
    */
   interface Props {
     onReconnected: () => Promise<void>;
+    agents?: AgentConfig[];
+    activeAgentId?: string | null;
   }
 
-  let { onReconnected }: Props = $props();
+  let { onReconnected, agents = [], activeAgentId = null }: Props = $props();
 
   let open = $state(false);
+  let chosenAgentId = $state<string | null>(null);
 
+  const effectiveAgentId = $derived(chosenAgentId ?? activeAgentId ?? agents[0]?.id ?? null);
   const configured = $derived(sw.status?.configured === true);
   const codexLabel = $derived(
     sw.status?.configured ? accountLabel(sw.status.codex.accounts, sw.status.codex.selected) : null,
@@ -25,7 +34,8 @@
       ? accountLabel(sw.status.claude.accounts, sw.status.claude.selected)
       : null,
   );
-  const hasWarnings = $derived(hasSwitcherWarnings(sw.status));
+  const nativeSummary = $derived(poolPillSummary(pool.snapshot));
+  const hasWarnings = $derived(hasSwitcherWarnings(sw.status) || hasPoolWarnings(pool.snapshot));
 
   /**
    * Move the dialog to the document body. The header it is declared in has a backdrop filter,
@@ -43,28 +53,38 @@
 
   function openDialog() {
     open = true;
+    if (effectiveAgentId) {
+      void pool.load(effectiveAgentId);
+    }
     void sw.refresh();
   }
 
   onMount(() => {
     void sw.loadStatus();
+    if (effectiveAgentId) {
+      void pool.load(effectiveAgentId);
+    }
     return sw.onReconnected(() => onReconnected());
   });
 </script>
 
 <button
   type="button"
-  class="ml-1 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] {hasWarnings || sw.busy
+  class="ml-1 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] {hasWarnings ||
+  sw.busy ||
+  pool.busyKey !== null
     ? 'iris-tint-warn transition hover:opacity-90'
-    : configured
+    : configured || nativeSummary.length > 0
       ? 'iris-pill'
       : 'iris-pill iris-dim'}"
   onclick={openDialog}
-  title={configured
-    ? `Active accounts (${sw.status?.scope ?? ''}) — click to preflight or switch`
-    : 'Account switcher is off. Set it up in Settings, under Accounts.'}
+  title={nativeSummary.length > 0
+    ? 'Active accounts — click to switch native Hermes credential pools live'
+    : configured
+      ? `Active accounts (${sw.status?.scope ?? ''}) — click to preflight or switch`
+      : 'Accounts & Hermes credential pools — click to inspect or switch'}
 >
-  {#if sw.busy || sw.status?.inProgress}
+  {#if sw.busy || sw.status?.inProgress || pool.busyKey !== null}
     <span class="iris-dot-warn-glow h-1.5 w-1.5 animate-pulse rounded-full"></span>
     <span>Switching…</span>
   {:else if configured}
@@ -72,6 +92,13 @@
     <span>
       Claude: <strong class="font-medium iris-ink">{claudeLabel}</strong>
       · Codex: <strong class="font-medium iris-ink">{codexLabel}</strong>
+    </span>
+  {:else if nativeSummary.length > 0}
+    <span class="h-1.5 w-1.5 rounded-full {hasWarnings ? 'iris-dot-warn' : 'iris-dot-accent'}"></span>
+    <span>
+      {#each nativeSummary as item, i}
+        {#if i > 0} · {/if}{item.provider}: <strong class="font-medium iris-ink">{item.label}</strong>
+      {/each}
     </span>
   {:else}
     <span>Accounts</span>
@@ -86,12 +113,12 @@
     class="iris-modal-backdrop fixed inset-0 z-50 flex items-start justify-center pt-16"
     onclick={() => (open = false)}
   >
-    <div class="iris-float w-full max-w-md p-5" onclick={(e) => e.stopPropagation()}>
-      <div class="mb-4 flex items-center justify-between">
+    <div class="iris-float w-full max-w-md space-y-4 p-5" onclick={(e) => e.stopPropagation()}>
+      <div class="flex items-center justify-between">
         <div>
-          <h2 class="text-sm font-semibold iris-ink">Account Switcher</h2>
+          <h2 class="text-sm font-semibold iris-ink">Accounts & Credential Pools</h2>
           <p class="text-[11px] iris-dim">
-            {sw.status?.scope || 'Local Hermes gateway accounts'}
+            Native Hermes multi-login pools switch live with no gateway restart
           </p>
         </div>
         <button
@@ -104,20 +131,23 @@
         </button>
       </div>
 
-      {#if !configured}
-        <div class="iris-card-subtle space-y-2 p-3 text-xs iris-muted">
-          <p class="font-medium iris-ink">Account switcher is off</p>
-          <p class="leading-relaxed">
-            Open <span class="iris-ink">Settings</span> and choose
-            <span class="iris-ink">Accounts</span> to point Iris at your account switcher and
-            turn it on.
-          </p>
-          {#if sw.error}
-            <p class="iris-tint-err rounded-lg px-3 py-2 text-[11px]" role="alert">{sw.error}</p>
-          {/if}
+      <CredentialPoolPanel
+        {agents}
+        selectedAgentId={effectiveAgentId}
+        onSelectAgent={(id) => (chosenAgentId = id)}
+        compact={true}
+      />
+
+      {#if configured}
+        <div class="border-t pt-3.5" style="border-color: var(--line);">
+          <div class="mb-2.5 flex items-center justify-between">
+            <h3 class="text-[11px] font-semibold uppercase tracking-wide iris-dim">
+              Legacy Local Switcher
+            </h3>
+            <span class="text-[10px] iris-dim">{sw.status?.scope || 'Local host'}</span>
+          </div>
+          <AccountSwitchPanel idPrefix="pill-switch" />
         </div>
-      {:else}
-        <AccountSwitchPanel idPrefix="pill-switch" />
       {/if}
     </div>
   </div>

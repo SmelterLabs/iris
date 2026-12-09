@@ -1762,7 +1762,11 @@
         </span>
       {/if}
 
-      <AccountSwitcherPill onReconnected={refreshAll} />
+      <AccountSwitcherPill
+        onReconnected={refreshAll}
+        agents={bootstrap?.config.agents ?? []}
+        activeAgentId={selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null}
+      />
 
       <button
         type="button"
