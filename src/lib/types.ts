@@ -4,7 +4,13 @@ export type OrderDirection = 'asc' | 'desc';
 export type SessionDensity = 'compact' | 'comfortable';
 /** Width of the chat column inside the chat area (see `chatWidth.ts`). */
 export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
+/** How much agent activity the chat transcript lists (see `transcript.ts`). */
+export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
+/** What a working session is doing right now (see `sessionStatus.ts`). */
+export type SessionActivity = 'queued' | 'thinking' | 'tool' | 'writing';
+/** Why a session shows as failed: the run failed, or its connection was lost. */
+export type SessionFailure = 'failed' | 'interrupted';
 
 export interface HostConfig {
   id: string;
@@ -47,6 +53,8 @@ export interface UiPreferences {
   favoriteModels?: FavoriteModel[];
   /** Chat column width; missing in config files written before the setting existed. */
   chatWidth?: ChatWidthMode;
+  /** Activity detail in the transcript; missing in config files written before the setting existed. */
+  activityDetail?: ActivityDetailMode;
   /** Sidebar width in pixels; clamped by the UI when read and when shown. */
   sidebarWidth?: number;
   /** Whether the sidebar is hidden. */
@@ -143,7 +151,25 @@ export interface SessionSummary {
   updatedAt: number;
   messageCount: number;
   source?: string | null;
+  // The fields below are set by Iris itself and never come from a gateway.
+  /** Sub-state of a `running` session, from the run Iris is streaming. */
+  activity?: SessionActivity;
+  /** Name of the tool in use while `activity` is `tool`, when known. */
+  activityTool?: string | null;
+  /** Which kind of failure an `error` status stands for. */
+  failure?: SessionFailure;
+  /** The session has activity that has not been seen on this installation. */
+  unread?: boolean;
 }
+
+/** The last activity of a session that was seen on this installation (see `unread.ts`). */
+export interface SeenMarker {
+  updatedAt: number;
+  messageCount: number;
+}
+
+/** Seen markers keyed by session key (`<agentId>:<sessionId>`). */
+export type SeenMarkers = Record<string, SeenMarker>;
 
 export interface AgentFetchError {
   hostId: string;
@@ -381,14 +407,15 @@ export interface RunApprovalRequest {
 /**
  * One entry of a live run's ordered timeline. Text, reasoning and tool activity are
  * recorded in arrival order so a turn can be rendered as one continuous flow.
- * A `tool` part refers to the entry of `toolCalls` with the same id.
+ * A `tool` part refers to the entry of `toolCalls` with the same id. `at` is the local
+ * time in milliseconds the part began; a text part also records when it last grew.
  */
 export type RunPart =
-  | { kind: 'text'; id: string; text: string }
-  | { kind: 'reasoning'; id: string; text: string }
-  | { kind: 'note'; id: string; text: string }
-  | { kind: 'steer'; id: string; text: string }
-  | { kind: 'tool'; id: string };
+  | { kind: 'text'; id: string; text: string; at?: number; endAt?: number }
+  | { kind: 'reasoning'; id: string; text: string; at?: number }
+  | { kind: 'note'; id: string; text: string; at?: number }
+  | { kind: 'steer'; id: string; text: string; at?: number }
+  | { kind: 'tool'; id: string; at?: number };
 
 export type ActiveRunStatus =
   | 'queued'
@@ -424,6 +451,8 @@ export interface ActiveRunState {
   reconnectAttempts: number;
   startedAt: number;
   updatedAt: number;
+  /** Local time in milliseconds the run reached a terminal status; null while it runs. */
+  endedAt?: number | null;
   timing: RunTiming;
 }
 

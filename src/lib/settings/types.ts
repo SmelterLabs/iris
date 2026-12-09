@@ -1,4 +1,5 @@
 import type {
+  ActivityDetailMode,
   AgentConfig,
   ChatWidthMode,
   FavoriteModel,
@@ -17,6 +18,7 @@ import type {
  */
 export interface SettingsUiState {
   chatWidth: ChatWidthMode;
+  activityDetail: ActivityDetailMode;
   density: SessionDensity;
   groupBy: GroupByDial;
   orderBy: OrderByDial;

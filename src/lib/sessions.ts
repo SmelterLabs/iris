@@ -30,13 +30,36 @@ const AUTOMATED_SOURCES = new Set([
   'scheduler',
 ]);
 
-const STATUS_PRIORITY: Record<SessionStatus, number> = {
-  needs_approval: 0,
-  running: 1,
-  error: 2,
-  idle: 3,
-  archived: 4,
-};
+/**
+ * Urgency of a session for the Status ordering, lower first: waiting for approval,
+ * running, failed, unread, read, archived.
+ */
+export function statusPriority(session: Pick<SessionSummary, 'status' | 'unread'>): number {
+  switch (session.status) {
+    case 'needs_approval':
+      return 0;
+    case 'running':
+      return 1;
+    case 'error':
+      return 2;
+    case 'archived':
+      return 5;
+    default:
+      return session.unread ? 3 : 4;
+  }
+}
+
+/** Groups of the Status grouping, in display order. */
+function statusGroup(session: Pick<SessionSummary, 'status' | 'unread'>): {
+  key: string;
+  label: string;
+  rank: number;
+} {
+  if (isWorkingStatus(session.status)) return { key: 'working', label: 'Working', rank: 0 };
+  if (session.status === 'error') return { key: 'failed', label: 'Failed', rank: 1 };
+  if (session.unread) return { key: 'unread', label: 'Unread', rank: 2 };
+  return { key: 'done', label: 'Done', rank: 3 };
+}
 
 /** The sidebar view a new installation starts with, and what "Reset to defaults" restores. */
 export const DEFAULT_SESSION_VIEW: {
@@ -288,7 +311,7 @@ export function compareSessions(
       break;
     case 'status':
       // Lower priority number = more urgent; invert so 'desc' puts urgent first.
-      cmp = STATUS_PRIORITY[b.status] - STATUS_PRIORITY[a.status];
+      cmp = statusPriority(b) - statusPriority(a);
       if (cmp === 0) cmp = a.updatedAt - b.updatedAt;
       break;
     case 'agent':
@@ -376,10 +399,7 @@ export function organizeSessions(
         break;
       }
       case 'status': {
-        const working = isWorkingStatus(session.status);
-        key = working ? 'working' : 'done';
-        label = working ? 'Working' : 'Done';
-        rank = working ? 0 : 1;
+        ({ key, label, rank } = statusGroup(session));
         break;
       }
     }

@@ -71,6 +71,7 @@ C:\Dev\Iris\
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── folders.rs              # Folder checks, remote folder listing client, remembered start folder
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
+│       ├── session_seen.rs         # Seen markers of the unread state (session-seen.json)
 │       ├── session_metrics.rs      # Per-session context and cache figures (bridge plugin client)
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
@@ -111,7 +112,7 @@ Endpoints Iris consumes:
 | Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock |
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
 | Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
-| Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8c) |
+| Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8d) |
 | Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
 
 ---
@@ -154,6 +155,7 @@ User configuration is stored outside the repository at the OS app-config directo
     "orderDirection": "desc",
     "density": "comfortable",
     "chatWidth": "comfortable",
+    "activityDetail": "compact",
     "projectOrder": ["demo-app", "docs-site"],
     "favoriteModels": [
       { "provider": "provider-alpha", "model": "alpha-large" }
@@ -176,6 +178,8 @@ User configuration is stored outside the repository at the OS app-config directo
 
 `ui.chatWidth` is the width of the chat column: `narrow`, `comfortable` (default), `wide` or `full` (see §8). It is optional with a serde default, so config files written before the setting existed load unchanged. It is stored as a string, like the other `ui` dials; the frontend reads it through `parseChatWidth`, which turns an unknown value into `comfortable` instead of failing the whole config load.
 
+`ui.activityDetail` is how much agent activity the chat transcript lists: `compact` (default), `expanded` or `hidden` (see §8c). It is optional with a serde default and stored as a string; the frontend reads it through `parseActivityDetail`, which turns an unknown value into `compact`.
+
 `ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
 
 `ui.projectOrder` is the saved order of sidebar project groups, using the same project key as grouping (the trimmed project name, lowercased). An empty list means automatic order. Groups named in the list come first, in that order; projects that are not listed follow in automatic order; saved keys that match no current group are ignored. The Unassigned group is not part of this order and keeps its fixed position. The field is optional and defaults to an empty list, so older config files load unchanged. The sidebar only edits it while grouped by project with no search text and no agent filter.
@@ -184,7 +188,7 @@ User configuration is stored outside the repository at the OS app-config directo
 
 `ui.statusBarVisible` shows or hides the bottom status bar (§8b). It is optional and defaults to `true`, so older config files load unchanged.
 
-`ui.folderStartDirs` maps a host id to the folder the folder chooser last picked from on that host (key `this-computer` when no host is involved), so the chooser opens there next time (see §8c). It is optional, absent until a folder was picked, and written only by its own command; like `newSessionDefaults`, a `save_ui_preferences` payload without it keeps the stored value.
+`ui.folderStartDirs` maps a host id to the folder the folder chooser last picked from on that host (key `this-computer` when no host is involved), so the chooser opens there next time (see §8d). It is optional, absent until a folder was picked, and written only by its own command; like `newSessionDefaults`, a `save_ui_preferences` payload without it keeps the stored value.
 
 `ui.newSessionDefaults` holds what the new-session dialog is pre-filled with (see §6). The object and each of its four fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
 
@@ -192,14 +196,38 @@ User configuration is stored outside the repository at the OS app-config directo
 
 ### Session Sidebar Structure
 
-- **Components:** `SidebarFrame.svelte` owns the pane width, the drag handle (pointer capture, keyboard control, double-click reset) and hiding; during a drag the width is applied at most once per animation frame and saved once on release. A hidden sidebar stays mounted, so search text and filters survive. `SessionSidebar.svelte` hosts the search box, agent chips, the Pinned and Sessions sections, group headers, project drag-to-reorder and the session actions menu. `SidebarSessionRow.svelte` is one session row, `SidebarViewMenu.svelte` the grouping/ordering/filter menu, and `SidebarIcon.svelte` the inline icons.
+- **Components:** `SidebarFrame.svelte` owns the pane width, the drag handle (pointer capture, keyboard control, double-click reset) and hiding; during a drag the width is applied at most once per animation frame and saved once on release. A hidden sidebar stays mounted, so search text and filters survive. `SessionSidebar.svelte` hosts the search box, agent chips, the Pinned and Sessions sections, group headers, project drag-to-reorder and the session actions menu. `SidebarSessionRow.svelte` is one session row, `SessionStatusSymbol.svelte` its status symbol, `SidebarViewMenu.svelte` the grouping/ordering/filter menu, and `SidebarIcon.svelte` the inline icons.
 - **Grouping logic (`src/lib/sessions.ts`, tests in `sessions.test.ts`):** `organizeSessions` sorts with `compareSessions` and returns groups in display order. A group marked `headless` is listed without a header and cannot be collapsed.
   - *Updated:* `recentRunCutoff` finds the unlabelled run of most recent sessions (ended at a pause of at least 30 minutes, never spanning a gap over 8 hours, aiming for about five sessions); everything older goes into `calendarBucket` ranges. Ranges always follow the calendar; the chosen ordering applies inside each range. The first range on screen is always `headless`. The first day of the week comes from the locale (`localeWeekStartDay`).
   - *Project / Agent:* groups are ordered by most recent activity, or by name when the ordering is Name or matches the grouping. The sidebar shows `GROUP_PREVIEW_COUNT` sessions per group until expanded, adds configured projects that have no sessions, and applies the saved `projectOrder`.
-  - *Status:* `isWorkingStatus` splits sessions into Working and Done.
+  - *Status:* Working, Failed, Unread and Done (see **Session Status Symbols & Unread** below).
 - **Pinned and search:** pinned sessions are removed from the groups and listed in the Pinned section in the current ordering. A search replaces both sections with one flat list in the current ordering.
-- **New project and reveal:** the `+` of the Projects header calls `onAddProject`, and `App.svelte` opens `AddProjectDialog.svelte` (§8c). After a project is added or jumped to, `App.svelte` passes `revealProject` (`{ key, seq }`); the sidebar clears the search text and agent filter, uncollapses the section and the group, marks the group header as selected until a session is picked, focuses it and scrolls it into view. While grouped by project the list is a drop target for folders (`data-folder-drop="projects"`).
+- **New project and reveal:** the `+` of the Projects header calls `onAddProject`, and `App.svelte` opens `AddProjectDialog.svelte` (§8d). After a project is added or jumped to, `App.svelte` passes `revealProject` (`{ key, seq }`); the sidebar clears the search text and agent filter, uncollapses the section and the group, marks the group header as selected until a session is picked, focuses it and scrolls it into view. While grouped by project the list is a drop target for folders (`data-folder-drop="projects"`).
 - **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. `moveMenuFocus` provides arrow-key navigation.
+
+### Session Status Symbols & Unread
+
+**Rule: a session row shows exactly one status symbol, and its color belongs to the state.** The agent color is never used for the symbol; it stays on the agent name of the detail line.
+
+- **Files:** `src/lib/sessionStatus.ts` (which symbol, and the state in words), `src/lib/unread.ts` (unread decisions and seen markers), `src/lib/components/SessionStatusSymbol.svelte` (the drawings), `SidebarSessionRow.svelte` (slot, tooltip line, unread title, title sweep), `src-tauri/src/session_seen.rs` (storage). The two `.ts` modules are plain TypeScript with tests beside them; `sessionStatusRow.svelte.test.ts` mounts the row in every state.
+- **Local-only session fields:** `SessionSummary` carries `activity`, `activityTool`, `failure` and `unread`. No gateway sends them and `SessionStatus` is unchanged: `App.svelte` adds them in `sessionsWithLiveStatus`, the list every sidebar consumer receives.
+- **Run overlay (`overlayRunOnSession`):** a run Iris is streaming (`ActiveRunState`) decides the status: `waiting_for_approval` gives `needs_approval`; `queued` and `running` give `running` plus an activity; `failed` and `interrupted` give `error` with `failure` set to the run status. A completed or cancelled run leaves the gateway status alone.
+- **Working sub-state (`deriveRunActivity`):** `queued` while the run status is `queued`; `tool` while any entry of `toolCalls` is `running` (the most recently started one is named); `writing` while the last entry of `parts` is of kind `text`; otherwise `thinking`. A running tool wins over text streamed after it started.
+- **Symbol (`resolveSessionIndicator`):** the first that applies of: waiting for approval, failed, queued, thinking, using a tool, writing, unread, archived, read. A session the gateway reports as `running` with no local run has no `activity` and shows thinking. The function also returns the label used for the symbol's `aria-label` and the tooltip's status line (`Failed` or `Connection lost`; `Using <tool>` with underscores and dashes turned into spaces, or `Using a tool`), and `sweep`, true for thinking, tool and writing.
+- **Drawing (`SessionStatusSymbol.svelte`):** one component, inline SVG on a 16-unit grid in a fixed 18px slot, `currentColor` only. Colors are the theme tokens `--warn` / `--warn-glow` (approval), `--err` (failed), `--info` (queued and the three working states) and `--ok` (unread). A symbol has `role="status"` and an `aria-label`; a read session renders the empty slot with no role so titles stay aligned. A theme has to define those tokens and `--status-sweep`.
+- **Title sweep:** the class `title-sweep` on the title paints a gradient clipped to the text (`background-clip: text` with a transparent text fill, so `currentColor` still resolves to the row's own text color, selected or not). Only paint changes; the row has the same box with and without it.
+- **Reduced motion:** under `prefers-reduced-motion: reduce` every symbol animation is off and the sweep is removed. Shapes and colors must keep every state distinguishable without motion, so a new symbol may not rely on its animation to differ from another.
+- **Ordering and grouping (`sessions.ts`):** `statusPriority` orders waiting for approval, running, failed, unread, read, archived. The Status grouping has the groups Working, Failed, Unread and Done (`statusGroup`).
+
+**Unread.** A session is unread when its message count is higher than the count last seen for it on this installation, it is not working (`isWorkingStatus`), and it is not on screen. "On screen" means selected, with the sessions view showing, Settings closed and the window focused (`onScreenSessionKey` in `App.svelte`, fed by the window `focus` and `blur` events).
+
+- **Activity marker:** `messageCount`. `updatedAt` is not used for the decision, because renaming, pinning or archiving moves it without adding anything to read. It is stored with the marker only to pick which markers to drop first.
+- **Seen markers (`reconcileSeenMarkers`):** a map of session key (`<agentId>:<sessionId>`) to `{ updatedAt, messageCount }`. An effect in `App.svelte` runs it whenever the session list or the on-screen session changes. A session without a marker gets one at its current values, so the first sight of a session (first launch, new host or agent, a session created elsewhere) counts as read. The on-screen session's marker follows its current values. A marker is lowered when the message count drops below it. The function returns the same object when nothing changed, which is what keeps the effect from saving on every pass.
+- **Finishing a run:** `finalizeCompletedRun` reloads the session, which raises its message count. On screen, the marker follows and the session stays read. Off screen (another session selected, Settings open, or the window not focused) the count is above the marker and the session is unread until it is on screen again.
+- **Storage (`session_seen.rs`):** `session-seen.json` beside `config.json` (so it follows `IRIS_CONFIG_PATH`), read by `get_session_seen` and replaced by `save_session_seen` through a temp file and rename. It holds no secret and is never sent to a gateway; the credential store is not involved. `App.svelte` loads it before the first session list, treats an unreadable file as empty, and saves 400 ms after the last change. Nothing is unread until the load has finished.
+- **Pruning (`pruneSeenMarkers`, after every successful list load):** markers of agents that are no longer configured are dropped. For an agent whose request succeeded and returned fewer sessions than the page limit (`SESSION_PAGE_LIMIT`), markers of sessions missing from the list are dropped. An offline agent, or one with a full page, keeps its markers, because a session that is merely not listed still exists. Deleting a session removes its marker at once. Beyond `SEEN_MARKER_LIMIT` markers the ones with the oldest activity go first.
+- **No gateway or plugin change:** everything above uses fields the session list already returns.
+- **Dev check:** `pnpm run dev`, then open `/dev-checks/session-status.html`. It mounts the real sidebar twice (comfortable and compact) over invented sessions, one per state, with buttons to change the grouping. It is not part of the production build.
 
 Secrets are referenced by `secretRef` and resolved from the OS credential store (Windows Credential Manager via `keyring`) in Rust — raw keys are never written to `config.json`.
 
@@ -223,7 +251,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 - **Connection test (`probe_connection`):** `settings_test_host_connection` checks an address and token without saving. `GET /health` (no token) decides `unreachable` or `not_a_gateway`; `GET /health/detailed` with the token decides `token_rejected` (401/403 with a token), `token_required` (401/403 without one), `degraded` or `healthy`. A gateway without `/health/detailed` (404/405) has its token checked through `GET /api/sessions?limit=1`. With no token entered, the token already stored for the host being edited is used. The probe uses its own short timeouts (4 s connect, 8 s total).
 - **Removing a host:** refused while agents reference it unless the caller says what happens to them: remove them, or move them to another host (refused when that would put two agents on the same host and profile). `accountSwitcher.hostId` is cleared when it named the removed host.
 - **Agents:** one agent per host and profile. `defaultProject` is stored as a folder path, as before.
-- **Projects:** a project is `{ id, name, path }` and is not tied to a host; the host chosen in a form only decides where the folder is looked for (§8c). Names and folders are unique. Renaming a project renames its key in `ui.projectOrder`; changing its folder updates every agent whose `defaultProject` was the old folder; removing it clears or reassigns those agents' `defaultProject` and drops its key from `ui.projectOrder`.
+- **Projects:** a project is `{ id, name, path }` and is not tied to a host; the host chosen in a form only decides where the folder is looked for (§8d). Names and folders are unique. Renaming a project renames its key in `ui.projectOrder`; changing its folder updates every agent whose `defaultProject` was the old folder; removing it clears or reassigns those agents' `defaultProject` and drops its key from `ui.projectOrder`.
 - **Profile suggestions:** the `:8642` API has no endpoint that lists profiles. `settings_list_host_profiles` therefore lists the sub-folders of `<hermesHome>/profiles` for a gateway on this computer (loopback address or explicit `hermesHome`) and returns nothing for remote hosts; the UI adds the profiles other agents on that host already name and always accepts free text.
 - **Live status:** the hosts section calls the existing `get_hosts_health` every 10 seconds, only while the section is mounted, visible and the window is not hidden. Nothing in either section runs while Settings is closed.
 - **Frontend files:** `src/lib/settings/workspace.ts` (pure logic, tests in `workspace.test.ts`), `workspaceIpc.ts` (command wrappers and the event listener), `WorkspaceField.svelte` (labelled field with inline error), and `sections/HostsGatewaysSection.svelte` and `sections/AgentsProjectsSection.svelte`.
@@ -311,7 +339,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 ## 7a. Confirmation Dialogs
 
-**Rule: every confirmation goes through `confirmDialog()` in `src/lib/confirmDialog.svelte.ts`.** The webview's own `confirm`, `alert` and `prompt` popups and the Tauri dialog plugin's message popups are not used; `src/lib/nativeDialogs.test.ts` scans `src/` and fails when one appears. The one native dialog Iris opens is the system folder picker (§8c): the scan allows the dialog plugin in `src/lib/projectFolderIpc.ts` only, and only its `open` function, and the capability file grants `dialog:allow-open` and nothing else, so the plugin's message commands are refused at runtime as well.
+**Rule: every confirmation goes through `confirmDialog()` in `src/lib/confirmDialog.svelte.ts`.** The webview's own `confirm`, `alert` and `prompt` popups and the Tauri dialog plugin's message popups are not used; `src/lib/nativeDialogs.test.ts` scans `src/` and fails when one appears. The one native dialog Iris opens is the system folder picker (§8d): the scan allows the dialog plugin in `src/lib/projectFolderIpc.ts` only, and only its `open` function, and the capability file grants `dialog:allow-open` and nothing else, so the plugin's message commands are refused at runtime as well.
 
 - **Helper:** `confirmDialog({ title, message, detail?, confirmLabel, cancelLabel?, destructive?, returnFocus? })` returns a promise of `true` (confirmed) or `false` (Cancel, `Esc`, a click on the backdrop, or replaced by a newer request). `quoteSubject(name, fallback)` puts an item name in quotes for the message, collapses whitespace and cuts it at `SUBJECT_MAX_LENGTH` characters.
 - **Host:** `src/lib/components/ConfirmDialogHost.svelte` renders the dialog and is mounted once, at the end of `App.svelte`. A component never mounts its own. A test that needs to answer a dialog mounts the host next to the component under test.
@@ -340,7 +368,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
-- **Appearance** also holds the status bar switch (`statusBarVisible`, §8b).
+- **Appearance** holds chat width, activity detail (§8c), session list density and the status bar switch (`statusBarVisible`, §8b).
 - **Sections today:** Appearance, Sidebar, New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
@@ -353,7 +381,18 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 - **What not to do:** no viewport units (`vw`), no `@media` width breakpoints and no JavaScript reading `window.innerWidth` for the chat column. Use `max-width` on the column or container queries on the chat area.
 - **Adding a side panel later:** put it next to the chat area as a flex sibling (of `<main>` in `App.svelte`, or of `ChatArea` inside `<main>`), give it a width and `shrink-0`, and keep `min-w-0 flex-1` on the chat side. Nothing inside `ChatWorkspace.svelte` needs to change. A resizable panel should leave the chat area at least about 300px.
 - **Quick change:** `Ctrl+Shift+W` (`app.cycleChatWidth`) cycles Narrow, Comfortable, Wide, Full from anywhere in the app and saves the choice.
-- **Layout check:** run `pnpm run dev` and open `http://localhost:1420/dev-checks/chat-width.html`. The page mounts the real `ChatArea` and `ChatWorkspace` with invented messages between a stand-in sidebar and a stand-in side panel. Drag the two sliders to squeeze the chat area and watch the content reflow in each mode. **Run check** (or `?auto` in the URL) measures all four modes against several panel widths and reports, for each, that the column has the expected width, that transcript and composer line up, that the column stays inside the chat area, and that all modes converge when the chat area is small. The result is also set as `document.body.dataset.chatWidthCheck` (`pass` or `fail`). Repeat it at a few window sizes. The page lives in `dev-checks/` and `src/dev/` and is not part of the production bundle. The arithmetic it compares against, `resolveChatColumnWidth`, is covered by Vitest.
+- **Layout check:** run `pnpm run dev` and open `http://localhost:1420/dev-checks/chat-width.html` in a browser. The page mounts the real `ChatArea` and `ChatWorkspace` with invented messages between a stand-in sidebar and a stand-in side panel. Drag the two sliders to squeeze the chat area and watch the content reflow in each mode. **Run check** (or `?auto` in the URL) measures all four modes against several panel widths and reports, for each, that the column has the expected width, that transcript and composer line up, that the column stays inside the chat area, that all modes converge when the chat area is small, and that every bubble sits on its own edge within its share (see below). The result is also set as `document.body.dataset.chatWidthCheck` (`pass` or `fail`). **Stream a reply** (or `?stream`) plays a reply word by word and reports whether the streaming bubble changed width or an earlier message moved (`document.body.dataset.streamCheck`). Repeat it at a few window sizes. The page lives in `dev-checks/` and `src/dev/` and is not part of the production bundle. It replaces the backend with invented data, which the app window does not allow, so open it in a browser and not inside the Iris window. The arithmetic it compares against, `resolveChatColumnWidth` and `resolveBubbleMaxWidth`, is covered by Vitest.
+
+### Chat bubbles (`src/lib/chatBubbles.ts`, `app.css`)
+
+**Rule: your messages are anchored to the right edge of the chat column, the agent's to the left edge, and both may grow to the same share of the column.** Long messages from the two sides overlap across the middle; only the outer strip on each side belongs to one side alone.
+
+- **One dial:** `BUBBLE_MAX_SHARE` (0.82) is the share of the chat column one bubble may take. With it, long messages overlap across the middle 64% and each side keeps an 18% strip. `BUBBLE_FULL_WIDTH_BELOW_REM` (24) is the width a bubble may always have, so in a column of 24rem or less both sides use the full width. Between that and about 29rem the limit stays at 24rem, so there is no jump at a breakpoint.
+- **How the values reach CSS:** `ChatArea.svelte` adds `bubbleAreaStyle()` to its inline style, which sets `--iris-bubble-max-share` and `--iris-bubble-full-below` on the chat area root. `.iris-bubble` is `width: fit-content; max-width: min(100%, max(share, floor))`. The percentage resolves against the chat column, so the rule holds in every chat width mode and when a panel squeezes the chat area. No viewport units, no breakpoints, no number repeated in CSS.
+- **Classes:** `bubbleClass(side, width)` returns `iris-bubble iris-bubble-user` (`margin-left: auto`) or `iris-bubble iris-bubble-assistant` (`margin-right: auto`), plus `iris-bubble-wide` (`width: 100%`, which the maximum turns into the full allowed width). `ChatWorkspace.svelte` puts it on every user bubble (steering messages included) and every reply bubble; it carries no other width or indent utility. The activity stream between the bubbles is not a bubble and keeps the full column.
+- **Text stays left-aligned:** the bubble never sets `text-align`. Only the **You** label is right-aligned, and the attachment row of a user message is packed to the right (`justify-end`).
+- **Which agent bubbles are wide (`assistantBubbleWidth`):** every reply of a turn that is still running (`turn.live` with outcome `running`) is wide, so it has one width from the first token to the last and nothing reflows sideways while text arrives. A finished reply is wide when it holds fenced code, a table or an image (`hasWideContent`), or attached images. Everything else shrinks to fit; a long paragraph reaches the full allowed width by itself. The consequence is one width change, never during streaming: a short plain reply shrinks when its turn ends.
+- **Tests:** `chatBubbles.test.ts` covers the share, the overlap at every chat width, the small-column rule, content detection, and the stylesheet contract (the classes exist with these rules and the share is written in one place only).
 
 ---
 
@@ -445,7 +484,74 @@ A single line across the bottom of the window (`src/lib/components/StatusBar.sve
 
 ---
 
-## 8c. Folder Chooser, New Project Dialog and Folder Browser
+## 8c. Chat Transcript & Activity Stream
+
+**Rule: only a user message and a written reply get a bubble.** Tool calls, tool results, reasoning and status updates are items of an activity stream: small gray lines with no background, border or pill. Do not put a box inside the transcript for them, and do not render an assistant bubble that has no text.
+
+### One model for stored and live turns (`src/lib/transcript.ts`)
+
+Plain TypeScript with no Svelte or DOM dependency (tests in `transcript.test.ts`). Two builders produce the same structure, which is why a turn looks the same while it streams and after it is reloaded:
+
+- `buildHistoryTurns(messages)` groups the rows of `GET /api/sessions/{id}/messages`. A turn starts at a user message and runs to the next one.
+- `buildLiveTurn(run)` builds the turn of an `ActiveRunState` from its event timeline (`run.parts`).
+
+A `Turn` is a list of blocks in the order things happened: `user` (a bubble; `steer: true` for a mid-turn steer), `reply` (a bubble, never empty) and `activity` (the stream). Text, tools, text is three blocks: reply, activity, reply. `mergeTurns` appends the live turn to the stored ones.
+
+| Source | Becomes |
+|---|---|
+| Assistant row with `tool_calls` and no text | tool items only; no bubble |
+| Assistant `tool_calls` entry plus the `tool` row with the same `tool_call_id` | **one** tool item (arguments, result, state, duration) |
+| `tool` row whose call is outside the loaded window | one tool item without arguments |
+| `reasoning` / `reasoning_content` | a reasoning item, before the text of the same row |
+| `display_kind: hidden`, role `session_meta` or `system` | nothing |
+| User row with `display_kind: steer` | a `user` block inside the running turn (a delivery envelope around the text is removed by `unwrapSteer`) |
+| User row with `display_kind` `model_switch`, `async_delegation_complete`, `process_complete` | a status item (a gateway notice, not something the user typed) |
+| Assistant row with `display_kind: failed_turn` | turn outcome `failed`, the text as an error status item |
+| Hidden row with `finish_reason: interrupted` | turn outcome `stopped` |
+
+- **Tool state in stored turns:** there is no error flag on a stored result, so `isToolResultError` judges the top-level shape of a JSON result (non-zero `exit_code`, `success: false` with a message, or a non-empty `error`), never words in the text. A call with no result is `unknown`, not `running`.
+- **Live order:** the gateway reports `reasoning.available` once a model response is complete, so it arrives after that response's text. `buildLiveTurn` moves reasoning that directly follows text in front of it, which is the stored order.
+- **Timing:** `applyRunStreamPayload` stamps every timeline part with `at` (and `endAt` for text) and the run with `endedAt`. A block's duration runs from the previous boundary of the turn (the user message, or the end of the previous text) to the end of the block; stored turns use message timestamps for the same boundaries. Stopped and failed blocks state the time since the start of the turn. Live and reloaded figures can differ by about a second. A `tool.completed` event with no duration (or 0) is timed with the local clock.
+- **Summary line:** `activitySummary(block)` gives `Worked for 2m 13s · 5 tool calls`, `Stopped after …`, `Failed after …`, `Thought for …` (reasoning only), with `· N failed` when tool calls failed.
+- **Folding:** `isActivityOpen(block, mode, userChoice)` is the single rule. The user's choice for that block always wins; otherwise a running block is open unless the mode is `hidden`, and a finished block is open only in `expanded`. Every block of a running turn has state `running`, so nothing folds before the turn ends. `foldedVisibleItems` returns the items that stay on screen while folded: failed tools and error status items.
+- **Needs the user:** a pending approval is `Turn.needsInput` and is never an activity item, so no mode or fold can hide it. It is rendered as `ApprovalCard`.
+
+### The live turn is not shown twice
+
+The gateway stores a run's user message when the run starts and each step as it completes. Reloading history while a run is going (Refresh, switching sessions and back, a run that ended without `completed`) therefore returns part of the same turn that the live view shows. That used to render the message twice; it was a rendering duplicate, not a second send.
+
+`findLiveTurnInHistory` identifies the stored copy: only the last stored turn can be it, its user text must equal what was sent (`runInputText`, the same text `buildRunInputPayload` sends), and its message id must be higher than the highest stored id known when the message was sent (`highestMessageId`, kept per run id in `ChatWorkspace.svelte`). When no id is known for the send, the message timestamp must not be older than the run's start by more than ten minutes. An earlier message with the same text is therefore kept. `mergeTurns` leaves the copy out and shows the live turn, which holds everything the copy does.
+
+When a completed run is replaced by its stored turn, `carryFoldChoices` moves the user's fold choices from the live block ids (`run:<runId>/a0`) to the stored ones (`m<messageId>/a0`); block ids differ only in the turn id.
+
+### Components
+
+- `ChatWorkspace.svelte` derives `turns` and renders them. It owns the fold choices and the set of expanded lines (reset when the session changes), and the transcript's `role="status"` live region, which announces `describeTurnAnnouncement` (working, waiting for approval, finished with the summary). Lines and the timer are not announced.
+- `ActivityStream.svelte` renders one activity block. Running: the lines in a window capped at `ACTIVITY_WINDOW_HEIGHT_PX` (380) that follows its newest line until the user scrolls back inside it, with older lines fading out at the top (`mask-image`), and `LiveStatusLine` underneath. Finished: the summary line as a toggle, the lines when open, and `foldedVisibleItems` when folded.
+- `ActivityLine.svelte` is one line: state glyph, tool name, one-line summary, duration. Clicking it shows arguments and result in a plain `<pre>` with its own scroll. `formatToolArgs` and `formatToolResult` run only while the line is expanded.
+- `LiveStatusLine.svelte` holds the only timer of the transcript (one `setInterval` per running turn). Lines have no timers.
+- Styles are the `iris-activity-*` rules in `app.css`.
+
+### Layout stability
+
+- Reloading the session in view keeps the scroll position; only opening a session jumps to its end.
+- When a block folds without a click (the turn ended) and it lies above the visible part of the transcript, `ActivityStream` corrects the transcript's `scrollTop` by the change in height, so text the user is reading does not move. With the end of the transcript in view, the end stays in view.
+- The activity window is `position: relative`. Visually hidden labels inside it are absolutely positioned; without a positioned ancestor they would not scroll with the window and would add blank height to the transcript.
+
+### Limits
+
+- A running stream keeps the newest `ACTIVITY_LIVE_RENDER_LIMIT` (150) lines in the DOM and a finished one the first 150; a button adds `ACTIVITY_RENDER_STEP` more.
+- Live tool previews and result previews are capped at `LIVE_DETAIL_LIMIT` (4,000 characters) in the reducer. Expanded details are cut at `ACTIVITY_DETAIL_LIMIT` (20,000 characters) with a note of how much is not shown.
+- While a tool runs, only the gateway's short `preview` is known. Full arguments and results come from the stored messages, so the one-line summary of a line can read differently live (the gateway's wording) and after a reload (`summarizeToolArgs`).
+- Motion is a fade-in for new lines of a running stream and a spinner; both are off under `prefers-reduced-motion` (the spinner becomes a still dot).
+
+### Dev check
+
+`pnpm run dev`, then open `/dev-checks/activity-stream.html`. It mounts the real `ChatWorkspace` over an invented transcript and a stand-in gateway (`src/dev/activityStreamBackend.ts`) that plays scripted runs with the real reducer and stores messages the way a gateway does: a short run, a run with 70 tool calls, one that asks for approval and one that fails. The chat's own Stop, Steer, Refresh and approval buttons work on the scripted run. **Run check** verifies the structure on screen (no empty reply bubble, nothing boxed inside a stream, no stream inside a bubble, the running window within its cap, no user message twice in a row) and sets `document.body.dataset.activityStreamCheck` to `pass` or `fail`. It is not part of the production bundle.
+
+---
+
+## 8d. Folder Chooser, New Project Dialog and Folder Browser
 
 **Rule: every place where the user gives Iris a folder renders `src/lib/components/FolderChooser.svelte`.** Do not add a text field for a folder path.
 
@@ -502,7 +608,7 @@ A single line across the bottom of the window (`src/lib/components/StatusBar.sve
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, SSE reducer, skill filtering, model picker filtering, placement and favorites, new-session defaults, the shortcut registry, chat width modes, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model picker filtering, placement and favorites, new-session defaults, the shortcut registry, chat width modes, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.

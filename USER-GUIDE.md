@@ -41,6 +41,12 @@ Every change applies at once and is saved to your config file. There is no Save 
     - **Full:** from one edge of the chat area to the other.
 
     The width is measured inside the chat area, not the window. Narrow, Comfortable and Wide are upper limits for a centered column. When the chat area is smaller than the limit (a small window or a wide sidebar), the chat uses the width that is there, so in a small chat area all four choices look the same. Press `Ctrl+Shift+W` anywhere in Iris to step through the four widths without opening Settings.
+  - **Activity detail:** how much of the agent's work (tool calls, reasoning, status updates) the transcript lists. See **Reading a turn** under **Chat Workspace** below.
+    - **Compact:** the work is listed while the agent is working and folds into one summary line when the turn ends (default).
+    - **Expanded:** the work is listed while the agent is working and stays open afterwards.
+    - **Hidden:** only the summary line and errors are shown, also while the agent is working.
+
+    A summary line you open or close yourself stays the way you left it, whatever this setting says.
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
@@ -138,15 +144,38 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 - **Grouping**
   - **Updated** (the default): one list by last activity. The most recent run of sessions comes first without a caption, then captions for **Earlier today**, **Yesterday**, **Earlier this week**, **Last week**, **Earlier this month**, and one per earlier month.
   - **Project:** one row per project with its three most recent sessions underneath; **Show all N sessions** lists the rest. Configured projects appear even before they have a session. Sessions without a project are under **Unassigned**, always last.
-  - **Status:** **Working** (running or waiting for approval) above **Done**.
+  - **Status:** **Working** (running or waiting for approval), then **Failed**, **Unread** and **Done**. A group with no sessions is left out.
   - **Agent:** one row per agent, with the same three-session preview.
   - **None:** a plain list.
-- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
+- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first: waiting for approval, working, failed, unread, read, archived), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
 - **Compact rows:** one line per session instead of two.
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all**, **Reset project order** (when you have reordered projects) and **Refresh all hosts**.
 
-**Session rows.** The first line has a status dot, the title and the time since the last activity. The dot is amber when the session waits for your approval, pulses in the accent color while it runs, is red after an error, and otherwise carries the agent's color. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model; hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model; hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+
+**Status symbols.** The symbol in front of a title says what the session is doing. Its color belongs to the state, never to the agent; the agent keeps its own color on the second line. Hover a row to read the state in words.
+
+| Symbol | Meaning |
+|---|---|
+| Amber diamond, blinking | **Waiting for approval.** The agent needs your answer before it continues. The only symbol that blinks. |
+| Red X | **Failed** or **Connection lost.** The run ended with an error, or its connection to the gateway dropped. The tooltip says which. |
+| Dim blue dashed ring, slowly turning | **Queued.** Sent, not started yet. |
+| Blue brain, pulsing | **Thinking.** |
+| Blue wrench, cranking | **Using a tool.** The tooltip names the tool when it is known, for example **Using terminal**. |
+| Blue pencil drawing a line | **Writing** the reply. |
+| Green speech bubble, with the title in bold | **Unread.** There is something new you have not looked at. |
+| No symbol | **Read.** Nothing new and nothing running. |
+| Archive box | **Archived.** |
+
+When more than one applies, the one higher in the table is shown. While a session is thinking, using a tool or writing, a soft band of light also moves back and forth across its title. With the system setting for reduced motion switched on, every symbol holds still and the band is off; the shapes and colors alone still tell the states apart. The thinking, tool and writing symbols follow a reply that this Iris window is receiving. A session that is busy somewhere else (started from another client, or by a schedule) shows **Thinking** until it is done.
+
+**Unread sessions.** A session becomes unread when new messages arrive in it while you are not looking at it: it finished in the background, it finished while Iris was not the focused window, or something was added to it from another client. Opening the session marks it read. A session that finishes while it is open in the focused Iris window never becomes unread; if Iris was in the background at that moment, the session is unread until you come back to it. A session that is still working is never shown as unread.
+
+- Unread is kept **per installation**, on this computer. It is not stored on the gateway and does not follow you to Iris on another computer.
+- The first time Iris sees a session (the first launch, a newly added host or agent) the session counts as read, so an existing history does not light up.
+- Renaming, pinning or archiving a session does not make it unread.
+- Other clients' activity shows up when the session list is refreshed (`Ctrl+R`, or **Refresh all hosts** in the view menu).
 
 **Collapsing.** Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it; a small arrow appears on hover. Collapsed groups are remembered separately for each grouping and stay collapsed after a restart.
 
@@ -155,6 +184,25 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
 
 ## Chat Workspace & Slash Commands
+
+### Reading a turn
+
+Only what was written to be read sits in a bubble: your message on the right, the agent's reply on the left. Everything the agent did to get there (tool calls, their results, reasoning, status updates) is shown between the bubbles as small gray lines with no box around them.
+
+Each bubble is only as wide as its content, so a short message is a small bubble at its own edge. A bubble grows to at most about four fifths of the chat width; long messages from both sides therefore overlap in the middle, and the strip at the far edge stays free for the other side. Text inside your bubbles still reads left to right from the bubble's left edge, and attached pictures line up with the right edge. Replies with code, tables or pictures always take the full allowed width, and so does a reply while the agent is still working, so it does not change width as the text arrives (a short plain reply settles to its own size once the turn ends). When the chat area is very small, bubbles on both sides use the whole width. This works the same at every **Chat width** setting.
+
+- **One line per event.** A tool line shows a state mark (a spinner while it runs, `✓` when done, `✕` in red when it failed), the tool's name, a short summary of what it was called with, and how long it took. A tool call and its result are one line. Reasoning is in italics. If the agent writes some text, uses tools and writes again, you see bubble, gray lines, bubble, in that order.
+- **While the agent is working,** lines appear as they happen. The list grows to about 380 pixels (roughly four inches) and then becomes a rolling window that keeps the newest lines in view, with older ones fading out at its top. Scroll back inside the window to read earlier lines; it stops following until you scroll back to its end. One status line at the bottom says what the agent is doing right now and how long the turn has been going. Click it to hide or show the lines.
+- **When the turn ends,** the lines fold into one summary line, for example **Worked for 2m 13s · 5 tool calls**. A stopped turn reads **Stopped after …**, a failed one **Failed after …**. Click the summary line to list the lines again, and click it once more to fold them.
+- **Errors stay visible.** A failed tool call, or the reason a turn failed, stays on screen in red under the summary line even when everything else is folded.
+- **Details on demand.** Click a tool line to see its arguments and its result underneath, in plain monospace text with its own scroll bar; click again to close. Long reasoning opens the same way.
+- **Anything that needs your answer is a card,** never a gray line: an approval request appears as the amber card above the message box.
+- **The same after a reload.** A turn looks the same while it streams, after it has finished, after **Refresh**, and after restarting Iris. Durations of a reloaded turn come from the times the gateway stored, so they can differ from the live figure by a second or so. While a tool is running Iris shows the gateway's short preview of it; the full arguments and result are available once the turn has been stored.
+- **Your choice wins.** Open or fold a summary line and it stays that way. **Settings → Appearance → Activity detail** sets what happens when you have not chosen: Compact, Expanded or Hidden.
+
+Mid-turn steering messages appear as your own bubbles, labelled **You · steer**, at the point in the turn where you sent them.
+
+### Controls
 
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
