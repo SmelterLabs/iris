@@ -414,4 +414,11 @@ describe('the chain stored on a gateway', () => {
     expect(chainsEqual([LARGE, BETA], [BETA, LARGE])).toBe(false);
     expect(chainsEqual([], [])).toBe(true);
   });
+
+  it('ignores case when comparing models, as the gateway does', () => {
+    const shouting = m(LARGE.provider.toUpperCase(), LARGE.model.toUpperCase());
+    expect(chainsEqual([LARGE, BETA], [shouting, BETA])).toBe(true);
+    expect(addFallback([LARGE], shouting)).toEqual([LARGE]);
+    expect(replaceFallbackAt([LARGE, BETA], 1, shouting)).toEqual([LARGE, BETA]);
+  });
 });

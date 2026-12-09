@@ -110,10 +110,23 @@
     hostChains = { ...hostChains, [agentId]: { ...hostChainOf(agentId), ...patch } };
   }
 
+  /**
+   * Counts the reads and writes of each agent's chain. An answer is used only while it is
+   * the newest, so a read that started before a write cannot put the old chain back.
+   */
+  const chainSeq = new Map<string, number>();
+
+  function nextChainSeq(agentId: string): number {
+    const seq = (chainSeq.get(agentId) ?? 0) + 1;
+    chainSeq.set(agentId, seq);
+    return seq;
+  }
+
   async function loadHostChain(agentId: string) {
+    const seq = nextChainSeq(agentId);
     try {
       const answer = await getAgentFallbackChain(agentId);
-      if (hostChainOf(agentId).pushing) return;
+      if (chainSeq.get(agentId) !== seq || hostChainOf(agentId).pushing) return;
       setHostChain(
         agentId,
         answer.bridgeAvailable
@@ -140,8 +153,12 @@
       return;
     }
     setHostChain(agentId, { pushing: true, pushError: null, queued: false });
+    // Any read still on its way was started before this write and would show the old chain.
+    nextChainSeq(agentId);
     try {
       const answer = await setAgentFallbackChain(agentId, chain);
+      // A read started while the write was under way may predate it as well.
+      nextChainSeq(agentId);
       queued.delete(agentId);
       setHostChain(
         agentId,

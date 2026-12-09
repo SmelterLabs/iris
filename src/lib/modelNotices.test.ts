@@ -5,6 +5,7 @@ import {
   noticesForTurn,
   switchesOfRun,
   triedFromSwitches,
+  rememberNoticeAnchor,
   upsertModelNotice,
 } from './modelNotices';
 import type { FavoriteModel, ModelNotice, ModelSwitchEvent, SessionModelEvents } from './types';
@@ -102,5 +103,28 @@ describe('model notices', () => {
     list = upsertModelNotice(list, { ...first, tried: [LARGE, BETA, GAMMA] });
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ turnId: 'turn-7', tried: [LARGE, BETA, GAMMA] });
+  });
+
+  it('ties a notice to its stored turn when the turn was stored before the notice existed', () => {
+    const live = (runId: string) => `run:${runId}`;
+    const anchors = new Map<string, string>();
+    // The stored history loaded first: there is no notice yet, so only the anchor is kept.
+    expect(anchorModelNotice([], 'run-1', 'turn-7')).toEqual([]);
+    rememberNoticeAnchor(anchors, 'run-1', 'turn-7');
+
+    const late: ModelNotice = { runId: 'run-1', turnId: null, kind: 'switched', tried: [LARGE, BETA], reason: null };
+    const list = upsertModelNotice([], late, anchors);
+    expect(noticesForTurn(list, 'turn-7', live)).toHaveLength(1);
+    // A run without an anchor stays on its live turn.
+    const other = upsertModelNotice(list, { ...late, runId: 'run-2' }, anchors);
+    expect(noticesForTurn(other, 'run:run-2', live)).toHaveLength(1);
+  });
+
+  it('remembers a bounded number of anchors, dropping the oldest', () => {
+    const anchors = new Map<string, string>();
+    for (let i = 0; i < 250; i += 1) rememberNoticeAnchor(anchors, `run-${i}`, `turn-${i}`);
+    expect(anchors.size).toBe(200);
+    expect(anchors.has('run-0')).toBe(false);
+    expect(anchors.get('run-249')).toBe('turn-249');
   });
 });

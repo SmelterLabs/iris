@@ -32,8 +32,18 @@ export const EMPTY_AGENT_SETTINGS: AgentSettings = {
 /** The part of an agent that names it in the settings: its host and its id. */
 export type AgentRef = Pick<AgentConfig, 'id' | 'hostId'>;
 
+/**
+ * Whether two values name the same model. Case is ignored, as it is where the gateway and
+ * the bridge plugin compare chain entries, so a host that reports an id in another case is
+ * not seen as holding a different model.
+ */
 export function sameModel(a: FavoriteModel | null, b: FavoriteModel | null): boolean {
-  return Boolean(a && b && a.provider === b.provider && a.model === b.model);
+  return Boolean(
+    a &&
+      b &&
+      a.provider.toLowerCase() === b.provider.toLowerCase() &&
+      a.model.toLowerCase() === b.model.toLowerCase(),
+  );
 }
 
 function parseModel(raw: unknown): FavoriteModel | null {
@@ -44,20 +54,12 @@ function parseModel(raw: unknown): FavoriteModel | null {
   return { provider: provider.trim(), model: model.trim() };
 }
 
-/** Whether two chain entries name the same model; case is ignored, as in Rust and the plugin. */
-function sameChainEntry(a: FavoriteModel, b: FavoriteModel): boolean {
-  return (
-    a.provider.toLowerCase() === b.provider.toLowerCase() &&
-    a.model.toLowerCase() === b.model.toLowerCase()
-  );
-}
-
 function parseChain(raw: unknown): FavoriteModel[] {
   if (!Array.isArray(raw)) return [];
   const out: FavoriteModel[] = [];
   for (const item of raw) {
     const model = parseModel(item);
-    if (model && !out.some((m) => sameChainEntry(m, model))) out.push(model);
+    if (model && !out.some((m) => sameModel(m, model))) out.push(model);
   }
   return out.slice(0, MAX_FALLBACK_MODELS);
 }

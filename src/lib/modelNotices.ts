@@ -89,11 +89,37 @@ export function deriveModelNotice(
   };
 }
 
-/** Put a run's notice in the list, replacing an earlier one of the same run. */
-export function upsertModelNotice(list: readonly ModelNotice[], notice: ModelNotice): ModelNotice[] {
+/** Most run-to-turn anchors remembered at once; the oldest is dropped first. */
+const MAX_NOTICE_ANCHORS = 200;
+
+/**
+ * Remember which stored turn replaced a run's live turn. The stored history can load
+ * before the run's notice exists, so the anchor is kept for the notice to pick up when it
+ * is put in the list (see `upsertModelNotice`).
+ */
+export function rememberNoticeAnchor(anchors: Map<string, string>, runId: string, turnId: string): void {
+  anchors.delete(runId);
+  anchors.set(runId, turnId);
+  while (anchors.size > MAX_NOTICE_ANCHORS) {
+    const oldest = anchors.keys().next().value;
+    if (oldest === undefined) break;
+    anchors.delete(oldest);
+  }
+}
+
+/**
+ * Put a run's notice in the list, replacing an earlier one of the same run. The notice
+ * stays on the stored turn an earlier one was tied to, or takes the one remembered in
+ * `anchors` when its turn was stored before the notice existed.
+ */
+export function upsertModelNotice(
+  list: readonly ModelNotice[],
+  notice: ModelNotice,
+  anchors?: ReadonlyMap<string, string>,
+): ModelNotice[] {
   const existing = list.find((n) => n.runId === notice.runId);
-  const merged = existing ? { ...notice, turnId: existing.turnId } : notice;
-  return [...list.filter((n) => n.runId !== notice.runId), merged].slice(-50);
+  const turnId = existing?.turnId ?? anchors?.get(notice.runId) ?? notice.turnId;
+  return [...list.filter((n) => n.runId !== notice.runId), { ...notice, turnId }].slice(-50);
 }
 
 /** Tie a run's notice to the stored turn that replaced the live one. */

@@ -538,6 +538,27 @@ describe('the chain on the gateway', () => {
     expect(props.onUiChange).not.toHaveBeenCalled();
   });
 
+  it('ignores a read of the chain that answers after a later write', async () => {
+    // The read made when the page opens is slow; an edit is written and answered first.
+    let answerRead: (chain: GatewayFallbackChain) => void = () => {};
+    ipc.getAgentFallbackChain.mockImplementation(
+      () => new Promise<GatewayFallbackChain>((resolve) => (answerRead = resolve)),
+    );
+    ipc.setAgentFallbackChain.mockImplementation(async (_agentId: string, chain: FavoriteModel[]) => ready(chain));
+    renderSection({ agents: [ALPHA], hosts: [HOSTS[0]] });
+    await settle();
+    const list = globalBlock().querySelector<HTMLElement>('[data-fallback-list]')!;
+    await pick(list.querySelector<HTMLElement>('[data-fallback-draft] [data-model-picker-trigger]')!, 'Provider Alpha', 'Alpha Large');
+    await settle();
+    expect(ipc.setAgentFallbackChain).toHaveBeenCalledWith('agent-alpha', [LARGE]);
+    expect(card(ALPHA).querySelector('[data-agent-host-in-sync]')).not.toBeNull();
+
+    answerRead(ready([BETA_TWO]));
+    await settle();
+    expect(card(ALPHA).querySelector('[data-agent-host-in-sync]')).not.toBeNull();
+    expect(card(ALPHA).querySelector('[data-agent-host-differs]')).toBeNull();
+  });
+
   it('says so when the write fails and offers to try again', async () => {
     ipc.getAgentFallbackChain.mockResolvedValue(ready([]));
     ipc.setAgentFallbackChain.mockRejectedValueOnce(new Error('gateway returned HTTP 409'));

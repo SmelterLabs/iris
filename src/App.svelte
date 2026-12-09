@@ -63,6 +63,7 @@
     anchorModelNotice,
     deriveModelNotice,
     switchesOfRun,
+    rememberNoticeAnchor,
     upsertModelNotice,
   } from './lib/modelNotices';
   import {
@@ -844,11 +845,18 @@
     if (!notice) return;
     modelNoticesBySession = {
       ...modelNoticesBySession,
-      [key]: upsertModelNotice(modelNoticesBySession[key] ?? [], notice),
+      [key]: upsertModelNotice(modelNoticesBySession[key] ?? [], notice, noticeAnchors),
     };
   }
 
+  /**
+   * Stored turn of each finished run. The stored history can load before the run's notice
+   * is known, so the anchor is kept and applied when the notice arrives.
+   */
+  const noticeAnchors = new Map<string, string>();
+
   function handleNoticeAnchored(key: string, runId: string, turnId: string) {
+    rememberNoticeAnchor(noticeAnchors, runId, turnId);
     const list = modelNoticesBySession[key];
     if (!list) return;
     const next = anchorModelNotice(list, runId, turnId);
