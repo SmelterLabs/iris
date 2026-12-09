@@ -164,7 +164,7 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all**, **Reset project order** (when you have reordered projects) and **Refresh all hosts**.
 
-**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model; hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
 
 **Status symbols.** The symbol in front of a title says what the session is doing. Its color belongs to the state, never to the agent; the agent keeps its own color on the second line. Hover a row to read the state in words.
 
@@ -222,7 +222,7 @@ Mid-turn steering messages appear as your own bubbles, labelled **You · steer**
 - **`/` palette:** Type `/` in the composer to fuzzy-search that agent's installed skills (`GET /v1/skills`) alongside built-in Iris commands (`/new`, `/model`, `/fork`, `/stop`, `/title <name>`).
 - **Per-session model picker:** The active model's name sits in the composer bar at the bottom of the chat, next to **+ Attach**. Click it (or type `/model`) to open the picker just above the composer. Click a model to switch the session to it; optionally choose a reasoning effort (Default, Off, Low, Med, High) first. The picker closes after a pick, on `Esc`, or when you click outside it.
   - **Every provider, collapsed:** All providers your gateway reports are listed, each as a collapsed row showing its name, badges (**connected**, **custom**, **default**, or **not connected**) and model count. Click a row to expand its full model list. Providers that are not connected are listed last. An **active** badge marks the provider that holds the session's current model.
-  - **Search:** Type in the search box to see matching models across all providers, with their providers expanded automatically. Clear the search to return to the collapsed list.
+  - **Search:** Type in the search box to see matching models across all providers, with their providers expanded automatically. A search matches the readable name (`fable 5.2`), the model's technical id (`claude-fable-5-2`) and the lab (`anthropic`). Clear the search to return to the collapsed list.
   - **Favorites:** Click the star next to any model to pin it to the **Favorites** section at the top of the picker; click the star again to remove it. Favorites are saved with your UI preferences and survive restarts. A favorite your gateway no longer offers stays listed as **unavailable** until you unstar it.
   - **Keyboard:** The search box is focused when the picker opens; `Tab` or the `↑`/`↓` arrow keys move through providers, models and stars, and `Enter` activates the focused item.
 - **One model picker everywhere:** Every place where you choose a model uses this same picker: the composer bar, **Starting Model** in the New Session dialog, and **Default model** in **Settings → New session defaults**. Each is a button showing the current choice; clicking it opens the picker next to the button, above or below depending on where there is room.
@@ -232,6 +232,13 @@ Mid-turn steering messages appear as your own bubbles, labelled **You · steer**
   - **Loading and errors:** While the list is loading the picker says so. If the gateway cannot be reached it shows the reason and a **Try again** button; favorites and the first row stay usable.
   - **Esc:** Closes the picker only. The dialog or Settings page underneath stays open, and focus returns to the button. Press `Esc` again to close the dialog.
   - **Reasoning effort** is offered only in the composer picker, because it applies to a running session.
+- **How models are named:** Everywhere Iris shows a model (the sidebar, the composer bar, the model picker, the New Session dialog, Settings and Crons) you see the logo of the lab that made it followed by a readable name, for example the Anthropic logo and **Fable 5.2** instead of `claude-fable-5-2`.
+  - **The technical id is one hover away:** rest the pointer on a model name to see its exact id, and the provider it comes through where that is known. Iris still uses that id for everything it sends to your gateway; only what you read has changed.
+  - **What the name keeps and drops:** routing prefixes (`anthropic/`, `openrouter/...`, cloud region prefixes) and date stamps are dropped. Versions are written with a dot (`5-2` becomes **5.2**). Variants stay as words: **Mini**, **Pro**, **Flash**, **Preview**, **Thinking**, and **1M** for a one-million-token context variant.
+  - **Two models never share a name in one list:** when they would (a dated and an undated build, or the same model through two providers), the smaller detail that tells them apart is added in lighter text: the date, or the provider.
+  - **Provider rows** in the model picker and in **Settings → Models & providers** carry a logo as well: the lab's for a provider that serves one lab, the service's own for a reseller.
+  - **Unknown makers:** a model whose lab Iris does not recognize gets a neutral stack icon and a tidied-up version of its id. Iris never guesses a logo.
+  - **Screen readers** hear the lab's name before the model name; the lab's name is not shown as text.
 - **Attachments:** Paste screenshots (`Ctrl+V`), drag-and-drop images or text/code files onto the chat window, or click **+ Attach**.
 
 ## Status Bar

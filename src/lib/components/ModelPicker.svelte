@@ -5,7 +5,9 @@
     type PickerDefaultOption,
     type PopoverSide,
   } from '../modelPicker';
+  import { describeModel, modelAccessibleName } from '../modelDisplay';
   import type { FavoriteModel, ModelOptionsResponse } from '../types';
+  import ModelLabel from './ModelLabel.svelte';
   import ModelPickerPopover from './ModelPickerPopover.svelte';
 
   /**
@@ -42,8 +44,12 @@
     /** Side of the trigger to open on when both sides have room. */
     prefer?: PopoverSide;
     triggerId?: string;
-    /** Replaces the default trigger text (the chosen model and its provider). */
-    triggerLabel?: string | null;
+    /** Trigger text while no model is chosen and there is no no-selection row. */
+    placeholder?: string;
+    /** Spacing of the model label in the trigger: `dense` for a compact bar. */
+    triggerSize?: 'dense' | 'normal';
+    /** Show the provider beside the chosen model in the trigger. */
+    showProvider?: boolean;
     triggerClass?: string;
     /** Classes used instead of `triggerClass` while the popover is open. */
     triggerOpenClass?: string | null;
@@ -76,7 +82,9 @@
     showReasoning = false,
     prefer = 'below',
     triggerId,
-    triggerLabel = null,
+    placeholder = 'Choose a model',
+    triggerSize = 'normal',
+    showProvider = true,
     triggerClass = 'iris-input flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-xs',
     triggerOpenClass = null,
     triggerAriaLabel = null,
@@ -92,7 +100,19 @@
   let triggerEl = $state<HTMLButtonElement | null>(null);
 
   const text = $derived(
-    describePickerSelection(currentModel, currentProvider, options, defaultOption),
+    describePickerSelection(currentModel, currentProvider, options, defaultOption, placeholder),
+  );
+  // The provider is shown beside the model, unless it would only repeat the lab's name:
+  // the logo already says that.
+  const providerTag = $derived.by(() => {
+    if (!showProvider || !currentModel || !text.secondary) return null;
+    const lab = describeModel(currentModel, { provider: currentProvider }).labName;
+    return lab && lab.toLowerCase() === text.secondary.toLowerCase() ? null : text.secondary;
+  });
+  const triggerName = $derived(
+    currentModel
+      ? modelAccessibleName(currentModel, { provider: currentProvider })
+      : text.primary,
   );
   // The chevron points the way the popover goes, and turns over while it is open.
   const chevron = $derived((prefer === 'above') !== open ? '▴' : '▾');
@@ -112,18 +132,29 @@
   {disabled}
   aria-haspopup="dialog"
   aria-expanded={open}
-  aria-label={triggerAriaLabel ?? `Model: ${text.primary}. Change model`}
+  aria-label={triggerAriaLabel ?? `Model: ${triggerName}. Change model`}
   title={triggerTitle ?? undefined}
   data-model-picker-trigger
   onclick={() => (open ? close(false) : (open = true))}
 >
-  {#if triggerLabel !== null}
-    <span class="truncate">{triggerLabel}</span>
+  {#if currentModel}
+    <ModelLabel
+      model={currentModel}
+      provider={currentProvider}
+      providerName={text.secondary}
+      size={triggerSize}
+      tag={providerTag}
+    />
   {:else}
-    <span class="flex min-w-0 items-baseline gap-1.5">
-      <span class="min-w-0 truncate {text.isPlaceholder ? '' : 'font-mono'}">{text.primary}</span>
-      {#if text.secondary}
-        <span class="min-w-0 shrink-1000 truncate text-[10px] iris-dim">{text.secondary}</span>
+    <span class="flex min-w-0 items-center gap-1.5">
+      <span class="min-w-0 truncate">{text.primary}</span>
+      {#if defaultOption?.model}
+        <ModelLabel
+          model={defaultOption.model}
+          provider={defaultOption.provider ?? null}
+          size="dense"
+          class="iris-dim text-[0.92em]"
+        />
       {/if}
     </span>
   {/if}

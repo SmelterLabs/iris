@@ -1,6 +1,7 @@
 <script lang="ts">
   import { accountSwitcher as sw } from '../accountSwitcherStore.svelte';
   import type { SwitcherAccount } from '../types';
+  import LabIcon from './LabIcon.svelte';
 
   /**
    * Account selection, preflight result, progress and the Switch action. Used by the header
@@ -48,7 +49,8 @@
     {/if}
 
     <div class="block space-y-1">
-      <label for="{idPrefix}-claude" class="text-[11px] font-medium iris-muted">
+      <label for="{idPrefix}-claude" class="flex items-center gap-1.5 text-[11px] font-medium iris-muted">
+        <LabIcon icon="anthropic" />
         Claude subscription
       </label>
       <select
@@ -64,7 +66,8 @@
     </div>
 
     <div class="block space-y-1">
-      <label for="{idPrefix}-codex" class="text-[11px] font-medium iris-muted">
+      <label for="{idPrefix}-codex" class="flex items-center gap-1.5 text-[11px] font-medium iris-muted">
+        <LabIcon icon="openai" />
         Codex / OpenAI account
       </label>
       <select

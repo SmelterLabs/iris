@@ -11,6 +11,7 @@
     runJobNow,
   } from '../ipc';
   import type { AgentConfig, AgentFetchError, HostConfig, JobRecord } from '../types';
+  import ModelLabel from './ModelLabel.svelte';
 
   interface Props {
     hosts: HostConfig[];
@@ -365,7 +366,10 @@
                   <span>Next: <span class="iris-text">{formatIsoShort(job.nextRunAt)}</span></span>
                   <span>Last: <span class="iris-muted">{formatIsoShort(job.lastRunAt)}</span></span>
                   {#if job.model}
-                    <span>Model: <span class="iris-muted">{job.model}</span></span>
+                    <span class="inline-flex min-w-0 items-center gap-1.5">
+                      Model:
+                      <ModelLabel model={job.model} size="dense" class="font-sans iris-muted" />
+                    </span>
                   {/if}
                 </div>
               </div>
