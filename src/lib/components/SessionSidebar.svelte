@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import { clampPopupPosition, moveMenuFocus } from '../menuKeys';
   import { matchesShortcut } from '../shortcuts';
   import {
@@ -458,13 +459,33 @@
     }
   }
 
+  /** Close the actions menu, then ask before deleting. */
+  async function confirmDelete(session: SessionSummary) {
+    const returnFocus = contextMenuOpener;
+    contextMenu = null;
+    const confirmed = await confirmDialog({
+      title: 'Delete session?',
+      message: `${quoteSubject(session.title, 'This session')} will be deleted from ${session.agentName}.`,
+      detail: 'This cannot be undone.',
+      confirmLabel: 'Delete',
+      destructive: true,
+      // The menu item that was clicked is gone by now.
+      returnFocus: returnFocus?.isConnected ? returnFocus : null,
+    });
+    if (confirmed) await runAction(session, () => onDelete(session));
+  }
+
   const CONTEXT_MENU_SIZE = { width: 160, height: 190 };
+  /** What had focus when the actions menu opened (the row's actions button, if used). */
+  let contextMenuOpener: HTMLElement | null = null;
 
   async function openContextMenu(
     session: SessionSummary,
     at: { x: number; y: number },
     viaKeyboard: boolean,
   ) {
+    const active = document.activeElement;
+    contextMenuOpener = active instanceof HTMLElement && active !== document.body ? active : null;
     contextMenu = {
       ...clampPopupPosition(at, CONTEXT_MENU_SIZE, {
         width: window.innerWidth,
@@ -1065,13 +1086,7 @@
       type="button"
       role="menuitem"
       class="iris-btn-danger flex w-full items-center justify-between px-2.5 py-1.5 text-left"
-      onclick={() => {
-        if (window.confirm(`Delete session "${s.title}"?`)) {
-          runAction(s, () => onDelete(s));
-        } else {
-          contextMenu = null;
-        }
-      }}
+      onclick={() => void confirmDelete(s)}
     >
       <span>Delete</span>
       <span>×</span>
