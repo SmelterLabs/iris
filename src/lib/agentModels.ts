@@ -44,12 +44,20 @@ function parseModel(raw: unknown): FavoriteModel | null {
   return { provider: provider.trim(), model: model.trim() };
 }
 
+/** Whether two chain entries name the same model; case is ignored, as in Rust and the plugin. */
+function sameChainEntry(a: FavoriteModel, b: FavoriteModel): boolean {
+  return (
+    a.provider.toLowerCase() === b.provider.toLowerCase() &&
+    a.model.toLowerCase() === b.model.toLowerCase()
+  );
+}
+
 function parseChain(raw: unknown): FavoriteModel[] {
   if (!Array.isArray(raw)) return [];
   const out: FavoriteModel[] = [];
   for (const item of raw) {
     const model = parseModel(item);
-    if (model && !out.some((m) => sameModel(m, model))) out.push(model);
+    if (model && !out.some((m) => sameChainEntry(m, model))) out.push(model);
   }
   return out.slice(0, MAX_FALLBACK_MODELS);
 }

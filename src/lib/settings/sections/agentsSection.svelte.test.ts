@@ -331,6 +331,8 @@ describe('fallback list', () => {
     list.querySelector<HTMLElement>('[data-fallback-draft] [data-model-picker-trigger]')!.click();
     await settle();
     const panel = popover()!;
+    // Nothing is chosen in a new row: the header says so and no model is marked as selected.
+    expect(text(panel.querySelector('[data-picker-current]'))).toBe('None selected');
     buttonByText(panel, 'Provider Alpha').click();
     buttonByText(panel, 'Provider Beta').click();
     flushSync();
@@ -427,6 +429,7 @@ describe('gateway offline', () => {
       },
     });
     await settle();
+    expect(text(globalBlock())).toContain('One agent could not be reached; its models are not listed.');
     const offline = card(gamma);
     expect(text(offline.querySelector('[data-agent-unavailable]'))).toContain('Model list unavailable');
     expect(text(offline.querySelector('[data-agent-default] [data-model-picker-trigger]'))).toContain('Gamma One');
@@ -510,9 +513,11 @@ describe('the chain on the gateway', () => {
     expect(ipc.setAgentFallbackChain).toHaveBeenCalledWith('agent-alpha', [LARGE]);
     expect(card(ALPHA).querySelector('[data-agent-host-in-sync]')).not.toBeNull();
 
-    // The other way round: take over what the host has as this agent's own list.
+    // The other way round: take over what the host has as this agent's own list. The host's
+    // list holds a model its model list does not name; it is kept whole and not written back.
+    const UNLISTED: FavoriteModel = { provider: 'provider-custom', model: 'custom-one' };
     ipc.setAgentFallbackChain.mockClear();
-    ipc.getAgentFallbackChain.mockResolvedValue(ready([BETA_TWO]));
+    ipc.getAgentFallbackChain.mockResolvedValue(ready([BETA_TWO, UNLISTED]));
     for (const component of mounted.splice(0)) unmount(component);
     document.body.innerHTML = '';
     const again = renderSection({
@@ -524,8 +529,12 @@ describe('the chain on the gateway', () => {
     card(ALPHA).querySelector<HTMLElement>('[data-agent-adopt-chain]')!.click();
     await settle();
     expect(lastSaved(again).agents).toEqual([
-      { hostId: 'host-local', agentId: 'agent-alpha', defaultModel: null, fallbackModels: [BETA_TWO] },
+      { hostId: 'host-local', agentId: 'agent-alpha', defaultModel: null, fallbackModels: [BETA_TWO, UNLISTED] },
     ]);
+    expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
+    // The host holds exactly the saved list now, so nothing is offered to be applied.
+    expect(card(ALPHA).querySelector('[data-agent-apply-chain]')).toBeNull();
+    expect(card(ALPHA).querySelector('[data-agent-host-in-sync]')).not.toBeNull();
     expect(props.onUiChange).not.toHaveBeenCalled();
   });
 

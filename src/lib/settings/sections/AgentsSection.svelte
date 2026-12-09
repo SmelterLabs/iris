@@ -4,6 +4,7 @@
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
     agentsWithChangedChain,
+    setAgentFallbackModels,
     describeGlobalChain,
     gatewayChainFor,
     globalModelAvailability,
@@ -262,6 +263,20 @@
     }
   }
 
+  /**
+   * "Keep the host's list": take the chain a host uses as that agent's own list. Only the
+   * settings are saved. Nothing is written to that agent's gateway, whose list is the one
+   * being kept: a write would send it back without the entries its model list does not
+   * name and cut to the cap, and so change the list the user asked to keep.
+   */
+  async function adoptHostChain(agent: AgentConfig) {
+    const kept = hostChainOf(agent.id).chain;
+    if (kept.length === 0) return;
+    // An override changes the chain of this agent only, so no other gateway needs a write.
+    if (!(await apply({ agentSettings: setAgentFallbackModels(settings, agent, [...kept]) }))) return;
+    queued.delete(agent.id);
+  }
+
   /** Save the settings, then write the chain of every agent whose chain the edit changed. */
   async function save(next: AgentSettings) {
     const changed = agentsWithChangedChain(settings, next, config.agents);
@@ -290,8 +305,9 @@
       <span role="status">Loading models…</span>
     {:else if unavailableCount > 0 && merged}
       <span role="status">
-        {unavailableCount === 1 ? 'One agent' : `${unavailableCount} agents`} could not be
-        reached; its models are not listed.
+        {unavailableCount === 1
+          ? 'One agent could not be reached; its models are not listed.'
+          : `${unavailableCount} agents could not be reached; their models are not listed.`}
       </span>
     {/if}
   </p>
@@ -400,6 +416,7 @@
         onSettingsChange={save}
         hostChain={hostChains[agent.id] ?? null}
         onApplyToHost={() => pushChain(agent.id)}
+        onAdoptHostChain={() => void adoptHostChain(agent)}
       />
     {/each}
   {/each}

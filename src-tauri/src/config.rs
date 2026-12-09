@@ -194,10 +194,16 @@ fn clean_model(model: FavoriteModel) -> Option<FavoriteModel> {
     (!provider.is_empty() && !model.is_empty()).then_some(FavoriteModel { provider, model })
 }
 
+/// Whether two entries name the same model. Case is ignored, as it is where a chain is
+/// sent to a gateway (`agent_models.rs`) and stored by the bridge plugin.
+fn same_chain_model(a: &FavoriteModel, b: &FavoriteModel) -> bool {
+    a.provider.eq_ignore_ascii_case(&b.provider) && a.model.eq_ignore_ascii_case(&b.model)
+}
+
 fn clean_chain(chain: Vec<FavoriteModel>) -> Vec<FavoriteModel> {
     let mut out: Vec<FavoriteModel> = Vec::new();
     for model in chain.into_iter().filter_map(clean_model) {
-        if !out.contains(&model) {
+        if !out.iter().any(|kept| same_chain_model(kept, &model)) {
             out.push(model);
         }
     }
@@ -816,6 +822,26 @@ mod tests {
         // An explicitly empty chain is a setting and is kept.
         assert_eq!(cleaned.agents[1].host_id, "host-other");
         assert_eq!(cleaned.agents[1].fallback_models, Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_chain_entry_repeated_in_another_case_is_dropped() {
+        let cleaned = AgentSettings {
+            global: GlobalAgentSettings {
+                default_model: None,
+                fallback_models: vec![
+                    model("provider-beta", "beta-one"),
+                    model("Provider-Beta", "BETA-ONE"),
+                    model("provider-beta", "beta-two"),
+                ],
+            },
+            agents: Vec::new(),
+        }
+        .normalized();
+        assert_eq!(
+            cleaned.global.fallback_models,
+            vec![model("provider-beta", "beta-one"), model("provider-beta", "beta-two")]
+        );
     }
 
     #[test]

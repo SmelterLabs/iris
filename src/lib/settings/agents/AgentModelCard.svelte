@@ -3,6 +3,7 @@
   import ModelLabel from '../../components/ModelLabel.svelte';
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
+    applicableChain,
     chainsEqual,
     findAgentOverride,
     gatewayChainFor,
@@ -43,6 +44,8 @@
     hostChain?: HostChainView | null;
     /** Store this agent's chain on its gateway. */
     onApplyToHost?: () => void;
+    /** Take the chain the gateway uses as this agent's own list, without writing to the gateway. */
+    onAdoptHostChain?: () => void;
     /** Further rows for this agent, rendered below the model settings. */
     extra?: Snippet;
   }
@@ -60,6 +63,7 @@
     onSettingsChange,
     hostChain = null,
     onApplyToHost,
+    onAdoptHostChain,
     extra,
   }: Props = $props();
 
@@ -89,10 +93,15 @@
     return { model: null, label: 'Host default' };
   });
 
-  // The chain this agent's gateway should hold, and whether it does.
+  // The chain this agent's gateway should hold, and whether it does. A gateway that holds
+  // exactly the saved list is in step even when its model list does not name every entry:
+  // that is the state after "Keep the host's list", and nothing is to be written then.
   const wantedOnHost = $derived(gatewayChainFor(settings, agent, options));
   const hostDiffers = $derived(
-    hostChain?.status === 'ready' && wantedOnHost !== null && !chainsEqual(hostChain.chain, wantedOnHost),
+    hostChain?.status === 'ready' &&
+      wantedOnHost !== null &&
+      !chainsEqual(hostChain.chain, wantedOnHost) &&
+      !chainsEqual(hostChain.chain, applicableChain(settings, agent)),
   );
 
   const profileLabel = $derived(agent.profile ? `/p/${agent.profile}` : 'root');
@@ -361,8 +370,7 @@
               class="iris-control px-2 py-0.5 text-[11px]"
               aria-label="Use the fallback models of {hostName} for {agent.name}"
               data-agent-adopt-chain
-              onclick={() =>
-                onSettingsChange(setAgentFallbackModels(settings, agent, [...hostChain.chain]))}
+              onclick={onAdoptHostChain}
             >
               Keep the host's list
             </button>

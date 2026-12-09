@@ -37,6 +37,8 @@
     defaultOption?: PickerDefaultOption | null;
     /** Models that are listed but cannot be chosen here, each with a visible reason. */
     disabledModels?: PickerDisabledModel[];
+    /** Nothing is chosen yet and no model stands in for it: the list marks no row. */
+    unset?: boolean;
     title?: string;
     /** Word that marks the chosen model in the list. */
     activeLabel?: string;
@@ -82,6 +84,7 @@
     error = null,
     defaultOption = null,
     disabledModels = [],
+    unset = false,
     title = 'Model & Provider',
     activeLabel = 'selected',
     sourceNote = null,
@@ -187,6 +190,7 @@
   {reasoningEffort}
   {defaultOption}
   {disabledModels}
+  {unset}
   {currentModel}
   {currentProvider}
   {options}

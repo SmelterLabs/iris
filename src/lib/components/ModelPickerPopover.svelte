@@ -50,6 +50,8 @@
     defaultOption: PickerDefaultOption | null;
     /** Models that are listed but cannot be chosen, each with a visible reason. */
     disabledModels?: PickerDisabledModel[];
+    /** Nothing is chosen yet and no model stands in for it, so no row is marked. */
+    unset?: boolean;
     currentModel: string | null;
     currentProvider: string | null;
     options: ModelOptionsResponse | null;
@@ -79,6 +81,7 @@
     reasoningEffort,
     defaultOption,
     disabledModels = [],
+    unset = false,
     currentModel,
     currentProvider,
     options,
@@ -104,7 +107,9 @@
   );
 
   const active = $derived(
-    resolvePickerSelection(currentModel, currentProvider, options, defaultOption !== null),
+    unset
+      ? { model: null, provider: null }
+      : resolvePickerSelection(currentModel, currentProvider, options, defaultOption !== null),
   );
   const noSelection = $derived(defaultOption !== null && !active.model);
   const searching = $derived(search.trim().length > 0);
@@ -261,8 +266,12 @@
       <div class="min-w-0">
         <h3 class="text-xs font-semibold iris-ink">{title}</h3>
         <p class="flex min-w-0 items-center gap-1 text-[11px] iris-dim" data-picker-current>
-          <span class="shrink-0 capitalize">{activeLabel}:</span>
-          {#if noSelection}
+          {#if !unset}
+            <span class="shrink-0 capitalize">{activeLabel}:</span>
+          {/if}
+          {#if unset}
+            <span class="truncate" data-picker-none>None {activeLabel}</span>
+          {:else if noSelection}
             <span class="truncate iris-text">{defaultOption?.label}</span>
           {:else if active.model}
             <ModelLabel

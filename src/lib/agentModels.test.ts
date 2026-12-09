@@ -263,7 +263,7 @@ describe('saved settings', () => {
   it('drops malformed models, repeats, entries that override nothing and anything past the cap', () => {
     const long = Array.from({ length: MAX_FALLBACK_MODELS + 3 }, (_, i) => m('provider-alpha', `alpha-${i}`));
     const parsed = parseAgentSettings({
-      global: { defaultModel: { provider: 'provider-alpha' }, fallbackModels: [BETA, 'x', BETA, { model: 'y' }, SMALL] },
+      global: { defaultModel: { provider: 'provider-alpha' }, fallbackModels: [BETA, 'x', BETA, { model: 'y' }, SMALL, m(BETA.provider.toUpperCase(), BETA.model.toUpperCase())] },
       agents: [
         { hostId: 'host-local', agentId: 'agent-alpha', defaultModel: null, fallbackModels: null },
         { hostId: '', agentId: 'agent-x', defaultModel: BETA },

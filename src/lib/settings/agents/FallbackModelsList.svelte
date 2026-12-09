@@ -248,6 +248,7 @@
             triggerId="{idPrefix}-fallback-{chain.length}"
             title={rowLabel(chain.length)}
             {sourceNote}
+            unset
             currentModel={null}
             currentProvider={null}
             {options}
