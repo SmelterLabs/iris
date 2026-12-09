@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import {
     createJob,
     deleteJob,
@@ -184,6 +185,17 @@
     } finally {
       busyKey = null;
     }
+  }
+
+  async function confirmDeleteJob(job: JobRecord) {
+    const confirmed = await confirmDialog({
+      title: 'Delete scheduled job?',
+      message: `${quoteSubject(job.name || job.id, 'This job')} will be deleted from ${job.agentName} and will no longer run.`,
+      detail: 'This cannot be undone.',
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (confirmed) await runAction(job, 'Deleted', () => deleteJob(job.agentId, job.id));
   }
 
   onMount(() => {
@@ -405,11 +417,7 @@
                   type="button"
                   disabled={isBusy}
                   class="iris-btn-danger px-2 py-1 disabled:opacity-50"
-                  onclick={() => {
-                    if (window.confirm(`Delete scheduled job "${job.name ?? job.id}"?`)) {
-                      void runAction(job, 'Deleted', () => deleteJob(job.agentId, job.id));
-                    }
-                  }}
+                  onclick={() => void confirmDeleteJob(job)}
                 >
                   Delete
                 </button>
