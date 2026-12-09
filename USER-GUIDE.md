@@ -51,7 +51,7 @@ Every change applies at once and is saved to your config file. There is no Save 
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
-- **New session defaults:** what the New Session dialog opens with, and your favorite models (described below).
+- **New session defaults:** what a new session starts with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
 - **Keyboard shortcuts:** every shortcut, grouped by area, with a search box.
@@ -98,31 +98,46 @@ What Iris tells you under the folder:
 
 **Hosts on another computer need the gateway plugin to be browsed.** The folder browser asks the host's gateway, which can only answer when the optional `iris-gateway-bridge` plugin is installed there (see [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md)). When it is not installed, or is an older version, Iris says so and shows a path field instead: type the folder's full path as it is on that computer. **Check again** retries after you install or update the plugin.
 
-The same **Choose folder** control is used wherever Iris needs a folder: an agent's default folder (**Another folder…**), another folder in the New Session dialog, the Hermes home of a host, and the account switcher folder.
+The same **Choose folder** control is used wherever Iris needs a folder: an agent's default folder (**Another folder…**), another folder for a new session (the folder control beside the composer), the Hermes home of a host, and the account switcher folder.
 
 ### Project Folders, Inferred Badges & `Unassigned`
 
-- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open the New Session dialog pre-filled with that project's folder (or choose any project, or another folder with **Choose folder**, after clicking **+ New** / `Ctrl+N`). Changing the **Agent** in the dialog keeps a pre-filled or chosen project folder; the folder only switches automatically when it was still on the previous agent's default.
+- **Starting a session in a project folder:** Hover any project group in the sidebar and click **+** to open a new session that already has that project's folder. In any new session you can pick another project or folder with the folder control beside the composer until you send the first message (see **Starting a New Session** below).
 - **Per-agent default folder (`defaultProject`):** Each agent can have a default project (**Settings → Agents & projects**), stored as the `defaultProject` folder path in `config.json`. When no project folder is selected or in view, Iris falls back to that agent's `defaultProject`.
 - **Gateways without `iris-gateway-bridge`:** Stock Hermes `:8642` does not echo or store `cwd` on `POST /api/sessions`. Iris remembers the folder you chose for each created session locally (in `session-folders.json` beside `config.json`) across refreshes and restarts, showing it with the dashed **inferred** tag until the gateway records a real folder. Installing `plugins/iris-gateway-bridge` is recommended so Hermes persists `cwd` directly in its own session store across devices.
 - **Inferred project badges:** Older or chat-only sessions may have no working folder recorded in Hermes. If that agent has a `defaultProject` configured, Iris groups the session under that project and marks it with a dashed **inferred** tag so you can tell it was not explicitly recorded.
 - **Unassigned:** **Unassigned** means no working folder was recorded for the session and the session's agent has no `defaultProject` configured.
 
+### Starting a New Session
+
+**+ New** at the top of the sidebar and `Ctrl+N` open a blank chat at once, with the cursor in the composer. There is no dialog to fill in first: type and send.
+
+- **What it starts with:** the agent, project folder and model from **Settings → New session defaults**. Without saved defaults it starts on the agent of the session you have open (otherwise the first agent), in that session's project folder when it stays on the same agent, otherwise in the agent's default folder. If none of these gives a folder, the session starts with **No folder**.
+- **From a project or agent group:** the **+** on a project group, an agent group, or `/new` inside a chat opens the same blank chat with that project or agent already filled in.
+- **Agent, folder and model sit in one row under the composer**, next to **+ Attach**. Each is a button showing the current choice; click it (or press `Tab` from the composer, then `Enter`) to change it.
+  - **Agent:** lists every agent under its host. Choosing another agent moves the session there. A folder you did not choose yourself follows the new agent's default folder; a folder you chose stays.
+  - **Project folder:** shows the project or folder name, or **No folder**. The chooser lists **Agent default** (or **No folder** when the agent has no default folder), your configured projects, **Recent folders** (folders of your latest sessions on that host that are not a project), and **Another folder** with the same **Choose folder** control as everywhere else: the system folder dialog for a host on this computer, the folder browser for a host on another computer, and **Enter path manually**. A folder you browse to is checked first and is only used when it exists.
+  - **Model:** the model picker described under **One model picker everywhere**. In a new session its first row is **Agent default**.
+- **Keyboard:** `Tab` from the composer reaches **+ Attach**, then agent, folder and model. In an open chooser `↑`/`↓` or `Tab` move between rows, `Enter` picks the focused row, and `Esc` closes the chooser. After a pick the cursor returns to the composer.
+- **Until the first message, everything can be changed.** Sending the first message creates the session on the gateway with the agent, folder and model shown.
+- **After the first message, agent and folder are fixed.** A gateway keeps a session with the agent it was created on and has no way to move it to another folder, so both are then shown as plain labels with a small lock on the folder. Rest the pointer on one to read why. To work in another folder or with another agent, start a new session. The model can still be changed at any time.
+- **Title:** a new session is titled from its first message. To name it yourself, type `/title Your title` in the composer or rename it in the sidebar, before or after the first message.
+
 ### New Session Defaults
 
-**Settings → New session defaults** chooses what the New Session dialog opens with when you press `Ctrl+N` or click **+ New**. Changes are saved as you make them.
+**Settings → New session defaults** chooses what a new session starts with when you press `Ctrl+N` or click **+ New**. Changes are saved as you make them.
 
 - **Default host:** new sessions start on this host. If you do not also pick a default agent, the first agent on that host is used.
-- **Default agent:** the agent that is pre-selected. Choosing a host narrows this list to that host's agents.
-- **Default project:** the project folder that is pre-selected. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
-- **Default model:** the starting model that is pre-selected. Click the button to open the model picker (see **One model picker everywhere** below); it lists the models of the agent new sessions would start on. **The agent's own default**, the first row, clears the setting. If that agent's gateway cannot be reached, the picker says why and offers **Try again**; your saved choice is kept.
+- **Default agent:** the agent new sessions start on. Choosing a host narrows this list to that host's agents.
+- **Default project:** the project folder new sessions start in. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
+- **Default model:** the model new sessions start on. Click the button to open the model picker (see **One model picker everywhere** below); it lists the models of the agent new sessions would start on. **The agent's own default**, the first row, clears the setting. If that agent's gateway cannot be reached, the picker says why and offers **Try again**; your saved choice is kept.
 
 - **Auto-name sessions:** on by default. Iris gives each new session a short name written by a model from your first message (see [Session Names](#session-names)). When it is off, a session shows the start of its first message until you rename it or the gateway names it.
 - **Naming model:** the model that writes those names, chosen with the same model picker. **Automatic**, the first row, lets Iris pick a small, fast model from what each agent's gateway offers; the line under the button says which one that currently is. Naming uses a small number of tokens per session, so a small model is the best fit. A chosen model is used on every gateway that offers it; the others use the automatic choice.
 
-The first four settings only pre-fill the dialog; you can still change anything before creating the session. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
+The first four defaults only decide what a new session starts with; you can still change agent, folder and model beside the composer before sending the first message. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
 
-If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, the dialog simply opens as if that default were not set. A default model is checked against whichever agent you pick in the dialog, so it is used for agents that offer it and skipped for those that do not.
+If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, a new session simply starts as if that default were not set. A default model is checked against the session's agent, also after you choose another agent beside the composer, so it is used for agents that offer it and skipped for those that do not. A model you picked yourself is never replaced.
 
 **Favorite models** on the same page lists the models you starred in any model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. Every model picker shows favorites in this order, and stars you add or remove in a picker appear here.
 
@@ -131,7 +146,7 @@ If a default points at a host, agent or project that has since been removed, or 
 A new session is only kept once it has content. Until you send its first message, a new session exists only in Iris: nothing is created on the gateway.
 
 - **Leaving an empty new session removes it.** If you open a new session, send nothing, and then select another session, start another new session, open Settings or Crons, or close Iris, the session disappears from the sidebar and is not restored at the next launch. There is no prompt and no notice.
-- **What counts as content:** a sent message, text in the composer, or a queued attachment. Text made only of spaces or line breaks does not count. Choosing the model, agent, project or a title does not count either.
+- **What counts as content:** a sent message, text in the composer, or a queued attachment. Text made only of spaces or line breaks does not count. Choosing the model, agent, project folder or a title does not count either.
 - **A draft keeps the session.** A new session with unsent text stays in the sidebar with the text intact, and is still there after a restart. If you delete the text again, the session is empty and is removed when you leave it.
 - **Attachments keep the session while Iris is open.** Queued attachments are not stored on disk, so a new session that holds only attachments is gone after a restart.
 - **Pinned sessions are never removed.** Pinning a new session keeps it, also across restarts.
@@ -167,6 +182,8 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 - **Compact rows:** one line per session instead of two.
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all**, **Reset project order** (when you have reordered projects) and **Refresh all hosts**.
+
+**Offline agents.** When an agent's sessions could not be loaded, a banner above the list names it, for example **1 offline (Alpha)**; the sessions of the other agents stay usable. Click **Retry** to try again: the button shows a spinner and **Retrying…** and cannot be clicked again until the attempt is over. The banner disappears when every agent answers; otherwise the button returns to **Retry**. With the system setting for reduced motion switched on, the spinner is a still dot.
 
 **Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Regenerate title, Fork, Archive, Delete).
 
@@ -240,19 +257,20 @@ Mid-turn steering messages appear as your own bubbles, labelled **You · steer**
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
 - **Inline approvals:** When an agent pauses for tool consent, an amber approval card appears above the composer (and a badge lights up in the header & sidebar) with one-click **Approve Once**, **Allow Session**, **Always Allow**, and **Deny** actions.
 - **`/` palette:** Type `/` in the composer to fuzzy-search that agent's installed skills (`GET /v1/skills`) alongside built-in Iris commands (`/new`, `/model`, `/fork`, `/stop`, `/title <name>`).
-- **Per-session model picker:** The active model's name sits in the composer bar at the bottom of the chat, next to **+ Attach**. Click it (or type `/model`) to open the picker just above the composer. Click a model to switch the session to it; optionally choose a reasoning effort (Default, Off, Low, Med, High) first. The picker closes after a pick, on `Esc`, or when you click outside it.
+- **Per-session model picker:** The active model's name sits in the composer bar at the bottom of the chat, next to **+ Attach**. Click it (or type `/model`) to open the picker just above the composer. Click a model to switch the session to it; optionally choose a reasoning effort (Off, Low, Med, High) first. **Med** is selected until you choose another level, and the level you chose is the one selected the next time you open the picker for that session, also after a restart. The level is sent together with the model you click, so click a level first and then a model (the current one to change only the level). A new session for which a model was chosen starts on **Med**; one left on **Agent default** gets the level when you first pick a model for it. The picker closes after a pick, on `Esc`, or when you click outside it.
+  - **The choice sticks:** A model you pick for a session stays that session's model until you pick another. Iris remembers it and sends it with every message, so it holds across list refreshes, gateway restarts, account switches, restarts of Iris and forks of the session, and the sidebar, the composer bar and the status bar show the model your next message will use. A session you never picked a model for uses the agent's default. If the provider of your chosen model is no longer signed in, the message fails with the gateway's error instead of quietly going to another model. The choice is stored on this computer (`session-models.json` next to the config file), so another computer running Iris does not see it.
   - **Every provider, collapsed:** All providers your gateway reports are listed, each as a collapsed row showing its name, badges (**connected**, **custom**, **default**, or **not connected**) and model count. Click a row to expand its full model list. Providers that are not connected are listed last. An **active** badge marks the provider that holds the session's current model.
   - **Search:** Type in the search box to see matching models across all providers, with their providers expanded automatically. A search matches the readable name (`fable 5.2`), the model's technical id (`claude-fable-5-2`) and the lab (`anthropic`). Clear the search to return to the collapsed list.
   - **Favorites:** Click the star next to any model to pin it to the **Favorites** section at the top of the picker; click the star again to remove it. Favorites are saved with your UI preferences and survive restarts. A favorite your gateway no longer offers stays listed as **unavailable** until you unstar it.
   - **Keyboard:** The search box is focused when the picker opens; `Tab` or the `↑`/`↓` arrow keys move through providers, models and stars, and `Enter` activates the focused item.
-- **One model picker everywhere:** Every place where you choose a model uses this same picker: the composer bar, **Starting Model** in the New Session dialog, and **Default model** in **Settings → New session defaults**. Each is a button showing the current choice; clicking it opens the picker next to the button, above or below depending on where there is room.
+- **One model picker everywhere:** Every place where you choose a model uses this same picker: the composer bar and **Default model** in **Settings → New session defaults**. Each is a button showing the current choice; clicking it opens the picker next to the button, above or below depending on where there is room.
   - **Same list, same favorites:** Providers are collapsed, search expands matches, unconnected providers come last, and the **Favorites** section is one shared list. A model you star in one picker is starred in all of them.
-  - **Whose models:** The picker lists the models of the agent it is about, named under its title. In the New Session dialog that is the agent chosen in the dialog, and the list is loaded again when you choose another agent. Use **↻** to reload it.
-  - **No specific model:** Where a model is optional, the first row says so (**Agent default** in the New Session dialog, **The agent's own default** in Settings). Pick it to go back to no specific model.
+  - **Whose models:** The picker lists the models of the agent it is about, named under its title. In a new session that is the agent chosen beside the composer, and the list follows when you choose another agent. Use **↻** to reload it.
+  - **No specific model:** Where a model is optional, the first row says so (**Agent default** in the composer of a new session, **The agent's own default** in Settings). Pick it to go back to no specific model.
   - **Loading and errors:** While the list is loading the picker says so. If the gateway cannot be reached it shows the reason and a **Try again** button; favorites and the first row stay usable.
-  - **Esc:** Closes the picker only. The dialog or Settings page underneath stays open, and focus returns to the button. Press `Esc` again to close the dialog.
-  - **Reasoning effort** is offered only in the composer picker, because it applies to a running session.
-- **How models are named:** Everywhere Iris shows a model (the sidebar, the composer bar, the model picker, the New Session dialog, Settings and Crons) you see the logo of the lab that made it followed by a readable name, for example the Anthropic logo and **Fable 5.2** instead of `claude-fable-5-2`.
+  - **Esc:** Closes the picker only. A Settings page underneath stays open, and focus returns to the button (to the composer, for the composer's picker).
+  - **Reasoning effort** is offered only in the composer picker, because it applies to a running session. There is no "default" level: Iris always tells the gateway which level to use, **Med** unless you picked another.
+- **How models are named:** Everywhere Iris shows a model (the sidebar, the composer bar, the model picker, Settings and Crons) you see the logo of the lab that made it followed by a readable name, for example the Anthropic logo and **Fable 5.2** instead of `claude-fable-5-2`.
   - **The technical id is one hover away:** rest the pointer on a model name to see its exact id, and the provider it comes through where that is known. Iris still uses that id for everything it sends to your gateway; only what you read has changed.
   - **What the name keeps and drops:** routing prefixes (`anthropic/`, `openrouter/...`, cloud region prefixes) and date stamps are dropped. Versions are written with a dot (`5-2` becomes **5.2**). Variants stay as words: **Mini**, **Pro**, **Flash**, **Preview**, **Thinking**, and **1M** for a one-million-token context variant.
   - **Two models never share a name in one list:** when they would (a dated and an undated build, or the same model through two providers), the smaller detail that tells them apart is added in lighter text: the date, or the provider.
@@ -306,14 +324,14 @@ A dash (`—`) means Iris does not have the figure, never that it is zero. Conte
 General:
 - `Ctrl+K` — Focus the session search box (shows the sidebar first if it is hidden)
 - `Ctrl+B` — Hide or show the session sidebar
-- `Ctrl+N` — Open the New Session dialog (pre-filled from **New session defaults**)
+- `Ctrl+N` — Start a new session: a blank chat with the cursor in the composer (starting from **New session defaults**)
 - `Ctrl+,` — Open or close Settings
 - `Ctrl+Shift+A` — Jump to the next session waiting for tool approval
 - `Ctrl+1` / `Ctrl+2` — Switch between the **Sessions** and **Crons** views
 - `Ctrl+R` — Refresh hosts and sessions without reloading the window
 - `Ctrl+Shift+W` — Step through the chat widths (Narrow, Comfortable, Wide, Full)
 - `Ctrl+=` or `Ctrl++` / `Ctrl+-` / `Ctrl+0` — Make the text larger, smaller, or 100% again in the chat or the sidebar, whichever you last pointed at or clicked into. `Ctrl` + mouse wheel over either does the same (see **Text Size**)
-- `Esc` — Close the New Session dialog, the New project dialog, or Settings
+- `Esc` — Close the New project dialog, Settings, or an open agent, folder or model chooser
 
 Sessions sidebar:
 - `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search or agent filter)

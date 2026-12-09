@@ -68,7 +68,7 @@ export interface UiPreferences {
   /** Whether the bottom status bar is shown; missing means shown. */
   statusBarVisible?: boolean;
   /**
-   * Pre-fill for the new-session dialog. Saved through its own command; omit it when
+   * What a new session starts with. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
    */
   newSessionDefaults?: NewSessionDefaults | null;
@@ -199,7 +199,12 @@ export interface PendingSessionRecord {
   createdAt: number;
   draft: string;
   pinned: boolean;
+  /** Absent when no level was chosen, which reads as the default level (`reasoningEffort.ts`). */
   reasoningEffort?: string;
+  /** The folder follows the agent's default folder (see `PendingSession.folderAuto`). */
+  folderAuto?: boolean;
+  /** The model was decided by the user (see `PendingSession.modelChosen`). */
+  modelChosen?: boolean;
 }
 
 /** Contents of the local session state file next to the config file. */
@@ -212,6 +217,11 @@ export interface LocalSessionState {
   leftoverCleanupAgents: string[];
   /** Sessions whose name is not final yet (see `sessionTitles.ts`), by session key. */
   titleRecords?: TitleRecords;
+  /**
+   * Reasoning effort chosen per gateway session, keyed by `<agentId>:<sessionId>`. Only
+   * levels other than the default are listed.
+   */
+  sessionEfforts: Record<string, string>;
 }
 
 /** What a gateway can do about session names (`GET /api/iris/titles`). */

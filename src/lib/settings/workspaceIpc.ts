@@ -103,7 +103,7 @@ export function removeProject(
 
 /**
  * Called with the complete new configuration after every hosts, agents or projects change, so
- * the rest of the app (sidebar, new-session dialog, header status pills) can follow at once.
+ * the rest of the app (sidebar, the chat's agent and folder controls, header status pills) can follow at once.
  */
 export async function listenConfigChanged(
   handler: (config: IrisConfig) => void,

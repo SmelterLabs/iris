@@ -18,6 +18,7 @@
   import { labelModelIds } from '../modelDisplay';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import { textScaleStyle } from '../textZoom';
+  import OfflineBanner from './OfflineBanner.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
   import SidebarSessionRow from './SidebarSessionRow.svelte';
   import SidebarViewMenu from './SidebarViewMenu.svelte';
@@ -62,7 +63,8 @@
     revealProject?: { key: string; seq: number } | null;
     /** A folder from the file manager is being dragged over the Projects section. */
     folderDropHover?: boolean;
-    onRefresh: () => void;
+    /** Reload hosts and sessions. A returned promise settles when the attempt is over. */
+    onRefresh: () => void | Promise<void>;
     onHostFilterChange: (hostId: string | null) => void;
     onDialsChange: (next: {
       groupBy: GroupByDial;
@@ -910,18 +912,7 @@
   </div>
 
   <!-- Non-blocking Unreachable Agent Banner -->
-  {#if errors.length > 0}
-    <div class="iris-tint-warn shrink-0 px-2.5 py-1 text-scaled-[11px]">
-      <div class="flex items-center justify-between gap-2">
-        <span class="truncate">
-          {errors.length} offline ({errors.map((e) => e.agentName).join(', ')})
-        </span>
-        <button type="button" class="shrink-0 underline hover:opacity-80" onclick={onRefresh}>
-          Retry
-        </button>
-      </div>
-    </div>
-  {/if}
+  <OfflineBanner {errors} onRetry={onRefresh} />
 
   <!-- The list is also where a folder dragged in from the file manager is dropped. -->
   <div class="relative flex min-h-0 flex-1 flex-col">
