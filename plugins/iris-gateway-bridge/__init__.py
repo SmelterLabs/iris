@@ -379,6 +379,13 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
     except Exception as exc:
         logger.warning("iris-gateway-bridge: credential pool routes unavailable: %s", exc)
     try:
+        # On-demand gateway restart route for local and remote hosts.
+        from . import gateway_control
+
+        gateway_control.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: gateway control routes unavailable: %s", exc)
+    try:
         # File uploads, project file search and the vision lookup for the Iris composer (see
         # attachments.py).
         from . import attachments

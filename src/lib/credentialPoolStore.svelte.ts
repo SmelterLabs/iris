@@ -3,7 +3,12 @@
  * Loads on demand for the chosen agent — never polls in the background.
  */
 import { replaceProviderInSnapshot } from './credentialPool';
-import { getCredentialPool, resetCredentialPool, setCredentialPriority } from './ipc';
+import {
+  getCredentialPool,
+  renameCredentialLabel,
+  resetCredentialPool,
+  setCredentialPriority,
+} from './ipc';
 import type { CredentialPoolSnapshot } from './types';
 
 function messageOf(err: unknown): string {
@@ -74,6 +79,26 @@ class CredentialPoolStore {
       const updated = await resetCredentialPool(agentId, providerId, credentialId ?? null);
       this.snapshot = replaceProviderInSnapshot(this.snapshot, updated);
       this.notice = `Cleared cooldown status for ${updated.name}.`;
+      return true;
+    } catch (err) {
+      this.error = messageOf(err);
+      return false;
+    } finally {
+      this.busyKey = null;
+    }
+  }
+
+  async renameLabel(providerId: string, credentialId: string, label: string): Promise<boolean> {
+    const agentId = this.agentId;
+    const cleaned = label.trim();
+    if (!agentId || !cleaned || this.busyKey) return false;
+    this.busyKey = `${providerId}:${credentialId}:label`;
+    this.error = null;
+    this.notice = null;
+    try {
+      const updated = await renameCredentialLabel(agentId, providerId, credentialId, cleaned);
+      this.snapshot = replaceProviderInSnapshot(this.snapshot, updated);
+      this.notice = `Renamed account to ${cleaned}.`;
       return true;
     } catch (err) {
       this.error = messageOf(err);

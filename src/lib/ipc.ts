@@ -305,6 +305,20 @@ export async function resetCredentialPool(
   });
 }
 
+export async function renameCredentialLabel(
+  agentId: string,
+  providerId: string,
+  credentialId: string,
+  label: string,
+): Promise<CredentialPoolProvider> {
+  return invoke<CredentialPoolProvider>('rename_credential_label', {
+    agentId,
+    providerId,
+    credentialId,
+    label,
+  });
+}
+
 export async function startRun(
   agentId: string,
   body: Record<string, unknown>,
@@ -412,6 +426,13 @@ export async function restartLocalGateway(): Promise<DeployActionResult> {
     return { action: 'noop', message: 'Gateway restart requires the native Iris desktop app.' };
   }
   return invoke<DeployActionResult>('restart_local_gateway');
+}
+
+export async function restartHostGateway(hostId: string): Promise<DeployActionResult> {
+  if (!isTauriRuntime()) {
+    return { action: 'noop', message: 'Gateway restart requires the native Iris desktop app.' };
+  }
+  return invoke<DeployActionResult>('restart_host_gateway', { hostId });
 }
 
 export async function dismissDeployError(): Promise<void> {

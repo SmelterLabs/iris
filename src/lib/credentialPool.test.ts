@@ -22,6 +22,7 @@ function makeProvider(
     credentials: Array.from({ length: count }, (_, i) => ({
       id: `${id}-${i + 1}`,
       label: i === 0 ? 'Primary' : `Backup ${i}`,
+      email: i === 0 ? 'user@example.com' : null,
       authType: 'oauth',
       priority: i,
       source: 'device_code',
@@ -54,7 +55,7 @@ describe('credentialPool helpers', () => {
     expect(multiAccount.map((p) => p.id)).toEqual(['openai-codex']);
     expect(singleAccount.map((p) => p.id)).toEqual(['nous']);
     expect(hasPoolWarnings(snap)).toBe(true);
-    expect(poolPillSummary(snap)).toEqual([{ provider: 'Codex', label: 'Primary' }]);
+    expect(poolPillSummary(snap)).toEqual([{ provider: 'Codex', label: 'user@example.com' }]);
   });
 
   it('replaces a single provider row immutably', () => {
