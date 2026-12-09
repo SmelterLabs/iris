@@ -615,6 +615,37 @@ export interface SwitchAccepted {
   operationId: string;
 }
 
+export interface ModelCooldown {
+  model: string;
+  remainingSeconds: number;
+}
+
+export interface CredentialPoolEntry {
+  id: string;
+  label: string;
+  authType: string;
+  priority: number;
+  source: string | null;
+  active: boolean;
+  status: 'ok' | 'exhausted' | 'dead';
+  statusText: string | null;
+  modelCooldowns: ModelCooldown[];
+}
+
+export interface CredentialPoolProvider {
+  id: string;
+  name: string;
+  strategy: string;
+  activeId: string | null;
+  credentials: CredentialPoolEntry[];
+}
+
+export interface CredentialPoolSnapshot {
+  bridgeAvailable: boolean;
+  available: boolean;
+  providers: CredentialPoolProvider[];
+}
+
 export type GatewayRestartStage = 'preparing' | 'stopping' | 'starting' | 'still_starting';
 
 export interface DeployStatus {

@@ -9,6 +9,7 @@
   } from '../../accountSwitcher';
   import { accountSwitcher as sw } from '../../accountSwitcherStore.svelte';
   import AccountSwitchPanel from '../../components/AccountSwitchPanel.svelte';
+  import CredentialPoolPanel from '../../components/CredentialPoolPanel.svelte';
   import {
     getAccountSwitcherConfig,
     getAppBootstrap,
@@ -16,7 +17,7 @@
     saveAccountSwitcherConfig,
     validateAccountSwitcherConfig,
   } from '../../ipc';
-  import type { AccountSwitcherConfig, HostConfig, SwitcherConfigIssue } from '../../types';
+  import type { AccountSwitcherConfig, AgentConfig, HostConfig, SwitcherConfigIssue } from '../../types';
   import SettingRow from '../SettingRow.svelte';
   import type { SettingsSectionProps } from '../types';
 
@@ -32,6 +33,8 @@
   let loaded = $state(false);
   let loadError = $state<string | null>(null);
   let hosts = $state<HostConfig[]>([]);
+  let agents = $state<AgentConfig[]>([]);
+  let poolAgentId = $state<string | null>(null);
   /** What is stored in the config file; null when no switcher has been configured. */
   let saved = $state<AccountSwitcherConfig | null>(null);
   let draft = $state<AccountSwitcherConfig>(emptySwitcherConfig());
@@ -54,6 +57,8 @@
     try {
       const [config, bootstrap] = await Promise.all([getAccountSwitcherConfig(), getAppBootstrap()]);
       hosts = bootstrap.config.hosts;
+      agents = bootstrap.config.agents;
+      if (!poolAgentId && agents.length > 0) poolAgentId = agents[0].id;
       saved = config;
       draft = config ? { ...config } : emptySwitcherConfig();
       if (config) issues = await validateAccountSwitcherConfig(config);
@@ -127,9 +132,25 @@
     <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
   {/if}
 
+  <div class="iris-card space-y-3 p-4">
+    <div>
+      <h3 class="text-xs font-semibold iris-ink">Hermes native credential pools</h3>
+      <p class="mt-0.5 text-[11px] leading-relaxed iris-dim">
+        Switch active accounts live across any configured host and profile with no gateway restart,
+        or clear rate-limit cooldowns. Requires <code class="iris-ink">iris-gateway-bridge</code>
+        v0.5.0+ on the target host.
+      </p>
+    </div>
+    <CredentialPoolPanel
+      {agents}
+      selectedAgentId={poolAgentId}
+      onSelectAgent={(id) => (poolAgentId = id)}
+    />
+  </div>
+
   <SettingRow
-    label="Account switcher"
-    description="Optional. Connects Iris to an account switcher installed on this computer, so you can change which Claude and Codex account the local Hermes gateway uses. When it is on, the active accounts also appear as a pill in the header."
+    label="Legacy local account switcher"
+    description="Optional. Connects Iris to a standalone local account switcher script installed on this computer. Prefer Hermes native credential pools above once your accounts are pooled."
   >
     <button
       type="button"

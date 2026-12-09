@@ -381,7 +381,7 @@ Model picker:
 
 ## Account Switcher & Crons
 
-- **Account Switcher pill (Header):** When the account switcher is turned on (see **Settings: Accounts** below), Iris displays the active Claude and Codex accounts in the top bar. Click the pill to run a live preflight check, pick target accounts, and switch—Iris stays open through any gateway restart and reconnects automatically when `/health` returns `200`.
+- **Accounts & Credential Pools pill (Header):** Click the **Accounts** pill in the top bar to inspect Hermes's native multi-login credential pools on any configured host or profile (requires `iris-gateway-bridge` v0.5.0+), promote any pooled account to active immediately with **Make active** (no gateway restart), or clear rate-limit cooldowns with **Reset**. If you also have a legacy local account switcher configured under **Settings: Accounts**, it remains available in the same dialog.
 - **Crons tab:** Click **Crons** in the top bar (`Ctrl+2`) to view, search, and filter scheduled jobs across all connected hosts and agents, or create, edit, pause, resume, delete, and **Run Now** from one screen. Deleting a job asks first, naming the job and its agent; a deleted job cannot be restored.
 - **Background Approval Alerts:** When an unselected session (or unfocused window) pauses for tool approval, Iris flags the window title and raises a native desktop notification so you can jump straight to the approval card.
 - **Deploy / Reload Banner:** When running from a local Iris checkout, a top banner appears automatically whenever Iris (UI or Rust backend) has newer commits or a newly compiled binary on disk, or when the `iris-gateway-bridge` plugin or local Hermes gateway needs a restart. Click **Reload UI**, **Rebuild & Restart**, or **Sync & Restart Gateway** directly from the banner (with an inline safeguard whenever agent runs are active).
@@ -424,7 +424,8 @@ If a host is offline or rejects its gateway key, its card shows the error and a 
 
 Open **Settings** and choose **Accounts**.
 
-The account switcher is optional. It connects Iris to an account switcher installed on the same computer as Iris, which changes the Claude and Codex account the local Hermes gateway uses.
+- **Hermes native credential pools:** Choose any configured agent to view its pooled provider logins, switch which account is active (**Make active**, priority 0, live with no gateway restart), or reset rate-limit cooldowns. Add multiple logins on a host with `hermes auth add <provider>`.
+- **Legacy local account switcher:** Optional. Connects Iris to a standalone local account switcher script on the same computer as Iris. Once your accounts are managed through Hermes's native credential pools above, you can turn the legacy switcher off.
 
 - **Account switcher: On / Off.** Off hides the accounts from the header pill and stops Iris from calling the switcher.
 - **Where the switcher is.** Three fields, each checked and saved when you leave it:

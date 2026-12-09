@@ -74,6 +74,7 @@ C:\Dev\Iris\
 │       ├── attachment_commands.rs  # Tauri commands for attachments and `send_turn`
 │       ├── project_files.rs        # Project file search (local walk, remote plugin client)
 │       ├── config.rs               # User config schema (hosts, agents, projects)
+│       ├── credential_pool.rs      # Native Hermes credential-pool listing, priority & reset (bridge client)
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── folders.rs              # Folder checks, remote folder listing client, remembered start folder
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
@@ -94,6 +95,7 @@ C:\Dev\Iris\
         ├── session_metrics.py      # Per-session context, token and prompt-cache figures
         ├── folders.py              # Folder listing route for the in-app folder browser
         ├── attachments.py          # File upload, project file search and model vision routes
+        ├── credential_pool.py      # Native Hermes credential-pool listing, priority & cooldown reset
         ├── README.md
         └── tests/
 ```
@@ -123,6 +125,7 @@ Endpoints Iris consumes:
 | Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
 | Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8d) |
 | Attachment uploads (optional plugin) | `GET /api/iris/attachments/capabilities`, `PUT /api/iris/attachments/uploads?name=`, `DELETE /api/iris/attachments/uploads?path=` | Served by `iris-gateway-bridge`; receives a file for an agent on another computer as a streamed request body. A gateway without it answers 404; pictures and small text files still travel inside the message (§8f) |
+| Native credential pools (optional plugin) | `GET /api/iris/credential-pool`, `POST /api/iris/credential-pool/{id}/priority`, `POST /api/iris/credential-pool/{id}/reset` | Served by `iris-gateway-bridge` (v0.5.0+); lists pooled logins per profile (allow-list metadata only, zero secrets), promotes a credential to priority 0 live without restarting the gateway, and clears cooldowns. A gateway without it answers 404 |
 | Project file search (optional plugin) | `GET /api/iris/fs/files?root=&q=&limit=&hidden=` | Served by `iris-gateway-bridge`; names and sizes of files and folders below a project folder on another computer, for the project file picker and `@` references |
 | Model vision (optional plugin) | `GET /api/iris/models/vision?provider=&model=` | Served by `iris-gateway-bridge`; `supports_vision` is `true`, `false` or `null` (unknown) |
 | Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
