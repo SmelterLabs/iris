@@ -1,0 +1,617 @@
+// @vitest-environment jsdom
+/**
+ * Browser sandboxes, mounted for real over an invented list: the guided setup of the empty
+ * Browser tab, the frame's lifecycle (no frame before a passed test, Disconnect, leaving the
+ * tab), the screens shown instead of a blank frame, and Settings → Sandboxes (add, edit,
+ * rename, remove, test).
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RightRailTabProps } from '../rightRailTabs';
+import type { SandboxConfig, SandboxInput, SandboxProbeResult } from '../sandboxes';
+import SandboxesSection from '../settings/SandboxesSection.svelte';
+import ConfirmDialogHost from './ConfirmDialogHost.svelte';
+import SandboxBrowserTab, { _resetSandboxTabMemoryForTest } from './SandboxBrowserTab.svelte';
+
+const ipc = vi.hoisted(() => ({
+  listSandboxes: vi.fn(),
+  createSandbox: vi.fn(),
+  updateSandbox: vi.fn(),
+  renameSandbox: vi.fn(),
+  removeSandbox: vi.fn(),
+  testSandboxConnection: vi.fn(),
+  openSandboxWindow: vi.fn(),
+  openSandboxExternally: vi.fn(),
+  listenSandboxesChanged: vi.fn(),
+}));
+vi.mock('../sandboxesIpc', () => ipc);
+
+const MAIN: SandboxConfig = {
+  id: 'sandbox-main',
+  name: 'Workstation Sandbox',
+  url: 'https://sandbox.example.com/',
+  description: 'Persistent browser with saved logins',
+  displayMode: 'embedded',
+};
+const SECOND: SandboxConfig = {
+  id: 'sandbox-second',
+  name: 'Second Sandbox',
+  url: 'https://second.example.com/',
+  description: null,
+  displayMode: 'embedded',
+};
+
+function probe(url: string, overrides: Partial<SandboxProbeResult> = {}): SandboxProbeResult {
+  return {
+    outcome: 'reachable',
+    message: 'The sandbox answered. It does not restrict where it is shown, so Iris will show it inside the rail.',
+    displayMode: 'embedded',
+    reason: 'no_restriction',
+    httpStatus: 200,
+    latencyMs: 12,
+    url: new URL(url).toString(),
+    ...overrides,
+  };
+}
+
+const BLOCKED: Partial<SandboxProbeResult> = {
+  displayMode: 'window',
+  reason: 'x_frame_options_deny',
+  message:
+    'The sandbox answered. It sends the header X-Frame-Options: DENY, which forbids showing it inside another app, so Iris will open it in its own window.',
+};
+const DOWN: Partial<SandboxProbeResult> = {
+  outcome: 'unreachable',
+  displayMode: null,
+  reason: null,
+  httpStatus: null,
+  latencyMs: null,
+  message: 'Could not connect. Check the address and port, and that the sandbox is running.',
+};
+
+/** The list behind the mocked commands, as the config file would hold it. */
+let store: SandboxConfig[] = [];
+/** What the next connection tests answer, by address; anything else is reachable. */
+let answers: Record<string, Partial<SandboxProbeResult>> = {};
+const mounted: Array<Record<string, unknown>> = [];
+
+function slug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+beforeEach(() => {
+  store = [];
+  answers = {};
+  _resetSandboxTabMemoryForTest();
+  for (const fn of Object.values(ipc)) fn.mockReset();
+  ipc.listSandboxes.mockImplementation(async () => [...store]);
+  ipc.listenSandboxesChanged.mockImplementation(async () => () => {});
+  ipc.createSandbox.mockImplementation(async (input: SandboxInput) => {
+    store = [
+      ...store,
+      {
+        id: slug(input.name),
+        name: input.name,
+        url: new URL(input.url).toString(),
+        description: input.description,
+        displayMode: input.displayMode ?? 'embedded',
+      },
+    ];
+    return [...store];
+  });
+  ipc.updateSandbox.mockImplementation(async (id: string, input: SandboxInput) => {
+    store = store.map((s) =>
+      s.id === id
+        ? {
+            ...s,
+            name: input.name,
+            url: new URL(input.url).toString(),
+            description: input.description,
+            displayMode: input.displayMode ?? s.displayMode,
+          }
+        : s,
+    );
+    return [...store];
+  });
+  ipc.renameSandbox.mockImplementation(async (id: string, name: string) => {
+    store = store.map((s) => (s.id === id ? { ...s, name } : s));
+    return [...store];
+  });
+  ipc.removeSandbox.mockImplementation(async (id: string) => {
+    store = store.filter((s) => s.id !== id);
+    return [...store];
+  });
+  ipc.testSandboxConnection.mockImplementation(async (url: string) => {
+    const normalized = new URL(url).toString();
+    return probe(normalized, answers[normalized] ?? {});
+  });
+  ipc.openSandboxWindow.mockResolvedValue(undefined);
+  ipc.openSandboxExternally.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  for (const component of mounted.splice(0)) unmount(component);
+  document.body.innerHTML = '';
+});
+
+async function settle() {
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+  }
+}
+
+async function renderTab(initial: Partial<RightRailTabProps> = {}) {
+  const calls = { settings: [] as string[], wide: 0 };
+  const props = $state<RightRailTabProps>({
+    active: true,
+    context: { session: null, openSettings: (id) => calls.settings.push(id) },
+    rail: { wide: false, toggleWide: () => (calls.wide += 1) },
+    ...initial,
+  });
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  mounted.push(mount(SandboxBrowserTab, { target, props }));
+  await settle();
+  return { props, calls };
+}
+
+async function renderSection() {
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  mounted.push(mount(SandboxesSection, { target }));
+  mounted.push(mount(ConfirmDialogHost, { target: document.body }));
+  await settle();
+}
+
+const q = <T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document) =>
+  root.querySelector<T>(selector);
+const text = (el: Element | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+const view = () => q('[data-sandbox-view]')?.getAttribute('data-sandbox-view') ?? null;
+const frame = () => q<HTMLIFrameElement>('iframe[data-sandbox-frame]');
+const action = (key: string) => q<HTMLButtonElement>(`[data-sandbox-action="${key}"]`);
+
+function buttonByText(label: string, root: ParentNode = document): HTMLButtonElement {
+  const found = [...root.querySelectorAll<HTMLButtonElement>('button')].find(
+    (button) => text(button) === label,
+  );
+  if (!found) throw new Error(`No button labelled "${label}"`);
+  return found;
+}
+
+function type(input: HTMLInputElement | null, value: string) {
+  if (!input) throw new Error('No such field');
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+}
+
+const field = (prefix: string, name: string) => q<HTMLInputElement>(`#${prefix}-${name}`);
+
+describe('Browser tab with no sandbox configured', () => {
+  it('shows the three-step guided setup and loads no frame', async () => {
+    await renderTab();
+    expect(view()).toBe('setup');
+    expect(frame()).toBeNull();
+    expect(document.querySelectorAll('[data-setup-step]')).toHaveLength(3);
+
+    // Step 1: two plain sentences on why.
+    const intro = text(q('[data-setup-intro]'));
+    expect(intro.split(/(?<=\.)\s+/)).toHaveLength(2);
+    expect(intro).toContain('logins, cookies');
+
+    // Step 2: the four cards and the collapsed Docker example.
+    expect([...document.querySelectorAll('[data-sandbox-template]')].map((c) => text(c.firstElementChild))).toEqual([
+      'Self-hosted VPS / noVNC',
+      'Kasm Workspaces',
+      'Local Docker Browser',
+      'Custom URL',
+    ]);
+    const docker = q<HTMLDetailsElement>('details[data-sandbox-docker]')!;
+    expect(docker.open).toBe(false);
+    expect(text(q('summary', docker))).toBe("Don't have one yet?");
+    expect(text(q('[data-sandbox-docker-command]'))).toMatch(/^docker run -d /);
+
+    // Step 3 waits for a starting point.
+    expect(q('[data-sandbox-form]')).toBeNull();
+    expect(q('[data-setup-waiting]')).not.toBeNull();
+    expect(ipc.testSandboxConnection).not.toHaveBeenCalled();
+  });
+
+  it('fills the form from a card, tests the address, saves and then shows the sandbox', async () => {
+    await renderTab();
+    q('[data-sandbox-template="local-docker"]')!.click();
+    flushSync();
+    expect(q('[data-sandbox-template="local-docker"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(field('rail-sandbox', 'name')!.value).toBe('Local Docker Browser');
+    expect(field('rail-sandbox', 'url')!.value).toBe('http://localhost:6901');
+
+    // Another card replaces what the first one filled in.
+    q('[data-sandbox-template="kasm"]')!.click();
+    flushSync();
+    expect(field('rail-sandbox', 'url')!.value).toBe('https://kasm.example.com/');
+    type(field('rail-sandbox', 'url'), 'https://sandbox.example.com/');
+    type(field('rail-sandbox', 'name'), 'Workstation Sandbox');
+
+    q('[data-sandbox-test]')!.click();
+    await settle();
+    expect(ipc.testSandboxConnection).toHaveBeenCalledWith('https://sandbox.example.com/');
+    const result = q('[data-sandbox-test-result]')!;
+    expect(result.getAttribute('data-sandbox-test-result')).toBe('reachable');
+    expect(text(result)).toContain('inside the rail');
+    expect(ipc.createSandbox).not.toHaveBeenCalled();
+
+    q('[data-sandbox-save]')!.click();
+    await settle();
+    expect(ipc.createSandbox).toHaveBeenCalledWith({
+      name: 'Workstation Sandbox',
+      url: 'https://sandbox.example.com/',
+      description: 'Kasm browser workspace',
+      displayMode: 'embedded',
+    });
+    // The setup is gone and the saved sandbox is on screen, tested again before its frame.
+    expect(q('[data-sandbox-setup]')).toBeNull();
+    expect(view()).toBe('frame');
+    expect(frame()!.getAttribute('src')).toBe('https://sandbox.example.com/');
+  });
+
+  it('saves a sandbox that refuses framing as "own window" and says why', async () => {
+    answers['https://sandbox.example.com/'] = BLOCKED;
+    await renderTab();
+    q('[data-sandbox-template="vps-novnc"]')!.click();
+    flushSync();
+    type(field('rail-sandbox', 'url'), 'https://sandbox.example.com/');
+
+    // Saving without pressing Test runs the test first.
+    q('[data-sandbox-save]')!.click();
+    await settle();
+    expect(ipc.testSandboxConnection).toHaveBeenCalledWith('https://sandbox.example.com/');
+    expect(ipc.testSandboxConnection.mock.invocationCallOrder[0]).toBeLessThan(
+      ipc.createSandbox.mock.invocationCallOrder[0],
+    );
+    expect(ipc.createSandbox).toHaveBeenCalledWith(
+      expect.objectContaining({ url: 'https://sandbox.example.com/', displayMode: 'window' }),
+    );
+    expect(view()).toBe('window');
+    expect(frame()).toBeNull();
+    expect(q('[data-sandbox-open-window]')).not.toBeNull();
+  });
+
+  it('does not save an unreachable or invalid address without being told to', async () => {
+    answers['https://sandbox.example.com/'] = DOWN;
+    await renderTab();
+    q('[data-sandbox-template="custom"]')!.click();
+    flushSync();
+    type(field('rail-sandbox', 'name'), 'Workstation Sandbox');
+
+    // The custom card starts with the scheme only.
+    q('[data-sandbox-save]')!.click();
+    await settle();
+    expect(text(q('#rail-sandbox-url-error'))).toContain('http:// or https://');
+    type(field('rail-sandbox', 'url'), 'javascript:void(0)');
+    q('[data-sandbox-save]')!.click();
+    await settle();
+    expect(q('#rail-sandbox-url-error')).not.toBeNull();
+    expect(ipc.testSandboxConnection).not.toHaveBeenCalled();
+    expect(ipc.createSandbox).not.toHaveBeenCalled();
+
+    type(field('rail-sandbox', 'url'), 'https://sandbox.example.com/');
+    q('[data-sandbox-save]')!.click();
+    await settle();
+    expect(q('[data-sandbox-test-result]')!.getAttribute('data-sandbox-test-result')).toBe('unreachable');
+    expect(ipc.createSandbox).not.toHaveBeenCalled();
+    expect(text(q('[data-sandbox-save]'))).toBe('Save anyway');
+
+    q('[data-sandbox-save]')!.click();
+    await settle();
+    expect(ipc.createSandbox).toHaveBeenCalledTimes(1);
+    // Saved, and the tab says it is not answering instead of showing a blank frame.
+    expect(view()).toBe('unreachable');
+    expect(frame()).toBeNull();
+  });
+});
+
+describe('Browser tab with a sandbox', () => {
+  it('tests the address before it mounts the frame', async () => {
+    store = [MAIN];
+    let release: (result: SandboxProbeResult) => void = () => {};
+    ipc.testSandboxConnection.mockImplementationOnce(
+      () => new Promise<SandboxProbeResult>((resolve) => (release = resolve)),
+    );
+    await renderTab();
+    expect(view()).toBe('checking');
+    expect(frame()).toBeNull();
+    expect(q('[data-sandbox-reachability]')!.getAttribute('data-sandbox-reachability')).toBe('checking');
+
+    release(probe(MAIN.url));
+    await settle();
+    expect(view()).toBe('frame');
+    const iframe = frame()!;
+    expect(iframe.getAttribute('src')).toBe('https://sandbox.example.com/');
+    // The framed page cannot navigate the Iris window away.
+    expect(iframe.getAttribute('sandbox')).not.toContain('allow-top-navigation');
+    expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(q('[data-sandbox-reachability]')!.getAttribute('data-sandbox-reachability')).toBe('reachable');
+    // One sandbox: its name, no selector.
+    expect(q('[data-sandbox-selector]')).toBeNull();
+  });
+
+  it('explains instead of framing when the sandbox is down, and retries', async () => {
+    store = [MAIN];
+    answers[MAIN.url] = DOWN;
+    await renderTab();
+    expect(view()).toBe('unreachable');
+    expect(frame()).toBeNull();
+    expect(text(q('[data-sandbox-view]'))).toContain('Could not connect');
+
+    answers = {};
+    q('[data-sandbox-retry]')!.click();
+    await settle();
+    expect(view()).toBe('frame');
+  });
+
+  it('explains instead of framing when the sandbox now refuses to be framed', async () => {
+    store = [MAIN];
+    answers[MAIN.url] = BLOCKED;
+    await renderTab();
+    expect(view()).toBe('blocked');
+    expect(frame()).toBeNull();
+    expect(text(q('[data-sandbox-view]'))).toContain('X-Frame-Options: DENY');
+
+    q('[data-sandbox-open-window]')!.click();
+    await settle();
+    expect(ipc.openSandboxWindow).toHaveBeenCalledWith(expect.objectContaining({ id: MAIN.id }));
+
+    buttonByText('Always use its own window').click();
+    await settle();
+    expect(ipc.updateSandbox).toHaveBeenCalledWith(MAIN.id, expect.objectContaining({ displayMode: 'window' }));
+    expect(view()).toBe('window');
+  });
+
+  it('never frames a saved address that is not http or https', async () => {
+    store = [{ ...MAIN, url: 'javascript:void(0)' }];
+    await renderTab();
+    expect(view()).toBe('invalid');
+    expect(frame()).toBeNull();
+    expect(ipc.testSandboxConnection).not.toHaveBeenCalled();
+    expect(action('window')!.disabled).toBe(true);
+    expect(action('external')!.disabled).toBe(true);
+  });
+
+  it('Disconnect unmounts the frame and Connect brings it back', async () => {
+    store = [MAIN];
+    await renderTab();
+    expect(frame()).not.toBeNull();
+
+    action('disconnect')!.click();
+    flushSync();
+    expect(frame()).toBeNull();
+    expect(view()).toBe('disconnected');
+    expect(action('reload')!.disabled).toBe(true);
+
+    q('[data-sandbox-connect]')!.click();
+    await settle();
+    expect(view()).toBe('frame');
+  });
+
+  it('keeps the frame while another tab is shown, unless told to disconnect', async () => {
+    store = [MAIN];
+    const { props } = await renderTab();
+    const first = frame();
+    expect(first).not.toBeNull();
+
+    props.active = false;
+    await settle();
+    expect(frame()).toBe(first);
+    props.active = true;
+    await settle();
+    expect(frame()).toBe(first);
+
+    const keep = q<HTMLInputElement>('[data-sandbox-keep-alive]')!;
+    expect(keep.checked).toBe(true);
+    keep.click();
+    flushSync();
+    props.active = false;
+    await settle();
+    expect(frame()).toBeNull();
+
+    // Coming back reconnects what leaving disconnected.
+    props.active = true;
+    await settle();
+    expect(view()).toBe('frame');
+  });
+
+  it('Reload loads the frame again, and the other buttons act on the sandbox', async () => {
+    store = [MAIN];
+    const { calls } = await renderTab();
+    const first = frame();
+
+    action('reload')!.click();
+    await settle();
+    expect(frame()).not.toBeNull();
+    expect(frame()).not.toBe(first);
+
+    action('wide')!.click();
+    expect(calls.wide).toBe(1);
+    action('window')!.click();
+    action('external')!.click();
+    await settle();
+    expect(ipc.openSandboxWindow).toHaveBeenCalledWith(expect.objectContaining({ id: MAIN.id }));
+    expect(ipc.openSandboxExternally).toHaveBeenCalledWith(expect.objectContaining({ id: MAIN.id }));
+    action('settings')!.click();
+    expect(calls.settings).toEqual(['sandboxes']);
+  });
+
+  it('has no width button while the rail covers the window', async () => {
+    store = [MAIN];
+    await renderTab({ rail: null });
+    expect(action('wide')).toBeNull();
+    expect(action('reload')).not.toBeNull();
+  });
+
+  it('offers a selector for several sandboxes and switches between them', async () => {
+    store = [MAIN, SECOND];
+    await renderTab();
+    const selector = q<HTMLSelectElement>('[data-sandbox-selector]')!;
+    expect([...selector.options].map((o) => o.textContent)).toEqual(['Workstation Sandbox', 'Second Sandbox']);
+    expect(frame()!.getAttribute('src')).toBe(MAIN.url);
+
+    selector.value = SECOND.id;
+    selector.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(ipc.testSandboxConnection).toHaveBeenLastCalledWith(SECOND.url);
+    expect(frame()!.getAttribute('src')).toBe(SECOND.url);
+  });
+
+  it('shows an action that failed', async () => {
+    store = [MAIN];
+    ipc.openSandboxWindow.mockRejectedValueOnce({ message: 'The sandbox window could not be opened.', fields: [] });
+    await renderTab();
+    action('window')!.click();
+    await settle();
+    expect(text(q('[role="alert"]'))).toBe('The sandbox window could not be opened.');
+  });
+});
+
+describe('Settings → Sandboxes', () => {
+  const row = (id: string) => q(`[data-sandbox-row="${id}"]`)!;
+
+  it('shows the guided setup while nothing is configured, and adds a sandbox through it', async () => {
+    await renderSection();
+    expect(q('[data-sandbox-setup]')).not.toBeNull();
+    expect(q('[data-sandbox-add]')).toBeNull();
+
+    q('[data-sandbox-template="local-docker"]')!.click();
+    flushSync();
+    q('[data-sandbox-save]')!.click();
+    await settle();
+    expect(ipc.testSandboxConnection).toHaveBeenCalledWith('http://localhost:6901');
+    expect(ipc.createSandbox).toHaveBeenCalledWith({
+      name: 'Local Docker Browser',
+      url: 'http://localhost:6901',
+      description: 'Browser in Docker on this computer',
+      displayMode: 'embedded',
+    });
+    expect(q('[data-sandbox-setup]')).toBeNull();
+    expect(text(q('[data-sandbox-name]', row('local-docker-browser')))).toBe('Local Docker Browser');
+    expect(q('[data-sandbox-add]')).not.toBeNull();
+  });
+
+  it('adds another sandbox from the button, and Cancel closes the setup', async () => {
+    store = [MAIN];
+    await renderSection();
+    expect(q('[data-sandbox-setup]')).toBeNull();
+    q('[data-sandbox-add]')!.click();
+    flushSync();
+    expect(q('[data-sandbox-setup]')).not.toBeNull();
+    buttonByText('Cancel').click();
+    flushSync();
+    expect(q('[data-sandbox-setup]')).toBeNull();
+  });
+
+  it('edits a sandbox after testing its new address', async () => {
+    store = [MAIN];
+    answers['https://sandbox.example.com/desk/'] = BLOCKED;
+    await renderSection();
+    q('[data-sandbox-edit]', row(MAIN.id))!.click();
+    flushSync();
+    const prefix = `settings-sandbox-${MAIN.id}`;
+    expect(field(prefix, 'name')!.value).toBe('Workstation Sandbox');
+    type(field(prefix, 'url'), 'https://sandbox.example.com/desk/');
+    type(field(prefix, 'description'), '');
+
+    q('[data-sandbox-save]', row(MAIN.id))!.click();
+    await settle();
+    expect(ipc.updateSandbox).toHaveBeenCalledWith(MAIN.id, {
+      name: 'Workstation Sandbox',
+      url: 'https://sandbox.example.com/desk/',
+      description: null,
+      displayMode: 'window',
+    });
+    expect(q('[data-sandbox-form]')).toBeNull();
+    expect(text(row(MAIN.id))).toContain('https://sandbox.example.com/desk/');
+    expect(q('[data-sandbox-mode]', row(MAIN.id))!.getAttribute('data-sandbox-mode')).toBe('window');
+    // The reason of the test the save followed stays on the row.
+    expect(text(q('[data-sandbox-test-result]', row(MAIN.id)))).toContain('X-Frame-Options: DENY');
+  });
+
+  it('shows what Rust refuses next to its field', async () => {
+    store = [MAIN];
+    ipc.updateSandbox.mockRejectedValueOnce({
+      message: 'Another sandbox already uses this name.',
+      fields: [{ field: 'name', message: 'Another sandbox already uses this name.' }],
+    });
+    await renderSection();
+    q('[data-sandbox-edit]', row(MAIN.id))!.click();
+    flushSync();
+    q('[data-sandbox-save]', row(MAIN.id))!.click();
+    await settle();
+    expect(text(q(`#settings-sandbox-${MAIN.id}-name-error`))).toBe('Another sandbox already uses this name.');
+    expect(q('[data-sandbox-form]')).not.toBeNull();
+  });
+
+  it('renames a sandbox, refusing an empty or taken name', async () => {
+    store = [MAIN, SECOND];
+    await renderSection();
+    q('[data-sandbox-rename]', row(MAIN.id))!.click();
+    flushSync();
+    const input = q<HTMLInputElement>(`#sandbox-rename-${MAIN.id}`)!;
+    expect(input.value).toBe('Workstation Sandbox');
+
+    type(input, 'second sandbox');
+    buttonByText('Save name').click();
+    await settle();
+    expect(text(q(`#sandbox-rename-${MAIN.id}-error`))).toBe('Another sandbox already uses this name.');
+    expect(ipc.renameSandbox).not.toHaveBeenCalled();
+
+    type(input, '  Main desk ');
+    buttonByText('Save name').click();
+    await settle();
+    expect(ipc.renameSandbox).toHaveBeenCalledWith(MAIN.id, 'Main desk');
+    expect(text(q('[data-sandbox-name]', row(MAIN.id)))).toBe('Main desk');
+    expect(q(`#sandbox-rename-${MAIN.id}`)).toBeNull();
+  });
+
+  it('removes a sandbox only after the confirmation', async () => {
+    store = [MAIN, SECOND];
+    await renderSection();
+    q('[data-sandbox-remove]', row(MAIN.id))!.click();
+    await settle();
+    const dialog = q('[role="alertdialog"]')!;
+    expect(text(dialog)).toContain('Remove sandbox?');
+    expect(text(dialog)).toContain('Workstation Sandbox');
+    buttonByText('Cancel', dialog).click();
+    await settle();
+    expect(ipc.removeSandbox).not.toHaveBeenCalled();
+    expect(row(MAIN.id)).not.toBeNull();
+
+    q('[data-sandbox-remove]', row(MAIN.id))!.click();
+    await settle();
+    buttonByText('Remove', q('[role="alertdialog"]')!).click();
+    await settle();
+    expect(ipc.removeSandbox).toHaveBeenCalledWith(MAIN.id);
+    expect(q(`[data-sandbox-row="${MAIN.id}"]`)).toBeNull();
+    expect(q(`[data-sandbox-row="${SECOND.id}"]`)).not.toBeNull();
+  });
+
+  it('tests a saved sandbox, stores the display it works out and says so', async () => {
+    store = [MAIN];
+    answers[MAIN.url] = BLOCKED;
+    await renderSection();
+    q('[data-sandbox-row-test]', row(MAIN.id))!.click();
+    await settle();
+    expect(ipc.updateSandbox).toHaveBeenCalledWith(MAIN.id, expect.objectContaining({ displayMode: 'window' }));
+    const result = q('[data-sandbox-test-result]', row(MAIN.id))!;
+    expect(text(result)).toContain('X-Frame-Options: DENY');
+    expect(q('[data-sandbox-mode-changed]', result)!.getAttribute('data-sandbox-mode-changed')).toBe('window');
+    expect(q('[data-sandbox-mode]', row(MAIN.id))!.getAttribute('data-sandbox-mode')).toBe('window');
+
+    // Unreachable: the result is shown and nothing is changed.
+    ipc.updateSandbox.mockClear();
+    answers[MAIN.url] = DOWN;
+    q('[data-sandbox-row-test]', row(MAIN.id))!.click();
+    await settle();
+    expect(q('[data-sandbox-test-result]', row(MAIN.id))!.getAttribute('data-sandbox-test-result')).toBe('unreachable');
+    expect(ipc.updateSandbox).not.toHaveBeenCalled();
+  });
+});

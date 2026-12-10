@@ -5,7 +5,7 @@
 //! streaming. All gateway bearer tokens remain strictly inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
-use crate::{account_pool, agent_models, folders, provider_auth, session_metrics, session_seen, session_titles, switcher_settings, workspace_settings, AppState, IrisState};
+use crate::{account_pool, agent_models, folders, provider_auth, sandboxes, session_metrics, session_seen, session_titles, switcher_settings, workspace_settings, AppState, IrisState};
 use axum::extract::{Path as AxumPath, State as AxumState};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -615,6 +615,30 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             req_arg(&args, "projectId")?,
             opt_arg(&args, "reassignTo")?,
         )),
+        "sandboxes_list" => map_settings(sandboxes::sandboxes_list(state)),
+        "sandboxes_create" => {
+            map_settings(sandboxes::sandboxes_create(state, req_arg(&args, "input")?))
+        }
+        "sandboxes_update" => map_settings(sandboxes::sandboxes_update(
+            state,
+            req_arg(&args, "sandboxId")?,
+            req_arg(&args, "input")?,
+        )),
+        "sandboxes_rename" => map_settings(sandboxes::sandboxes_rename(
+            state,
+            req_arg(&args, "sandboxId")?,
+            req_arg(&args, "name")?,
+        )),
+        "sandboxes_remove" => {
+            map_settings(sandboxes::sandboxes_remove(state, req_arg(&args, "sandboxId")?))
+        }
+        "sandboxes_test_connection" => map_settings(
+            sandboxes::sandboxes_test_connection(
+                req_arg(&args, "url")?,
+                opt_arg(&args, "embedderOrigin")?,
+            )
+            .await,
+        ),
         "inspect_folder" => map_cmd(
             folders::inspect_folder(
                 state,

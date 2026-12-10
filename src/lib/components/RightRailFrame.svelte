@@ -310,7 +310,16 @@
             class="min-h-0 min-w-0 flex-1 flex-col {selected ? 'flex' : 'hidden'}"
           >
             {#if Body}
-              <Body active={selected} {context} />
+              <Body
+                active={selected}
+                {context}
+                rail={overlay
+                  ? null
+                  : {
+                      wide: nextPreset === 'normal',
+                      toggleWide: () => commit(rightRailPresetWidth(nextPreset, viewportWidth)),
+                    }}
+              />
             {:else}
               <div
                 class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"

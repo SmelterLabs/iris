@@ -72,6 +72,43 @@ pub struct ProjectConfig {
     pub default_agent_id: Option<String>,
 }
 
+/// Where a browser sandbox is shown: inside the right rail, or in a window of its own.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SandboxDisplayMode {
+    #[default]
+    Embedded,
+    Window,
+}
+
+impl<'de> Deserialize<'de> for SandboxDisplayMode {
+    /// Any value other than `window` reads as `embedded`, so a hand-edited or newer file
+    /// never fails the whole config load over this one field.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(deserializer)?;
+        Ok(match raw.as_str().map(str::trim) {
+            Some(mode) if mode.eq_ignore_ascii_case("window") => Self::Window,
+            _ => Self::Embedded,
+        })
+    }
+}
+
+/// A remote browser the user runs themselves (noVNC, Kasm, a browser in Docker, ...) and
+/// opens in the Browser tab of the right rail. Holds no credentials: signing in happens
+/// inside the sandbox.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxConfig {
+    pub id: String,
+    pub name: String,
+    /// An `http://` or `https://` address (see `sandboxes::validate_sandbox_url`).
+    pub url: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub display_mode: SandboxDisplayMode,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FavoriteModel {
@@ -410,6 +447,9 @@ pub struct IrisConfig {
     pub hosts: Vec<HostConfig>,
     pub agents: Vec<AgentConfig>,
     pub projects: Vec<ProjectConfig>,
+    /// Browser sandboxes of the right rail's Browser tab. Missing in older config files.
+    #[serde(default)]
+    pub sandboxes: Vec<SandboxConfig>,
     #[serde(default)]
     pub ui: UiPreferences,
     #[serde(default)]
@@ -440,6 +480,7 @@ impl Default for IrisConfig {
                 default_project: None,
             }],
             projects: Vec::new(),
+            sandboxes: Vec::new(),
             ui: UiPreferences::default(),
             account_switcher: None,
             agent_settings: AgentSettings::default(),
@@ -493,7 +534,7 @@ impl IrisConfig {
 /// by a newer version).
 ///
 /// Only the fixed-shape parts of the file are merged: the top level, `ui`, `accountSwitcher`,
-/// and the entries of `hosts`, `agents` and `projects` (matched by `id`). Values inside those are
+/// and the entries of `hosts`, `agents`, `projects` and `sandboxes` (matched by `id`). Values inside those are
 /// never merged, so a field that holds a free-form map can still have keys removed. Every field
 /// Iris knows is always serialized, so a key missing from `next` is an unknown one.
 fn keep_unknown_fields(next: &mut Value, existing: &Value) {
@@ -513,7 +554,7 @@ fn keep_unknown_fields(next: &mut Value, existing: &Value) {
             copy_missing_keys(new, old);
         }
     }
-    for list in ["hosts", "agents", "projects"] {
+    for list in ["hosts", "agents", "projects", "sandboxes"] {
         let (Some(Value::Array(items)), Some(Value::Array(old_items))) =
             (next.get_mut(list), existing.get(list))
         else {
@@ -1351,6 +1392,67 @@ mod tests {
         assert!(at("hosts") < at("agents"));
         assert!(at("ui") < at("futureSection"));
         assert!(at("baseUrl") < at("futureHostField"));
+    }
+
+    #[test]
+    fn sandboxes_round_trip_through_config_file() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        assert!(cfg.sandboxes.is_empty());
+        cfg.sandboxes = vec![
+            SandboxConfig {
+                id: "sandbox-main".to_string(),
+                name: "Workstation Sandbox".to_string(),
+                url: "https://sandbox.example.com/".to_string(),
+                description: Some("Persistent browser with saved logins".to_string()),
+                display_mode: SandboxDisplayMode::Embedded,
+            },
+            SandboxConfig {
+                id: "sandbox-local".to_string(),
+                name: "Local Docker Browser".to_string(),
+                url: "http://localhost:6901/".to_string(),
+                description: None,
+                display_mode: SandboxDisplayMode::Window,
+            },
+        ];
+        save_config(&path, &cfg).expect("save config");
+
+        let raw: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(raw["sandboxes"][0]["url"], "https://sandbox.example.com/");
+        assert_eq!(raw["sandboxes"][0]["displayMode"], "embedded");
+        assert_eq!(raw["sandboxes"][1]["displayMode"], "window");
+        assert_eq!(raw["sandboxes"][1]["description"], Value::Null);
+        assert_eq!(load_or_init_config(&path).expect("reload"), cfg);
+
+        // Removing one is not undone by the merge that keeps unknown fields of the file.
+        cfg.sandboxes.remove(0);
+        save_config(&path, &cfg).expect("save config");
+        assert_eq!(load_or_init_config(&path).expect("reload").sandboxes, cfg.sandboxes);
+    }
+
+    #[test]
+    fn config_without_sandboxes_loads_and_an_unknown_display_mode_reads_as_embedded() {
+        let older: IrisConfig = serde_json::from_str(
+            r#"{"version":1,"hosts":[],"agents":[],"projects":[],
+                "ui":{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact"}}"#,
+        )
+        .expect("parse config written before sandboxes existed");
+        assert!(older.sandboxes.is_empty());
+
+        let sandbox: SandboxConfig = serde_json::from_str(
+            r#"{"id":"sandbox-main","name":"Workstation Sandbox",
+                "url":"https://sandbox.example.com/","displayMode":"floating"}"#,
+        )
+        .expect("parse sandbox");
+        assert_eq!(sandbox.display_mode, SandboxDisplayMode::Embedded);
+        assert_eq!(sandbox.description, None);
+        let minimal: SandboxConfig = serde_json::from_str(
+            r#"{"id":"sandbox-main","name":"Workstation Sandbox","url":"https://sandbox.example.com/"}"#,
+        )
+        .expect("parse sandbox without a display mode");
+        assert_eq!(minimal.display_mode, SandboxDisplayMode::Embedded);
     }
 
     #[test]

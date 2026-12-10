@@ -6,7 +6,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 - **One instant window for all your agents and servers:** Switch between agents on your local computer and remote servers in milliseconds over Hermes's `:8642` gateway API.
 - **A session sidebar you can organize your way:** Group and order conversations across all your projects and agents, pin the ones you return to, and resize or hide the pane. See [Session Sidebar](#session-sidebar).
-- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The **Artifacts** tab reads Markdown, web pages, images, PDF files, code and diffs beside the chat, and the **Terminal** tab runs real shells in your session's project folder; the other tabs are placeholders in this version. See [Workspace Rail](#workspace-rail).
+- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The **Artifacts** tab reads Markdown, web pages, images, PDF files, code and diffs beside the chat, the **Terminal** tab runs real shells in your session's project folder and the **Browser** tab shows your own remote browser sandbox; the other tabs are placeholders in this version. See [Workspace Rail](#workspace-rail).
 - **Full `/skill` autocomplete:** Type `/` in any chat to see and run that agent's installed skills, plus quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`).
 - **Every model & subscription:** Pick any model from any provider your Hermes gateway reports (subscription providers and local models) per session, and star the ones you use most.
 - **Approvals, steering, and crons:** Approve tool calls inline, steer or stop a running turn mid-stream, and pause/resume/run scheduled jobs across all connected hosts.
@@ -54,6 +54,7 @@ Every change applies at once and is saved to your config file. There is no Save 
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
 - **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
+- **Sandboxes:** your own remote browsers, shown in the Browser tab of the workspace rail: add, edit, rename, remove and test them. See [Browser Tab: Your Own Browser Sandbox](#browser-tab-your-own-browser-sandbox).
 - **New session defaults:** what a new session starts with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
@@ -288,7 +289,7 @@ Naming is done by the agent's Hermes gateway, with the providers that gateway is
 
 ## Workspace Rail
 
-The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below) and the **Terminal** tab works (see [Terminal](#terminal) below). The other three tabs are placeholders in this version: each one says what it will show and does nothing yet.
+The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below), the **Terminal** tab works (see [Terminal](#terminal) below), and the **Browser** tab shows your own browser sandbox (see [Browser Tab: Your Own Browser Sandbox](#browser-tab-your-own-browser-sandbox)). The other two tabs are placeholders in this version: each one says what it will show and does nothing yet.
 
 - **Opening and closing:** click the panel button next to the Settings gear at the right of the top bar, or press `Ctrl+Shift+R`. The **×** at the top right of the rail closes it too. The chat makes room and takes the space back; nothing in the chat or the status bar moves otherwise.
 - **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than its default width of 420 pixels the tabs show their icons only; point at one to see its name.
@@ -349,6 +350,125 @@ The **Terminal** tab is a real terminal on your computer, beside the chat. It is
 - **Colors and resizing:** the terminal uses the colors and the monospace font of the Iris theme, and re-wraps to the rail's width when you resize it.
 - **Sessions on another computer:** when the session's agent runs on a remote host, its project folder is not on your computer. The tab says so, and shells opened there start in your home folder on your own computer. Opening a shell on the remote host over SSH is not available in this version.
 - **If a shell does not start:** the sub-tab says why, for example that the session's folder no longer exists on this computer, with a **Try again** button.
+
+### Browser Tab: Your Own Browser Sandbox
+
+The **Browser** tab shows a browser that you run yourself, on this computer or on a server, right beside the chat. Iris calls it a **sandbox**. Because the browser is yours and keeps running, the sites you sign in to stay signed in: logins, cookies and two-step sign-ins live inside your sandbox, not in a throwaway browser and not in Iris.
+
+Anything you can open at a web address works: a noVNC desktop, a Kasm workspace, a browser running in Docker, or another self-hosted remote browser. Iris stores only a name, the address and an optional description. It never stores a password for a sandbox; you sign in inside the sandbox itself.
+
+#### What you need
+
+A sandbox that is already running and that you can open in an ordinary browser at an `http://` or `https://` address. If you do not have one yet, the next part starts one on your own computer with a single command.
+
+#### Start a sandbox on this computer (optional)
+
+This needs [Docker](https://docs.docker.com/get-started/get-docker/) installed and running.
+
+1. Open a terminal and run this one command:
+
+   ```
+   docker run -d --name=iris-browser -e PUID=1000 -e PGID=1000 -e TZ=Etc/UTC -p 127.0.0.1:6901:3000 -p 127.0.0.1:6902:3001 -v iris-browser-config:/config --shm-size="1gb" --restart unless-stopped lscr.io/linuxserver/chromium:latest
+   ```
+
+   It downloads and starts the Chromium image of LinuxServer.io. The first start takes a minute or two while the image downloads.
+2. Open `http://localhost:6901` in your normal browser. You should see a Chromium window inside the page. That address is your sandbox address.
+
+What the command does, so you can change it:
+
+- `-v iris-browser-config:/config` keeps the browser's profile in a Docker volume named `iris-browser-config`. This is what makes logins survive a restart or an update of the container.
+- `-p 127.0.0.1:6901:3000` makes the browser reachable at `http://localhost:6901`, from this computer only. `-p 127.0.0.1:6902:3001` does the same for its HTTPS address, `https://localhost:6902`.
+- `--restart unless-stopped` starts it again after a reboot. `docker stop iris-browser` stops it, `docker start iris-browser` starts it again, and `docker rm -f iris-browser` removes it (the volume with your logins stays until you remove that too).
+- This browser has **no password of its own**. Keep the `127.0.0.1:` part unless you have put your own sign-in in front of it; without it, anyone on your network could use the browser and everything signed in inside it.
+- The image's own documentation says its web page needs a secure connection. `http://localhost` counts as secure on the computer the container runs on, which is why the plain address works here. If the picture stays blank, use `https://localhost:6902` instead: it uses a self-signed certificate, so Iris opens it in its own window (see **Inside the rail or in its own window** below).
+
+#### Use a sandbox on a server (VPS)
+
+Run your remote browser on the server the way its own documentation describes (noVNC, Kasm Workspaces, or the Docker image above), and put it behind HTTPS with a sign-in, for example a reverse proxy with a certificate and a password. Then check these three things before adding it to Iris:
+
+- **You can open it in a normal browser** from the computer Iris runs on, at an `https://` address.
+- **It has a certificate your computer trusts.** A self-signed certificate works only in its own window, never inside the rail.
+- **It allows being shown inside another app,** if you want it inside the rail. Many servers forbid this by default with an `X-Frame-Options` or `Content-Security-Policy: frame-ancestors` header. You do not have to work this out yourself: the connection test below reads those headers and tells you. To allow it, change that header in your reverse proxy; otherwise the sandbox simply opens in its own window.
+
+#### Connect it in Iris
+
+1. Open the workspace rail (`Ctrl+Shift+R`) and click the **Browser** tab. With no sandbox configured, the tab shows a three-step setup. The same setup is under **Settings → Sandboxes**.
+2. **Step 1** explains what a sandbox is for.
+3. **Step 2, Pick a starting point:** click the card closest to what you have. It fills in a name and an address pattern for you to adjust:
+   - **Self-hosted VPS / noVNC:** `https://sandbox.example.com/vnc.html`. Replace the host name with your server's.
+   - **Kasm Workspaces:** `https://kasm.example.com/`. Replace the host name with your Kasm server's.
+   - **Local Docker Browser:** `http://localhost:6901`, the address of the command above.
+   - **Custom URL:** an empty address for anything else.
+
+   **Don't have one yet?** under the cards shows the Docker command from this guide with a **Copy** button.
+4. **Step 3, Test the connection and save:** check the name and the address, then click **Test connection**. Iris checks that the address answers and whether the sandbox can be shown inside the rail, and tells you the result in a sentence. Then click **Save sandbox**. If you click the save button without testing first, Iris runs the test and then saves.
+5. The Browser tab now shows your sandbox. Sign in to the sites you need inside it, once.
+
+Only `http://` and `https://` addresses are accepted. An address may not contain a user name or a password.
+
+**If the test says the sandbox is not reachable,** nothing is saved until you decide: fix the address and test again, or click **Save anyway** if the sandbox is just switched off right now. Iris tests a sandbox again each time it opens it.
+
+#### Inside the rail or in its own window
+
+The connection test decides where a sandbox is shown, and always says why:
+
+| The test finds | Where Iris shows it |
+| --- | --- |
+| Nothing that forbids it | Inside the rail |
+| The header `X-Frame-Options: DENY` or `SAMEORIGIN` | Its own window |
+| A `Content-Security-Policy` with `frame-ancestors 'none'`, `'self'`, or a list of sites that does not include Iris | Its own window |
+| An HTTPS certificate your computer does not trust (self-signed, for example) | Its own window |
+| A plain `http://` address while you use Iris itself over `https://` in a browser (not `localhost`) | Its own window |
+
+A sandbox set to its own window shows a short explanation and an **Open in dedicated window** button in the Browser tab instead of a blank area. You can change the choice yourself under **Where it is shown** when you add or edit a sandbox. If a sandbox that used to work inside the rail starts refusing it, the tab says so and offers **Open in dedicated window** and **Always use its own window**.
+
+#### Using the Browser tab
+
+The bar at the top of the tab has, from left to right:
+
+- **The sandbox:** its name, or a list to choose from when you have more than one.
+- **Reachability:** a dot and **Reachable** or **Not reachable**. It is checked when the tab opens and about every 30 seconds while the tab is on screen, never while it is hidden.
+- **Reload:** loads the sandbox again.
+- **Wide:** makes the rail half the window, for a comfortable browser size; click again for the normal width.
+- **Open in dedicated window:** opens the sandbox in a separate Iris window, one per sandbox. Clicking it again brings that window forward.
+- **Open in external browser:** opens the sandbox in your normal browser.
+- **Disconnect:** removes the sandbox from the tab to free memory. The sandbox itself keeps running where it is hosted, with everything in it. **Connect** brings it back.
+- **Manage sandboxes in Settings:** opens **Settings → Sandboxes**.
+
+Under the sandbox, the address is shown, with **Keep connected when I switch tabs**. It is on by default: the sandbox stays loaded while you look at another tab of the rail, so coming back is instant. Switch it off to have the sandbox disconnect when you leave the Browser tab and reconnect when you return; the choice lasts until you quit Iris.
+
+Closing the rail always unloads the sandbox. Nothing is loaded again until you open the rail on the Browser tab.
+
+#### Managing sandboxes (Settings → Sandboxes)
+
+- **Add sandbox** opens the same three-step setup.
+- **Test connection** on a sandbox runs the test again. If the result differs from how the sandbox is saved (for example the server now forbids showing it inside other apps), Iris saves the new choice and says so.
+- **Rename** changes only the name. **Edit** changes the name, address, description and where it is shown; the address is tested again before saving.
+- **Remove** asks first, and removes only the entry in Iris. The sandbox keeps running where it is hosted.
+
+Sandboxes are saved in the `sandboxes` list of your config file:
+
+```json
+"sandboxes": [
+  {
+    "id": "workstation-sandbox",
+    "name": "Workstation Sandbox",
+    "url": "https://sandbox.example.com/",
+    "description": "Persistent browser with saved logins",
+    "displayMode": "embedded"
+  }
+]
+```
+
+`displayMode` is `embedded` (inside the rail) or `window` (its own window).
+
+#### If something does not work
+
+- **"Not reachable":** open the address in your normal browser on the same computer. If it does not open there either, the sandbox is stopped or the address or port is wrong. For the Docker example, `docker ps` should list `iris-browser`.
+- **It opens in its own window and you want it in the rail:** read the sentence the test gives; it names the header or certificate that prevents it. Change that on the server, then use **Test connection** in **Settings → Sandboxes**.
+- **The sandbox area is blank or shows an error page:** click **Reload**. If it stays that way, click **Open in external browser** to see what the sandbox itself reports.
+- **A warning about the certificate in the sandbox window:** the sandbox uses a certificate your computer does not trust. Continue only if it is your own sandbox.
+- **You use Iris in a browser instead of the desktop app:** **Open in dedicated window** opens a browser window. Allow pop-ups for Iris if nothing appears.
 
 ## Chat Workspace & Slash Commands
 

@@ -13,6 +13,7 @@ pub mod inline_media;
 pub mod local_state;
 pub mod project_files;
 pub mod provider_auth;
+pub mod sandboxes;
 pub mod secrets;
 pub mod session_models;
 pub mod session_seen;
@@ -1123,6 +1124,14 @@ pub fn run() {
             workspace_settings::settings_create_project,
             workspace_settings::settings_update_project,
             workspace_settings::settings_remove_project,
+            sandboxes::sandboxes_list,
+            sandboxes::sandboxes_create,
+            sandboxes::sandboxes_update,
+            sandboxes::sandboxes_rename,
+            sandboxes::sandboxes_remove,
+            sandboxes::sandboxes_test_connection,
+            sandboxes::sandboxes_open_window,
+            sandboxes::sandboxes_open_external,
             folders::inspect_folder,
             folders::list_host_folders,
             folders::get_folder_start_dir,
