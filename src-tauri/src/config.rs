@@ -74,7 +74,7 @@ pub struct FavoriteModel {
     pub model: String,
 }
 
-/// What the new-session dialog is pre-filled with. Every field is optional: an unset
+/// What a new session starts with. Every field is optional: an unset
 /// field (or one naming something that no longer exists) keeps the built-in behavior.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -287,7 +287,7 @@ pub struct UiPreferences {
     /// Whether the status bar along the bottom of the window is shown.
     #[serde(default = "default_true")]
     pub status_bar_visible: bool,
-    /// Pre-fill for the new-session dialog. `None` in a `save_ui_preferences` payload
+    /// What a new session starts with. `None` in a `save_ui_preferences` payload
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_session_defaults: Option<NewSessionDefaults>,

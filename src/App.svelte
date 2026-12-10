@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { isReferenceChip, reconcileStoredChips, sendItems, stagedIdsInUse } from './lib/attachments';
+  import { discardAttachment, lookupStaged, pruneAttachments, sendTurn } from './lib/attachmentsIpc';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
@@ -8,7 +10,6 @@
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
-  import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import TextZoomIndicator from './lib/components/TextZoomIndicator.svelte';
@@ -37,7 +38,6 @@
     saveSessionSeen,
     saveUiPreferences,
     setSessionModel,
-    startRun,
     steerRun,
     stopRun,
     subscribeRunEvents,
@@ -46,7 +46,6 @@
     appendRunSteer,
     applyPolledRunStatus,
     applyRunStreamPayload,
-    buildRunInputPayload,
     createInitialRunState,
     isRunTerminal,
   } from './lib/runs';
@@ -79,23 +78,32 @@
     newPendingSessionId,
     parseLocalSessionState,
     pendingRecordsToPersist,
+    rekeyComposerState,
     removePendingSession,
     restorePendingSessions,
     selectLeftoverCandidates,
     type PendingSession,
   } from './lib/pendingSessions';
   import {
-    findSessionModel,
-    forgetSessionModel,
-    rememberSessionModel,
-    withRunModel,
-  } from './lib/sessionModels';
+    forgetSessionEffort,
+    parseSessionEfforts,
+    rememberSessionEffort,
+    resolveReasoningEffort,
+    type SessionEfforts,
+  } from './lib/reasoningEffort';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
     parseNewSessionDefaults,
     resolveNewSessionPrefill,
   } from './lib/sessionDefaults';
+  import {
+    recentSessionFolders,
+    startPendingSession,
+    withChosenModel,
+    withPendingAgent,
+    withPendingFolder,
+  } from './lib/sessionSetup';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
@@ -137,11 +145,10 @@
     AgentSettings,
     AppBootstrap,
     ChatAttachment,
+    SentImage,
     ChatWidthMode,
-    CreateSessionRequest,
     DeployStatus,
     FavoriteModel,
-    SessionModelRecord,
     GroupByDial,
     HostHealthStatus,
     IrisConfig,
@@ -174,12 +181,8 @@
 
   let selectedSessionKey = $state<string | null>(null);
   let hostFilter = $state<string | null>(null);
-  let showNewModal = $state(false);
-  let newSessionPreset = $state<{
-    agentId?: string;
-    projectPath?: string;
-    projectInferred?: boolean;
-  } | null>(null);
+  /** The new session that was just opened; the chat puts the cursor in its composer once. */
+  let composerFocusKey = $state<string | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
 
   let groupBy = $state<GroupByDial>('updated');
@@ -349,9 +352,12 @@
   let orphanedSessions = $state<SessionRef[]>([]);
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   let leftoverCleanupAgents = $state<string[]>([]);
-  // The model each session was started on; sent with every turn of it (see sessionModels.ts).
-  let sessionModels = $state<SessionModelRecord[]>([]);
   let localStateLoaded = $state(false);
+  /**
+   * Reasoning effort chosen per gateway session, so its picker reopens on that level. A
+   * session without an entry is on the default level (see reasoningEffort.ts).
+   */
+  let sessionEfforts = $state<SessionEfforts>({});
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
 
@@ -371,7 +377,7 @@
 
   /**
    * The model a new session of this agent starts on. This and `sendFirstTurn` are the only
-   * callers outside the dialogs; all of them go through `resolveAgentModel`.
+   * callers outside Settings; all of them go through `resolveAgentModel`.
    */
   function resolveDefaultModelFor(
     agentId: string,
@@ -483,7 +489,19 @@
     pendingSessions = pendingSessions.map((p) => (sessionKey(p) === key ? change(p) : p));
   }
 
+  /** Change the chips of one session's draft. */
+  function patchAttachments(key: string, patch: (items: ChatAttachment[]) => ChatAttachment[]) {
+    const current = attachmentsBySession[key] ?? [];
+    const next = patch(current);
+    if (next === current) return;
+    attachmentsBySession = { ...attachmentsBySession, [key]: next };
+  }
+
   function forgetPending(key: string) {
+    // The staged files of a discarded draft are of no use to anyone.
+    for (const chip of attachmentsBySession[key] ?? []) {
+      if (!isReferenceChip(chip)) void discardAttachment(chip.id);
+    }
     const next = removePendingSession(
       { pending: pendingSessions, drafts: draftsBySession, attachments: attachmentsBySession },
       key,
@@ -526,10 +544,10 @@
   // what makes it disappear when the app closes.
   const localSessionState = $derived<LocalSessionState>({
     version: 1,
-    pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession),
+    pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession, attachmentsBySession),
     orphanedSessions,
     leftoverCleanupAgents,
-    sessionModels,
+    sessionEfforts,
   });
   let savedLocalSessionState = '';
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -568,10 +586,33 @@
     const restored = restorePendingSessions(stored.pendingSessions, config.agents);
     pendingSessions = restored.pending;
     draftsBySession = { ...draftsBySession, ...restored.drafts };
+    attachmentsBySession = { ...attachmentsBySession, ...(await restoreDraftAttachments(restored.attachments)) };
     orphanedSessions = stored.orphanedSessions.filter((r) => agentIds.has(r.agentId));
     leftoverCleanupAgents = stored.leftoverCleanupAgents.filter((id) => agentIds.has(id));
-    sessionModels = stored.sessionModels.filter((r) => agentIds.has(r.agentId));
+    sessionEfforts = parseSessionEfforts(stored.sessionEfforts);
     localStateLoaded = true;
+    // Staged files no draft refers to any more (a crash, a discarded draft) are cleared.
+    void pruneAttachments(stagedIdsInUse(attachmentsBySession)).catch(() => {});
+  }
+
+  /** Bring back the chips of saved drafts, without those whose staged file has gone. */
+  async function restoreDraftAttachments(
+    stored: Record<string, ChatAttachment[]>,
+  ): Promise<Record<string, ChatAttachment[]>> {
+    const ids = stagedIdsInUse(stored);
+    if (ids.length === 0) return stored;
+    let staged: Awaited<ReturnType<typeof lookupStaged>> = [];
+    try {
+      staged = await lookupStaged(ids);
+    } catch {
+      // Without an answer every staged chip is dropped; the draft text is kept.
+    }
+    const kept: Record<string, ChatAttachment[]> = {};
+    for (const [key, chips] of Object.entries(stored)) {
+      const { chips: alive } = reconcileStoredChips(chips, staged);
+      if (alive.length > 0) kept[key] = alive;
+    }
+    return kept;
   }
 
   /**
@@ -692,24 +733,15 @@
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
 
-  // What the new-session dialog opens with: the context of the click, then the saved
-  // defaults, then the session in view.
-  const newSessionPrefill = $derived.by(() => {
-    if (!bootstrap) return { agentId: null, projectPath: null, projectExplicit: false };
-    const { hosts, agents, projects } = bootstrap.config;
-    return resolveNewSessionPrefill({
-      preset: newSessionPreset,
-      defaults: newSessionDefaults,
-      roster: { hosts, agents, projects },
-      inView: selectedSession
-        ? {
-            agentId: selectedSession.agentId,
-            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
-            projectInferred: Boolean(selectedSession.projectInferred),
-          }
-        : null,
-    });
-  });
+  // What the chat's agent and folder controls need to know about the session in view.
+  const selectedPending = $derived(
+    selectedSession?.localOnly ? (findPending(sessionKey(selectedSession)) ?? null) : null,
+  );
+  const selectedRecentFolders = $derived(
+    selectedSession?.localOnly && bootstrap
+      ? recentSessionFolders(sessions, bootstrap.config.projects, selectedSession.hostId)
+      : [],
+  );
 
   // A note about the model of the session in view: a stored one from its last turn, or, for
   // a session that has not started, a saved default model its host does not offer.
@@ -1059,7 +1091,7 @@
   /**
    * Hosts, agents or projects were changed in Settings. Take over the new configuration at
    * once, drop anything that pointed at a removed host or agent, and reload sessions and
-   * host status so the sidebar, the new-session dialog and the header pills follow.
+   * host status so the sidebar, the chat's agent and folder controls and the header pills follow.
    */
   function handleConfigChanged(config: IrisConfig) {
     if (!bootstrap) return;
@@ -1071,7 +1103,6 @@
     const agentIds = new Set(config.agents.map((a) => a.id));
     if (hostFilter && !config.hosts.some((h) => h.id === hostFilter)) hostFilter = null;
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
-    if (newSessionPreset?.agentId && !agentIds.has(newSessionPreset.agentId)) newSessionPreset = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
     for (const p of pendingSessions) {
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
@@ -1174,8 +1205,7 @@
       toggleSidebar();
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
-      newSessionPreset = null;
-      showNewModal = true;
+      startNewSession(null);
     } else if (matchesShortcut(e, 'app.nextApproval')) {
       e.preventDefault();
       jumpToNextApproval();
@@ -1190,8 +1220,6 @@
     } else if (matchesShortcut(e, 'app.refresh')) {
       e.preventDefault();
       void refreshAll();
-    } else if (matchesShortcut(e, 'newSession.close') && showNewModal) {
-      showNewModal = false;
     } else if (matchesShortcut(e, 'settings.close') && settingsOpen) {
       e.preventDefault();
       setSettingsOpen(false);
@@ -1404,10 +1432,10 @@
     }
     try {
       await deleteSession(s.agentId, s.id);
-      sessionModels = [...forgetSessionModel(sessionModels, s)];
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+      sessionEfforts = forgetSessionEffort(sessionEfforts, key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -1422,16 +1450,18 @@
   /** A folder dropped from the file manager, handed to the dialog. */
   let droppedFolder = $state<{ path: string; seq: number } | null>(null);
   /** The drop target a dragged folder is over right now. */
-  let folderDropZone = $state<'projects' | 'dialog' | null>(null);
+  let folderDropZone = $state<'projects' | 'dialog' | 'chat' | null>(null);
+  /** Files dropped on the chat, handed to the composer of the session in view. */
+  let chatDrop = $state<{ paths: string[]; seq: number } | null>(null);
   /** The project group the sidebar should bring into view. */
   let projectReveal = $state<{ key: string; seq: number } | null>(null);
   let folderSeq = 0;
 
-  function folderDropZoneAt(x: number, y: number): 'projects' | 'dialog' | null {
+  function folderDropZoneAt(x: number, y: number): 'projects' | 'dialog' | 'chat' | null {
     const zone = document
       .elementFromPoint(x, y)
       ?.closest<HTMLElement>('[data-folder-drop]')?.dataset.folderDrop;
-    return zone === 'projects' || zone === 'dialog' ? zone : null;
+    return zone === 'projects' || zone === 'dialog' || zone === 'chat' ? zone : null;
   }
 
   /** A folder dragged in from the file manager: dropped on the Projects section or the dialog. */
@@ -1446,6 +1476,14 @@
       return;
     }
     folderDropZone = null;
+    if (zone === 'chat') {
+      // Anything dropped on the chat becomes an attachment of the message being written.
+      if (event.paths.length > 0) {
+        folderSeq += 1;
+        chatDrop = { paths: event.paths, seq: folderSeq };
+      }
+      return;
+    }
     const folder = zone ? pickDroppedFolder(event.paths) : null;
     if (!folder) return;
     folderSeq += 1;
@@ -1474,49 +1512,117 @@
   }
 
   /**
-   * Start a new session. Nothing is sent to the gateway here: the session is created there
-   * when its first message goes out (`sendFirstTurn`), so one that never gets content leaves
-   * nothing behind.
+   * Open a blank new session, with the cursor in its composer. It starts with what
+   * `resolveNewSessionPrefill` decides: the context of the click (`preset`: a project or
+   * agent group, an agent filter, `/new` in a chat), then the saved defaults, then the
+   * session in view. Agent, folder and model can be changed beside the composer until the
+   * first message is sent.
+   *
+   * Nothing is sent to the gateway here: the session is created there when its first message
+   * goes out (`sendFirstTurn`), so one that never gets content leaves nothing behind.
    */
-  async function handleCreateSession(agentId: string, req: CreateSessionRequest) {
-    const pending: PendingSession = {
+  function startNewSession(
+    preset: { agentId?: string; projectPath?: string; projectInferred?: boolean } | null,
+  ) {
+    if (!bootstrap) return;
+    const { hosts, agents, projects } = bootstrap.config;
+    const prefill = resolveNewSessionPrefill({
+      preset,
+      defaults: newSessionDefaults,
+      roster: { hosts, agents, projects },
+      inView: selectedSession
+        ? {
+            agentId: selectedSession.agentId,
+            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
+            projectInferred: Boolean(selectedSession.projectInferred),
+          }
+        : null,
+    });
+    const pending = startPendingSession(prefill, agents, {
       id: newPendingSessionId(),
-      agentId,
-      request: req,
       createdAt: Math.floor(Date.now() / 1000),
-      pinned: false,
-    };
+    });
+    if (!pending) {
+      actionError = 'Add an agent in Settings before starting a session.';
+      return;
+    }
+    actionError = null;
     pendingSessions = [pending, ...pendingSessions];
     selectedSessionKey = sessionKey(pending);
+    // The composer takes the focus, not whatever had it before Settings was opened.
+    focusBeforeSettings = null;
     setSettingsOpen(false);
     activeView = 'sessions';
+    composerFocusKey = sessionKey(pending);
   }
 
-  /** Ask the gateway to run a turn in an existing session; resolves with the run id. */
+  /** Move a session that has not sent its first message to another agent. */
+  function handleSelectAgent(s: SessionSummary, agentId: string) {
+    const oldKey = sessionKey(s);
+    const pending = findPending(oldKey);
+    const agent = bootstrap?.config.agents.find((a) => a.id === agentId);
+    if (!pending || !agent || sendingPendingKeys.has(oldKey)) return;
+    const next = withPendingAgent(pending, agent);
+    const newKey = sessionKey(next);
+    if (newKey === oldKey) return;
+    // The key names the agent, so the draft, the attachments and the selection move with it.
+    const composer = rekeyComposerState(
+      { drafts: draftsBySession, attachments: attachmentsBySession },
+      oldKey,
+      newKey,
+    );
+    pendingSessions = pendingSessions.map((p) => (sessionKey(p) === oldKey ? next : p));
+    draftsBySession = composer.drafts;
+    attachmentsBySession = composer.attachments;
+    if (selectedSessionKey === oldKey) {
+      // Not a leave: the session in view is the same one under its new key.
+      previousSessionInView = newKey;
+      selectedSessionKey = newKey;
+    }
+  }
+
+  /** Choose the folder of a session that has not sent its first message. */
+  function handleSelectFolder(s: SessionSummary, path: string | null) {
+    const key = sessionKey(s);
+    if (sendingPendingKeys.has(key)) return;
+    const agent = bootstrap?.config.agents.find((a) => a.id === s.agentId);
+    updatePending(key, (p) => withPendingFolder(p, path, agent));
+  }
+
+  /** What the gateway accepted: the run, and the message exactly as it went out. */
+  interface AcceptedRun {
+    runId: string;
+    sentText: string;
+    sentImages: SentImage[];
+  }
+
+  /**
+   * Ask the gateway to run a turn in an existing session. The message is put together in Rust
+   * from the typed text and the chips, so no file content passes through the webview.
+   */
   async function requestRun(
-    target: Pick<SessionSummary, 'agentId' | 'id'>,
+    target: Pick<SessionSummary, 'agentId' | 'id' | 'cwd'>,
     text: string,
     attachments: ChatAttachment[],
-    /** The model the session was started on; the gateway only uses a model a run names. */
-    model: FavoriteModel | null = null,
-  ): Promise<string> {
-    const input = buildRunInputPayload(text, attachments);
+  ): Promise<AcceptedRun> {
     const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const res = await startRun(
-      target.agentId,
-      withRunModel({ session_id: target.id, input }, model),
+    const res = await sendTurn(target.agentId, {
+      body: { session_id: target.id },
+      text,
+      items: sendItems(attachments),
+      cwd: target.cwd?.trim() || null,
       idempotencyKey,
-    );
-    if (!res.run_id) {
+    });
+    if (!res.runId) {
       throw new Error('Gateway did not return a run_id.');
     }
-    return res.run_id;
+    return { runId: res.runId, sentText: res.inputText, sentImages: res.images };
   }
 
   /** Show an accepted run as the session's live turn and follow its event stream. */
   async function trackRun(
     target: Pick<SessionSummary, 'agentId' | 'id'>,
-    runId: string,
+    accepted: AcceptedRun,
     text: string,
     attachments: ChatAttachment[],
     /** When the message was sent, so the wait for the first token includes the request. */
@@ -1525,6 +1631,7 @@
     requestedModel: NoticeModel | null,
   ) {
     const key = sessionKey(target);
+    const { runId } = accepted;
     requestedModelByRun.set(runId, requestedModel);
     const initial = createInitialRunState({
       runId,
@@ -1532,6 +1639,8 @@
       sessionId: target.id,
       userText: text,
       attachments,
+      sentText: accepted.sentText,
+      sentImages: accepted.sentImages,
       nowMs: sentAtMs,
     });
     runIdToSessionKey.set(runId, key);
@@ -1550,10 +1659,11 @@
     if (!pending) throw new Error('This session is no longer open. Start a new one.');
 
     sendingPendingKeys.add(oldKey);
+    const effort = resolveReasoningEffort(pending.reasoningEffort);
     // Taken before the session is created, so the wait for the first token includes it.
     const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
-    let runId: string;
+    let accepted: AcceptedRun;
     const pickedByHand = Boolean(pending.request.model && pending.request.provider);
     let resolvedDefault: ResolvedAgentModel | null = null;
     let request = pending.request;
@@ -1574,24 +1684,26 @@
         if (resolvedDefault) request = withResolvedDefaultModel(request, resolvedDefault);
       }
       await fallbackSyncedBeforeRun(pending.agentId, options);
+      // The session is created with its model, picked by hand or the saved default, which is
+      // what keeps later turns on it (the choice is recorded in Rust and sent with every run).
       created = await createSession(pending.agentId, request);
-      if (pending.reasoningEffort && request.provider && request.model) {
-        await setSessionModel(created.agentId, created.id, {
-          provider: request.provider,
-          model: request.model,
-          model_options: { reasoning_effort: pending.reasoningEffort },
+      // A new session with a chosen model starts on an explicit reasoning effort: the level
+      // picked for it, else the default level. The effort can only be sent together with a
+      // model, and sending one pins the session to it, so a session left on the agent's
+      // own default model is not touched.
+      const { provider, model } = request;
+      if (provider && model) {
+        const applied = setSessionModel(created.agentId, created.id, {
+          provider,
+          model,
+          model_options: { reasoning_effort: effort },
         });
+        // A level the user picked must take effect before the message goes out. The default
+        // level nobody asked for must never be the reason a first message fails.
+        if (pending.reasoningEffort) await applied;
+        else await applied.catch(() => {});
       }
-      const startModel =
-        request.provider && request.model
-          ? { provider: request.provider, model: request.model }
-          : null;
-      runId = await requestRun(created, text, attachments, startModel);
-      // The gateway applies a model to a run only when the run names it, so Iris keeps it
-      // for the session's later turns.
-      if (startModel) {
-        sessionModels = rememberSessionModel(sessionModels, created, startModel);
-      }
+      accepted = await requestRun(created, text, attachments);
     } catch (err) {
       sendingPendingKeys.delete(oldKey);
       if (created) void removeUnusedGatewaySession(created.agentId, created.id);
@@ -1619,6 +1731,7 @@
     if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
     sessions = [real, ...sessions];
+    sessionEfforts = rememberSessionEffort(sessionEfforts, newKey, effort);
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
@@ -1637,7 +1750,7 @@
     // A saved default that this host does not offer stays mentioned in the started session.
     const skippedNotice = resolvedDefault ? describeSkippedDefault(resolvedDefault) : null;
     if (skippedNotice) setModelNotice(newKey, skippedNotice);
-    await trackRun(real, runId, text, attachments, sentAtMs, sentTo);
+    await trackRun(real, accepted, text, attachments, sentAtMs, sentTo);
   }
 
   async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
@@ -1657,6 +1770,11 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      // The continuation stands in for the session it replaces, chosen effort included.
+      sessionEfforts = forgetSessionEffort(
+        rememberSessionEffort(sessionEfforts, sessionKey(mergedFork), sessionEfforts[oldKey]),
+        oldKey,
+      );
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
     } else {
@@ -1667,21 +1785,15 @@
     const sentAtMs = Date.now();
     const options = modelOptionsByAgent[target.agentId] ?? null;
     await fallbackSyncedBeforeRun(target.agentId, options);
-    // A session continued as a fork keeps the model it was started on.
-    const startModel = findSessionModel(sessionModels, s);
-    if (startModel && target !== s) {
-      sessionModels = rememberSessionModel(sessionModels, target, startModel);
-    }
-    const runId = await requestRun(target, text, attachments, startModel);
+    const accepted = await requestRun(target, text, attachments);
     setModelNotice(sessionKey(target), null);
-    const sentTo: NoticeModel | null = startModel
-      ? startModel
-      : target.model
+    // A session shows the model chosen for it, which is the one its runs are sent to.
+    const sentTo: NoticeModel | null = target.model
       ? { model: target.model, provider: target.provider }
       : options?.model
         ? { model: options.model, provider: options.provider }
         : null;
-    await trackRun(target, runId, text, attachments, sentAtMs, sentTo);
+    await trackRun(target, accepted, text, attachments, sentAtMs, sentTo);
   }
 
   /** The user took the fallback offered after a failed turn: switch the session, send nothing. */
@@ -1724,30 +1836,27 @@
 
   async function handleSelectModel(
     s: SessionSummary,
-    selection: { provider: string; model: string; reasoningEffort?: string },
+    selection: { provider: string; model: string; reasoningEffort?: string } | null,
   ) {
     if (s.localOnly) {
       // Choosing a model is not content: it is kept with the new session and sent on creation.
-      updatePending(sessionKey(s), (p) => ({
-        ...p,
-        request: { ...p.request, provider: selection.provider, model: selection.model },
-        reasoningEffort: selection.reasoningEffort,
-      }));
+      // No selection means the agent's own default, which is a decision too.
+      updatePending(sessionKey(s), (p) => withChosenModel(p, selection));
       return;
     }
+    if (!selection) return;
     const body: Record<string, unknown> = {
       provider: selection.provider,
       model: selection.model,
     };
+    // The session picker always reports a level; a caller without the control reports none.
     if (selection.reasoningEffort) {
       body.model_options = { reasoning_effort: selection.reasoningEffort };
     }
     await setSessionModel(s.agentId, s.id, body);
-    // The run endpoint does not read that setting, so the choice is also named in every turn.
-    sessionModels = rememberSessionModel(sessionModels, s, {
-      provider: selection.provider,
-      model: selection.model,
-    });
+    if (selection.reasoningEffort) {
+      sessionEfforts = rememberSessionEffort(sessionEfforts, sessionKey(s), selection.reasoningEffort);
+    }
     replaceSession({
       ...s,
       model: selection.model,
@@ -1961,10 +2070,7 @@
           selectedSessionKey = sessionKey(s);
           activeView = 'sessions';
         }}
-        onNewSession={(preset) => {
-          newSessionPreset = preset ?? null;
-          showNewModal = true;
-        }}
+        onNewSession={(preset) => startNewSession(preset ?? null)}
         onAddProject={() => (showAddProject = true)}
         revealProject={projectReveal}
         folderDropHover={folderDropZone === 'projects'}
@@ -2014,13 +2120,28 @@
           skills={skillsByAgent[selectedSession.agentId] ?? []}
           loadingSkills={Boolean(loadingSkillsByAgent[selectedSession.agentId])}
           modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
+          agentDefaultModel={selectedSession.localOnly
+            ? (resolveDefaultModelFor(selectedSession.agentId)?.model ?? null)
+            : null}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
+          reasoningEffort={selectedSession.localOnly
+            ? (findPending(selKey)?.reasoningEffort ?? null)
+            : (sessionEfforts[selKey] ?? null)}
+          hosts={bootstrap?.config.hosts ?? []}
+          agents={bootstrap?.config.agents ?? []}
+          projects={bootstrap?.config.projects ?? []}
+          recentFolders={selectedRecentFolders}
+          folderAuto={Boolean(selectedPending?.folderAuto)}
+          focusComposer={composerFocusKey === selKey}
+          onComposerFocused={() => (composerFocusKey = null)}
+          onSelectAgent={(agentId) => handleSelectAgent(selectedSession, agentId)}
+          onSelectFolder={(path) => handleSelectFolder(selectedSession, path)}
           onDraftChange={(text) => {
             draftsBySession = { ...draftsBySession, [selKey]: text };
           }}
-          onAttachmentsChange={(items) => {
-            attachmentsBySession = { ...attachmentsBySession, [selKey]: items };
-          }}
+          onAttachmentsPatch={patchAttachments}
+          dropActive={folderDropZone === 'chat'}
+          droppedFiles={chatDrop}
           onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
           onSteer={(text) => handleSteerTurn(selectedSession, text)}
           onStop={() => handleStopTurn(selectedSession)}
@@ -2037,8 +2158,8 @@
           onRefreshModels={() => void ensureAgentMetadata(selectedSession.agentId, true)}
           {favoriteModels}
           onToggleFavoriteModel={handleToggleFavoriteModel}
-          onNewSession={() => {
-            newSessionPreset = {
+          onNewSession={() =>
+            startNewSession({
               agentId: selectedSession.agentId,
               projectPath: resolveProjectPathForSession(
                 selectedSession,
@@ -2046,9 +2167,7 @@
                 bootstrap?.config.agents ?? [],
               ),
               projectInferred: Boolean(selectedSession.projectInferred),
-            };
-            showNewModal = true;
-          }}
+            })}
           onForkSession={() => handleFork(selectedSession)}
           onRenameSession={(title) => handleRename(selectedSession, title)}
           onHistoryLoaded={() => handleHistoryLoaded(selKey)}
@@ -2147,23 +2266,6 @@
 {/if}
 
 {#if bootstrap}
-  <NewSessionModal
-    open={showNewModal}
-    hosts={bootstrap.config.hosts}
-    agents={bootstrap.config.agents}
-    projects={bootstrap.config.projects}
-    defaultAgentId={newSessionPrefill.agentId}
-    defaultProjectPath={newSessionPrefill.projectPath}
-    defaultProjectExplicit={newSessionPrefill.projectExplicit}
-    {agentSettings}
-    {favoriteModels}
-    onToggleFavoriteModel={handleToggleFavoriteModel}
-    onClose={() => {
-      showNewModal = false;
-      newSessionPreset = null;
-    }}
-    onCreate={handleCreateSession}
-  />
   <AddProjectDialog
     open={showAddProject}
     hosts={bootstrap.config.hosts}

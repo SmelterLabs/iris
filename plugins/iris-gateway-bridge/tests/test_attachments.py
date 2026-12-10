@@ -1,0 +1,689 @@
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import os
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+def _load(file_name: str, module_name: str):
+    path = Path(__file__).resolve().parents[1] / file_name
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+at = _load("attachments.py", "iris_gateway_bridge_attachments")
+
+
+def _body(response) -> dict:
+    raw = getattr(response, "text", None)
+    if not isinstance(raw, str):
+        raw = response.body.decode("utf-8")
+    return json.loads(raw)
+
+
+class FakeContent:
+    """Stands in for the request body stream: yields the chunks, then optionally fails."""
+
+    def __init__(self, chunks, fail_with=None):
+        self._chunks = list(chunks)
+        self._fail_with = fail_with
+        self.requested_sizes = []
+
+    def iter_chunked(self, size):
+        self.requested_sizes.append(size)
+
+        async def _stream():
+            for chunk in self._chunks:
+                yield chunk
+            if self._fail_with is not None:
+                raise self._fail_with
+
+        return _stream()
+
+
+class FakeRequest:
+    def __init__(self, chunks=(), fail_with=None, content_length=None, **query):
+        self.query = query
+        self.content = FakeContent(chunks, fail_with)
+        self.content_length = content_length
+
+    async def read(self):  # the handlers must stream instead
+        raise AssertionError("the upload body must not be read in one piece")
+
+
+class OpenAdapter:
+    def _check_auth(self, request):
+        return None
+
+
+class ClosedAdapter:
+    def _check_auth(self, request):
+        return SimpleNamespace(status=401, text='{"error":"denied"}')
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _call(handler, request, adapter=None):
+    return _run(handler(adapter or OpenAdapter(), request))
+
+
+@pytest.fixture
+def uploads(tmp_path, monkeypatch):
+    """A private upload folder (not created yet) in place of the Hermes home one."""
+    folder = tmp_path / "hermes-home" / "attachments"
+    monkeypatch.setattr(at, "uploads_dir", lambda: str(folder))
+    return folder
+
+
+@pytest.fixture
+def project(tmp_path):
+    """An invented project tree with dependency, build and hidden folders mixed in."""
+    root = tmp_path / "demo-app"
+    (root / "src" / "components").mkdir(parents=True)
+    (root / "docs").mkdir()
+    (root / "node_modules" / "left-pad").mkdir(parents=True)
+    (root / ".git").mkdir()
+    (root / ".config").mkdir()
+    (root / "Build").mkdir()
+    (root / "vendor" / "bundle").mkdir(parents=True)
+    (root / "vendor" / "tools").mkdir()
+    (root / "notes.txt").write_text("hello", encoding="utf-8")
+    (root / "README.md").write_text("# Demo", encoding="utf-8")
+    (root / ".env.example").write_text("KEY=value", encoding="utf-8")
+    (root / "src" / "main.py").write_text("print('demo')", encoding="utf-8")
+    (root / "src" / "notes-helper.py").write_text("x = 1", encoding="utf-8")
+    (root / "src" / "components" / "Button.svelte").write_text("<button/>", encoding="utf-8")
+    (root / "docs" / "notes.md").write_text("notes", encoding="utf-8")
+    (root / "node_modules" / "left-pad" / "index.js").write_text("x", encoding="utf-8")
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (root / ".config" / "settings.json").write_text("{}", encoding="utf-8")
+    (root / "Build" / "bundle.js").write_text("x", encoding="utf-8")
+    (root / "vendor" / "bundle" / "gem.rb").write_text("x", encoding="utf-8")
+    (root / "vendor" / "tools" / "lint.rb").write_text("x", encoding="utf-8")
+    return root
+
+
+def _paths(entries):
+    return [entry["path"] for entry in entries]
+
+
+# --------------------------------------------------------------------------- capabilities
+
+
+def test_capabilities_describe_what_the_gateway_offers(uploads, monkeypatch):
+    monkeypatch.setattr(at, "_vision_lookup", lambda: None)
+    response = _call(at.handle_capabilities, FakeRequest())
+    assert response.status == 200
+    assert _body(response) == {
+        "bridge": {"version": at.BRIDGE_API_VERSION},
+        "uploads": {"enabled": True, "max_bytes": 256 * 1024 * 1024},
+        "files": True,
+        "vision": False,
+        "separator": os.sep,
+    }
+
+    monkeypatch.setattr(at, "_vision_lookup", lambda: (lambda *a, **k: True))
+    assert _body(_call(at.handle_capabilities, FakeRequest()))["vision"] is True
+
+
+def test_capabilities_report_uploads_off_without_a_hermes_home(monkeypatch):
+    monkeypatch.setattr(at, "hermes_home", lambda: None)
+    body = _body(_call(at.handle_capabilities, FakeRequest()))
+    assert body["uploads"]["enabled"] is False
+
+    response = _call(at.handle_upload, FakeRequest([b"data"], name="notes.txt"))
+    assert response.status == 503
+    assert _body(response)["error"]["code"] == "uploads_unavailable"
+
+
+def test_uploads_dir_sits_inside_the_hermes_home(tmp_path, monkeypatch):
+    monkeypatch.setattr(at, "hermes_home", lambda: str(tmp_path / "hermes-home"))
+    assert at.uploads_dir() == str(tmp_path / "hermes-home" / "attachments")
+
+
+# --------------------------------------------------------------------------- upload
+
+
+def test_clean_name_keeps_one_safe_segment():
+    assert at.clean_name("notes.txt") == "notes.txt"
+    assert at.clean_name("../../evil.txt") == "evil.txt"
+    assert at.clean_name("..\\..\\evil.txt") == "evil.txt"
+    assert at.clean_name("/workspace/demo-app/notes.txt") == "notes.txt"
+    assert at.clean_name('re:port*?"<>|\x00\x1f.txt') == "report.txt"
+    assert at.clean_name("..") == "file"
+    assert at.clean_name("demo/") == "file"
+    assert at.clean_name("notes.txt. ") == "notes.txt"
+    for missing in (None, "", "   ", 42):
+        assert at.clean_name(missing) is None
+
+    long_name = at.clean_name("n" * 300 + ".txt")
+    assert len(long_name) == at.MAX_NAME_LENGTH and long_name.endswith(".txt")
+    assert len(at.clean_name("n" * 300)) == at.MAX_NAME_LENGTH
+
+
+def test_upload_streams_the_body_into_the_upload_folder(uploads):
+    request = FakeRequest([b"hello ", b"", b"world"], name="notes.txt")
+    response = _call(at.handle_upload, request)
+    assert response.status == 201
+    body = _body(response)
+    assert body["name"] == "notes.txt" and body["size"] == 11
+
+    stored = Path(body["path"])
+    assert stored.is_absolute() and stored.parent == uploads
+    assert stored.name.startswith("iris_") and stored.name.endswith("_notes.txt")
+    token = stored.name[len("iris_"):-len("_notes.txt")]
+    assert len(token) == 12 and all(ch in "0123456789abcdef" for ch in token)
+    assert stored.read_bytes() == b"hello world"
+    assert [p.name for p in uploads.iterdir()] == [stored.name]
+    assert request.content.requested_sizes == [65536]
+
+
+def test_upload_never_lets_the_name_choose_a_folder(uploads):
+    response = _call(at.handle_upload, FakeRequest([b"data"], name="../../evil.txt"))
+    assert response.status == 201
+    body = _body(response)
+    assert body["name"] == "evil.txt"
+    assert Path(body["path"]).parent == uploads
+    assert not (uploads.parent.parent / "evil.txt").exists()
+
+    again = _body(_call(at.handle_upload, FakeRequest([b"data"], name="../../evil.txt")))
+    assert again["path"] != body["path"], "two uploads of one name do not collide"
+
+
+def test_upload_over_the_cap_leaves_nothing_behind(uploads, monkeypatch):
+    monkeypatch.setattr(at, "MAX_UPLOAD_BYTES", 10)
+    response = _call(at.handle_upload, FakeRequest([b"123456", b"78901", b"never read"], name="notes.txt"))
+    assert response.status == 413
+    assert _body(response)["error"]["code"] == "too_large"
+    assert list(uploads.iterdir()) == []
+
+    exact = _call(at.handle_upload, FakeRequest([b"12345", b"67890"], name="notes.txt"))
+    assert exact.status == 201 and _body(exact)["size"] == 10
+
+
+def test_upload_declaring_too_much_is_refused_before_reading(uploads, monkeypatch):
+    monkeypatch.setattr(at, "MAX_UPLOAD_BYTES", 10)
+    request = FakeRequest([b"x" * 11], name="notes.txt", content_length=11)
+    response = _call(at.handle_upload, request)
+    assert response.status == 413
+    assert request.content.requested_sizes == []
+    assert not uploads.exists()
+
+
+def test_empty_upload_is_refused(uploads):
+    for chunks in ([], [b""]):
+        response = _call(at.handle_upload, FakeRequest(chunks, name="notes.txt"))
+        assert response.status == 400
+        assert _body(response)["error"]["code"] == "empty_upload"
+    assert list(uploads.iterdir()) == []
+
+
+def test_upload_requires_a_name(uploads):
+    for query in ({}, {"name": ""}, {"name": "   "}):
+        response = _call(at.handle_upload, FakeRequest([b"data"], **query))
+        assert response.status == 400
+        error = _body(response)["error"]
+        assert error["code"] == "invalid_name" and error["type"] == "iris_bridge_error"
+    assert not uploads.exists()
+
+
+def test_a_broken_stream_leaves_no_temporary_file(uploads):
+    request = FakeRequest([b"partial"], fail_with=RuntimeError(f"lost {uploads}"), name="notes.txt")
+    response = _call(at.handle_upload, request)
+    assert response.status == 500
+    assert _body(response)["error"]["code"] == "upload_failed"
+    assert "hermes-home" not in response.text
+    assert list(uploads.iterdir()) == []
+
+
+def test_a_cancelled_upload_leaves_no_temporary_file(uploads):
+    request = FakeRequest([b"partial"], fail_with=asyncio.CancelledError(), name="notes.txt")
+    with pytest.raises(asyncio.CancelledError):
+        _call(at.handle_upload, request)
+    assert list(uploads.iterdir()) == []
+
+
+# --------------------------------------------------------------------------- delete
+
+
+def _upload(name="notes.txt", data=b"data") -> str:
+    return _body(_call(at.handle_upload, FakeRequest([data], name=name)))["path"]
+
+
+def test_delete_removes_an_uploaded_file(uploads):
+    path = _upload()
+    response = _call(at.handle_delete_upload, FakeRequest(path=path))
+    assert response.status == 200 and _body(response) == {"deleted": True}
+    assert not Path(path).exists()
+
+    again = _call(at.handle_delete_upload, FakeRequest(path=path))
+    assert again.status == 200 and _body(again) == {"deleted": False}
+
+
+def test_delete_refuses_anything_that_is_not_an_upload(uploads, tmp_path):
+    _upload()
+    outside = tmp_path / "iris_0123456789ab_notes.txt"
+    outside.write_text("keep", encoding="utf-8")
+    unprefixed = uploads / "notes.txt"
+    unprefixed.write_text("keep", encoding="utf-8")
+    nested = uploads / "iris_folder"
+    nested.mkdir()
+    (nested / "iris_inner.txt").write_text("keep", encoding="utf-8")
+    climbing = os.path.join(str(uploads), "..", "..", outside.name)
+
+    for bad in (
+        str(outside),
+        str(unprefixed),
+        str(nested),
+        str(nested / "iris_inner.txt"),
+        climbing,
+        str(uploads),
+        "iris_0123456789ab_notes.txt",
+        "",
+        None,
+    ):
+        query = {} if bad is None else {"path": bad}
+        response = _call(at.handle_delete_upload, FakeRequest(**query))
+        assert response.status == 400, bad
+        assert _body(response)["error"]["code"] == "not_an_upload"
+
+    assert outside.exists() and unprefixed.exists() and (nested / "iris_inner.txt").exists()
+
+
+def test_delete_does_not_follow_a_link_out_of_the_upload_folder(uploads, tmp_path):
+    _upload()
+    target = tmp_path / "iris_target.txt"
+    target.write_text("keep", encoding="utf-8")
+    link = uploads / "iris_link.txt"
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    response = _call(at.handle_delete_upload, FakeRequest(path=str(link)))
+    assert response.status == 400
+    assert target.exists()
+
+
+def test_old_uploads_are_swept_and_everything_else_is_kept(uploads):
+    uploads.mkdir(parents=True)
+    old_upload = uploads / "iris_000000000001_old.txt"
+    fresh_upload = uploads / "iris_000000000002_fresh.txt"
+    old_other = uploads / "notes.txt"
+    old_folder = uploads / "iris_folder"
+    for path in (old_upload, fresh_upload, old_other):
+        path.write_text("x", encoding="utf-8")
+    old_folder.mkdir()
+    long_ago = time.time() - 15 * 24 * 60 * 60
+    recent = time.time() - 13 * 24 * 60 * 60
+    for path in (old_upload, old_other, old_folder):
+        os.utime(path, (long_ago, long_ago))
+    os.utime(fresh_upload, (recent, recent))
+
+    assert at.sweep_old_uploads(str(uploads)) == 1
+    assert sorted(p.name for p in uploads.iterdir()) == [
+        "iris_000000000002_fresh.txt",
+        "iris_folder",
+        "notes.txt",
+    ]
+    assert at.sweep_old_uploads(str(uploads / "nowhere")) == 0
+
+
+def test_each_upload_sweeps_old_uploads(uploads, monkeypatch):
+    uploads.mkdir(parents=True)
+    old_upload = uploads / "iris_000000000001_old.txt"
+    old_upload.write_text("x", encoding="utf-8")
+    long_ago = time.time() - 15 * 24 * 60 * 60
+    os.utime(old_upload, (long_ago, long_ago))
+
+    path = _upload()
+    assert not old_upload.exists() and Path(path).exists()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("sweep failed")
+
+    monkeypatch.setattr(at, "sweep_old_uploads", boom)
+    assert _call(at.handle_upload, FakeRequest([b"data"], name="notes.txt")).status == 201
+
+
+# --------------------------------------------------------------------------- file search
+
+
+def test_empty_query_lists_shallowest_first_folders_before_files(project):
+    entries, truncated, scanned = at.search_files(str(project), "")
+    assert _paths(entries) == [
+        "docs",
+        "src",
+        "vendor",
+        "notes.txt",
+        "README.md",
+        "docs/notes.md",
+        "src/components",
+        "src/main.py",
+        "src/notes-helper.py",
+        "vendor/tools",
+        "src/components/Button.svelte",
+        "vendor/tools/lint.rb",
+    ]
+    assert truncated is False
+    assert scanned >= len(entries)
+    by_path = {entry["path"]: entry for entry in entries}
+    assert by_path["src"] == {"path": "src", "name": "src", "kind": "folder", "size": None}
+    assert by_path["src/main.py"] == {"path": "src/main.py", "name": "main.py", "kind": "file", "size": 13}
+
+
+def test_dependency_and_build_folders_are_skipped(project):
+    listed = json.dumps(at.search_files(str(project), "", show_hidden=True)[0])
+    for skipped in ("node_modules", "left-pad", "Build", "bundle", "gem.rb", ".git", "HEAD"):
+        assert skipped not in listed
+    # `bundle` is only skipped inside `vendor`; a file with a skipped name is still listed.
+    (project / "docs" / "bundle").mkdir()
+    (project / "docs" / "dist").write_text("x", encoding="utf-8")
+    paths = _paths(at.search_files(str(project), "")[0])
+    assert "docs/bundle" in paths and "docs/dist" in paths
+
+
+def test_hidden_entries_need_the_hidden_flag(project):
+    plain = _paths(at.search_files(str(project), "")[0])
+    assert not [path for path in plain if path.startswith(".")]
+
+    shown = _paths(at.search_files(str(project), "", show_hidden=True)[0])
+    assert ".config" in shown and ".config/settings.json" in shown and ".env.example" in shown
+    assert not [path for path in shown if path == ".git" or path.startswith(".git/")]
+
+
+def test_query_words_must_all_occur_in_the_path(project):
+    entries, truncated, _ = at.search_files(str(project), "  SRC   py ")
+    assert _paths(entries) == ["src/main.py", "src/notes-helper.py"]
+    assert truncated is False
+    assert at.search_files(str(project), "src nothing-like-this")[0] == []
+    assert _paths(at.search_files(str(project), "BUTTON")[0]) == ["src/components/Button.svelte"]
+
+
+def test_matches_are_ranked_by_name_then_depth_then_length(project):
+    assert _paths(at.search_files(str(project), "notes")[0]) == [
+        "notes.txt",
+        "docs/notes.md",
+        "src/notes-helper.py",
+    ]
+    # Every word in the name beats a shallower path that only matches through a folder.
+    (project / "src" / "components" / "src-map.txt").write_text("x", encoding="utf-8")
+    assert _paths(at.search_files(str(project), "src")[0])[:2] == ["src", "src/components/src-map.txt"]
+
+
+def test_limit_cuts_the_answer_and_reports_it(project):
+    entries, truncated, _ = at.search_files(str(project), "", limit=3)
+    assert _paths(entries) == ["docs", "src", "vendor"] and truncated is True
+
+    entries, truncated, _ = at.search_files(str(project), "notes", limit=2)
+    assert _paths(entries) == ["notes.txt", "docs/notes.md"] and truncated is True
+
+    entries, truncated, _ = at.search_files(str(project), "notes", limit=3)
+    assert len(entries) == 3 and truncated is False
+
+    assert len(at.search_files(str(project), "", limit=0)[0]) == 1
+    assert at.clamp_limit("9999") == 500 and at.clamp_limit("-4") == 1
+    assert at.clamp_limit("many") == 200 and at.clamp_limit(None) == 200 and at.clamp_limit("") == 200
+
+
+def test_scan_budget_stops_the_walk(project):
+    entries, truncated, scanned = at.search_files(str(project), "", max_scan=4)
+    assert scanned == 4 and truncated is True
+    assert len(entries) <= 4
+
+    _, truncated, scanned = at.search_files(str(project), "", max_scan=10_000)
+    assert truncated is False and scanned < 10_000
+
+
+def test_depth_budget_stops_the_walk(project):
+    entries, truncated, _ = at.search_files(str(project), "", max_depth=1)
+    assert _paths(entries) == ["docs", "src", "vendor", "notes.txt", "README.md"]
+    assert truncated is True
+
+    entries, truncated, _ = at.search_files(str(project), "", max_depth=2)
+    assert "src/components" in _paths(entries)
+    assert "src/components/Button.svelte" not in _paths(entries)
+    assert truncated is True
+
+    assert at.search_files(str(project), "", max_depth=3)[1] is False
+
+
+def test_search_refuses_bad_roots(project):
+    cases = (
+        ("demo-app", "path_not_absolute", 400),
+        ("", "path_not_absolute", 400),
+        (str(project / "nowhere"), "folder_not_found", 404),
+        (str(project / "notes.txt"), "not_a_directory", 400),
+        (str(project) + "\x00", "invalid_path", 400),
+        (42, "invalid_path", 400),
+    )
+    for root, code, status in cases:
+        with pytest.raises(at.AttachmentError) as caught:
+            at.search_files(root, "")
+        assert (caught.value.code, caught.value.status) == (code, status)
+
+
+def test_linked_folders_are_named_but_not_entered(project, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "secret-plan.txt").write_text("x", encoding="utf-8")
+    try:
+        os.symlink(elsewhere, project / "linked", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    paths = _paths(at.search_files(str(project), "")[0])
+    assert "linked" in paths
+    assert not [path for path in paths if "secret-plan" in path]
+
+
+def test_files_route_answers_with_the_search(project):
+    response = _call(at.handle_search_files, FakeRequest(root=str(project) + os.sep, q="notes", limit="2"))
+    assert response.status == 200
+    body = _body(response)
+    assert body["bridge"] == {"version": at.BRIDGE_API_VERSION}
+    assert body["root"] == str(project)
+    assert body["separator"] == os.sep
+    assert _paths(body["entries"]) == ["notes.txt", "docs/notes.md"]
+    assert body["truncated"] is True
+    assert isinstance(body["scanned"], int) and body["scanned"] > 0
+
+    hidden = _body(_call(at.handle_search_files, FakeRequest(root=str(project), hidden="1")))
+    assert ".env.example" in _paths(hidden["entries"])
+
+
+def test_files_route_reports_bad_roots_and_hides_unexpected_errors(project, monkeypatch):
+    for query, status, code in (
+        ({}, 400, "path_not_absolute"),
+        ({"root": "demo-app"}, 400, "path_not_absolute"),
+        ({"root": str(project / "nowhere")}, 404, "folder_not_found"),
+        ({"root": str(project / "notes.txt")}, 400, "not_a_directory"),
+    ):
+        response = _call(at.handle_search_files, FakeRequest(**query))
+        assert response.status == status
+        error = _body(response)["error"]
+        assert error["code"] == code and error["type"] == "iris_bridge_error"
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError(f"cannot read {project / 'private'}")
+
+    monkeypatch.setattr(at, "search_files", boom)
+    response = _call(at.handle_search_files, FakeRequest(root=str(project)))
+    assert response.status == 500
+    assert "private" not in response.text
+    assert _body(response)["error"]["code"] == "file_search_failed"
+
+
+# --------------------------------------------------------------------------- vision
+
+
+def _vision(**query):
+    response = _call(at.handle_vision, FakeRequest(**query))
+    assert response.status == 200
+    return _body(response)
+
+
+def test_vision_route_passes_on_what_hermes_knows(monkeypatch):
+    calls = []
+    answers = {"alpha-large": True, "alpha-small": False, "alpha-unknown": None, "alpha-odd": "yes"}
+
+    def lookup(provider, model, cfg=None):
+        calls.append((provider, model, cfg))
+        return answers[model]
+
+    monkeypatch.setattr(at, "_vision_lookup", lambda: lookup)
+    monkeypatch.setattr(at, "_hermes_config", lambda: {"model": {}})
+
+    assert _vision(provider="provider-alpha", model="alpha-large") == {"supports_vision": True}
+    assert _vision(provider="provider-alpha", model="alpha-small") == {"supports_vision": False}
+    assert _vision(provider="provider-alpha", model="alpha-unknown") == {"supports_vision": None}
+    assert _vision(provider="provider-alpha", model="alpha-odd") == {"supports_vision": None}
+    assert _vision(provider=" provider-alpha ", model=" alpha-large ") == {"supports_vision": True}
+    assert calls[0] == ("provider-alpha", "alpha-large", {"model": {}})
+    assert calls[-1] == ("provider-alpha", "alpha-large", {"model": {}})
+
+
+def test_vision_route_answers_unknown_when_it_cannot_tell(monkeypatch):
+    calls = []
+
+    def lookup(provider, model, cfg=None):
+        calls.append((provider, model))
+        raise RuntimeError("catalog offline")
+
+    monkeypatch.setattr(at, "_vision_lookup", lambda: lookup)
+    monkeypatch.setattr(at, "_hermes_config", lambda: None)
+    assert _vision(provider="provider-alpha", model="alpha-large") == {"supports_vision": None}
+    assert len(calls) == 1
+
+    for query in ({}, {"provider": "provider-alpha"}, {"model": "alpha-large"}, {"provider": " ", "model": "alpha-large"}):
+        assert _vision(**query) == {"supports_vision": None}
+    assert len(calls) == 1, "blank parameters never reach the lookup"
+
+    monkeypatch.setattr(at, "_vision_lookup", lambda: None)
+    assert _vision(provider="provider-alpha", model="alpha-large") == {"supports_vision": None}
+
+    def broken():
+        raise RuntimeError("import failed")
+
+    monkeypatch.setattr(at, "_vision_lookup", broken)
+    assert _vision(provider="provider-alpha", model="alpha-large") == {"supports_vision": None}
+
+
+def test_hermes_helpers_degrade_outside_a_gateway(monkeypatch):
+    for hermes_module in ("hermes_constants", "hermes_cli", "agent.image_routing"):
+        try:
+            found = importlib.util.find_spec(hermes_module) is not None
+        except (ImportError, ValueError):
+            found = False
+        if found:
+            pytest.skip("Hermes is importable here, so its helpers answer instead")
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    assert at._vision_lookup() is None
+    assert at._hermes_config() is None
+    assert at.hermes_home() is None
+    monkeypatch.setenv("HERMES_HOME", os.path.join(os.sep, "srv", "hermes-home"))
+    assert at.hermes_home() == os.path.join(os.sep, "srv", "hermes-home")
+
+
+# --------------------------------------------------------------------------- auth and routes
+
+
+def _requests(project, uploads_path):
+    return {
+        at.handle_capabilities: lambda: FakeRequest(),
+        at.handle_upload: lambda: FakeRequest([b"data"], name="notes.txt"),
+        at.handle_delete_upload: lambda: FakeRequest(path=uploads_path),
+        at.handle_search_files: lambda: FakeRequest(root=str(project)),
+        at.handle_vision: lambda: FakeRequest(provider="provider-alpha", model="alpha-large"),
+    }
+
+
+def test_every_route_refuses_unauthenticated_calls(project, uploads, monkeypatch):
+    def lookup(*_args, **_kwargs):
+        raise AssertionError("the lookup must not run for a refused call")
+
+    monkeypatch.setattr(at, "_vision_lookup", lambda: lookup)
+    kept = Path(_upload())
+    requests = _requests(project, str(kept))
+    assert set(requests) == {handler for _, _, handler in at.ROUTES}
+
+    for handler, make_request in requests.items():
+        denied = _run(handler(ClosedAdapter(), make_request()))
+        assert denied.status == 401, handler.__name__
+        assert "notes.txt" not in denied.text
+
+        # An adapter without the gateway's bearer check is refused rather than served.
+        missing = _run(handler(object(), make_request()))
+        assert missing.status == 503, handler.__name__
+        assert _body(missing)["error"]["code"] == "auth_check_unavailable"
+
+    assert kept.exists()
+    assert [p.name for p in uploads.iterdir()] == [kept.name]
+
+
+EXPECTED_ROUTES = [
+    ("GET", "/api/iris/attachments/capabilities"),
+    ("PUT", "/api/iris/attachments/uploads"),
+    ("DELETE", "/api/iris/attachments/uploads"),
+    ("GET", "/api/iris/fs/files"),
+    ("GET", "/api/iris/models/vision"),
+]
+
+
+def test_install_routes_extends_the_route_table_idempotently(project):
+    class FakeAdapter:
+        def _http_route_table(self):
+            return [("GET", "/health", "health-handler")]
+
+        def _check_auth(self, request):
+            return None
+
+    assert at.install_routes(FakeAdapter) is True
+    assert at.install_routes(FakeAdapter) is True
+
+    routes = FakeAdapter()._http_route_table()
+    assert routes[0] == ("GET", "/health", "health-handler")
+    assert [(m, p) for m, p, _ in routes[1:]] == EXPECTED_ROUTES
+
+    handler = dict(((m, p), h) for m, p, h in routes)[("GET", at.FILES_PATH)]
+    assert asyncio.iscoroutinefunction(handler)
+    assert _run(handler(FakeRequest(root=str(project)))).status == 200
+
+
+def test_install_routes_coexists_with_the_folder_routes():
+    folders = _load("folders.py", "iris_gateway_bridge_folders_for_attachments")
+
+    for first, second in ((folders, at), (at, folders)):
+
+        class FakeAdapter:
+            def _http_route_table(self):
+                return [("GET", "/health", "health-handler")]
+
+            def _check_auth(self, request):
+                return None
+
+        for _ in range(2):
+            assert first.install_routes(FakeAdapter) is True
+            assert second.install_routes(FakeAdapter) is True
+
+        listed = [(m, p) for m, p, _ in FakeAdapter()._http_route_table()]
+        assert len(listed) == len(set(listed)) == 1 + len(EXPECTED_ROUTES) + 1
+        assert set(EXPECTED_ROUTES) <= set(listed)
+        assert ("GET", folders.ROUTE_PATH) in listed
+
+
+def test_install_routes_skips_when_the_adapter_layout_changed():
+    class NoTable:
+        pass
+
+    assert at.install_routes(NoTable) is False
+    assert at.install_routes(None) is False

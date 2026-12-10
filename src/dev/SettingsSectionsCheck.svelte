@@ -1,18 +1,12 @@
 <script lang="ts">
-  import NewSessionModal from '../lib/components/NewSessionModal.svelte';
   import { EMPTY_AGENT_SETTINGS } from '../lib/agentSettings';
   import { saveAgentSettings, saveNewSessionDefaults } from '../lib/ipc';
-  import { toggleFavorite } from '../lib/modelPicker';
   import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from '../lib/sessionDefaults';
   import AgentSettingsSection from '../lib/settings/sections/AgentSettingsSection.svelte';
   import KeyboardShortcutsSection from '../lib/settings/sections/KeyboardShortcutsSection.svelte';
   import NewSessionDefaultsSection from '../lib/settings/sections/NewSessionDefaultsSection.svelte';
-  import type {
-    AgentSettings,
-    CreateSessionRequest,
-    FavoriteModel,
-    NewSessionDefaults,
-  } from '../lib/types';
+  import { startPendingSession } from '../lib/sessionSetup';
+  import type { AgentSettings, FavoriteModel, NewSessionDefaults } from '../lib/types';
   import {
     CHECK_AGENT_SETTINGS,
     CHECK_AGENTS,
@@ -33,7 +27,6 @@
   let agentSettings = $state<AgentSettings>(
     startMissing ? CHECK_AGENT_SETTINGS : EMPTY_AGENT_SETTINGS,
   );
-  let dialogOpen = $state(false);
   let lastRequest = $state('');
 
   const prefill = $derived(
@@ -52,8 +45,12 @@
     }
   }
 
-  async function handleCreate(agentId: string, req: CreateSessionRequest) {
-    lastRequest = JSON.stringify({ agentId, ...req });
+  /** What a new session would start with under the defaults chosen above. */
+  function showBlankSession() {
+    const pending = startPendingSession(prefill, CHECK_AGENTS, { id: 'pending-check', createdAt: 0 });
+    lastRequest = pending
+      ? JSON.stringify({ agentId: pending.agentId, ...pending.request })
+      : 'No agent is configured.';
   }
 </script>
 
@@ -73,8 +70,8 @@
         onUiChange={handleUiChange}
       />
       <div class="iris-card flex items-center justify-between gap-3 px-4 py-3 text-xs">
-        <button type="button" class="iris-btn-primary px-3 py-1.5" onclick={() => (dialogOpen = true)}>
-          Open the new session dialog
+        <button type="button" class="iris-btn-primary px-3 py-1.5" onclick={showBlankSession}>
+          Show what a new session starts with
         </button>
         <code class="min-w-0 break-all font-mono text-[11px] iris-dim" data-check="last-request">
           {lastRequest || 'No session requested yet.'}
@@ -85,19 +82,3 @@
     </div>
   </div>
 </div>
-
-<NewSessionModal
-  open={dialogOpen}
-  hosts={CHECK_HOSTS}
-  agents={CHECK_AGENTS}
-  projects={CHECK_PROJECTS}
-  defaultAgentId={prefill.agentId}
-  defaultProjectPath={prefill.projectPath}
-  {agentSettings}
-  {favoriteModels}
-  onToggleFavoriteModel={async (fav) => {
-    favoriteModels = toggleFavorite(favoriteModels, fav);
-  }}
-  onClose={() => (dialogOpen = false)}
-  onCreate={handleCreate}
-/>

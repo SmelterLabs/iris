@@ -24,13 +24,15 @@ export type ShortcutArea = (typeof SHORTCUT_AREAS)[number];
 /** Where the shortcut is listened for. */
 export type ShortcutScope =
   | 'global'
-  | 'new-session-dialog'
   | 'new-project-dialog'
   | 'settings'
   | 'sidebar-project-header'
   | 'sidebar-rename'
   | 'composer'
   | 'slash-palette'
+  | 'attach-menu'
+  | 'mention-palette'
+  | 'session-setup'
   | 'model-picker';
 
 interface ShortcutSpec {
@@ -67,7 +69,7 @@ const SHORTCUT_LIST = [
   },
   {
     id: 'app.newSession',
-    description: 'Open the new session dialog',
+    description: 'Start a new session',
     area: 'General',
     scope: 'global',
     keys: [{ key: 'n', mod: true }],
@@ -140,14 +142,6 @@ const SHORTCUT_LIST = [
     area: 'General',
     scope: 'global',
     keys: [{ key: 'r', mod: true }],
-  },
-  {
-    id: 'newSession.close',
-    description: 'Close the new session dialog',
-    area: 'General',
-    scope: 'new-session-dialog',
-    when: 'while the dialog is open',
-    keys: [{ key: 'Escape' }],
   },
   {
     id: 'newProject.close',
@@ -272,6 +266,127 @@ const SHORTCUT_LIST = [
     scope: 'slash-palette',
     when: 'while the palette is open',
     keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'composer.openAttachMenu',
+    description: 'Open the attach menu',
+    area: 'Composer',
+    scope: 'global',
+    when: 'while a session is open',
+    keys: [{ key: 'u', mod: true, shift: false, alt: false }],
+  },
+  {
+    id: 'composer.screenshot',
+    description: 'Take a screenshot and attach it',
+    area: 'Composer',
+    scope: 'global',
+    when: 'while a session is open',
+    keys: [{ key: 's', mod: true, shift: true, alt: false }],
+  },
+  {
+    id: 'composer.pasteAttachment',
+    description: 'Attach copied files, a copied picture or long text from the clipboard',
+    area: 'Composer',
+    scope: 'composer',
+    keys: [{ key: 'v', mod: true }],
+    kind: 'builtin',
+  },
+  {
+    id: 'composer.openMentionPalette',
+    description: 'Reference a file or folder of the project',
+    area: 'Composer',
+    scope: 'composer',
+    when: 'in a session with a project folder',
+    keys: [{ key: '@' }],
+    kind: 'builtin',
+  },
+  {
+    id: 'attachMenu.next',
+    description: 'Move to the next menu entry',
+    area: 'Composer',
+    scope: 'attach-menu',
+    when: 'while the attach menu is open',
+    keys: [{ key: 'ArrowDown' }],
+  },
+  {
+    id: 'attachMenu.previous',
+    description: 'Move to the previous menu entry',
+    area: 'Composer',
+    scope: 'attach-menu',
+    when: 'while the attach menu is open',
+    keys: [{ key: 'ArrowUp' }],
+  },
+  {
+    id: 'attachMenu.close',
+    description: 'Close the attach menu',
+    area: 'Composer',
+    scope: 'attach-menu',
+    when: 'while the attach menu is open',
+    keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'mention.next',
+    description: 'Highlight the next project file',
+    area: 'Composer',
+    scope: 'mention-palette',
+    when: 'while the file list is open',
+    keys: [{ key: 'ArrowDown' }],
+  },
+  {
+    id: 'mention.previous',
+    description: 'Highlight the previous project file',
+    area: 'Composer',
+    scope: 'mention-palette',
+    when: 'while the file list is open',
+    keys: [{ key: 'ArrowUp' }],
+  },
+  {
+    id: 'mention.complete',
+    description: 'Insert the highlighted project file',
+    area: 'Composer',
+    scope: 'mention-palette',
+    when: 'while the file list is open',
+    keys: [{ key: 'Tab' }],
+  },
+  {
+    id: 'mention.accept',
+    description: 'Insert the highlighted project file',
+    area: 'Composer',
+    scope: 'mention-palette',
+    when: 'while the file list is open',
+    keys: [{ key: 'Enter', shift: false }],
+  },
+  {
+    id: 'mention.dismiss',
+    description: 'Close the file list and keep what was typed',
+    area: 'Composer',
+    scope: 'mention-palette',
+    when: 'while the file list is open',
+    keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'sessionSetup.close',
+    description: 'Close the agent or folder chooser',
+    area: 'Composer',
+    scope: 'session-setup',
+    when: 'while the chooser is open',
+    keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'sessionSetup.next',
+    description: 'Move to the next row of the agent or folder chooser',
+    area: 'Composer',
+    scope: 'session-setup',
+    when: 'while the chooser is open',
+    keys: [{ key: 'ArrowDown' }],
+  },
+  {
+    id: 'sessionSetup.previous',
+    description: 'Move to the previous row of the agent or folder chooser',
+    area: 'Composer',
+    scope: 'session-setup',
+    when: 'while the chooser is open',
+    keys: [{ key: 'ArrowUp' }],
   },
 
   // Model picker

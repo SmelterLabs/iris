@@ -3,9 +3,9 @@
  * `pnpm run dev`). Not imported by the app, so it is not part of the production bundle.
  *
  * It mounts the real "Agent settings", "New session defaults" and "Keyboard shortcuts"
- * sections and the real new-session dialog over an invented roster, and answers their
- * backend calls from fixtures. One agent's gateway is unreachable and one has no bridge
- * plugin, to show how the sections degrade.
+ * sections over an invented roster, and answers their backend calls from fixtures. One
+ * agent's gateway is unreachable and one has no bridge plugin, to show how the sections
+ * degrade.
  */
 import { mount } from 'svelte';
 import '../app.css';
