@@ -1,5 +1,10 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import {
+  hasBackendRuntime,
+  invokeCommand,
+  isTauriRuntime as isNativeTauriRuntime,
+  listenEvent,
+  type TransportUnlistenFn as UnlistenFn,
+} from './transport';
 import type {
   AccountPoolSnapshot,
   AccountSwitcherConfig,
@@ -47,7 +52,7 @@ import type {
 } from './types';
 
 function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  return hasBackendRuntime();
 }
 
 export async function getAppBootstrap(): Promise<AppBootstrap> {
@@ -96,38 +101,38 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
       },
     };
   }
-  return invoke<AppBootstrap>('get_app_bootstrap');
+  return invokeCommand<AppBootstrap>('get_app_bootstrap');
 }
 
 export async function saveUiPreferences(ui: UiPreferences): Promise<UiPreferences> {
   if (!isTauriRuntime()) return ui;
-  return invoke<UiPreferences>('save_ui_preferences', { ui });
+  return invokeCommand<UiPreferences>('save_ui_preferences', { ui });
 }
 
 /** Show the folder that holds the Iris config file in the system file manager. */
 export async function openConfigFolder(): Promise<void> {
-  if (!isTauriRuntime()) {
+  if (!isNativeTauriRuntime()) {
     throw new Error('Opening the config folder requires the native Iris desktop app.');
   }
-  return invoke<void>('open_config_folder');
+  return invokeCommand<void>('open_config_folder');
 }
 
 export async function saveNewSessionDefaults(
   defaults: NewSessionDefaults,
 ): Promise<NewSessionDefaults> {
   if (!isTauriRuntime()) return defaults;
-  return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
+  return invokeCommand<NewSessionDefaults>('save_new_session_defaults', { defaults });
 }
 
 /** Save the Agents settings; resolves with what was written (cleaned by the backend). */
 export async function saveAgentSettings(settings: AgentSettings): Promise<AgentSettings> {
   if (!isTauriRuntime()) return settings;
-  return invoke<AgentSettings>('save_agent_settings', { settings });
+  return invokeCommand<AgentSettings>('save_agent_settings', { settings });
 }
 
 /** The fallback chain the agent's gateway profile uses now. */
 export async function getAgentFallbackChain(agentId: string): Promise<GatewayFallbackChain> {
-  return invoke<GatewayFallbackChain>('get_agent_fallback_chain', { agentId });
+  return invokeCommand<GatewayFallbackChain>('get_agent_fallback_chain', { agentId });
 }
 
 /** Replace the fallback chain of the agent's gateway profile; an empty list means no fallback. */
@@ -135,7 +140,7 @@ export async function setAgentFallbackChain(
   agentId: string,
   chain: FavoriteModel[],
 ): Promise<GatewayFallbackChain> {
-  return invoke<GatewayFallbackChain>('set_agent_fallback_chain', { agentId, chain });
+  return invokeCommand<GatewayFallbackChain>('set_agent_fallback_chain', { agentId, chain });
 }
 
 /** The model switches the gateway recorded for a session. */
@@ -143,64 +148,64 @@ export async function getSessionModelEvents(
   agentId: string,
   sessionId: string,
 ): Promise<SessionModelEvents> {
-  return invoke<SessionModelEvents>('get_session_model_events', { agentId, sessionId });
+  return invokeCommand<SessionModelEvents>('get_session_model_events', { agentId, sessionId });
 }
 
 /** Raw contents of the local session state file; parse with `parseLocalSessionState`. */
 export async function loadLocalSessionState(): Promise<unknown> {
   if (!isTauriRuntime()) return null;
-  return invoke<unknown>('load_local_session_state');
+  return invokeCommand<unknown>('load_local_session_state');
 }
 
 export async function saveLocalSessionState(state: LocalSessionState): Promise<void> {
   if (!isTauriRuntime()) return;
-  return invoke<void>('save_local_session_state', { state });
+  return invokeCommand<void>('save_local_session_state', { state });
 }
 
 /** Seen markers of the unread state, stored beside the config file on this installation. */
 export async function getSessionSeen(): Promise<unknown> {
   if (!isTauriRuntime()) return {};
-  return invoke<unknown>('get_session_seen');
+  return invokeCommand<unknown>('get_session_seen');
 }
 
 export async function saveSessionSeen(markers: SeenMarkers): Promise<void> {
   if (!isTauriRuntime()) return;
-  return invoke<void>('save_session_seen', { markers });
+  return invokeCommand<void>('save_session_seen', { markers });
 }
 
 export async function removeProject(projectId: string): Promise<ProjectConfig[]> {
-  return invoke<ProjectConfig[]>('remove_project', { projectId });
+  return invokeCommand<ProjectConfig[]>('remove_project', { projectId });
 }
 
 export async function setHostSecret(hostId: string, secretValue: string): Promise<boolean> {
   if (!isTauriRuntime()) return false;
-  return invoke<boolean>('set_host_secret', { hostId, secretValue });
+  return invokeCommand<boolean>('set_host_secret', { hostId, secretValue });
 }
 
 export async function checkHostSecret(hostId: string): Promise<boolean> {
   if (!isTauriRuntime()) return false;
-  return invoke<boolean>('check_host_secret', { hostId });
+  return invokeCommand<boolean>('check_host_secret', { hostId });
 }
 
 export async function getHostsHealth(): Promise<HostHealthStatus[]> {
   if (!isTauriRuntime()) return [];
-  return invoke<HostHealthStatus[]>('get_hosts_health');
+  return invokeCommand<HostHealthStatus[]>('get_hosts_health');
 }
 
 export async function listAllSessions(query?: SessionListQuery): Promise<AllSessionsResponse> {
   if (!isTauriRuntime()) return { sessions: [], errors: [] };
-  return invoke<AllSessionsResponse>('list_all_sessions', { query: query ?? null });
+  return invokeCommand<AllSessionsResponse>('list_all_sessions', { query: query ?? null });
 }
 
 export async function createSession(
   agentId: string,
   request: CreateSessionRequest,
 ): Promise<SessionSummary> {
-  return invoke<SessionSummary>('create_session', { agentId, request });
+  return invokeCommand<SessionSummary>('create_session', { agentId, request });
 }
 
 export async function getSession(agentId: string, sessionId: string): Promise<SessionSummary> {
-  return invoke<SessionSummary>('get_session', { agentId, sessionId });
+  return invokeCommand<SessionSummary>('get_session', { agentId, sessionId });
 }
 
 export async function patchSession(
@@ -208,15 +213,15 @@ export async function patchSession(
   sessionId: string,
   patch: PatchSessionRequest,
 ): Promise<SessionSummary> {
-  return invoke<SessionSummary>('patch_session', { agentId, sessionId, patch });
+  return invokeCommand<SessionSummary>('patch_session', { agentId, sessionId, patch });
 }
 
 export async function deleteSession(agentId: string, sessionId: string): Promise<void> {
-  return invoke<void>('delete_session', { agentId, sessionId });
+  return invokeCommand<void>('delete_session', { agentId, sessionId });
 }
 
 export async function forkSession(agentId: string, sessionId: string): Promise<SessionSummary> {
-  return invoke<SessionSummary>('fork_session', { agentId, sessionId });
+  return invokeCommand<SessionSummary>('fork_session', { agentId, sessionId });
 }
 
 export async function getSessionMessages(
@@ -225,7 +230,7 @@ export async function getSessionMessages(
   limit?: number,
   offset?: number,
 ): Promise<unknown> {
-  return invoke<unknown>('get_session_messages', {
+  return invokeCommand<unknown>('get_session_messages', {
     agentId,
     sessionId,
     limit: limit ?? null,
@@ -235,11 +240,11 @@ export async function getSessionMessages(
 
 export async function listSkills(agentId: string): Promise<SkillInfo[]> {
   if (!isTauriRuntime()) return [];
-  return invoke<SkillInfo[]>('list_skills', { agentId });
+  return invokeCommand<SkillInfo[]>('list_skills', { agentId });
 }
 
 export async function getModelOptions(agentId: string): Promise<ModelOptionsResponse> {
-  return invoke<ModelOptionsResponse>('get_model_options', { agentId });
+  return invokeCommand<ModelOptionsResponse>('get_model_options', { agentId });
 }
 
 export async function setSessionModel(
@@ -247,19 +252,19 @@ export async function setSessionModel(
   sessionId: string,
   body: Record<string, unknown>,
 ): Promise<unknown> {
-  return invoke<unknown>('set_session_model', { agentId, sessionId, body });
+  return invokeCommand<unknown>('set_session_model', { agentId, sessionId, body });
 }
 
 export async function listAllJobs(): Promise<AllJobsResponse> {
   if (!isTauriRuntime()) return { jobs: [], errors: [] };
-  return invoke<AllJobsResponse>('list_all_jobs');
+  return invokeCommand<AllJobsResponse>('list_all_jobs');
 }
 
 export async function createJob(
   agentId: string,
   body: Record<string, unknown>,
 ): Promise<unknown> {
-  return invoke<unknown>('create_job', { agentId, body });
+  return invokeCommand<unknown>('create_job', { agentId, body });
 }
 
 export async function patchJob(
@@ -267,23 +272,23 @@ export async function patchJob(
   jobId: string,
   body: Record<string, unknown>,
 ): Promise<unknown> {
-  return invoke<unknown>('patch_job', { agentId, jobId, body });
+  return invokeCommand<unknown>('patch_job', { agentId, jobId, body });
 }
 
 export async function deleteJob(agentId: string, jobId: string): Promise<unknown> {
-  return invoke<unknown>('delete_job', { agentId, jobId });
+  return invokeCommand<unknown>('delete_job', { agentId, jobId });
 }
 
 export async function pauseJob(agentId: string, jobId: string): Promise<unknown> {
-  return invoke<unknown>('pause_job', { agentId, jobId });
+  return invokeCommand<unknown>('pause_job', { agentId, jobId });
 }
 
 export async function resumeJob(agentId: string, jobId: string): Promise<unknown> {
-  return invoke<unknown>('resume_job', { agentId, jobId });
+  return invokeCommand<unknown>('resume_job', { agentId, jobId });
 }
 
 export async function runJobNow(agentId: string, jobId: string): Promise<unknown> {
-  return invoke<unknown>('run_job_now', { agentId, jobId });
+  return invokeCommand<unknown>('run_job_now', { agentId, jobId });
 }
 
 export async function getAccountSwitcherStatus(): Promise<SwitcherStatus> {
@@ -300,17 +305,17 @@ export async function getAccountSwitcherStatus(): Promise<SwitcherStatus> {
       blockers: [],
     };
   }
-  return invoke<SwitcherStatus>('get_account_switcher_status');
+  return invokeCommand<SwitcherStatus>('get_account_switcher_status');
 }
 
 export async function runAccountSwitcherPreflight(): Promise<SwitcherPreflight> {
-  return invoke<SwitcherPreflight>('run_account_switcher_preflight');
+  return invokeCommand<SwitcherPreflight>('run_account_switcher_preflight');
 }
 
 export async function startAccountSwitch(
   request: SwitchAccountsRequest,
 ): Promise<SwitchAccepted> {
-  return invoke<SwitchAccepted>('start_account_switch', { request });
+  return invokeCommand<SwitchAccepted>('start_account_switch', { request });
 }
 
 export async function startRun(
@@ -318,7 +323,7 @@ export async function startRun(
   body: Record<string, unknown>,
   idempotencyKey?: string,
 ): Promise<{ run_id: string; status: string; replayed?: boolean }> {
-  return invoke<{ run_id: string; status: string; replayed?: boolean }>('start_run', {
+  return invokeCommand<{ run_id: string; status: string; replayed?: boolean }>('start_run', {
     agentId,
     body,
     idempotencyKey: idempotencyKey ?? null,
@@ -326,7 +331,7 @@ export async function startRun(
 }
 
 export async function getRun(agentId: string, runId: string): Promise<Record<string, unknown>> {
-  return invoke<Record<string, unknown>>('get_run', { agentId, runId });
+  return invokeCommand<Record<string, unknown>>('get_run', { agentId, runId });
 }
 
 export async function approveRun(
@@ -334,31 +339,31 @@ export async function approveRun(
   runId: string,
   body: Record<string, unknown>,
 ): Promise<unknown> {
-  return invoke<unknown>('approve_run', { agentId, runId, body });
+  return invokeCommand<unknown>('approve_run', { agentId, runId, body });
 }
 
 export async function listPendingApprovals(): Promise<GatewayPendingApproval[]> {
   if (!isTauriRuntime()) return [];
-  return invoke<GatewayPendingApproval[]>('list_pending_approvals');
+  return invokeCommand<GatewayPendingApproval[]>('list_pending_approvals');
 }
 
 export async function respondPendingApproval(
   agentId: string,
   body: RespondPendingApprovalRequest,
 ): Promise<unknown> {
-  return invoke<unknown>('respond_pending_approval', { agentId, body });
+  return invokeCommand<unknown>('respond_pending_approval', { agentId, body });
 }
 
 export async function takePendingDeepLink(): Promise<DeepLinkTarget | null> {
   if (!isTauriRuntime()) return null;
-  return invoke<DeepLinkTarget | null>('take_pending_deep_link');
+  return invokeCommand<DeepLinkTarget | null>('take_pending_deep_link');
 }
 
 export async function listenDeepLink(
   handler: (target: DeepLinkTarget) => void,
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
-  return listen<DeepLinkTarget>('iris://deep-link', (event) => {
+  return listenEvent<DeepLinkTarget>('iris://deep-link', (event) => {
     handler(event.payload);
   });
 }
@@ -368,11 +373,11 @@ export async function steerRun(
   runId: string,
   body: Record<string, unknown>,
 ): Promise<unknown> {
-  return invoke<unknown>('steer_run', { agentId, runId, body });
+  return invokeCommand<unknown>('steer_run', { agentId, runId, body });
 }
 
 export async function stopRun(agentId: string, runId: string): Promise<unknown> {
-  return invoke<unknown>('stop_run', { agentId, runId });
+  return invokeCommand<unknown>('stop_run', { agentId, runId });
 }
 
 export async function subscribeRunEvents(
@@ -380,7 +385,7 @@ export async function subscribeRunEvents(
   runId: string,
   lastEventId?: string | null,
 ): Promise<void> {
-  return invoke<void>('subscribe_run_events', {
+  return invokeCommand<void>('subscribe_run_events', {
     agentId,
     runId,
     lastEventId: lastEventId ?? null,
@@ -388,7 +393,7 @@ export async function subscribeRunEvents(
 }
 
 export async function unsubscribeRunEvents(agentId: string, runId: string): Promise<void> {
-  return invoke<void>('unsubscribe_run_events', { agentId, runId });
+  return invokeCommand<void>('unsubscribe_run_events', { agentId, runId });
 }
 
 export async function listenRunEvents(
@@ -397,7 +402,7 @@ export async function listenRunEvents(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<RunStreamPayload>('iris://run-event', (event) => {
+  return listenEvent<RunStreamPayload>('iris://run-event', (event) => {
     handler(event.payload);
   });
 }
@@ -431,33 +436,33 @@ export async function getDeployStatus(): Promise<DeployStatus> {
       activeRuns: 0,
     };
   }
-  return invoke<DeployStatus>('get_deploy_status');
+  return invokeCommand<DeployStatus>('get_deploy_status');
 }
 
 export async function reloadOrRestartApp(): Promise<DeployActionResult> {
   if (!isTauriRuntime()) {
     return { action: 'reload_webview', message: 'Reloading browser preview…' };
   }
-  return invoke<DeployActionResult>('reload_or_restart_app');
+  return invokeCommand<DeployActionResult>('reload_or_restart_app');
 }
 
 export async function restartLocalGateway(): Promise<DeployActionResult> {
   if (!isTauriRuntime()) {
     return { action: 'noop', message: 'Gateway restart requires the native Iris desktop app.' };
   }
-  return invoke<DeployActionResult>('restart_local_gateway');
+  return invokeCommand<DeployActionResult>('restart_local_gateway');
 }
 
 export async function dismissDeployError(): Promise<void> {
   if (!isTauriRuntime()) return;
-  return invoke<void>('dismiss_deploy_error');
+  return invokeCommand<void>('dismiss_deploy_error');
 }
 
 // --- Provider sign-in (Settings: Models & providers) ---
 
 /** Sign-in status per provider. `bridgeAvailable: false` when the gateway lacks the bridge plugin. */
 export async function getProviderAuth(agentId: string): Promise<ProviderAuthSnapshot> {
-  return invoke<ProviderAuthSnapshot>('get_provider_auth', { agentId });
+  return invokeCommand<ProviderAuthSnapshot>('get_provider_auth', { agentId });
 }
 
 /**
@@ -468,12 +473,12 @@ export async function getSessionMetrics(
   agentId: string,
   sessionId: string,
 ): Promise<SessionMetrics> {
-  return invoke<SessionMetrics>('get_session_metrics', { agentId, sessionId });
+  return invokeCommand<SessionMetrics>('get_session_metrics', { agentId, sessionId });
 }
 
 /** What the agent's gateway can do about session names; rejects when it cannot be reached. */
 export async function getTitleCapabilities(agentId: string): Promise<TitleCapabilities> {
-  return invoke<TitleCapabilities>('get_title_capabilities', { agentId });
+  return invokeCommand<TitleCapabilities>('get_title_capabilities', { agentId });
 }
 
 /**
@@ -484,19 +489,19 @@ export async function generateSessionTitle(
   agentId: string,
   request: TitleRequest,
 ): Promise<TitleResult> {
-  return invoke<TitleResult>('generate_session_title', { agentId, request });
+  return invokeCommand<TitleResult>('generate_session_title', { agentId, request });
 }
 
 /** Model catalog with every provider re-probed by the gateway; slower than `getModelOptions`. */
 export async function refreshModelOptions(agentId: string): Promise<ModelOptionsResponse> {
-  return invoke<ModelOptionsResponse>('refresh_model_options', { agentId });
+  return invokeCommand<ModelOptionsResponse>('refresh_model_options', { agentId });
 }
 
 export async function startProviderLogin(
   agentId: string,
   providerId: string,
 ): Promise<DeviceLoginStart> {
-  return invoke<DeviceLoginStart>('start_provider_login', { agentId, providerId });
+  return invokeCommand<DeviceLoginStart>('start_provider_login', { agentId, providerId });
 }
 
 export async function pollProviderLogin(
@@ -504,7 +509,7 @@ export async function pollProviderLogin(
   providerId: string,
   sessionId: string,
 ): Promise<DeviceLoginStatus> {
-  return invoke<DeviceLoginStatus>('poll_provider_login', { agentId, providerId, sessionId });
+  return invokeCommand<DeviceLoginStatus>('poll_provider_login', { agentId, providerId, sessionId });
 }
 
 export async function cancelProviderLogin(
@@ -512,7 +517,7 @@ export async function cancelProviderLogin(
   providerId: string,
   sessionId: string,
 ): Promise<void> {
-  return invoke<void>('cancel_provider_login', { agentId, providerId, sessionId });
+  return invokeCommand<void>('cancel_provider_login', { agentId, providerId, sessionId });
 }
 
 /**
@@ -524,35 +529,41 @@ export async function setProviderApiKey(
   providerId: string,
   apiKey: string,
 ): Promise<string> {
-  return invoke<string>('set_provider_api_key', { agentId, providerId, apiKey });
+  return invokeCommand<string>('set_provider_api_key', { agentId, providerId, apiKey });
 }
 
 /** Open an https link in the system browser. */
 export async function openExternalUrl(url: string): Promise<void> {
-  return invoke<void>('open_external_url', { url });
+  if (!isNativeTauriRuntime()) {
+    if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+    return;
+  }
+  return invokeCommand<void>('open_external_url', { url });
 }
 
 // --- Account switcher configuration (Settings: Accounts) ---
 
 export async function getAccountSwitcherConfig(): Promise<AccountSwitcherConfig | null> {
   if (!isTauriRuntime()) return null;
-  return invoke<AccountSwitcherConfig | null>('get_account_switcher_config');
+  return invokeCommand<AccountSwitcherConfig | null>('get_account_switcher_config');
 }
 
 export async function validateAccountSwitcherConfig(
   config: AccountSwitcherConfig,
 ): Promise<SwitcherConfigIssue[]> {
-  return invoke<SwitcherConfigIssue[]>('validate_account_switcher_config', { config });
+  return invokeCommand<SwitcherConfigIssue[]>('validate_account_switcher_config', { config });
 }
 
 export async function saveAccountSwitcherConfig(
   config: AccountSwitcherConfig,
 ): Promise<AccountSwitcherConfig> {
-  return invoke<AccountSwitcherConfig>('save_account_switcher_config', { config });
+  return invokeCommand<AccountSwitcherConfig>('save_account_switcher_config', { config });
 }
 
 export async function removeAccountSwitcherConfig(): Promise<void> {
-  return invoke<void>('remove_account_switcher_config');
+  return invokeCommand<void>('remove_account_switcher_config');
 }
 
 // --- In-app updater (Stable / Main channels) ---
@@ -580,14 +591,14 @@ export async function checkAppUpdates(channel?: UpdateChannel): Promise<UpdateCh
       checkedAtSecs: Math.floor(Date.now() / 1000),
     };
   }
-  return invoke<UpdateCheckResult>('check_app_updates', { channel: channel ?? null });
+  return invokeCommand<UpdateCheckResult>('check_app_updates', { channel: channel ?? null });
 }
 
 export async function applyAppUpdate(channel?: UpdateChannel): Promise<UpdateApplyResult> {
-  if (!isTauriRuntime()) {
+  if (!isNativeTauriRuntime()) {
     throw new Error('Applying updates requires the native Iris desktop app.');
   }
-  return invoke<UpdateApplyResult>('apply_app_update', { channel: channel ?? null });
+  return invokeCommand<UpdateApplyResult>('apply_app_update', { channel: channel ?? null });
 }
 
 // --- Stock Hermes account pool (iris-gateway-bridge) ---
@@ -601,7 +612,7 @@ export async function getAccountPool(agentId?: string | null): Promise<AccountPo
       providers: [],
     };
   }
-  return invoke<AccountPoolSnapshot>('get_account_pool', { agentId: agentId ?? null });
+  return invokeCommand<AccountPoolSnapshot>('get_account_pool', { agentId: agentId ?? null });
 }
 
 export async function setAccountPoolPriority(
@@ -609,7 +620,7 @@ export async function setAccountPoolPriority(
   credentialId: string,
   agentId?: string | null,
 ): Promise<ProviderAccountPool> {
-  return invoke<ProviderAccountPool>('set_account_pool_priority', {
+  return invokeCommand<ProviderAccountPool>('set_account_pool_priority', {
     agentId: agentId ?? null,
     provider,
     credentialId,
@@ -620,7 +631,7 @@ export async function resetAccountPoolCooldowns(
   provider: string,
   agentId?: string | null,
 ): Promise<ProviderAccountPool> {
-  return invoke<ProviderAccountPool>('reset_account_pool_cooldowns', {
+  return invokeCommand<ProviderAccountPool>('reset_account_pool_cooldowns', {
     agentId: agentId ?? null,
     provider,
   });
@@ -632,7 +643,7 @@ export async function renameAccountPoolCredential(
   label: string,
   agentId?: string | null,
 ): Promise<ProviderAccountPool> {
-  return invoke<ProviderAccountPool>('rename_account_pool_credential', {
+  return invokeCommand<ProviderAccountPool>('rename_account_pool_credential', {
     agentId: agentId ?? null,
     provider,
     credentialId,
@@ -645,7 +656,7 @@ export async function reorderAccountPoolCredentials(
   order: string[],
   agentId?: string | null,
 ): Promise<ProviderAccountPool> {
-  return invoke<ProviderAccountPool>('reorder_account_pool_credentials', {
+  return invokeCommand<ProviderAccountPool>('reorder_account_pool_credentials', {
     agentId: agentId ?? null,
     provider,
     order,

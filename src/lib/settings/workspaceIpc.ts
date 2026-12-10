@@ -4,8 +4,12 @@
  * Every change is saved by Rust at once and answered with the new workspace snapshot. Access
  * tokens only travel from the webview to Rust; nothing here ever returns one.
  */
-import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import {
+  hasBackendRuntime,
+  invokeCommand,
+  listenEvent,
+  type TransportUnlistenFn as UnlistenFn,
+} from '../transport';
 import type { IrisConfig } from '../types';
 import type {
   AgentInput,
@@ -16,20 +20,16 @@ import type {
   WorkspaceSnapshot,
 } from './workspace';
 
-function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
 const NEEDS_APP = 'Changing hosts, agents and projects needs the Iris desktop app.';
 
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isTauriRuntime()) return Promise.reject({ message: NEEDS_APP, fields: [] });
-  return invoke<T>(command, args);
+  if (!hasBackendRuntime()) return Promise.reject({ message: NEEDS_APP, fields: [] });
+  return invokeCommand<T>(command, args);
 }
 
 export function getWorkspace(): Promise<WorkspaceSnapshot> {
-  if (!isTauriRuntime()) return Promise.resolve({ hosts: [], agents: [], projects: [] });
-  return invoke<WorkspaceSnapshot>('settings_get_workspace');
+  if (!hasBackendRuntime()) return Promise.resolve({ hosts: [], agents: [], projects: [] });
+  return invokeCommand<WorkspaceSnapshot>('settings_get_workspace');
 }
 
 export function createHost(input: HostInput, token: string | null): Promise<WorkspaceSnapshot> {
@@ -69,8 +69,8 @@ export function testHostConnection(
 }
 
 export function listHostProfiles(hostId: string): Promise<ProfileSuggestions> {
-  if (!isTauriRuntime()) return Promise.resolve({ profiles: [], source: 'none' });
-  return invoke<ProfileSuggestions>('settings_list_host_profiles', { hostId });
+  if (!hasBackendRuntime()) return Promise.resolve({ profiles: [], source: 'none' });
+  return invokeCommand<ProfileSuggestions>('settings_list_host_profiles', { hostId });
 }
 
 export function createAgent(input: AgentInput): Promise<WorkspaceSnapshot> {
@@ -108,6 +108,6 @@ export function removeProject(
 export async function listenConfigChanged(
   handler: (config: IrisConfig) => void,
 ): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) return () => {};
-  return listen<IrisConfig>('iris://config-changed', (event) => handler(event.payload));
+  if (!hasBackendRuntime()) return () => {};
+  return listenEvent<IrisConfig>('iris://config-changed', (event) => handler(event.payload));
 }
