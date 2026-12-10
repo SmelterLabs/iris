@@ -25,6 +25,8 @@ EXTRA_SESSION_FIELDS: tuple[str, ...] = (
     "git_repo_root",
     "billing_provider",
     "last_activity_at",
+    # Who named the session: ``derived`` (cut from the first message), ``llm`` or ``user``.
+    "title_source",
 )
 
 CREATE_SESSION_HANDLER_NAMES: tuple[str, ...] = (
@@ -39,8 +41,16 @@ def enrich_session_row(row: dict[str, Any], session: Any) -> dict[str, Any]:
     enriched = dict(row)
     for field in EXTRA_SESSION_FIELDS:
         if field not in enriched and hasattr(session, field):
-            enriched[field] = getattr(session, field)
+            enriched[field] = _plain(getattr(session, field))
     return enriched
+
+
+def _plain(value: Any) -> Any:
+    """An enum member as its stored value, so the row stays JSON-serializable."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    inner = getattr(value, "value", None)
+    return inner if isinstance(inner, (str, int, float, bool)) else None
 
 
 def enrich_session_response(payload: dict[str, Any], session: dict[str, Any]) -> dict[str, Any]:
@@ -48,7 +58,7 @@ def enrich_session_response(payload: dict[str, Any], session: dict[str, Any]) ->
     enriched = dict(payload)
     for field in EXTRA_SESSION_FIELDS:
         if field not in enriched and field in session:
-            enriched[field] = session.get(field)
+            enriched[field] = _plain(session.get(field))
     return enriched
 
 
@@ -371,3 +381,19 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         session_metrics.install(getattr(api_server, "APIServerAdapter", None))
     except Exception as exc:
         logger.warning("iris-gateway-bridge: session metrics unavailable: %s", exc)
+    try:
+        # One-shot session naming through the gateway's own auxiliary model client
+        # (see session_titles.py).
+        from . import session_titles
+
+        session_titles.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: title routes unavailable: %s", exc)
+    try:
+        # File uploads, project file search and the vision lookup for the Iris composer (see
+        # attachments.py).
+        from . import attachments
+
+        attachments.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: attachment routes unavailable: %s", exc)

@@ -39,7 +39,8 @@ export const CHECK_MISSING_DEFAULTS: NewSessionDefaults = {
   agentId: 'agent-removed',
   projectId: 'project-removed',
   model: { provider: 'provider-alpha', model: 'alpha-retired' },
-  alwaysAsk: false,
+  autoName: true,
+  namingModel: null,
 };
 
 /** What each agent's gateway offers; `agent-gamma` is offline and has no entry. */

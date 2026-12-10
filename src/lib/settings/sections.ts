@@ -30,7 +30,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'appearance',
     label: 'Appearance',
-    summary: 'Chat width, text sizes, activity detail, session list density and the status bar.',
+    summary: 'Chat width, text sizes, activity detail, session list density, menu transparency and the status bar.',
     component: AppearanceSection,
   },
   {
@@ -54,7 +54,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'new-session',
     label: 'New session defaults',
-    summary: 'What a new session starts with, whether to ask first, and your favorite models.',
+    summary: 'What a new session starts with, and your favorite models.',
     component: NewSessionDefaultsSection,
   },
   {

@@ -59,6 +59,8 @@
 
   /* Session status symbols: the light band that sweeps across a working title */
   --status-sweep: #ffffff;
+  /* Logo colours too dark for this surface are drawn in the text colour (labIcons.ts). */
+  --logo-dark-fill: currentColor;
 
   /* Heavy Glass Surface Layers */
   --glass-panel: rgb(255 255 255 / 0.042);
@@ -73,13 +75,11 @@
   --glass-wash-active: rgb(255 255 255 / 0.125);
   --glass-selected: rgb(144 128 248 / 0.22);
   --glass-selected-edge: rgb(144 128 248 / 0.38);
-  --glass-float: rgb(26 24 40 / 0.64);
-  --glass-backdrop: rgb(12 11 19 / 0.56);
   --glass-input: rgb(20 18 32 / 0.46);
   --glass-input-focus: rgb(144 128 248 / 0.55);
   --glass-code-bg: rgb(15 14 23 / 0.62);
   --glass-code-header: rgb(236 232 255 / 0.055);
-  --glass-option-bg: #1c1a28;
+  --glass-option-bg: #1e1c2e;
   --glass-drag-overlay: rgb(26 24 44 / 0.72);
 
   /* Specular Rim, Top Sheen & Lift */
@@ -104,7 +104,6 @@
 
   /* Blur, Radii & Motion */
   --g-blur-pane: blur(18px) saturate(1.45);
-  --g-blur-float: blur(24px) saturate(1.65);
   --g-blur-pill: blur(12px) saturate(1.35);
   --g-radius-pane: 14px;
   --g-radius-card: 13px;
@@ -128,7 +127,28 @@
     inset 0 0 0 1px var(--glass-selected-edge),
     inset 0 1px 0 var(--glass-sheen);
 
-  --g-float-shadow:
-    var(--g-pane),
-    0 24px 60px -20px var(--glass-shadow);
+  /* Floating Glass Surfaces: menus, popovers, dialogs and notes (glass.css, .iris-float).
+   *
+   * The surface colour covers what is behind it by the level's percentage; the rest is
+   * the backdrop, blurred until text is only soft colour and darkened so that a white
+   * page behind the surface cannot wash out the text on it. theme.test.ts computes the
+   * contrast of every text colour against that worst case from these values, so a
+   * change that breaks WCAG AA fails the tests. */
+  --float-surface: #1e1c2e;
+  --float-alpha-glass: 86%;
+  --float-alpha-more-solid: 94%;
+  --float-backdrop-brightness: 0.5;
+  --float-backdrop-glass: blur(28px) saturate(1.6) brightness(var(--float-backdrop-brightness));
+  --float-sheen-top: rgb(255 255 255 / 0.05);
+  --float-sheen: linear-gradient(180deg, var(--float-sheen-top), transparent 56%);
+  --float-border: rgb(255 255 255 / 0.13);
+  --float-border-contrast: rgb(255 255 255 / 0.55);
+  --float-highlight: rgb(255 255 255 / 0.24);
+  --float-text-dim: #aba8c2;
+  --float-shadow:
+    0 1px 2px rgb(0 0 0 / 0.32),
+    0 10px 22px -10px rgb(0 0 0 / 0.5),
+    0 30px 64px -24px rgb(0 0 0 / 0.62);
+  --float-scrim: rgb(12 11 19 / 0.58);
+  --float-scrim-blur: blur(6px);
 }

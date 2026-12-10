@@ -54,7 +54,7 @@ C:\Dev\Iris\
 │   ├── app.css
 │   ├── App.svelte
 │   ├── theme/                      # Dusk to Morning Glass tokens (dusk.css) & surfaces (glass.css)
-│   ├── assets/lab-icons/           # Bundled lab and provider logos (SVG), with their licence
+│   ├── assets/lab-icons/           # Bundled product, lab and provider logos (colour SVG), with their licence
 │   ├── lib/                        # Types, IPC wrappers, stores, components
 │   │   └── settings/               # Settings view, section registry, one component per section
 │   └── dev/                        # Development-only check pages (not in the production bundle)
@@ -68,12 +68,19 @@ C:\Dev\Iris\
 │   └── src/
 │       ├── main.rs
 │       ├── lib.rs                  # Tauri IPC commands & SSE stream emitter
+│       ├── attachments.rs          # Staging attachments, clipboard, screenshots, previews
+│       ├── attachment_send.rs      # Building a message from text and attachments; copies of sent pictures
+│       ├── attachment_host.rs      # What a host can receive; streamed upload to a remote host
+│       ├── attachment_commands.rs  # Tauri commands for attachments and `send_turn`
+│       ├── project_files.rs        # Project file search (local walk, remote plugin client)
 │       ├── config.rs               # User config schema (hosts, agents, projects)
 │       ├── deploy.rs               # Build-stamp staleness detection, rebuild/relaunch, local gateway restart
 │       ├── folders.rs              # Folder checks, remote folder listing client, remembered start folder
 │       ├── secrets.rs              # OS keyring + env: bearer token resolution
 │       ├── session_seen.rs         # Seen markers of the unread state (session-seen.json)
+│       ├── session_models.rs       # Model chosen per session (session-models.json), sent with every run
 │       ├── session_metrics.rs      # Per-session context and cache figures (bridge plugin client)
+│       ├── session_titles.rs       # Session naming requests (bridge plugin client)
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 │       ├── local_state.rs          # session-state.json: unsent new sessions and cleanup bookkeeping
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
@@ -87,6 +94,8 @@ C:\Dev\Iris\
         ├── provider_auth.py        # Provider sign-in status and sign-in routes
         ├── session_metrics.py      # Per-session context, token and prompt-cache figures
         ├── folders.py              # Folder listing route for the in-app folder browser
+        ├── session_titles.py       # One-shot model call that names a session
+        ├── attachments.py          # File upload, project file search and model vision routes
         ├── README.md
         └── tests/
 ```
@@ -105,16 +114,20 @@ Endpoints Iris consumes:
 |---|---|---|
 | Host health | `GET /health`, `GET /health/detailed` | Used for status indicators and auto-reconnect after gateway restarts |
 | Session list | `GET /api/sessions` | Supports `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children` |
-| Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete. `POST /api/sessions` is sent with a new session's first message, not when the dialog is confirmed (§6a). It carries `cwd` (selected/in-view project, else `agent.defaultProject`, else omitted). Stock Hermes ignores `cwd` on create; `iris-gateway-bridge` persists it to the session store. |
+| Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete. `POST /api/sessions` is sent with a new session's first message, not when the session is opened (§6a). `PATCH` accepts `title`, `pinned`, `archived`, `hidden`, `unread` and `end_reason` only and answers 400 for any other field, so the folder (and the agent) of an existing session cannot be changed (§6b). It carries `cwd` (selected/in-view project, else `agent.defaultProject`, else omitted). Stock Hermes ignores `cwd` on create; `iris-gateway-bridge` persists it to the session store. |
 | Messages | `GET /api/sessions/{id}/messages` | Full message history with tool calls & reasoning |
-| Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches |
+| Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches. `input` is a string, or one user message whose content holds a text part and up to 10 `image_url` parts with `data:` URLs (§8f). The request body is limited to 10 MB. A run is served by the `provider` and `model` its own request names, else by the agent's default model; Rust adds the session's chosen model to every run (§5b) |
 | Mid-turn control | `POST /v1/runs/{id}/approval`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/stop` | Inline tool approvals, steering, cancellation |
 | Fallback stream | `POST /api/sessions/{id}/chat/stream` | Compatible SSE streaming endpoint |
 | Skills catalog | `GET /v1/skills` | Per-profile installed skills for `/` autocomplete |
-| Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock |
+| Model picker | `GET /api/model/options`, `POST /api/sessions/{id}/model` | Lists all connected subscription & local providers; per-session model lock. The lock validates the choice but is not read by `/v1/runs` (§5b) |
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
 | Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
 | Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8d) |
+| Session names (optional plugin) | `GET /api/iris/titles`, `POST /api/iris/titles` | Served by `iris-gateway-bridge`; one stateless model call that names a conversation excerpt and writes nothing. A gateway without it answers 404 and Iris relies on the gateway's own naming, then on a cut of the first message (see §6b) |
+| Attachment uploads (optional plugin) | `GET /api/iris/attachments/capabilities`, `PUT /api/iris/attachments/uploads?name=`, `DELETE /api/iris/attachments/uploads?path=` | Served by `iris-gateway-bridge`; receives a file for an agent on another computer as a streamed request body. A gateway without it answers 404; pictures and small text files still travel inside the message (§8f) |
+| Project file search (optional plugin) | `GET /api/iris/fs/files?root=&q=&limit=&hidden=` | Served by `iris-gateway-bridge`; names and sizes of files and folders below a project folder on another computer, for the project file picker and `@` references |
+| Model vision (optional plugin) | `GET /api/iris/models/vision?provider=&model=` | Served by `iris-gateway-bridge`; `supports_vision` is `true`, `false` or `null` (unknown) |
 | Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
 
 ---
@@ -169,12 +182,12 @@ User configuration is stored outside the repository at the OS app-config directo
     "chatTextSize": 100,
     "sidebarTextSize": 100,
     "statusBarVisible": true,
+    "menuTransparency": "glass",
     "newSessionDefaults": {
       "hostId": "local",
       "agentId": "local-root",
       "projectId": "demo-app",
-      "model": { "provider": "provider-alpha", "model": "alpha-large" },
-      "alwaysAsk": false
+      "model": { "provider": "provider-alpha", "model": "alpha-large" }
     }
   }
 }
@@ -195,11 +208,11 @@ User configuration is stored outside the repository at the OS app-config directo
 `ui.chatTextSize` and `ui.sidebarTextSize` are the text sizes of the chat area and the session sidebar in percent (see §8e). Both are optional and default to 100, so older config files load unchanged. Rust stores the numbers as given; `parseTextZoom` in `src/lib/textZoom.ts` clamps a stored value to 70–200 and snaps it to a multiple of 10 when it is read.
 `ui.statusBarVisible` shows or hides the bottom status bar (§8b). It is optional and defaults to `true`, so older config files load unchanged.
 
+`ui.menuTransparency` is how see-through menus, popovers and dialogs are: `glass` (default), `more-solid` or `solid` (see §8g). It is optional with a serde default and stored as a string; the frontend reads it through `parseMenuTransparency`, which turns an unknown value into `glass`.
+
 `ui.folderStartDirs` maps a host id to the folder the folder chooser last picked from on that host (key `this-computer` when no host is involved), so the chooser opens there next time (see §8d). It is optional, absent until a folder was picked, and written only by its own command; like `newSessionDefaults`, a `save_ui_preferences` payload without it keeps the stored value.
 
-`ui.newSessionDefaults` holds what a new session starts with and whether the dialog is shown first (see §6 and §6b). The object and each of its fields are optional (`alwaysAsk` defaults to `false`), so older config files load unchanged and a config that never used the feature does not gain the key.
-
-`projects[].defaultAgentId` is the `agents[].id` a new session in that project starts on (§6b). It is optional and always written, as `null` when unset: `save_config` copies keys missing from the new content back from the file on disk, so a key that was left out when cleared would come back.
+`ui.newSessionDefaults` holds what a new session starts with (see §6). The object and each of its four fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
 
 **Unknown `ui` keys are preserved.** `UiPreferences` collects any `ui` key it does not define into `extra` (`#[serde(flatten)]`) and writes it back on save, and `save_ui_preferences` carries those keys over when the webview replaces the section (`UiPreferences::carrying_over`). An Iris build that predates a setting therefore does not delete it from the file. This covers the `ui` section only; unknown keys elsewhere in the file (top level, hosts, agents, projects) are still dropped on save.
 
@@ -212,8 +225,8 @@ User configuration is stored outside the repository at the OS app-config directo
   - *Status:* Working, Failed, Unread and Done (see **Session Status Symbols & Unread** below).
 - **Pinned and search:** pinned sessions are removed from the groups and listed in the Pinned section in the current ordering. A search replaces both sections with one flat list in the current ordering.
 - **New project and reveal:** the `+` of the Projects header calls `onAddProject`, and `App.svelte` opens `AddProjectDialog.svelte` (§8d). After a project is added or jumped to, `App.svelte` passes `revealProject` (`{ key, seq }`); the sidebar clears the search text and agent filter, uncollapses the section and the group, marks the group header as selected until a session is picked, focuses it and scrolls it into view. While grouped by project the list is a drop target for folders (`data-folder-drop="projects"`).
-- **Starting sessions:** every button passes a `NewSessionTrigger` (`quickSession.ts`) to `onNewSession(trigger, { withOptions })`: a project header passes the group's folder and name (`noProject` for the group without a project), an agent header its agent, everything else only the agent filter. `Shift`+click sets `withOptions`. Project and agent headers have a context menu (right-click or the menu key) and the **+ New** button an arrow, both opening the same two-item menu: **New session** and **New session with options…**. The sidebar decides nothing else; `App.svelte` does (§6b).
-- **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. `moveMenuFocus` provides arrow-key navigation.
+- **Offline banner (`OfflineBanner.svelte`, tests in `offlineBanner.svelte.test.ts`):** shown while `errors` (the agents whose session list failed to load) is not empty. Its Retry button calls `onRetry` (the sidebar's `onRefresh`, `refreshAll` in `App.svelte`) and stays disabled, with a spinner and `Retrying…`, until the returned promise settles and at least `MIN_RETRYING_MS` has passed, so an attempt that is refused at once is still visible. A rejected promise also returns the button to `Retry`. Under `prefers-reduced-motion` the spinner is a still dot.
+- **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. The view menu opens below its button, or above it (bottom edge pinned, so an opened section grows upward) when it would not fit below and there is more room above, as for the button of a header near the bottom of the window. `moveMenuFocus` provides arrow-key navigation.
 
 ### Session Status Symbols & Unread
 
@@ -224,7 +237,7 @@ User configuration is stored outside the repository at the OS app-config directo
 - **Run overlay (`overlayRunOnSession`):** a run Iris is streaming (`ActiveRunState`) decides the status: `waiting_for_approval` gives `needs_approval`; `queued` and `running` give `running` plus an activity; `failed` and `interrupted` give `error` with `failure` set to the run status. A completed or cancelled run leaves the gateway status alone.
 - **Working sub-state (`deriveRunActivity`):** `queued` while the run status is `queued`; `tool` while any entry of `toolCalls` is `running` (the most recently started one is named); `writing` while the last entry of `parts` is of kind `text`; otherwise `thinking`. A running tool wins over text streamed after it started.
 - **Symbol (`resolveSessionIndicator`):** the first that applies of: waiting for approval, failed, queued, thinking, using a tool, writing, unread, archived, read. A session the gateway reports as `running` with no local run has no `activity` and shows thinking. The function also returns the label used for the symbol's `aria-label` and the tooltip's status line (`Failed` or `Connection lost`; `Using <tool>` with underscores and dashes turned into spaces, or `Using a tool`), and `sweep`, true for thinking, tool and writing.
-- **Drawing (`SessionStatusSymbol.svelte`):** one component, inline SVG on a 16-unit grid in a fixed 18px slot, `currentColor` only. Colors are the theme tokens `--warn` / `--warn-glow` (approval), `--err` (failed), `--info` (queued and the three working states) and `--ok` (unread). A symbol has `role="status"` and an `aria-label`; a read session renders the empty slot with no role so titles stay aligned. A theme has to define those tokens and `--status-sweep`.
+- **Drawing (`SessionStatusSymbol.svelte`):** one component, inline SVG on a 16-unit grid in a fixed 16px slot, `currentColor` only. Colors are the theme tokens `--warn` / `--warn-glow` (approval), `--err` (failed), `--info` (queued and the three working states) and `--ok` (unread). A symbol has `role="status"` and an `aria-label`; a read session renders the empty slot with no role so titles stay aligned. A theme has to define those tokens and `--status-sweep`.
 - **Title sweep:** the class `title-sweep` on the title paints a gradient clipped to the text (`background-clip: text` with a transparent text fill, so `currentColor` still resolves to the row's own text color, selected or not). Only paint changes; the row has the same box with and without it.
 - **Reduced motion:** under `prefers-reduced-motion: reduce` every symbol animation is off and the sweep is removed. Shapes and colors must keep every state distinguishable without motion, so a new symbol may not rely on its animation to differ from another.
 - **Ordering and grouping (`sessions.ts`):** `statusPriority` orders waiting for approval, running, failed, unread, read, archived. The Status grouping has the groups Working, Failed, Unread and Done (`statusGroup`).
@@ -254,7 +267,7 @@ Every writer goes through `config::save_config`, which writes a temp file and re
 The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts`, `agents` and `projects` through the `settings_*` commands in `src-tauri/src/workspace_settings.rs`. The editing rules are plain functions over `IrisConfig` (unit-tested without a running app); the commands only apply, save and announce.
 
 - **One save path:** `apply_and_save` holds the config write lock, applies the change to a copy, calls `save_config`, and only then replaces the in-memory config. A failed validation or write changes nothing.
-- **Live update:** after every successful change Rust emits `iris://config-changed` with the complete new config. `App.svelte` takes it over, drops a host filter, selection or cached agent metadata that pointed at something removed, and reloads sessions and host health, so the sidebar, the new-session dialog and the header pills follow without a restart. The two section components do not use the shared section props for this reason: they load a `WorkspaceSnapshot` from `settings_get_workspace` and every command answers with the next one.
+- **Live update:** after every successful change Rust emits `iris://config-changed` with the complete new config. `App.svelte` takes it over, drops a host filter, selection or cached agent metadata that pointed at something removed, and reloads sessions and host health, so the sidebar, the chat's agent and folder controls and the header pills follow without a restart. The two section components do not use the shared section props for this reason: they load a `WorkspaceSnapshot` from `settings_get_workspace` and every command answers with the next one.
 - **Ids:** generated from the name on creation (`unique_id`: lower-case slug, numbered on collision) and never changed afterwards. A new host's credential reference is `iris:host:<id>`; renaming a host changes neither.
 - **Validation errors:** commands reject with `{ message, fields: [{ field, message }] }`. `src/lib/settings/workspace.ts` repeats the same checks so an error appears next to its field before a round trip; Rust stays authoritative.
 - **Access tokens:** the webview learns only `tokenSet` (and the variable name for `env:` references). `settings_create_host`, `settings_set_host_token` and `settings_clear_host_token` write the OS credential store in Rust; no command returns a token. A token typed for a new host is stored before the config is written, so a credential store failure leaves no half-configured host. Removing a host deletes its stored token unless another host shares the reference. `env:` references are read-only in the UI.
@@ -268,7 +281,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 ### Session Project Resolution & `Unassigned`
 
-- **New sessions (`+ New` / `Ctrl+N` / `/new` / project group `+`):** which project and agent a new session gets is decided by `planNewSession` (§6b). In the dialog, Iris resolves `cwd` in order: explicitly selected/custom folder → project currently in view → `agent.defaultProject` → omitted (unassigned). Both the frontend request builder and Rust `GatewayClient::create_session` enforce the `agent.defaultProject` fallback. In `NewSessionModal`, changing the agent preserves an explicitly pre-filled or user-chosen project folder and only switches the folder when it was auto-filled from the previous agent's default (including when pre-filled from an inferred session in view); selecting an option in the project dropdown clears any pre-filled custom path. When a gateway does not echo or persist `cwd` on `POST /api/sessions` (for example without `iris-gateway-bridge`), `GatewayClient` preserves the requested `cwd` on the returned session (marked `projectInferred: true` until the gateway confirms it) and persists it in a nested JSON map in `session-folders.json` beside `config.json` across refreshes, restarts, and forks, pruning entries on delete, on full unfiltered list responses for orphaned ids, and whenever the gateway / local `state.db` records a real `cwd` or `git_repo_root`. `get_session` and `patch_session` use a single-row primary-key lookup against local `state.db` rather than scanning the full table. `iris-gateway-bridge` hooks `POST /api/sessions` via both known handler names and `_http_route_table`.
+- **New sessions (`+ New` / `Ctrl+N` / `/new` / project group `+`):** Iris resolves `cwd` in order: explicitly chosen folder → project currently in view → `agent.defaultProject` → omitted (unassigned). Both the frontend (`startPendingSession`, `withPendingFolder`) and Rust `GatewayClient::create_session` enforce the `agent.defaultProject` fallback, which is why the folder control offers **Agent default** rather than **No folder** for an agent that has a default folder. Changing the agent beside the composer preserves a pre-filled or user-chosen project folder and only switches the folder when it was following the previous agent's default (§6b). When a gateway does not echo or persist `cwd` on `POST /api/sessions` (for example without `iris-gateway-bridge`), `GatewayClient` preserves the requested `cwd` on the returned session (marked `projectInferred: true` until the gateway confirms it) and persists it in a nested JSON map in `session-folders.json` beside `config.json` across refreshes, restarts, and forks, pruning entries on delete, on full unfiltered list responses for orphaned ids, and whenever the gateway / local `state.db` records a real `cwd` or `git_repo_root`. `get_session` and `patch_session` use a single-row primary-key lookup against local `state.db` rather than scanning the full table. `iris-gateway-bridge` hooks `POST /api/sessions` via both known handler names and `_http_route_table`.
 - **Existing sessions & read-only `state.db`:** Iris reads local `state.db` strictly in read-only mode (`SQLITE_OPEN_READ_ONLY`) and never mutates it. When a session has recorded `git_repo_root` or `cwd`, Iris maps it to the longest matching `projects[].path` (or folder basename) with `projectInferred: false`. When both are empty and `agent.defaultProject` is set, Iris derives the project from `agent.defaultProject` and sets `projectInferred: true` so the sidebar and header visibly mark it as inferred.
 - **What `Unassigned` means:** A session shows **Unassigned** when Hermes recorded no working folder (`cwd` and `git_repo_root` are both empty) and the session's agent has no `defaultProject` configured in `config.json`.
 
@@ -305,24 +318,27 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
   | Surface | File | Model list comes from | No-selection row |
   |---|---|---|---|
-  | Composer bar (and `/model`) | `ChatWorkspace.svelte` | the session's agent, cached per agent in `App.svelte` | none; a session always has a model |
-  | New Session dialog, **Starting Model** | `NewSessionModal.svelte` | the agent chosen in the dialog | **Agent default** |
+  | Composer bar (and `/model`) | `ChatWorkspace.svelte` | the session's agent, cached per agent in `App.svelte` | **Agent default**, only in a new session that has not sent its first message; an existing session always has a model |
   | Settings, **Default model** | `settings/sections/NewSessionDefaultsSection.svelte` | the agent new sessions would start on | **The agent's own default** |
 
 - **The surface owns the data.** The picker makes no gateway request. A surface passes `options` (the `GET /api/model/options` answer of the agent it is about), `loading`, `loadError`, `onRefresh`, the shared `favorites` list with `onToggleFavorite`, and the current choice with `onSelect`. The surface reloads `options` when its host or agent changes. The popover renders the loading, failed (reason plus **Try again**) and empty states itself; the no-selection row and favorites stay usable while the list is unavailable.
-- **Props that differ per surface:** `defaultOption` (`{ label, hint, model?, provider? }`) adds the no-selection row as the first row, and `onSelect(null)` reports it; `model` is the model that choice currently resolves to, shown beside the label. With it, nothing in the list is marked while no model is chosen; without it the gateway default is marked (`resolvePickerSelection`). `showReasoning` shows the reasoning effort control (composer only: nothing else can carry the value). `title`, `activeLabel` ("active" in the composer, "selected" elsewhere), `sourceNote` (whose models are listed), `prefer` (`above` or `below`), the trigger's classes, `placeholder` (trigger text while no model is chosen and there is no no-selection row), `triggerSize` and `showProvider` (the provider beside the chosen model; left out when it only repeats the lab's name), and `focusOnClose` (the composer sends focus back to its text box instead of the trigger).
+- **Props that differ per surface:** `defaultOption` (`{ label, hint, model?, provider? }`) adds the no-selection row as the first row, and `onSelect(null)` reports it; `model` is the model that choice currently resolves to, shown beside the label. With it, nothing in the list is marked while no model is chosen; without it the gateway default is marked (`resolvePickerSelection`). `showReasoning` shows the reasoning effort control (composer only: nothing else can carry the value), and `reasoningEffort` is the level already chosen for what is being picked for (see **Reasoning effort** below). `title`, `activeLabel` ("active" in the composer, "selected" elsewhere), `sourceNote` (whose models are listed), `prefer` (`above` or `below`), the trigger's classes, `placeholder` (trigger text while no model is chosen and there is no no-selection row), `triggerSize` and `showProvider` (the provider beside the chosen model; left out when it only repeats the lab's name), and `focusOnClose` (the composer sends focus back to its text box instead of the trigger).
 - **Positioning:** the popover is rendered under `<body>` (`portal` in `menuKeys.ts`) with `position: fixed` and `z-index` above modal dialogs, so neither an ancestor's `overflow` nor an ancestor's `backdrop-filter` (every dialog has one, which would re-base fixed coordinates) can clip or misplace it. `computePopoverPlacement` places it from the trigger's bounding rectangle on open, on window resize and when a pane behind it scrolls: on the preferred side, flipped to the other side when the preferred side has less than `POPOVER_COMFORTABLE_HEIGHT` and the other has more room, with width and maximum height clamped to the window so it scrolls internally.
 - **Inside a dialog:** the popover listens for `Esc` on the window in the capture phase and stops the event, so the dialog or Settings view underneath (closed by `App.svelte`'s window handler) stays open. A pointer press outside the popover closes it. On close by `Esc` or by a pick, focus returns to the trigger. Because the popover is outside the dialog's DOM subtree, a click in it does not reach the dialog's backdrop handler.
 - **Logic module:** `src/lib/modelPicker.ts` is plain TypeScript with no Svelte or DOM dependency (tests in `modelPicker.test.ts`). It owns provider sorting (connected first), the full model list per provider (`models`, falling back to `featuredModels`), search filtering with auto-expansion, the chosen-model marker, the trigger text (`describePickerSelection`), popover placement, and favorites (toggle, sanitize on load, resolve against the gateway's current offer).
-- **Component tests:** `src/lib/components/modelPickerSurfaces.svelte.test.ts` mounts the picker, the New Session dialog and the settings section in jsdom (`// @vitest-environment jsdom` at the top of the file; every other test file runs in Node) with `getModelOptions` mocked. `vite.config.ts` selects Svelte's browser build while Vitest runs. A new surface gets a block there.
+- **Component tests:** `src/lib/components/modelPickerSurfaces.svelte.test.ts` mounts the picker and the settings section in jsdom (`// @vitest-environment jsdom` at the top of the file; every other test file runs in Node) with `getModelOptions` mocked. `vite.config.ts` selects Svelte's browser build while Vitest runs. The composer's picker is mounted inside the chat view by `sessionSetupControls.svelte.test.ts`. A new surface gets a block in one of the two.
 - **Adding a surface:** load the agent's `getModelOptions` answer in the surface (reload on agent change), render `ModelPicker` with it, pass the favorites list `App.svelte` owns and its toggle handler, and add a row to the table above.
+- **Reasoning effort (`src/lib/reasoningEffort.ts`, tests in `reasoningEffort.test.ts`):** the levels are `none` (Off), `low`, `medium` (Med) and `high`; there is no "leave it to the gateway" choice. `resolveReasoningEffort` turns a missing, empty or unknown value into `medium` (`DEFAULT_REASONING_EFFORT`) and keeps any value that names a level, which is how everything stored before this rule is read.
+  - *Control:* on every open the popover starts on `resolveReasoningEffort(reasoningEffort)`, so a level clicked without picking a model is not kept. A picker with `showReasoning` always reports a level in `ModelPickerSelection.reasoningEffort`; a picker without it reports none, and its surface sends none.
+  - *Sending:* the level travels as `model_options.reasoning_effort` of `POST /api/sessions/{id}/model`, together with the model. The composer picker sends it on every pick. A new session gets it with its first message (§6a).
+  - *Remembering:* the gateway does not report a session's level, so `App.svelte` keeps it: on the pending session until the session exists, then in `sessionEfforts`, a map of session key to level stored in `session-state.json` (§6a). Only levels other than `medium` are listed, the map is capped at `SESSION_EFFORT_LIMIT` entries (oldest choice dropped first), and deleting a session removes its entry. A session Iris has no entry for shows and sends `medium`.
 - **Collapsed by default:** the set of expanded provider slugs is component state reset on every open. With a search query the module returns only matching providers, all expanded; with no query, expansion follows that set.
 - **No filtering of the gateway's answer:** every provider and every model from `GET /api/model/options` is listed. Providers that are not connected are sorted last and badged, never hidden.
 - **Favorites storage:** one list for every picker. A favorite is `{ provider, model }` (provider slug plus model id) and applies across all agents. Favorites live in `ui.favoriteModels` of the user config file and are written through the existing `save_ui_preferences` command; `App.svelte` owns the list and always sends the complete `ui` object, so saving the session dials never drops favorites and vice versa. Nothing is kept in browser storage. A favorite the current gateway does not offer is kept and rendered as unavailable (not selectable, still removable), because another agent's gateway may still offer it.
 
 ---
 
-## 5a. Model Names and Lab Logos
+## 5a. Model Names and Logos
 
 **Rule: a model is only ever shown through `src/lib/components/ModelLabel.svelte`, and only `src/lib/modelDisplay.ts` turns a model id into words.** No component prints a model id or formats one itself. The raw id stays the value for every request, config entry, favorite and comparison; only the display changes.
 
@@ -332,7 +348,15 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   - `modelDisplayName`, `modelAccessibleName` (lab plus name, for `aria-label`) and `modelTooltip` (raw id plus provider) are for text that cannot hold an icon.
   - `modelMatchesSearch` is what the picker search uses: every word of the query must occur in the raw id, the readable name or the lab name.
   - `describeProvider(slug, models)` picks the logo of a provider row.
-- **How the lab is decided, in order:** the vendor segment of the id when it names a lab (`anthropic/…`, `vendor:model`, a cloud `region.vendor.model` id); then the model family (`FAMILY_LAB`, keyed by the leading word of the id); then the provider, but only one marked `firstParty` in `PROVIDER_ICONS` (it serves only its own lab's models). Otherwise the lab is `null` and the neutral icon is used. A reseller or router never decides the lab.
+  - `MODEL_ICONS` is the table that says which logo a model gets (see **Which logo** below).
+- **How the lab is decided, in order:** the vendor segment of the id when it names a lab (`anthropic/…`, `vendor:model`, a cloud `region.vendor.model` id); then the model family (`FAMILY_LAB`, keyed by the leading word of the id); then the provider, but only one marked `firstParty` in `PROVIDERS` (it serves only its own lab's models). Otherwise the lab is `null` and the neutral icon is used. A reseller or router never decides the lab.
+- **Which logo (`MODEL_ICONS`, the one table to change):** the logo is the product's own where it has one, in full colour.
+  - `MODEL_ICONS.family` is looked up first, by the leading word of the id: `claude` is the Claude mark, `gemini` the Google Antigravity mark, `grok` the Grok mark, and likewise Gemma, Kimi, Nova and Hunyuan.
+  - `MODEL_ICONS.lab` gives the logo of every other model of a lab. Anthropic's is the Claude mark and xAI's the Grok mark; the Anthropic and xAI marks are not bundled.
+  - The provider is never consulted, so a model offered through a router or a cloud keeps its own logo (`anthropic/claude-…` through a router shows Claude).
+  - A family logo applies only to the lab that publishes the family. An id whose vendor segment names another lab (`nvidia/llama-…`) takes that lab's logo.
+  - The accessible name stays the lab's name (`LABS`), whichever logo is drawn.
+- **Provider logos (`PROVIDERS`):** a rule names the lab behind a provider slug, a logo of the service's own, or both. A rule with only a lab shows `MODEL_ICONS.lab` for it, so a group header matches its rows; the Gemini and Google providers show the Antigravity mark like the Gemini rows. A provider without a rule takes the logo its models share, the lab's logo when they are one lab's with different logos, and the neutral icon otherwise.
 - **How the name is derived:**
   1. Brackets (`[1m]`), an `@suffix`, a cloud revision suffix (`-v1:0`), `provider:model` prefixes, a trailing `:tag`, path segments and a region/vendor dot prefix are split off. Context and tag suffixes are kept as trailing words; prefixes become `via`.
   2. Date stamps are removed from the tokens and kept as `stamp`: `YYYYMMDD`, `YYYY-MM-DD`, `YYMMDD`, `MMDD`, `YYMM` and `latest`. The first token is never treated as a date.
@@ -343,42 +367,89 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 - **A name supplied by the gateway** (`displayName`) wins over the derived name when it is usable (not the id again, no path characters, not overly long). `GET /api/model/options` lists model ids only today, so every name is currently derived; pass `displayName` through when a gateway starts sending one.
 - **Collisions:** entries of one list with the same name get the first of these that tells all of them apart: the date stamp, the provider (name, else slug), the routing prefix, the raw id. An entry without that detail stays plain (the undated build next to a dated one). List owners compute the tags and pass `tag` to `ModelLabel`: the picker per provider group (over the provider's whole list, so a search never changes a name) and for Favorites, the settings favorites list, and the sidebar over the distinct model ids of its sessions.
 - **`ModelLabel.svelte`:** props `model`, `provider`, `providerName`, `displayName`, `size` (`dense` for the sidebar and composer bar, `normal` elsewhere), `tag` and `class`. Text size and colour are inherited from where it is placed. The raw id (and provider name) is the `title` tooltip and `data-model-id`; it is never visible text.
-- **`LabIcon.svelte`:** one logo as an inline `<svg>` that fills with `currentColor` and is sized in `em` with a 12px floor, so it follows the text colour on every theme and stays legible in dense rows. With a `label` it is `role="img"` named after the lab; without one it is decorative. The lab's name is never rendered as text.
-- **Logos (`src/assets/lab-icons/`, registry in `src/lib/labIcons.ts`):** unmodified monochrome SVG files from Lobe Icons (`@lobehub/icons-static-svg`, MIT; the licence text and source are in that folder). Each is imported by name with `?raw`, so only the listed files are bundled and nothing is fetched at run time; there is no icon package dependency. `labIcons.test.ts` fails when a file is not imported, is not monochrome on a 24 by 24 view box, or references anything outside itself. The neutral icon is Iris's own drawing.
+- **`LabIcon.svelte`:** one logo as an inline `<svg>`, sized in `em` with a 12px floor. Every logo is drawn in the same square box with no backing shape, so the set reads as one family. With a `label` it is `role="img"` named after the lab or service; without one it is decorative. The name is never rendered as text. `muted` draws it grey and faint (a provider that is not connected). A drawing that defines gradients, masks or filters gets ids unique to each copy (`scopeSvgIds` with the component's `$props.id()`), so copies never share them.
+- **Colour and dark surfaces:** one rule for the whole set, and no chip behind any logo.
+  - A logo is drawn in its official colours.
+  - A mark that is officially black with a white variant (OpenAI, Grok, Z.ai, Ollama and others) is bundled as a file that draws with `currentColor`. It is the black mark on a light theme and the white one on a dark theme. The same holds for dark lettering inside a colour logo (Kimi, AWS).
+  - A colour too dark to see on a dark surface is listed per logo in `DARK_FILLS` (`labIcons.ts`) and drawn through `var(--logo-dark-fill, <official colour>)`. A theme with a dark surface sets `--logo-dark-fill: currentColor` (`dusk.css` does); a light theme leaves it unset and the official colour is used.
+  - No logo paints a fixed black or white.
+- **Logos (`src/assets/lab-icons/`, registry in `src/lib/labIcons.ts`):** unmodified SVG files from Lobe Icons (`@lobehub/icons-static-svg`, MIT; the licence text, the source and a table of every file are in that folder's `README.md`). The colour file is taken where the package has one, the plain file for the black-or-white marks. Each is imported by name with `?raw`, so only the listed files are bundled and nothing is fetched at run time; there is no icon package dependency. `labIcons.test.ts` fails when a file is not imported, is not listed in the README, is not on a 24 by 24 view box, references anything outside itself, paints a fixed black or white, or when a logo without colour is not in its `INK_ICONS` list. The neutral icon is Iris's own drawing.
+- **Dev check:** `pnpm run dev`, then open `/dev-checks/model-logos.html`. It draws every logo at 12, 14, 16 and 24 pixels, model labels of each family and provider headers, on the theme's surface and on a light one. It is not part of the production build.
 - **Unknown ids:** in a development build `describeModel` logs each id without a lab once (`console.debug`, prefix `[modelDisplay]`), which is the list to extend the tables from.
 - **Extending:**
   - *A new family of a known lab:* add the leading word to `FAMILY_LAB`.
-  - *A new lab:* add it to `LabId` and `LABS`, its vendor spellings to `VENDOR_LAB`, its families to `FAMILY_LAB`, and its logo as described in `src/assets/lab-icons/README.md`.
-  - *A provider logo:* add a rule to `PROVIDER_ICONS` (and `BRAND_NAMES` when it is not a lab).
-  - *A wrong name:* fix the rule if it is general, otherwise add the id (without prefix, date and tags) to `NAME_OVERRIDES`. Add a row to the tables in `modelDisplay.test.ts` either way.
+  - *A new lab:* add it to `LabId` and `LABS`, its vendor spellings to `VENDOR_LAB`, its families to `FAMILY_LAB`, its logo to `MODEL_ICONS.lab`, and the file as described in `src/assets/lab-icons/README.md`.
+  - *A product logo for a family:* add the file, then the leading word to `MODEL_ICONS.family`.
+  - *A provider logo:* add a rule to `PROVIDERS` (and `SERVICE_NAMES` when the logo is a service's own).
+  - *A wrong name:* fix the rule if it is general, otherwise add the id (without prefix, date and tags) to `NAME_OVERRIDES`.
+  - Add a row to the tables in `modelDisplay.test.ts` in every case; the logo tables there include the reseller cases.
 - **Guard tests:** `modelDisplaySites.test.ts` reads the source of every component and fails when markup prints a model id, or puts one in `title`, `aria-label` or similar, without going through the helpers above. `components/modelLabel.svelte.test.ts` mounts the label, the picker and a sidebar row in jsdom and checks that no raw id is visible text.
+
+---
+
+## 5b. Session Model Choice
+
+**Rule: the model the user picks for a session is kept by Iris, sent with every run of that session, and is the model the session shows.** Do not rely on the gateway to remember it, and do not start a run for a session through any path other than `GatewayClient::start_run`.
+
+- **Why Iris keeps it:** `POST /api/sessions/{id}/model` stores a model lock on the gateway, but `POST /v1/runs`, the path every turn uses, does not read that lock. It serves a run with the `provider` and `model` the run request names and falls back to the agent's default model when the request names none. The session's `model` in `GET /api/sessions` is the model of the last turn, so it follows the run back to the default. Only the fallback endpoint `POST /api/sessions/{id}/chat/stream` honours the lock. The gateway's fork route copies the transcript but not the lock.
+- **Storage (`src-tauri/src/session_models.rs`):** `session-models.json` beside `config.json` (so it follows `IRIS_CONFIG_PATH`), written as temp file plus rename on every change. It holds model and provider ids only, no credential, and is never sent to a gateway as a whole. A missing or damaged file is an empty store.
+
+  ```json
+  {
+    "version": 1,
+    "sessions": {
+      "local-root": {
+        "sess-1": {
+          "model": "alpha-large",
+          "provider": "provider-alpha",
+          "modelOptions": { "reasoning_effort": "high" },
+          "updatedAt": 1700000000
+        }
+      }
+    }
+  }
+  ```
+
+- **When a choice is recorded (`GatewayClient`, all in Rust):**
+  - `set_session_model`, after the gateway has accepted the request. A refused choice (unknown session, a model that cannot be routed) is not recorded and the error reaches the picker. `model_options` (the reasoning effort) is stored with it.
+  - `create_session`, when the request carries a starting model.
+  - `fork_session`, which copies the choice of the forked session to the fork. This also covers the automatic fork made when a message is sent in a session that is not writable.
+  - A session whose `parent_session_id` names a session with a choice, and that has none of its own, takes over the parent's the first time it is listed or fetched (`SessionModelStore::inherit`). That covers a fork made elsewhere and a session the gateway continued under a new id. The copy is made once; later changes to either session do not affect the other.
+- **How it is applied:**
+  - *Runs:* `start_run` passes the body through `SessionModelStore::apply_to_run_body`, which adds `model`, `provider` and the stored `model_options` for the body's `session_id`. A body that already names a model or provider, or a session without a choice, is sent unchanged. Because the model travels with every run, nothing needs to be re-applied after a gateway restart, a reconnect or an account switch.
+  - *Display:* `finish_session` wraps `normalize_session` for every session Rust returns (list, get, patch, create, fork) and replaces `model` and `provider` with the choice. The sidebar row, the composer's model button and the status bar read those fields, so they show the model the next turn will ask for. The frontend holds no second copy and needs no logic for this.
+- **What the user still sees of the served model:** `run.completed` reports the model that served the turn (`ActiveRunState.servedModel`), which `overlayRunOnSession` and the composer show until the finished turn has been reloaded from history. If the gateway's fallback chain served the turn with another model, that model is visible for that moment; the session then shows the choice again, which is what the next run asks for. A choice whose provider is no longer signed in fails the run with the gateway's error instead of being served by the default.
+- **A session without a choice** sends no model, runs on the agent's default, and shows what the gateway reports.
+- **Removal:** deleting a session through Iris removes its choice. Choices are not pruned against the session list, because a session missing from one list answer still exists; instead each agent keeps at most `SESSION_MODEL_LIMIT` (2000) choices and the least recently chosen are dropped beyond that.
+- **Pending sessions (§6a):** before its first message a new session exists only in Iris and its model is kept on the pending session. `sendFirstTurn` creates the session with that model (recorded by `create_session`) and applies its reasoning effort (the level picked, else `medium`; §5) with `set_session_model` before it starts the run.
+- **Tests:** `session_models.rs` (store, restart, inheritance, run body), and `a_chosen_session_model_is_sent_with_every_run_and_survives_refresh_restart_and_fork` in `gateway.rs`, which runs the client against a scripted gateway that, like the real one, reports its default model on the session and serves each run with what the run names.
 
 ---
 
 ## 6. New Session Defaults
 
-- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId, model, alwaysAsk }`, each optional (`config.rs` `NewSessionDefaults`). `alwaysAsk` is the **Always ask when starting a session** switch of §6b. `projectId` is a `projects[].id`; `model` is a `{ provider, model }` pair like a favorite. Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
+- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId, model, autoName, namingModel }`, each optional (`config.rs` `NewSessionDefaults`). `autoName` is written only when it is `false` (naming is on by default) and `namingModel` is a `{ provider, model }` pair; both belong to session naming (§6b). `projectId` is a `projects[].id`; `model` is a `{ provider, model }` pair like a favorite. Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
 - **Saving:** the dedicated command `save_new_session_defaults` writes only this object, through the same `save_config` path as every other setting (temp file plus rename). It trims ids and drops blank or half-filled values. `save_ui_preferences` still replaces the rest of the `ui` section, and treats a payload without `newSessionDefaults` as "not sent": `UiPreferences::carrying_over` keeps the stored value. A caller that saves sidebar dials or favorites therefore never has to know about this field.
-- **Logic module:** `src/lib/sessionDefaults.ts` is plain TypeScript (tests in `sessionDefaults.test.ts`). `resolveNewSessionPrefill` decides what the dialog opens with. For each field the order is: the preset `planNewSession` produced for the action (§6b: the project it was taken on or the project in view, and the agent found for it), then the saved default, then the behavior that existed before defaults (agent and project of the session in view, then the first agent). The project in view is only carried over when the new session stays on the same agent. `App.svelte` calls it and passes the result to `NewSessionModal.svelte`.
+- **Logic module:** `src/lib/sessionDefaults.ts` is plain TypeScript (tests in `sessionDefaults.test.ts`). `resolveNewSessionPrefill` decides what a new session starts with. For each field the order is: the explicit context of the click (the `+` on a sidebar group, an agent filter, `/new` in a chat), then the saved default, then the behavior that existed before defaults (agent and project of the session in view, then the first agent). The project in view is only carried over when the new session stays on the same agent. Since §6c, `App.svelte` (`startNewSession`) takes the project and agent from `planNewSession` instead, which adds the project's own agent and uses the same saved defaults; the result becomes a pending session with `startPendingSession` (§6b).
 - **Missing values fall back silently:** a default naming a removed host, agent or project resolves to nothing and the next step in the order applies. `describeNewSessionDefaults` reports each field as `unset`, `ok`, `missing`, or (model only) `unknown`, and the Settings section shows `missing` as "No longer available".
 - **Default host and agent:** the default agent wins when it exists; otherwise the first agent on the default host. Choosing a host in Settings clears a default agent that lives on another host (`withDefaultHost`).
-- **Default model:** chosen with the shared model picker (§5). It cannot be validated until an agent's `GET /api/model/options` answer is known, so the dialog applies it after that answer arrives, and only if the gateway offers that provider and model (`resolveDefaultModel`). Changing the agent in the dialog withdraws a default that was applied automatically and re-evaluates it for the new agent; a model picked by hand is left alone. When the request fails, the dialog stays on the agent's own default.
+- **Default model:** chosen with the shared model picker (§5). It cannot be validated until an agent's `GET /api/model/options` answer is known, so it is applied to the new session in view after that answer arrives, and only if the gateway offers that provider and model (`withDefaultModel`, which uses `resolveDefaultModel`; one effect in `App.svelte`). Changing the agent beside the composer withdraws a default that was applied automatically and re-evaluates it for the new agent; a model picked by hand, or an explicit choice of **Agent default**, is left alone (`PendingSession.modelChosen`). When the request fails, the session stays on the agent's own default.
 - **Settings section (`src/lib/settings/sections/NewSessionDefaultsSection.svelte`):** asks one agent's gateway for its models (the agent new sessions would start on) when the section is shown, when that agent changes, and on the picker's refresh button. There is no timer, and nothing runs while Settings is closed. If the gateway is unreachable the model status is `unknown`, not `missing`, and the saved value is kept.
 - **Favorites:** the same section lists `ui.favoriteModels` with move up, move down and remove (`moveFavorite`, `removeFavoriteAt`). It edits the list `App.svelte` owns, the same list the model picker stars write to, so both views always agree.
-- **Dev check:** `pnpm run dev`, then open `/dev-checks/settings-sections.html` (add `?missing=1` for defaults that no longer exist). It mounts both sections below and the real new-session dialog (so also the shared model picker of §5 in two of its surfaces) over an invented roster with a faked backend, one agent of which is offline. It is not part of the production build.
+- **Dev check:** `pnpm run dev`, then open `/dev-checks/settings-sections.html` (add `?missing=1` for defaults that no longer exist). It mounts both sections below (so also the shared model picker of §5) over an invented roster, with a button that prints what a new session would start with, with a faked backend, one agent of which is offline. It is not part of the production build.
 
 ---
 
 ## 6a. Pending Sessions and Empty-Session Cleanup
 
-**Rule: a session is created on the gateway when its first message is sent, not when the session is started in Iris (with one click or from the New Session dialog).** Until then it is a *pending session* that exists only in Iris, so a session that never gets content leaves nothing on any gateway or disk and can be dropped by forgetting it.
+**Rule: a session is created on the gateway when its first message is sent, not when the new session is opened.** Until then it is a *pending session* that exists only in Iris, so a session that never gets content leaves nothing on any gateway or disk and can be dropped by forgetting it.
 
 - **Why deferred creation instead of delete-on-leave:** deleting needs a reachable gateway at the moment the user navigates or closes the app, which cannot be guaranteed and must never block navigation. A session that was never created needs no cleanup at all. Delete-on-leave survives only as the fallback for the one case deferral cannot cover (see *First message* below).
 - **Logic module:** `src/lib/pendingSessions.ts` is plain TypeScript (tests in `pendingSessions.test.ts`). `App.svelte` holds the state (`pendingSessions`) and calls it.
-- **Shape:** a `PendingSession` is `{ id, agentId, request, createdAt, pinned, reasoningEffort? }`, where `request` is the `CreateSessionRequest` that will be sent later and `id` starts with `pending-`. `buildPendingSummary` turns it into a `SessionSummary` with `localOnly: true`, which is what the sidebar and chat render; pending summaries are prepended to the gateway sessions in `sessionsWithLiveStatus`. Any code that would call the gateway for a session must check `localOnly` first: rename, pin and model choice are stored on the pending session, delete forgets it, and history is not loaded. Fork, Archive and Refresh are not offered.
-- **Empty:** no sent message, a composer draft that is blank after trimming, and no queued attachments (`hasComposerContent`). Model, agent, project and title are not content.
+- **Shape:** a `PendingSession` is `{ id, agentId, request, createdAt, pinned, reasoningEffort?, folderAuto?, modelChosen? }`, where `request` is the `CreateSessionRequest` that will be sent later and `id` starts with `pending-`. `folderAuto` and `modelChosen` record how the folder and the model were decided (§6b) and are stored with the record. `reasoningEffort` is absent until a level is picked in the composer picker, and an absent, empty or unknown value is read as `medium` (§5). `buildPendingSummary` turns it into a `SessionSummary` with `localOnly: true`, which is what the sidebar and chat render; pending summaries are prepended to the gateway sessions in `sessionsWithLiveStatus`. Any code that would call the gateway for a session must check `localOnly` first: rename, pin and the choice of agent, folder and model are stored on the pending session, delete forgets it, and history is not loaded. Fork, Archive and Refresh are not offered.
+- **Empty:** no sent message, a composer draft that is blank after trimming, and no attachment chips (`hasComposerContent`). Model, agent, project and title are not content.
 - **Leaving:** `App.svelte` derives `sessionInView` (the selected session, or nothing while Settings or the Crons view is shown). One effect watches it and calls `leaveSession` for the session that was just left, which covers every way of leaving with a single code path. `shouldDiscardOnLeave` discards only a pending session that is empty, not pinned, and not in the middle of sending its first message. Gateway sessions are never discarded on leave.
-- **First message (`sendFirstTurn`):** create the session, apply a chosen reasoning effort, start the run, and only then replace the pending session with the real one (moving the selection and any draft typed meanwhile to the new key). The swap happens after the run is accepted so the composer's own error handling still sees the session it sent from. If the run cannot be started, the pending session stays as it was and the session just created is deleted again; if that delete fails, its id is kept in `orphanedSessions` and retried at the next launch.
+- **First message (`sendFirstTurn`):** create the session, apply its reasoning effort (the level picked, else `medium`), start the run, and only then replace the pending session with the real one (moving the selection and any draft typed meanwhile to the new key). The effort is sent only when a model was chosen for the new session (from the saved default model, or in the composer picker): the gateway takes it together with a model, and sending a model pins the session to it, so a session left on the agent's own default model gets no request and follows the gateway's configuration. A level the user picked must be accepted before the run starts (a failure fails the send, as before); the `medium` nobody picked is sent best-effort, so a gateway that rejects it never blocks a first message. The swap happens after the run is accepted so the composer's own error handling still sees the session it sent from. If the run cannot be started, the pending session stays as it was and the session just created is deleted again; if that delete fails, its id is kept in `orphanedSessions` and retried at the next launch.
 - **Local session state (`src-tauri/src/local_state.rs`):** `session-state.json` in the same folder as the config file (so `IRIS_CONFIG_PATH` isolates it too), read and written by `load_local_session_state` / `save_local_session_state` as temp file plus rename. Rust treats the content as an opaque JSON object; `parseLocalSessionState` owns the shape and drops anything malformed. A missing or damaged file is an empty state, never an error.
 
   ```json
@@ -386,43 +457,135 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
     "version": 1,
     "pendingSessions": [
       { "id": "pending-abc", "agentId": "local-root", "request": { "cwd": "/path/to/demo-app" },
-        "createdAt": 1700000000, "draft": "unsent text", "pinned": false }
+        "createdAt": 1700000000, "draft": "unsent text", "pinned": false, "reasoningEffort": "high" }
     ],
     "orphanedSessions": [{ "agentId": "local-root", "sessionId": "sess-1" }],
-    "leftoverCleanupAgents": ["local-root"]
+    "leftoverCleanupAgents": ["local-root"],
+    "titleRecords": {
+      "local-root:sess-2": { "kind": "first", "phase": "provisional", "title": "Fix the login page",
+        "written": null, "prompt": "fix the login page", "attachments": [], "thin": false,
+        "retried": false, "retryWhenOnline": true, "startedAt": 1700000000000 }
+    },
+    "sessionEfforts": { "local-root:sess-2": "high" }
   }
   ```
 
-  Only pending sessions with a non-blank draft or a pin are written (`pendingRecordsToPersist`), and only those are restored (`restorePendingSessions`), so closing the app is what removes an empty one. Attachments are not stored. Saves are debounced by 250 ms and flushed on `beforeunload`; a failed save is silent and retried on the next change. Drafts of sessions that already exist on a gateway are still kept in memory only.
-- **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that are untitled, have no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
+  `sessionEfforts` holds the reasoning effort chosen per gateway session (§5). It and a pending session's `reasoningEffort` are optional, so a file written by an earlier version loads unchanged and reads as `medium`.
+
+  `titleRecords` belongs to session naming (§6b) and holds only sessions whose name is not final.
+
+  Only pending sessions with a non-blank draft, attachment chips or a pin are written (`pendingRecordsToPersist`), and only those are restored (`restorePendingSessions`), so closing the app is what removes an empty one. A record's optional `attachments` array holds the chips (id, name, size, thumbnail), never file content; see §8f for what happens to them at launch. Saves are debounced by 250 ms and flushed on `beforeunload`; a failed save is silent and retried on the next change. Drafts of sessions that already exist on a gateway are still kept in memory only.
+- **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that are untitled (no gateway title and no title shown from a preview), have no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
 
 ---
 
-## 6b. One-Click New Sessions
+## 6b. Session Names (`src/lib/sessionTitles.ts`, `session_titles.rs`, `session_titles.py`)
 
-**Rule: every "new session" action goes through `startNewSession(trigger, withOptions)` in `App.svelte`, and `planNewSession` in `src/lib/quickSession.ts` decides whether the session starts at once or the dialog opens.** No button, shortcut or command opens `NewSessionModal` itself.
+**Rule: a session that holds a message never shows "Untitled session". It is named by a model from its first message, shortly after that message is sent, and the name is written once.**
 
-- **Logic module:** `src/lib/quickSession.ts` is plain TypeScript (tests in `quickSession.test.ts`). `planNewSession` returns `{ kind: 'create', agentId, cwd, agentSource }`, `{ kind: 'reuse' }`, `{ kind: 'check-availability', agentId }` or `{ kind: 'dialog', reason, preset }`.
-- **Session in view:** the planner is given the session on screen only (`sessionInView`). A session left selected behind Crons or Settings lends nothing, so New from those views follows the no-project defaults. The dialog's prefill (§6) follows the same rule.
-- **Project of the session:** the project the action was taken on (`trigger.projectPath`); else the project of the session in view, unless the action names another agent or sets `noProject`; else the saved default project; else the agent's `defaultProject`; else none. A project borrowed from the session in view is the configured project that owns the session's folder (`findMatchingProject`, longest match), so a session in a subfolder starts the new one in the project's folder, as the project's own **+** does. A folder outside every configured project is used as it is.
-- **Agent of a project (`resolveProjectAgent`):** a folder inside a configured project is treated as that project. The first that names a configured agent of:
+### What Hermes does on its own, and why Iris did not show it
+
+Hermes names sessions itself (`agent/title_generator.py`). At the start of a session's first turn it stores an instant title cut from the first line of the message (48 characters and an ellipsis, provenance `derived`), then asks a model for a better one on a background thread and stores that as provenance `llm`. A greeting gets a placeholder that is retried on the next two turns. The model is the `auxiliary.title_generation` task of the gateway's `config.yaml` (`enabled`, `model_upgrade_enabled`, `provider`, `model`, `timeout`); with `provider: auto` and no model it is the session's main model. A self-hosted model defers the request to the end of the turn. A title set through `PATCH /api/sessions/{id}` has provenance `user` and is never replaced by Hermes; titles are unique per gateway and at most 100 characters.
+
+Iris did not show any of it because it never read the session again during the first turn. `POST /api/sessions` answers before a message exists, so the row it returned had no title and a message count of 0, and the next read of the session happened only when the turn ended. A long first turn therefore sat on "Untitled session" and "0 msgs" for its whole length.
+
+### Mechanism
+
+- **History is loaded per session, not per summary.** `ChatWorkspace.svelte` keys its history request on the session's agent and id. The summary object it receives is replaced on every stream event of a running turn, and keying on that object fetched the whole history again for each event.
+- **Live re-reads.** After a first message is accepted, `App.svelte` reads `GET /api/sessions/{id}` at 1.2, 2.5, 4, 6, 9, 13 and 20 seconds (`TITLE_WATCH_DELAYS_MS`), and again whenever a step of the turn finishes (at most once every 5 seconds). `mergeLiveSummary` takes the fresh row but never lets the message count or the time of last activity go backwards. This is what makes the count, the last-activity time and a gateway-written title appear during the turn. There is no polling outside a running turn.
+- **Answers older than the screen (`src/lib/sessionList.ts`).** A session list is read a moment before it arrives, so `mergeSessionList` keeps three things it cannot know yet: a session Iris created after the list was requested (`createdHereAtMs`), the message count and last activity of a session whose turn is running (`mergeLiveSummary`), and a name the user gave after the request (`renamedAtMs`). The answer to a pin, archive or rename is a whole session summary; `applySessionChange` takes only the fields that were asked to change from it (`withFields`), so it cannot take back a counted message or a newer name. A pending session counts its first message while that message is being sent (`firstTurnSentAt`).
+- **Who writes the title (`chooseTitleMechanism`).**
+  - `native`: the gateway names sessions with a model and no naming model is chosen in Iris. Iris only watches for the title. If none has arrived after `NATIVE_GRACE_MS` (8 s), it asks the title route itself.
+  - `bridge`: the gateway does not name with a model, or a naming model is chosen in Settings (a choice only the title route can honour). Iris asks the title route at once.
+  - `watch`: the gateway has no title route, or could not be asked. Iris watches for a title and shows the fallback after `TITLE_TIMEOUT_MS` (20 s).
+  - `off`: **Auto-name sessions** is off. Iris asks for nothing, shows the fallback, and still takes over a title the gateway writes. The fallback is never stored on the gateway in this mode: a stored title counts as a rename by hand and would stop the gateway from naming the session.
+- **The title route** is `POST /api/iris/titles` of `iris-gateway-bridge`: one stateless completion through Hermes's auxiliary client (`call_llm`, task `title_generation`, reasoning off, 256 output tokens at most). It carries no session id, writes nothing, and so cannot appear in a transcript, a prompt cache or a turn. The provider credentials are the gateway's; Iris never calls a model provider and holds no provider key. `GET /api/iris/titles` reports whether the route can run and whether Hermes's own naming is on. The plugin also adds `title_source` (`derived`, `llm`, `user`) to session rows.
+- **Storing.** A title Iris obtained is stored with the ordinary rename (`PATCH /api/sessions/{id}`). Because titles are unique per gateway, a refused title is retried as `Title (2)`, `(3)`, `(4)` (`titleVariants`).
+- **Rust (`session_titles.rs`).** `get_title_capabilities` and `generate_session_title` resolve the bearer token in Rust like every other gateway call. `generate_session_title` never rejects for a gateway reason: it returns an outcome (`ok`, `no_title`, `no_bridge`, `unreachable`, `failed`), so the frontend has no error to show. `normalize_session` reports `titleOrigin` (`gateway`, `preview`, `none`) and `titleSource` beside the title text.
+
+### Decisions (`sessionTitles.ts`, plain TypeScript)
+
+- **Cleaning (`cleanGeneratedTitle`, mirrored by `clean_title` in the plugin).** Takes the first line, unwraps think blocks, code fences and `{"title": ...}`, removes labels, markdown, quotes, emoji, control characters and trailing punctuation, replaces a URL by its host and a path by its last segment, and caps the result at 60 characters on a word boundary. It rejects an empty answer, a refusal, an answer longer than 110 characters or 12 words (a sentence, not a title), and anything that looks like a key, token or email address. A rejected answer is treated like a failed request.
+- **Precedence (`titleAuthority`, `canReplaceTitle`).** `user` > `llm` > `provisional` > `none`. A rename settles the session: its record is dropped and the attempt counter is advanced, so an answer still in flight is discarded. A model title is written once. The two exceptions are a first message that was too thin to name (`isThinPrompt`: one or two words, or only a greeting), which is named once more after the first reply using prompt and reply, and **Regenerate title**, which the user asked for.
+- **Records.** `titleRecords` (in `session-state.json`) holds only sessions whose name is not final: `pending` (a request is running, the row shows the placeholder), `provisional` (the fallback is showing), `named` (named from a thin first message, waiting for the reply). A session without a record is settled and is never touched. A request in flight is persisted as the fallback it would become, with `retryWhenOnline` set.
+- **Fallback (`fallbackTitle`).** The first line of the prompt, cleaned and cut at a word boundary at 48 characters, used only when the model request failed, timed out or is not available. It is marked provisional. One more model attempt is made when the first turn ends, now with the reply. Only if that also fails is the fallback stored on the gateway, and only when the gateway holds no title of its own.
+- **Display (`describeSessionTitle`).** The sidebar row and the chat header show the session's own title, `Naming…` while a request runs, or the fallback. `sessionsWithLiveStatus` applies this as an overlay; code that writes a session back must start from the gateway's row (`rawSession`), not from the overlaid one.
+- **Naming model (`pickNamingModel`, `resolveNamingModel`).** `ui.newSessionDefaults.namingModel`, or a small model picked from the agent's `GET /api/model/options` answer: signed-in providers only, the provider in use first, then the smallest family by name (`haiku`, `flash-lite`, `nano`, `flash`, `mini`, ...). When nothing fits, no model is sent and the gateway uses its own. The same happens for 10 minutes after a request with an automatic pick failed or timed out (`AUTO_MODEL_BACKOFF_MS`), so a model the account cannot use, or one that is slow to start, costs one attempt and not every one. A model the user chose is always sent.
+- **Catching up old sessions (`createTitleBackfillQueue`).** A session that has messages but no title is queued only when its row scrolls into view (`IntersectionObserver` in `SidebarSessionRow.svelte`) or it is opened. The queue runs one request at a time, starts at most one every 4 seconds and at most 12 in 5 minutes, and takes each session once per run of the app. Nothing is queued at launch.
+- **Empty-session cleanup is unaffected.** Naming starts only after a run is accepted, never for a pending session. `selectLeftoverCandidates` additionally requires `titleOrigin` to be `none`, and a session with a naming record counts as in use.
+- **Resilience.** A request that fails because the gateway is unreachable leaves a provisional record with `retryWhenOnline`; the next successful session list (`reconcileTitleRecords`, also the path after a reconnect) queues it again and asks each gateway for its capabilities anew. Naming failures are never shown.
+
+### Tests
+
+`sessionTitles.test.ts` covers cleaning and validation, precedence, thin prompts, records, the mechanism choice, the naming model pick, the history excerpt and the queue's rate limits with a hand-driven clock. `session_titles.rs` tests the request body, answer parsing and outcome mapping. `tests/test_session_titles.py` covers the plugin's cleaning, request bounds, the model call, both routes, failure and timeout.
+
+---
+
+## 6b. Starting a New Session: Agent and Folder Beside the Composer
+
+**Rule: there is one way to start a session.** Every entry point (`+ New`, `Ctrl+N`, the `+` of a project or agent group, `/new`) calls `startNewSession(trigger)` in `App.svelte`, which opens a blank pending session (§6a) with the project and agent of §6c and puts the cursor in its composer. There is no dialog. What the session starts with, and every later change, is a field of the pending session; nothing reaches a gateway before the first message.
+
+### What the gateway allows after the first message
+
+- **Folder:** `PATCH /api/sessions/{id}` accepts `title`, `pinned`, `archived`, `hidden`, `unread` and `end_reason`, and answers 400 (`unsupported_session_field`) for anything else, so it cannot carry `cwd`. The bridge plugin writes `cwd` once, on create, and only while the stored value is empty. Hermes itself records the folder as the agent's tools use it. There is therefore no supported way to move an existing session to another folder.
+- **Agent:** a session is a row in the session store of one profile on one host; no route moves it.
+- **Consequence:** once a session exists (`!session.localOnly`), `SessionAgentControl` and `SessionFolderControl` render a plain label with a `title` explaining why (`AGENT_FIXED_NOTE`, `FOLDER_FIXED_NOTE`, repeated in visually hidden text) instead of a button. They are not disabled buttons: nothing in the row looks editable and fails. The same switch happens while the first message is being sent. If a gateway route for changing the folder appears later, make `setupEditable` in `ChatWorkspace.svelte` depend on it and add the call next to `handleSelectFolder`.
+
+### Logic module (`src/lib/sessionSetup.ts`, tests in `sessionSetup.test.ts`)
+
+Plain TypeScript, no Svelte or DOM dependency.
+
+- `startPendingSession(prefill, agents, identity)` turns the `prefill` of `planNewSession` (§6c) into the pending session: the pre-filled agent, and the pre-filled folder or else that agent's `defaultProject`. With neither, `request.cwd` is absent and the control shows **No folder**. It returns `null` when no agent is configured, and `App.svelte` then shows a message instead of opening a session.
+- **`folderAuto`** is true while the folder was not chosen for this session. The invariant: while it is true, `request.cwd` is exactly the agent's `defaultProject` (or absent). `withPendingFolder(pending, path, agent)` sets a chosen folder (`folderAuto: false`), or with `null` hands it back to the agent. `withPendingAgent(pending, agent)` moves the session to another agent; a folder with `folderAuto` follows the new agent, a chosen one stays.
+- **`modelChosen`** is true once the user picked a model or picked **Agent default** (`withChosenModel`). Until then `withDefaultModel` applies the saved default model whenever the agent's model list offers it, and withdraws it when it does not. It returns the same object when nothing changes, which is what keeps the effect in `App.svelte` from looping.
+- `describeSessionFolder` gives the control's text for any session: the project name, else the folder's own name, else **No folder**.
+- `recentSessionFolders(sessions, projects, hostId)` is the **Recent folders** list: folders recorded for the newest sessions on that host that are not a configured project's own folder, at most `RECENT_FOLDER_LIMIT`. Nothing is stored for it; it is derived from the session list Iris already holds, and limited to one host because a path only means something where it was recorded.
+- `groupAgentsByHost` and `agentProfileLabel` feed the agent chooser.
+
+### Changing the agent changes the session key
+
+A session key is `<agentId>:<sessionId>`, and drafts, attachments and the selection are keyed by it. `handleSelectAgent` in `App.svelte` therefore replaces the pending session, moves its composer state with `rekeyComposerState` (`pendingSessions.ts`) and moves the selection, in one step. This is not a "leave": the leave effect (§6a) looks up the old key, finds no pending session and discards nothing.
+
+### Components
+
+- **`SessionAgentControl.svelte`, `SessionFolderControl.svelte`:** rendered by `ChatWorkspace.svelte` between the attach menu button and the model picker, with the same trigger classes as the model picker's trigger (`SETUP_TRIGGER_CLASS`), so the three read as one set. Both report a choice through a callback (`onSelectAgent`, `onSelectFolder`) and own no session state.
+- **`SetupPopover.svelte`:** the popover of both. It is placed with `computePopoverPlacement`, rendered under `<body>`, layered at `z-[60]`, closed by `Esc` in the capture phase or by a press outside, and walks `[data-nav]` elements with the arrow keys, all exactly as `ModelPickerPopover.svelte` does. Focus starts on the row marked `data-current`. On close by `Esc` or a pick, focus goes to the composer (`focusOnClose`).
+- **Folder rows:** the first row is **Agent default: <name>** when the agent has a `defaultProject` and **No folder** otherwise (Rust fills in `defaultProject` when `cwd` is omitted, so "no folder" cannot be sent for such an agent). Then the configured projects, then recent folders. The shared `FolderChooser` (§8d) for any other folder is the popover's `footer`, outside the scrolling rows, so it stays in view however many projects are configured. A folder picked there is applied only after its check came back usable (`handleVerdict` waits for the `checking` verdict of that folder first, so a verdict left over from the folder before is never taken for it); a refused folder stays in the chooser with the reason and the session keeps its folder.
+- **Cursor in the composer:** `startNewSession` stores the new session's key in `composerFocusKey`; `ChatWorkspace.svelte` receives `focusComposer` while it shows that session, focuses its text box (also when it is mounted for it, which is the case when no session was open before) and calls `onComposerFocused`, which clears the key. Selecting a session in the sidebar does not set it, so keyboard navigation in the sidebar keeps its focus.
+- **Tests:** `components/sessionSetupControls.svelte.test.ts` mounts the real chat view in jsdom for both states.
+
+### What the removed dialog offered, and where it is now
+
+| Dialog field | Now |
+|---|---|
+| Agent (grouped by host) | Agent control beside the composer |
+| Project folder, agent default, another folder | Folder control beside the composer |
+| Starting model, **Agent default** | The composer's model picker; the **Agent default** row is offered while the session is new |
+| Title (optional) | `/title <name>` or rename in the sidebar; both work on a pending session |
+
+---
+
+## 6c. Which Project and Agent a New Session Starts With (`src/lib/quickSession.ts`)
+
+**Rule: `startNewSession(trigger)` asks `planNewSession` what the blank session of §6b opens with.** The plan is either `{ kind: 'create', prefill, agentSource }`, whose `prefill` goes to `startPendingSession`, or `{ kind: 'reuse' }`. Nothing here blocks or asks: agent, folder and model stay changeable beside the composer, so a starting point that is not what the user wanted costs one click.
+
+- **Trigger (`NewSessionTrigger`):** what the action was taken on. `agentId` is an agent the action names itself (an agent group header, `/new` in a chat). `preferredAgentId` is the sidebar's agent filter. `projectPath` and `projectName` are the project group whose `+` was used; `noProject` marks the group of sessions without a project. `Ctrl+N` passes `null`.
+- **Session in view:** the planner is given the session on screen only (`sessionInView`). A session left selected behind Crons or Settings lends nothing.
+- **Project:** the project the action was taken on; else the project of the session in view, unless the action names another agent or sets `noProject`; else the saved default project; else none, and the session follows its agent's `defaultProject`. A project borrowed from the session in view is the configured project that owns the session's folder (`findMatchingProject`, longest match), so a session in a subfolder starts the new one in the project's folder, as the project's own `+` does. A folder outside every configured project is used as it is.
+- **Agent of a project (`resolveProjectAgent`):** used when the project came from the action or the session in view. A folder inside a configured project is treated as that project. The first that names a configured agent of:
   1. `projects[].defaultAgentId` (a removed agent is skipped);
   2. the agent whose `defaultProject` is the project's folder, compared with `normalizePathKey`. Only a single match decides; several fall through;
-  3. the agent of the most recently updated session in the project. A session belongs to a configured project when `findMatchingProject` maps its recorded folder to it (so a nested project is kept apart), to an unconfigured folder when its recorded folder is that folder or below it, and, without a recorded folder, when it is listed under the project's name. Sessions that exist only in Iris are not counted;
+  3. the agent of the most recently updated loaded session in the project. A session belongs to a configured project when `findMatchingProject` maps its recorded folder to it (so a nested project is kept apart), to an unconfigured folder when its recorded folder is that folder or below it, and, without a recorded folder, when it is listed under the project's name. Sessions that exist only in Iris are not counted;
   4. `resolveDefaultAgent` (the saved default agent, else the first agent on the saved default host).
-  An agent named by the action itself (`trigger.agentId`: an agent group header, `/new` in a chat) wins over all four.
-- **Cut-off history:** each agent's session list is loaded up to `SESSION_PAGE_LIMIT`, so rule 3 may not see an agent's older sessions. `startNewSession` passes the agents whose list reached the limit (`truncatedAgentIds`). The result of rule 3 or 4 is marked `uncertain` when such an agent, other than the one found, could hold a newer session of the project: its oldest loaded session is newer than the session found, or none was found. This relies on a cut-off list holding that agent's most recently active sessions. An uncertain result opens the dialog (`history-incomplete`) with the suggestion filled in. Rules 1 and 2 are never affected, so setting a project's default agent settles it.
-- **Agent filter (`trigger.preferredAgentId`):** the sidebar's agent filter is a way of looking at the list. It never decides the agent of a project (the project's **+**, its menu, or New while one of its sessions is in view). Without a project it is used in place of the default agent, and it is the dialog's agent when no rule names one.
-- **Without a project:** the agent is the one named by the action, else the filtered agent, else `resolveDefaultAgent`. A saved default project that no longer exists makes the plan a dialog (`defaults-incomplete`).
-- **Going back to the empty session in view (`reuse`):** decided before any agent is worked out. When the session in view is a pending session with no draft, no attachments and no first message on its way (`isEmptyPendingSession`), and the action asks for the same project (compared by owning configured project, else by folder; or no project on both sides), the plan is `reuse` and `startNewSession` only puts the cursor back in it. Its agent and model, which may have been chosen in the dialog, are kept. An action that names another agent, `withOptions` and `alwaysAsk` are not affected.
-- **When the result is the dialog (`reason`):** `requested` (`withOptions`), `always-ask` (`newSessionDefaults.alwaysAsk`), `no-agent`, `history-incomplete`, `defaults-incomplete`, `agent-unavailable`. The `preset` always carries the agent and project that were found, and `resolveNewSessionPrefill` (§6) fills the rest.
-- **Availability (`agentAvailability`):** `unavailable` when the agent's host is not configured, was offline in the last `get_hosts_health` answer, or the agent is in the last session list's errors; `unknown` when the host has no health answer yet (Iris just started, or the host was just added); otherwise `available`. For `unknown` the plan is `check-availability`: `startNewSession` waits for the reload under way (`refreshInFlight`, else a new `refreshAll`) and plans again, this time counting a host that still has no answer as unavailable. Only the latest action is carried on after the wait (`newSessionSeq`).
-- **Model:** `resolveDefaultModel` against the agent's cached `GET /api/model/options` answer. When that answer is not cached yet, the session starts without a model and is entered in `awaitingDefaultModel`; an effect applies the default model when the answer arrives (`withDefaultModel`: only if the gateway offers it and no model was chosen by hand meanwhile). If the first message is sent before that, `sendFirstTurn` waits for the same request (`loadModelOptions` shares one request per agent) and applies the model before `createSession`, re-reading the pending session so a model picked meanwhile wins; if the list cannot be loaded the session starts on the agent's default. A session without a chosen model starts on the agent's own default, and the composer's picker shows that model for a pending session (`agentDefaultModel` in `ChatWorkspace.svelte`).
-- **No duplicates:** the `reuse` plan above, and before creating, `findReusablePendingSession` (`pendingSessions.ts`) looks for any pending session of the same agent and folder that is empty and selects that one instead. Together with discard-on-leave (§6a) repeated clicks never leave more than one empty session.
-- **Focus:** `showSessionReadyToType` selects the session, closes Settings without handing focus back, and focuses the element marked `data-composer-input` after the next update. A session created from the dialog takes the same path.
-- **Entry points:** the sidebar (§4, Session Sidebar Structure), `app.newSession` (`Ctrl+N`, trigger `null`), `app.newSessionWithOptions` (`Ctrl+Shift+N`), and `/new` in a chat (that chat's agent and project).
-- **Settings:** **Always ask when starting a session** in `NewSessionDefaultsSection.svelte` (saved through `save_new_session_defaults`), and **Default agent** in the project form of `AgentsProjectsSection.svelte` (saved through `settings_create_project` / `settings_update_project`).
-- **Tests:** `quickSession.test.ts` (resolution order, subfolders, the agent filter, cut-off history, reuse, host check, fallbacks, always-ask), `sessionDefaults.test.ts` (`withDefaultModel`), `pendingSessions.test.ts` (reuse rule), `components/newSessionSidebar.svelte.test.ts` (what each sidebar control passes), `workspace_settings.rs` and `config.rs` (the config fields).
+  An agent named by the action itself wins over all four.
+- **Agent filter:** a way of looking at the list. It never decides the agent of a project. Without a project it is used in place of the default agent.
+- **Without a project:** the agent named by the action, else the filtered agent, else `resolveDefaultAgent`.
+- **When no rule names an agent (`agentSource: 'fallback'`):** the filtered agent, else the agent of the session in view, else the first agent.
+- **Going back to the empty session in view (`reuse`):** decided before any agent is worked out. When the session in view is a pending session with no draft, no attachments and no first message on its way (`isEmptyPendingSession`, `pendingSessions.ts`), and the action asks for the same project (compared by owning configured project, else by folder; or no project on both sides), `startNewSession` only puts the cursor back in it. Its agent, folder and model, which may have been changed beside the composer, are kept. An action that names another agent starts a new session.
+- **Default model on a fast first message:** the effect of §6 applies the saved default model once the agent's model list is known. When the first message is sent before that, `sendFirstTurn` loads the list first (`withLoadedDefaultModel`) and applies the model with the same `withDefaultModel`, re-reading the pending session so a model picked meanwhile wins. If the list cannot be loaded the session starts on the agent's own default.
+- **`resolveNewSessionPrefill` (§6)** is no longer called by `App.svelte`; it remains the answer the Settings dev check prints for the saved defaults alone.
+- **Settings:** **Default agent** in the project form of `AgentsProjectsSection.svelte` (saved through `settings_create_project` / `settings_update_project`).
+- **Tests:** `quickSession.test.ts` (resolution order, subfolders, the agent filter, reuse, fallbacks), `pendingSessions.test.ts` (`isEmptyPendingSession`), `components/newSessionSidebar.svelte.test.ts` (what each sidebar control passes), `workspace_settings.rs` and `config.rs` (the config field).
 
 ---
 
@@ -430,7 +593,8 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 - **One source:** `src/lib/shortcuts.ts` defines every shortcut as `{ id, description, area, scope, when?, keys, kind }`. Keydown handlers do not compare keys themselves; they call `matchesShortcut(event, id)`. The Keyboard shortcuts section of Settings (`src/lib/settings/sections/KeyboardShortcutsSection.svelte`) renders `buildShortcutGroups` from the same list, so the reference cannot drift from behavior. To add a shortcut, add one entry and call `matchesShortcut` with its id in the handler.
 - **Chords:** a `KeyChord` is `{ key, mod?, shift?, alt? }`. `key` is compared with `KeyboardEvent.key`, case-insensitively. `mod` is the primary modifier: Ctrl or Cmd both satisfy it on every platform. A modifier that is `true` must be held, `false` must not be held, and one that is left out is not checked.
-- **Where handlers live:** global shortcuts and the new-session dialog's `Esc` in `App.svelte` (`handleKeydown`); the new-project dialog's `Esc` in `AddProjectDialog.svelte` (window listener in the capture phase, so the key does not reach the app underneath); composer and slash palette keys in `ChatWorkspace.svelte` (`handleComposerKeydown`); project move and drag cancel in `SessionSidebar.svelte`, rename keys in `SidebarSessionRow.svelte`; close and row navigation in `ModelPickerPopover.svelte` (every model picker, §5). The confirmation dialog's `Esc` and `Tab` handling (§7a) is fixed dialog behaviour and is not in the registry. `scope` records this, and the registry test rejects two shortcuts with the same keys in one scope.
+- **Where handlers live:** global shortcuts in `App.svelte` (`handleKeydown`); the new-project dialog's `Esc` in `AddProjectDialog.svelte` (window listener in the capture phase, so the key does not reach the app underneath); composer and slash palette keys in `ChatWorkspace.svelte` (`handleComposerKeydown`); project move and drag cancel in `SessionSidebar.svelte`, rename keys in `SidebarSessionRow.svelte`; close and row navigation in `ModelPickerPopover.svelte` (every model picker, §5) and in `SetupPopover.svelte` (the agent and folder choosers, §6b). The confirmation dialog's `Esc` and `Tab` handling (§7a) is fixed dialog behaviour and is not in the registry. `scope` records this, and the registry test rejects two shortcuts with the same keys in one scope.
+- **Attach menu and file list:** `composer.openAttachMenu` and `composer.screenshot` are global and handled by a window listener in `ChatWorkspace.svelte` (ignored while a modal dialog is open); the menu's own keys are in `AttachMenu.svelte`, and the `@` file list's keys (`mention.*`) in `handleComposerKeydown`.
 - **`kind: 'builtin'`:** behavior Iris does not intercept (`Shift+Enter` for a new line, `/` opening the palette as the draft starts with it). These entries are listed for reference and are never dispatched or overridden.
 - **Labels:** `shortcutLabel(id)` and `chordParts` produce platform-correct text (`Ctrl`/`Alt` on Windows and Linux, `Cmd`/`Option` on macOS) from `detectPlatform()`. Use them rather than writing a key name into markup.
 - **Rebinding (not offered yet):** handlers and labels both read keys through `shortcutKeys(id)`, which returns an entry from the overrides map set by `setShortcutOverrides` before falling back to the default. Adding rebinding means: store a map of shortcut id to chords in the `ui` section of the config, call `setShortcutOverrides` with it at startup and after each change, and add an editor to the Settings section that rejects a chord already used in the same scope. No handler needs to change.
@@ -468,7 +632,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
-- **Appearance** holds chat width, the two text sizes (§8e), activity detail (§8c), session list density and the status bar switch (`statusBarVisible`, §8b).
+- **Appearance** holds chat width, the two text sizes (§8e), activity detail (§8c), session list density, menu transparency (`menuTransparency`, §8g) and the status bar switch (`statusBarVisible`, §8b).
 - **Sections today:** Appearance, Sidebar, New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
@@ -627,10 +791,26 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 ### Components
 
 - `ChatWorkspace.svelte` derives `turns` and renders them. It owns the fold choices and the set of expanded lines (reset when the session changes), and the transcript's `role="status"` live region, which announces `describeTurnAnnouncement` (working, waiting for approval, finished with the summary). Lines and the timer are not announced.
-- `ActivityStream.svelte` renders one activity block. Running: the lines in a window capped at `ACTIVITY_WINDOW_HEIGHT_PX` (380) that follows its newest line until the user scrolls back inside it, with older lines fading out at the top (`mask-image`), and `LiveStatusLine` underneath. Finished: the summary line as a toggle, the lines when open, and `foldedVisibleItems` when folded.
-- `ActivityLine.svelte` is one line: state glyph, tool name, one-line summary, duration. Clicking it shows arguments and result in a plain `<pre>` with its own scroll. `formatToolArgs` and `formatToolResult` run only while the line is expanded.
+- `ActivityStream.svelte` renders one activity block. Open (running, or finished and listed): the lines in the activity window described below. Running: `LiveStatusLine` underneath. Finished: the summary line as a toggle, and `foldedVisibleItems` when folded.
+- `ActivityLine.svelte` is one line: state glyph, tool name, one-line summary, duration. Clicking it shows arguments and result in a plain `<pre>`. `formatToolArgs` and `formatToolResult` run only while the line is expanded.
 - `LiveStatusLine.svelte` holds the only timer of the transcript (one `setInterval` per running turn). Lines have no timers.
 - Styles are the `iris-activity-*` rules in `app.css`.
+
+### The activity window (`ActivityStream.svelte`, `src/lib/activityScroll.ts`)
+
+**Rule: every open list of lines is the same capped window, whatever the state of the turn.** There is one element (`.iris-activity-window`, `data-activity-window`) and one cap; do not add a second list variant for finished turns or for a detail mode. (The cap was once applied to running streams only, which left reopened turns and Expanded mode growing without limit.)
+
+- **Cap:** `ACTIVITY_WINDOW_ROWS` (10, in `transcript.ts`). The component passes it as `--iris-activity-rows` and `app.css` sets `max-height: calc(rows * (1.55em + 2px))`. One row is one line: `.iris-activity-line` has that same `min-height`. Because the unit is `em` of the stream's scaled font size, the cap follows the chat text size (§8e) with no code.
+- **Below the cap** the window is a plain group: `data-scrollable="false"`, no `tabindex`, no mask, no scrollbar, no reserved space, no wheel listener.
+- **Past the cap** (`scrollEdges`): `data-scrollable="true"` and `tabindex="0"`, so arrow keys, PageUp and PageDown scroll it natively; `role="group"` with the label `Agent activity, N lines`. The scrollbar is the app's slim one with a transparent thumb until the region is hovered or holds focus, and it sits in the chat gutter (negative right margin of `--iris-chat-scrollbar`), so lines keep their width when scrolling starts.
+- **Fades:** `data-fade-top` and `data-fade-bottom` set the two lengths of one `mask-image` gradient, each only while lines are hidden on that side.
+- **Following (`nextFollowing`):** a running window is put at its end after every new line and every height change (a `ResizeObserver` on the window and its lines covers expanded details, text size and chat width). On a scroll event it follows when within `ACTIVITY_FOLLOW_GAP_PX` of the end, stops only when the position moved up, and otherwise keeps its state; growth underneath never counts as scrolling away. The end test is `isNearScrollEnd` from `textZoom.ts`, the same function the transcript's own stick-to-end uses, with a smaller gap. Opening a line's details also stops following. A finished window is never moved and starts at its first line.
+- **Wheel (`handleWindowWheel`):** the webview scrolls the window, and a wheel gesture that starts at an end scrolls the transcript by itself. A gesture that started inside the window stays attached to it, so once the window reaches its end the remaining events of that gesture (within `WHEEL_GESTURE_MS`) are applied to the `[data-transcript-scroll]` element by hand. The listener is non-passive, attached only while the window scrolls, and ignores Ctrl/Cmd+wheel (text size).
+- **Failed lines out of view (`hiddenLines`):** counted per side from the positions of the failed lines in the DOM and shown as a small text button at that edge of `.iris-activity-region` (`data-activity-jump`), outside the masked window. A click centres the nearest one and focuses it.
+- **Details:** inside the window a `<pre>` has no height limit and no scroll of its own; it uses the window's scroll. Only details of failed lines under a folded summary (outside any window) keep `max-height` and their own scroll.
+- **Text size:** the window carries `data-zoom-scroll` (`follow` while it follows, otherwise `keep`) and its lines `data-zoom-anchors`, so a text size change keeps its reading position like the transcript's (§8e).
+- **Transcript stick-to-end:** a capped window does not change height while it streams, so the transcript only moves for what is added outside it. `ChatWorkspace` still scrolls to its end on every turn update while pinned.
+- **Tests:** `activityScroll.test.ts` (rules and the stylesheet contract) and `components/activityStream.svelte.test.ts` (jsdom, with supplied geometry: below the cap, past it, finished and Expanded, follow and unfollow, wheel hand-over, error count and jump). jsdom does no layout, so real heights are checked on the dev check page.
 
 ### Layout stability
 
@@ -647,7 +827,7 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 
 ### Dev check
 
-`pnpm run dev`, then open `/dev-checks/activity-stream.html`. It mounts the real `ChatWorkspace` over an invented transcript and a stand-in gateway (`src/dev/activityStreamBackend.ts`) that plays scripted runs with the real reducer and stores messages the way a gateway does: a short run, a run with 70 tool calls, one that asks for approval and one that fails. The chat's own Stop, Steer, Refresh and approval buttons work on the scripted run. **Run check** verifies the structure on screen (no empty reply bubble, nothing boxed inside a stream, no stream inside a bubble, the running window within its cap, no user message twice in a row) and sets `document.body.dataset.activityStreamCheck` to `pass` or `fail`. It is not part of the production bundle.
+`pnpm run dev`, then open `/dev-checks/activity-stream.html`. It mounts the real `ChatWorkspace` over an invented transcript and a stand-in gateway (`src/dev/activityStreamBackend.ts`) that plays scripted runs with the real reducer and stores messages the way a gateway does: a short run, a run with 70 tool calls, one that asks for approval and one that fails. The stored transcript includes a turn with 24 tool calls, for the window of a reloaded turn. The header also sets the chat width and the chat text size, because the window is capped in rows of text. The chat's own Stop, Steer, Refresh and approval buttons work on the scripted run. **Run check** verifies the structure on screen (no empty reply bubble, nothing boxed inside a stream, no stream inside a bubble, every open list inside a window no taller than its cap in rows and marked as scrolling exactly when it overflows, no details scrolling by themselves inside a window, no user message twice in a row) and sets `document.body.dataset.activityStreamCheck` to `pass` or `fail`. It is not part of the production bundle.
 
 ---
 
@@ -667,7 +847,7 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 | **New project** dialog (sidebar `+`, folder drop) | `components/AddProjectDialog.svelte` | chosen in the dialog; starts on the sidebar's host filter, else the first local host | yes, with **Go to …** |
 | Settings, project **Folder** | `settings/sections/AgentsProjectsSection.svelte` | chosen in the form; an edited project starts on the host of an agent that has it as default | yes, opens that project's form |
 | Settings, agent default folder (**Another folder…**) | same file | the agent's host | no |
-| New Session dialog, another folder | `components/NewSessionModal.svelte` | the chosen agent's host | no |
+| New session, **Another folder** in the folder control beside the composer (§6b) | `components/SessionFolderControl.svelte` | the session's agent's host | no |
 | Settings, **Hermes home** | `settings/sections/HostsGatewaysSection.svelte` | this computer | no |
 | Settings, account switcher folder | `settings/sections/AccountsSection.svelte` | this computer; the section keeps its own validation (`showStatus={false}`) | no |
 
@@ -687,6 +867,8 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 
 - The webview's native drag-and-drop events (`getCurrentWebview().onDragDropEvent`, wrapped by `listenFolderDrops`) carry full paths, which a DOM `drop` event does not. `App.svelte` listens once, converts the physical position to CSS pixels, and hit-tests `document.elementFromPoint(...).closest('[data-folder-drop]')`. Targets are the sidebar list while grouped by project (`projects`) and the open dialog (`dialog`); a drop anywhere else is ignored.
 - A drop opens the dialog (or updates the open one) with the first dropped path and the first local host. The path is checked like any other, so a dropped file is refused. With no local host configured, the dialog explains that a dropped folder is on this computer.
+
+- The same listener serves the chat: the chat workspace is marked `data-folder-drop="chat"`, and anything dropped there is handed to the composer as attachments (§8f). The Projects section and an open dialog keep their own marks, so a folder dropped on them still starts a project.
 
 ### Plugin route (`plugins/iris-gateway-bridge/folders.py`)
 
@@ -731,13 +913,160 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 
 ---
 
+## 8f. Attachments (`src/lib/attachments.ts`, `src-tauri/src/attachment*.rs`)
+
+**Rule: the webview never holds file content.** It names a file by path or by id and shows a chip made of a name, a size and, for pictures, a small thumbnail. Rust reads, fits, uploads and sends the file. This keeps large files out of the webview's memory and keeps the gateway token in Rust, since the request that carries the file is built there.
+
+### What the gateway accepts, and what Iris does with it
+
+Hermes's API server takes pictures as `image_url` parts with `data:` URLs (PNG, JPEG, GIF and WebP, at most 10, in a request of at most 10 MB) and has no route for any other file. It stores a message as text, with one `[Image attached at: <path>]` line per picture, the path ending in `api_<first 32 hex characters of the SHA-256 of the bytes>.<ext>`; newer gateways add one `[screenshot]` line per picture after those. A gateway that expands `@` references does so for API clients in its own working folder, not in the session's project folder, so a `@file:` reference sent as typed is looked up in the wrong place (and answered with a `file not found` warning, or with another file of the same name). A `@url:` reference has no such problem: the gateway fetches the page and appends its text for the model. From that follows how each kind of attachment travels:
+
+| Kind (`StagedAttachment.kind`) | How it reaches the agent | Local host | Remote host |
+|---|---|---|---|
+| `image` | `image_url` part, fitted to the request in Rust (`fit_images`) | yes | yes |
+| `text` (text file up to 256 KB) | Written into the message as `--- Attached file: name ---` … `--- End of name ---` | yes | yes |
+| `file` (anything else) | Named in the message by its path on the agent's host | the file's own path | uploaded first through the plugin; without the plugin the chip is refused with the reason |
+| project file, folder, `@file:` / `@folder:` reference | Named in the message by its path on the agent's host | yes | yes when the plugin serves the search; otherwise the menu entries are left out |
+| web page | A `@url:` reference, which the gateway fetches; a gateway that does not leaves the address for the agent's web tools | yes | yes |
+
+Paths are listed in one block at the end of the message:
+
+```text
+[Attached files: these paths are on your host. Open them with your file tools when you need their content.]
+- file "report.pdf" (application/pdf, 1.2 MB): /workspace/demo-app/report.pdf
+- folder "src": /workspace/demo-app/src
+- file "README.md": /workspace/demo-app/README.md
+[End of attached files]
+
+[Attached web pages: read them with your web tools if their content is not included with this message.]
+- @url:https://example.com/guide
+[End of attached web pages]
+```
+
+A reference typed as `@file:README.md` is listed in the files block with its resolved path and left in the sentence as `@README.md`, a form no gateway expands (`mention_as_sent`; a value that could be read as another kind of reference, such as a drive letter, is put in backticks instead).
+
+A message with pictures and nothing typed is sent with the question the gateway would add itself (`What do you see in this image?`), so the stored text equals what Iris sent.
+
+### Rust
+
+- **Staging (`attachments.rs`, `AttachmentStore`):** files live under `attachments/` beside the config file (so `IRIS_CONFIG_PATH` isolates them). `<id>.json` describes a staged attachment; `<id>.bin` exists only for bytes Iris made itself (a clipboard picture, a screenshot, pasted text). A file the user picked stays where it is and is never copied or removed. `classify` tells kinds apart from the first bytes, not from the extension.
+- **Clipboard and screenshots:** `read_clipboard` (`arboard`) returns copied files, else a picture, else text. `list_capture_targets` and `capture_target` (`xcap`) list and capture screens and windows; `attachments_capture` hides the Iris window, waits for the desktop to repaint, captures, and always shows the window again.
+- **Sending (`attachment_send.rs`, `send_turn`):** `compose` builds the `input` and the message text from the typed text and the chips, in chip order. `fit_images` sends a supported picture of up to 3 MB as it is, re-encodes anything else, and shrinks the largest picture step by step until the request fits; when it cannot fit, the send is refused with a message instead of a request the gateway would reject. `@file:` and `@folder:` references in the text are resolved against the session's project folder (`resolve_host_path`), added to the path block and rewritten in the text; web pages are checked (`checked_page_url`: `http` or `https`, no sign-in details, at most 5) and listed as `@url:` references. `send_turn` returns `{ runId, inputText, images }`; staged files are released only after the gateway accepted the run, so a failed send leaves the chips usable.
+- **Uploads (`attachment_host.rs`):** `upload_file` streams the file from disk with chunked transfer encoding (the gateway's size check applies to `Content-Length`; the plugin enforces its own limit while reading). Progress is emitted as `iris://attachment-progress` events; `attachments_cancel_upload` and removing a chip abort the transfer and delete an uploaded copy. `host_capabilities` reports `{ local, reachable, bridge, uploads, maxUploadBytes, projectFiles, visionLookup }` per agent.
+- **Project files (`project_files.rs`):** a breadth-first walk of the project folder for a local host, the plugin route for a remote one, with the same rules on both sides (dependency and build folders skipped, hidden entries off by default, bounded depth and count). Only names and sizes are read.
+- **Copies of sent pictures (`SentImageCache`):** `attachments/sent/<hash>.thumb` and `.full`, keyed by the same hash the gateway uses in the stored file name. That is how a reloaded message finds its picture again without asking the gateway for it. For a local host a picture that was not sent from this Iris is read from the recorded path, but only when the file name has the gateway's `api_<hash>.<ext>` form.
+- **Cleanup:** `attachments_prune` runs at launch with the ids saved drafts still use; staged records older than a day that nothing refers to are removed, and the cache of sent pictures is bounded.
+
+### Frontend
+
+- **`attachments.ts` (plain TypeScript):** chips and the rules for adding them (`addChips`: duplicates, at most 20 chips, 10 pictures and 5 web pages, what a remote host can receive), web addresses (`checkPageUrl`, `chipFromUrl`), chip state while uploading (`markUploading`, `applyUploadProgress`, `markUploaded`, `markFailed`, `sendBlocker`), the menu (`buildAttachMenu`), `@` references (`mentionQueryAt`, `formatMention`, `insertMention`), draft persistence (`parseStoredChips`, `reconcileStoredChips`), recent files, and reading a sent message (`parseSentMessage`).
+- **`attachmentsIpc.ts`:** the commands above, and the system file dialog. It is the second file allowed to load the Tauri dialog plugin, for `open` only (§7a, `nativeDialogs.test.ts`).
+- **Components:** `AttachMenu.svelte` (the plus button and its menu, built on the shared menu styling and `menuKeys.ts`), `AttachmentChips.svelte`, `AttachmentPreviewDialog.svelte`, `ProjectFilePicker.svelte`, `ScreenshotPicker.svelte`, `AttachUrlDialog.svelte`, `MentionPalette.svelte`. `ChatWorkspace.svelte` owns the actions.
+- **Chips belong to a session, not to the view:** staging and uploads finish later, possibly after the user moved on, so every change goes through `onAttachmentsPatch(sessionKey, patch)` and lands in the right session's draft.
+- **Menu entries are left out, not disabled, when the host cannot serve them:** the two project entries need `projectFiles`. With no project folder on the session they are shown disabled with the reason. Capabilities are asked again each time the menu opens, so installing the plugin on a host shows up without a restart.
+- **Paste:** `Ctrl+V` with files or a picture on the clipboard is cancelled in the webview and read again in Rust, which gets real paths. Text longer than `LONG_PASTE_CHARS` (3000) becomes a text attachment; shorter text is pasted as usual.
+- **One reading of a message for live and stored turns:** `send_turn` returns the text exactly as sent, and the live turn's user block is built from it with `parseSentMessage`, the same function `buildHistoryTurns` uses for stored messages. `findLiveTurnInHistory` compares `sentMatchKey` of both, which ignores what the gateway appends to the stored text: its picture lines, and the `--- Context Warnings ---` / `--- Attached Context ---` sections it writes after a message that holds a reference. Text that only resembles the format is left untouched.
+- **Model and pictures:** while pictures are attached, the host is asked once per model whether it accepts them. `false` shows a note above the chips; Hermes then describes the pictures to the model in text. `null` (unknown, or no plugin) shows nothing.
+- **When an upload starts:** an effect in `ChatWorkspace.svelte` starts the upload of every `ready` chip that `needsUpload` once the host's capabilities are known, so a file attached before they loaded or restored with a draft is uploaded too; a file the host can never receive (`uploadBlockReason`) is marked failed with the reason instead. Progress events are routed by chip id to the session the upload started in.
+- **Chips without a staged file:** a project path and a web page are chips of kind `path` and `url` (`isReferenceChip`); nothing is staged, uploaded or discarded for them.
+- **Persistence:** chips are saved with the draft of a pending session in `session-state.json`. At launch `attachments_lookup` says which staged files still exist; chips without one are dropped. Drafts of sessions that exist on the gateway are kept in memory, like their text. Recently attached files are a list of paths in the webview's local storage.
+
+### Plugin routes (`plugins/iris-gateway-bridge/attachments.py`)
+
+- `GET /api/iris/attachments/capabilities` → `{ bridge, uploads: { enabled, max_bytes }, files, vision, separator }`.
+- `PUT /api/iris/attachments/uploads?name=<file name>` with the raw file as the body → `201 { path, name, size }`. The file is written to `<Hermes home>/attachments/iris_<12 hex>_<cleaned name>` through a temporary file, with a size limit enforced while reading; `DELETE ...?path=` removes a copy, and only a file of that form in that folder. Old uploads are cleared by the plugin.
+- `GET /api/iris/fs/files?root=<absolute folder>&q=&limit=&hidden=` → `{ root, separator, entries: [{ path, name, kind, size }], truncated, scanned }`. Symbolic links to folders are listed but never entered.
+- `GET /api/iris/models/vision?provider=&model=` → `{ supports_vision }` from Hermes's own capability lookup.
+- All are registered through the gateway's route table (so they exist under `/p/<profile>`), run the gateway's bearer check first and answer 503 when that check is missing.
+
+### Tests
+
+- `src/lib/attachments.test.ts`: validation and its messages, chip state, the menu per host capability, `@` references, draft persistence, recent files, reading sent messages.
+- `src/lib/components/attachmentSurfaces.svelte.test.ts` (jsdom): the menu and its keyboard operation, chips, both pickers, and the composer with Rust mocked, one test per menu action plus paste, drop, upload, failure, the vision note, sending, and a stored message rendered with its pictures and files.
+- `src-tauri/src/attachments.rs`, `attachment_send.rs`, `attachment_host.rs`, `attachment_commands.rs`, `project_files.rs`: classification, staging and cleanup, message composition and picture fitting, the streamed upload against a scripted gateway, capability and vision answers, project search.
+- `plugins/iris-gateway-bridge/tests/test_attachments.py`: every route, including limits, name cleaning, refused deletes and unauthenticated calls.
+
+### Checking by hand
+
+Start a test window as described in §9 and, for an agent on this computer and one on another computer, use each menu entry, send, and ask the agent to describe the picture or quote the file. Reload the session and compare the message with how it looked when sent.
+
+---
+
+## 8g. Floating Glass Surfaces (`src/theme/`, `src/lib/menuGlass.ts`)
+
+**Rule: everything that floats above the app carries the class `iris-float`, and nothing else gives a floating surface a background, a blur or a shadow.** A new menu, popover or dialog gets the class and inherits the look, the fallbacks and the setting. The look is tuned in one place: the `--float-*` tokens in `src/theme/dusk.css`.
+
+### Surfaces
+
+| Surface | File | Kind |
+|---|---|---|
+| Model picker popover (composer, Settings) | `components/ModelPickerPopover.svelte` | popover |
+| Agent and folder popovers beside the composer | `components/SetupPopover.svelte` | popover |
+| Session actions menu (right-click, row actions button) | `components/SessionSidebar.svelte` | menu |
+| Sidebar view menu (grouping, ordering, filters) | `components/SidebarViewMenu.svelte` | menu |
+| Slash palette of the message box | `components/SlashPalette.svelte` | popover |
+| Mention palette of the message box | `components/MentionPalette.svelte` | popover |
+| Attach menu of the message box | `components/AttachMenu.svelte` | menu |
+| Text size note | `components/TextZoomIndicator.svelte` | note |
+| Confirmation dialog | `components/ConfirmDialogHost.svelte` | modal dialog |
+| New project dialog | `components/AddProjectDialog.svelte` | modal dialog |
+| Account switcher dialog | `components/AccountSwitcherPill.svelte` | modal dialog |
+| Scheduled job dialog | `components/CronsWorkspace.svelte` | modal dialog |
+| Attach from a web address dialog | `components/AttachUrlDialog.svelte` | modal dialog |
+| Attachment preview dialog | `components/AttachmentPreviewDialog.svelte` | modal dialog |
+| Project file picker | `components/ProjectFilePicker.svelte` | modal dialog |
+| Screenshot picker | `components/ScreenshotPicker.svelte` | modal dialog |
+
+Not floating surfaces: the Settings view (an opaque page over the workspace) and the drop-target overlays (`iris-drag-overlay`). Drawn by the webview or the system and therefore opaque by nature: the option lists of native `<select>` and `<datalist>` controls (filled with `--glass-option-bg`, the same colour as the surface) and `title` tooltips. Iris draws no tooltip of its own.
+
+### The recipe (`.iris-float` in `glass.css`)
+
+- **Fill:** `color-mix` of `--float-surface` at `--float-alpha` with transparent, under `--float-sheen` (a faint light gradient from the top edge).
+- **Backdrop:** `--float-backdrop`, which is `blur() saturate() brightness()`. The blur turns text behind the surface into soft colour, the saturation keeps that colour alive, and the brightness below 1 darkens it so a white page behind the surface cannot wash out the text on it.
+- **Edge and lift:** an inset 1px `--float-border`, an inset top `--float-highlight`, and the three outer shadows of `--float-shadow`.
+- **Quiet text:** inside a surface `--text-dim` is redefined to `--float-text-dim`, and to `--text-muted` on hovered and selected rows, where the fill is lighter.
+
+### Levels, system preferences and the fallback
+
+The theme defines the levels (`--float-alpha-glass`, `--float-alpha-more-solid`, `--float-backdrop-glass`, `--float-scrim-blur`); `glass.css` picks the active one into `--float-alpha`, `--float-backdrop` and `--float-scrim-filter`:
+
+| Condition | Surface |
+|---|---|
+| default, or `data-menu-glass="glass"` on the root element | glass level, blurred |
+| `data-menu-glass="more-solid"` | more-solid level, blurred |
+| `data-menu-glass="solid"` | opaque, no blur anywhere |
+| `prefers-reduced-transparency: reduce`, `prefers-contrast: more` or `forced-colors: active` | opaque, no blur, whatever the setting (`prefers-contrast` also strengthens the border; forced colours draw the edge as an outline) |
+| the webview has no `backdrop-filter` (`@supports not`) | opaque |
+
+`src/lib/menuGlass.ts` names the levels of the **Menu transparency** setting (`ui.menuTransparency`) and `applyMenuTransparency` writes the attribute; an effect in `App.svelte` calls it whenever the value changes. Nothing else is done in script.
+
+### Modal dialogs
+
+A modal dialog is an `iris-float` panel inside an `iris-modal-backdrop`. The backdrop dims the app (`--float-scrim`) and blurs it lightly (`--float-scrim-filter`). The panel inside it has no backdrop filter of its own: the backdrop has already blurred the app, and a filter on a child of a filtered element only sees that element's own fill.
+
+### Cost
+
+- A backdrop filter exists only while its surface is in the DOM. Every surface above is rendered inside an `{#if}` and is removed when it closes; do not hide a floating surface with CSS.
+- One blurred layer per surface: `glass.css` removes the backdrop filter of pills, controls, inputs and cards inside an `iris-float`, and of a dialog panel on its backdrop.
+- A popover that must blur what is behind it cannot be a descendant of another element with a backdrop filter (the sidebar pane, the top bar, the composer, a modal backdrop), because it would then see only that element's fill. Render it under `<body>` with `portal`, or as a sibling of the filtered element.
+
+### Readability contract
+
+`src/theme/theme.test.ts` reads the tokens and computes the WCAG contrast of every text colour used on a surface against the lightest point of the surface (its top edge under the sheen) with a white page behind it: for a popup (white darkened by the backdrop brightness) and for a dialog (white under the modal backdrop), at both translucent levels, on plain, hovered and selected rows. Any ratio below 4.5 fails. The same file fails when the opaque fallbacks are removed, when a blur narrower than 20px is configured, and when a component reads a `--float-*` token directly instead of using the class.
+
+### Dev check
+
+`pnpm run dev`, then open `/dev-checks/glass-surfaces.html`. It mounts the real sidebar and chat workspace over an invented, text-heavy transcript, so the model picker, the slash palette (type `/`), the session actions menu and the view menu can be opened over a busy background, with buttons for the confirmation dialog and the text size note, the three levels, both densities, and **Bright backdrop**, which lays a white sheet with dark text under the popups. Emulate `prefers-reduced-transparency` or `prefers-contrast` in the browser's dev tools to see the opaque fallback. It is not part of the production build.
+
+---
+
 ## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, one-click new sessions (agent resolution order, fallback to the dialog, reuse of an empty session, the always-ask setting), the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, one of the sidebar's new-session controls, and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, the activity window's scroll rules, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing, menu transparency levels, and the theme contract including the contrast of text on floating surfaces, §8g), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, a jsdom component test of the activity window (cap, following, wheel, hidden errors), and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
-- `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests.
+- `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests, including the session model choice (§5b).
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
 - `pnpm run tauri dev` — Launches native desktop window for interactive verification.
 - **Inspecting a test window without touching the mouse (Windows):** start it with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and attach any Chrome DevTools Protocol client to that port to read the DOM, click and take screenshots. When another Iris is already running, also set `WEBVIEW2_USER_DATA_FOLDER` to an empty scratch folder (with `IRIS_ALLOW_MULTI_INSTANCE=1` and, to leave your real settings alone, `IRIS_CONFIG_PATH`): two WebView2 processes cannot share a data folder with different arguments, and the second one fails to create its webview.

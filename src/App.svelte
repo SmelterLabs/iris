@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { isReferenceChip, reconcileStoredChips, sendItems, stagedIdsInUse } from './lib/attachments';
+  import { discardAttachment, lookupStaged, pruneAttachments, sendTurn } from './lib/attachmentsIpc';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
@@ -8,7 +10,6 @@
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
-  import NewSessionModal from './lib/components/NewSessionModal.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import TextZoomIndicator from './lib/components/TextZoomIndicator.svelte';
@@ -18,6 +19,7 @@
     createSession,
     deleteSession,
     forkSession,
+    generateSessionTitle,
     getAppBootstrap,
     getHostsHealth,
     getModelOptions,
@@ -26,6 +28,7 @@
     getSessionMessages,
     getSessionSeen,
     getSessionMetrics,
+    getTitleCapabilities,
     listAllSessions,
     listSkills,
     listenRunEvents,
@@ -36,7 +39,6 @@
     saveSessionSeen,
     saveUiPreferences,
     setSessionModel,
-    startRun,
     steerRun,
     stopRun,
     subscribeRunEvents,
@@ -45,43 +47,88 @@
     appendRunSteer,
     applyPolledRunStatus,
     applyRunStreamPayload,
-    buildRunInputPayload,
     createInitialRunState,
     isRunTerminal,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseActivityDetail } from './lib/transcript';
+  import {
+    DEFAULT_MENU_TRANSPARENCY,
+    applyMenuTransparency,
+    parseMenuTransparency,
+    type MenuTransparency,
+  } from './lib/menuGlass';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import {
     agentsDoneAfterCleanup,
     buildPendingSummary,
     cleanupEmptySessions,
     hasComposerContent,
+    isEmptyPendingSession,
     leaveSession,
     newPendingSessionId,
     parseLocalSessionState,
     pendingRecordsToPersist,
-    findReusablePendingSession,
-    isEmptyPendingSession,
+    rekeyComposerState,
     removePendingSession,
     restorePendingSessions,
     selectLeftoverCandidates,
     type PendingSession,
   } from './lib/pendingSessions';
-  import { agentAvailability, planNewSession, type NewSessionTrigger } from './lib/quickSession';
+  import {
+    forgetSessionEffort,
+    parseSessionEfforts,
+    rememberSessionEffort,
+    resolveReasoningEffort,
+    type SessionEfforts,
+  } from './lib/reasoningEffort';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
-    withDefaultModel,
     parseNewSessionDefaults,
-    resolveDefaultModel,
-    resolveNewSessionPrefill,
   } from './lib/sessionDefaults';
+  import { planNewSession, type NewSessionTrigger } from './lib/quickSession';
+  import {
+    recentSessionFolders,
+    startPendingSession,
+    withChosenModel,
+    withDefaultModel,
+    withPendingAgent,
+    withPendingFolder,
+  } from './lib/sessionSetup';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
+  import {
+    AUTO_MODEL_BACKOFF_MS,
+    TITLE_TIMEOUT_MS,
+    NATIVE_GRACE_MS,
+    TITLE_WATCH_DELAYS_MS,
+    buildFirstTurnMessages,
+    buildHistoryMessages,
+    canReplaceTitle,
+    canRequestTitle,
+    chooseTitleMechanism,
+    cleanGeneratedTitle,
+    createTitleBackfillQueue,
+    describeSessionTitle,
+    fallbackTitle,
+    isBackfillCandidate,
+    isChosenNamingModel,
+    isTitleConflictError,
+    judgeGatewayTitle,
+    mergeLiveSummary,
+    messagesFromResponse,
+    newTitleRecord,
+    pruneTitleRecords,
+    resolveNamingModel,
+    titleAuthority,
+    titleRecordsToPersist,
+    titleVariants,
+  } from './lib/sessionTitles';
+  import { TITLE_FIELDS, mergeSessionList, withFields } from './lib/sessionList';
   import {
     mergeSessionMetrics,
     toSessionMetricsView,
@@ -117,8 +164,8 @@
     AgentFetchError,
     AppBootstrap,
     ChatAttachment,
+    SentImage,
     ChatWidthMode,
-    CreateSessionRequest,
     DeployStatus,
     FavoriteModel,
     GroupByDial,
@@ -137,6 +184,12 @@
     SessionRef,
     SessionSummary,
     SkillInfo,
+    TitleCapabilities,
+    TitleMessage,
+    TitleRecord,
+    TitleRecords,
+    TitleRequest,
+    TitleResult,
     TurnRate,
     UiPreferences,
   } from './lib/types';
@@ -153,12 +206,8 @@
 
   let selectedSessionKey = $state<string | null>(null);
   let hostFilter = $state<string | null>(null);
-  let showNewModal = $state(false);
-  let newSessionPreset = $state<{
-    agentId?: string;
-    projectPath?: string;
-    projectInferred?: boolean;
-  } | null>(null);
+  /** The new session that was just opened; the chat puts the cursor in its composer once. */
+  let composerFocusKey = $state<string | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
 
   let groupBy = $state<GroupByDial>('updated');
@@ -180,6 +229,9 @@
   let zoomSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let textZoomInput: TextZoomInput | null = null;
   let statusBarVisible = $state(true);
+  let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
+  // The stylesheet reads the level from the root element (theme/glass.css).
+  $effect(() => applyMenuTransparency(menuTransparency));
 
   /** The complete `ui` section as it stands now; every save writes all of it. */
   function currentUi(): UiPreferences {
@@ -198,6 +250,7 @@
       chatTextSize,
       sidebarTextSize,
       statusBarVisible,
+      menuTransparency,
     };
   }
 
@@ -321,15 +374,36 @@
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   let leftoverCleanupAgents = $state<string[]>([]);
   let localStateLoaded = $state(false);
+  /** Sessions whose name is not final yet; see "Session names" below. */
+  let titleRecords = $state<TitleRecords>({});
+  let titleCapsByAgent = $state<Record<string, TitleCapabilities>>({});
+  /**
+   * Reasoning effort chosen per gateway session, so its picker reopens on that level. A
+   * session without an entry is on the default level (see reasoningEffort.ts).
+   */
+  let sessionEfforts = $state<SessionEfforts>({});
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
+  /** When the first message of a pending session went out (Unix seconds), while it is sent. */
+  let firstTurnSentAt = $state<Record<string, number>>({});
+  /** When Iris created a session, so a session list requested before that cannot drop it. */
+  const createdHereAtMs = new Map<string, number>();
+  /** When the user last renamed a session, so an older session list cannot take the name back. */
+  const renamedAtMs = new Map<string, number>();
 
   const pendingSummaries = $derived.by(() => {
     if (!bootstrap) return [] as SessionSummary[];
     const { agents, projects } = bootstrap.config;
     return pendingSessions
       .map((p) => buildPendingSummary(p, agents, projects))
-      .filter((s): s is SessionSummary => s !== null);
+      .filter((s): s is SessionSummary => s !== null)
+      .map((s) => {
+        // The message is on screen from the moment it is sent, so it is counted from then.
+        const sentAt = firstTurnSentAt[sessionKey(s)];
+        return sentAt === undefined
+          ? s
+          : { ...s, messageCount: s.messageCount + 1, updatedAt: Math.max(s.updatedAt, sentAt) };
+      });
   });
 
   function findPending(key: string): PendingSession | undefined {
@@ -340,7 +414,19 @@
     pendingSessions = pendingSessions.map((p) => (sessionKey(p) === key ? change(p) : p));
   }
 
+  /** Change the chips of one session's draft. */
+  function patchAttachments(key: string, patch: (items: ChatAttachment[]) => ChatAttachment[]) {
+    const current = attachmentsBySession[key] ?? [];
+    const next = patch(current);
+    if (next === current) return;
+    attachmentsBySession = { ...attachmentsBySession, [key]: next };
+  }
+
   function forgetPending(key: string) {
+    // The staged files of a discarded draft are of no use to anyone.
+    for (const chip of attachmentsBySession[key] ?? []) {
+      if (!isReferenceChip(chip)) void discardAttachment(chip.id);
+    }
     const next = removePendingSession(
       { pending: pendingSessions, drafts: draftsBySession, attachments: attachmentsBySession },
       key,
@@ -383,9 +469,11 @@
   // what makes it disappear when the app closes.
   const localSessionState = $derived<LocalSessionState>({
     version: 1,
-    pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession),
+    pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession, attachmentsBySession),
     orphanedSessions,
     leftoverCleanupAgents,
+    titleRecords: titleRecordsToPersist(titleRecords),
+    sessionEfforts,
   });
   let savedLocalSessionState = '';
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -424,9 +512,38 @@
     const restored = restorePendingSessions(stored.pendingSessions, config.agents);
     pendingSessions = restored.pending;
     draftsBySession = { ...draftsBySession, ...restored.drafts };
+    attachmentsBySession = { ...attachmentsBySession, ...(await restoreDraftAttachments(restored.attachments)) };
     orphanedSessions = stored.orphanedSessions.filter((r) => agentIds.has(r.agentId));
     leftoverCleanupAgents = stored.leftoverCleanupAgents.filter((id) => agentIds.has(id));
+    titleRecords = Object.fromEntries(
+      Object.entries(stored.titleRecords ?? {}).filter(([key]) =>
+        agentIds.has(key.slice(0, key.indexOf(':'))),
+      ),
+    );
+    sessionEfforts = parseSessionEfforts(stored.sessionEfforts);
     localStateLoaded = true;
+    // Staged files no draft refers to any more (a crash, a discarded draft) are cleared.
+    void pruneAttachments(stagedIdsInUse(attachmentsBySession)).catch(() => {});
+  }
+
+  /** Bring back the chips of saved drafts, without those whose staged file has gone. */
+  async function restoreDraftAttachments(
+    stored: Record<string, ChatAttachment[]>,
+  ): Promise<Record<string, ChatAttachment[]>> {
+    const ids = stagedIdsInUse(stored);
+    if (ids.length === 0) return stored;
+    let staged: Awaited<ReturnType<typeof lookupStaged>> = [];
+    try {
+      staged = await lookupStaged(ids);
+    } catch {
+      // Without an answer every staged chip is dropped; the draft text is kept.
+    }
+    const kept: Record<string, ChatAttachment[]> = {};
+    for (const [key, chips] of Object.entries(stored)) {
+      const { chips: alive } = reconcileStoredChips(chips, staged);
+      if (alive.length > 0) kept[key] = alive;
+    }
+    return kept;
   }
 
   /**
@@ -444,6 +561,8 @@
     const inUse = (key: string) =>
       key === selectedSessionKey ||
       Boolean(activeRuns[key]) ||
+      // A session with a naming record has, or had, a message.
+      Boolean(titleRecords[key]) ||
       hasComposerContent(draftsBySession[key], attachmentsBySession[key]);
 
     const candidates = selectLeftoverCandidates(sessions, {
@@ -536,7 +655,24 @@
     ...pendingSummaries,
     ...sessions.map((s) => {
       const key = sessionKey(s);
-      const live = overlayRunOnSession(s, activeRuns[key]);
+      const run = activeRuns[key];
+      let live = overlayRunOnSession(s, run);
+      // While a turn streams, the time of last activity follows the stream.
+      if (run && !isRunTerminal(run.status)) {
+        const streamedAt = Math.floor(run.updatedAt / 1000);
+        if (streamedAt > live.updatedAt) live = { ...live, updatedAt: streamedAt };
+      }
+      // The name shown: the session's own, a placeholder while one is written, or a stand-in.
+      const shown = describeSessionTitle(s, titleRecords[key], { hasLiveRun: Boolean(run) });
+      if (shown.title !== live.title || shown.pending || shown.provisional || shown.wanted) {
+        live = {
+          ...live,
+          title: shown.title,
+          titlePending: shown.pending || undefined,
+          titleProvisional: shown.provisional || undefined,
+          titleWanted: (shown.wanted && newSessionDefaults.autoName) || undefined,
+        };
+      }
       return isSessionUnread(live, seenMarkers[key], key === onScreenSessionKey)
         ? { ...live, unread: true }
         : live;
@@ -547,24 +683,616 @@
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
 
-  // What the new-session dialog opens with: what `startNewSession` found for the action
-  // (the preset), then the saved defaults, then the session in view.
-  const newSessionPrefill = $derived.by(() => {
-    if (!bootstrap) return { agentId: null, projectPath: null, projectExplicit: false };
-    const { hosts, agents, projects } = bootstrap.config;
-    return resolveNewSessionPrefill({
-      preset: newSessionPreset,
-      defaults: newSessionDefaults,
-      roster: { hosts, agents, projects },
-      inView:
-        selectedSession && sessionInView
-          ? {
-              agentId: selectedSession.agentId,
-              projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
-              projectInferred: Boolean(selectedSession.projectInferred),
-            }
-          : null,
+  // What the chat's agent and folder controls need to know about the session in view.
+  const selectedPending = $derived(
+    selectedSession?.localOnly ? (findPending(sessionKey(selectedSession)) ?? null) : null,
+  );
+  const selectedRecentFolders = $derived(
+    selectedSession?.localOnly && bootstrap
+      ? recentSessionFolders(sessions, bootstrap.config.projects, selectedSession.hostId)
+      : [],
+  );
+
+  // A new session whose model the user has not decided starts on the saved default model,
+  // once its agent's gateway is known to offer it. This runs again when the agent changes.
+  $effect(() => {
+    const pending = selectedPending;
+    if (!pending) return;
+    const next = withDefaultModel(
+      pending,
+      newSessionDefaults.model,
+      modelOptionsByAgent[pending.agentId] ?? null,
+    );
+    if (next !== pending) untrack(() => updatePending(sessionKey(pending), () => next));
+  });
+
+  // --- Session names ----------------------------------------------------------------------
+  // A session is named by a model shortly after its first message (see `sessionTitles.ts`).
+  // `titleRecords` holds the sessions whose name is not final; a session without a record is
+  // settled and never touched. Nothing here ever shows an error.
+  const titleCapsInFlight = new Map<string, Promise<TitleCapabilities | null>>();
+  /** The current attempt per session; an answer from an older one is dropped. */
+  const titleAttempts = new Map<string, number>();
+  const titleTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+  /** The first reply of a turn that ended before its session was named. */
+  const titleReplies = new Map<string, string>();
+  const summaryInFlight = new Set<string>();
+  const summaryFetchedAt = new Map<string, number>();
+  /** Least time between two re-reads of a session triggered by tool activity. */
+  const SUMMARY_TOOL_INTERVAL_MS = 5000;
+
+  function rawSession(key: string): SessionSummary | undefined {
+    return sessions.find((s) => sessionKey(s) === key);
+  }
+
+  /** Whether a turn is running in the session right now. */
+  function hasLiveRun(key: string): boolean {
+    const run = activeRuns[key];
+    return Boolean(run) && !isRunTerminal(run.status);
+  }
+
+  function setTitleRecord(key: string, record: TitleRecord | null) {
+    if (record) {
+      titleRecords = { ...titleRecords, [key]: record };
+    } else if (key in titleRecords) {
+      const next = { ...titleRecords };
+      delete next[key];
+      titleRecords = next;
+    }
+  }
+
+  function beginTitleAttempt(key: string): number {
+    const attempt = (titleAttempts.get(key) ?? 0) + 1;
+    titleAttempts.set(key, attempt);
+    return attempt;
+  }
+
+  function isCurrentTitleAttempt(key: string, attempt: number): boolean {
+    return titleAttempts.get(key) === attempt && Boolean(titleRecords[key]);
+  }
+
+  function clearTitleTimers(key: string) {
+    for (const timer of titleTimers.get(key) ?? []) clearTimeout(timer);
+    titleTimers.delete(key);
+  }
+
+  function addTitleTimer(key: string, fn: () => void, ms: number) {
+    const timer = setTimeout(fn, ms);
+    titleTimers.set(key, [...(titleTimers.get(key) ?? []), timer]);
+  }
+
+  /** Stop naming a session and forget its record: its title is final as it stands. */
+  function settleTitle(key: string) {
+    beginTitleAttempt(key);
+    clearTitleTimers(key);
+    titleReplies.delete(key);
+    setTitleRecord(key, null);
+  }
+
+  const titleCapsAskedAt = new Map<string, number>();
+  /** A gateway that can name sessions is asked again this often at most. */
+  const TITLE_CAPS_MAX_AGE_MS = 10 * 60_000;
+
+  /** What the agent's gateway can do about names. Null when it could not be asked. */
+  function ensureTitleCapabilities(agentId: string, force = false): Promise<TitleCapabilities | null> {
+    const cached = titleCapsByAgent[agentId];
+    if (cached && !force) return Promise.resolve(cached);
+    const running = titleCapsInFlight.get(agentId);
+    if (running) return running;
+    const request = getTitleCapabilities(agentId)
+      .then((caps) => {
+        titleCapsByAgent = { ...titleCapsByAgent, [agentId]: caps };
+        titleCapsAskedAt.set(agentId, Date.now());
+        return caps as TitleCapabilities | null;
+      })
+      .catch(() => null)
+      .finally(() => titleCapsInFlight.delete(agentId));
+    titleCapsInFlight.set(agentId, request);
+    return request;
+  }
+
+  /** When a request with an automatically picked model last failed, per agent. */
+  const autoNamingModelFailedAt = new Map<string, number>();
+
+  /**
+   * The model a title request names: the one chosen in Settings, else a small one on offer.
+   * Null leaves the choice to the gateway, also for a while after an automatic pick failed
+   * (a model the account cannot use, or one that is slow to start).
+   */
+  async function namingModelFor(agentId: string): Promise<FavoriteModel | null> {
+    let options = modelOptionsByAgent[agentId] ?? null;
+    if (!options) {
+      try {
+        options = await getModelOptions(agentId);
+        modelOptionsByAgent = { ...modelOptionsByAgent, [agentId]: options };
+      } catch {
+        // The gateway then uses its own choice.
+      }
+    }
+    const model = resolveNamingModel(newSessionDefaults.namingModel, options);
+    if (isChosenNamingModel(newSessionDefaults.namingModel, model)) return model;
+    const failedAt = autoNamingModelFailedAt.get(agentId);
+    if (failedAt !== undefined && Date.now() - failedAt < AUTO_MODEL_BACKOFF_MS) return null;
+    return model;
+  }
+
+  /** One title request with its own time limit. Never rejects; the title is validated again here. */
+  async function requestTitle(
+    agentId: string,
+    request: TitleRequest,
+    timeoutMs: number = TITLE_TIMEOUT_MS,
+  ): Promise<TitleResult> {
+    const failed = (reason: string): TitleResult => ({
+      outcome: 'failed',
+      title: null,
+      reason,
+      model: null,
+      provider: null,
+      inputTokens: null,
+      outputTokens: null,
     });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeout = new Promise<TitleResult>((resolve) => {
+      timer = setTimeout(() => resolve(failed('timeout')), timeoutMs);
+    });
+    try {
+      const result = await Promise.race([
+        generateSessionTitle(agentId, request).catch(() => failed('error')),
+        timeout,
+      ]);
+      if (result.outcome === 'no_bridge') {
+        titleCapsByAgent = {
+          ...titleCapsByAgent,
+          [agentId]: { bridgeAvailable: false, available: false, nativeEnabled: null, nativeModel: null },
+        };
+      }
+      if (result.outcome !== 'ok') return result;
+      const cleaned = cleanGeneratedTitle(result.title);
+      return cleaned.title
+        ? { ...result, title: cleaned.title }
+        : { ...result, outcome: 'no_title', title: null, reason: cleaned.reason };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Store a title on the gateway through the rename route. A gateway that keeps titles
+   * unique refuses one another session has; a numbered variant is tried then.
+   */
+  async function storeTitle(
+    target: Pick<SessionSummary, 'agentId' | 'id'>,
+    title: string,
+  ): Promise<SessionSummary | null> {
+    for (const candidate of titleVariants(title)) {
+      try {
+        return await patchSession(target.agentId, target.id, { title: candidate });
+      } catch (err) {
+        if (!isTitleConflictError(err)) return null;
+      }
+    }
+    return null;
+  }
+
+  /** Show the stand-in cut from the first message; a later model title may replace it. */
+  function applyTitleFallback(key: string, retryWhenOnline = false) {
+    const record = titleRecords[key];
+    if (!record) return;
+    const title = record.title ?? fallbackTitle(record.prompt, record.attachments);
+    // A session that already has a model title keeps it; a failed second attempt changes nothing.
+    if (record.phase === 'named' || record.kind === 'regenerate' || !title) {
+      setTitleRecord(key, null);
+      return;
+    }
+    setTitleRecord(key, { ...record, phase: 'provisional', title, retryWhenOnline });
+  }
+
+  /**
+   * Re-read one session while its turn runs, so the message count, the time of last activity
+   * and a title written by the gateway itself show up without waiting for the turn to end.
+   */
+  async function refreshSessionSummary(agentId: string, sessionId: string, minIntervalMs = 0) {
+    const key = `${agentId}:${sessionId}`;
+    if (minIntervalMs > 0 && Date.now() - (summaryFetchedAt.get(key) ?? 0) < minIntervalMs) return;
+    if (summaryInFlight.has(key)) return;
+    summaryInFlight.add(key);
+    summaryFetchedAt.set(key, Date.now());
+    try {
+      const fresh = await getSession(agentId, sessionId);
+      const previous = rawSession(key);
+      // Deleted meanwhile: do not bring it back.
+      if (!previous) return;
+      replaceSession(mergeLiveSummary(previous, fresh));
+      reviewGatewayTitle(key);
+    } catch {
+      // Non-fatal: the gateway may be restarting, and the end of the turn reads it again.
+    } finally {
+      summaryInFlight.delete(key);
+    }
+  }
+
+  /** Take over a title the gateway wrote itself (its own naming, or a rename elsewhere). */
+  function reviewGatewayTitle(key: string) {
+    const record = titleRecords[key];
+    const session = rawSession(key);
+    if (!record || !session || record.kind === 'regenerate') return;
+    if (judgeGatewayTitle(session, record) !== 'final') return;
+    beginTitleAttempt(key);
+    clearTitleTimers(key);
+    const renamedByHand = session.titleSource === 'user';
+    if (record.kind === 'first' && record.thin && !renamedByHand && !record.retried) {
+      // Named from a thin first message: once more after the first reply.
+      setTitleRecord(key, { ...record, phase: 'named', title: null, written: session.title });
+    } else {
+      setTitleRecord(key, null);
+    }
+  }
+
+  /**
+   * Ask the gateway's title route and apply the answer. Resolves true when the session ended
+   * up with a model title.
+   */
+  async function runTitleRequest(
+    key: string,
+    attempt: number,
+    messages: TitleMessage[],
+    opts: { retitle?: boolean; regenerate?: boolean; avoid?: string | null; timeoutMs?: number } = {},
+  ): Promise<boolean> {
+    const session = rawSession(key);
+    const record = titleRecords[key];
+    if (!session || !record) return false;
+    const model = await namingModelFor(session.agentId);
+    const result = await requestTitle(
+      session.agentId,
+      {
+        messages,
+        attachments: record.attachments,
+        provider: model?.provider ?? null,
+        model: model?.model ?? null,
+        avoid: opts.avoid ?? null,
+      },
+      opts.timeoutMs,
+    );
+    if (result.outcome === 'failed' && model && !isChosenNamingModel(newSessionDefaults.namingModel, model)) {
+      autoNamingModelFailedAt.set(session.agentId, Date.now());
+    }
+    // Renamed by hand, named by the gateway, deleted, or a newer attempt started: drop it.
+    if (!isCurrentTitleAttempt(key, attempt)) return false;
+    const current = rawSession(key);
+    const latest = titleRecords[key];
+    if (!current || !latest) return false;
+    if (result.outcome !== 'ok' || !result.title) {
+      applyTitleFallback(key, result.outcome === 'unreachable');
+      return false;
+    }
+    const standing = titleAuthority(current, latest);
+    if (!canReplaceTitle(standing, 'llm', { retitle: opts.retitle, regenerate: opts.regenerate })) {
+      settleTitle(key);
+      return false;
+    }
+    const stored = await storeTitle(current, result.title);
+    if (!isCurrentTitleAttempt(key, attempt)) return false;
+    if (!stored) {
+      applyTitleFallback(key);
+      return false;
+    }
+    const before = rawSession(key);
+    if (before) replaceSession(mergeLiveSummary(before, stored));
+    const wantsSecondTitle =
+      latest.kind === 'first' && latest.thin && !opts.retitle && !latest.retried;
+    const reply = titleReplies.get(key);
+    if (wantsSecondTitle && hasLiveRun(key)) {
+      // Named from a thin first message: once more when the reply is there.
+      setTitleRecord(key, { ...latest, phase: 'named', title: null, written: stored.title });
+    } else if (wantsSecondTitle && reply) {
+      // The reply arrived before this title did: name it again right away.
+      titleReplies.delete(key);
+      const next = beginTitleAttempt(key);
+      setTitleRecord(key, { ...latest, phase: 'named', title: null, written: stored.title, retried: true });
+      void runTitleRequest(key, next, buildFirstTurnMessages(latest.prompt, reply), { retitle: true });
+    } else {
+      clearTitleTimers(key);
+      setTitleRecord(key, null);
+    }
+    return true;
+  }
+
+  /**
+   * Name a session from its first message. Starts as soon as the turn is accepted and runs
+   * beside it: nothing here is awaited by the send, and no request touches the turn.
+   */
+  function startFirstTitle(session: SessionSummary, text: string, attachments: ChatAttachment[]) {
+    const key = sessionKey(session);
+    const names = attachments.map((a) => a.name);
+    const record = newTitleRecord({ kind: 'first', prompt: text, attachments: names, nowMs: Date.now() });
+    const attempt = beginTitleAttempt(key);
+    clearTitleTimers(key);
+    // Re-read the session a few times: counts, and a title the gateway writes itself.
+    for (const delay of TITLE_WATCH_DELAYS_MS) {
+      addTitleTimer(key, () => void refreshSessionSummary(session.agentId, session.id), delay);
+    }
+    if (!newSessionDefaults.autoName) {
+      // Naming is off in Iris: show a stand-in until the gateway names the session, if it does.
+      const title = fallbackTitle(text, names);
+      if (title) setTitleRecord(key, { ...record, phase: 'provisional', title, retried: true });
+      return;
+    }
+    setTitleRecord(key, record);
+    void ensureTitleCapabilities(session.agentId).then((caps) => {
+      if (!isCurrentTitleAttempt(key, attempt)) return;
+      const mechanism = chooseTitleMechanism({
+        autoName: true,
+        capabilities: caps,
+        namingModel: newSessionDefaults.namingModel,
+      });
+      const ask = () =>
+        void runTitleRequest(key, attempt, buildFirstTurnMessages(record.prompt), {
+          timeoutMs: Math.max(8000, TITLE_TIMEOUT_MS - (Date.now() - record.startedAt)),
+        });
+      if (mechanism === 'bridge') {
+        ask();
+        return;
+      }
+      // The gateway names the session itself, or nothing is known: the re-reads above pick
+      // its title up. If none came in time, ask for one here when that is possible.
+      addTitleTimer(
+        key,
+        () => {
+          if (!isCurrentTitleAttempt(key, attempt) || titleRecords[key]?.phase !== 'pending') return;
+          if (canRequestTitle(caps)) ask();
+          else applyTitleFallback(key, caps === null);
+        },
+        mechanism === 'native' ? NATIVE_GRACE_MS : TITLE_TIMEOUT_MS,
+      );
+    });
+  }
+
+  function replyTextOf(run: ActiveRunState): string {
+    const streamed = run.parts
+      .filter((p): p is Extract<typeof p, { kind: 'text' }> => p.kind === 'text')
+      .map((p) => p.text)
+      .join('\n')
+      .trim();
+    return streamed || run.content.trim();
+  }
+
+  /** Keep a stand-in on the gateway too, when the session has no title of its own there. */
+  async function persistTitleFallback(key: string) {
+    const record = titleRecords[key];
+    const session = rawSession(key);
+    if (!record || !session || record.phase !== 'provisional' || !record.title) return;
+    if ((session.titleOrigin ?? 'gateway') === 'gateway') return;
+    const attempt = beginTitleAttempt(key);
+    const stored = await storeTitle(session, record.title);
+    if (!stored || !isCurrentTitleAttempt(key, attempt)) return;
+    const before = rawSession(key);
+    if (before) replaceSession(mergeLiveSummary(before, stored));
+    setTitleRecord(key, { ...record, written: stored.title });
+  }
+
+  /**
+   * The first turn ended. A session still on its stand-in gets one more model attempt, now
+   * with the reply; a session named from a thin first message is named once more.
+   */
+  async function finishTurnTitle(key: string, run: ActiveRunState) {
+    reviewGatewayTitle(key);
+    const record = titleRecords[key];
+    const session = rawSession(key);
+    if (!record || !session || record.kind === 'regenerate') return;
+    if (record.phase === 'pending') {
+      // The first title is still on its way; keep the reply for a second one if it is thin.
+      if (record.thin && !record.retried) titleReplies.set(key, replyTextOf(run));
+      return;
+    }
+    if (!newSessionDefaults.autoName) {
+      // Naming is off: nothing is asked and nothing is written. Storing the stand-in would
+      // mark the session as renamed by hand and stop the gateway from naming it later.
+      if (record.phase === 'named') settleTitle(key);
+      return;
+    }
+    const caps = await ensureTitleCapabilities(session.agentId);
+    const latest = titleRecords[key];
+    if (!latest || latest.phase === 'pending') return;
+    const canAsk = newSessionDefaults.autoName && canRequestTitle(caps);
+    const messages = buildFirstTurnMessages(latest.prompt || run.userText, replyTextOf(run));
+    if (latest.phase === 'named') {
+      if (!canAsk || messages.length < 2) {
+        settleTitle(key);
+        return;
+      }
+      // The current title stays on screen while the second one is written.
+      const attempt = beginTitleAttempt(key);
+      setTitleRecord(key, { ...latest, retried: true });
+      await runTitleRequest(key, attempt, messages, { retitle: true });
+      return;
+    }
+    if (!latest.retried && canAsk && messages.length > 0) {
+      const attempt = beginTitleAttempt(key);
+      setTitleRecord(key, { ...latest, phase: 'pending', retried: true });
+      if (await runTitleRequest(key, attempt, messages)) return;
+    }
+    await persistTitleFallback(key);
+  }
+
+  /** Sessions whose catch-up failed because the gateway could not be reached. */
+  const titleBackfillRetry = new Set<string>();
+
+  /** Name one older session; the queue calls this slowly and one at a time. */
+  async function runBackfillTitle(key: string) {
+    const session = rawSession(key);
+    const existing = titleRecords[key];
+    if (!session || hasLiveRun(key) || !isBackfillCandidate(session, existing)) return;
+    const caps = await ensureTitleCapabilities(session.agentId);
+    if (!canRequestTitle(caps)) {
+      // Not reachable right now: tried again after the next session list that loads.
+      if (caps === null) titleBackfillRetry.add(key);
+      return;
+    }
+    let messages: TitleMessage[];
+    try {
+      const history = messagesFromResponse(await getSessionMessages(session.agentId, session.id, 30));
+      messages = buildHistoryMessages(history, existing?.prompt || session.preview);
+    } catch {
+      titleBackfillRetry.add(key);
+      return;
+    }
+    // Never name a session that holds no user message.
+    if (!messages.some((m) => m.role === 'user')) return;
+    if (!rawSession(key) || hasLiveRun(key)) return;
+    const record: TitleRecord = existing
+      ? { ...existing, phase: 'pending', retried: true }
+      : {
+          ...newTitleRecord({ kind: 'backfill', prompt: session.preview, nowMs: Date.now() }),
+          retried: true,
+        };
+    const attempt = beginTitleAttempt(key);
+    setTitleRecord(key, record);
+    const named = await runTitleRequest(key, attempt, messages);
+    if (named || !isCurrentTitleAttempt(key, attempt)) return;
+    const after = titleRecords[key];
+    // An older session that could not be named keeps no record: its row shows a cut of its
+    // first message, and a later launch may try again.
+    if (after?.kind === 'backfill') {
+      if (after.retryWhenOnline) titleBackfillRetry.add(key);
+      setTitleRecord(key, null);
+    } else if (!after?.retryWhenOnline) {
+      await persistTitleFallback(key);
+    }
+  }
+
+  const titleBackfill = createTitleBackfillQueue({ run: runBackfillTitle });
+
+  /** A session without a name came on screen or was opened: queue it for naming. */
+  function offerTitleBackfill(target: Pick<SessionSummary, 'agentId' | 'id'>) {
+    if (!newSessionDefaults.autoName) return;
+    const key = sessionKey(target);
+    const session = rawSession(key);
+    if (!session || hasLiveRun(key) || !isBackfillCandidate(session, titleRecords[key])) return;
+    const caps = titleCapsByAgent[session.agentId];
+    if (caps && !canRequestTitle(caps)) return;
+    titleBackfill.offer(key);
+  }
+
+  /** Name again a session whose first request was cut off by a lost connection. */
+  async function retryInterruptedTitle(key: string) {
+    const session = rawSession(key);
+    if (!session || !newSessionDefaults.autoName) return;
+    const caps = await ensureTitleCapabilities(session.agentId);
+    const record = titleRecords[key];
+    if (!record || record.phase !== 'provisional' || !record.retryWhenOnline) return;
+    if (!canRequestTitle(caps)) {
+      // Nothing to ask here; a title the gateway writes itself is still taken over.
+      setTitleRecord(key, { ...record, retryWhenOnline: false });
+      return;
+    }
+    const attempt = beginTitleAttempt(key);
+    setTitleRecord(key, { ...record, phase: 'pending', retryWhenOnline: false });
+    await runTitleRequest(key, attempt, buildFirstTurnMessages(record.prompt));
+  }
+
+  /** After the session list loaded: forget records of sessions that are gone, retry interrupted ones. */
+  function reconcileTitleRecords(list: SessionSummary[], errors: AgentFetchError[]) {
+    if (!bootstrap || !localStateLoaded) return;
+    const counts = new Map<string, number>();
+    for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
+    const failed = new Set(errors.map((e) => e.agentId));
+    const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
+    titleRecords = pruneTitleRecords(titleRecords, {
+      agentIds,
+      completeAgentIds: new Set(
+        [...agentIds].filter((id) => !failed.has(id) && (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT),
+      ),
+      liveKeys: new Set(list.map(sessionKey)),
+    });
+    for (const key of Object.keys(titleRecords)) {
+      const agentId = key.slice(0, key.indexOf(':'));
+      if (failed.has(agentId)) continue;
+      reviewGatewayTitle(key);
+      const current = titleRecords[key];
+      if (!current) continue;
+      if (hasLiveRun(key)) {
+        // Its turn is still running (or its stream never came back): ask again right away
+        // instead of waiting for an end of turn that may not be seen.
+        if (current.retryWhenOnline && current.phase === 'provisional') void retryInterruptedTitle(key);
+        continue;
+      }
+      if (current.phase === 'named') {
+        // Its turn ended in an earlier run of the app: the name it has stands.
+        setTitleRecord(key, null);
+      } else if (current.retryWhenOnline && current.phase === 'provisional') {
+        // The gateway was unreachable when this session was being named: it answers again now.
+        setTitleRecord(key, { ...current, retryWhenOnline: false, retried: false });
+        titleBackfill.release(key);
+        offerTitleBackfill({ agentId, id: key.slice(agentId.length + 1) });
+      }
+    }
+    for (const key of [...titleBackfillRetry]) {
+      const agentId = key.slice(0, key.indexOf(':'));
+      if (failed.has(agentId)) continue;
+      titleBackfillRetry.delete(key);
+      titleBackfill.release(key);
+      offerTitleBackfill({ agentId, id: key.slice(agentId.length + 1) });
+    }
+    // What a gateway can do may have changed (a restart, a plugin installed meanwhile): ask
+    // again when nothing usable is known, and otherwise only now and then.
+    for (const agentId of agentIds) {
+      if (failed.has(agentId)) continue;
+      const known = titleCapsByAgent[agentId];
+      const age = Date.now() - (titleCapsAskedAt.get(agentId) ?? 0);
+      if (!canRequestTitle(known) || age > TITLE_CAPS_MAX_AGE_MS) {
+        void ensureTitleCapabilities(agentId, true);
+      }
+    }
+  }
+
+  /** Write a new name from the conversation so far. Quiet: on failure the old name stays. */
+  async function handleRegenerateTitle(s: SessionSummary) {
+    if (s.localOnly) return;
+    const key = sessionKey(s);
+    const session = rawSession(key);
+    if (!session) return;
+    const caps = await ensureTitleCapabilities(session.agentId);
+    if (!canRequestTitle(caps)) return;
+    const previous = titleRecords[key] ?? null;
+    const run = activeRuns[key];
+    let messages: TitleMessage[];
+    try {
+      const history = messagesFromResponse(await getSessionMessages(session.agentId, session.id, 30));
+      messages = buildHistoryMessages(history, previous?.prompt || session.preview);
+    } catch {
+      messages = [];
+    }
+    if (!messages.some((m) => m.role === 'user')) {
+      // The first turn may still be running and not stored yet.
+      messages = buildFirstTurnMessages(previous?.prompt || run?.userText || session.preview);
+    }
+    if (!messages.some((m) => m.role === 'user')) return;
+    const hasOwnTitle = (session.titleOrigin ?? 'gateway') === 'gateway';
+    const attempt = beginTitleAttempt(key);
+    clearTitleTimers(key);
+    setTitleRecord(key, {
+      ...newTitleRecord({
+        kind: 'regenerate',
+        prompt: previous?.prompt || session.preview,
+        nowMs: Date.now(),
+      }),
+      title: previous?.title ?? null,
+    });
+    const named = await runTitleRequest(key, attempt, messages, {
+      regenerate: true,
+      avoid: hasOwnTitle ? session.title : null,
+    });
+    // A failed request has already dropped the regenerate record, so only the attempt number
+    // tells whether something newer (a rename, another regenerate) took over meanwhile.
+    if (named || titleAttempts.get(key) !== attempt || !rawSession(key)) return;
+    // Back to how it was, including a stand-in that was showing.
+    setTitleRecord(key, previous && previous.phase !== 'pending' ? previous : null);
+  }
+
+  // Opening a session that has no name yet asks for one.
+  $effect(() => {
+    const current = selectedSession;
+    if (current?.titleWanted) untrack(() => offerTitleBackfill(current));
   });
 
   // What the status bar shows for the session in view.
@@ -685,33 +1413,19 @@
         });
     }
 
-    void loadModelOptions(agentId, forceModels);
-  }
-
-  const modelOptionRequests = new Map<string, Promise<ModelOptionsResponse | null>>();
-
-  /**
-   * The agent's model list: the cached answer, else the request already under way, else a new
-   * request. Resolves with null when the gateway cannot be asked; never rejects.
-   */
-  function loadModelOptions(agentId: string, force = false): Promise<ModelOptionsResponse | null> {
-    const running = modelOptionRequests.get(agentId);
-    if (running) return running;
-    const cached = modelOptionsByAgent[agentId];
-    if (cached && !force) return Promise.resolve(cached);
-    loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: true };
-    const request = getModelOptions(agentId)
-      .then((opts) => {
-        modelOptionsByAgent = { ...modelOptionsByAgent, [agentId]: opts };
-        return opts as ModelOptionsResponse | null;
-      })
-      .catch(() => null)
-      .finally(() => {
-        modelOptionRequests.delete(agentId);
-        loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: false };
-      });
-    modelOptionRequests.set(agentId, request);
-    return request;
+    if ((forceModels || !modelOptionsByAgent[agentId]) && !loadingModelsByAgent[agentId]) {
+      loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: true };
+      getModelOptions(agentId)
+        .then((opts) => {
+          modelOptionsByAgent = { ...modelOptionsByAgent, [agentId]: opts };
+        })
+        .catch(() => {
+          // Non-fatal
+        })
+        .finally(() => {
+          loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: false };
+        });
+    }
   }
 
   $effect(() => {
@@ -720,21 +1434,10 @@
     }
   });
 
-  /** The reload of host status and sessions that is under way, if any. */
-  let refreshInFlight: Promise<void> | null = null;
-
-  function refreshAll(): Promise<void> {
-    const run = reloadHostsAndSessions();
-    refreshInFlight = run;
-    void run.finally(() => {
-      if (refreshInFlight === run) refreshInFlight = null;
-    });
-    return run;
-  }
-
-  async function reloadHostsAndSessions() {
+  async function refreshAll() {
     loadingSessions = true;
     actionError = null;
+    const requestedAtMs = Date.now();
     try {
       const [health, sessRes] = await Promise.all([
         getHostsHealth(),
@@ -743,11 +1446,26 @@
       const prevSelected = selectedSession;
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
-      sessions = sessRes.sessions;
+      // The list was read a moment ago: a session created since, a message counted for a
+      // running turn and a name given since are kept (see sessionList.ts).
+      const listed = mergeSessionList(sessions, sessRes.sessions, {
+        requestedAtMs,
+        isLive: hasLiveRun,
+        createdAtMs: createdHereAtMs,
+        renamedAtMs,
+      });
+      for (const [key, atMs] of createdHereAtMs) {
+        if (atMs < requestedAtMs) createdHereAtMs.delete(key);
+      }
+      for (const [key, atMs] of renamedAtMs) {
+        if (atMs < requestedAtMs) renamedAtMs.delete(key);
+      }
+      sessions = listed;
       fetchErrors = sessRes.errors;
-      pruneSeenFor(sessRes.sessions, sessRes.errors);
+      pruneSeenFor(listed, sessRes.errors);
       // Also the path taken after a gateway restart or reconnect.
       refreshSelectedSessionMetrics();
+      reconcileTitleRecords(listed, sessRes.errors);
       if (prevSelected && prevKey && !activeRuns[prevKey]) {
         const nextSelected = sessRes.sessions.find((s) => sessionKey(s) === prevKey);
         if (
@@ -803,13 +1521,19 @@
     // Refresh session metadata (updated title, message count, updatedAt)
     try {
       const fresh = await getSession(run.agentId, run.sessionId);
-      replaceSession({
-        ...fresh,
-        updatedAt: Math.max(fresh.updatedAt, Math.floor(Date.now() / 1000)),
-      });
+      // Deleted while the turn ran: do not bring it back.
+      if (rawSession(key)) {
+        replaceSession({
+          ...fresh,
+          updatedAt: Math.max(fresh.updatedAt, Math.floor(Date.now() / 1000)),
+        });
+      }
     } catch {
       // Non-fatal
     }
+    void finishTurnTitle(key, run).catch(() => {
+      // Quiet by design.
+    });
     // Note: completed activeRun overlay is cleared only after ChatWorkspace finishes
     // reloading persisted messages (handleHistoryLoaded), so a turn can never vanish.
   }
@@ -899,6 +1623,13 @@
     if (key === selectedSessionKey && finishedToolCount(next) > finishedToolCount(prev)) {
       void refreshSessionMetrics(next.agentId, next.sessionId, METRICS_TOOL_INTERVAL_MS);
     }
+    // Each finished step is a stored message: keep the count and the last activity current.
+    if (
+      !isRunTerminal(next.status) &&
+      (finishedToolCount(next) > finishedToolCount(prev) || next.parts.length > prev.parts.length)
+    ) {
+      void refreshSessionSummary(next.agentId, next.sessionId, SUMMARY_TOOL_INTERVAL_MS);
+    }
 
     if (!wasTerminal && isRunTerminal(next.status)) {
       void finalizeCompletedRun(key, next);
@@ -913,7 +1644,7 @@
   /**
    * Hosts, agents or projects were changed in Settings. Take over the new configuration at
    * once, drop anything that pointed at a removed host or agent, and reload sessions and
-   * host status so the sidebar, the new-session dialog and the header pills follow.
+   * host status so the sidebar, the chat's agent and folder controls and the header pills follow.
    */
   function handleConfigChanged(config: IrisConfig) {
     if (!bootstrap) return;
@@ -923,8 +1654,8 @@
     const agentIds = new Set(config.agents.map((a) => a.id));
     if (hostFilter && !config.hosts.some((h) => h.id === hostFilter)) hostFilter = null;
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
-    if (newSessionPreset?.agentId && !agentIds.has(newSessionPreset.agentId)) newSessionPreset = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
+    titleCapsByAgent = {};
     for (const p of pendingSessions) {
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
     }
@@ -960,6 +1691,7 @@
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
+      menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       await restoreLocalSessionState(data.config);
       window.addEventListener('beforeunload', flushLocalSessionState);
@@ -995,6 +1727,8 @@
       clearTimeout(timer);
     }
     reconnectTimers.clear();
+    for (const key of [...titleTimers.keys()]) clearTitleTimers(key);
+    titleBackfill.dispose();
   });
 
   function handleKeydown(e: KeyboardEvent) {
@@ -1026,9 +1760,6 @@
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       startNewSession(null);
-    } else if (matchesShortcut(e, 'app.newSessionWithOptions')) {
-      e.preventDefault();
-      startNewSession(null, true);
     } else if (matchesShortcut(e, 'app.nextApproval')) {
       e.preventDefault();
       jumpToNextApproval();
@@ -1043,8 +1774,6 @@
     } else if (matchesShortcut(e, 'app.refresh')) {
       e.preventDefault();
       void refreshAll();
-    } else if (matchesShortcut(e, 'newSession.close') && showNewModal) {
-      showNewModal = false;
     } else if (matchesShortcut(e, 'settings.close') && settingsOpen) {
       e.preventDefault();
       setSettingsOpen(false);
@@ -1067,6 +1796,7 @@
     if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
+    if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     try {
       // Favorites and new-session defaults have their own save paths, which roll back and
       // rethrow on failure so the section that asked can show the error.
@@ -1173,6 +1903,15 @@
     }
   }
 
+  /**
+   * Take the answer to a change of one session. Only the fields that were asked to change
+   * come from it, so it cannot take back a message counted or a name given meanwhile.
+   */
+  function applySessionChange(updated: SessionSummary, fields: readonly (keyof SessionSummary)[]) {
+    const current = rawSession(sessionKey(updated));
+    replaceSession(current ? withFields(current, updated, fields) : updated);
+  }
+
   async function handlePinToggle(s: SessionSummary) {
     actionError = null;
     if (s.localOnly) {
@@ -1182,7 +1921,7 @@
     }
     try {
       const updated = await patchSession(s.agentId, s.id, { pinned: !s.pinned });
-      replaceSession(updated);
+      applySessionChange(updated, ['pinned']);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     }
@@ -1197,9 +1936,12 @@
       }));
       return;
     }
+    // A name the user typed is final: stop any naming in flight so nothing replaces it.
+    settleTitle(sessionKey(s));
     try {
       const updated = await patchSession(s.agentId, s.id, { title });
-      replaceSession(updated);
+      renamedAtMs.set(sessionKey(s), Date.now());
+      applySessionChange(updated, TITLE_FIELDS);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     }
@@ -1223,7 +1965,7 @@
     if (s.localOnly) return;
     try {
       const updated = await patchSession(s.agentId, s.id, { archived: !s.archived });
-      replaceSession(updated);
+      applySessionChange(updated, ['archived']);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     }
@@ -1239,7 +1981,11 @@
       await deleteSession(s.agentId, s.id);
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
+      createdHereAtMs.delete(key);
+      renamedAtMs.delete(key);
+      settleTitle(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+      sessionEfforts = forgetSessionEffort(sessionEfforts, key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -1254,16 +2000,18 @@
   /** A folder dropped from the file manager, handed to the dialog. */
   let droppedFolder = $state<{ path: string; seq: number } | null>(null);
   /** The drop target a dragged folder is over right now. */
-  let folderDropZone = $state<'projects' | 'dialog' | null>(null);
+  let folderDropZone = $state<'projects' | 'dialog' | 'chat' | null>(null);
+  /** Files dropped on the chat, handed to the composer of the session in view. */
+  let chatDrop = $state<{ paths: string[]; seq: number } | null>(null);
   /** The project group the sidebar should bring into view. */
   let projectReveal = $state<{ key: string; seq: number } | null>(null);
   let folderSeq = 0;
 
-  function folderDropZoneAt(x: number, y: number): 'projects' | 'dialog' | null {
+  function folderDropZoneAt(x: number, y: number): 'projects' | 'dialog' | 'chat' | null {
     const zone = document
       .elementFromPoint(x, y)
       ?.closest<HTMLElement>('[data-folder-drop]')?.dataset.folderDrop;
-    return zone === 'projects' || zone === 'dialog' ? zone : null;
+    return zone === 'projects' || zone === 'dialog' || zone === 'chat' ? zone : null;
   }
 
   /** A folder dragged in from the file manager: dropped on the Projects section or the dialog. */
@@ -1278,6 +2026,14 @@
       return;
     }
     folderDropZone = null;
+    if (zone === 'chat') {
+      // Anything dropped on the chat becomes an attachment of the message being written.
+      if (event.paths.length > 0) {
+        folderSeq += 1;
+        chatDrop = { paths: event.paths, seq: folderSeq };
+      }
+      return;
+    }
     const folder = zone ? pickDroppedFolder(event.paths) : null;
     if (!folder) return;
     folderSeq += 1;
@@ -1306,182 +2062,173 @@
   }
 
   /**
-   * Start a new session. Nothing is sent to the gateway here: the session is created there
-   * when its first message goes out (`sendFirstTurn`), so one that never gets content leaves
-   * nothing behind.
+   * Open a blank new session, with the cursor in its composer. `planNewSession` decides what
+   * it starts with: the project the action was taken on (`trigger`), else the project of the
+   * session on screen, else the saved default project; and that project's agent. Agent,
+   * folder and model can be changed beside the composer until the first message is sent.
+   * Asking again while sitting in an untouched new session for the same project goes back
+   * to that one.
+   *
+   * Nothing is sent to the gateway here: the session is created there when its first message
+   * goes out (`sendFirstTurn`), so one that never gets content leaves nothing behind.
    */
-  function createPendingSession(agentId: string, req: CreateSessionRequest): PendingSession {
-    const pending: PendingSession = {
-      id: newPendingSessionId(),
-      agentId,
-      request: req,
-      createdAt: Math.floor(Date.now() / 1000),
-      pinned: false,
-    };
-    pendingSessions = [pending, ...pendingSessions];
-    showSessionReadyToType(sessionKey(pending));
-    return pending;
-  }
-
-  /** Bring a session into view with the cursor in its composer. */
-  function showSessionReadyToType(key: string) {
-    selectedSessionKey = key;
-    // Closing Settings would hand focus back to where it was; the composer takes it instead.
-    focusBeforeSettings = null;
-    setSettingsOpen(false);
-    activeView = 'sessions';
-    void tick().then(() => {
-      document.querySelector<HTMLTextAreaElement>('[data-composer-input]')?.focus();
-    });
-  }
-
-  /** New sessions waiting for their agent's model list, to get the default model applied. */
-  const awaitingDefaultModel = new Map<string, FavoriteModel>();
-
-  // The default model can only be checked against what the agent's gateway offers. When that
-  // list was not loaded yet as the session started, the model is applied once it arrives,
-  // unless a model was chosen by hand meanwhile.
-  $effect(() => {
-    const optionsByAgent = modelOptionsByAgent;
-    const list = pendingSessions;
-    untrack(() => {
-      for (const [key, model] of [...awaitingDefaultModel]) {
-        const pending = list.find((p) => sessionKey(p) === key);
-        const options = pending ? optionsByAgent[pending.agentId] : null;
-        if (pending && !options) continue;
-        awaitingDefaultModel.delete(key);
-        if (pending && options) {
-          updatePending(key, (p) => ({ ...p, request: withDefaultModel(p.request, model, options) }));
-        }
-      }
-    });
-  });
-
-  /** Agents whose loaded session list is cut off at the page size. */
-  function agentsWithTruncatedHistory(): string[] {
-    const counts = new Map<string, number>();
-    for (const s of sessions) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
-    return [...counts].filter(([, n]) => n >= SESSION_PAGE_LIMIT).map(([id]) => id);
-  }
-
-  /** Counts "new session" actions, so one that waited for a host check yields to a later one. */
-  let newSessionSeq = 0;
-
-  /**
-   * The one entry point of every "new session" action. Starts the session at once when the
-   * project, its agent and the model are known (`planNewSession`), otherwise opens the dialog
-   * pre-filled with what is known. Asking again while sitting in an empty new session for the
-   * same project goes back to that one.
-   */
-  function startNewSession(trigger: NewSessionTrigger | null, withOptions = false) {
-    const seq = ++newSessionSeq;
-    void runNewSession(trigger, withOptions, seq);
-  }
-
-  async function runNewSession(
-    trigger: NewSessionTrigger | null,
-    withOptions: boolean,
-    seq: number,
-    hostsChecked = false,
-  ) {
+  function startNewSession(trigger: NewSessionTrigger | null) {
     if (!bootstrap) return;
     const { hosts, agents, projects } = bootstrap.config;
     // Only a session on screen lends its project: one left open behind Crons or Settings does not.
     const shown = sessionInView ? selectedSession : null;
-    const leaveState = {
-      pending: pendingSessions,
-      drafts: draftsBySession,
-      attachments: attachmentsBySession,
-      sending: sendingPendingKeys,
-    };
     const plan = planNewSession({
       trigger,
-      withOptions,
       inView: shown
         ? {
             agentId: shown.agentId,
             projectPath: resolveProjectPathForSession(shown, projects, agents) ?? null,
             projectName: shown.projectName,
             projectInferred: Boolean(shown.projectInferred),
-            emptyNew: isEmptyPendingSession(leaveState, sessionKey(shown)),
+            emptyNew: isEmptyPendingSession(
+              {
+                pending: pendingSessions,
+                drafts: draftsBySession,
+                attachments: attachmentsBySession,
+                sending: sendingPendingKeys,
+              },
+              sessionKey(shown),
+            ),
           }
         : null,
       defaults: newSessionDefaults,
       roster: { hosts, agents, projects },
       sessions,
-      truncatedAgentIds: agentsWithTruncatedHistory(),
-      agentAvailability: (agent) => {
-        const known = agentAvailability(agent, { hosts, hostHealth, fetchErrors });
-        // A host that still has no answer after a check cannot be counted on.
-        return known === 'unknown' && hostsChecked ? 'unavailable' : known;
-      },
     });
-
-    if (plan.kind === 'check-availability') {
-      // Iris has not heard from this agent's host yet (it just started, or the host is new).
-      // Wait for the check instead of opening a composer that may not be able to send.
-      await (refreshInFlight ?? refreshAll());
-      if (seq === newSessionSeq) await runNewSession(trigger, withOptions, seq, true);
-      return;
-    }
-    if (plan.kind === 'dialog') {
-      newSessionPreset = plan.preset;
-      showNewModal = true;
-      return;
-    }
     if (plan.kind === 'reuse') {
-      if (shown) showSessionReadyToType(sessionKey(shown));
+      if (shown) composerFocusKey = sessionKey(shown);
       return;
     }
-
-    const existing = findReusablePendingSession(leaveState, plan);
-    if (existing) {
-      showSessionReadyToType(sessionKey(existing));
-      return;
-    }
-
-    const options = modelOptionsByAgent[plan.agentId] ?? null;
-    const model = resolveDefaultModel(newSessionDefaults, options);
-    const pending = createPendingSession(plan.agentId, {
-      cwd: plan.cwd,
-      ...(model ? { provider: model.provider, model: model.model } : {}),
+    const prefill = plan.prefill;
+    const pending = startPendingSession(prefill, agents, {
+      id: newPendingSessionId(),
+      createdAt: Math.floor(Date.now() / 1000),
     });
-    if (!options && newSessionDefaults.model) {
-      awaitingDefaultModel.set(sessionKey(pending), newSessionDefaults.model);
+    if (!pending) {
+      actionError = 'Add an agent in Settings before starting a session.';
+      return;
+    }
+    actionError = null;
+    pendingSessions = [pending, ...pendingSessions];
+    selectedSessionKey = sessionKey(pending);
+    // The composer takes the focus, not whatever had it before Settings was opened.
+    focusBeforeSettings = null;
+    setSettingsOpen(false);
+    activeView = 'sessions';
+    composerFocusKey = sessionKey(pending);
+  }
+
+  /**
+   * A new session about to send its first message, with the saved default model applied when
+   * its agent's model list had not loaded yet. The model cannot be changed in a request
+   * already sent, so the list is fetched first. A model chosen by hand meanwhile wins, and
+   * when the list cannot be loaded the session starts on the agent's own default. Never rejects.
+   */
+  async function withLoadedDefaultModel(pending: PendingSession): Promise<PendingSession> {
+    const key = sessionKey(pending);
+    const agentId = pending.agentId;
+    if (!newSessionDefaults.model || pending.modelChosen || modelOptionsByAgent[agentId]) {
+      return pending;
+    }
+    try {
+      const options = await getModelOptions(agentId);
+      modelOptionsByAgent = { ...modelOptionsByAgent, [agentId]: options };
+    } catch {
+      return findPending(key) ?? pending;
+    }
+    const current = findPending(key) ?? pending;
+    const next = withDefaultModel(current, newSessionDefaults.model, modelOptionsByAgent[agentId] ?? null);
+    if (next !== current) updatePending(key, () => next);
+    return next;
+  }
+
+  /** Move a session that has not sent its first message to another agent. */
+  function handleSelectAgent(s: SessionSummary, agentId: string) {
+    const oldKey = sessionKey(s);
+    const pending = findPending(oldKey);
+    const agent = bootstrap?.config.agents.find((a) => a.id === agentId);
+    if (!pending || !agent || sendingPendingKeys.has(oldKey)) return;
+    const next = withPendingAgent(pending, agent);
+    const newKey = sessionKey(next);
+    if (newKey === oldKey) return;
+    // The key names the agent, so the draft, the attachments and the selection move with it.
+    const composer = rekeyComposerState(
+      { drafts: draftsBySession, attachments: attachmentsBySession },
+      oldKey,
+      newKey,
+    );
+    pendingSessions = pendingSessions.map((p) => (sessionKey(p) === oldKey ? next : p));
+    draftsBySession = composer.drafts;
+    attachmentsBySession = composer.attachments;
+    if (selectedSessionKey === oldKey) {
+      // Not a leave: the session in view is the same one under its new key.
+      previousSessionInView = newKey;
+      selectedSessionKey = newKey;
     }
   }
 
-  /** Ask the gateway to run a turn in an existing session; resolves with the run id. */
+  /** Choose the folder of a session that has not sent its first message. */
+  function handleSelectFolder(s: SessionSummary, path: string | null) {
+    const key = sessionKey(s);
+    if (sendingPendingKeys.has(key)) return;
+    const agent = bootstrap?.config.agents.find((a) => a.id === s.agentId);
+    updatePending(key, (p) => withPendingFolder(p, path, agent));
+  }
+
+  /** What the gateway accepted: the run, and the message exactly as it went out. */
+  interface AcceptedRun {
+    runId: string;
+    sentText: string;
+    sentImages: SentImage[];
+  }
+
+  /**
+   * Ask the gateway to run a turn in an existing session. The message is put together in Rust
+   * from the typed text and the chips, so no file content passes through the webview.
+   */
   async function requestRun(
-    target: Pick<SessionSummary, 'agentId' | 'id'>,
+    target: Pick<SessionSummary, 'agentId' | 'id' | 'cwd'>,
     text: string,
     attachments: ChatAttachment[],
-  ): Promise<string> {
-    const input = buildRunInputPayload(text, attachments);
+  ): Promise<AcceptedRun> {
     const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const res = await startRun(target.agentId, { session_id: target.id, input }, idempotencyKey);
-    if (!res.run_id) {
+    const res = await sendTurn(target.agentId, {
+      body: { session_id: target.id },
+      text,
+      items: sendItems(attachments),
+      cwd: target.cwd?.trim() || null,
+      idempotencyKey,
+    });
+    if (!res.runId) {
       throw new Error('Gateway did not return a run_id.');
     }
-    return res.run_id;
+    return { runId: res.runId, sentText: res.inputText, sentImages: res.images };
   }
 
   /** Show an accepted run as the session's live turn and follow its event stream. */
   async function trackRun(
     target: Pick<SessionSummary, 'agentId' | 'id'>,
-    runId: string,
+    accepted: AcceptedRun,
     text: string,
     attachments: ChatAttachment[],
     /** When the message was sent, so the wait for the first token includes the request. */
     sentAtMs: number,
   ) {
     const key = sessionKey(target);
+    const { runId } = accepted;
     const initial = createInitialRunState({
       runId,
       agentId: target.agentId,
       sessionId: target.id,
       userText: text,
       attachments,
+      sentText: accepted.sentText,
+      sentImages: accepted.sentImages,
       nowMs: sentAtMs,
     });
     runIdToSessionKey.set(runId, key);
@@ -1496,40 +2243,44 @@
    */
   async function sendFirstTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
     const oldKey = sessionKey(s);
-    let pending = findPending(oldKey);
-    if (!pending) throw new Error('This session is no longer open. Start a new one.');
+    const opened = findPending(oldKey);
+    if (!opened) throw new Error('This session is no longer open. Start a new one.');
 
     sendingPendingKeys.add(oldKey);
+    firstTurnSentAt = { ...firstTurnSentAt, [oldKey]: Math.floor(Date.now() / 1000) };
+    const pending = await withLoadedDefaultModel(opened);
+    const endFirstTurnSend = () => {
+      sendingPendingKeys.delete(oldKey);
+      const next = { ...firstTurnSentAt };
+      delete next[oldKey];
+      firstTurnSentAt = next;
+    };
+    const effort = resolveReasoningEffort(pending.reasoningEffort);
     // Taken before the session is created, so the wait for the first token includes it.
     const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
-    let runId: string;
+    let accepted: AcceptedRun;
     try {
-      // The default model is still waiting for the agent's model list: get the list before the
-      // session is created, since the model cannot be changed in a request already sent.
-      const defaultModel = awaitingDefaultModel.get(oldKey);
-      if (defaultModel) {
-        const options = await loadModelOptions(pending.agentId);
-        awaitingDefaultModel.delete(oldKey);
-        // Read again: a model picked by hand while the list loaded wins.
-        pending = findPending(oldKey) ?? pending;
-        if (options) {
-          const request = withDefaultModel(pending.request, defaultModel, options);
-          pending = { ...pending, request };
-          updatePending(oldKey, (p) => ({ ...p, request }));
-        }
-      }
       created = await createSession(pending.agentId, pending.request);
-      if (pending.reasoningEffort && pending.request.provider && pending.request.model) {
-        await setSessionModel(created.agentId, created.id, {
-          provider: pending.request.provider,
-          model: pending.request.model,
-          model_options: { reasoning_effort: pending.reasoningEffort },
+      // A new session with a chosen model starts on an explicit reasoning effort: the level
+      // picked for it, else the default level. The effort can only be sent together with a
+      // model, and sending one pins the session to it, so a session left on the agent's
+      // own default model is not touched.
+      const { provider, model } = pending.request;
+      if (provider && model) {
+        const applied = setSessionModel(created.agentId, created.id, {
+          provider,
+          model,
+          model_options: { reasoning_effort: effort },
         });
+        // A level the user picked must take effect before the message goes out. The default
+        // level nobody asked for must never be the reason a first message fails.
+        if (pending.reasoningEffort) await applied;
+        else await applied.catch(() => {});
       }
-      runId = await requestRun(created, text, attachments);
+      accepted = await requestRun(created, text, attachments);
     } catch (err) {
-      sendingPendingKeys.delete(oldKey);
+      endFirstTurnSend();
       if (created) void removeUnusedGatewaySession(created.agentId, created.id);
       // The composer puts the text back itself while this session is in view. If the user
       // has moved on, keep it as the session's draft so nothing typed is lost.
@@ -1539,12 +2290,14 @@
       }
       throw err;
     }
-    sendingPendingKeys.delete(oldKey);
+    endFirstTurnSend();
 
     const real: SessionSummary = {
       ...created,
       pinned: created.pinned || pending.pinned,
       updatedAt: Math.max(created.updatedAt, Math.floor(Date.now() / 1000)),
+      // The message just sent counts at once; the gateway's own count follows.
+      messageCount: Math.max(created.messageCount, 1),
     };
     const newKey = sessionKey(real);
     // Anything typed while the message was on its way moves over with the session.
@@ -1554,17 +2307,26 @@
     forgetPending(oldKey);
     if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
+    createdHereAtMs.set(newKey, Date.now());
     sessions = [real, ...sessions];
+    sessionEfforts = rememberSessionEffort(sessionEfforts, newKey, effort);
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
       void patchSession(real.agentId, real.id, { pinned: true })
-        .then(replaceSession)
+        .then((updated) => applySessionChange(updated, ['pinned']))
         .catch(() => {
           // The pin can be set again from the sidebar.
         });
     }
-    await trackRun(real, runId, text, attachments, sentAtMs);
+    // The turn is accepted, so the session has a message: name it, beside the turn.
+    if (!pending.request.title?.trim()) startFirstTitle(real, text, attachments);
+    await trackRun(real, accepted, text, attachments, sentAtMs);
+  }
+
+  /** The session as its gateway reported it, without what Iris overlays for display. */
+  function rawOf(s: SessionSummary): SessionSummary {
+    return rawSession(sessionKey(s)) ?? s;
   }
 
   async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
@@ -1584,16 +2346,35 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      // The continuation stands in for the session it replaces, chosen effort included.
+      sessionEfforts = forgetSessionEffort(
+        rememberSessionEffort(sessionEfforts, sessionKey(mergedFork), sessionEfforts[oldKey]),
+        oldKey,
+      );
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
     } else {
-      replaceSession({ ...target, updatedAt: nowSec });
+      replaceSession({ ...rawOf(target), updatedAt: nowSec });
     }
 
     // Taken before the request, so the wait for the first token includes it.
     const sentAtMs = Date.now();
-    const runId = await requestRun(target, text, attachments);
-    await trackRun(target, runId, text, attachments, sentAtMs);
+    const accepted = await requestRun(target, text, attachments);
+    const targetKey = sessionKey(target);
+    const sent = rawSession(targetKey);
+    if (sent) {
+      // The message just sent counts at once; the gateway's own count follows.
+      replaceSession({ ...sent, messageCount: sent.messageCount + 1, updatedAt: nowSec });
+      // A session that somehow has no name yet (created elsewhere, never used) gets one now.
+      if (
+        sent.messageCount === 0 &&
+        (sent.titleOrigin ?? 'gateway') !== 'gateway' &&
+        !titleRecords[targetKey]
+      ) {
+        startFirstTitle(sent, text, attachments);
+      }
+    }
+    await trackRun(target, accepted, text, attachments, sentAtMs);
   }
 
   async function handleSteerTurn(s: SessionSummary, text: string) {
@@ -1629,28 +2410,29 @@
 
   async function handleSelectModel(
     s: SessionSummary,
-    selection: { provider: string; model: string; reasoningEffort?: string },
+    selection: { provider: string; model: string; reasoningEffort?: string } | null,
   ) {
     if (s.localOnly) {
       // Choosing a model is not content: it is kept with the new session and sent on creation.
-      awaitingDefaultModel.delete(sessionKey(s));
-      updatePending(sessionKey(s), (p) => ({
-        ...p,
-        request: { ...p.request, provider: selection.provider, model: selection.model },
-        reasoningEffort: selection.reasoningEffort,
-      }));
+      // No selection means the agent's own default, which is a decision too.
+      updatePending(sessionKey(s), (p) => withChosenModel(p, selection));
       return;
     }
+    if (!selection) return;
     const body: Record<string, unknown> = {
       provider: selection.provider,
       model: selection.model,
     };
+    // The session picker always reports a level; a caller without the control reports none.
     if (selection.reasoningEffort) {
       body.model_options = { reasoning_effort: selection.reasoningEffort };
     }
     await setSessionModel(s.agentId, s.id, body);
+    if (selection.reasoningEffort) {
+      sessionEfforts = rememberSessionEffort(sessionEfforts, sessionKey(s), selection.reasoningEffort);
+    }
     replaceSession({
-      ...s,
+      ...rawOf(s),
       model: selection.model,
       provider: selection.provider,
     });
@@ -1860,7 +2642,7 @@
           selectedSessionKey = sessionKey(s);
           activeView = 'sessions';
         }}
-        onNewSession={(trigger, opts) => startNewSession(trigger ?? null, opts?.withOptions)}
+        onNewSession={(preset) => startNewSession(preset ?? null)}
         onAddProject={() => (showAddProject = true)}
         revealProject={projectReveal}
         folderDropHover={folderDropZone === 'projects'}
@@ -1870,6 +2652,12 @@
         onProjectOrderChange={handleProjectOrderChange}
         onPinToggle={handlePinToggle}
         onRename={handleRename}
+        onRegenerateTitle={handleRegenerateTitle}
+        canRegenerateTitle={(s) => {
+          const caps = titleCapsByAgent[s.agentId];
+          return !caps || canRequestTitle(caps);
+        }}
+        onTitleWanted={offerTitleBackfill}
         onFork={handleFork}
         onArchiveToggle={handleArchiveToggle}
         onDelete={handleDelete}
@@ -1911,12 +2699,24 @@
           loadingSkills={Boolean(loadingSkillsByAgent[selectedSession.agentId])}
           modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
+          reasoningEffort={selectedSession.localOnly
+            ? (findPending(selKey)?.reasoningEffort ?? null)
+            : (sessionEfforts[selKey] ?? null)}
+          hosts={bootstrap?.config.hosts ?? []}
+          agents={bootstrap?.config.agents ?? []}
+          projects={bootstrap?.config.projects ?? []}
+          recentFolders={selectedRecentFolders}
+          folderAuto={Boolean(selectedPending?.folderAuto)}
+          focusComposer={composerFocusKey === selKey}
+          onComposerFocused={() => (composerFocusKey = null)}
+          onSelectAgent={(agentId) => handleSelectAgent(selectedSession, agentId)}
+          onSelectFolder={(path) => handleSelectFolder(selectedSession, path)}
           onDraftChange={(text) => {
             draftsBySession = { ...draftsBySession, [selKey]: text };
           }}
-          onAttachmentsChange={(items) => {
-            attachmentsBySession = { ...attachmentsBySession, [selKey]: items };
-          }}
+          onAttachmentsPatch={patchAttachments}
+          dropActive={folderDropZone === 'chat'}
+          droppedFiles={chatDrop}
           onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
           onSteer={(text) => handleSteerTurn(selectedSession, text)}
           onStop={() => handleStopTurn(selectedSession)}
@@ -1931,7 +2731,6 @@
           {favoriteModels}
           onToggleFavoriteModel={handleToggleFavoriteModel}
           onNewSession={() =>
-            // `/new` in a chat: the same agent and project as this chat.
             startNewSession({
               agentId: selectedSession.agentId,
               projectPath: resolveProjectPathForSession(
@@ -1954,9 +2753,7 @@
             <p class="text-xs leading-relaxed iris-muted">
               Select any session on the left to chat, or press
               <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{shortcutLabel('app.newSession')}</kbd>
-              to start a new session, or
-              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{shortcutLabel('app.newSessionWithOptions')}</kbd>
-              to choose its agent, folder and model first.
+              to start a new session on any host and agent.
             </p>
             <p class="text-xs leading-relaxed iris-muted">
               Press
@@ -1987,6 +2784,7 @@
             favoriteModels,
             newSessionDefaults,
             statusBarVisible,
+            menuTransparency,
           }}
           config={{
             hosts: about.config.hosts,
@@ -2041,25 +2839,6 @@
 {/if}
 
 {#if bootstrap}
-  <NewSessionModal
-    open={showNewModal}
-    hosts={bootstrap.config.hosts}
-    agents={bootstrap.config.agents}
-    projects={bootstrap.config.projects}
-    defaultAgentId={newSessionPrefill.agentId}
-    defaultProjectPath={newSessionPrefill.projectPath}
-    defaultProjectExplicit={newSessionPrefill.projectExplicit}
-    defaultModel={newSessionDefaults.model}
-    {favoriteModels}
-    onToggleFavoriteModel={handleToggleFavoriteModel}
-    onClose={() => {
-      showNewModal = false;
-      newSessionPreset = null;
-    }}
-    onCreate={async (agentId, req) => {
-      createPendingSession(agentId, req);
-    }}
-  />
   <AddProjectDialog
     open={showAddProject}
     hosts={bootstrap.config.hosts}

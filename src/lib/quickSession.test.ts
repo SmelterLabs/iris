@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  agentAvailability,
   planNewSession,
   resolveProjectAgent,
   type NewSessionPlanInput,
@@ -151,53 +150,6 @@ describe('resolveProjectAgent', () => {
     expect(resolve({ projects }, `${DEMO}/src/lib`)).toBe('agent-beta (home-project)');
   });
 
-  describe('when an agent has more sessions than were loaded', () => {
-    const resolveWith = (sessions: ProjectSession[], truncatedAgentIds: string[], over = defaults()) =>
-      resolveProjectAgent({
-        projectPath: DEMO,
-        defaults: over,
-        roster: { hosts, agents, projects },
-        sessions,
-        truncatedAgentIds,
-      });
-    const elsewhere = (agentId: string, updatedAt: number) =>
-      session(agentId, updatedAt, { cwd: DOCS, projectName: 'Docs Site' });
-
-    it('does not let the default agent stand in for history it cannot see', () => {
-      const found = resolveWith([elsewhere('agent-alpha', 500)], ['agent-alpha'], defaults({ agentId: 'agent-beta' }));
-      expect(found).toMatchObject({ agent: { id: 'agent-beta' }, source: 'global-default', uncertain: true });
-    });
-
-    it('doubts a session older than everything loaded for the cut-off agent', () => {
-      const sessions = [session('agent-beta', 100), elsewhere('agent-alpha', 500), elsewhere('agent-alpha', 400)];
-      expect(resolveWith(sessions, ['agent-alpha'])).toMatchObject({ agent: { id: 'agent-beta' }, uncertain: true });
-    });
-
-    it('trusts a session newer than the oldest one loaded for the cut-off agent', () => {
-      const sessions = [session('agent-beta', 450), elsewhere('agent-alpha', 500), elsewhere('agent-alpha', 400)];
-      const found = resolveWith(sessions, ['agent-alpha']);
-      expect(found?.agent.id).toBe('agent-beta');
-      expect(found?.uncertain).toBeUndefined();
-    });
-
-    it('trusts the cut-off agent when it has the most recent session itself', () => {
-      const sessions = [session('agent-alpha', 100), elsewhere('agent-alpha', 500)];
-      expect(resolveWith(sessions, ['agent-alpha'])?.uncertain).toBeUndefined();
-    });
-
-    it('does not matter once the project has a default or home agent', () => {
-      expect(
-        resolveProjectAgent({
-          projectPath: DEMO,
-          defaults: defaults(),
-          roster: { hosts, agents, projects: [{ ...projects[0], defaultAgentId: 'agent-gamma' }] },
-          sessions: [elsewhere('agent-alpha', 500)],
-          truncatedAgentIds: ['agent-alpha'],
-        }),
-      ).toEqual({ agent: agents[2], source: 'project-default' });
-    });
-  });
-
   it('works for a folder that is not a configured project', () => {
     const sessions = [session('agent-beta', 10, { cwd: '/workspace/scratch/notes', projectName: 'scratch' })];
     expect(
@@ -212,30 +164,6 @@ describe('resolveProjectAgent', () => {
   });
 });
 
-describe('agentAvailability', () => {
-  const state = {
-    hosts,
-    hostHealth: [
-      { hostId: 'host-local', online: true },
-      { hostId: 'host-remote', online: false },
-    ],
-    fetchErrors: [{ agentId: 'agent-delta' }],
-  };
-
-  it('needs a configured host that was online and an agent that answered', () => {
-    expect(agentAvailability(agent('agent-alpha'), state)).toBe('available');
-    expect(agentAvailability(agent('agent-beta', { hostId: 'host-remote' }), state)).toBe('unavailable');
-    expect(agentAvailability(agent('agent-delta'), state)).toBe('unavailable');
-    expect(agentAvailability(agent('agent-alpha', { hostId: 'host-removed' }), state)).toBe('unavailable');
-  });
-
-  it('does not call a host that was not checked yet available', () => {
-    const unchecked = { ...state, hostHealth: [], fetchErrors: [] };
-    expect(agentAvailability(agent('agent-beta', { hostId: 'host-remote' }), unchecked)).toBe('unknown');
-    expect(agentAvailability(agent('agent-alpha'), unchecked)).toBe('unknown');
-  });
-});
-
 describe('planNewSession', () => {
   const homeAgents = [agent('agent-alpha', { defaultProject: DEMO }), ...agents.slice(1)];
   const plan = (over: Partial<NewSessionPlanInput> = {}) =>
@@ -245,15 +173,18 @@ describe('planNewSession', () => {
       defaults: defaults(),
       roster: { hosts, agents: homeAgents, projects },
       sessions: [],
-      agentAvailability: () => 'available',
       ...over,
     });
+  const created = (over: Partial<NewSessionPlanInput> = {}) => {
+    const result = plan(over);
+    if (result.kind !== 'create') throw new Error(`expected a new session, got ${result.kind}`);
+    return { ...result.prefill, agentSource: result.agentSource };
+  };
 
-  it('starts at once from a project with that project and its agent', () => {
+  it('starts from a project with that project and its agent', () => {
     expect(plan({ trigger: { projectPath: DEMO } })).toEqual({
       kind: 'create',
-      agentId: 'agent-alpha',
-      cwd: DEMO,
+      prefill: { agentId: 'agent-alpha', projectPath: DEMO, projectExplicit: true },
       agentSource: 'home-project',
     });
   });
@@ -261,60 +192,68 @@ describe('planNewSession', () => {
   it('uses the project of the session in view for the shortcut and the New button', () => {
     const inView = { agentId: 'agent-gamma', projectPath: DOCS, projectName: 'Docs Site' };
     const sessions = [session('agent-gamma', 10, { cwd: DOCS, projectName: 'Docs Site' })];
-    expect(plan({ inView, sessions })).toMatchObject({ kind: 'create', agentId: 'agent-gamma', cwd: DOCS });
+    expect(created({ inView, sessions })).toMatchObject({ agentId: 'agent-gamma', projectPath: DOCS });
     // The project's own agent wins over the agent of the session that happens to be open.
     const withDefault = [projects[0], { ...projects[1], defaultAgentId: 'agent-beta' }];
-    expect(
-      plan({ inView, sessions, roster: { hosts, agents: homeAgents, projects: withDefault } }),
-    ).toMatchObject({ kind: 'create', agentId: 'agent-beta', agentSource: 'project-default' });
+    expect(created({ inView, sessions, roster: { hosts, agents: homeAgents, projects: withDefault } })).toMatchObject({
+      agentId: 'agent-beta',
+      agentSource: 'project-default',
+    });
+    // It also wins over a saved default project.
+    expect(created({ inView, sessions, defaults: defaults({ projectId: 'demo-app' }) }).projectPath).toBe(DOCS);
   });
 
   it('lets the project the action was taken on win over the project in view', () => {
     const inView = { agentId: 'agent-gamma', projectPath: DOCS };
-    expect(plan({ trigger: { projectPath: DEMO }, inView })).toMatchObject({ agentId: 'agent-alpha', cwd: DEMO });
+    expect(created({ trigger: { projectPath: DEMO }, inView })).toMatchObject({
+      agentId: 'agent-alpha',
+      projectPath: DEMO,
+    });
   });
 
   it('keeps an agent named by the action, and only borrows the project in view for that agent', () => {
     const inView = { agentId: 'agent-gamma', projectPath: DOCS };
-    expect(plan({ trigger: { agentId: 'agent-gamma' }, inView })).toEqual({
-      kind: 'create',
+    expect(created({ trigger: { agentId: 'agent-gamma' }, inView })).toEqual({
       agentId: 'agent-gamma',
-      cwd: DOCS,
+      projectPath: DOCS,
+      projectExplicit: true,
       agentSource: 'explicit',
     });
-    // Another agent: its own default folder, not the folder of the session in view.
-    expect(plan({ trigger: { agentId: 'agent-alpha' }, inView })).toMatchObject({ agentId: 'agent-alpha', cwd: DEMO });
-    expect(plan({ trigger: { agentId: 'agent-beta' }, inView })).toMatchObject({ agentId: 'agent-beta', cwd: undefined });
-    expect(plan({ trigger: { agentId: 'agent-beta', projectPath: DEMO } })).toMatchObject({
+    // Another agent: no folder is named, so the session follows that agent's default folder.
+    expect(created({ trigger: { agentId: 'agent-beta' }, inView })).toMatchObject({
       agentId: 'agent-beta',
-      cwd: DEMO,
+      projectPath: null,
+      projectExplicit: false,
+    });
+    expect(created({ trigger: { agentId: 'agent-beta', projectPath: DEMO } })).toMatchObject({
+      agentId: 'agent-beta',
+      projectPath: DEMO,
     });
   });
 
   it('never lets the agent filter decide the agent of a project', () => {
     const withDefault = [{ ...projects[0], defaultAgentId: 'agent-gamma' }, projects[1]];
     const roster = { hosts, agents: homeAgents, projects: withDefault };
-    // The project's "+", its menu, and New while one of its sessions is in view.
-    expect(plan({ trigger: { preferredAgentId: 'agent-beta', projectPath: DEMO }, roster })).toMatchObject({
-      kind: 'create',
+    // The project's "+", and New while one of its sessions is in view.
+    expect(created({ trigger: { preferredAgentId: 'agent-beta', projectPath: DEMO }, roster })).toMatchObject({
       agentId: 'agent-gamma',
       agentSource: 'project-default',
     });
     const inView = { agentId: 'agent-beta', projectPath: DEMO };
-    expect(plan({ trigger: { preferredAgentId: 'agent-beta' }, inView, roster })).toMatchObject({
+    expect(created({ trigger: { preferredAgentId: 'agent-beta' }, inView, roster })).toMatchObject({
       agentId: 'agent-gamma',
-      cwd: DEMO,
+      projectPath: DEMO,
     });
     // Without a project the filter stands in for the default agent.
-    expect(plan({ trigger: { preferredAgentId: 'agent-beta' }, defaults: defaults({ agentId: 'agent-delta' }) })).toMatchObject({
-      kind: 'create',
+    expect(
+      created({ trigger: { preferredAgentId: 'agent-beta' }, defaults: defaults({ agentId: 'agent-delta' }) }),
+    ).toMatchObject({ agentId: 'agent-beta', agentSource: 'explicit' });
+    // And it is the starting point when no rule names an agent for the project.
+    expect(created({ trigger: { preferredAgentId: 'agent-beta', projectPath: DOCS } })).toEqual({
       agentId: 'agent-beta',
-    });
-    // And when no rule names an agent for the project, the dialog opens on the filtered agent.
-    expect(plan({ trigger: { preferredAgentId: 'agent-beta', projectPath: DOCS } })).toEqual({
-      kind: 'dialog',
-      reason: 'no-agent',
-      preset: { agentId: 'agent-beta', projectPath: DOCS, projectInferred: false },
+      projectPath: DOCS,
+      projectExplicit: true,
+      agentSource: 'fallback',
     });
   });
 
@@ -323,16 +262,22 @@ describe('planNewSession', () => {
     const inView = { agentId: 'agent-beta', projectPath: `${DEMO}/src` };
     const sessions = [session('agent-beta', 900, { cwd: `${DEMO}/src` })];
     expect(
-      plan({ inView, sessions, roster: { hosts, agents, projects: withDefault }, defaults: defaults({ agentId: 'agent-beta' }) }),
-    ).toEqual({ kind: 'create', agentId: 'agent-gamma', cwd: DEMO, agentSource: 'project-default' });
+      created({ inView, sessions, roster: { hosts, agents, projects: withDefault }, defaults: defaults({ agentId: 'agent-beta' }) }),
+    ).toEqual({ agentId: 'agent-gamma', projectPath: DEMO, projectExplicit: true, agentSource: 'project-default' });
     // A folder outside every configured project is used as it is.
-    expect(plan({ inView: { agentId: 'agent-beta', projectPath: '/workspace/scratch/notes' }, defaults: defaults({ agentId: 'agent-beta' }) })).toMatchObject({
-      cwd: '/workspace/scratch/notes',
-    });
+    expect(
+      created({ inView: { agentId: 'agent-beta', projectPath: '/workspace/scratch/notes' }, defaults: defaults({ agentId: 'agent-beta' }) })
+        .projectPath,
+    ).toBe('/workspace/scratch/notes');
+  });
+
+  it('keeps a folder that is only an agent default following the agent', () => {
+    const inView = { agentId: 'agent-alpha', projectPath: DEMO, projectInferred: true };
+    expect(created({ inView })).toMatchObject({ projectPath: DEMO, projectExplicit: false });
   });
 
   describe('sitting in an untouched new session', () => {
-    // Started through the dialog on another agent than the project's own.
+    // Opened for the project, then moved to another agent beside the composer.
     const inView = { agentId: 'agent-beta', projectPath: DEMO, emptyNew: true };
 
     it('goes back to it for the same project, whatever agent it has', () => {
@@ -345,26 +290,11 @@ describe('planNewSession', () => {
     });
 
     it('starts another one for a different project or a different named agent', () => {
-      expect(plan({ trigger: { projectPath: DOCS }, inView, defaults: defaults({ agentId: 'agent-delta' }) })).toMatchObject({
-        kind: 'create',
-        cwd: DOCS,
-      });
-      expect(plan({ trigger: { agentId: 'agent-alpha' }, inView })).toMatchObject({ kind: 'create', agentId: 'agent-alpha' });
-      expect(plan({ trigger: { projectPath: DEMO }, inView: { ...inView, emptyNew: false } })).toMatchObject({
-        kind: 'create',
-        agentId: 'agent-alpha',
-      });
-    });
-
-    it('still opens the dialog when it is asked for', () => {
-      expect(plan({ trigger: { projectPath: DEMO }, inView, withOptions: true })).toMatchObject({
-        kind: 'dialog',
-        reason: 'requested',
-      });
-      expect(plan({ trigger: { projectPath: DEMO }, inView, defaults: defaults({ alwaysAsk: true }) })).toMatchObject({
-        kind: 'dialog',
-        reason: 'always-ask',
-      });
+      expect(created({ trigger: { projectPath: DOCS }, inView }).projectPath).toBe(DOCS);
+      expect(created({ trigger: { agentId: 'agent-alpha' }, inView }).agentId).toBe('agent-alpha');
+      expect(created({ trigger: { projectPath: DEMO }, inView: { ...inView, emptyNew: false } }).agentId).toBe(
+        'agent-alpha',
+      );
     });
 
     it('goes back to one without a project when no project is asked for', () => {
@@ -372,143 +302,62 @@ describe('planNewSession', () => {
       const withAgent = defaults({ agentId: 'agent-delta' });
       expect(plan({ inView: loose, defaults: withAgent })).toEqual({ kind: 'reuse' });
       expect(plan({ trigger: { noProject: true }, inView: loose, defaults: withAgent })).toEqual({ kind: 'reuse' });
-      expect(plan({ inView: loose, defaults: defaults({ agentId: 'agent-delta', projectId: 'docs-site' }) })).toMatchObject({
-        kind: 'create',
-        cwd: DOCS,
-      });
-    });
-  });
-
-  it('asks for a host check instead of assuming an unchecked host is up', () => {
-    expect(plan({ trigger: { projectPath: DEMO }, agentAvailability: () => 'unknown' })).toEqual({
-      kind: 'check-availability',
-      agentId: 'agent-alpha',
-    });
-    // The dialog needs no check.
-    expect(plan({ trigger: { projectPath: DEMO }, agentAvailability: () => 'unknown', withOptions: true }).kind).toBe('dialog');
-  });
-
-  it('opens the dialog when cut-off history leaves the agent of a project open', () => {
-    const sessions = [session('agent-gamma', 500, { cwd: DEMO }), session('agent-gamma', 400, { cwd: DEMO })];
-    expect(
-      plan({
-        trigger: { projectPath: DOCS },
-        sessions,
-        truncatedAgentIds: ['agent-gamma'],
-        defaults: defaults({ agentId: 'agent-beta' }),
-      }),
-    ).toEqual({
-      kind: 'dialog',
-      reason: 'history-incomplete',
-      preset: { agentId: 'agent-beta', projectPath: DOCS, projectInferred: false },
+      expect(
+        created({ inView: loose, defaults: defaults({ agentId: 'agent-delta', projectId: 'docs-site' }) }).projectPath,
+      ).toBe(DOCS);
     });
   });
 
   it('does not borrow the project in view for an action on sessions without a project', () => {
     const inView = { agentId: 'agent-gamma', projectPath: DOCS };
     expect(
-      plan({ trigger: { noProject: true }, inView, defaults: defaults({ agentId: 'agent-beta' }) }),
-    ).toMatchObject({ kind: 'create', agentId: 'agent-beta', cwd: undefined });
-  });
-
-  describe('falling back to the dialog', () => {
-    it('opens it with the project filled in when no agent can be worked out', () => {
-      expect(plan({ trigger: { projectPath: DOCS } })).toEqual({
-        kind: 'dialog',
-        reason: 'no-agent',
-        preset: { projectPath: DOCS, projectInferred: false },
-      });
-    });
-
-    it('opens it with agent and project filled in when the agent or its host is unavailable', () => {
-      expect(plan({ trigger: { projectPath: DEMO }, agentAvailability: () => 'unavailable' })).toEqual({
-        kind: 'dialog',
-        reason: 'agent-unavailable',
-        preset: { agentId: 'agent-alpha', projectPath: DEMO, projectInferred: false },
-      });
-    });
-
-    it('opens it empty when nothing is in view and no default agent is set', () => {
-      expect(plan()).toEqual({ kind: 'dialog', reason: 'no-agent', preset: {} });
-    });
-
-    it('opens it when a saved default names something that was removed', () => {
-      expect(plan({ defaults: defaults({ agentId: 'agent-removed' }) })).toMatchObject({
-        kind: 'dialog',
-        reason: 'no-agent',
-      });
-      expect(plan({ defaults: defaults({ agentId: 'agent-beta', projectId: 'project-removed' }) })).toEqual({
-        kind: 'dialog',
-        reason: 'defaults-incomplete',
-        preset: { agentId: 'agent-beta' },
-      });
-    });
-
-    it('carries the inferred mark of the project in view into the dialog', () => {
-      const inView = { agentId: 'agent-alpha', projectPath: DEMO, projectInferred: true };
-      expect(plan({ inView, withOptions: true })).toEqual({
-        kind: 'dialog',
-        reason: 'requested',
-        preset: { agentId: 'agent-alpha', projectPath: DEMO, projectInferred: true },
-      });
-    });
+      created({ trigger: { noProject: true }, inView, defaults: defaults({ agentId: 'agent-beta' }) }),
+    ).toMatchObject({ agentId: 'agent-beta', projectPath: null });
   });
 
   describe('with no project context', () => {
-    it('uses the saved defaults when they resolve', () => {
-      expect(plan({ defaults: defaults({ agentId: 'agent-beta', projectId: 'docs-site' }) })).toEqual({
-        kind: 'create',
+    it('uses the saved defaults', () => {
+      expect(created({ defaults: defaults({ agentId: 'agent-beta', projectId: 'docs-site' }) })).toEqual({
         agentId: 'agent-beta',
-        cwd: DOCS,
+        projectPath: DOCS,
+        projectExplicit: true,
         agentSource: 'global-default',
       });
-      // No default project: the agent's own default folder, or none.
-      expect(plan({ defaults: defaults({ agentId: 'agent-alpha' }) })).toMatchObject({ kind: 'create', cwd: DEMO });
-      expect(plan({ defaults: defaults({ hostId: 'host-remote' }) })).toMatchObject({
-        kind: 'create',
+      expect(created({ defaults: defaults({ hostId: 'host-remote' }) })).toMatchObject({
         agentId: 'agent-beta',
-        cwd: undefined,
+        projectPath: null,
       });
+      // A default project that was removed is passed over.
+      expect(
+        created({ defaults: defaults({ agentId: 'agent-beta', projectId: 'project-removed' }) }).projectPath,
+      ).toBeNull();
     });
 
     it('treats a session in view without a project as no context', () => {
       const inView = { agentId: 'agent-gamma', projectPath: null };
-      expect(plan({ inView })).toMatchObject({ kind: 'dialog', reason: 'no-agent' });
-      expect(plan({ inView, defaults: defaults({ agentId: 'agent-beta' }) })).toMatchObject({
-        kind: 'create',
-        agentId: 'agent-beta',
-      });
+      expect(created({ inView, defaults: defaults({ agentId: 'agent-beta' }) }).agentId).toBe('agent-beta');
     });
   });
 
-  describe('asking for the dialog', () => {
-    it('opens it pre-filled for "New session with options", even when everything resolves', () => {
-      expect(plan({ trigger: { projectPath: DEMO }, withOptions: true })).toEqual({
-        kind: 'dialog',
-        reason: 'requested',
-        preset: { agentId: 'agent-alpha', projectPath: DEMO, projectInferred: false },
+  describe('when no rule names an agent', () => {
+    it('opens on the agent of the session in view, else the first agent', () => {
+      expect(created({ trigger: { projectPath: DOCS }, inView: { agentId: 'agent-gamma', projectPath: DEMO } })).toEqual({
+        agentId: 'agent-gamma',
+        projectPath: DOCS,
+        projectExplicit: true,
+        agentSource: 'fallback',
       });
+      expect(created()).toEqual({
+        agentId: 'agent-alpha',
+        projectPath: null,
+        projectExplicit: false,
+        agentSource: 'fallback',
+      });
+      expect(created({ defaults: defaults({ agentId: 'agent-removed' }) }).agentSource).toBe('fallback');
     });
 
-    it('opens it every time while "Always ask" is on', () => {
-      const always = defaults({ alwaysAsk: true, agentId: 'agent-beta', projectId: 'docs-site' });
-      expect(plan({ trigger: { projectPath: DEMO }, defaults: always })).toEqual({
-        kind: 'dialog',
-        reason: 'always-ask',
-        preset: { agentId: 'agent-alpha', projectPath: DEMO, projectInferred: false },
-      });
-      expect(plan({ defaults: always })).toMatchObject({
-        kind: 'dialog',
-        reason: 'always-ask',
-        preset: { agentId: 'agent-beta', projectPath: DOCS },
-      });
-      expect(plan({ trigger: { agentId: 'agent-gamma' }, defaults: always })).toMatchObject({ kind: 'dialog' });
-    });
-
-    it('starts at once again when "Always ask" is off', () => {
-      const off = defaults({ alwaysAsk: false, agentId: 'agent-beta' });
-      expect(plan({ trigger: { projectPath: DEMO }, defaults: off }).kind).toBe('create');
-      expect(plan({ defaults: off }).kind).toBe('create');
+    it('names no agent when none is configured', () => {
+      expect(created({ roster: { hosts, agents: [], projects } }).agentId).toBeNull();
     });
   });
 });

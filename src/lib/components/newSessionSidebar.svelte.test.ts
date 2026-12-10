@@ -108,60 +108,26 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-describe('new session from a project header', () => {
-  it('starts a session for that project on a plain click', () => {
+describe('new session from the sidebar', () => {
+  const newButton = (root: ParentNode) =>
+    [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '+ New')!;
+  const chip = (root: ParentNode, name: string) =>
+    [...root.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find((b) => b.textContent?.trim() === name)!;
+
+  it('names the project when started from a project header, and no agent', () => {
     const { root, onNewSession } = renderSidebar();
     click(button(root, 'New session in Demo App'));
     expect(onNewSession).toHaveBeenCalledTimes(1);
-    const [trigger, opts] = onNewSession.mock.calls[0];
+    const trigger = onNewSession.mock.calls[0][0];
     expect(trigger).toMatchObject({ projectPath: '/workspace/demo-app', projectName: 'Demo App' });
     expect(trigger.agentId).toBeUndefined();
-    expect(opts).toEqual({ withOptions: false });
-    expect(menu()).toBeNull();
+    expect(trigger.preferredAgentId).toBeUndefined();
   });
 
   it('works for a configured project that has no sessions yet', () => {
     const { root, onNewSession } = renderSidebar();
     click(button(root, 'New session in Docs Site'));
     expect(onNewSession.mock.calls[0][0]).toMatchObject({ projectPath: '/workspace/docs-site' });
-  });
-
-  it('asks for the dialog on Shift+click', () => {
-    const { root, onNewSession } = renderSidebar();
-    click(button(root, 'New session in Demo App'), { shiftKey: true });
-    expect(onNewSession.mock.calls[0][1]).toEqual({ withOptions: true });
-  });
-
-  it('offers both ways in the context menu of the header', () => {
-    const { root, onNewSession } = renderSidebar();
-    const header = button(root, 'New session in Demo App').closest('[role="presentation"]')!;
-    header.dispatchEvent(
-      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 60 }),
-    );
-    flushSync();
-    expect(menu()?.getAttribute('aria-label')).toBe('New session in Demo App');
-    expect(menuItems()).toEqual(['New session', 'New session with options…']);
-
-    click(menu()!.querySelectorAll('[role="menuitem"]')[1]);
-    expect(menu()).toBeNull();
-    expect(onNewSession).toHaveBeenCalledWith(
-      expect.objectContaining({ projectPath: '/workspace/demo-app' }),
-      { withOptions: true },
-    );
-  });
-
-  it('starts at once from the first menu item', () => {
-    const { root, onNewSession } = renderSidebar();
-    const header = button(root, 'New session in Demo App').closest('[role="presentation"]')!;
-    header.dispatchEvent(
-      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 60 }),
-    );
-    flushSync();
-    click(menu()!.querySelectorAll('[role="menuitem"]')[0]);
-    expect(onNewSession).toHaveBeenCalledWith(
-      expect.objectContaining({ projectPath: '/workspace/demo-app' }),
-      { withOptions: false },
-    );
   });
 
   it('marks a session started from the group without a project as having none', () => {
@@ -171,40 +137,23 @@ describe('new session from a project header', () => {
     expect(trigger.noProject).toBe(true);
     expect(trigger.projectPath).toBeUndefined();
   });
-});
 
-describe('the New button', () => {
-  const newButton = (root: ParentNode) =>
-    [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '+ New')!;
+  it('passes the agent filter as a preference, never as the agent of a project', () => {
+    const { root, onNewSession } = renderSidebar();
+    click(chip(root, 'Alpha'));
+    click(button(root, 'New session in Demo App'));
+    expect(onNewSession.mock.calls[0][0]).toMatchObject({
+      projectPath: '/workspace/demo-app',
+      preferredAgentId: 'agent-alpha',
+    });
+    expect(onNewSession.mock.calls[0][0].agentId).toBeUndefined();
+    click(newButton(root));
+    expect(onNewSession).toHaveBeenLastCalledWith({ preferredAgentId: 'agent-alpha' });
+  });
 
-  it('starts a session with no project of its own, and asks for the dialog on Shift+click', () => {
+  it('starts a session with no project of its own from the New button', () => {
     const { root, onNewSession } = renderSidebar();
     click(newButton(root));
-    expect(onNewSession).toHaveBeenLastCalledWith({ preferredAgentId: undefined }, { withOptions: false });
-    click(newButton(root), { shiftKey: true });
-    expect(onNewSession).toHaveBeenLastCalledWith({ preferredAgentId: undefined }, { withOptions: true });
-  });
-
-  it('lists both ways, with their shortcuts, in its menu', () => {
-    const { root, onNewSession } = renderSidebar();
-    const arrow = button(root, 'More ways to start a session');
-    expect(arrow.getAttribute('aria-expanded')).toBe('false');
-    click(arrow);
-    expect(arrow.getAttribute('aria-expanded')).toBe('true');
-    expect(menu()?.textContent).toContain('Ctrl+N');
-    expect(menu()?.textContent).toContain('Ctrl+Shift+N');
-
-    click(menu()!.querySelectorAll('[role="menuitem"]')[1]);
-    expect(onNewSession).toHaveBeenCalledWith({ preferredAgentId: undefined }, { withOptions: true });
-    expect(menu()).toBeNull();
-  });
-
-  it('closes its menu on a click elsewhere without starting anything', () => {
-    const { root, onNewSession } = renderSidebar();
-    click(button(root, 'More ways to start a session'));
-    expect(menu()).not.toBeNull();
-    click(document.body);
-    expect(menu()).toBeNull();
-    expect(onNewSession).not.toHaveBeenCalled();
+    expect(onNewSession).toHaveBeenLastCalledWith({ preferredAgentId: undefined });
   });
 });

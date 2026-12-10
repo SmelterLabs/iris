@@ -1,10 +1,9 @@
 /**
- * New-session defaults: what a new session starts with, and what the new-session dialog is
- * pre-filled with when it is shown.
+ * New-session defaults: what a new session starts with.
  *
  * Plain TypeScript with no Svelte or DOM dependency. Every default is optional, and one
  * that names a host, agent, project or model that no longer exists is ignored when a
- * session is started (the dialog behaves as if it were unset) and reported as `missing`
+ * session is started (the session starts as if it were unset) and reported as `missing`
  * so Settings can say so.
  */
 import { providerModels } from './modelPicker';
@@ -22,7 +21,8 @@ export const EMPTY_NEW_SESSION_DEFAULTS: NewSessionDefaults = {
   agentId: null,
   projectId: null,
   model: null,
-  alwaysAsk: false,
+  autoName: true,
+  namingModel: null,
 };
 
 function cleanId(value: unknown): string | null {
@@ -33,18 +33,20 @@ function cleanId(value: unknown): string | null {
 export function parseNewSessionDefaults(raw: unknown): NewSessionDefaults {
   if (!raw || typeof raw !== 'object') return { ...EMPTY_NEW_SESSION_DEFAULTS };
   const src = raw as Record<string, unknown>;
-  let model: FavoriteModel | null = null;
-  if (src.model && typeof src.model === 'object') {
-    const provider = cleanId((src.model as Record<string, unknown>).provider);
-    const id = cleanId((src.model as Record<string, unknown>).model);
-    if (provider && id) model = { provider, model: id };
-  }
+  const readModel = (value: unknown): FavoriteModel | null => {
+    if (!value || typeof value !== 'object') return null;
+    const provider = cleanId((value as Record<string, unknown>).provider);
+    const id = cleanId((value as Record<string, unknown>).model);
+    return provider && id ? { provider, model: id } : null;
+  };
   return {
     hostId: cleanId(src.hostId),
     agentId: cleanId(src.agentId),
     projectId: cleanId(src.projectId),
-    model,
-    alwaysAsk: src.alwaysAsk === true,
+    model: readModel(src.model),
+    // On unless switched off: a config file written before the setting existed has no key.
+    autoName: src.autoName !== false,
+    namingModel: readModel(src.namingModel),
   };
 }
 
@@ -94,24 +96,11 @@ export function isModelOffered(
  * when there is no default or that gateway does not offer it.
  */
 export function resolveDefaultModel(
-  defaults: NewSessionDefaults,
+  defaults: Pick<NewSessionDefaults, 'model'>,
   options: ModelOptionsResponse | null,
 ): FavoriteModel | null {
   if (!defaults.model || !options) return null;
   return isModelOffered(options, defaults.model) ? defaults.model : null;
-}
-
-/**
- * The request of a new session with the default model filled in. A model already chosen for
- * the session is kept, and so is the request when the gateway does not offer the default.
- */
-export function withDefaultModel<T extends { provider?: string; model?: string }>(
-  request: T,
-  model: FavoriteModel,
-  options: ModelOptionsResponse | null,
-): T {
-  if (request.model || !isModelOffered(options, model)) return request;
-  return { ...request, provider: model.provider, model: model.model };
 }
 
 export interface NewSessionPrefillInput {
@@ -125,7 +114,7 @@ export interface NewSessionPrefillInput {
 
 export interface NewSessionPrefill {
   agentId: string | null;
-  /** Folder to pre-select; null leaves the dialog on the agent's default project. */
+  /** Folder to start in; null leaves the session on the agent's default folder, if any. */
   projectPath: string | null;
   /**
    * True when `projectPath` was chosen explicitly (sidebar project `+`, saved default project,
@@ -135,7 +124,7 @@ export interface NewSessionPrefill {
 }
 
 /**
- * Decide what the new-session dialog opens with. For each field the order is: the
+ * Decide what a new session starts with. For each field the order is: the
  * explicit context of the click, then the saved default, then what Iris did before
  * defaults existed (the agent and project of the session in view, then the first agent).
  */

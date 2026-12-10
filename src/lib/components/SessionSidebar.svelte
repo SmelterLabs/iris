@@ -2,8 +2,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import { clampPopupPosition, moveMenuFocus } from '../menuKeys';
-  import type { NewSessionTrigger } from '../quickSession';
-  import { matchesShortcut, shortcutLabel } from '../shortcuts';
+  import { matchesShortcut } from '../shortcuts';
   import {
     DEFAULT_SESSION_VIEW,
     GROUP_PREVIEW_COUNT,
@@ -19,6 +18,8 @@
   import { labelModelIds } from '../modelDisplay';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import { textScaleStyle } from '../textZoom';
+  import type { NewSessionTrigger } from '../quickSession';
+  import OfflineBanner from './OfflineBanner.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
   import SidebarSessionRow from './SidebarSessionRow.svelte';
   import SidebarViewMenu from './SidebarViewMenu.svelte';
@@ -56,18 +57,16 @@
     onCollapsedGroupsChange: (next: string[]) => void;
     searchInput?: HTMLInputElement | null;
     onSelectSession: (session: SessionSummary) => void;
-    /**
-     * Start a new session for what the action was taken on. `withOptions` asks for the New
-     * Session dialog instead of starting at once.
-     */
-    onNewSession: (trigger?: NewSessionTrigger, opts?: { withOptions?: boolean }) => void;
+    /** Start a new session for what the action was taken on (`quickSession.ts`). */
+    onNewSession: (trigger?: NewSessionTrigger) => void;
     /** Open the "New project" dialog. */
     onAddProject: () => void;
     /** Show this project group: uncollapsed, in view and marked. `seq` changes per request. */
     revealProject?: { key: string; seq: number } | null;
     /** A folder from the file manager is being dragged over the Projects section. */
     folderDropHover?: boolean;
-    onRefresh: () => void;
+    /** Reload hosts and sessions. A returned promise settles when the attempt is over. */
+    onRefresh: () => void | Promise<void>;
     onHostFilterChange: (hostId: string | null) => void;
     onDialsChange: (next: {
       groupBy: GroupByDial;
@@ -78,6 +77,12 @@
     onProjectOrderChange: (order: string[]) => void;
     onPinToggle: (session: SessionSummary) => Promise<void>;
     onRename: (session: SessionSummary, title: string) => Promise<void>;
+    /** Write a new name for the session from its conversation so far. */
+    onRegenerateTitle?: ((session: SessionSummary) => Promise<void>) | null;
+    /** Whether the session's gateway can write names; the menu item is disabled otherwise. */
+    canRegenerateTitle?: (session: SessionSummary) => boolean;
+    /** A session without a name of its own came on screen. */
+    onTitleWanted?: ((session: SessionSummary) => void) | null;
     onFork: (session: SessionSummary) => Promise<void>;
     onArchiveToggle: (session: SessionSummary) => Promise<void>;
     onDelete: (session: SessionSummary) => Promise<void>;
@@ -112,6 +117,9 @@
     onProjectOrderChange,
     onPinToggle,
     onRename,
+    onRegenerateTitle = null,
+    canRegenerateTitle = () => true,
+    onTitleWanted = null,
     onFork,
     onArchiveToggle,
     onDelete,
@@ -500,7 +508,13 @@
     if (confirmed) await runAction(session, () => onDelete(session));
   }
 
-  const CONTEXT_MENU_SIZE = { width: 160, height: 190 };
+  const CONTEXT_MENU_SIZE = { width: 160, height: 220 };
+
+  /** Naming runs in the background: the row shows its own placeholder, not the busy state. */
+  function regenerateTitle(session: SessionSummary) {
+    contextMenu = null;
+    void onRegenerateTitle?.(session);
+  }
   /** What had focus when the actions menu opened (the row's actions button, if used). */
   let contextMenuOpener: HTMLElement | null = null;
 
@@ -511,7 +525,6 @@
   ) {
     const active = document.activeElement;
     contextMenuOpener = active instanceof HTMLElement && active !== document.body ? active : null;
-    newMenu = null;
     contextMenu = {
       ...clampPopupPosition(at, CONTEXT_MENU_SIZE, {
         width: window.innerWidth,
@@ -536,107 +549,29 @@
     moveMenuFocus(contextMenuEl, e);
   }
 
-  type SidebarGroup = { key: string; label: string; sessions: SessionSummary[] };
-
-  /**
-   * What a new session started from the sidebar's own buttons is for. The agent filter is
-   * passed as a preference only: it never overrides the agent of a project.
-   */
-  function generalTrigger(): NewSessionTrigger {
-    return { preferredAgentId: agentFilter ?? undefined };
-  }
-
-  /** What a new session started from a group header is for. */
-  function groupTrigger(group: SidebarGroup): NewSessionTrigger {
+  function quickNewForGroup(group: { key: string; label: string; sessions: SessionSummary[] }) {
     const sample = group.sessions[0];
-    if (groupBy === 'agent' && sample) return { agentId: sample.agentId };
-    if (groupBy !== 'project') return generalTrigger();
-    const path = resolveProjectPathForGroup(group.key, group.label, group.sessions, projects, agents);
-    // Sessions without a project: the new one must not borrow the project of the session in view.
-    if (!path) return { ...generalTrigger(), noProject: true };
-    return { ...generalTrigger(), projectPath: path, projectName: group.label };
-  }
-
-  const newSessionKeys = shortcutLabel('app.newSession');
-  const newSessionOptionsKeys = shortcutLabel('app.newSessionWithOptions');
-
-  // The "New session" menu: a group header's context menu, or the menu of the New button.
-  const NEW_MENU_SIZE = { width: 272, height: 68 };
-  let newMenu = $state<{
-    x: number;
-    y: number;
-    label: string;
-    trigger: NewSessionTrigger;
-    showKeys: boolean;
-  } | null>(null);
-  let newMenuEl = $state<HTMLDivElement | null>(null);
-  let newMenuOpener: HTMLElement | null = null;
-
-  async function openNewMenu(
-    at: { x: number; y: number },
-    menu: { label: string; trigger: NewSessionTrigger; showKeys: boolean },
-    viaKeyboard: boolean,
-  ) {
-    const active = document.activeElement;
-    newMenuOpener = active instanceof HTMLElement && active !== document.body ? active : null;
-    contextMenu = null;
-    newMenu = {
-      ...clampPopupPosition(at, NEW_MENU_SIZE, {
-        width: window.innerWidth,
-        height: window.innerHeight,
-      }),
-      ...menu,
-    };
-    if (viaKeyboard) {
-      await tick();
-      newMenuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    // The agent filter is passed as a preference only: it never decides the agent of a project.
+    const preferredAgentId = agentFilter ?? undefined;
+    if (groupBy === 'agent' && sample) {
+      onNewSession({ agentId: sample.agentId });
+    } else if (groupBy === 'project') {
+      const path = resolveProjectPathForGroup(
+        group.key,
+        group.label,
+        group.sessions,
+        projects,
+        agents,
+      );
+      // Sessions without a project: the new one must not borrow the project of the session in view.
+      onNewSession(
+        path
+          ? { preferredAgentId, projectPath: path, projectName: group.label }
+          : { preferredAgentId, noProject: true },
+      );
+    } else {
+      onNewSession({ preferredAgentId });
     }
-  }
-
-  /** Right-click (or the menu key) on a project or agent group header. */
-  function openGroupMenu(e: MouseEvent, group: SidebarGroup) {
-    e.preventDefault();
-    e.stopPropagation();
-    // The menu key reports no pointer position.
-    const viaKeyboard = e.button !== 2 && e.clientX === 0 && e.clientY === 0;
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    void openNewMenu(
-      viaKeyboard ? { x: rect.left + 24, y: rect.bottom } : { x: e.clientX, y: e.clientY },
-      { label: `New session in ${group.label}`, trigger: groupTrigger(group), showKeys: false },
-      viaKeyboard,
-    );
-  }
-
-  function openTopNewMenu(e: MouseEvent) {
-    e.stopPropagation();
-    if (newMenu) {
-      newMenu = null;
-      return;
-    }
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    void openNewMenu(
-      { x: rect.right - NEW_MENU_SIZE.width, y: rect.bottom + 4 },
-      { label: 'New session', trigger: generalTrigger(), showKeys: true },
-      e.detail === 0,
-    );
-  }
-
-  function runNewMenu(withOptions: boolean) {
-    const trigger = newMenu?.trigger;
-    newMenu = null;
-    if (trigger) onNewSession(trigger, { withOptions });
-  }
-
-  function handleNewMenuKeydown(e: KeyboardEvent) {
-    if (!newMenuEl) return;
-    if (e.key === 'Escape' || e.key === 'Tab') {
-      e.preventDefault();
-      e.stopPropagation();
-      newMenu = null;
-      if (newMenuOpener?.isConnected) newMenuOpener.focus();
-      return;
-    }
-    moveMenuFocus(newMenuEl, e);
   }
 
   // Bring a project group into view: drop whatever hides it, mark it and focus its header.
@@ -679,11 +614,9 @@
 <svelte:window
   onclick={() => {
     contextMenu = null;
-    newMenu = null;
   }}
   onblur={() => {
     contextMenu = null;
-    newMenu = null;
   }}
 />
 
@@ -706,6 +639,7 @@
     onOpenMenu={(at, viaKeyboard) => openContextMenu(s, at, viaKeyboard)}
     onCommitRename={(title) => commitRename(s, title)}
     onCancelRename={() => (renamingKey = null)}
+    onNeedsTitle={onTitleWanted}
   />
 {/snippet}
 
@@ -744,14 +678,12 @@
     type="button"
     class="iris-focus-ring iris-wash-hover grid size-6 place-items-center rounded-md iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/section:opacity-100"
     aria-label={groupBy === 'project' ? 'New project' : 'New session'}
-    title={groupBy === 'project'
-      ? 'New project'
-      : `New session (${newSessionKeys}). Shift+click for options`}
-    onclick={(e) => {
+    title={groupBy === 'project' ? 'New project' : 'New session (Ctrl+N)'}
+    onclick={() => {
       if (groupBy === 'project') {
         onAddProject();
       } else {
-        onNewSession(generalTrigger(), { withOptions: e.shiftKey });
+        onNewSession({ preferredAgentId: agentFilter ?? undefined });
       }
     }}
   >
@@ -783,7 +715,7 @@
 {/snippet}
 
 <!-- Row-shaped header of a project or agent group; its sessions hang underneath. -->
-{#snippet groupRowHeader(group: SidebarGroup, movable: boolean)}
+{#snippet groupRowHeader(group: { key: string; label: string; sessions: SessionSummary[] }, movable: boolean)}
   {@const collapsed = isCollapsed(group.key)}
   {@const hasSessions = group.sessions.length > 0}
   <div
@@ -791,8 +723,6 @@
       ? 'cursor-grab'
       : ''} {groupBy === 'project' && selectedProjectKey === group.key ? 'iris-row-selected' : ''}"
     data-reorder-group={movable ? group.key : undefined}
-    role="presentation"
-    oncontextmenu={(e) => openGroupMenu(e, group)}
   >
     <button
       type="button"
@@ -845,8 +775,8 @@
         data-no-drag
         class="iris-focus-ring iris-wash-hover grid size-5 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100"
         aria-label="New session in {group.label}"
-        title="New session in {group.label}. Shift+click or right-click for options"
-        onclick={(e) => onNewSession(groupTrigger(group), { withOptions: e.shiftKey })}
+        title="New session in {group.label}"
+        onclick={() => quickNewForGroup(group)}
       >
         <SidebarIcon name="plus" size={12} />
       </button>
@@ -855,7 +785,7 @@
 {/snippet}
 
 <!-- Caption separating date or status ranges: small label, hairline, caret and "+" on hover. -->
-{#snippet groupCaption(group: SidebarGroup)}
+{#snippet groupCaption(group: { key: string; label: string; sessions: SessionSummary[] })}
   {@const collapsed = isCollapsed(group.key)}
   <div class="group/hdr flex select-none items-center gap-2 pb-0.5 pl-2 pr-1 pt-2">
     <button
@@ -879,8 +809,8 @@
         type="button"
         class="iris-focus-ring iris-wash-hover grid size-5 shrink-0 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100"
         aria-label="New session"
-        title="New session. Shift+click for options"
-        onclick={(e) => onNewSession(generalTrigger(), { withOptions: e.shiftKey })}
+        title="New session"
+        onclick={() => onNewSession({ preferredAgentId: agentFilter ?? undefined })}
       >
         <SidebarIcon name="plus" size={12} />
       </button>
@@ -952,30 +882,14 @@
         {/if}
       </div>
 
-      <!-- New session: the button starts one at once, the arrow opens the two ways to start. -->
-      <div class="flex shrink-0 items-stretch gap-px">
-        <button
-          type="button"
-          class="iris-btn-primary whitespace-nowrap py-1.5 pl-2.5 pr-2 text-xs"
-          style="border-top-right-radius: 0; border-bottom-right-radius: 0;"
-          onclick={(e) => onNewSession(generalTrigger(), { withOptions: e.shiftKey })}
-          title="New session ({newSessionKeys}). Shift+click for options"
-        >
-          + New
-        </button>
-        <button
-          type="button"
-          class="iris-btn-primary grid w-5 place-items-center text-scaled-[9px]"
-          style="border-top-left-radius: 0; border-bottom-left-radius: 0;"
-          aria-label="More ways to start a session"
-          aria-haspopup="menu"
-          aria-expanded={newMenu?.showKeys === true}
-          title="New session with options"
-          onclick={openTopNewMenu}
-        >
-          <span aria-hidden="true">▾</span>
-        </button>
-      </div>
+      <button
+        type="button"
+        class="iris-btn-primary shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs"
+        onclick={() => onNewSession({ preferredAgentId: agentFilter ?? undefined })}
+        title="New session (Ctrl+N)"
+      >
+        + New
+      </button>
     </div>
 
     <!-- Agent filter chips -->
@@ -1007,18 +921,7 @@
   </div>
 
   <!-- Non-blocking Unreachable Agent Banner -->
-  {#if errors.length > 0}
-    <div class="iris-tint-warn shrink-0 px-2.5 py-1 text-scaled-[11px]">
-      <div class="flex items-center justify-between gap-2">
-        <span class="truncate">
-          {errors.length} offline ({errors.map((e) => e.agentName).join(', ')})
-        </span>
-        <button type="button" class="shrink-0 underline hover:opacity-80" onclick={onRefresh}>
-          Retry
-        </button>
-      </div>
-    </div>
-  {/if}
+  <OfflineBanner {errors} onRetry={onRefresh} />
 
   <!-- The list is also where a folder dragged in from the file manager is dropped. -->
   <div class="relative flex min-h-0 flex-1 flex-col">
@@ -1152,42 +1055,6 @@
   </div>
 </aside>
 
-<!-- New session menu (right-click on a project or agent header, or the arrow of the New button) -->
-{#if newMenu}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <div
-    bind:this={newMenuEl}
-    class="iris-float fixed z-50 p-1 text-xs"
-    style="left: {newMenu.x}px; top: {newMenu.y}px; width: {NEW_MENU_SIZE.width}px;"
-    role="menu"
-    aria-label={newMenu.label}
-    tabindex="-1"
-    onclick={(e) => e.stopPropagation()}
-    onkeydown={handleNewMenuKeydown}
-  >
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item justify-between"
-      title={newMenu.label}
-      onclick={() => runNewMenu(false)}
-    >
-      <span class="whitespace-nowrap">New session</span>
-      {#if newMenu.showKeys}<span class="whitespace-nowrap iris-dim">{newSessionKeys}</span>{/if}
-    </button>
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item justify-between"
-      title="Choose the agent, folder, title and starting model first"
-      onclick={() => runNewMenu(true)}
-    >
-      <span class="whitespace-nowrap">New session with options…</span>
-      {#if newMenu.showKeys}<span class="whitespace-nowrap iris-dim">{newSessionOptionsKeys}</span>{/if}
-    </button>
-  </div>
-{/if}
-
 <!-- Session actions menu (right-click, or the row's actions button) -->
 {#if contextMenu}
   {@const s = contextMenu.session}
@@ -1215,8 +1082,24 @@
       <span>Rename</span>
       <span class="iris-dim">✎</span>
     </button>
-    <!-- A new session without a first message has nothing to fork or archive. -->
+    <!-- A new session without a first message has nothing to name, fork or archive. -->
     {#if !s.localOnly}
+      {#if onRegenerateTitle}
+        {@const canName = canRegenerateTitle(s)}
+        <button
+          type="button"
+          role="menuitem"
+          class="iris-menu-item justify-between disabled:opacity-50"
+          disabled={!canName || s.titlePending}
+          title={canName
+            ? 'Write a new name from the conversation so far'
+            : "This agent's gateway cannot write names. Install the Iris gateway bridge plugin to enable it."}
+          onclick={() => regenerateTitle(s)}
+        >
+          <span>Regenerate title</span>
+          <span class="iris-dim" aria-hidden="true">↻</span>
+        </button>
+      {/if}
       <button
         type="button"
         role="menuitem"

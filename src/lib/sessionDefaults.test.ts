@@ -9,7 +9,6 @@ import {
   removeFavoriteAt,
   resolveDefaultAgent,
   resolveDefaultModel,
-  withDefaultModel,
   resolveNewSessionPrefill,
   withDefaultHost,
 } from './sessionDefaults';
@@ -78,15 +77,21 @@ describe('parseNewSessionDefaults', () => {
       agentId: 'agent-alpha',
       projectId: 'demo-app',
       model: { provider: 'provider-alpha', model: 'alpha-large' },
-      alwaysAsk: false,
+      autoName: true,
+      namingModel: null,
     });
   });
 
-  it('reads "always ask" as on only when it is stored as true', () => {
-    expect(parseNewSessionDefaults({ alwaysAsk: true }).alwaysAsk).toBe(true);
-    expect(parseNewSessionDefaults({ alwaysAsk: 'yes' }).alwaysAsk).toBe(false);
-    expect(parseNewSessionDefaults({}).alwaysAsk).toBe(false);
-    expect(EMPTY_NEW_SESSION_DEFAULTS.alwaysAsk).toBe(false);
+  it('reads the naming settings, with auto-naming on unless switched off', () => {
+    expect(parseNewSessionDefaults({}).autoName).toBe(true);
+    expect(parseNewSessionDefaults({ autoName: 'no' }).autoName).toBe(true);
+    const off = parseNewSessionDefaults({
+      autoName: false,
+      namingModel: { provider: 'provider-alpha', model: 'alpha-mini', extra: 1 },
+    });
+    expect(off.autoName).toBe(false);
+    expect(off.namingModel).toEqual({ provider: 'provider-alpha', model: 'alpha-mini' });
+    expect(parseNewSessionDefaults({ namingModel: { provider: 'p' } }).namingModel).toBeNull();
   });
 });
 
@@ -215,20 +220,6 @@ describe('default model', () => {
     expect(resolveDefaultModel(defaults({ model: { provider: 'provider-gone', model: 'alpha-small' } }), options)).toBeNull();
     expect(resolveDefaultModel(defaults({ model: offered }), null)).toBeNull();
     expect(resolveDefaultModel(EMPTY_NEW_SESSION_DEFAULTS, options)).toBeNull();
-  });
-
-  it('is filled into a new session request unless a model was chosen or it is not offered', () => {
-    const offered = { provider: 'provider-alpha', model: 'alpha-small' };
-    const request: { cwd: string; provider?: string; model?: string } = { cwd: '/workspace/demo-app' };
-    expect(withDefaultModel(request, offered, options)).toEqual({
-      cwd: '/workspace/demo-app',
-      ...offered,
-    });
-    const chosen = { provider: 'provider-alpha', model: 'alpha-large' };
-    expect(withDefaultModel(chosen, offered, options)).toBe(chosen);
-    const bare = {};
-    expect(withDefaultModel(bare, { provider: 'provider-alpha', model: 'retired' }, options)).toBe(bare);
-    expect(withDefaultModel(bare, offered, null)).toBe(bare);
   });
 
   it('round-trips through a select value, including model ids that contain colons', () => {

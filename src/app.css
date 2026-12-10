@@ -260,22 +260,118 @@
   line-height: 1.55;
 }
 
-/* A running stream: capped height, then a rolling window with its own scroll. */
+/* The lines of an open stream. They grow to a number of rows (set by ActivityStream from
+   ACTIVITY_WINDOW_ROWS; a row is one line at the current text size) and scroll inside
+   their own window from there, so a long turn does not push the transcript down. Below
+   the cap nothing about the window shows: no scrollbar, no fade, no reserved space. */
+.iris-activity-region {
+  position: relative;
+}
+
 .iris-activity-window {
   /* Positioned, so visually hidden labels inside scroll with the window instead of
      adding to the height of the transcript around it. */
   position: relative;
+  max-height: calc(var(--iris-activity-rows, 10) * (1.55em + 2px));
+  overflow-x: hidden;
   overflow-y: auto;
+}
+
+/* The scrollbar sits in the chat gutter beside the column, so lines keep their width
+   when the window starts to scroll. */
+.iris-activity-window[data-scrollable='true'] {
+  margin-right: calc(-1 * var(--iris-chat-scrollbar, 7px));
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black var(--iris-activity-fade-top, 0px),
+    black calc(100% - var(--iris-activity-fade-bottom, 0px)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black var(--iris-activity-fade-top, 0px),
+    black calc(100% - var(--iris-activity-fade-bottom, 0px)),
+    transparent 100%
+  );
+}
+
+/* Lines fade out at an edge that has more lines beyond it. */
+.iris-activity-window[data-fade-top='true'] {
+  --iris-activity-fade-top: 2.25em;
+}
+
+.iris-activity-window[data-fade-bottom='true'] {
+  --iris-activity-fade-bottom: 2.25em;
+}
+
+/* The app's slim scrollbar, shown only while the pointer or the focus is on the stream. */
+.iris-activity-window::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.iris-activity-region:hover > .iris-activity-window::-webkit-scrollbar-thumb,
+.iris-activity-region:focus-within > .iris-activity-window::-webkit-scrollbar-thumb {
+  background: var(--glass-scrollbar);
+}
+
+.iris-activity-region:hover > .iris-activity-window::-webkit-scrollbar-thumb:hover {
+  background: var(--glass-scrollbar-hover);
+}
+
+/* Keyboard focus on the window itself: the ring goes around the region, where the fade
+   does not cut it. */
+.iris-activity-window:focus-visible {
+  outline: none;
+}
+
+.iris-activity-region:has(> .iris-activity-window:focus-visible) {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.iris-activity-window .iris-activity-button:focus-visible {
+  outline-offset: -1px;
+}
+
+/* Failed lines scrolled out of view: a small count at that edge; a click scrolls there. */
+.iris-activity-jump {
+  position: absolute;
+  right: 0;
+  z-index: 1;
+  cursor: pointer;
+  border-radius: 3px;
+  padding: 0 calc(0.35rem * var(--iris-text-scale, 1));
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  color: var(--err-ink);
+  font: inherit;
+  font-size: calc(10.5px * var(--iris-text-scale, 1));
+  line-height: 1.5;
+  opacity: 0.9;
+}
+
+.iris-activity-jump[data-activity-jump='above'] {
+  top: 0;
+}
+
+.iris-activity-jump[data-activity-jump='below'] {
+  bottom: 0;
+}
+
+.iris-activity-jump:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.iris-activity-jump:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .iris-activity-item {
   position: relative;
-}
-
-/* Older lines fade out at the top edge once the window has scrolled. */
-.iris-activity-window[data-faded='true'] {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 2.5rem);
-  mask-image: linear-gradient(to bottom, transparent 0, black 2.5rem);
 }
 
 .iris-activity-line {
@@ -284,6 +380,8 @@
   min-width: 0;
   align-items: baseline;
   gap: calc(0.5rem * var(--iris-text-scale, 1));
+  /* One row: the unit the height cap of the window counts in. */
+  min-height: calc(1.55em + 2px);
   padding-block: 1px;
   text-align: left;
   color: inherit;
@@ -366,7 +464,8 @@
   opacity: 0.85;
 }
 
-/* Details of one line: plain monospace with its own scroll, still no pill. */
+/* Details of one line: plain monospace, still no pill. Inside the window they scroll with
+   the lines (see below); details of a failed line under a folded stream scroll by themselves. */
 .iris-activity-detail {
   margin: calc(0.125rem * var(--iris-text-scale, 1)) 0 calc(0.375rem * var(--iris-text-scale, 1)) calc(1.35rem * var(--iris-text-scale, 1));
 }
@@ -394,6 +493,12 @@
   font-size: calc(11px * var(--iris-text-scale, 1));
   line-height: 1.5;
   color: var(--text-muted);
+}
+
+/* No third scroller inside the window: expanded details use the window's own scroll. */
+.iris-activity-window .iris-activity-pre {
+  max-height: none;
+  overflow: visible;
 }
 
 .iris-activity-pre.iris-activity-reasoning {
@@ -504,5 +609,26 @@
 @media (prefers-reduced-motion: reduce) {
   .iris-zoom-indicator {
     animation-timing-function: step-end;
+  }
+}
+
+/* A session title that is still being written: a quiet placeholder that breathes. */
+.iris-title-naming {
+  animation: iris-title-naming 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes iris-title-naming {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-title-naming {
+    animation: none;
+    opacity: 0.7;
   }
 }

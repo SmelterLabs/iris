@@ -20,6 +20,7 @@
     labelModels,
     modelAccessibleName,
   } from '../modelDisplay';
+  import { REASONING_EFFORT_LEVELS, resolveReasoningEffort } from '../reasoningEffort';
   import { matchesShortcut } from '../shortcuts';
   import type { FavoriteModel, ModelOptionsResponse } from '../types';
   import LabIcon from './LabIcon.svelte';
@@ -41,6 +42,8 @@
     /** One line under the title saying whose models are listed. */
     sourceNote: string | null;
     showReasoning: boolean;
+    /** The level already chosen for what is being picked for; none reads as the default level. */
+    reasoningEffort: string | null;
     /** First row for "no specific model"; null when a model must be chosen. */
     defaultOption: PickerDefaultOption | null;
     currentModel: string | null;
@@ -69,6 +72,7 @@
     activeLabel,
     sourceNote,
     showReasoning,
+    reasoningEffort,
     defaultOption,
     currentModel,
     currentProvider,
@@ -84,16 +88,9 @@
     onSelect,
   }: Props = $props();
 
-  const EFFORT_LEVELS = [
-    { value: '', label: 'Default' },
-    { value: 'none', label: 'Off' },
-    { value: 'low', label: 'Low' },
-    { value: 'medium', label: 'Med' },
-    { value: 'high', label: 'High' },
-  ];
-
   let search = $state('');
-  let reasoningEffort = $state<string>('');
+  // Always one of the levels: the one already chosen, else the default level.
+  let effort = $state(untrack(() => resolveReasoningEffort(reasoningEffort)));
   let expanded = $state<Set<string>>(new Set());
   let panelEl = $state<HTMLDivElement | null>(null);
   let searchEl = $state<HTMLInputElement | null>(null);
@@ -125,11 +122,13 @@
     );
   }
 
-  // Every open starts from a clean slate: no search, all providers collapsed, search focused.
+  // Every open starts from a clean slate: no search, all providers collapsed, search focused,
+  // and the reasoning effort back on the level that is in effect.
   $effect(() => {
     if (!open) return;
     untrack(() => {
       search = '';
+      effort = resolveReasoningEffort(reasoningEffort);
       expanded = new Set();
       reposition();
     });
@@ -188,7 +187,7 @@
           ? {
               provider: providerSlug,
               model: modelId,
-              reasoningEffort: showReasoning ? reasoningEffort || undefined : undefined,
+              reasoningEffort: showReasoning ? effort : undefined,
             }
           : null,
       );
@@ -316,14 +315,15 @@
       {#if showReasoning}
         <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Reasoning effort">
           <span class="text-[10px] uppercase tracking-wider iris-dim">Reasoning:</span>
-          {#each EFFORT_LEVELS as lvl (lvl.value)}
+          {#each REASONING_EFFORT_LEVELS as lvl (lvl.value)}
             <button
               type="button"
-              aria-pressed={reasoningEffort === lvl.value}
-              class="px-2 py-0.5 text-[10px] {reasoningEffort === lvl.value
+              data-effort={lvl.value}
+              aria-pressed={effort === lvl.value}
+              class="px-2 py-0.5 text-[10px] {effort === lvl.value
                 ? 'iris-pill-active font-medium'
                 : 'iris-pill'}"
-              onclick={() => (reasoningEffort = lvl.value)}
+              onclick={() => (effort = lvl.value)}
             >
               {lvl.label}
             </button>
@@ -470,7 +470,8 @@
                   <LabIcon
                     icon={brand.icon}
                     label={brand.iconLabel}
-                    class="text-[11px] {group.connected ? 'iris-ink' : 'iris-muted'}"
+                    muted={!group.connected}
+                    class="text-[11px] iris-ink"
                   />
                   <span class="truncate text-[11px] font-semibold {group.connected ? 'iris-ink' : 'iris-muted'}">
                     {group.provider.name}

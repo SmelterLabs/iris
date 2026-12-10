@@ -3,7 +3,7 @@
   import LabIcon from './LabIcon.svelte';
 
   /**
-   * How every model is shown in Iris: the lab's logo, then the readable name. The raw id is
+   * How every model is shown in Iris: its logo in colour, then the readable name. The raw id is
    * the tooltip and is never visible text. Every place that displays a model renders this
    * component, so no surface formats a model id itself.
    *

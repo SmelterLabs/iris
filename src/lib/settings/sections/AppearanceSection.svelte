@@ -1,5 +1,6 @@
 <script lang="ts">
   import { CHAT_WIDTH_OPTIONS, chatWidthOption } from '../../chatWidth';
+  import { MENU_TRANSPARENCY_OPTIONS, menuTransparencyOption } from '../../menuGlass';
   import { detectPlatform, formatChord, shortcutKeys, type ShortcutId } from '../../shortcuts';
   import { TEXT_ZOOM_MAX, TEXT_ZOOM_MIN, formatTextZoom } from '../../textZoom';
   import { ACTIVITY_DETAIL_OPTIONS, activityDetailOption } from '../../transcript';
@@ -23,6 +24,12 @@
   const firstKey = (id: ShortcutId) => formatChord(shortcutKeys(id)[0], platform);
   const sizeKeys = `${firstKey('app.textSizeIncrease')}, ${firstKey('app.textSizeDecrease')} and ${firstKey('app.textSizeReset')}`;
   const activityChoices = ACTIVITY_DETAIL_OPTIONS.map((option) => ({
+    value: option.id,
+    label: option.label,
+    title: option.description,
+  }));
+
+  const menuTransparencyChoices = MENU_TRANSPARENCY_OPTIONS.map((option) => ({
     value: option.id,
     label: option.label,
     title: option.description,
@@ -89,6 +96,18 @@
     value={ui.density}
     choices={DENSITY_OPTIONS}
     onChange={(density) => onUiChange({ density })}
+  />
+</SettingRow>
+
+<SettingRow
+  label="Menu transparency"
+  description="{menuTransparencyOption(ui.menuTransparency).description} This covers popup menus, the model picker, the command list of the message box and dialogs. If the system is set to reduce transparency or increase contrast, they are always solid."
+>
+  <ChoiceGroup
+    label="Menu transparency"
+    value={ui.menuTransparency}
+    choices={menuTransparencyChoices}
+    onChange={(menuTransparency) => onUiChange({ menuTransparency })}
   />
 </SettingRow>
 

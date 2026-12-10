@@ -1,9 +1,22 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import {
+    canScrollBy,
+    hiddenErrorsLabel,
+    hiddenLines,
+    isAtActivityEnd,
+    nextFollowing,
+    scrollEdges,
+    wheelDeltaPx,
+    WHEEL_GESTURE_MS,
+    type LineBox,
+    type ScrollEdges,
+    type ScrollMetrics,
+  } from '../activityScroll';
+  import {
     ACTIVITY_LIVE_RENDER_LIMIT,
     ACTIVITY_RENDER_STEP,
-    ACTIVITY_WINDOW_HEIGHT_PX,
+    ACTIVITY_WINDOW_ROWS,
     activitySummary,
     foldedVisibleItems,
     isActivityOpen,
@@ -18,12 +31,15 @@
    * The activity of one stretch of a turn: tool calls, reasoning and status updates as
    * quiet gray lines, without a bubble.
    *
-   * - Running: lines are appended as they happen, up to `ACTIVITY_WINDOW_HEIGHT_PX`; from
-   *   there it is a rolling window that follows the newest line, with a live status line
-   *   underneath. Scrolling back inside the window pauses following until the user returns
-   *   to its end.
+   * - Open (running, or finished and listed): the lines grow up to `ACTIVITY_WINDOW_ROWS`
+   *   rows; from there the list is a window with its own scroll, so more lines no longer
+   *   move the transcript. The cap is the same for running, finished and reopened streams.
+   * - Running: the window follows its newest line, with a live status line underneath.
+   *   Scrolling back inside the window pauses following until the user returns to its end.
    * - Finished: one summary line. Clicking it lists the lines again. Failed lines stay
    *   visible while folded.
+   *
+   * The scroll rules themselves are in `activityScroll.ts`.
    */
   interface Props {
     block: ActivityBlock;
@@ -63,28 +79,151 @@
 
   let rootEl = $state<HTMLDivElement | null>(null);
   let windowEl = $state<HTMLDivElement | null>(null);
+  let linesEl = $state<HTMLDivElement | null>(null);
   /** The window keeps its newest line in view until the user scrolls back inside it. */
   let following = $state(true);
-  let faded = $state(false);
+  let edges = $state<ScrollEdges>({ scrollable: false, above: false, below: false });
+  /** Failed lines scrolled out of view, per side. */
+  let errorsAbove = $state(0);
+  let errorsBelow = $state(0);
+  let lastScrollTop = 0;
+  /** Time of the last wheel event that belongs to a gesture scrolling this window. */
+  let lastWheelInside = Number.NEGATIVE_INFINITY;
+
+  const windowLabel = $derived(
+    `Agent activity, ${block.items.length} ${block.items.length === 1 ? 'line' : 'lines'}`,
+  );
+
+  function metrics(el: HTMLElement): ScrollMetrics {
+    return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+  }
+
+  /** The one-line part of every failed line (not its expanded details). */
+  function errorLineEls(): HTMLElement[] {
+    if (!linesEl) return [];
+    return Array.from(
+      linesEl.querySelectorAll<HTMLElement>(':scope > [data-error="true"] > .iris-activity-line'),
+    );
+  }
+
+  function lineBoxes(els: HTMLElement[]): LineBox[] {
+    if (!windowEl) return [];
+    const top = windowEl.getBoundingClientRect().top;
+    return els.map((el) => {
+      const rect = el.getBoundingClientRect();
+      return { top: rect.top - top, height: rect.height };
+    });
+  }
+
+  /** Read where the window stands: whether it scrolls, the fades, hidden failed lines. */
+  function measure() {
+    if (!windowEl) return;
+    const m = metrics(windowEl);
+    const next = scrollEdges(m);
+    if (next.scrollable !== edges.scrollable || next.above !== edges.above || next.below !== edges.below) {
+      edges = next;
+    }
+    if (!next.scrollable) {
+      following = true;
+      errorsAbove = 0;
+      errorsBelow = 0;
+      return;
+    }
+    const hidden = hiddenLines(lineBoxes(errorLineEls()), m.clientHeight);
+    errorsAbove = hidden.above.length;
+    errorsBelow = hidden.below.length;
+  }
+
+  function pinToEnd() {
+    if (!windowEl) return;
+    windowEl.scrollTop = windowEl.scrollHeight;
+    lastScrollTop = windowEl.scrollTop;
+    measure();
+  }
 
   function handleWindowScroll() {
     if (!windowEl) return;
-    const gap = windowEl.scrollHeight - windowEl.scrollTop - windowEl.clientHeight;
-    following = gap < 16;
-    faded = windowEl.scrollTop > 2;
+    const m = metrics(windowEl);
+    following = nextFollowing(following, m, lastScrollTop);
+    lastScrollTop = m.scrollTop;
+    measure();
   }
 
-  // Follow the newest line of a running stream.
+  // Follow the newest line of a running stream; otherwise only re-read the position.
   $effect(() => {
     const _count = block.items.length;
     const _last = lastItemId;
-    if (!running || !open || !following) return;
+    const _shown = shownItems.length;
+    const follow = running && open && following;
     void tick().then(() => {
-      if (!windowEl) return;
-      windowEl.scrollTop = windowEl.scrollHeight;
-      faded = windowEl.scrollTop > 2;
+      if (follow) pinToEnd();
+      else measure();
     });
   });
+
+  // Height changes that are not new lines: expanded details, the text size, the chat width.
+  $effect(() => {
+    if (!windowEl || !linesEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (running && following) pinToEnd();
+      else measure();
+    });
+    observer.observe(windowEl);
+    observer.observe(linesEl);
+    return () => observer.disconnect();
+  });
+
+  /**
+   * The wheel scrolls the window while it can move in that direction. At either end a new
+   * wheel gesture scrolls the transcript by itself (the webview hands it on). A gesture
+   * that began inside the window stays attached to it, so its remaining events are passed
+   * to the transcript here; otherwise the pointer would sit on a list that no longer moves.
+   */
+  function handleWindowWheel(e: WheelEvent) {
+    if (!windowEl || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    if (canScrollBy(metrics(windowEl), e.deltaY)) {
+      lastWheelInside = e.timeStamp;
+      return;
+    }
+    if (e.timeStamp - lastWheelInside > WHEEL_GESTURE_MS) return;
+    const scroller = windowEl.closest<HTMLElement>('[data-transcript-scroll]');
+    if (!scroller) return;
+    lastWheelInside = e.timeStamp;
+    if (e.cancelable) e.preventDefault();
+    scroller.scrollTop += wheelDeltaPx(e.deltaY, e.deltaMode, scroller.clientHeight);
+  }
+
+  // Attached by hand: the handler may cancel the event, so it must not be passive. It
+  // exists only while the window scrolls.
+  $effect(() => {
+    const el = windowEl;
+    if (!el || !edges.scrollable) return;
+    el.addEventListener('wheel', handleWindowWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWindowWheel);
+  });
+
+  /** Bring the nearest failed line on that side into the middle of the window. */
+  function jumpToError(side: 'above' | 'below') {
+    if (!windowEl) return;
+    const els = errorLineEls();
+    const boxes = lineBoxes(els);
+    const hidden = hiddenLines(boxes, windowEl.clientHeight);
+    const index = side === 'above' ? hidden.above[hidden.above.length - 1] : hidden.below[0];
+    if (index === undefined) return;
+    const box = boxes[index];
+    windowEl.scrollTop += box.top - (windowEl.clientHeight - box.height) / 2;
+    lastScrollTop = windowEl.scrollTop;
+    if (!isAtActivityEnd(metrics(windowEl))) following = false;
+    measure();
+    if (els[index] instanceof HTMLButtonElement) els[index].focus({ preventScroll: true });
+  }
+
+  /** Opening the details of a line is reading: a running stream stops following. */
+  function toggleItem(id: string) {
+    if (running && !expandedItems[id]) following = false;
+    onToggleItem(id);
+  }
 
   // When the lines are folded or listed without the user asking (the turn ended), text
   // the user is reading further down must not move. If this block ends above the visible
@@ -139,37 +278,73 @@
   {/if}
 
   {#if open && block.items.length > 0}
-    <div
-      bind:this={windowEl}
-      class={running ? 'iris-activity-window' : 'iris-activity-list'}
-      style={running ? `max-height: ${ACTIVITY_WINDOW_HEIGHT_PX}px;` : undefined}
-      data-faded={running && faded}
-      onscroll={running ? handleWindowScroll : undefined}
-    >
-      {#if hiddenCount > 0 && running}
+    <div class="iris-activity-region">
+      <!-- A scroll window has to be reachable by keyboard; below the cap it is a plain group. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div
+        bind:this={windowEl}
+        class="iris-activity-window"
+        role="group"
+        aria-label={windowLabel}
+        tabindex={edges.scrollable ? 0 : undefined}
+        style="--iris-activity-rows: {ACTIVITY_WINDOW_ROWS};"
+        data-activity-window
+        data-scrollable={edges.scrollable}
+        data-fade-top={edges.above}
+        data-fade-bottom={edges.below}
+        data-following={running ? following : undefined}
+        data-zoom-scroll={running && following ? 'follow' : 'keep'}
+        onscroll={handleWindowScroll}
+      >
+        <div bind:this={linesEl} class="iris-activity-lines" data-zoom-anchors>
+          {#if hiddenCount > 0 && running}
+            <button
+              type="button"
+              class="iris-activity-line iris-activity-button iris-activity-more"
+              onclick={() => (extraLines += ACTIVITY_RENDER_STEP)}
+            >
+              Show {Math.min(hiddenCount, ACTIVITY_RENDER_STEP)} earlier lines ({hiddenCount} not shown)
+            </button>
+          {/if}
+          {#each shownItems as item (item.id)}
+            <ActivityLine
+              {item}
+              expanded={Boolean(expandedItems[item.id])}
+              active={running && item.id === lastItemId}
+              onToggle={() => toggleItem(item.id)}
+            />
+          {/each}
+          {#if hiddenCount > 0 && !running}
+            <button
+              type="button"
+              class="iris-activity-line iris-activity-button iris-activity-more"
+              onclick={() => (extraLines += ACTIVITY_RENDER_STEP)}
+            >
+              Show {Math.min(hiddenCount, ACTIVITY_RENDER_STEP)} more lines ({hiddenCount} not shown)
+            </button>
+          {/if}
+        </div>
+      </div>
+      {#if errorsAbove > 0}
         <button
           type="button"
-          class="iris-activity-line iris-activity-button iris-activity-more"
-          onclick={() => (extraLines += ACTIVITY_RENDER_STEP)}
+          class="iris-activity-jump"
+          data-activity-jump="above"
+          title="Scroll to the failed line"
+          onclick={() => jumpToError('above')}
         >
-          Show {Math.min(hiddenCount, ACTIVITY_RENDER_STEP)} earlier lines ({hiddenCount} not shown)
+          <span aria-hidden="true">↑</span> {hiddenErrorsLabel(errorsAbove, 'above')}
         </button>
       {/if}
-      {#each shownItems as item (item.id)}
-        <ActivityLine
-          {item}
-          expanded={Boolean(expandedItems[item.id])}
-          active={running && item.id === lastItemId}
-          onToggle={() => onToggleItem(item.id)}
-        />
-      {/each}
-      {#if hiddenCount > 0 && !running}
+      {#if errorsBelow > 0}
         <button
           type="button"
-          class="iris-activity-line iris-activity-button iris-activity-more"
-          onclick={() => (extraLines += ACTIVITY_RENDER_STEP)}
+          class="iris-activity-jump"
+          data-activity-jump="below"
+          title="Scroll to the failed line"
+          onclick={() => jumpToError('below')}
         >
-          Show {Math.min(hiddenCount, ACTIVITY_RENDER_STEP)} more lines ({hiddenCount} not shown)
+          <span aria-hidden="true">↓</span> {hiddenErrorsLabel(errorsBelow, 'below')}
         </button>
       {/if}
     </div>

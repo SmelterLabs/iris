@@ -4,14 +4,15 @@ import {
   agentsDoneAfterCleanup,
   buildPendingSummary,
   cleanupEmptySessions,
-  findReusablePendingSession,
   countMessagesInResponse,
   hasComposerContent,
+  isEmptyPendingSession,
   isSessionGoneError,
   leaveSession,
   newPendingSessionId,
   parseLocalSessionState,
   pendingRecordsToPersist,
+  rekeyComposerState,
   restorePendingSessions,
   selectLeftoverCandidates,
   sessionKeyOf,
@@ -19,6 +20,7 @@ import {
   type LeaveState,
   type PendingSession,
 } from './pendingSessions';
+import { resolveReasoningEffort } from './reasoningEffort';
 import type { AgentConfig, ChatAttachment, ProjectConfig, SessionSummary } from './types';
 
 const agents: AgentConfig[] = [
@@ -47,7 +49,15 @@ const attachment: ChatAttachment = {
   name: 'notes.txt',
   mimeType: 'text/plain',
   size: 5,
-  data: 'hello',
+  source: 'upload',
+  thumbnail: null,
+  localPath: '/workspace/demo-app/notes.txt',
+  hostPath: null,
+  isDir: false,
+  status: 'ready',
+  progress: null,
+  error: null,
+  uploadedFor: null,
 };
 
 function leaveState(over: Partial<LeaveState> = {}): LeaveState {
@@ -210,7 +220,8 @@ describe('leaving a session', () => {
   });
 });
 
-describe('asking for a new session again', () => {
+describe('an untouched new session', () => {
+  const key = sessionKeyOf(pending('a'));
   const state = (over: Partial<LeaveState> = {}): LeaveState => ({
     pending: [pending('a')],
     drafts: {},
@@ -218,59 +229,34 @@ describe('asking for a new session again', () => {
     sending: new Set(),
     ...over,
   });
-  const key = sessionKeyOf(pending('a'));
 
-  it('reuses the empty new session of the same agent and project', () => {
-    expect(
-      findReusablePendingSession(state(), { agentId: 'agent-alpha', cwd: '/workspace/demo-app' })?.id,
-    ).toBe('pending-a');
-    // The folder is compared the way projects are: case, slashes and a trailing slash aside.
-    expect(
-      findReusablePendingSession(state(), { agentId: 'agent-alpha', cwd: '/Workspace/Demo-App/' })?.id,
-    ).toBe('pending-a');
+  it('is a pending session with nothing typed, nothing attached and nothing on its way', () => {
+    expect(isEmptyPendingSession(state(), key)).toBe(true);
+    expect(isEmptyPendingSession(state({ drafts: { [key]: '   ' } }), key)).toBe(true);
+    expect(isEmptyPendingSession(state({ drafts: { [key]: 'half a thought' } }), key)).toBe(false);
+    expect(isEmptyPendingSession(state({ attachments: { [key]: [attachment] } }), key)).toBe(false);
+    expect(isEmptyPendingSession(state({ sending: new Set([key]) }), key)).toBe(false);
+    expect(isEmptyPendingSession(state(), 'agent-alpha:sess-1')).toBe(false);
+  });
+});
+
+describe('a new session that moves to another agent', () => {
+  it('takes its draft and attachments to its new key', () => {
+    const state = {
+      drafts: { 'agent-alpha:pending-a': 'half a thought', 'agent-alpha:sess-1': 'other' },
+      attachments: { 'agent-alpha:pending-a': [attachment] },
+    };
+    const next = rekeyComposerState(state, 'agent-alpha:pending-a', 'agent-beta:pending-a');
+    expect(next.drafts).toEqual({ 'agent-beta:pending-a': 'half a thought', 'agent-alpha:sess-1': 'other' });
+    expect(next.attachments).toEqual({ 'agent-beta:pending-a': [attachment] });
   });
 
-  it('does not reuse a session of another project or another agent', () => {
-    expect(
-      findReusablePendingSession(state(), { agentId: 'agent-alpha', cwd: '/workspace/docs-site' }),
-    ).toBeUndefined();
-    expect(
-      findReusablePendingSession(state(), { agentId: 'agent-beta', cwd: '/workspace/demo-app' }),
-    ).toBeUndefined();
-    expect(findReusablePendingSession(state(), { agentId: 'agent-alpha' })).toBeUndefined();
-  });
-
-  it('reuses a session without a project only for a request without a project', () => {
-    const bare = state({ pending: [pending('a', { request: {} })] });
-    expect(findReusablePendingSession(bare, { agentId: 'agent-alpha', cwd: null })?.id).toBe('pending-a');
-  });
-
-  it('starts a new one next to a session that holds a draft, attachments or a message on its way', () => {
-    const target = { agentId: 'agent-alpha', cwd: '/workspace/demo-app' };
-    expect(findReusablePendingSession(state({ drafts: { [key]: 'half a thought' } }), target)).toBeUndefined();
-    expect(findReusablePendingSession(state({ attachments: { [key]: [attachment] } }), target)).toBeUndefined();
-    expect(findReusablePendingSession(state({ sending: new Set([key]) }), target)).toBeUndefined();
-    expect(findReusablePendingSession(state({ drafts: { [key]: '   ' } }), target)?.id).toBe('pending-a');
-  });
-
-  it('never leaves more than one empty session however often it is asked for', () => {
-    let current = state({ pending: [] });
-    for (let i = 0; i < 5; i += 1) {
-      const target = { agentId: 'agent-alpha', cwd: '/workspace/demo-app' };
-      if (!findReusablePendingSession(current, target)) {
-        current = { ...current, pending: [pending(`n${i}`), ...current.pending] };
-      }
-    }
-    expect(current.pending).toHaveLength(1);
-  });
-
-  it('keeps a model or title chosen for the empty session it reuses', () => {
-    const chosen = state({
-      pending: [pending('a', { request: { cwd: '/workspace/demo-app', model: 'alpha-large', provider: 'provider-alpha' } })],
-    });
-    expect(
-      findReusablePendingSession(chosen, { agentId: 'agent-alpha', cwd: '/workspace/demo-app' })?.request.model,
-    ).toBe('alpha-large');
+  it('changes nothing when there is nothing to move', () => {
+    const state = { drafts: { 'agent-alpha:sess-1': 'other' }, attachments: {} };
+    const next = rekeyComposerState(state, 'agent-alpha:pending-a', 'agent-beta:pending-a');
+    expect(next.drafts).toBe(state.drafts);
+    expect(next.attachments).toBe(state.attachments);
+    expect(rekeyComposerState(state, 'agent-alpha:sess-1', 'agent-alpha:sess-1')).toBe(state);
   });
 });
 
@@ -320,8 +306,44 @@ describe('what survives a restart', () => {
     );
     const restored = restorePendingSessions(stored.pendingSessions, agents);
     expect(restored.pending).toEqual([a]);
+    expect(resolveReasoningEffort(restored.pending[0].reasoningEffort)).toBe('high');
     expect(stored.orphanedSessions).toEqual([{ agentId: 'agent-alpha', sessionId: 'sess-9' }]);
     expect(stored.leftoverCleanupAgents).toEqual(['agent-alpha']);
+  });
+
+  it('keeps how the folder and the model were decided', () => {
+    const a = pending('a', { folderAuto: true, modelChosen: true });
+    const b = pending('b', { folderAuto: false, pinned: true });
+    const stored = parseLocalSessionState(
+      JSON.parse(
+        JSON.stringify({
+          version: 1,
+          pendingSessions: pendingRecordsToPersist([a, b], { [sessionKeyOf(a)]: 'text' }),
+        }),
+      ),
+    );
+    const restored = restorePendingSessions(stored.pendingSessions, agents).pending;
+    expect(restored[0]).toMatchObject({ folderAuto: true, modelChosen: true });
+    expect(restored[1].folderAuto).toBeUndefined();
+    expect(restored[1].modelChosen).toBeUndefined();
+  });
+
+  it('treats the model of a record written before the flag existed as picked by hand', () => {
+    const record = (request: object, extra: object = {}) => ({
+      id: 'pending-a',
+      agentId: 'agent-alpha',
+      request,
+      createdAt: 1,
+      draft: 'text',
+      pinned: false,
+      ...extra,
+    });
+    const read = (raw: object) => parseLocalSessionState({ pendingSessions: [raw] }).pendingSessions[0];
+    expect(read(record({ model: 'alpha-small', provider: 'provider-alpha' })).modelChosen).toBe(true);
+    expect(read(record({})).modelChosen).toBeUndefined();
+    expect(
+      read(record({ model: 'alpha-small', provider: 'provider-alpha' }, { modelChosen: false })).modelChosen,
+    ).toBeUndefined();
   });
 
   it('reads damaged content as an empty state', () => {
@@ -331,8 +353,52 @@ describe('what survives a restart', () => {
         pendingSessions: [],
         orphanedSessions: [],
         leftoverCleanupAgents: [],
+        titleRecords: {},
+        sessionEfforts: {},
       });
     }
+  });
+
+  it('keeps the naming records of sessions whose name is not final', () => {
+    const stored = parseLocalSessionState({
+      version: 1,
+      titleRecords: {
+        'agent-alpha:sess-1': { kind: 'first', phase: 'provisional', title: 'Fix the login page', prompt: 'fix the login page' },
+        'not-a-key': { phase: 'provisional', title: 'Ignored' },
+      },
+    });
+    expect(Object.keys(stored.titleRecords ?? {})).toEqual(['agent-alpha:sess-1']);
+  });
+
+  it('reads a new session saved without a reasoning effort as medium, and keeps a saved level', () => {
+    const stored = parseLocalSessionState({
+      pendingSessions: [
+        { id: 'pending-a', agentId: 'agent-alpha', request: {}, createdAt: 1, draft: 'x', pinned: false },
+        { id: 'pending-b', agentId: 'agent-alpha', request: {}, createdAt: 2, draft: 'x', pinned: false, reasoningEffort: '' },
+        { id: 'pending-c', agentId: 'agent-alpha', request: {}, createdAt: 3, draft: 'x', pinned: false, reasoningEffort: 'low' },
+        { id: 'pending-d', agentId: 'agent-alpha', request: {}, createdAt: 4, draft: 'x', pinned: false, reasoningEffort: 'none' },
+        { id: 'pending-e', agentId: 'agent-alpha', request: {}, createdAt: 5, draft: 'x', pinned: false, reasoningEffort: 'default' },
+      ],
+    });
+    const { pending: restored } = restorePendingSessions(stored.pendingSessions, agents);
+    expect(restored.map((p) => resolveReasoningEffort(p.reasoningEffort))).toEqual([
+      'medium',
+      'medium',
+      'low',
+      'none',
+      'medium',
+    ]);
+    // Nothing is written for a session that never had a level picked.
+    expect('reasoningEffort' in stored.pendingSessions[0]).toBe(false);
+  });
+
+  it('keeps the reasoning effort chosen per gateway session and drops entries that name none', () => {
+    const stored = parseLocalSessionState({
+      sessionEfforts: { 'agent-alpha:sess-1': 'high', 'agent-alpha:sess-2': '', 'agent-beta:sess-3': 7 },
+    });
+    expect(stored.sessionEfforts).toEqual({ 'agent-alpha:sess-1': 'high' });
+    // A state file written before the field existed has none.
+    expect(parseLocalSessionState({ version: 1, pendingSessions: [] }).sessionEfforts).toEqual({});
   });
 
   it('drops malformed records and null request fields', () => {
@@ -381,6 +447,9 @@ describe('selectLeftoverCandidates', () => {
       remote('other-surface', { source: 'cli' }),
       remote('bot-room', { source: 'bot_room' }),
       remote('pending-x', { localOnly: true }),
+      // Named by the gateway or shown under its first message: it has content.
+      remote('named-by-gateway', { titleOrigin: 'gateway' }),
+      remote('named-by-preview', { titleOrigin: 'preview' }),
     ];
     expect(selectLeftoverCandidates(list, ctx)).toEqual([]);
   });
@@ -505,5 +574,38 @@ describe('cleanup helpers', () => {
       unresolved: [],
     });
     expect(done).toEqual(['agent-alpha', 'agent-beta']);
+  });
+});
+
+describe('attachments of a draft', () => {
+  const a = pending('pending-a');
+  const key = sessionKeyOf(a);
+
+  it('are stored with the draft, without upload state', () => {
+    const uploading: ChatAttachment = { ...attachment, kind: 'file', status: 'uploading', progress: 0.4 };
+    const records = pendingRecordsToPersist([a], {}, { [key]: [uploading] });
+    expect(records).toHaveLength(1);
+    expect(records[0].draft).toBe('');
+    expect(records[0].attachments).toEqual([{ ...uploading, status: 'ready', progress: null }]);
+  });
+
+  it('keep a new session that holds nothing else alive across a restart', () => {
+    const records = pendingRecordsToPersist([a], {}, { [key]: [attachment] });
+    const stored = parseLocalSessionState(JSON.parse(JSON.stringify({ version: 1, pendingSessions: records })));
+    const restored = restorePendingSessions(stored.pendingSessions, agents);
+    expect(restored.pending.map((p) => p.id)).toEqual([a.id]);
+    expect(restored.drafts).toEqual({});
+    expect(restored.attachments[key]).toEqual([attachment]);
+  });
+
+  it('are left out of the record when there are none, and damaged ones are dropped', () => {
+    const [record] = pendingRecordsToPersist([a], { [key]: 'text' });
+    expect('attachments' in record).toBe(false);
+
+    const stored = parseLocalSessionState({
+      version: 1,
+      pendingSessions: [{ ...record, attachments: [{ id: 'x' }, 'nonsense', { ...attachment, id: 'att-2' }] }],
+    });
+    expect(stored.pendingSessions[0].attachments?.map((c) => c.id)).toEqual(['att-2']);
   });
 });
