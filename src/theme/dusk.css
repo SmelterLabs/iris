@@ -135,16 +135,16 @@
    * contrast of every text colour against that worst case from these values, so a
    * change that breaks WCAG AA fails the tests. */
   --float-surface: #1e1c2e;
-  --float-alpha-glass: 88%;
-  --float-alpha-more-solid: 95%;
-  --float-backdrop-brightness: 0.45;
-  --float-backdrop-glass: blur(40px) saturate(1.8) brightness(var(--float-backdrop-brightness));
+  --float-alpha-glass: 85%;
+  --float-alpha-more-solid: 94%;
+  --float-backdrop-brightness: 0.36;
+  --float-backdrop-glass: blur(48px) saturate(2.0) brightness(var(--float-backdrop-brightness));
   --float-sheen-top: rgb(255 255 255 / 0.08);
-  --float-sheen: linear-gradient(180deg, var(--float-sheen-top), transparent 56%);
-  --float-border: rgb(255 255 255 / 0.16);
+  --float-sheen: linear-gradient(155deg, var(--float-sheen-top) 0%, transparent 48%);
+  --float-border: rgb(255 255 255 / 0.2);
   --float-border-contrast: rgb(255 255 255 / 0.55);
-  --float-highlight: rgb(255 255 255 / 0.24);
-  --float-text-dim: #aba8c2;
+  --float-highlight: rgb(255 255 255 / 0.34);
+  --float-text-dim: #b5b2cc;
   --float-shadow:
     0 1px 2px rgb(0 0 0 / 0.32),
     0 10px 22px -10px rgb(0 0 0 / 0.5),
