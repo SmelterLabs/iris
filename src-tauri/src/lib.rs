@@ -963,6 +963,7 @@ pub fn run() {
             account_pool::set_account_pool_priority,
             account_pool::reset_account_pool_cooldowns,
             account_pool::rename_account_pool_credential,
+            account_pool::reorder_account_pool_credentials,
             session_seen::get_session_seen,
             session_seen::save_session_seen,
             provider_auth::get_provider_auth,
