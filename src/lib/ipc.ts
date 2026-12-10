@@ -28,6 +28,9 @@ import type {
   SwitcherConfigIssue,
   SwitcherPreflight,
   SwitcherStatus,
+  TitleCapabilities,
+  TitleRequest,
+  TitleResult,
   UiPreferences,
 } from './types';
 
@@ -400,6 +403,22 @@ export async function getSessionMetrics(
   sessionId: string,
 ): Promise<SessionMetrics> {
   return invoke<SessionMetrics>('get_session_metrics', { agentId, sessionId });
+}
+
+/** What the agent's gateway can do about session names; rejects when it cannot be reached. */
+export async function getTitleCapabilities(agentId: string): Promise<TitleCapabilities> {
+  return invoke<TitleCapabilities>('get_title_capabilities', { agentId });
+}
+
+/**
+ * Ask the agent's gateway to name a conversation excerpt. A gateway problem is an `outcome`,
+ * not a rejection; nothing is written to any session.
+ */
+export async function generateSessionTitle(
+  agentId: string,
+  request: TitleRequest,
+): Promise<TitleResult> {
+  return invoke<TitleResult>('generate_session_title', { agentId, request });
 }
 
 /** Model catalog with every provider re-probed by the gateway; slower than `getModelOptions`. */

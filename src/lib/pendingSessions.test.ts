@@ -332,9 +332,21 @@ describe('what survives a restart', () => {
         pendingSessions: [],
         orphanedSessions: [],
         leftoverCleanupAgents: [],
+        titleRecords: {},
         sessionEfforts: {},
       });
     }
+  });
+
+  it('keeps the naming records of sessions whose name is not final', () => {
+    const stored = parseLocalSessionState({
+      version: 1,
+      titleRecords: {
+        'agent-alpha:sess-1': { kind: 'first', phase: 'provisional', title: 'Fix the login page', prompt: 'fix the login page' },
+        'not-a-key': { phase: 'provisional', title: 'Ignored' },
+      },
+    });
+    expect(Object.keys(stored.titleRecords ?? {})).toEqual(['agent-alpha:sess-1']);
   });
 
   it('reads a new session saved without a reasoning effort as medium, and keeps a saved level', () => {
@@ -414,6 +426,9 @@ describe('selectLeftoverCandidates', () => {
       remote('other-surface', { source: 'cli' }),
       remote('bot-room', { source: 'bot_room' }),
       remote('pending-x', { localOnly: true }),
+      // Named by the gateway or shown under its first message: it has content.
+      remote('named-by-gateway', { titleOrigin: 'gateway' }),
+      remote('named-by-preview', { titleOrigin: 'preview' }),
     ];
     expect(selectLeftoverCandidates(list, ctx)).toEqual([]);
   });
