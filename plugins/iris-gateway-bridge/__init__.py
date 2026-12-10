@@ -371,3 +371,11 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         session_metrics.install(getattr(api_server, "APIServerAdapter", None))
     except Exception as exc:
         logger.warning("iris-gateway-bridge: session metrics unavailable: %s", exc)
+    try:
+        # File uploads, project file search and the vision lookup for the Iris composer (see
+        # attachments.py).
+        from . import attachments
+
+        attachments.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: attachment routes unavailable: %s", exc)

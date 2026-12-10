@@ -2,10 +2,11 @@
   import { tick } from 'svelte';
   import ChatArea from '../lib/components/ChatArea.svelte';
   import ChatWorkspace from '../lib/components/ChatWorkspace.svelte';
+  import { CHAT_WIDTH_OPTIONS, type ChatWidthMode } from '../lib/chatWidth';
   import { isRunTerminal } from '../lib/runs';
   import {
     ACTIVITY_DETAIL_OPTIONS,
-    ACTIVITY_WINDOW_HEIGHT_PX,
+    ACTIVITY_WINDOW_ROWS,
     type ActivityDetailMode,
   } from '../lib/transcript';
   import type { ActiveRunState } from '../lib/types';
@@ -20,6 +21,9 @@
    */
   let mode = $state<ActivityDetailMode>('compact');
   let speed = $state(1);
+  /** The activity window is capped in rows of text, so check it at more than one size and width. */
+  let chatWidth = $state<ChatWidthMode>('comfortable');
+  let textSize = $state(100);
   let draft = $state('');
   let activeRun = $state<ActiveRunState | null>(null);
   let historyVersion = $state(0);
@@ -91,9 +95,25 @@
     if (transcript.querySelector('.iris-card .iris-card, .iris-card details')) {
       found.push('A bubble contains another box.');
     }
+    // Every open list, running or finished, is a window capped at a number of rows of the
+    // current text size; it scrolls only when its lines do not fit.
     transcript.querySelectorAll<HTMLElement>('.iris-activity-window').forEach((win) => {
-      if (win.getBoundingClientRect().height > ACTIVITY_WINDOW_HEIGHT_PX + 1) {
-        found.push('A running activity window is taller than its cap.');
+      const row = win.querySelector<HTMLElement>('.iris-activity-line')?.getBoundingClientRect().height ?? 0;
+      const overflows = win.scrollHeight - win.clientHeight > 1;
+      if (row > 0 && win.getBoundingClientRect().height > ACTIVITY_WINDOW_ROWS * row + 1) {
+        found.push('An activity window is taller than its cap.');
+      }
+      if (overflows !== (win.dataset.scrollable === 'true') || overflows !== (win.tabIndex === 0)) {
+        found.push('An activity window is marked as scrolling when it does not, or the other way round.');
+      }
+      if (win.querySelector('pre') && [...win.querySelectorAll('pre')].some((pre) => pre.scrollHeight - pre.clientHeight > 1)) {
+        found.push('Expanded details scroll by themselves inside an activity window.');
+      }
+    });
+    transcript.querySelectorAll<HTMLElement>('.iris-activity').forEach((stream) => {
+      const lines = stream.querySelectorAll('.iris-activity-item').length;
+      if (stream.dataset.open === 'true' && lines > 0 && !stream.querySelector('.iris-activity-window')) {
+        found.push('An open activity stream lists its lines outside a capped window.');
       }
     });
     const users = [...transcript.querySelectorAll<HTMLElement>('[data-block="user"]')].map((el) =>
@@ -150,6 +170,24 @@
       </select>
     </label>
 
+    <label class="flex items-center gap-1.5">
+      Chat width
+      <select class="iris-control px-1 py-0.5" bind:value={chatWidth} data-check-control="chat-width">
+        {#each CHAT_WIDTH_OPTIONS as option (option.id)}
+          <option value={option.id}>{option.label}</option>
+        {/each}
+      </select>
+    </label>
+
+    <label class="flex items-center gap-1.5">
+      Text size
+      <select class="iris-control px-1 py-0.5" bind:value={textSize} data-check-control="text-size">
+        {#each [70, 100, 130, 160, 200] as percent (percent)}
+          <option value={percent}>{percent}%</option>
+        {/each}
+      </select>
+    </label>
+
     <button type="button" class="iris-control px-2 py-0.5" onclick={reset}>Reset</button>
     <button type="button" class="iris-btn-primary px-2.5 py-0.5" onclick={runCheck}>Run check</button>
     {#if problems !== null}
@@ -163,7 +201,7 @@
   </header>
 
   <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
-    <ChatArea chatWidth="comfortable">
+    <ChatArea {chatWidth} {textSize}>
       <ChatWorkspace
         session={CHECK_SESSION}
         hostName="host-local"
@@ -183,7 +221,7 @@
         onSelectAgent={noop}
         onSelectFolder={noop}
         onDraftChange={(text) => (draft = text)}
-        onAttachmentsChange={noop}
+        onAttachmentsPatch={noop}
         onSend={async (text) => start('short', text)}
         onSteer={async (text) => player?.steer(text)}
         onStop={async () => player?.stop()}
