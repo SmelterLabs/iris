@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(feature = "desktop")]
 use tauri::AppHandle;
 
 #[cfg(windows)]
@@ -543,6 +544,7 @@ async fn check_main(
     })
 }
 
+#[cfg(feature = "desktop")]
 pub async fn apply_update(
     app: AppHandle,
     channel: UpdateChannel,
@@ -731,6 +733,7 @@ async fn download_installer(asset_url: &str, asset_name: &str) -> Result<PathBuf
     Ok(dest)
 }
 
+#[cfg(feature = "desktop")]
 fn launch_installer_and_exit(app: AppHandle, installer_path: PathBuf) -> Result<(), String> {
     #[cfg(windows)]
     {

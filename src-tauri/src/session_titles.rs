@@ -17,7 +17,7 @@ use crate::AppState;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::State;
+use crate::IrisState as State;
 
 const ROUTE: &str = "/api/iris/titles";
 /// What one request may carry; the plugin applies the same limits.
@@ -265,7 +265,7 @@ pub async fn request_title(
 
 /// What the agent's gateway can do about session names. An unreachable gateway is an error,
 /// which the frontend treats as "not known yet".
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_title_capabilities(
     state: State<'_, AppState>,
     agent_id: String,
@@ -277,7 +277,7 @@ pub async fn get_title_capabilities(
 }
 
 /// Ask the agent's gateway for a title. Never rejects for a gateway reason: see `outcome`.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn generate_session_title(
     state: State<'_, AppState>,
     agent_id: String,

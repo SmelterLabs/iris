@@ -15,7 +15,7 @@ use crate::AppState;
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::State;
+use crate::IrisState as State;
 
 const ROUTE_PREFIX: &str = "/api/iris/providers";
 const MAX_API_KEY_LEN: usize = 4096;
@@ -395,7 +395,7 @@ fn open_in_system_browser(url: &str) -> Result<(), String> {
 
 // --- Tauri commands ---
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_provider_auth(
     state: State<'_, AppState>,
     agent_id: String,
@@ -407,7 +407,7 @@ pub async fn get_provider_auth(
 }
 
 /// Model catalog with every provider re-probed by the gateway (slower than `get_model_options`).
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn refresh_model_options(
     state: State<'_, AppState>,
     agent_id: String,
@@ -420,7 +420,7 @@ pub async fn refresh_model_options(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn start_provider_login(
     state: State<'_, AppState>,
     agent_id: String,
@@ -430,7 +430,7 @@ pub async fn start_provider_login(
     start_login(&state.gateway, &cfg, &agent_id, &provider_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn poll_provider_login(
     state: State<'_, AppState>,
     agent_id: String,
@@ -441,7 +441,7 @@ pub async fn poll_provider_login(
     poll_login(&state.gateway, &cfg, &agent_id, &provider_id, &session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn cancel_provider_login(
     state: State<'_, AppState>,
     agent_id: String,
@@ -452,7 +452,7 @@ pub async fn cancel_provider_login(
     cancel_login(&state.gateway, &cfg, &agent_id, &provider_id, &session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn set_provider_api_key(
     state: State<'_, AppState>,
     agent_id: String,
@@ -463,7 +463,7 @@ pub async fn set_provider_api_key(
     send_api_key(&state.gateway, &cfg, &agent_id, &provider_id, &api_key).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn open_external_url(url: String) -> Result<(), String> {
     let safe = validate_external_url(&url)?;
     open_in_system_browser(&safe)

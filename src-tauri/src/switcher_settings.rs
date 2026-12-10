@@ -5,7 +5,7 @@ use crate::config::{load_or_init_config, save_config, AccountSwitcherConfig, Iri
 use crate::AppState;
 use serde::Serialize;
 use std::path::Path;
-use tauri::State;
+use crate::IrisState as State;
 
 /// File the switcher's own code must provide; its absence means the folder is the wrong one.
 const SWITCHER_MARKER_FILE: &str = "switch_core.py";
@@ -130,7 +130,7 @@ fn store(state: &AppState, next: Option<AccountSwitcherConfig>) -> Result<(), St
 
 // --- Tauri commands ---
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_account_switcher_config(
     state: State<'_, AppState>,
 ) -> Result<Option<AccountSwitcherConfig>, String> {
@@ -138,7 +138,7 @@ pub fn get_account_switcher_config(
 }
 
 /// Check a configuration without saving it.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn validate_account_switcher_config(
     state: State<'_, AppState>,
     config: AccountSwitcherConfig,
@@ -146,7 +146,7 @@ pub fn validate_account_switcher_config(
     Ok(validate(&config, &state.snapshot_config()?))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn save_account_switcher_config(
     state: State<'_, AppState>,
     config: AccountSwitcherConfig,
@@ -157,7 +157,7 @@ pub fn save_account_switcher_config(
     Ok(next)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn remove_account_switcher_config(state: State<'_, AppState>) -> Result<(), String> {
     store(&state, None)
 }

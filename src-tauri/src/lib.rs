@@ -21,6 +21,8 @@ pub mod session_titles;
 pub mod switcher;
 pub mod switcher_settings;
 pub mod updater;
+#[cfg(feature = "web")]
+pub mod web_server;
 pub mod workspace_settings;
 
 use config::{
@@ -36,7 +38,9 @@ use gateway::{
     SkillInfo, SseFrame,
 };
 use reqwest::Method;
+#[cfg(feature = "desktop")]
 use secrets::OsSecretStore;
+use secrets::FileSecretStore;
 use switcher::{SwitchAccepted, SwitchAccountsRequest, SwitcherPreflight, SwitcherStatus};
 use serde::Serialize;
 use serde_json::Value;
@@ -44,8 +48,57 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use tauri::{AppHandle, Emitter, State};
+#[cfg(feature = "desktop")]
+use tauri::{AppHandle, Emitter};
+use tokio::sync::broadcast;
 use tokio::task::AbortHandle;
+
+#[cfg(feature = "desktop")]
+pub use tauri::State as IrisState;
+
+#[cfg(not(feature = "desktop"))]
+pub struct IrisState<'a, T>(pub &'a T);
+
+#[cfg(not(feature = "desktop"))]
+impl<'a, T> std::ops::Deref for IrisState<'a, T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+use crate::IrisState as State;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebEvent {
+    pub event: String,
+    pub payload: Value,
+}
+
+#[derive(Clone)]
+pub struct EventEmitter {
+    web_tx: broadcast::Sender<WebEvent>,
+    #[cfg(feature = "desktop")]
+    app_handle: Arc<RwLock<Option<AppHandle>>>,
+}
+
+impl EventEmitter {
+    pub fn emit<T: Serialize>(&self, event: &str, payload: &T) {
+        if let Ok(value) = serde_json::to_value(payload) {
+            let _ = self.web_tx.send(WebEvent {
+                event: event.to_string(),
+                payload: value,
+            });
+        }
+        #[cfg(feature = "desktop")]
+        if let Ok(guard) = self.app_handle.read() {
+            if let Some(app) = guard.as_ref() {
+                let _ = app.emit(event, payload);
+            }
+        }
+    }
+}
 
 pub struct AppState {
     pub config_path: PathBuf,
@@ -53,9 +106,13 @@ pub struct AppState {
     pub gateway: Arc<GatewayClient>,
     pub deploy: Arc<DeployManager>,
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
+    pub web_events: broadcast::Sender<WebEvent>,
+    #[cfg(feature = "desktop")]
+    pub app_handle: Arc<RwLock<Option<AppHandle>>>,
 }
 
 impl AppState {
+    #[cfg(feature = "desktop")]
     fn load() -> Result<Self, String> {
         let config_path = default_config_path().map_err(|e| e.to_string())?;
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
@@ -66,13 +123,56 @@ impl AppState {
             session_cwds_path,
             session_models_path,
         ));
+        let (web_events, _) = broadcast::channel(256);
         Ok(Self {
             config_path,
             config: RwLock::new(cfg),
             gateway,
             deploy: Arc::new(DeployManager::default()),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
+            web_events,
+            app_handle: Arc::new(RwLock::new(None)),
         })
+    }
+
+    pub fn load_headless(config_path: Option<PathBuf>) -> Result<Self, String> {
+        let config_path = match config_path {
+            Some(path) => path,
+            None => default_config_path().map_err(|e| e.to_string())?,
+        };
+        let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
+        let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
+        let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
+        let secret_store: Arc<dyn secrets::SecretStore> =
+            Arc::new(FileSecretStore::beside_config(&config_path));
+        let gateway = Arc::new(GatewayClient::with_local_stores(
+            secret_store,
+            session_cwds_path,
+            session_models_path,
+        ));
+        let (web_events, _) = broadcast::channel(256);
+        Ok(Self {
+            config_path,
+            config: RwLock::new(cfg),
+            gateway,
+            deploy: Arc::new(DeployManager::default()),
+            active_streams: Arc::new(Mutex::new(HashMap::new())),
+            web_events,
+            #[cfg(feature = "desktop")]
+            app_handle: Arc::new(RwLock::new(None)),
+        })
+    }
+
+    pub fn event_emitter(&self) -> EventEmitter {
+        EventEmitter {
+            web_tx: self.web_events.clone(),
+            #[cfg(feature = "desktop")]
+            app_handle: Arc::clone(&self.app_handle),
+        }
+    }
+
+    pub fn emit_event<T: Serialize>(&self, event: &str, payload: &T) {
+        self.event_emitter().emit(event, payload);
     }
 
     fn active_stream_count(&self) -> u32 {
@@ -82,7 +182,7 @@ impl AppState {
             .unwrap_or(0)
     }
 
-    fn snapshot_config(&self) -> Result<IrisConfig, String> {
+    pub(crate) fn snapshot_config(&self) -> Result<IrisConfig, String> {
         self.config
             .read()
             .map(|c| c.clone())
@@ -116,7 +216,7 @@ pub struct RunStreamPayload {
     pub error: Option<String>,
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String> {
     let cfg = load_or_init_config(&state.config_path).map_err(|e| e.to_string())?;
     if let Ok(mut guard) = state.config.write() {
@@ -140,7 +240,7 @@ fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String>
     })
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn save_ui_preferences(
     state: State<'_, AppState>,
     ui: UiPreferences,
@@ -175,7 +275,7 @@ fn reveal_in_file_manager_command(config_path: &Path) -> (&'static str, Vec<OsSt
 }
 
 /// Open the folder that holds the Iris config file in the platform file manager.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn open_config_folder(state: State<'_, AppState>) -> Result<(), String> {
     let (program, args) = reveal_in_file_manager_command(&state.config_path);
     std::process::Command::new(program)
@@ -186,7 +286,7 @@ fn open_config_folder(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 /// Save only the new-session defaults, leaving every other setting as it is on record.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn save_new_session_defaults(
     state: State<'_, AppState>,
     defaults: NewSessionDefaults,
@@ -203,7 +303,7 @@ fn save_new_session_defaults(
 
 /// Save only the agent model settings (Settings → Agents), leaving every other setting as
 /// it is on record. Returns what was stored.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn save_agent_settings(
     state: State<'_, AppState>,
     settings: AgentSettings,
@@ -220,13 +320,13 @@ fn save_agent_settings(
 
 /// Read the local session state file (see `local_state.rs`). Never fails: a missing or
 /// damaged file is an empty state.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn load_local_session_state(state: State<'_, AppState>) -> Value {
     local_state::load_local_state(&local_state::local_state_path(&state.config_path))
 }
 
 /// Replace the local session state file. The path is derived from the config path in Rust.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn save_local_session_state(app_state: State<'_, AppState>, state: Value) -> Result<(), String> {
     local_state::save_local_state(
         &local_state::local_state_path(&app_state.config_path),
@@ -235,7 +335,7 @@ fn save_local_session_state(app_state: State<'_, AppState>, state: Value) -> Res
     .map_err(|e| format!("Could not save session state: {e}"))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn remove_project(
     state: State<'_, AppState>,
     project_id: String,
@@ -250,7 +350,7 @@ fn remove_project(
     Ok(updated)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn set_host_secret(
     state: State<'_, AppState>,
     host_id: String,
@@ -274,7 +374,7 @@ fn set_host_secret(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn delete_host_secret(state: State<'_, AppState>, host_id: String) -> Result<(), String> {
     let cfg = state.snapshot_config()?;
     let host = cfg
@@ -289,7 +389,7 @@ fn delete_host_secret(state: State<'_, AppState>, host_id: String) -> Result<(),
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn check_host_secret(state: State<'_, AppState>, host_id: String) -> Result<bool, String> {
     let cfg = state.snapshot_config()?;
     let host = cfg
@@ -304,13 +404,13 @@ fn check_host_secret(state: State<'_, AppState>, host_id: String) -> Result<bool
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_hosts_health(state: State<'_, AppState>) -> Result<Vec<HostHealthStatus>, String> {
     let cfg = state.snapshot_config()?;
     Ok(state.gateway.all_hosts_health(&cfg).await)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_all_sessions(
     state: State<'_, AppState>,
     query: Option<SessionListQuery>,
@@ -322,7 +422,7 @@ async fn list_all_sessions(
         .await)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_agent_sessions(
     state: State<'_, AppState>,
     agent_id: String,
@@ -336,7 +436,7 @@ async fn list_agent_sessions(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn create_session(
     state: State<'_, AppState>,
     agent_id: String,
@@ -350,7 +450,7 @@ async fn create_session(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_session(
     state: State<'_, AppState>,
     agent_id: String,
@@ -364,7 +464,7 @@ async fn get_session(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn patch_session(
     state: State<'_, AppState>,
     agent_id: String,
@@ -379,7 +479,7 @@ async fn patch_session(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn delete_session(
     state: State<'_, AppState>,
     agent_id: String,
@@ -393,7 +493,7 @@ async fn delete_session(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn fork_session(
     state: State<'_, AppState>,
     agent_id: String,
@@ -407,7 +507,7 @@ async fn fork_session(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_session_messages(
     state: State<'_, AppState>,
     agent_id: String,
@@ -423,7 +523,7 @@ async fn get_session_messages(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_skills(
     state: State<'_, AppState>,
     agent_id: String,
@@ -436,7 +536,7 @@ async fn list_skills(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_model_options(
     state: State<'_, AppState>,
     agent_id: String,
@@ -449,7 +549,7 @@ async fn get_model_options(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn set_session_model(
     state: State<'_, AppState>,
     agent_id: String,
@@ -464,7 +564,7 @@ async fn set_session_model(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn resolve_inline_media(
     state: State<'_, AppState>,
     agent_id: String,
@@ -482,7 +582,7 @@ async fn resolve_inline_media(
     .await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn open_local_media(
     state: State<'_, AppState>,
     agent_id: String,
@@ -492,13 +592,13 @@ fn open_local_media(
     inline_media::open_local_file(&cfg, &agent_id, &path)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_all_jobs(state: State<'_, AppState>) -> Result<AllJobsResponse, String> {
     let cfg = state.snapshot_config()?;
     Ok(state.gateway.list_all_jobs(&cfg).await)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn create_job(
     state: State<'_, AppState>,
     agent_id: String,
@@ -512,7 +612,7 @@ async fn create_job(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn patch_job(
     state: State<'_, AppState>,
     agent_id: String,
@@ -527,7 +627,7 @@ async fn patch_job(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn delete_job(
     state: State<'_, AppState>,
     agent_id: String,
@@ -541,7 +641,7 @@ async fn delete_job(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn pause_job(
     state: State<'_, AppState>,
     agent_id: String,
@@ -555,7 +655,7 @@ async fn pause_job(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn resume_job(
     state: State<'_, AppState>,
     agent_id: String,
@@ -569,7 +669,7 @@ async fn resume_job(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn run_job_now(
     state: State<'_, AppState>,
     agent_id: String,
@@ -583,7 +683,7 @@ async fn run_job_now(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn start_run(
     state: State<'_, AppState>,
     agent_id: String,
@@ -598,7 +698,7 @@ async fn start_run(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_run(
     state: State<'_, AppState>,
     agent_id: String,
@@ -612,7 +712,7 @@ async fn get_run(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn approve_run(
     state: State<'_, AppState>,
     agent_id: String,
@@ -627,7 +727,7 @@ async fn approve_run(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn steer_run(
     state: State<'_, AppState>,
     agent_id: String,
@@ -642,7 +742,7 @@ async fn steer_run(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn stop_run(
     state: State<'_, AppState>,
     agent_id: String,
@@ -656,9 +756,8 @@ async fn stop_run(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn subscribe_run_events(
-    app: AppHandle,
     state: State<'_, AppState>,
     agent_id: String,
     run_id: String,
@@ -674,15 +773,16 @@ async fn subscribe_run_events(
 
     let gateway = Arc::clone(&state.gateway);
     let streams_ref = Arc::clone(&state.active_streams);
+    let emitter = state.event_emitter();
     let key_for_cleanup = key.clone();
     let aid = agent_id.clone();
     let rid = run_id.clone();
     let handle = tokio::spawn(async move {
         let res = gateway
             .stream_run_events(&cfg, &aid, &rid, last_event_id.as_deref(), |frame| {
-                let _ = app.emit(
+                emitter.emit(
                     "iris://run-event",
-                    RunStreamPayload {
+                    &RunStreamPayload {
                         agent_id: aid.clone(),
                         run_id: rid.clone(),
                         kind: "frame".to_string(),
@@ -714,7 +814,7 @@ async fn subscribe_run_events(
                 error: Some(err.to_string()),
             },
         };
-        let _ = app.emit("iris://run-event", payload);
+        emitter.emit("iris://run-event", &payload);
     });
 
     if let Ok(mut streams) = state.active_streams.lock() {
@@ -723,7 +823,7 @@ async fn subscribe_run_events(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn unsubscribe_run_events(
     state: State<'_, AppState>,
     agent_id: String,
@@ -738,7 +838,7 @@ fn unsubscribe_run_events(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_account_switcher_status(state: State<'_, AppState>) -> Result<SwitcherStatus, String> {
     let cfg = state.snapshot_config()?;
     let sw = cfg.account_switcher.clone();
@@ -748,7 +848,7 @@ async fn get_account_switcher_status(state: State<'_, AppState>) -> Result<Switc
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn run_account_switcher_preflight(
     state: State<'_, AppState>,
 ) -> Result<SwitcherPreflight, String> {
@@ -760,7 +860,7 @@ async fn run_account_switcher_preflight(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn start_account_switch(
     state: State<'_, AppState>,
     request: SwitchAccountsRequest,
@@ -773,7 +873,7 @@ async fn start_account_switch(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_pending_approvals(
     state: State<'_, AppState>,
 ) -> Result<Vec<GatewayPendingApproval>, String> {
@@ -781,7 +881,7 @@ async fn list_pending_approvals(
     Ok(state.gateway.list_pending_approvals(&cfg).await)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn respond_pending_approval(
     state: State<'_, AppState>,
     agent_id: String,
@@ -795,20 +895,21 @@ async fn respond_pending_approval(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn take_pending_deep_link(
     pending: State<'_, deep_link::PendingDeepLink>,
 ) -> Option<deep_link::DeepLinkTarget> {
     pending.take()
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_deploy_status(state: State<'_, AppState>) -> Result<DeployStatus, String> {
     let cfg = state.snapshot_config()?;
     let active = state.active_stream_count();
     Ok(state.deploy.get_status(&cfg, &state.gateway, active).await)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 async fn reload_or_restart_app(
     app: AppHandle,
@@ -822,7 +923,7 @@ async fn reload_or_restart_app(
         .await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn restart_local_gateway(
     state: State<'_, AppState>,
 ) -> Result<DeployActionResult, String> {
@@ -833,13 +934,13 @@ async fn restart_local_gateway(
         .await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
     state.deploy.dismiss_error();
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn check_app_updates(
     state: State<'_, AppState>,
     channel: Option<String>,
@@ -852,6 +953,7 @@ async fn check_app_updates(
     updater::check_for_updates(resolved, &state.deploy, &cfg, &state.gateway, active).await
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 async fn apply_app_update(
     app: AppHandle,
@@ -866,6 +968,7 @@ async fn apply_app_update(
     updater::apply_update(app, resolved, &state.deploy, &cfg, &state.gateway, active).await
 }
 
+#[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // When relaunched by Rebuild & Restart, wait for the exiting instance to finish
@@ -904,8 +1007,16 @@ pub fn run() {
         }));
     }
 
+    let app_handle_slot = Arc::clone(&state.app_handle);
+
     builder
         .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            if let Ok(mut guard) = app_handle_slot.write() {
+                *guard = Some(app.handle().clone());
+            }
+            Ok(())
+        })
         .manage(state)
         .manage(pending_deep_link)
         .manage(attachment_state)

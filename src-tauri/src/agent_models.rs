@@ -20,7 +20,7 @@ use crate::AppState;
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::State;
+use crate::IrisState as State;
 
 const CHAIN_PATH: &str = "/api/iris/model/fallback";
 /// A hand-written host chain can be longer than the chain Iris writes; it is shown, not edited.
@@ -236,7 +236,7 @@ pub async fn fetch_model_events(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_agent_fallback_chain(
     state: State<'_, AppState>,
     agent_id: String,
@@ -247,7 +247,7 @@ pub async fn get_agent_fallback_chain(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn set_agent_fallback_chain(
     state: State<'_, AppState>,
     agent_id: String,
@@ -260,7 +260,7 @@ pub async fn set_agent_fallback_chain(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_session_model_events(
     state: State<'_, AppState>,
     agent_id: String,

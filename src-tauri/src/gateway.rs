@@ -2554,6 +2554,7 @@ mod tests {
 
     /// Read-only live integration smoke test against the user's configured `:8642` gateways.
     /// Run manually via: `cargo test --manifest-path src-tauri/Cargo.toml live_configured_gateways_readonly_smoke -- --ignored --nocapture`
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     #[ignore]
     async fn live_configured_gateways_readonly_smoke() {
@@ -2630,6 +2631,7 @@ mod tests {
     /// Live end-to-end `/v1/runs` streaming smoke test using a temporary session that is deleted
     /// immediately after the turn completes.
     /// Run manually via: `cargo test --manifest-path src-tauri/Cargo.toml live_run_stream_roundtrip -- --ignored --nocapture`
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     #[ignore]
     async fn live_run_stream_roundtrip() {

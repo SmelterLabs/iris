@@ -10,6 +10,7 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/32x32.png");
     println!("cargo:rerun-if-changed=icons/128x128.png");
     stamp_build_metadata();
+    #[cfg(feature = "desktop")]
     tauri_build::build();
 }
 
