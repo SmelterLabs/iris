@@ -78,7 +78,7 @@
   let agentFolderVerdict = $state<FolderVerdict | null>(null);
   let suggestedProfiles = $state<Record<string, string[]>>({});
 
-  let projectForm = $state<ProjectForm>({ name: '', path: '' });
+  let projectForm = $state<ProjectForm>({ name: '', path: '', defaultAgentId: '' });
   let projectRemoveChoice = $state<'clear' | 'reassign'>('clear');
   let projectReassignTo = $state('');
   /** Host the project folder is looked for on. It is not saved: a project is only a folder path. */
@@ -230,7 +230,7 @@
   function openAddProject() {
     errors = {};
     formError = null;
-    projectForm = { name: '', path: '' };
+    projectForm = { name: '', path: '', defaultAgentId: '' };
     projectHostId = defaultFolderHostId(hosts, null);
     projectFolderBaseline = null;
     projectVerdict = null;
@@ -241,7 +241,11 @@
   function openEditProject(project: ProjectConfig) {
     errors = {};
     formError = null;
-    projectForm = { name: project.name, path: project.path };
+    projectForm = {
+      name: project.name,
+      path: project.path,
+      defaultAgentId: project.defaultAgentId ?? '',
+    };
     // Nothing records which host a project folder is on. An agent that starts there says so.
     projectHostId = defaultFolderHostId(hosts, agentsUsingProject(agents, project)[0]?.hostId ?? null);
     projectFolderBaseline = project.path;
@@ -519,6 +523,32 @@
           onJump={(project) => void jumpToProject(project)}
         />
       </WorkspaceField>
+      <WorkspaceField
+        label="Default agent"
+        forId="{idPrefix}-agent"
+        error={errors.defaultAgentId}
+        hint="New sessions in this project start on this agent. Automatic uses the agent whose default project this is, then the agent last used here, then the default agent for new sessions."
+      >
+        <select
+          id="{idPrefix}-agent"
+          class="iris-input w-full px-2.5 py-1.5 text-xs"
+          aria-invalid={errors.defaultAgentId ? 'true' : undefined}
+          bind:value={projectForm.defaultAgentId}
+          onchange={() => clearError('defaultAgentId')}
+        >
+          <option value="">Automatic</option>
+          {#each hosts as host (host.id)}
+            {@const hostAgents = agents.filter((a) => a.hostId === host.id)}
+            {#if hostAgents.length > 0}
+              <optgroup label={host.name}>
+                {#each hostAgents as agent (agent.id)}
+                  <option value={agent.id}>{agent.name}</option>
+                {/each}
+              </optgroup>
+            {/if}
+          {/each}
+        </select>
+      </WorkspaceField>
     </div>
   </div>
 {/snippet}
@@ -726,6 +756,7 @@
     {@const editing = mode.kind === 'edit-project' && mode.id === project.id}
     {@const removing = mode.kind === 'remove-project' && mode.id === project.id}
     {@const dependents = agentsUsingProject(agents, project)}
+    {@const defaultAgent = agents.find((a) => a.id === project.defaultAgentId) ?? null}
     <div id="settings-project-{project.id}" class="iris-card px-4 py-3.5">
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div class="min-w-0 flex-1">
@@ -735,6 +766,9 @@
             <div class="mt-1 text-[11px] iris-dim">
               Default project of {dependents.map((a) => a.name).join(', ')}
             </div>
+          {/if}
+          {#if defaultAgent}
+            <div class="mt-1 text-[11px] iris-dim">New sessions start on {defaultAgent.name}</div>
           {/if}
         </div>
         {@render rowButtons(

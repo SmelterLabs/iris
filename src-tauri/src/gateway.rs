@@ -2107,6 +2107,7 @@ mod tests {
                 id: "demo-app".to_string(),
                 name: "Demo App".to_string(),
                 path: "/workspace/demo-app".to_string(),
+                default_agent_id: None,
             }],
             ui: Default::default(),
             account_switcher: None,

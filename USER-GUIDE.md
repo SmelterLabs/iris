@@ -74,7 +74,7 @@ Every change applies at once and is saved to your config file. There is no Save 
 **Settings → Agents & projects** manages the agents Iris shows and the project folders sessions are grouped under.
 
 - **Agents:** an agent is one Hermes profile on one host. Set its name, color (one of the theme colors, or **Custom** for any color), host, optional profile (leave empty for the host's main profile), and optional default project. For a gateway on this computer, Iris suggests the profiles it finds in the Hermes home; for any host you can type the profile name. Two agents cannot use the same host and profile. Removing an agent only removes it from Iris: its sessions stay on the gateway and return if you add the agent again.
-- **Projects:** a project is a name for a folder. Choose the folder with **Choose folder** (see [Adding a Project](#adding-a-project)); the name is filled in from the folder's own name and can be changed. Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
+- **Projects:** a project is a name for a folder. Choose the folder with **Choose folder** (see [Adding a Project](#adding-a-project)); the name is filled in from the folder's own name and can be changed. **Default agent** is the agent new sessions in this project start on; leave it on **Automatic** to let Iris work it out (see [Starting a New Session](#starting-a-new-session)). Renaming a project keeps its place in a custom sidebar order, and changing its folder updates agents that had it as their default project. Removing an agent sets the projects that named it back to **Automatic**. When you remove a project that is an agent's default project, choose whether those agents get no default or another project instead.
 
 ### Adding a Project
 
@@ -114,7 +114,12 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 
 **+ New** at the top of the sidebar and `Ctrl+N` open a blank chat at once, with the cursor in the composer. There is no dialog to fill in first: type and send.
 
-- **What it starts with:** the agent, project folder and model from **Settings → New session defaults**. Without saved defaults it starts on the agent of the session you have open (otherwise the first agent), in that session's project folder when it stays on the same agent, otherwise in the agent's default folder. If none of these gives a folder, the session starts with **No folder**.
+- **What it starts with:**
+  - **Project:** the project whose **+** you clicked. With **+ New** or `Ctrl+N`, the project of the session you have open (a session in a subfolder of a project counts as that project); with nothing open, including while you are in Crons or Settings, the **Default project** from **Settings → New session defaults**. Otherwise the agent's default folder, or **No folder**.
+  - **Agent, for a project:** the first of these that names an agent: the project's **Default agent** (**Settings → Agents & projects**, in the project's form); the agent whose default project is this project (skipped when several agents share it); the agent of the most recent session in the project; the **Default agent** under **Settings → New session defaults** (or the first agent on the **Default host**). An agent chip selected in the sidebar never changes which agent a project uses.
+  - **Agent, without a project:** the agent chip selected in the sidebar, else the saved default agent. `/new` in a chat keeps that chat's agent and project.
+  - **If nothing names an agent,** the session opens on the agent of the session you have open, otherwise the first agent, and you pick the right one beside the composer.
+- **No pile of empty sessions:** asking for a new session while you are in one for the same project that you have not typed in simply puts the cursor back in it, keeping the agent, folder and model you chose for it.
 - **From a project or agent group:** the **+** on a project group, an agent group, or `/new` inside a chat opens the same blank chat with that project or agent already filled in.
 - **Agent, folder and model sit in one row under the composer**, next to the **+** (Attach) button. Each is a button showing the current choice; click it (or press `Tab` from the composer, then `Enter`) to change it.
   - **Agent:** lists every agent under its host. Choosing another agent moves the session there. A folder you did not choose yourself follows the new agent's default folder; a folder you chose stays.
@@ -130,8 +135,8 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 **Settings → New session defaults** chooses what a new session starts with when you press `Ctrl+N` or click **+ New**. Changes are saved as you make them.
 
 - **Default host:** new sessions start on this host. If you do not also pick a default agent, the first agent on that host is used.
-- **Default agent:** the agent new sessions start on. Choosing a host narrows this list to that host's agents.
-- **Default project:** the project folder new sessions start in. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
+- **Default agent:** the agent of a session that is not started from a project, and of a project for which Iris finds no agent of its own. Choosing a host narrows this list to that host's agents.
+- **Default project:** the project folder new sessions start in. It applies when the session is not started from a project and no session with a project is open. **Automatic** uses the agent's `defaultProject`.
 - **Default model:** this setting has moved to **Settings → Agents**, where it can be set for all agents and for each agent (see **Agents: Default Model and Fallback Models** below). A default model you had saved here is carried over as the default for all agents.
 
 - **Auto-name sessions:** on by default. Iris gives each new session a short name written by a model from your first message (see [Session Names](#session-names)). When it is off, a session shows the start of its first message until you rename it or the gateway names it.

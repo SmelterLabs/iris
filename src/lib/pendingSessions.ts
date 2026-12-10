@@ -140,6 +140,13 @@ export function shouldDiscardOnLeave(state: LeaveState, key: string): boolean {
   return !hasComposerContent(state.drafts[key], state.attachments[key]);
 }
 
+/** A new session nothing was typed into or attached to, with no first message on its way. */
+export function isEmptyPendingSession(state: LeaveState, key: string): boolean {
+  if (!state.pending.some((p) => sessionKeyOf(p) === key)) return false;
+  if (state.sending.has(key)) return false;
+  return !hasComposerContent(state.drafts[key], state.attachments[key]);
+}
+
 function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   if (!(key in record)) return record;
   const next = { ...record };

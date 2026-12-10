@@ -6,6 +6,7 @@ import {
   cleanupEmptySessions,
   countMessagesInResponse,
   hasComposerContent,
+  isEmptyPendingSession,
   isSessionGoneError,
   leaveSession,
   newPendingSessionId,
@@ -216,6 +217,26 @@ describe('leaving a session', () => {
   it('does nothing when no session was in view', () => {
     const state = leaveState({ pending: [pending('a')] });
     expect(leaveSession(state, null)).toEqual({ state, discarded: false });
+  });
+});
+
+describe('an untouched new session', () => {
+  const key = sessionKeyOf(pending('a'));
+  const state = (over: Partial<LeaveState> = {}): LeaveState => ({
+    pending: [pending('a')],
+    drafts: {},
+    attachments: {},
+    sending: new Set(),
+    ...over,
+  });
+
+  it('is a pending session with nothing typed, nothing attached and nothing on its way', () => {
+    expect(isEmptyPendingSession(state(), key)).toBe(true);
+    expect(isEmptyPendingSession(state({ drafts: { [key]: '   ' } }), key)).toBe(true);
+    expect(isEmptyPendingSession(state({ drafts: { [key]: 'half a thought' } }), key)).toBe(false);
+    expect(isEmptyPendingSession(state({ attachments: { [key]: [attachment] } }), key)).toBe(false);
+    expect(isEmptyPendingSession(state({ sending: new Set([key]) }), key)).toBe(false);
+    expect(isEmptyPendingSession(state(), 'agent-alpha:sess-1')).toBe(false);
   });
 });
 

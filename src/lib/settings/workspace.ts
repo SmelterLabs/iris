@@ -49,6 +49,8 @@ export interface AgentInput {
 export interface ProjectInput {
   name: string;
   path: string;
+  /** The agent new sessions in this project start on; null leaves the choice to Iris. */
+  defaultAgentId?: string | null;
 }
 
 export type ConnectionOutcome =
@@ -477,6 +479,8 @@ export function projectIdForPath(
 export interface ProjectForm {
   name: string;
   path: string;
+  /** `agents[].id`, or empty for the automatic choice. */
+  defaultAgentId?: string;
 }
 
 function folderBasename(path: string): string {
@@ -515,7 +519,11 @@ export function validateProjectForm(
 }
 
 export function toProjectInput(form: ProjectForm): ProjectInput {
-  return { name: form.name.trim(), path: form.path.trim() };
+  return {
+    name: form.name.trim(),
+    path: form.path.trim(),
+    defaultAgentId: form.defaultAgentId?.trim() || null,
+  };
 }
 
 /** Agents whose default project is exactly this project's folder. */

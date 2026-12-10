@@ -37,6 +37,8 @@ export interface ProjectConfig {
   id: string;
   name: string;
   path: string;
+  /** The agent a new session in this project starts on; unset means automatic (`quickSession.ts`). */
+  defaultAgentId?: string | null;
 }
 
 /** A starred model in the model picker, identified by provider slug plus model id. */
