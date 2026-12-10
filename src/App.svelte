@@ -4,6 +4,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
+  import HostFilterStrip from './lib/components/HostFilterStrip.svelte';
   import ChatArea from './lib/components/ChatArea.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
   import ConfirmDialogHost from './lib/components/ConfirmDialogHost.svelte';
@@ -60,6 +61,7 @@
     isRunTerminal,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
+  import { parseHostFilter } from './lib/hostFilter';
   import { parseActivityDetail } from './lib/transcript';
   import {
     DEFAULT_MENU_TRANSPARENCY,
@@ -249,6 +251,7 @@
   let loadingSessions = $state(false);
 
   let selectedSessionKey = $state<string | null>(null);
+  /** The host whose agents and sessions are shown; null is All hosts. Saved with the `ui` preferences. */
   let hostFilter = $state<string | null>(null);
   /** The new session that was just opened; the chat puts the cursor in its composer once. */
   let composerFocusKey = $state<string | null>(null);
@@ -324,7 +327,15 @@
       statusBarVisible,
       menuTransparency,
       updateChannel,
+      hostFilter,
     };
+  }
+
+  /** Select a host, or All hosts with null, and remember the choice. */
+  function setHostFilter(next: string | null) {
+    if (next === hostFilter) return;
+    hostFilter = next;
+    if (bootstrap) void persistUiQuietly();
   }
 
   /** How long the size note stays up; matches the `iris-zoom-indicator` animation. */
@@ -1860,7 +1871,7 @@
     agentSettings = parseAgentSettings(config.agentSettings);
 
     const agentIds = new Set(config.agents.map((a) => a.id));
-    if (hostFilter && !config.hosts.some((h) => h.id === hostFilter)) hostFilter = null;
+    setHostFilter(parseHostFilter(hostFilter, config.hosts));
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
     titleCapsByAgent = {};
@@ -1904,6 +1915,7 @@
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       updateChannel = parseUpdateChannel(data.config.ui.updateChannel);
+      hostFilter = parseHostFilter(data.config.ui.hostFilter, data.config.hosts);
       void refreshAppUpdateCheck(updateChannel);
       if (updateCheckTimer) clearInterval(updateCheckTimer);
       updateCheckTimer = setInterval(() => {
@@ -2756,7 +2768,7 @@
       setSettingsOpen(false);
       activeView = 'sessions';
       selectedSessionKey = sessionKey(found);
-      hostFilter = null;
+      setHostFilter(null);
     }
   }
 
@@ -2774,12 +2786,6 @@
       selectedSessionKey = firstExternalKey;
       activeView = 'sessions';
     }
-  }
-
-  function hostDotClass(h: HostHealthStatus): string {
-    if (!h.online) return 'iris-dot-err';
-    if (h.status === 'ok') return 'iris-dot-ok';
-    return 'iris-dot-warn';
   }
 </script>
 
@@ -2865,31 +2871,15 @@
       {/if}
     </div>
 
-    <!-- Live Host Health Strip -->
-    <div class="flex min-w-0 items-center gap-1.5 overflow-x-auto text-[11px]">
-      {#each hostHealth as h (h.hostId)}
-        <button
-          class="inline-flex shrink-0 items-center gap-1.5 px-2 py-0.5 sm:px-2.5 {hostFilter === h.hostId
-            ? 'iris-pill-active'
-            : 'iris-pill'}"
-          onclick={() => (hostFilter = hostFilter === h.hostId ? null : h.hostId)}
-          title="{h.name} ({h.baseUrl}) — {h.status}{h.version ? ` v${h.version}` : ''}{h.error ? ` · ${h.error}` : ''}"
-        >
-          <span class="h-1.5 w-1.5 rounded-full {hostDotClass(h)}"></span>
-          <span>{h.name}</span>
-          {#if h.online}
-            <span class="hidden font-mono text-[10px] iris-dim md:inline">{h.latencyMs}ms</span>
-          {:else}
-            <span class="text-[10px]" style="color: var(--err-ink);">offline</span>
-          {/if}
-        </button>
-      {/each}
-
-      {#if hostHealth.length === 0 && bootstrap}
-        <span class="iris-pill px-2.5 py-0.5 iris-dim">
-          Hosts: {bootstrap.config.hosts.length}
-        </span>
-      {/if}
+    <!-- Live Host Health Strip. The host pills scroll inside their own slot when the window
+         is narrow; All, Accounts and Settings keep their place. -->
+    <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5 text-[11px]">
+      <HostFilterStrip
+        hosts={hostHealth}
+        {hostFilter}
+        configuredCount={bootstrap ? bootstrap.config.hosts.length : null}
+        onHostFilterChange={setHostFilter}
+      />
 
       <AccountSwitcherPill
         agentId={selectedSession?.agentId ?? null}
@@ -2898,7 +2888,7 @@
 
       <button
         type="button"
-        class="inline-flex h-6 w-6 items-center justify-center {settingsOpen
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center {settingsOpen
           ? 'iris-pill-active'
           : 'iris-pill'}"
         disabled={!bootstrap}
@@ -2986,7 +2976,7 @@
         revealProject={projectReveal}
         folderDropHover={folderDropZone === 'projects'}
         onRefresh={refreshAll}
-        onHostFilterChange={(id) => (hostFilter = id)}
+        onHostFilterChange={setHostFilter}
         onDialsChange={handleDialsChange}
         onProjectOrderChange={handleProjectOrderChange}
         onPinToggle={handlePinToggle}
