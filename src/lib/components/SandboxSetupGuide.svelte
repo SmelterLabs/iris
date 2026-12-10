@@ -14,7 +14,7 @@
 
   /**
    * The guided setup of a browser sandbox, in three steps: why, a starting point, and the
-   * connection test before saving. Shown by the Browser tab while no sandbox is configured
+   * connection test before saving. Shown by the Sandbox tab while no sandbox is configured
    * and by Settings → Sandboxes when one is added.
    */
   interface Props {

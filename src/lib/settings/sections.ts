@@ -63,7 +63,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'sandboxes',
     label: 'Sandboxes',
-    summary: 'Your own remote browsers, shown in the Browser tab of the workspace rail.',
+    summary: 'Your own remote browsers, shown in the Sandbox tab of the workspace rail.',
     // Reads and writes through its own commands; the shared section props are unused.
     component: SandboxesSection as unknown as Component<SettingsSectionProps>,
   },

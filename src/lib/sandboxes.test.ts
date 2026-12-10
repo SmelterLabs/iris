@@ -228,7 +228,7 @@ describe('connection test results', () => {
   });
 });
 
-describe('what the Browser tab shows', () => {
+describe('what the Sandbox tab shows', () => {
   it('shows the selected sandbox, else the first, else nothing', () => {
     expect(pickSandbox([MAIN, LOCAL], 'sandbox-local')).toBe(LOCAL);
     expect(pickSandbox([MAIN, LOCAL], 'removed')).toBe(MAIN);

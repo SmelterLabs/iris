@@ -143,7 +143,7 @@ export interface AccountSwitcherConfig {
 /** Where a browser sandbox is shown: inside the right rail, or in a window of its own. */
 export type SandboxDisplayMode = 'embedded' | 'window';
 
-/** A remote browser the user runs themselves, shown in the Browser tab of the right rail. */
+/** A remote browser the user runs themselves, shown in the Sandbox tab of the right rail. */
 export interface SandboxConfig {
   id: string;
   name: string;
