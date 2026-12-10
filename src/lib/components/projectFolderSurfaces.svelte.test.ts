@@ -73,6 +73,7 @@ interface DialogProps {
   projects: ProjectConfig[];
   preferredHostId: string | null;
   dropped: { path: string; seq: number } | null;
+  duplicateHint?: ((project: ProjectConfig) => string | null) | null;
   onClose: ReturnType<typeof vi.fn>;
   onAdded: ReturnType<typeof vi.fn>;
   onJump: ReturnType<typeof vi.fn>;
@@ -207,11 +208,17 @@ describe('new project dialog on this computer', () => {
     expect(nameInput().value).toBe('My Project');
   });
 
-  it('offers to go to the project when the folder already is one', async () => {
-    const props = openDialog();
+  it('offers to go to the project when the folder already is one without a redundant name error', async () => {
+    const props = openDialog({
+      duplicateHint: (project) =>
+        project.id === 'demo-app' ? 'Hidden by the Alpha filter.' : null,
+    });
     await choose('/workspace/Demo-App');
 
     expect(text()).toContain('This folder is already the project "Demo App".');
+    expect(text()).toContain('Hidden by the Alpha filter.');
+    // The auto-filled name matches the duplicate project itself; do not stack a red name error.
+    expect(text()).not.toContain('Another project already uses this name.');
     expect(button('Add project').disabled).toBe(true);
     expect(ipc.inspectFolder).not.toHaveBeenCalled();
 

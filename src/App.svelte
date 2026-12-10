@@ -176,7 +176,11 @@
     type SessionMetricsView,
   } from './lib/statusBar';
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
-  import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
+  import {
+    isWritableApiSession,
+    parseProjectOrderMode,
+    resolveProjectPathForSession,
+  } from './lib/sessions';
   import {
     forgetSeenMarker,
     isSessionUnread,
@@ -238,6 +242,7 @@
     RunStreamPayload,
     RunUsage,
     SeenMarkers,
+    ProjectOrderMode,
     SessionDensity,
     SessionRef,
     SessionSummary,
@@ -267,6 +272,8 @@
   let selectedSessionKey = $state<string | null>(null);
   /** The host whose agents and sessions are shown; null is All hosts. Saved with the `ui` preferences. */
   let hostFilter = $state<string | null>(null);
+  /** The agent chip currently active in the sidebar; null is All agents. */
+  let sidebarAgentFilter = $state<string | null>(null);
   /** The new session that was just opened; the chat puts the cursor in its composer once. */
   let composerFocusKey = $state<string | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
@@ -276,6 +283,7 @@
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
+  let projectOrderMode = $state<ProjectOrderMode>('recent');
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
   let activityDetail = $state<ActivityDetailMode>('compact');
@@ -335,6 +343,7 @@
       orderDirection,
       density,
       projectOrder,
+      projectOrderMode,
       favoriteModels,
       chatWidth,
       activityDetail,
@@ -1936,6 +1945,7 @@
       orderDirection = data.config.ui.orderDirection;
       density = data.config.ui.density;
       projectOrder = data.config.ui.projectOrder ?? [];
+      projectOrderMode = parseProjectOrderMode(data.config.ui.projectOrderMode, projectOrder);
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
       activityDetail = parseActivityDetail(data.config.ui.activityDetail);
@@ -2069,6 +2079,7 @@
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
     if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
+    if (patch.projectOrderMode !== undefined) projectOrderMode = patch.projectOrderMode;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
@@ -2111,8 +2122,9 @@
     await persistUiQuietly();
   }
 
-  async function handleProjectOrderChange(next: string[]) {
+  async function handleProjectOrderChange(next: string[], mode?: ProjectOrderMode) {
     projectOrder = next;
+    if (mode) projectOrderMode = mode;
     await persistUiQuietly();
   }
 
@@ -2429,6 +2441,23 @@
   function closeAddProject() {
     showAddProject = false;
     droppedFolder = null;
+  }
+
+  /** Explain why an already-configured project may not be visible in the main sidebar list. */
+  function duplicateProjectHint(project: ProjectConfig): string | null {
+    if (groupBy !== 'project' || !sidebarAgentFilter || !bootstrap) return null;
+    const agent = bootstrap.config.agents.find((a) => a.id === sidebarAgentFilter);
+    if (!agent) return null;
+    const key = project.name.trim().toLowerCase();
+    const hasMatchingSession = sessionsWithLiveStatus.some(
+      (s) =>
+        s.agentId === sidebarAgentFilter &&
+        !s.archived &&
+        s.status !== 'archived' &&
+        !s.pinned &&
+        (s.projectName ?? '').trim().toLowerCase() === key,
+    );
+    return hasMatchingSession ? null : `Hidden by the ${agent.name} filter.`;
   }
 
   /** Show a project in the sidebar: the one just added, or the one a chosen folder belongs to. */
@@ -3092,6 +3121,7 @@
         {density}
         textSize={sidebarTextSize}
         {projectOrder}
+        {projectOrderMode}
         {collapsedGroups}
         onCollapsedGroupsChange={handleCollapsedGroupsChange}
         bind:searchInput
@@ -3109,6 +3139,7 @@
         folderDropHover={folderDropZone === 'projects'}
         onRefresh={refreshAll}
         onHostFilterChange={setHostFilter}
+        onAgentFilterChange={(id) => (sidebarAgentFilter = id)}
         onDialsChange={handleDialsChange}
         onProjectOrderChange={handleProjectOrderChange}
         onPinToggle={handlePinToggle}
@@ -3279,6 +3310,7 @@
             orderBy,
             orderDirection,
             projectOrder,
+            projectOrderMode,
             favoriteModels,
             newSessionDefaults,
             agentSettings,
@@ -3382,6 +3414,7 @@
     onClose={closeAddProject}
     onAdded={revealProjectGroup}
     onJump={revealProjectGroup}
+    duplicateHint={duplicateProjectHint}
   />
 {/if}
 

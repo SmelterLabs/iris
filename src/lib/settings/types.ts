@@ -11,6 +11,7 @@ import type {
   OrderByDial,
   OrderDirection,
   ProjectConfig,
+  ProjectOrderMode,
   SessionDensity,
   UpdateChannel,
 } from '../types';
@@ -31,6 +32,7 @@ export interface SettingsUiState {
   orderBy: OrderByDial;
   orderDirection: OrderDirection;
   projectOrder: string[];
+  projectOrderMode: ProjectOrderMode;
   favoriteModels: FavoriteModel[];
   newSessionDefaults: NewSessionDefaults;
   /** Default and fallback models for all agents and per agent; saved outside `ui`. */

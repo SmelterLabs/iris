@@ -1,4 +1,10 @@
-import type { GroupByDial, OrderByDial, OrderDirection, SessionDensity } from '../types';
+import type {
+  GroupByDial,
+  OrderByDial,
+  OrderDirection,
+  ProjectOrderMode,
+  SessionDensity,
+} from '../types';
 
 export interface SettingOption<T extends string> {
   value: T;
@@ -30,6 +36,11 @@ export const ORDER_BY_OPTIONS = optionsFrom<OrderByDial>({
 export const ORDER_DIRECTION_OPTIONS = optionsFrom<OrderDirection>({
   desc: 'Descending',
   asc: 'Ascending',
+});
+
+export const PROJECT_ORDER_MODE_OPTIONS = optionsFrom<ProjectOrderMode>({
+  manual: 'Manual',
+  recent: 'Most recent first',
 });
 
 export const DENSITY_OPTIONS = optionsFrom<SessionDensity>({

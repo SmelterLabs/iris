@@ -173,7 +173,7 @@ const SHORTCUT_LIST = [
     description: 'Move the focused project group up',
     area: 'Sessions sidebar',
     scope: 'sidebar-project-header',
-    when: 'grouped by project, with no search or agent filter',
+    when: 'grouped by project, with no search',
     keys: [{ key: 'ArrowUp', alt: true, mod: false, shift: false }],
   },
   {
@@ -181,7 +181,7 @@ const SHORTCUT_LIST = [
     description: 'Move the focused project group down',
     area: 'Sessions sidebar',
     scope: 'sidebar-project-header',
-    when: 'grouped by project, with no search or agent filter',
+    when: 'grouped by project, with no search',
     keys: [{ key: 'ArrowDown', alt: true, mod: false, shift: false }],
   },
   {

@@ -5,6 +5,7 @@ import type {
   OrderByDial,
   OrderDirection,
   ProjectConfig,
+  ProjectOrderMode,
   SessionGroup,
   SessionStatus,
   SessionSummary,
@@ -317,6 +318,19 @@ export function compareSessions(
   return direction === 'desc' ? -cmp : cmp;
 }
 
+/**
+ * Whether project or agent groups are listed by name. Group order follows the ordering
+ * when it names the groups themselves (title, or the dimension being grouped by);
+ * otherwise the most recently active group comes first.
+ */
+export function groupsOrderedByName(groupBy: GroupByDial, orderBy: OrderByDial): boolean {
+  return (
+    orderBy === 'title' ||
+    (groupBy === 'project' && orderBy === 'project') ||
+    (groupBy === 'agent' && orderBy === 'agent')
+  );
+}
+
 export function organizeSessions(
   sessions: SessionSummary[],
   opts: {
@@ -405,12 +419,7 @@ export function organizeSessions(
     }
   }
 
-  // Group order follows the ordering when it names the groups themselves (title, or the
-  // dimension being grouped by); otherwise the most recently active group comes first.
-  const byName =
-    opts.orderBy === 'title' ||
-    (opts.groupBy === 'project' && opts.orderBy === 'project') ||
-    (opts.groupBy === 'agent' && opts.orderBy === 'agent');
+  const byName = groupsOrderedByName(opts.groupBy, opts.orderBy);
 
   return [...buckets.entries()]
     .sort(([, a], [, b]) => {
@@ -733,4 +742,95 @@ export function reorderProjectKeys(
   });
 
   return next;
+}
+
+/**
+ * The project order mode to use for a stored value. A config file written before the
+ * setting existed has none: a saved order then means the list was arranged by hand
+ * (`manual`), and no saved order means it was in automatic order (`recent`), so the list
+ * looks the same as before.
+ */
+export function parseProjectOrderMode(
+  value: unknown,
+  savedOrder: readonly string[],
+): ProjectOrderMode {
+  if (value === 'manual' || value === 'recent') return value;
+  return savedOrder.length > 0 ? 'manual' : 'recent';
+}
+
+/**
+ * A first manual order: the projects on screen (`visibleKeys`) in the order shown, with
+ * the projects a filter hides (the rest of `allKeys`, every project in automatic order)
+ * kept next to their neighbour, so no project is left without a place.
+ */
+export function seedProjectOrder(
+  allKeys: readonly string[],
+  visibleKeys: readonly string[],
+): string[] {
+  if (visibleKeys.length === 0) return [...new Set(allKeys)];
+  // A move of the first key to the first place changes nothing and merges the two lists.
+  return reorderProjectKeys(allKeys, visibleKeys, visibleKeys[0], 0);
+}
+
+/**
+ * The order to save after moving `key` to `toIndex` among the project groups on screen.
+ * In `manual` mode the saved order is edited (`reorderProjectKeys`). In `recent` mode,
+ * or with nothing saved yet, the move starts a new manual order from what is on screen,
+ * replacing any older saved one; `allKeys` (every project, in automatic order) gives the
+ * projects a filter hides their place in it.
+ */
+export function projectOrderAfterMove(
+  mode: ProjectOrderMode,
+  savedOrder: readonly string[],
+  visibleKeys: readonly string[],
+  key: string,
+  toIndex: number,
+  allKeys: readonly string[] = [],
+): string[] {
+  const base = mode === 'manual' && savedOrder.length > 0 ? savedOrder : allKeys;
+  return reorderProjectKeys(base, visibleKeys, key, toIndex);
+}
+
+/**
+ * Where a dragged group would be inserted: the number of groups whose vertical middle
+ * lies above the pointer. `blocks` are the groups in displayed order, each measured over
+ * its header and the sessions under it, so a drop anywhere on a neighbour counts.
+ */
+export function insertionSlot(
+  pointerY: number,
+  blocks: readonly { top: number; height: number }[],
+): number {
+  let slot = 0;
+  for (const block of blocks) {
+    if (pointerY > block.top + block.height / 2) slot += 1;
+  }
+  return slot;
+}
+
+/**
+ * Group keys in the order to keep on screen while the list is held steady. Keys already
+ * shown keep their place, keys that are gone are dropped, and a new key goes right after
+ * the nearest group that precedes it in `nextKeys` (first when there is none).
+ */
+export function holdGroupOrder(
+  shownKeys: readonly string[],
+  nextKeys: readonly string[],
+): string[] {
+  const next = new Set(nextKeys);
+  const result = shownKeys.filter((key) => next.has(key));
+  const placed = new Set(result);
+  nextKeys.forEach((key, i) => {
+    if (placed.has(key)) return;
+    let anchor = -1;
+    for (let j = i - 1; j >= 0 && anchor < 0; j -= 1) anchor = result.indexOf(nextKeys[j]);
+    result.splice(anchor + 1, 0, key);
+    placed.add(key);
+  });
+  return result;
+}
+
+/** `groups` rearranged to follow `keys`; every group's key must be in `keys`. */
+export function arrangeGroups<T extends { key: string }>(groups: T[], keys: readonly string[]): T[] {
+  const rank = new Map(keys.map((key, i) => [key, i]));
+  return [...groups].sort((a, b) => (rank.get(a.key) ?? 0) - (rank.get(b.key) ?? 0));
 }
