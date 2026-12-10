@@ -2,6 +2,8 @@
 
 **The fast, native desktop workspace for headless Hermes Agent gateways.**
 
+![Iris desktop workspace](docs/images/iris-hero.png)
+
 Iris replaces heavy Electron clients with an instant, low-memory **Tauri 2 (Rust) + Svelte 5** desktop app that connects directly to one or more headless **Hermes Agent** gateways (`:8642`) over HTTP/SSE. Run all of your local and remote agents, projects, models, approvals, and scheduled jobs from one calm, responsive window — at a fraction of the RAM (~100–160 MB) and with zero per-profile backend spawning.
 
 ## Why Iris
