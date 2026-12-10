@@ -39,6 +39,7 @@
     getSessionModelEvents,
     getTitleCapabilities,
     listAllSessions,
+    listRunningSessions,
     listPendingApprovals,
     listSkills,
     listenDeepLink,
@@ -142,6 +143,7 @@
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
+  import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
     AUTO_MODEL_BACKOFF_MS,
     TITLE_TIMEOUT_MS,
@@ -176,7 +178,11 @@
     type SessionMetricsView,
   } from './lib/statusBar';
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
-  import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
+  import {
+    isWritableApiSession,
+    parseProjectOrderMode,
+    resolveProjectPathForSession,
+  } from './lib/sessions';
   import {
     forgetSeenMarker,
     isSessionUnread,
@@ -238,6 +244,7 @@
     RunStreamPayload,
     RunUsage,
     SeenMarkers,
+    ProjectOrderMode,
     SessionDensity,
     SessionRef,
     SessionSummary,
@@ -278,6 +285,7 @@
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
+  let projectOrderMode = $state<ProjectOrderMode>('recent');
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
   let activityDetail = $state<ActivityDetailMode>('compact');
@@ -337,6 +345,7 @@
       orderDirection,
       density,
       projectOrder,
+      projectOrderMode,
       favoriteModels,
       chatWidth,
       activityDetail,
@@ -471,6 +480,11 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let unlistenRunEvents: UnlistenFn | null = null;
+  // Sessions with a turn in progress that this window is not streaming (see remoteRunning.ts).
+  let remoteRunning = $state<ReadonlySet<string>>(new Set());
+  let remoteRunningTimer: ReturnType<typeof setTimeout> | null = null;
+  let remoteRunningStopped = false;
+  const remoteRunningRefreshedFor = new Set<string>();
   let unlistenDeepLink: UnlistenFn | null = null;
   let unlistenConfigChanged: UnlistenFn | null = null;
   let unlistenFolderDrops: UnlistenFn | null = null;
@@ -789,6 +803,7 @@
       const key = sessionKey(s);
       const run = activeRuns[key];
       let live = overlayRunOnSession(s, run);
+      live = overlayRemoteRunning(live, remoteRunning.has(key), Boolean(run));
       // While a turn streams, the time of last activity follows the stream.
       if (run && !isRunTerminal(run.status)) {
         const streamedAt = Math.floor(run.updatedAt / 1000);
@@ -1620,6 +1635,34 @@
     }
   });
 
+  /**
+   * Ask the gateways which sessions are working, so a turn started by another client, a
+   * scheduled job or another agent shows in the sidebar. Skipped while the window is hidden.
+   */
+  async function pollRemoteRunning() {
+    remoteRunningTimer = null;
+    if (remoteRunningStopped) return;
+    if (document.visibilityState !== 'hidden') {
+      try {
+        const latest = await listRunningSessions();
+        const known = new Set(sessions.map((s) => sessionKey(s)));
+        const change = applyRemoteRunning(remoteRunning, latest, known, remoteRunningRefreshedFor);
+        for (const key of latest) {
+          if (!known.has(key)) remoteRunningRefreshedFor.add(key);
+        }
+        for (const key of [...remoteRunningRefreshedFor]) {
+          if (!latest.includes(key)) remoteRunningRefreshedFor.delete(key);
+        }
+        remoteRunning = change.running;
+        if (change.refresh && !loadingSessions) void refreshAll();
+      } catch {
+        // A hint only: the sidebar keeps what it last knew.
+      }
+    }
+    if (remoteRunningStopped) return;
+    remoteRunningTimer = setTimeout(() => void pollRemoteRunning(), remoteRunningPollDelay(remoteRunning));
+  }
+
   async function refreshAll() {
     loadingSessions = true;
     actionError = null;
@@ -1938,6 +1981,7 @@
       orderDirection = data.config.ui.orderDirection;
       density = data.config.ui.density;
       projectOrder = data.config.ui.projectOrder ?? [];
+      projectOrderMode = parseProjectOrderMode(data.config.ui.projectOrderMode, projectOrder);
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
       activityDetail = parseActivityDetail(data.config.ui.activityDetail);
@@ -1968,6 +2012,7 @@
       }
       seenReady = true;
       await refreshAll();
+      void pollRemoteRunning();
       const initialLink = await takePendingDeepLink();
       if (initialLink) {
         void openDeepLinkTarget(initialLink);
@@ -1984,6 +2029,8 @@
     window.removeEventListener('beforeunload', flushLocalSessionState);
     flushLocalSessionState();
     unlistenRunEvents?.();
+    remoteRunningStopped = true;
+    if (remoteRunningTimer) clearTimeout(remoteRunningTimer);
     unlistenDeepLink?.();
     unlistenConfigChanged?.();
     textZoomInput?.destroy();
@@ -2071,6 +2118,7 @@
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
     if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
+    if (patch.projectOrderMode !== undefined) projectOrderMode = patch.projectOrderMode;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
@@ -2113,8 +2161,9 @@
     await persistUiQuietly();
   }
 
-  async function handleProjectOrderChange(next: string[]) {
+  async function handleProjectOrderChange(next: string[], mode?: ProjectOrderMode) {
     projectOrder = next;
+    if (mode) projectOrderMode = mode;
     await persistUiQuietly();
   }
 
@@ -3111,6 +3160,7 @@
         {density}
         textSize={sidebarTextSize}
         {projectOrder}
+        {projectOrderMode}
         {collapsedGroups}
         onCollapsedGroupsChange={handleCollapsedGroupsChange}
         bind:searchInput
@@ -3299,6 +3349,7 @@
             orderBy,
             orderDirection,
             projectOrder,
+            projectOrderMode,
             favoriteModels,
             newSessionDefaults,
             agentSettings,

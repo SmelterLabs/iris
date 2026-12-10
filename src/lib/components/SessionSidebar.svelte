@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
+  import { flip } from 'svelte/animate';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import { clampPopupPosition, moveMenuFocus } from '../menuKeys';
   import { matchesShortcut } from '../shortcuts';
@@ -8,12 +9,17 @@
     GROUP_PREVIEW_COUNT,
     UNASSIGNED_GROUP_KEY,
     applyProjectOrder,
+    arrangeGroups,
     filterSessions,
+    holdGroupOrder,
+    insertionSlot,
     isReorderableProjectKey,
     isSessionViewCustomized,
     organizeSessions,
-    reorderProjectKeys,
+    parseProjectOrderMode,
+    projectOrderAfterMove,
     resolveProjectPathForGroup,
+    seedProjectOrder,
   } from '../sessions';
   import { agentFilterForHost, layoutAgentChips, validAgentFilter } from '../hostFilter';
   import { labelModelIds } from '../modelDisplay';
@@ -33,6 +39,7 @@
     OrderByDial,
     OrderDirection,
     ProjectConfig,
+    ProjectOrderMode,
     SessionDensity,
     SessionGroup,
     SessionSummary,
@@ -54,6 +61,8 @@
     /** Text size of the sidebar in percent (see `textZoom.ts`). */
     textSize?: number;
     projectOrder: string[];
+    /** How project groups are ordered. Left out, it follows from whether an order is saved. */
+    projectOrderMode?: ProjectOrderMode;
     /** Remembered collapsed groups, each as `<groupBy>:<group key>`. */
     collapsedGroups: string[];
     onCollapsedGroupsChange: (next: string[]) => void;
@@ -77,7 +86,8 @@
       orderDirection: OrderDirection;
       density: SessionDensity;
     }) => void;
-    onProjectOrderChange: (order: string[]) => void;
+    /** The saved manual order changed, or (with `mode`) the project order mode did. */
+    onProjectOrderChange: (order: string[], mode?: ProjectOrderMode) => void;
     onPinToggle: (session: SessionSummary) => Promise<void>;
     /** Mark the session as unread, or as read when it is unread. No menu item without it. */
     onUnreadToggle?: ((session: SessionSummary) => void) | null;
@@ -108,6 +118,7 @@
     density,
     textSize = 100,
     projectOrder,
+    projectOrderMode: projectOrderModeProp,
     collapsedGroups,
     onCollapsedGroupsChange,
     searchInput = $bindable(null),
@@ -209,13 +220,76 @@
   const pinnedSessions = $derived(inCurrentOrder(filtered.filter((s) => s.pinned)));
   const remainingSessions = $derived(filtered.filter((s) => !s.pinned));
 
-  // Project groups can be reordered only on the full, unfiltered project view: a search
-  // or agent filter shows a partial list, so a drag there would save a misleading order.
-  const reorderEnabled = $derived(groupBy === 'project' && !searching && !agentFilter);
-
-  const groups = $derived(
-    groupBy === 'project' ? applyProjectOrder(automaticGroups(), projectOrder) : automaticGroups(),
+  const projectOrderMode = $derived(
+    projectOrderModeProp ?? parseProjectOrderMode(null, projectOrder),
   );
+
+  // Project groups can be reordered whenever they are on screen. With an agent selected
+  // the list is partial; the projects it hides keep their place in the saved order
+  // (`reorderProjectKeys`). A search shows a flat list with no groups to move.
+  const reorderEnabled = $derived(groupBy === 'project' && !searching);
+
+  // Groups in the order the current view asks for.
+  const orderedGroups = $derived(
+    groupBy === 'project' && projectOrderMode === 'manual'
+      ? applyProjectOrder(automaticGroups(), projectOrder)
+      : automaticGroups(),
+  );
+
+  // ---- Most recent first: the list holds still while it is in use ----
+  //
+  // A project rises when one of its sessions is updated. That must not move rows under
+  // the pointer or under keyboard focus, so while the pointer is over the sidebar, a
+  // control in it is focused from the keyboard, or a drag is under way, the groups keep
+  // the order they had; the new order is applied when all of that has ended.
+  let pointerInside = $state(false);
+  let focusInside = $state(false);
+  // The project group being dragged. `slot` is the insertion position among
+  // reorderableKeys (0 = before the first group, reorderableKeys.length = after the last).
+  let drag = $state<{ key: string; slot: number } | null>(null);
+  let heldKeys = $state<string[] | null>(null);
+
+  // Focus that a mouse click left on a row does not count: the list would otherwise stay
+  // frozen until something outside the sidebar is clicked.
+  function isKeyboardFocus(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false;
+    try {
+      return target.matches(':focus-visible');
+    } catch {
+      return true;
+    }
+  }
+
+  const holdOrder = $derived(
+    groupBy === 'project' &&
+      projectOrderMode === 'recent' &&
+      !searching &&
+      (pointerInside || focusInside || drag !== null),
+  );
+
+  const groups = $derived.by(() => {
+    if (!holdOrder || !heldKeys) return orderedGroups;
+    return arrangeGroups(
+      orderedGroups,
+      holdGroupOrder(
+        heldKeys,
+        orderedGroups.map((g) => g.key),
+      ),
+    );
+  });
+
+  // Remember the order on screen when a hold starts, take in groups that appear during
+  // it, and forget it when the hold ends.
+  $effect(() => {
+    if (!holdOrder) {
+      if (untrack(() => heldKeys) !== null) heldKeys = null;
+      return;
+    }
+    const keys = orderedGroups.map((g) => g.key);
+    const previous = untrack(() => heldKeys);
+    const next = holdGroupOrder(previous ?? keys, keys);
+    if (!previous || next.join('\n') !== previous.join('\n')) heldKeys = next;
+  });
 
   // Configured projects with no matching sessions while an agent filter is active.
   // Tucked into a collapsed drawer at the bottom so filtered views stay uncluttered while
@@ -271,28 +345,106 @@
   // ---- Drag-to-reorder project groups (pointer events; no HTML5 drag and drop) ----
 
   const DRAG_THRESHOLD_PX = 5;
+  /** How long a group takes to slide to its new place; none under reduced motion. */
+  const GROUP_MOVE_MS = 180;
+
+  function groupMoveDuration(): number {
+    const reduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return reduced ? 0 : GROUP_MOVE_MS;
+  }
   const AUTOSCROLL_EDGE_PX = 44;
   const AUTOSCROLL_MAX_STEP_PX = 16;
 
   let scrollEl: HTMLDivElement | null = null;
-  // `slot` is the insertion position among reorderableKeys (0 = before the first group,
-  // reorderableKeys.length = after the last one).
-  let drag = $state<{ key: string; slot: number } | null>(null);
   let reorderAnnouncement = $state('');
   let endActiveDrag: (() => void) | null = null;
+
+  // One-line note shown for a few seconds after a move changed the project order mode.
+  const ORDER_NOTICE_MS = 5000;
+  let orderNotice = $state('');
+  let orderNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function showOrderNotice(text: string) {
+    orderNotice = text;
+    if (orderNoticeTimer) clearTimeout(orderNoticeTimer);
+    orderNoticeTimer = setTimeout(() => {
+      orderNotice = '';
+      orderNoticeTimer = null;
+    }, ORDER_NOTICE_MS);
+  }
 
   function commitMove(key: string, label: string, toIndex: number): boolean {
     const keys = reorderableKeys;
     const from = keys.indexOf(key);
     if (from < 0 || toIndex < 0 || toIndex >= keys.length || toIndex === from) return false;
-    onProjectOrderChange(reorderProjectKeys(projectOrder, keys, key, toIndex));
-    reorderAnnouncement = `${label} moved to position ${toIndex + 1} of ${keys.length}.`;
+    const next = projectOrderAfterMove(
+      projectOrderMode,
+      projectOrder,
+      keys,
+      key,
+      toIndex,
+      allProjectKeys,
+    );
+    const moved = `${label} moved to position ${toIndex + 1} of ${keys.length}.`;
+    if (projectOrderMode === 'manual') {
+      onProjectOrderChange(next);
+      reorderAnnouncement = moved;
+    } else {
+      // Moving a project by hand turns the order on screen into the manual order.
+      onProjectOrderChange(next, 'manual');
+      reorderAnnouncement = `${moved} Project order is now Manual.`;
+      showOrderNotice('Project order is now Manual');
+    }
     return true;
   }
 
-  function resetProjectOrder() {
-    onProjectOrderChange([]);
-    reorderAnnouncement = 'Project order reset to automatic.';
+  // Every project that can be placed, in automatic order, whatever host, agent or search
+  // narrows the list to. A first manual order is built from it, so a project that is
+  // hidden at that moment still gets a place and does not drift once it is shown again.
+  const allProjectKeys = $derived.by(() => {
+    if (groupBy !== 'project') return [];
+    const everything = filterSessions(sessions, { showArchived, hideAutomated }).filter(
+      (s) => !s.pinned,
+    );
+    const keys = organizeSessions(everything, {
+      groupBy: 'project',
+      orderBy,
+      direction: orderDirection,
+    }).map((g) => g.key);
+    const known = new Set(keys);
+    for (const p of projects) {
+      const key = p.name.trim().toLowerCase();
+      if (!known.has(key)) keys.push(key);
+    }
+    return keys.filter(isReorderableProjectKey);
+  });
+
+  /** The order on screen, completed with the projects the current view hides. */
+  function firstManualOrder(): string[] {
+    return seedProjectOrder(
+      allProjectKeys,
+      searching ? [] : groups.map((g) => g.key).filter(isReorderableProjectKey),
+    );
+  }
+
+  // Manual with nothing saved yet (chosen in Settings, or before the session list had
+  // loaded): save the first manual order, so the list is as static as the mode says.
+  // Runs once; the saved order ends it.
+  $effect(() => {
+    if (groupBy !== 'project' || projectOrderMode !== 'manual' || projectOrder.length > 0) return;
+    if (loading || allProjectKeys.length === 0) return;
+    untrack(() => onProjectOrderChange(firstManualOrder(), 'manual'));
+  });
+
+  function chooseProjectOrderMode(mode: ProjectOrderMode) {
+    if (mode === projectOrderMode) return;
+    // Manual with nothing saved yet starts from the order on screen, so the list stays as
+    // it is. While the session list is still loading it is left to the effect above.
+    const order =
+      mode === 'manual' && projectOrder.length === 0 && !loading ? firstManualOrder() : projectOrder;
+    onProjectOrderChange(order, mode);
   }
 
   // Swallow the click that follows a drag so the header does not expand or collapse.
@@ -317,7 +469,9 @@
   }
 
   function handleHeaderPointerDown(e: PointerEvent, key: string, label: string) {
-    if (!reorderEnabled || e.button !== 0 || !isReorderableProjectKey(key)) return;
+    // Only a group of the main list can be moved: a row of the "other projects" drawer
+    // has no place among the groups on screen.
+    if (!reorderEnabled || e.button !== 0 || !reorderableKeys.includes(key)) return;
     if ((e.target as HTMLElement).closest('[data-no-drag]')) return;
 
     endActiveDrag?.();
@@ -332,11 +486,10 @@
 
     const updateSlot = () => {
       if (!scrollEl || !drag) return;
-      let slot = 0;
-      for (const el of scrollEl.querySelectorAll<HTMLElement>('[data-reorder-group]')) {
-        const rect = el.getBoundingClientRect();
-        if (pointerY > rect.top + rect.height / 2) slot += 1;
-      }
+      const blocks = [...scrollEl.querySelectorAll<HTMLElement>('[data-reorder-block]')].map(
+        (el) => el.getBoundingClientRect(),
+      );
+      const slot = insertionSlot(pointerY, blocks);
       if (slot !== drag.slot) drag = { key, slot };
     };
 
@@ -428,7 +581,7 @@
   async function handleHeaderKeydown(e: KeyboardEvent, key: string, label: string) {
     const up = matchesShortcut(e, 'sidebar.moveProjectUp');
     if (!reorderEnabled || (!up && !matchesShortcut(e, 'sidebar.moveProjectDown'))) return;
-    if (!isReorderableProjectKey(key)) return;
+    if (!reorderableKeys.includes(key)) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -449,7 +602,10 @@
     }
   }
 
-  onDestroy(() => endActiveDrag?.());
+  onDestroy(() => {
+    endActiveDrag?.();
+    if (orderNoticeTimer) clearTimeout(orderNoticeTimer);
+  });
 
   function sessionKey(s: SessionSummary): string {
     return `${s.agentId}:${s.id}`;
@@ -778,14 +934,14 @@
       !hideAutomated}
     canFold={foldIds.length > 0}
     {allCollapsed}
-    hasProjectOrder={groupBy === 'project' && projectOrder.length > 0}
+    {projectOrderMode}
     onViewChange={updateView}
     onShowArchivedChange={(show) => (showArchived = show)}
     onShowAutomatedChange={(show) => (hideAutomated = !show)}
     onResetView={resetView}
     onFoldAll={(collapse) =>
       onCollapsedGroupsChange(setCollapsedGroups(collapsedGroups, foldIds, collapse))}
-    onResetProjectOrder={resetProjectOrder}
+    onProjectOrderModeChange={chooseProjectOrderMode}
     {onRefresh}
   />
 {/snippet}
@@ -807,8 +963,8 @@
       data-reorder-toggle={group.key}
       class="iris-focus-ring flex min-w-0 items-center gap-1.5 rounded-[inherit] py-0.5 pl-2 pr-1.5 text-left"
       onclick={() => hasSessions && toggleGroup(group.key)}
-      onpointerdown={(e) => handleHeaderPointerDown(e, group.key, group.label)}
-      onkeydown={(e) => handleHeaderKeydown(e, group.key, group.label)}
+      onpointerdown={movable ? (e) => handleHeaderPointerDown(e, group.key, group.label) : undefined}
+      onkeydown={movable ? (e) => handleHeaderKeydown(e, group.key, group.label) : undefined}
       aria-expanded={hasSessions ? !collapsed : undefined}
       aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       aria-label={movable
@@ -932,6 +1088,13 @@
   class="iris-sidebar iris-text-scale flex w-full min-w-0 flex-col"
   data-zoom-region="sidebar"
   style={textScaleStyle(textSize)}
+  onpointerenter={() => (pointerInside = true)}
+  onpointerleave={() => (pointerInside = false)}
+  onfocusin={(e) => (focusInside = isKeyboardFocus(e.target))}
+  onfocusout={(e) => {
+    const next = e.relatedTarget;
+    if (!(next instanceof Node && e.currentTarget.contains(next))) focusInside = false;
+  }}
 >
   <div class="sr-only" aria-live="polite">{reorderAnnouncement}</div>
 
@@ -1026,6 +1189,16 @@
 
   <!-- The list is also where a folder dragged in from the file manager is dropped. -->
   <div class="relative flex min-h-0 flex-1 flex-col">
+    {#if orderNotice}
+      <!-- Read out through the live region above; this copy is for the eye. -->
+      <div
+        class="iris-float pointer-events-none absolute inset-x-2 bottom-2 z-20 truncate px-2.5 py-1.5 text-center text-xs"
+        data-order-notice
+        aria-hidden="true"
+      >
+        {orderNotice}
+      </div>
+    {/if}
     {#if folderDropHover}
       <div
         class="iris-drag-overlay pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-xl px-3 text-center text-xs font-medium"
@@ -1100,7 +1273,11 @@
               {@const movable = reorderEnabled && isReorderableProjectKey(group.key)}
               {@const moveIndex = movable ? reorderableKeys.indexOf(group.key) : -1}
               {@const collapsed = !group.headless && isCollapsed(group.key)}
-              <div class="relative {drag?.key === group.key ? 'opacity-60' : ''}">
+              <div
+                class="relative {drag?.key === group.key ? 'opacity-60' : ''}"
+                data-reorder-block={movable ? group.key : undefined}
+                animate:flip={{ duration: groupMoveDuration() }}
+              >
                 {#if drag && movable && drag.slot === moveIndex}
                   <div
                     class="iris-drop-line pointer-events-none absolute inset-x-1 -top-px z-10 h-0.5 rounded-full"
