@@ -1,0 +1,25 @@
+{
+  "name": "Iris",
+  "short_name": "Iris",
+  "description": "Fast, lightweight workspace for headless Hermes Agent gateways",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#12101d",
+  "theme_color": "#12101d",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

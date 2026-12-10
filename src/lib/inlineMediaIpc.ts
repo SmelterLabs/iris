@@ -1,8 +1,7 @@
 /**
  * IPC wrappers for resolving inline media in assistant replies and opening local files.
  */
-import { invoke } from '@tauri-apps/api/core';
-import { isTauriRuntime } from './attachmentsIpc';
+import { hasBackendRuntime, invokeCommand, isTauriRuntime } from './transport';
 import {
   classifyMediaExtension,
   mediaBasename,
@@ -15,7 +14,7 @@ export async function resolveInlineMedia(
   path: string,
   mode: InlineMediaMode = 'inline',
 ): Promise<InlineMediaResult> {
-  if (!isTauriRuntime()) {
+  if (!hasBackendRuntime()) {
     return {
       status: 'unavailable',
       kind: classifyMediaExtension(path),
@@ -30,10 +29,10 @@ export async function resolveInlineMedia(
       reason: 'Inline local media requires the Iris desktop app.',
     };
   }
-  return invoke<InlineMediaResult>('resolve_inline_media', { agentId, path, mode });
+  return invokeCommand<InlineMediaResult>('resolve_inline_media', { agentId, path, mode });
 }
 
 export async function openLocalMedia(agentId: string, path: string): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke<void>('open_local_media', { agentId, path });
+  await invokeCommand<void>('open_local_media', { agentId, path });
 }
