@@ -1,0 +1,172 @@
+/**
+ * Right rail: the panel on the right of the chat that holds the workspace tabs.
+ *
+ * This module holds its tabs, its geometry and how its saved state is read. Plain
+ * TypeScript with no Svelte or DOM dependency so it can be unit tested. The values handled
+ * here are stored in the `ui` section of the user config file (`rightRailOpen`,
+ * `rightRailWidth`, `rightRailTab`).
+ */
+import { MAIN_PANE_MIN_WIDTH } from './sidebarLayout';
+import type { RightRailTabId } from './types';
+
+export type { RightRailTabId };
+
+export interface RightRailTab {
+  id: RightRailTabId;
+  /** Short name on the tab strip. */
+  label: string;
+  /** What the tab is for, shown while it has nothing to show. */
+  emptyText: string;
+}
+
+/** The tabs of the rail, in display order. */
+export const RIGHT_RAIL_TABS: readonly RightRailTab[] = [
+  {
+    id: 'artifacts',
+    label: 'Artifacts',
+    emptyText: 'Documents, pages and images from a session will open here.',
+  },
+  {
+    id: 'files',
+    label: 'Files',
+    emptyText: "The files of the session's project folder will be listed here.",
+  },
+  {
+    id: 'terminal',
+    label: 'Terminal',
+    emptyText: "A terminal in the session's project folder will run here.",
+  },
+  {
+    id: 'browser',
+    label: 'Browser',
+    emptyText: 'A browser sandbox you connect will be shown here.',
+  },
+  {
+    id: 'changes',
+    label: 'Changes',
+    emptyText: "The files a session changed, and the project's notes, will be shown here.",
+  },
+];
+
+export const RIGHT_RAIL_DEFAULT_TAB: RightRailTabId = 'artifacts';
+
+export const RIGHT_RAIL_DEFAULT_WIDTH = 420;
+export const RIGHT_RAIL_MIN_WIDTH = 320;
+export const RIGHT_RAIL_MAX_WIDTH = 900;
+/** Pixels moved by one arrow-key press on the resize handle. */
+export const RIGHT_RAIL_KEYBOARD_STEP = 16;
+/** Share of the window the Wide preset takes. */
+export const RIGHT_RAIL_WIDE_FRACTION = 0.5;
+/**
+ * Below this rail width the tab strip shows icons only. It is the default width: the five
+ * labels fit there with a little room to spare, and not much below it.
+ */
+export const RIGHT_RAIL_LABELS_MIN_WIDTH = RIGHT_RAIL_DEFAULT_WIDTH;
+
+export type RightRailPreset = 'normal' | 'wide';
+
+function isUsableSize(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * Largest rail width a window of `viewportWidth` allows, after `reservedWidth` pixels for
+ * the other fixed panes (the sidebar) and the room the main pane always keeps. Never below
+ * the minimum width, so a very narrow window still shows a usable rail.
+ */
+export function rightRailMaxWidthFor(
+  viewportWidth?: number | null,
+  reservedWidth: number = 0,
+): number {
+  if (!isUsableSize(viewportWidth)) return RIGHT_RAIL_MAX_WIDTH;
+  const reserved = isUsableSize(reservedWidth) ? Math.ceil(reservedWidth) : 0;
+  const room = Math.floor(viewportWidth) - reserved - MAIN_PANE_MIN_WIDTH;
+  return Math.max(RIGHT_RAIL_MIN_WIDTH, Math.min(RIGHT_RAIL_MAX_WIDTH, room));
+}
+
+/**
+ * Clamp a requested width to whole pixels between the minimum and the maximum allowed for
+ * the window. Anything that is not a finite number becomes the default width.
+ */
+export function clampRightRailWidth(
+  width: unknown,
+  viewportWidth?: number | null,
+  reservedWidth: number = 0,
+): number {
+  const requested =
+    typeof width === 'number' && Number.isFinite(width)
+      ? Math.round(width)
+      : RIGHT_RAIL_DEFAULT_WIDTH;
+  return Math.max(
+    RIGHT_RAIL_MIN_WIDTH,
+    Math.min(rightRailMaxWidthFor(viewportWidth, reservedWidth), requested),
+  );
+}
+
+/** Read a saved width: clamped to the fixed limits, independent of the current window. */
+export function parseRightRailWidth(raw: unknown): number {
+  return clampRightRailWidth(raw);
+}
+
+/** Read a saved tab id; anything unknown becomes the default tab. */
+export function parseRightRailTab(raw: unknown): RightRailTabId {
+  return RIGHT_RAIL_TABS.some((tab) => tab.id === raw)
+    ? (raw as RightRailTabId)
+    : RIGHT_RAIL_DEFAULT_TAB;
+}
+
+/** Read the saved open state; the rail is closed unless the file says `true`. */
+export function parseRightRailOpen(raw: unknown): boolean {
+  return raw === true;
+}
+
+export function rightRailTab(id: RightRailTabId): RightRailTab {
+  return RIGHT_RAIL_TABS.find((tab) => tab.id === id) ?? RIGHT_RAIL_TABS[0];
+}
+
+/** The tab `offset` places after `current` in the strip, wrapping at both ends. */
+export function adjacentRightRailTab(current: RightRailTabId, offset: number): RightRailTabId {
+  const count = RIGHT_RAIL_TABS.length;
+  const index = Math.max(
+    0,
+    RIGHT_RAIL_TABS.findIndex((tab) => tab.id === current),
+  );
+  return RIGHT_RAIL_TABS[(((index + offset) % count) + count) % count].id;
+}
+
+/**
+ * The width a preset asks for, before it is clamped to the window: Normal is the default
+ * width, Wide is half the window.
+ */
+export function rightRailPresetWidth(
+  preset: RightRailPreset,
+  viewportWidth?: number | null,
+): number {
+  if (preset === 'normal') return RIGHT_RAIL_DEFAULT_WIDTH;
+  return isUsableSize(viewportWidth)
+    ? Math.round(viewportWidth * RIGHT_RAIL_WIDE_FRACTION)
+    : RIGHT_RAIL_MAX_WIDTH;
+}
+
+/**
+ * The preset the button switches to from a rail `shownWidth` pixels wide: Wide, unless the
+ * rail already is as wide as Wide gets in this window. In a window too small for Wide to
+ * differ from Normal the answer is Normal.
+ */
+export function nextRightRailPreset(
+  shownWidth: number,
+  viewportWidth?: number | null,
+  reservedWidth: number = 0,
+): RightRailPreset {
+  const wide = clampRightRailWidth(
+    rightRailPresetWidth('wide', viewportWidth),
+    viewportWidth,
+    reservedWidth,
+  );
+  return shownWidth >= wide ? 'normal' : 'wide';
+}
+
+/** Whether a rail of this width shows the tab labels next to the icons. */
+export function rightRailShowsLabels(shownWidth: number): boolean {
+  return shownWidth >= RIGHT_RAIL_LABELS_MIN_WIDTH;
+}

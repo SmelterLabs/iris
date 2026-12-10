@@ -180,6 +180,16 @@ pub struct UiPreferences {
     /// or `main` (latest commits on the `main` branch).
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// Whether the right rail (the workspace panel beside the chat) is open.
+    #[serde(default)]
+    pub right_rail_open: bool,
+    /// Right rail width in pixels. The UI clamps it to its own limits and to the window.
+    #[serde(default = "default_right_rail_width")]
+    pub right_rail_width: u32,
+    /// The right rail tab last shown: `artifacts`, `files`, `terminal`, `browser` or
+    /// `changes`. The UI treats any other value as `artifacts`.
+    #[serde(default = "default_right_rail_tab")]
+    pub right_rail_tab: String,
     /// What a new session starts with. `None` in a `save_ui_preferences` payload
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -316,6 +326,14 @@ fn default_sidebar_width() -> u32 {
     320
 }
 
+fn default_right_rail_width() -> u32 {
+    420
+}
+
+fn default_right_rail_tab() -> String {
+    "artifacts".to_string()
+}
+
 fn default_text_size() -> u32 {
     100
 }
@@ -355,6 +373,9 @@ impl Default for UiPreferences {
             status_bar_visible: true,
             menu_transparency: default_menu_transparency(),
             update_channel: default_update_channel(),
+            right_rail_open: false,
+            right_rail_width: default_right_rail_width(),
+            right_rail_tab: default_right_rail_tab(),
             new_session_defaults: None,
             folder_start_dirs: None,
             extra: serde_json::Map::new(),
@@ -690,6 +711,50 @@ mod tests {
         assert!(raw.contains("\"collapsedGroups\""));
         let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui, cfg.ui);
+    }
+
+    #[test]
+    fn right_rail_preferences_round_trip_through_config_file() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        assert!(!cfg.ui.right_rail_open);
+        assert_eq!(cfg.ui.right_rail_width, 420);
+        assert_eq!(cfg.ui.right_rail_tab, "artifacts");
+        cfg.ui.right_rail_open = true;
+        cfg.ui.right_rail_width = 640;
+        cfg.ui.right_rail_tab = "terminal".to_string();
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"rightRailOpen\": true"));
+        assert!(raw.contains("\"rightRailWidth\": 640"));
+        assert!(raw.contains("\"rightRailTab\": \"terminal\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui, cfg.ui);
+    }
+
+    #[test]
+    fn config_file_without_right_rail_preferences_still_loads() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        save_config(&path, &IrisConfig::default()).expect("save config");
+        // A file written before the right rail existed has none of its keys.
+        let mut value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read config"))
+                .expect("parse config");
+        let ui = value["ui"].as_object_mut().expect("ui section");
+        for key in ["rightRailOpen", "rightRailWidth", "rightRailTab"] {
+            assert!(ui.remove(key).is_some(), "{key} is written by default");
+        }
+        fs::write(&path, serde_json::to_string_pretty(&value).expect("serialize"))
+            .expect("write config");
+
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert!(!loaded.ui.right_rail_open);
+        assert_eq!(loaded.ui.right_rail_width, 420);
+        assert_eq!(loaded.ui.right_rail_tab, "artifacts");
+        assert!(loaded.ui.extra.is_empty());
     }
 
     #[test]

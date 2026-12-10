@@ -141,7 +141,14 @@ const SHORTCUT_LIST = [
     description: 'Refresh hosts and sessions',
     area: 'General',
     scope: 'global',
-    keys: [{ key: 'r', mod: true }],
+    keys: [{ key: 'r', mod: true, shift: false }],
+  },
+  {
+    id: 'app.toggleRightRail',
+    description: 'Open or close the workspace rail beside the chat',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: 'r', mod: true, shift: true, alt: false }],
   },
   {
     id: 'newProject.close',

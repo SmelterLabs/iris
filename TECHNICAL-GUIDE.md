@@ -187,6 +187,9 @@ User configuration is stored outside the repository at the OS app-config directo
     "sidebarTextSize": 100,
     "statusBarVisible": true,
     "menuTransparency": "glass",
+    "rightRailOpen": false,
+    "rightRailWidth": 420,
+    "rightRailTab": "artifacts",
     "newSessionDefaults": {
       "hostId": "local",
       "agentId": "local-root",
@@ -229,6 +232,8 @@ User configuration is stored outside the repository at the OS app-config directo
 `ui.statusBarVisible` shows or hides the bottom status bar (§8b). It is optional and defaults to `true`, so older config files load unchanged.
 
 `ui.menuTransparency` is how see-through menus, popovers and dialogs are: `glass` (default), `more-solid` or `solid` (see §8g). It is optional with a serde default and stored as a string; the frontend reads it through `parseMenuTransparency`, which turns an unknown value into `glass`.
+
+`ui.rightRailOpen` (default `false`), `ui.rightRailWidth` (whole pixels, default 420) and `ui.rightRailTab` (default `artifacts`) hold the state of the right rail (§8h). All three are optional with serde defaults, so config files written before the rail existed load unchanged. Rust stores the values as given; `src/lib/rightRail.ts` reads them: `parseRightRailOpen` treats anything but `true` as closed, `parseRightRailWidth` clamps to 320–900, and `parseRightRailTab` turns an unknown tab id into `artifacts`.
 
 `ui.folderStartDirs` maps a host id to the folder the folder chooser last picked from on that host (key `this-computer` when no host is involved), so the chooser opens there next time (see §8d). It is optional, absent until a folder was picked, and written only by its own command; like `newSessionDefaults`, a `save_ui_preferences` payload without it keeps the stored value.
 
@@ -698,7 +703,7 @@ Hermes already has an ordered, unbounded fallback chain per profile (`fallback_p
 - **One mechanism:** `ChatArea.svelte` is the chat area root. It sets `--iris-chat-max-width` from the mode and has the class `iris-chat-area` (`min-width: 0`, so it can shrink as a flex child). The transcript column and the composer both use the single class `iris-chat-column` (`width: 100%; max-width: var(--iris-chat-max-width); margin-inline: auto`), so they always have the same width and position. `iris-chat-scroll-gutter` (transcript) and `iris-chat-static-gutter` (composer) give both the same side gutters; the transcript always reserves its scrollbar width (`scrollbar-gutter: stable`) and the composer adds the same amount, so the two do not drift apart when the transcript starts to scroll.
 - **Small chat areas:** because every mode is only a maximum, all four modes use the full available width once the chat area is narrower than the limit.
 - **What not to do:** no viewport units (`vw`), no `@media` width breakpoints and no JavaScript reading `window.innerWidth` for the chat column. Use `max-width` on the column or container queries on the chat area.
-- **Adding a side panel later:** put it next to the chat area as a flex sibling (of `<main>` in `App.svelte`, or of `ChatArea` inside `<main>`), give it a width and `shrink-0`, and keep `min-w-0 flex-1` on the chat side. Nothing inside `ChatWorkspace.svelte` needs to change. A resizable panel should leave the chat area at least about 300px.
+- **Side panels:** a panel sits next to the chat area as a flex sibling (of `<main>` in `App.svelte`, or of `ChatArea` inside `<main>`), has a width and `shrink-0`, and the chat side keeps `min-w-0 flex-1`. Nothing inside `ChatWorkspace.svelte` needs to change. The right rail (§8h) is built this way.
 - **Quick change:** `Ctrl+Shift+W` (`app.cycleChatWidth`) cycles Narrow, Comfortable, Wide, Full from anywhere in the app and saves the choice.
 - **Layout check:** run `pnpm run dev` and open `http://localhost:1420/dev-checks/chat-width.html` in a browser. The page mounts the real `ChatArea` and `ChatWorkspace` with invented messages between a stand-in sidebar and a stand-in side panel. Drag the two sliders to squeeze the chat area and watch the content reflow in each mode. **Run check** (or `?auto` in the URL) measures all four modes against several panel widths and reports, for each, that the column has the expected width, that transcript and composer line up, that the column stays inside the chat area, that all modes converge when the chat area is small, and that every bubble sits on its own edge within its share (see below). The result is also set as `document.body.dataset.chatWidthCheck` (`pass` or `fail`). **Stream a reply** (or `?stream`) plays a reply word by word and reports whether the streaming bubble changed width or an earlier message moved (`document.body.dataset.streamCheck`). Repeat it at a few window sizes. The page lives in `dev-checks/` and `src/dev/` and is not part of the production bundle. It replaces the backend with invented data, which the app window does not allow, so open it in a browser and not inside the Iris window. The arithmetic it compares against, `resolveChatColumnWidth` and `resolveBubbleMaxWidth`, is covered by Vitest.
 
@@ -1112,6 +1117,24 @@ A modal dialog is an `iris-float` panel inside an `iris-modal-backdrop`. The bac
 ### Dev check
 
 `pnpm run dev`, then open `/dev-checks/glass-surfaces.html`. It mounts the real sidebar and chat workspace over an invented, text-heavy transcript, so the model picker, the slash palette (type `/`), the session actions menu and the view menu can be opened over a busy background, with buttons for the confirmation dialog and the text size note, the three levels, both densities, and **Bright backdrop**, which lays a white sheet with dark text under the popups. Emulate `prefers-reduced-transparency` or `prefers-contrast` in the browser's dev tools to see the opaque fallback. It is not part of the production build.
+
+---
+
+## 8h. Right Rail (`src/lib/rightRail.ts`, `rightRailTabs.ts`, `RightRailFrame.svelte`)
+
+The right rail is a resizable pane on the right of the main pane with a tab strip on top: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes** (ids `artifacts`, `files`, `terminal`, `browser`, `changes`). The frame is in place; a tab without a registered body shows an empty state.
+
+**Rule: while the rail is closed it costs nothing.** `RightRailFrame` renders nothing and imports nothing while `open` is false, and a tab body is imported only the first time its tab is on screen. A tab body must not be imported statically from anywhere.
+
+- **Placement:** `App.svelte` mounts `RightRailFrame` as a flex sibling of `<main>` inside the workspace row, above the status bar and inside the wrapper that goes inert while Settings is open. The frame is `shrink-0` with a pixel width; the main pane keeps `min-w-0 flex-1`, so the chat area re-measures its column from its own box (§8, chat width) with no chat code involved.
+- **State:** `App.svelte` owns `rightRailOpen`, `rightRailWidth` and `rightRailTab`, writes them with the rest of `ui` (`currentUi()`), and changes them only through `setRightRailOpen(open, tab?)` and `handleRightRailWidthChange`. Code that needs a tab on screen (a link in the chat, a row of another tab) calls `setRightRailOpen(true, '<tab id>')`.
+- **Logic (`rightRail.ts`, plain TypeScript, tests in `rightRail.test.ts`):** the tab list, the limits (default 420, 320–900), `clampRightRailWidth(width, viewportWidth, reservedWidth)`, the presets and the parsers of the saved values. The width shown is the saved width clamped to the window: the rail leaves the sidebar's width (`reservedWidth`) and `MAIN_PANE_MIN_WIDTH` free, never goes below its own minimum, and the saved value is not rewritten by a small window.
+- **Frame (`RightRailFrame.svelte`, tests in `rightRailFrame.svelte.test.ts`):** the pane (`iris-right-rail`, the sidebar's material with the hairline on the left), a 7px handle on the left edge (`iris-resize-handle-left`: pointer capture, at most one width change per animation frame, one save on release, double-click and `Enter` reset, arrow keys, `Home`, `End`; `←` widens because the handle is on the left), the tab strip (`role="tablist"`, arrow keys, `Home`, `End`), the width preset button and the close button. Below `RIGHT_RAIL_LABELS_MIN_WIDTH` (the default width, 420px) the strip shows icons only, each with its name as tooltip and `aria-label`. A tab never shrinks or truncates; the threshold is what keeps the labels inside the strip, so widen it if a label is added or renamed.
+- **Width presets:** one button switches between **Normal** (the default width) and **Wide** (half the window, clamped like any other width). `nextRightRailPreset` offers Wide unless the rail is already as wide as Wide gets in this window. A preset is a width like any other and is saved as `rightRailWidth`.
+- **Adding a tab body (`rightRailTabs.ts`):** add one entry to `RIGHT_RAIL_TAB_BODIES`, for example `files: () => import('./components/FileExplorerTab.svelte')`. The component receives `RightRailTabProps`: `active` (whether its tab is on screen) and `context` (`RightRailContext`, today the session open in the chat; extend the interface and the `context` passed in `App.svelte` when a tab needs more). The frame's markup does not change.
+- **Body lifecycle:** a body is mounted when its tab is first shown and stays mounted, hidden, while another tab is shown, so a terminal or a browser frame survives a tab switch; it should stop background work while `active` is false. Closing the rail unmounts every body, and reopening mounts only the tab on screen. A failed import shows **This tab could not be loaded** with **Try again**.
+- **Shortcut:** `app.toggleRightRail`, `Ctrl+Shift+R`, always cancelled so the webview does not reload. `app.refresh` (`Ctrl+R`) requires Shift to be up, so one key press never does both.
+- **Known limit:** the sidebar's own width limit does not know about the rail. With both panes open in a window narrower than their minimum widths plus 360 pixels, the main pane gets less than 360 pixels.
 
 ---
 

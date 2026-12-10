@@ -1,0 +1,358 @@
+<script lang="ts">
+  import { onDestroy, untrack, type Component } from 'svelte';
+  import {
+    RIGHT_RAIL_DEFAULT_WIDTH,
+    RIGHT_RAIL_KEYBOARD_STEP,
+    RIGHT_RAIL_MIN_WIDTH,
+    RIGHT_RAIL_TABS,
+    adjacentRightRailTab,
+    clampRightRailWidth,
+    nextRightRailPreset,
+    rightRailMaxWidthFor,
+    rightRailPresetWidth,
+    rightRailShowsLabels,
+    type RightRailTabId,
+  } from '../rightRail';
+  import {
+    RIGHT_RAIL_TAB_BODIES,
+    type RightRailContext,
+    type RightRailTabBodies,
+    type RightRailTabProps,
+  } from '../rightRailTabs';
+  import RightRailIcon from './RightRailIcon.svelte';
+
+  /**
+   * The right rail: a resizable pane on the right of the chat with a tab strip on top.
+   *
+   * It owns the pane width, the drag handle on its left edge, the tab strip, the width
+   * preset and the close button. It knows nothing about what a tab shows: a body comes from
+   * `bodies` (see `rightRailTabs.ts`) and is imported the first time its tab is on screen.
+   * While `open` is false nothing is rendered and nothing is imported.
+   */
+  interface Props {
+    open: boolean;
+    /** Saved width in pixels. The width shown is this value clamped to the window. */
+    width: number;
+    tab: RightRailTabId;
+    /** Width of the other fixed panes beside the chat (the sidebar), kept free of the rail. */
+    reservedWidth?: number;
+    context?: RightRailContext;
+    bodies?: RightRailTabBodies;
+    /** Called once when a drag, key press, preset or reset settles on a new width. */
+    onWidthChange: (width: number) => void;
+    onTabChange: (tab: RightRailTabId) => void;
+    onClose: () => void;
+  }
+
+  let {
+    open,
+    width,
+    tab,
+    reservedWidth = 0,
+    context = { session: null },
+    bodies = RIGHT_RAIL_TAB_BODIES,
+    onWidthChange,
+    onTabChange,
+    onClose,
+  }: Props = $props();
+
+  let viewportWidth = $state(0);
+  // Width while a drag is in progress; null when the saved width applies.
+  let dragWidth = $state<number | null>(null);
+
+  const maxWidth = $derived(rightRailMaxWidthFor(viewportWidth, reservedWidth));
+  const shownWidth = $derived(
+    dragWidth ?? clampRightRailWidth(width, viewportWidth, reservedWidth),
+  );
+  const showLabels = $derived(rightRailShowsLabels(shownWidth));
+  const nextPreset = $derived(nextRightRailPreset(shownWidth, viewportWidth, reservedWidth));
+
+  // --- Tab bodies ---------------------------------------------------------------------
+  // Tabs shown since the rail opened. Their bodies stay mounted until the rail closes.
+  let visited = $state<RightRailTabId[]>([]);
+  let loaded = $state.raw<Partial<Record<RightRailTabId, Component<RightRailTabProps>>>>({});
+  let loadFailed = $state<RightRailTabId[]>([]);
+  const loading = new Set<RightRailTabId>();
+
+  function loadBody(id: RightRailTabId) {
+    const loader = bodies[id];
+    if (!loader || loaded[id] || loading.has(id)) return;
+    loading.add(id);
+    loadFailed = loadFailed.filter((item) => item !== id);
+    loader()
+      .then((module) => {
+        loaded = { ...loaded, [id]: module.default };
+      })
+      .catch(() => {
+        loadFailed = [...loadFailed, id];
+      })
+      .finally(() => loading.delete(id));
+  }
+
+  $effect(() => {
+    const current = tab;
+    if (!open) {
+      untrack(() => {
+        // The handle is gone with the rail; a drag in progress ends without saving.
+        endDrag(false);
+        if (visited.length > 0) visited = [];
+      });
+      return;
+    }
+    untrack(() => {
+      if (!visited.includes(current)) visited = [...visited, current];
+      loadBody(current);
+    });
+  });
+
+  // --- Width ----------------------------------------------------------------------------
+  let drag: { pointerId: number; startX: number; startWidth: number; pending: number } | null =
+    null;
+  let frame = 0;
+
+  function commit(next: number) {
+    const clamped = clampRightRailWidth(next, viewportWidth, reservedWidth);
+    if (clamped !== width) onWidthChange(clamped);
+  }
+
+  function endDrag(save: boolean) {
+    if (!drag) return;
+    const finished = drag;
+    drag = null;
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    dragWidth = null;
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    if (save) commit(finished.pending);
+  }
+
+  function handlePointerDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget as HTMLElement;
+    handle.focus();
+    // Capture keeps moves and the release coming even when the pointer leaves the handle.
+    handle.setPointerCapture(e.pointerId);
+    drag = { pointerId: e.pointerId, startX: e.clientX, startWidth: shownWidth, pending: shownWidth };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  }
+
+  function handlePointerMove(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    // The handle is on the left edge: moving the pointer left makes the rail wider.
+    drag.pending = clampRightRailWidth(
+      drag.startWidth - (e.clientX - drag.startX),
+      viewportWidth,
+      reservedWidth,
+    );
+    // At most one width change, and so one layout of the main pane, per animation frame.
+    if (!frame) {
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (drag) dragWidth = drag.pending;
+      });
+    }
+  }
+
+  function handlePointerUp(e: PointerEvent) {
+    if (drag && e.pointerId === drag.pointerId) endDrag(true);
+  }
+
+  function handleHandleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && drag) {
+      e.preventDefault();
+      e.stopPropagation();
+      endDrag(false);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    let next: number;
+    switch (e.key) {
+      case 'ArrowLeft':
+        next = shownWidth + RIGHT_RAIL_KEYBOARD_STEP;
+        break;
+      case 'ArrowRight':
+        next = shownWidth - RIGHT_RAIL_KEYBOARD_STEP;
+        break;
+      case 'Home':
+        next = RIGHT_RAIL_MIN_WIDTH;
+        break;
+      case 'End':
+        next = maxWidth;
+        break;
+      case 'Enter':
+        next = RIGHT_RAIL_DEFAULT_WIDTH;
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    commit(next);
+  }
+
+  // --- Tab strip ------------------------------------------------------------------------
+  let tabButtons = $state<Partial<Record<RightRailTabId, HTMLButtonElement>>>({});
+
+  function handleTabKeydown(e: KeyboardEvent) {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    let next: RightRailTabId;
+    switch (e.key) {
+      case 'ArrowRight':
+        next = adjacentRightRailTab(tab, 1);
+        break;
+      case 'ArrowLeft':
+        next = adjacentRightRailTab(tab, -1);
+        break;
+      case 'Home':
+        next = RIGHT_RAIL_TABS[0].id;
+        break;
+      case 'End':
+        next = RIGHT_RAIL_TABS[RIGHT_RAIL_TABS.length - 1].id;
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    if (next !== tab) onTabChange(next);
+    tabButtons[next]?.focus();
+  }
+
+  onDestroy(() => endDrag(false));
+</script>
+
+<svelte:window bind:innerWidth={viewportWidth} />
+
+{#if open}
+  <div
+    class="relative flex min-h-0 shrink-0"
+    style:width="{shownWidth}px"
+    data-right-rail
+    data-labels={showLabels ? 'shown' : 'icons'}
+  >
+    <aside class="iris-right-rail flex w-full min-w-0 flex-col" aria-label="Workspace rail">
+      <div class="iris-hairline-b flex h-9 shrink-0 items-center gap-1 px-1.5">
+        <div
+          class="flex min-w-0 flex-1 items-center gap-px overflow-hidden"
+          role="tablist"
+          aria-label="Workspace rail tabs"
+          aria-orientation="horizontal"
+        >
+          {#each RIGHT_RAIL_TABS as item (item.id)}
+            {@const selected = item.id === tab}
+            <button
+              type="button"
+              role="tab"
+              id="right-rail-tab-{item.id}"
+              class="iris-rail-tab {selected ? 'iris-rail-tab-active' : ''}"
+              aria-selected={selected}
+              aria-controls="right-rail-panel-{item.id}"
+              aria-label={item.label}
+              title={showLabels ? undefined : item.label}
+              tabindex={selected ? 0 : -1}
+              bind:this={tabButtons[item.id]}
+              onclick={() => {
+                if (!selected) onTabChange(item.id);
+              }}
+              onkeydown={handleTabKeydown}
+            >
+              <RightRailIcon name={item.id} />
+              {#if showLabels}
+                <span>{item.label}</span>
+              {/if}
+            </button>
+          {/each}
+        </div>
+
+        <div class="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+            aria-label={nextPreset === 'wide' ? 'Wide rail' : 'Normal rail width'}
+            title={nextPreset === 'wide'
+              ? 'Wide: half the window'
+              : `Normal: ${RIGHT_RAIL_DEFAULT_WIDTH} pixels`}
+            data-preset={nextPreset}
+            onclick={() => commit(rightRailPresetWidth(nextPreset, viewportWidth))}
+          >
+            <RightRailIcon name={nextPreset} />
+          </button>
+          <button
+            type="button"
+            class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+            aria-label="Close workspace rail"
+            title="Close"
+            data-close
+            onclick={onClose}
+          >
+            <RightRailIcon name="close" />
+          </button>
+        </div>
+      </div>
+
+      {#each RIGHT_RAIL_TABS as item (item.id)}
+        {@const selected = item.id === tab}
+        {@const Body = loaded[item.id]}
+        {#if selected || (Body && visited.includes(item.id))}
+          <div
+            role="tabpanel"
+            id="right-rail-panel-{item.id}"
+            aria-labelledby="right-rail-tab-{item.id}"
+            class="min-h-0 min-w-0 flex-1 flex-col {selected ? 'flex' : 'hidden'}"
+          >
+            {#if Body}
+              <Body active={selected} {context} />
+            {:else}
+              <div
+                class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+                data-empty-state={item.id}
+              >
+                <span class="iris-dim"><RightRailIcon name={item.id} class="h-6 w-6" /></span>
+                <h2 class="text-sm font-medium iris-ink">{item.label}</h2>
+                {#if loadFailed.includes(item.id)}
+                  <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">
+                    This tab could not be loaded.
+                  </p>
+                  <button
+                    type="button"
+                    class="iris-pill px-2.5 py-0.5 text-[11px]"
+                    onclick={() => loadBody(item.id)}
+                  >
+                    Try again
+                  </button>
+                {:else if bodies[item.id]}
+                  <p class="text-xs iris-dim" role="status">Loading…</p>
+                {:else}
+                  <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">{item.emptyText}</p>
+                  <p class="text-[11px] iris-dim">Not available in this version yet.</p>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      {/each}
+    </aside>
+
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="iris-resize-handle-left {dragWidth !== null ? 'iris-resize-handle-active' : ''}"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize workspace rail"
+      aria-valuemin={RIGHT_RAIL_MIN_WIDTH}
+      aria-valuemax={maxWidth}
+      aria-valuenow={shownWidth}
+      tabindex="0"
+      title="Drag to resize · double-click to reset"
+      onpointerdown={handlePointerDown}
+      onpointermove={handlePointerMove}
+      onpointerup={handlePointerUp}
+      onpointercancel={() => endDrag(false)}
+      onlostpointercapture={() => endDrag(true)}
+      ondblclick={() => commit(RIGHT_RAIL_DEFAULT_WIDTH)}
+      onkeydown={handleHandleKeydown}
+    ></div>
+  </div>
+{/if}
