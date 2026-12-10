@@ -646,6 +646,78 @@ pub async fn apply_update(
     Err("No update method is available for this installation.".to_string())
 }
 
+#[cfg(feature = "web")]
+pub async fn apply_web_update(
+    channel: UpdateChannel,
+    deploy: &Arc<DeployManager>,
+    cfg: &IrisConfig,
+    gateway: &Arc<GatewayClient>,
+    local_active_streams: u32,
+) -> Result<UpdateApplyResult, String> {
+    let check = check_for_updates(channel, deploy, cfg, gateway, local_active_streams).await?;
+    if !check.update_available {
+        return Ok(UpdateApplyResult {
+            action: "up_to_date".to_string(),
+            message: check.summary,
+            url: None,
+        });
+    }
+
+    if let Some(repo_dir) = deploy.effective_repo_dir() {
+        let target_tag = if channel == UpdateChannel::Stable {
+            check.latest_version.clone()
+        } else {
+            None
+        };
+        let repo_for_git = repo_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            prepare_git_checkout(&repo_for_git, channel, target_tag.as_deref())
+        })
+        .await
+        .map_err(|e| format!("Git update task failed: {e}"))??;
+
+        let plugin_changed = deploy
+            .get_status(cfg, gateway, local_active_streams)
+            .await
+            .plugin_stale;
+        let mut gateway_note = String::new();
+        if check.gateway_restart_needed || plugin_changed {
+            match deploy.restart_local_gateway(cfg, gateway).await {
+                Ok(gw) => {
+                    gateway_note = format!(" {}", gw.message);
+                }
+                Err(err) => {
+                    gateway_note = format!(" (Local gateway restart skipped: {err})");
+                }
+            }
+        }
+
+        let stage = match channel {
+            UpdateChannel::Main => "Updating iris-web to latest main…".to_string(),
+            UpdateChannel::Stable => format!(
+                "Updating iris-web to {}…",
+                check.latest_version.as_deref().unwrap_or("latest")
+            ),
+        };
+        let res = deploy.start_web_background_rebuild(repo_dir, &stage)?;
+        return Ok(UpdateApplyResult {
+            action: res.action,
+            message: format!("{}{gateway_note}", res.message),
+            url: None,
+        });
+    }
+
+    if let Some(url) = check.release_url {
+        return Ok(UpdateApplyResult {
+            action: "open_url".to_string(),
+            message: "Open GitHub to view this update.".to_string(),
+            url: Some(url),
+        });
+    }
+
+    Err("No git checkout is available to rebuild iris-web on this server.".to_string())
+}
+
 fn prepare_git_checkout(
     repo_dir: &Path,
     channel: UpdateChannel,

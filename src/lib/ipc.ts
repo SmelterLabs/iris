@@ -595,8 +595,8 @@ export async function checkAppUpdates(channel?: UpdateChannel): Promise<UpdateCh
 }
 
 export async function applyAppUpdate(channel?: UpdateChannel): Promise<UpdateApplyResult> {
-  if (!isNativeTauriRuntime()) {
-    throw new Error('Applying updates requires the native Iris desktop app.');
+  if (!hasBackendRuntime()) {
+    throw new Error('Applying updates requires an Iris backend.');
   }
   return invokeCommand<UpdateApplyResult>('apply_app_update', { channel: channel ?? null });
 }

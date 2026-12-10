@@ -404,6 +404,76 @@ impl DeployManager {
         })
     }
 
+    /// Start a background frontend + headless `iris-web` release build and exit cleanly so a
+    /// process supervisor (such as systemd with `Restart=always`) launches the updated binary.
+    #[cfg(feature = "web")]
+    pub(crate) fn start_web_background_rebuild(
+        self: &Arc<Self>,
+        repo_dir: PathBuf,
+        initial_stage: &str,
+    ) -> Result<DeployActionResult, String> {
+        {
+            let mut rt = self
+                .runtime
+                .lock()
+                .map_err(|_| "deploy state lock poisoned".to_string())?;
+            if rt.building_app {
+                return Ok(DeployActionResult {
+                    action: "already_in_progress".to_string(),
+                    message: "Iris web rebuild is already in progress.".to_string(),
+                });
+            }
+            rt.building_app = true;
+            rt.build_stage = Some(initial_stage.to_string());
+            rt.last_error = None;
+        }
+
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let build_dir = repo_dir.clone();
+            let stage_mgr = Arc::clone(&mgr);
+            let build_res = tokio::task::spawn_blocking(move || {
+                rebuild_web_server(&build_dir, |stage| {
+                    if let Ok(mut rt) = stage_mgr.runtime.lock() {
+                        rt.build_stage = Some(stage.to_string());
+                    }
+                })
+            })
+            .await;
+
+            match build_res {
+                Ok(Ok(())) => {
+                    if let Ok(mut rt) = mgr.runtime.lock() {
+                        rt.build_stage = Some("Restarting iris-web…".to_string());
+                    }
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        std::process::exit(0);
+                    });
+                }
+                Ok(Err(err)) => {
+                    if let Ok(mut rt) = mgr.runtime.lock() {
+                        rt.building_app = false;
+                        rt.build_stage = None;
+                        rt.last_error = Some(err);
+                    }
+                }
+                Err(join_err) => {
+                    if let Ok(mut rt) = mgr.runtime.lock() {
+                        rt.building_app = false;
+                        rt.build_stage = None;
+                        rt.last_error = Some(format!("Build task panicked: {join_err}"));
+                    }
+                }
+            }
+        });
+
+        Ok(DeployActionResult {
+            action: "rebuilding_app".to_string(),
+            message: initial_stage.to_string(),
+        })
+    }
+
     /// Compute the current deploy/reload status without ever panicking or failing
     /// when git or the source checkout is unavailable.
     pub async fn get_status(
@@ -1670,6 +1740,79 @@ fn spawn_relaunch_binary(exe_path: &Path, wait_pid: u32) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("Failed spawning updated Iris binary: {e}"))
     }
+}
+
+#[cfg(feature = "web")]
+fn last_output_lines(stdout: &str, stderr: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = stdout
+        .lines()
+        .chain(stderr.lines())
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
+}
+
+#[cfg(feature = "web")]
+fn rebuild_web_server(repo_dir: &Path, set_stage: impl Fn(&str)) -> Result<(), String> {
+    set_stage("Installing frontend dependencies…");
+    let mut install_cmd = Command::new("pnpm");
+    install_cmd
+        .args(["install", "--frozen-lockfile"])
+        .current_dir(repo_dir);
+    let _ = install_cmd.output();
+
+    set_stage("Building frontend…");
+    let fe = Command::new("pnpm")
+        .args(["run", "build"])
+        .current_dir(repo_dir)
+        .output()
+        .or_else(|_| {
+            Command::new("npm")
+                .args(["run", "build"])
+                .current_dir(repo_dir)
+                .output()
+        })
+        .map_err(|e| format!("Failed running frontend build: {e}"))?;
+    if !fe.status.success() {
+        let stderr = String::from_utf8_lossy(&fe.stderr);
+        let stdout = String::from_utf8_lossy(&fe.stdout);
+        return Err(format!(
+            "Frontend build failed: {}",
+            last_output_lines(&stdout, &stderr, 8)
+        ));
+    }
+
+    set_stage("Building iris-web…");
+    let cargo_bin = std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".cargo/bin/cargo"))
+        .ok()
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("cargo"));
+    let be = Command::new(cargo_bin)
+        .args([
+            "build",
+            "--release",
+            "--manifest-path",
+            "src-tauri/Cargo.toml",
+            "--no-default-features",
+            "--features",
+            "web",
+            "--bin",
+            "iris-web",
+        ])
+        .current_dir(repo_dir)
+        .output()
+        .map_err(|e| format!("Failed running cargo build for iris-web: {e}"))?;
+    if !be.status.success() {
+        let stderr = String::from_utf8_lossy(&be.stderr);
+        let stdout = String::from_utf8_lossy(&be.stdout);
+        return Err(format!(
+            "iris-web build failed: {}",
+            last_output_lines(&stdout, &stderr, 8)
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(feature = "desktop")]
