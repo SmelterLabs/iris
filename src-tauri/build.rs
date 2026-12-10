@@ -63,6 +63,14 @@ fn stamp_build_metadata() {
     .unwrap_or_else(|| "unstamped".to_string());
 
     let repo_dir_str = repo_dir.to_string_lossy().to_string();
+    let latest_tag = run_git(&repo_dir, &["describe", "--tags", "--abbrev=0", "--match", "v*"])
+        .unwrap_or_default();
+    let commits_ahead_of_tag = if !latest_tag.is_empty() {
+        let range = format!("{latest_tag}..HEAD");
+        run_git(&repo_dir, &["rev-list", "--count", &range]).unwrap_or_else(|| "0".to_string())
+    } else {
+        "0".to_string()
+    };
 
     println!("cargo:rustc-env=IRIS_BUILD_SHA={build_sha}");
     println!("cargo:rustc-env=IRIS_BUILD_DATE={build_date}");
@@ -70,6 +78,8 @@ fn stamp_build_metadata() {
     println!("cargo:rustc-env=IRIS_RUST_SOURCE_SHA={rust_source_sha}");
     println!("cargo:rustc-env=IRIS_PLUGIN_SOURCE_SHA={plugin_source_sha}");
     println!("cargo:rustc-env=IRIS_REPO_DIR={repo_dir_str}");
+    println!("cargo:rustc-env=IRIS_LATEST_TAG={latest_tag}");
+    println!("cargo:rustc-env=IRIS_COMMITS_AHEAD_OF_TAG={commits_ahead_of_tag}");
 }
 
 fn run_git(repo_dir: &Path, args: &[&str]) -> Option<String> {

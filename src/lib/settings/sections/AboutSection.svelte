@@ -136,7 +136,13 @@
   <div class="text-[13px] font-medium iris-ink">Iris app</div>
   <dl class="mt-2 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-xs">
     <dt class="iris-muted">App version</dt>
-    <dd class="font-mono iris-text">v{app.appVersion}</dd>
+    <dd class="font-mono iris-text">
+      v{app.appVersion}{#if app.commitsAheadOfTag && app.commitsAheadOfTag > 0}+{app.commitsAheadOfTag}
+        <span class="font-sans iris-muted">
+          ({app.commitsAheadOfTag} commit{app.commitsAheadOfTag === 1 ? '' : 's'} ahead of {app.latestTag ?? `v${app.appVersion}`})
+        </span>
+      {/if}
+    </dd>
     <dt class="iris-muted">Build commit</dt>
     <dd class="font-mono iris-text" title={formatBuildStamp(app.buildSha)}>
       {formatBuildCommit(app.buildSha)}

@@ -54,6 +54,8 @@ export interface SettingsAppInfo {
   appVersion: string;
   buildSha: string;
   buildDate: string;
+  latestTag?: string | null;
+  commitsAheadOfTag?: number | null;
   configPath: string;
 }
 

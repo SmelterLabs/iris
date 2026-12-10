@@ -464,6 +464,10 @@ export interface VersionInput {
   checkedAtMs: number | null;
   /** Optional channel-aware update check result (`Stable` or `Main`). */
   updateCheck?: UpdateCheckResult | null;
+  /** Latest release tag reachable from this build (e.g. `v0.1.1`). */
+  latestTag?: string | null;
+  /** Commits this build is ahead of `latestTag` (`0` on an exact tag). */
+  commitsAheadOfTag?: number | null;
 }
 
 /** `3 behind`; null when the count is zero or unknown. */
@@ -513,9 +517,19 @@ export function describeHermesVersion(
 
 export function describeVersion(input: VersionInput): StatusSegment {
   const sha = shortSha(input.status?.runningBuildSha ?? input.buildSha);
-  const version = `v${input.appVersion}`;
+  const ahead =
+    typeof input.commitsAheadOfTag === 'number' &&
+    Number.isFinite(input.commitsAheadOfTag) &&
+    input.commitsAheadOfTag > 0
+      ? Math.floor(input.commitsAheadOfTag)
+      : 0;
+  const version = ahead > 0 ? `v${input.appVersion}+${ahead}` : `v${input.appVersion}`;
   const status = input.status;
   const updateCheck = input.updateCheck ?? null;
+  const aheadLine =
+    ahead > 0
+      ? `${ahead} commit${ahead === 1 ? '' : 's'} ahead of ${input.latestTag || `v${input.appVersion}`}`
+      : null;
 
   const built = formatDateTime(input.buildDate === 'unstamped' ? null : input.buildDate);
   const installed = formatDateTime(
@@ -560,6 +574,7 @@ export function describeVersion(input: VersionInput): StatusSegment {
     label: 'Iris app version',
     tooltip: [
       `Iris app ${version}${sha ? `, build ${sha}` : ''}`,
+      aheadLine,
       updatedLine,
       latestLine,
       checked ? `Last checked: ${checked}` : null,
