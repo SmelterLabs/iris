@@ -119,13 +119,64 @@ function parseApproval(runId: string, data: Record<string, unknown>): RunApprova
     : [];
   return {
     runId,
-    requestId: asString(data.request_id),
+    requestId: asString(data.request_id) ?? asString(data.prompt_id),
+    executionGeneration:
+      typeof data.execution_generation === 'number' && Number.isInteger(data.execution_generation)
+        ? data.execution_generation
+        : null,
     tool: asString(data.tool) ?? asString(data.tool_name),
     command: asString(data.command),
     description: asString(data.description) ?? asString(data.message),
     reason: asString(data.reason) ?? asString(data.category),
     choices: rawChoices.length > 0 ? rawChoices : ['once', 'session', 'deny'],
   };
+}
+
+/**
+ * Builds the exact JSON body for `POST /v1/runs/{run_id}/approval`.
+ * Gateways with session authority require the exact 3-key shape
+ * `{ request_id, execution_generation, choice }` (rejecting missing or extra keys
+ * with HTTP 400 `invalid_params`), while legacy gateways accept `{ choice, request_id? }`.
+ */
+export function buildApprovalResponseBody(
+  choice: string,
+  approval: RunApprovalRequest,
+  polledRun?: Record<string, unknown> | null,
+): Record<string, unknown> {
+  let requestId = approval.requestId;
+  let generation = approval.executionGeneration ?? null;
+
+  if (polledRun) {
+    if (
+      generation === null &&
+      typeof polledRun.execution_generation === 'number' &&
+      Number.isInteger(polledRun.execution_generation)
+    ) {
+      generation = polledRun.execution_generation;
+    }
+    if (!requestId && Array.isArray(polledRun.pending_controls)) {
+      const pending = polledRun.pending_controls.find(
+        (item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === 'object' && (item as Record<string, unknown>).kind === 'approval'),
+      );
+      if (pending) {
+        requestId = asString(pending.prompt_id) ?? asString(pending.request_id);
+      }
+    }
+  }
+
+  if (requestId && generation !== null) {
+    return {
+      request_id: requestId,
+      execution_generation: generation,
+      choice,
+    };
+  }
+  const legacy: Record<string, unknown> = { choice };
+  if (requestId) {
+    legacy.request_id = requestId;
+  }
+  return legacy;
 }
 
 /**

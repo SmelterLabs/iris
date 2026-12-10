@@ -659,14 +659,15 @@ select optgroup {
 }
 
 .iris-approval-card {
-  background: var(--warn-soft);
+  background: var(--glass-card);
   backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
   border-radius: var(--g-radius-card);
+  border-left: 3px solid var(--warn);
   box-shadow:
     inset 0 0 0 1px var(--warn-edge),
     inset 0 1px 0 var(--glass-sheen),
-    0 12px 28px -18px var(--glass-lift);
+    0 14px 32px -18px var(--glass-lift);
 }
 
 .iris-dot-ok {
