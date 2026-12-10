@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use crate::IrisState as State;
 
 /// Emitted with the complete new configuration after every successful settings change.
 pub const CONFIG_CHANGED_EVENT: &str = "iris://config-changed";
@@ -1173,12 +1173,11 @@ pub fn apply_and_save<T>(
 }
 
 fn commit<T>(
-    app: &AppHandle,
     state: &AppState,
     change: impl FnOnce(&mut IrisConfig) -> Result<T, SettingsError>,
 ) -> Result<(T, WorkspaceSnapshot), SettingsError> {
     let (out, cfg) = apply_and_save(&state.config_path, &state.config, change)?;
-    let _ = app.emit(CONFIG_CHANGED_EVENT, &cfg);
+    state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     let snapshot = build_snapshot(&cfg, state.gateway.secret_store().as_ref());
     Ok((out, snapshot))
 }
@@ -1233,22 +1232,21 @@ pub fn forget_host_token(secrets: &dyn SecretStore, cfg: &IrisConfig, removed: &
 
 // --- Tauri commands -------------------------------------------------------------------------
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_get_workspace(state: State<'_, AppState>) -> Result<WorkspaceSnapshot, SettingsError> {
     let cfg = current_config(&state)?;
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_create_host(
-    app: AppHandle,
     state: State<'_, AppState>,
     input: HostInput,
     token: Option<String>,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
     let secrets = state.gateway.secret_store().clone();
     let token = token.filter(|t| !t.trim().is_empty());
-    let (_, snapshot) = commit(&app, &state, |cfg| {
+    let (_, snapshot) = commit(&state, |cfg| {
         let id = create_host(cfg, &input)?;
         // Store the token before the config is written, so a credential store failure leaves
         // no half-configured host behind.
@@ -1261,20 +1259,18 @@ pub fn settings_create_host(
     Ok(snapshot)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_update_host(
-    app: AppHandle,
     state: State<'_, AppState>,
     host_id: String,
     input: HostInput,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let (_, snapshot) = commit(&app, &state, |cfg| update_host(cfg, &host_id, &input))?;
+    let (_, snapshot) = commit(&state, |cfg| update_host(cfg, &host_id, &input))?;
     Ok(snapshot)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_remove_host(
-    app: AppHandle,
     state: State<'_, AppState>,
     host_id: String,
     agents: Option<String>,
@@ -1286,7 +1282,7 @@ pub fn settings_remove_host(
         _ => HostAgentsDisposition::Block,
     };
     let secrets = state.gateway.secret_store().clone();
-    let (_, snapshot) = commit(&app, &state, |cfg| {
+    let (_, snapshot) = commit(&state, |cfg| {
         let removed = remove_host(cfg, &host_id, &disposition)?;
         Ok(removed)
     })
@@ -1299,9 +1295,8 @@ pub fn settings_remove_host(
     Ok(snapshot)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_set_host_token(
-    app: AppHandle,
     state: State<'_, AppState>,
     host_id: String,
     token: String,
@@ -1309,13 +1304,12 @@ pub fn settings_set_host_token(
     let cfg = current_config(&state)?;
     let host = find_host(&cfg, &host_id)?;
     store_host_token(state.gateway.secret_store().as_ref(), &host, &token)?;
-    let _ = app.emit(CONFIG_CHANGED_EVENT, &cfg);
+    state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_clear_host_token(
-    app: AppHandle,
     state: State<'_, AppState>,
     host_id: String,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
@@ -1331,13 +1325,13 @@ pub fn settings_clear_host_token(
         .secret_store()
         .delete_secret(&host.secret_ref)
         .map_err(|e| SettingsError::general(e.to_string()))?;
-    let _ = app.emit(CONFIG_CHANGED_EVENT, &cfg);
+    state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }
 
 /// Test an address and token before saving. With no token entered, the token already stored for
 /// `host_id` (if any) is used, so an existing host can be re-tested without retyping it.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn settings_test_host_connection(
     state: State<'_, AppState>,
     base_url: String,
@@ -1363,7 +1357,7 @@ pub async fn settings_test_host_connection(
     Ok(probe_connection(&probe_client(), &base_url, effective.as_deref()).await)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_list_host_profiles(
     state: State<'_, AppState>,
     host_id: String,
@@ -1373,61 +1367,55 @@ pub fn settings_list_host_profiles(
     Ok(profile_suggestions(&host))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_create_agent(
-    app: AppHandle,
     state: State<'_, AppState>,
     input: AgentInput,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let (_, snapshot) = commit(&app, &state, |cfg| create_agent(cfg, &input))?;
+    let (_, snapshot) = commit(&state, |cfg| create_agent(cfg, &input))?;
     Ok(snapshot)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_update_agent(
-    app: AppHandle,
     state: State<'_, AppState>,
     agent_id: String,
     input: AgentInput,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let (_, snapshot) = commit(&app, &state, |cfg| update_agent(cfg, &agent_id, &input))?;
+    let (_, snapshot) = commit(&state, |cfg| update_agent(cfg, &agent_id, &input))?;
     Ok(snapshot)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_remove_agent(
-    app: AppHandle,
     state: State<'_, AppState>,
     agent_id: String,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let (_, snapshot) = commit(&app, &state, |cfg| remove_agent(cfg, &agent_id))?;
+    let (_, snapshot) = commit(&state, |cfg| remove_agent(cfg, &agent_id))?;
     Ok(snapshot)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_create_project(
-    app: AppHandle,
     state: State<'_, AppState>,
     input: ProjectInput,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let (_, snapshot) = commit(&app, &state, |cfg| create_project(cfg, &input))?;
+    let (_, snapshot) = commit(&state, |cfg| create_project(cfg, &input))?;
     Ok(snapshot)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_update_project(
-    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     input: ProjectInput,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let (_, snapshot) = commit(&app, &state, |cfg| update_project(cfg, &project_id, &input))?;
+    let (_, snapshot) = commit(&state, |cfg| update_project(cfg, &project_id, &input))?;
     Ok(snapshot)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn settings_remove_project(
-    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     reassign_to: Option<String>,
@@ -1436,7 +1424,7 @@ pub fn settings_remove_project(
         Some(id) => DefaultProjectDisposition::Reassign(id),
         None => DefaultProjectDisposition::Clear,
     };
-    let (_, snapshot) = commit(&app, &state, |cfg| {
+    let (_, snapshot) = commit(&state, |cfg| {
         remove_project(cfg, &project_id, &disposition)
     })?;
     Ok(snapshot)

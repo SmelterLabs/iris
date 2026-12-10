@@ -8,6 +8,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
+#[cfg(feature = "desktop")]
 use tauri::AppHandle;
 
 #[cfg(windows)]
@@ -326,6 +327,7 @@ impl DeployManager {
 
     /// Start a background release build and automatic relaunch, updating the shared
     /// deploy runtime state so the UI progress banner reflects the build.
+    #[cfg(feature = "desktop")]
     pub(crate) fn start_background_rebuild(
         self: &Arc<Self>,
         app: AppHandle,
@@ -531,6 +533,7 @@ impl DeployManager {
 
     /// Trigger a WebView reload (dev UI-only), direct relaunch (newer binary on disk),
     /// or background `pnpm run tauri build --no-bundle` + relaunch.
+    #[cfg(feature = "desktop")]
     pub async fn reload_or_restart_app(
         self: &Arc<Self>,
         app: AppHandle,
@@ -1669,6 +1672,7 @@ fn spawn_relaunch_binary(exe_path: &Path, wait_pid: u32) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn spawn_delayed_relaunch_and_exit(app: AppHandle, exe_path: PathBuf) -> Result<(), String> {
     let current_pid = std::process::id();
     spawn_relaunch_binary(&exe_path, current_pid)?;

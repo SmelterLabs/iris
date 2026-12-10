@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use tauri::State;
+use crate::IrisState as State;
 
 pub const SESSION_SEEN_FILE: &str = "session-seen.json";
 
@@ -67,12 +67,12 @@ pub fn save_session_seen_file(path: &Path, markers: &SeenMarkers) -> std::io::Re
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_session_seen(state: State<'_, AppState>) -> SeenMarkers {
     load_session_seen(&session_seen_path(&state.config_path))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn save_session_seen(state: State<'_, AppState>, markers: SeenMarkers) -> Result<(), String> {
     save_session_seen_file(&session_seen_path(&state.config_path), &markers)
         .map_err(|e| format!("Could not save the read state of sessions: {e}"))

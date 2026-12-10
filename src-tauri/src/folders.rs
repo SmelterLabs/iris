@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use tauri::State;
+use crate::IrisState as State;
 
 const ROUTE: &str = "/api/iris/fs/dirs";
 const MAX_PATH_CHARS: usize = 4096;
@@ -457,7 +457,7 @@ pub fn remember_start_dir(cfg: &mut IrisConfig, host_id: Option<&str>, folder: &
 // --- Tauri commands -------------------------------------------------------------------------
 
 /// Check that a folder exists and is a folder, and report its git branch when there is one.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn inspect_folder(
     state: State<'_, AppState>,
     host_id: Option<String>,
@@ -468,7 +468,7 @@ pub async fn inspect_folder(
 }
 
 /// List the sub-folders of a folder on another computer, for the in-app folder browser.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn list_host_folders(
     state: State<'_, AppState>,
     host_id: String,
@@ -491,7 +491,7 @@ pub async fn list_host_folders(
 
 /// The folder to open the chooser in. A remembered folder on this computer that no longer
 /// exists is not returned, so the system dialog falls back to its own default.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_folder_start_dir(
     state: State<'_, AppState>,
     host_id: Option<String>,
@@ -504,7 +504,7 @@ pub fn get_folder_start_dir(
     Ok(start_dir(&cfg, host_id.as_deref()).filter(|dir| !local || Path::new(dir).is_dir()))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn remember_folder_start_dir(
     state: State<'_, AppState>,
     host_id: Option<String>,

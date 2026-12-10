@@ -14,7 +14,7 @@ use crate::AppState;
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::State;
+use crate::IrisState as State;
 
 const SOURCES: [&str; 4] = ["live", "last_turn", "stored", "none"];
 
@@ -186,7 +186,7 @@ pub async fn fetch_session_metrics(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_session_metrics(
     state: State<'_, AppState>,
     agent_id: String,

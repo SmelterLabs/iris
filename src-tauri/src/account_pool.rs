@@ -10,7 +10,7 @@ use crate::AppState;
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::State;
+use crate::IrisState as State;
 
 const ROUTE_PREFIX: &str = "/api/iris/auth/pool";
 
@@ -204,7 +204,7 @@ pub async fn fetch_account_pool(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_account_pool(
     state: State<'_, AppState>,
     agent_id: Option<String>,
@@ -213,7 +213,7 @@ pub async fn get_account_pool(
     fetch_account_pool(&state.gateway, &cfg, agent_id.as_deref()).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn set_account_pool_priority(
     state: State<'_, AppState>,
     agent_id: Option<String>,
@@ -241,7 +241,7 @@ pub async fn set_account_pool_priority(
     parse_provider(&raw).ok_or_else(|| "Unexpected response from gateway account pool.".to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn reset_account_pool_cooldowns(
     state: State<'_, AppState>,
     agent_id: Option<String>,
@@ -264,7 +264,7 @@ pub async fn reset_account_pool_cooldowns(
     parse_provider(&raw).ok_or_else(|| "Unexpected response from gateway account pool.".to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn rename_account_pool_credential(
     state: State<'_, AppState>,
     agent_id: Option<String>,
@@ -297,7 +297,7 @@ pub async fn rename_account_pool_credential(
     parse_provider(&raw).ok_or_else(|| "Unexpected response from gateway account pool.".to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn reorder_account_pool_credentials(
     state: State<'_, AppState>,
     agent_id: Option<String>,
