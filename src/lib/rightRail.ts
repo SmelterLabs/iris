@@ -38,7 +38,7 @@ export const RIGHT_RAIL_TABS: readonly RightRailTab[] = [
   },
   {
     id: 'browser',
-    label: 'Browser',
+    label: 'Sandbox',
     emptyText: 'A browser sandbox you connect will be shown here.',
   },
   {

@@ -1,5 +1,5 @@
 /**
- * IPC for browser sandboxes (the Browser tab of the right rail and Settings → Sandboxes).
+ * IPC for browser sandboxes (the Sandbox tab of the right rail and Settings → Sandboxes).
  *
  * Every change is saved by Rust at once and answered with the new list. The connection test,
  * the address check and opening a sandbox outside the rail all happen in Rust, which reads

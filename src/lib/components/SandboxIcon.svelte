@@ -12,7 +12,7 @@
 </script>
 
 <script lang="ts">
-  /** Inline icons of the Browser tab, drawn in the current text color on a 16-unit grid. */
+  /** Inline icons of the Sandbox tab, drawn in the current text color on a 16-unit grid. */
   interface Props {
     name: SandboxIconName;
     class?: string;
