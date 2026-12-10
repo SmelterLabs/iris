@@ -12,7 +12,7 @@ import {
   resolveDefaultProject,
   type NewSessionPrefill,
 } from './sessionDefaults';
-import { findMatchingProject, normalizePathKey } from './sessions';
+import { findMatchingProject, normalizePathKey, resolveProjectPathForSession } from './sessions';
 import type {
   AgentConfig,
   HostConfig,
@@ -83,6 +83,22 @@ export interface ProjectAgentResult {
 /** The configured project a folder belongs to: the one at that folder or the nearest above it. */
 function owningProject(path: string, projects: ProjectConfig[]): ProjectConfig | null {
   return findMatchingProject(path, projects) ?? null;
+}
+
+/**
+ * The folder that says which project a session belongs to, with the precedence the sidebar
+ * groups by: the recorded repository root, then the recorded folder, then the project it is
+ * listed under, then its agent's default folder. So New from a chat and the "+" of the group
+ * that chat is listed in always mean the same project.
+ */
+export function sessionProjectPath(
+  session: Pick<SessionSummary, 'cwd' | 'gitRepoRoot' | 'projectName' | 'agentId'>,
+  projects: ProjectConfig[],
+  agents: AgentConfig[],
+): string | null {
+  return (
+    session.gitRepoRoot?.trim() || resolveProjectPathForSession(session, projects, agents) || null
+  );
 }
 
 /** One key per project: the owning configured project's folder, else the folder itself. */
@@ -250,8 +266,16 @@ export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
     prefill: {
       agentId: agent?.id ?? null,
       projectPath,
-      // A folder that is only an agent's default keeps following the agent of the session.
-      projectExplicit: Boolean(projectPath) && !(hasProjectContext && projectInferred),
+      // A folder that is only the default of the agent the session opens on keeps following
+      // that agent. Once the project's rules pick another agent, the folder is the project's
+      // and must stay, or the session would move to the other agent's own default folder.
+      projectExplicit:
+        Boolean(projectPath) &&
+        !(
+          hasProjectContext &&
+          projectInferred &&
+          normalizePathKey(agent?.defaultProject ?? '') === normalizePathKey(projectPath ?? '')
+        ),
     },
     agentSource,
   };

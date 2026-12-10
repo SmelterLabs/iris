@@ -87,7 +87,11 @@
     EMPTY_NEW_SESSION_DEFAULTS,
     parseNewSessionDefaults,
   } from './lib/sessionDefaults';
-  import { planNewSession, type NewSessionTrigger } from './lib/quickSession';
+  import {
+    planNewSession,
+    sessionProjectPath,
+    type NewSessionTrigger,
+  } from './lib/quickSession';
   import {
     recentSessionFolders,
     startPendingSession,
@@ -2082,7 +2086,7 @@
       inView: shown
         ? {
             agentId: shown.agentId,
-            projectPath: resolveProjectPathForSession(shown, projects, agents) ?? null,
+            projectPath: sessionProjectPath(shown, projects, agents),
             projectName: shown.projectName,
             projectInferred: Boolean(shown.projectInferred),
             emptyNew: isEmptyPendingSession(

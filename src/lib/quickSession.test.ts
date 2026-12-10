@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   planNewSession,
+  sessionProjectPath,
   resolveProjectAgent,
   type NewSessionPlanInput,
 } from './quickSession';
 import { EMPTY_NEW_SESSION_DEFAULTS } from './sessionDefaults';
+import { startPendingSession } from './sessionSetup';
 import type {
   AgentConfig,
   HostConfig,
@@ -274,6 +276,38 @@ describe('planNewSession', () => {
   it('keeps a folder that is only an agent default following the agent', () => {
     const inView = { agentId: 'agent-alpha', projectPath: DEMO, projectInferred: true };
     expect(created({ inView })).toMatchObject({ projectPath: DEMO, projectExplicit: false });
+  });
+
+  it('stays in the project when its rules pick another agent than the one it was inferred from', () => {
+    // The chat's folder is only agent-alpha's default; the project's own agent has another home.
+    const roster = {
+      hosts,
+      agents: [homeAgents[0], agent('agent-beta', { defaultProject: DOCS }), ...agents.slice(2)],
+      projects: [{ ...projects[0], defaultAgentId: 'agent-beta' }, projects[1]],
+    };
+    const result = plan({ inView: { agentId: 'agent-alpha', projectPath: DEMO, projectInferred: true }, roster });
+    if (result.kind !== 'create') throw new Error('expected a new session');
+    const pending = startPendingSession(result.prefill, roster.agents, { id: 'pending-a', createdAt: 1 });
+    expect(pending).toMatchObject({ agentId: 'agent-beta', request: { cwd: DEMO }, folderAuto: false });
+  });
+
+  it('means the same project as the sidebar group a chat is listed in', () => {
+    // A repository root and a folder nested in it are separate projects with different agents.
+    const nested: ProjectConfig[] = [
+      { ...projects[0], defaultAgentId: 'agent-gamma' },
+      { id: 'core', name: 'Core', path: `${DEMO}/packages/core`, defaultAgentId: 'agent-delta' },
+    ];
+    const chat = { agentId: 'agent-beta', cwd: `${DEMO}/packages/core/src`, gitRepoRoot: DEMO, projectName: 'Demo App' };
+    // The sidebar lists the chat under the repository root, so New from it is for the root.
+    const projectPath = sessionProjectPath(chat, nested, agents);
+    expect(projectPath).toBe(DEMO);
+    expect(created({ inView: { agentId: chat.agentId, projectPath }, roster: { hosts, agents, projects: nested } })).toMatchObject({
+      agentId: 'agent-gamma',
+      projectPath: DEMO,
+    });
+    // Without a recorded repository root the recorded folder decides, as it does in the sidebar.
+    expect(sessionProjectPath({ ...chat, gitRepoRoot: null }, nested, agents)).toBe(`${DEMO}/packages/core/src`);
+    expect(sessionProjectPath({ agentId: 'agent-beta', cwd: null, projectName: 'Unassigned' }, nested, agents)).toBeNull();
   });
 
   describe('sitting in an untouched new session', () => {
