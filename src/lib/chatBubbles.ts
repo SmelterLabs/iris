@@ -15,6 +15,8 @@
  * (`ChatArea.svelte`) and are consumed by the `.iris-bubble` rules in `app.css`.
  */
 
+import { hasInlineMediaDirective } from './inlineMedia';
+
 /** Share of the chat column one bubble may take. The single dial for the overlap. */
 export const BUBBLE_MAX_SHARE = 0.82;
 
@@ -68,7 +70,8 @@ export function hasWideContent(markdown: string | null | undefined): boolean {
     FENCED_CODE.test(markdown) ||
     TABLE_DELIMITER_ROW.test(markdown) ||
     MARKDOWN_IMAGE.test(markdown) ||
-    WIDE_HTML.test(markdown)
+    WIDE_HTML.test(markdown) ||
+    hasInlineMediaDirective(markdown)
   );
 }
 

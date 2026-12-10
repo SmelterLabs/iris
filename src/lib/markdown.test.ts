@@ -27,4 +27,33 @@ describe('renderMarkdown', () => {
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noopener noreferrer"');
   });
+
+  it('turns Hermes MEDIA: directives and local markdown images into inline media slots', () => {
+    const md = [
+      '1. Desk Bot',
+      '   MEDIA:C:\\demo\\cache\\bot-1.jpg',
+      '2. Chart',
+      '   ![Metrics](/home/demo/my%20chart.png)',
+    ].join('\n');
+
+    const html = renderMarkdown(md);
+    expect(html).toContain('class="iris-media-slot"');
+    expect(html).toContain('data-media-kind="image"');
+    expect(html).toContain(`data-media-path="${encodeURIComponent('C:\\demo\\cache\\bot-1.jpg')}"`);
+    expect(html).toContain(`data-media-path="${encodeURIComponent('/home/demo/my chart.png')}"`);
+    expect(html).toContain('data-media-alt="Metrics"');
+  });
+
+  it('keeps MEDIA: text literal inside fenced code blocks', () => {
+    const md = '```text\nMEDIA:C:\\demo\\literal.png\n```';
+    const html = renderMarkdown(md);
+    expect(html).not.toContain('iris-media-slot');
+    expect(html).toContain('MEDIA:C:\\demo\\literal.png');
+  });
+
+  it('renders remote HTTP media directives as clickable image, audio, or video elements', () => {
+    expect(renderMarkdown('MEDIA:https://example.com/a.png')).toContain('data-media-preview-url="https://example.com/a.png"');
+    expect(renderMarkdown('MEDIA:https://example.com/voice.mp3')).toContain('<audio controls');
+    expect(renderMarkdown('MEDIA:https://example.com/clip.mp4')).toContain('<video controls');
+  });
 });
