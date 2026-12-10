@@ -13,6 +13,7 @@ pub mod secrets;
 pub mod session_models;
 pub mod session_seen;
 pub mod session_metrics;
+pub mod session_titles;
 pub mod switcher;
 pub mod switcher_settings;
 pub mod workspace_settings;
@@ -829,6 +830,8 @@ pub fn run() {
             provider_auth::set_provider_api_key,
             provider_auth::open_external_url,
             session_metrics::get_session_metrics,
+            session_titles::get_title_capabilities,
+            session_titles::generate_session_title,
             switcher_settings::get_account_switcher_config,
             switcher_settings::validate_account_switcher_config,
             switcher_settings::save_account_switcher_config,

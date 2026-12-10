@@ -89,6 +89,12 @@ pub struct NewSessionDefaults {
     /// Unset means the agent's own default model.
     #[serde(default)]
     pub model: Option<FavoriteModel>,
+    /// Whether a new session is named from its first message. Unset means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_name: Option<bool>,
+    /// The model that writes session names. Unset means automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naming_model: Option<FavoriteModel>,
 }
 
 impl NewSessionDefaults {
@@ -99,16 +105,22 @@ impl NewSessionDefaults {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         }
-        Self {
-            host_id: clean(self.host_id),
-            agent_id: clean(self.agent_id),
-            project_id: clean(self.project_id),
-            model: self.model.and_then(|m| {
+        fn clean_model(value: Option<FavoriteModel>) -> Option<FavoriteModel> {
+            value.and_then(|m| {
                 let provider = m.provider.trim().to_string();
                 let model = m.model.trim().to_string();
                 (!provider.is_empty() && !model.is_empty())
                     .then_some(FavoriteModel { provider, model })
-            }),
+            })
+        }
+        Self {
+            host_id: clean(self.host_id),
+            agent_id: clean(self.agent_id),
+            project_id: clean(self.project_id),
+            model: clean_model(self.model),
+            // Only the non-default choice is stored.
+            auto_name: self.auto_name.filter(|on| !*on),
+            naming_model: clean_model(self.naming_model),
         }
     }
 }
@@ -562,6 +574,11 @@ mod tests {
                 provider: "provider-alpha".to_string(),
                 model: "alpha-large".to_string(),
             }),
+            auto_name: Some(false),
+            naming_model: Some(FavoriteModel {
+                provider: "provider-alpha".to_string(),
+                model: "alpha-small".to_string(),
+            }),
         });
         save_config(&path, &cfg).expect("save config");
         let loaded = load_or_init_config(&path).expect("load config");
@@ -588,11 +605,22 @@ mod tests {
                 provider: "provider-alpha".to_string(),
                 model: " ".to_string(),
             }),
+            // Naming is on unless switched off, so "on" is not written to the file.
+            auto_name: Some(true),
+            naming_model: Some(FavoriteModel {
+                provider: " ".to_string(),
+                model: "alpha-small".to_string(),
+            }),
         }
         .normalized();
         assert_eq!(cleaned.host_id, None);
         assert_eq!(cleaned.agent_id.as_deref(), Some("agent-alpha"));
         assert_eq!(cleaned.model, None);
+        assert_eq!(cleaned.auto_name, None);
+        assert_eq!(cleaned.naming_model, None);
+        let off = NewSessionDefaults { auto_name: Some(false), ..NewSessionDefaults::default() }
+            .normalized();
+        assert_eq!(off.auto_name, Some(false));
     }
 
     #[test]

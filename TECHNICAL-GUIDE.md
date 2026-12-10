@@ -80,6 +80,7 @@ C:\Dev\Iris\
 │       ├── session_seen.rs         # Seen markers of the unread state (session-seen.json)
 │       ├── session_models.rs       # Model chosen per session (session-models.json), sent with every run
 │       ├── session_metrics.rs      # Per-session context and cache figures (bridge plugin client)
+│       ├── session_titles.rs       # Session naming requests (bridge plugin client)
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 │       ├── local_state.rs          # session-state.json: unsent new sessions and cleanup bookkeeping
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
@@ -93,6 +94,7 @@ C:\Dev\Iris\
         ├── provider_auth.py        # Provider sign-in status and sign-in routes
         ├── session_metrics.py      # Per-session context, token and prompt-cache figures
         ├── folders.py              # Folder listing route for the in-app folder browser
+        ├── session_titles.py       # One-shot model call that names a session
         ├── attachments.py          # File upload, project file search and model vision routes
         ├── README.md
         └── tests/
@@ -122,6 +124,7 @@ Endpoints Iris consumes:
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
 | Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
 | Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8d) |
+| Session names (optional plugin) | `GET /api/iris/titles`, `POST /api/iris/titles` | Served by `iris-gateway-bridge`; one stateless model call that names a conversation excerpt and writes nothing. A gateway without it answers 404 and Iris relies on the gateway's own naming, then on a cut of the first message (see §6b) |
 | Attachment uploads (optional plugin) | `GET /api/iris/attachments/capabilities`, `PUT /api/iris/attachments/uploads?name=`, `DELETE /api/iris/attachments/uploads?path=` | Served by `iris-gateway-bridge`; receives a file for an agent on another computer as a streamed request body. A gateway without it answers 404; pictures and small text files still travel inside the message (§8f) |
 | Project file search (optional plugin) | `GET /api/iris/fs/files?root=&q=&limit=&hidden=` | Served by `iris-gateway-bridge`; names and sizes of files and folders below a project folder on another computer, for the project file picker and `@` references |
 | Model vision (optional plugin) | `GET /api/iris/models/vision?provider=&model=` | Served by `iris-gateway-bridge`; `supports_vision` is `true`, `false` or `null` (unknown) |
@@ -408,7 +411,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 ## 6. New Session Defaults
 
-- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId, model }`, each optional (`config.rs` `NewSessionDefaults`). `projectId` is a `projects[].id`; `model` is a `{ provider, model }` pair like a favorite. Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
+- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId, model, autoName, namingModel }`, each optional (`config.rs` `NewSessionDefaults`). `autoName` is written only when it is `false` (naming is on by default) and `namingModel` is a `{ provider, model }` pair; both belong to session naming (§6b). `projectId` is a `projects[].id`; `model` is a `{ provider, model }` pair like a favorite. Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
 - **Saving:** the dedicated command `save_new_session_defaults` writes only this object, through the same `save_config` path as every other setting (temp file plus rename). It trims ids and drops blank or half-filled values. `save_ui_preferences` still replaces the rest of the `ui` section, and treats a payload without `newSessionDefaults` as "not sent": `UiPreferences::carrying_over` keeps the stored value. A caller that saves sidebar dials or favorites therefore never has to know about this field.
 - **Logic module:** `src/lib/sessionDefaults.ts` is plain TypeScript (tests in `sessionDefaults.test.ts`). `resolveNewSessionPrefill` decides what a new session starts with. For each field the order is: the explicit context of the click (the `+` on a sidebar group, an agent filter, `/new` in a chat), then the saved default, then the behavior that existed before defaults (agent and project of the session in view, then the first agent). The project in view is only carried over when the new session stays on the same agent. `App.svelte` (`startNewSession`) calls it and turns the result into a pending session with `startPendingSession` (§6b).
 - **Missing values fall back silently:** a default naming a removed host, agent or project resolves to nothing and the next step in the order applies. `describeNewSessionDefaults` reports each field as `unset`, `ok`, `missing`, or (model only) `unknown`, and the Settings section shows `missing` as "No longer available".
@@ -441,14 +444,62 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
     ],
     "orphanedSessions": [{ "agentId": "local-root", "sessionId": "sess-1" }],
     "leftoverCleanupAgents": ["local-root"],
+    "titleRecords": {
+      "local-root:sess-2": { "kind": "first", "phase": "provisional", "title": "Fix the login page",
+        "written": null, "prompt": "fix the login page", "attachments": [], "thin": false,
+        "retried": false, "retryWhenOnline": true, "startedAt": 1700000000000 }
+    },
     "sessionEfforts": { "local-root:sess-2": "high" }
   }
   ```
 
   `sessionEfforts` holds the reasoning effort chosen per gateway session (§5). It and a pending session's `reasoningEffort` are optional, so a file written by an earlier version loads unchanged and reads as `medium`.
 
+  `titleRecords` belongs to session naming (§6b) and holds only sessions whose name is not final.
+
   Only pending sessions with a non-blank draft, attachment chips or a pin are written (`pendingRecordsToPersist`), and only those are restored (`restorePendingSessions`), so closing the app is what removes an empty one. A record's optional `attachments` array holds the chips (id, name, size, thumbnail), never file content; see §8f for what happens to them at launch. Saves are debounced by 250 ms and flushed on `beforeunload`; a failed save is silent and retried on the next change. Drafts of sessions that already exist on a gateway are still kept in memory only.
-- **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that are untitled, have no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
+- **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that are untitled (no gateway title and no title shown from a preview), have no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
+
+---
+
+## 6b. Session Names (`src/lib/sessionTitles.ts`, `session_titles.rs`, `session_titles.py`)
+
+**Rule: a session that holds a message never shows "Untitled session". It is named by a model from its first message, shortly after that message is sent, and the name is written once.**
+
+### What Hermes does on its own, and why Iris did not show it
+
+Hermes names sessions itself (`agent/title_generator.py`). At the start of a session's first turn it stores an instant title cut from the first line of the message (48 characters and an ellipsis, provenance `derived`), then asks a model for a better one on a background thread and stores that as provenance `llm`. A greeting gets a placeholder that is retried on the next two turns. The model is the `auxiliary.title_generation` task of the gateway's `config.yaml` (`enabled`, `model_upgrade_enabled`, `provider`, `model`, `timeout`); with `provider: auto` and no model it is the session's main model. A self-hosted model defers the request to the end of the turn. A title set through `PATCH /api/sessions/{id}` has provenance `user` and is never replaced by Hermes; titles are unique per gateway and at most 100 characters.
+
+Iris did not show any of it because it never read the session again during the first turn. `POST /api/sessions` answers before a message exists, so the row it returned had no title and a message count of 0, and the next read of the session happened only when the turn ended. A long first turn therefore sat on "Untitled session" and "0 msgs" for its whole length.
+
+### Mechanism
+
+- **History is loaded per session, not per summary.** `ChatWorkspace.svelte` keys its history request on the session's agent and id. The summary object it receives is replaced on every stream event of a running turn, and keying on that object fetched the whole history again for each event.
+- **Live re-reads.** After a first message is accepted, `App.svelte` reads `GET /api/sessions/{id}` at 1.2, 2.5, 4, 6, 9, 13 and 20 seconds (`TITLE_WATCH_DELAYS_MS`), and again whenever a step of the turn finishes (at most once every 5 seconds). `mergeLiveSummary` takes the fresh row but never lets the message count or the time of last activity go backwards. This is what makes the count, the last-activity time and a gateway-written title appear during the turn. There is no polling outside a running turn.
+- **Who writes the title (`chooseTitleMechanism`).**
+  - `native`: the gateway names sessions with a model and no naming model is chosen in Iris. Iris only watches for the title. If none has arrived after `NATIVE_GRACE_MS` (8 s), it asks the title route itself.
+  - `bridge`: the gateway does not name with a model, or a naming model is chosen in Settings (a choice only the title route can honour). Iris asks the title route at once.
+  - `watch`: the gateway has no title route, or could not be asked. Iris watches for a title and shows the fallback after `TITLE_TIMEOUT_MS` (20 s).
+  - `off`: **Auto-name sessions** is off. Iris asks for nothing, shows the fallback, and still takes over a title the gateway writes. The fallback is never stored on the gateway in this mode: a stored title counts as a rename by hand and would stop the gateway from naming the session.
+- **The title route** is `POST /api/iris/titles` of `iris-gateway-bridge`: one stateless completion through Hermes's auxiliary client (`call_llm`, task `title_generation`, reasoning off, 256 output tokens at most). It carries no session id, writes nothing, and so cannot appear in a transcript, a prompt cache or a turn. The provider credentials are the gateway's; Iris never calls a model provider and holds no provider key. `GET /api/iris/titles` reports whether the route can run and whether Hermes's own naming is on. The plugin also adds `title_source` (`derived`, `llm`, `user`) to session rows.
+- **Storing.** A title Iris obtained is stored with the ordinary rename (`PATCH /api/sessions/{id}`). Because titles are unique per gateway, a refused title is retried as `Title (2)`, `(3)`, `(4)` (`titleVariants`).
+- **Rust (`session_titles.rs`).** `get_title_capabilities` and `generate_session_title` resolve the bearer token in Rust like every other gateway call. `generate_session_title` never rejects for a gateway reason: it returns an outcome (`ok`, `no_title`, `no_bridge`, `unreachable`, `failed`), so the frontend has no error to show. `normalize_session` reports `titleOrigin` (`gateway`, `preview`, `none`) and `titleSource` beside the title text.
+
+### Decisions (`sessionTitles.ts`, plain TypeScript)
+
+- **Cleaning (`cleanGeneratedTitle`, mirrored by `clean_title` in the plugin).** Takes the first line, unwraps think blocks, code fences and `{"title": ...}`, removes labels, markdown, quotes, emoji, control characters and trailing punctuation, replaces a URL by its host and a path by its last segment, and caps the result at 60 characters on a word boundary. It rejects an empty answer, a refusal, an answer longer than 110 characters or 12 words (a sentence, not a title), and anything that looks like a key, token or email address. A rejected answer is treated like a failed request.
+- **Precedence (`titleAuthority`, `canReplaceTitle`).** `user` > `llm` > `provisional` > `none`. A rename settles the session: its record is dropped and the attempt counter is advanced, so an answer still in flight is discarded. A model title is written once. The two exceptions are a first message that was too thin to name (`isThinPrompt`: one or two words, or only a greeting), which is named once more after the first reply using prompt and reply, and **Regenerate title**, which the user asked for.
+- **Records.** `titleRecords` (in `session-state.json`) holds only sessions whose name is not final: `pending` (a request is running, the row shows the placeholder), `provisional` (the fallback is showing), `named` (named from a thin first message, waiting for the reply). A session without a record is settled and is never touched. A request in flight is persisted as the fallback it would become, with `retryWhenOnline` set.
+- **Fallback (`fallbackTitle`).** The first line of the prompt, cleaned and cut at a word boundary at 48 characters, used only when the model request failed, timed out or is not available. It is marked provisional. One more model attempt is made when the first turn ends, now with the reply. Only if that also fails is the fallback stored on the gateway, and only when the gateway holds no title of its own.
+- **Display (`describeSessionTitle`).** The sidebar row and the chat header show the session's own title, `Naming…` while a request runs, or the fallback. `sessionsWithLiveStatus` applies this as an overlay; code that writes a session back must start from the gateway's row (`rawSession`), not from the overlaid one.
+- **Naming model (`pickNamingModel`, `resolveNamingModel`).** `ui.newSessionDefaults.namingModel`, or a small model picked from the agent's `GET /api/model/options` answer: signed-in providers only, the provider in use first, then the smallest family by name (`haiku`, `flash-lite`, `nano`, `flash`, `mini`, ...). When nothing fits, no model is sent and the gateway uses its own. The same happens for 10 minutes after a request with an automatic pick failed or timed out (`AUTO_MODEL_BACKOFF_MS`), so a model the account cannot use, or one that is slow to start, costs one attempt and not every one. A model the user chose is always sent.
+- **Catching up old sessions (`createTitleBackfillQueue`).** A session that has messages but no title is queued only when its row scrolls into view (`IntersectionObserver` in `SidebarSessionRow.svelte`) or it is opened. The queue runs one request at a time, starts at most one every 4 seconds and at most 12 in 5 minutes, and takes each session once per run of the app. Nothing is queued at launch.
+- **Empty-session cleanup is unaffected.** Naming starts only after a run is accepted, never for a pending session. `selectLeftoverCandidates` additionally requires `titleOrigin` to be `none`, and a session with a naming record counts as in use.
+- **Resilience.** A request that fails because the gateway is unreachable leaves a provisional record with `retryWhenOnline`; the next successful session list (`reconcileTitleRecords`, also the path after a reconnect) queues it again and asks each gateway for its capabilities anew. Naming failures are never shown.
+
+### Tests
+
+`sessionTitles.test.ts` covers cleaning and validation, precedence, thin prompts, records, the mechanism choice, the naming model pick, the history excerpt and the queue's rate limits with a hand-driven clock. `session_titles.rs` tests the request body, answer parsing and outcome mapping. `tests/test_session_titles.py` covers the plugin's cleaning, request bounds, the model call, both routes, failure and timeout.
 
 ---
 

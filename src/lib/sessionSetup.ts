@@ -122,10 +122,7 @@ export function withDefaultModel(
   options: ModelOptionsResponse | null,
 ): PendingSession {
   if (pending.modelChosen) return pending;
-  const wanted = resolveDefaultModel(
-    { hostId: null, agentId: null, projectId: null, model: defaultModel },
-    options,
-  );
+  const wanted = resolveDefaultModel({ model: defaultModel }, options);
   const sameModel =
     (pending.request.model ?? null) === (wanted?.model ?? null) &&
     (pending.request.provider ?? null) === (wanted?.provider ?? null);

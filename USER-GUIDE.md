@@ -133,7 +133,10 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 - **Default project:** the project folder new sessions start in. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
 - **Default model:** the model new sessions start on. Click the button to open the model picker (see **One model picker everywhere** below); it lists the models of the agent new sessions would start on. **The agent's own default**, the first row, clears the setting. If that agent's gateway cannot be reached, the picker says why and offers **Try again**; your saved choice is kept.
 
-The defaults only decide what a new session starts with; you can still change agent, folder and model beside the composer before sending the first message. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
+- **Auto-name sessions:** on by default. Iris gives each new session a short name written by a model from your first message (see [Session Names](#session-names)). When it is off, a session shows the start of its first message until you rename it or the gateway names it.
+- **Naming model:** the model that writes those names, chosen with the same model picker. **Automatic**, the first row, lets Iris pick a small, fast model from what each agent's gateway offers; the line under the button says which one that currently is. Naming uses a small number of tokens per session, so a small model is the best fit. A chosen model is used on every gateway that offers it; the others use the automatic choice.
+
+The first four defaults only decide what a new session starts with; you can still change agent, folder and model beside the composer before sending the first message. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
 
 If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, a new session simply starts as if that default were not set. A default model is checked against the session's agent, also after you choose another agent beside the composer, so it is used for agents that offer it and skipped for those that do not. A model you picked yourself is never replaced.
 
@@ -183,7 +186,9 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 **Offline agents.** When an agent's sessions could not be loaded, a banner above the list names it, for example **1 offline (Alpha)**; the sessions of the other agents stay usable. Click **Retry** to try again: the button shows a spinner and **Retrying…** and cannot be clicked again until the attempt is over. The banner disappears when every agent answers; otherwise the button returns to **Retry**. With the system setting for reduced motion switched on, the spinner is a still dot.
 
-**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Regenerate title, Fork, Archive, Delete).
+
+**Names.** Sessions are named automatically from your first message; see [Session Names](#session-names) below.
 
 **Status symbols.** The symbol in front of a title says what the session is doing. Its color belongs to the state, never to the agent; the agent keeps its own color on the second line. Hover a row to read the state in words.
 
@@ -213,6 +218,20 @@ When more than one applies, the one higher in the table is shown. While a sessio
 **Reordering projects.** With **Grouping** set to **Project** and no agent chip selected, drag a project row to move it, or focus it and press `Alt+↑` / `Alt+↓`. Sessions inside a project keep their order, **Unassigned** stays last, and the order is remembered.
 
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
+
+### Session Names
+
+Iris names each session for you. A few seconds after you send the first message, a model reads that message (and the names of any attached files) and writes a short title that says what the session is about, for example **Upgrade the app server to the latest release**. The title is in the language you wrote in.
+
+- **While the name is being written** the row and the chat header show **Naming…**, dimmed. Your message is not held up: naming runs beside the turn and is never part of the conversation.
+- **A first message that says very little**, such as a single word or a greeting, is named once more after the first reply, when there is more to go on.
+- **Your own name always wins.** Rename a session at any time, also while it is being named, and Iris never changes it again.
+- **A name is written once.** It does not change as the conversation goes on. To get a new one, right-click the session and choose **Regenerate title**; it is written from the conversation so far. If that fails, the old name stays.
+- **If no name can be written** (the gateway is unreachable, the request takes longer than about 20 seconds, or the gateway cannot name sessions), the session shows the start of your first message instead. Iris tries once more when the first reply is complete, and again after a lost connection returns. No error is shown.
+- **Older sessions without a name** are named one at a time as you scroll to them or open them, slowly, so starting Iris never triggers a burst of requests.
+- **The message count and the time of last activity** in the header and the sidebar now follow a running turn instead of waiting for it to end.
+
+Naming is done by the agent's Hermes gateway, with the providers that gateway is signed in to; Iris never contacts a model provider itself. Each name costs a small number of tokens: usually under 1,000 in and about 15 out, more for a very long first message. Choosing the model and switching naming off are under **Settings → New session defaults**. **Regenerate title** and the naming model need the `iris-gateway-bridge` plugin on the gateway; without it, Iris shows the name Hermes writes on its own.
 
 ## Chat Workspace & Slash Commands
 

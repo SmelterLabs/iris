@@ -77,7 +77,21 @@ describe('parseNewSessionDefaults', () => {
       agentId: 'agent-alpha',
       projectId: 'demo-app',
       model: { provider: 'provider-alpha', model: 'alpha-large' },
+      autoName: true,
+      namingModel: null,
     });
+  });
+
+  it('reads the naming settings, with auto-naming on unless switched off', () => {
+    expect(parseNewSessionDefaults({}).autoName).toBe(true);
+    expect(parseNewSessionDefaults({ autoName: 'no' }).autoName).toBe(true);
+    const off = parseNewSessionDefaults({
+      autoName: false,
+      namingModel: { provider: 'provider-alpha', model: 'alpha-mini', extra: 1 },
+    });
+    expect(off.autoName).toBe(false);
+    expect(off.namingModel).toEqual({ provider: 'provider-alpha', model: 'alpha-mini' });
+    expect(parseNewSessionDefaults({ namingModel: { provider: 'p' } }).namingModel).toBeNull();
   });
 });
 
