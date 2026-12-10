@@ -311,13 +311,95 @@ impl DeployManager {
         }
     }
 
-    fn effective_repo_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn effective_repo_dir(&self) -> Option<PathBuf> {
         let dir = self.stamps.repo_dir.as_ref()?;
         if dir.is_dir() && dir.join(".git").exists() {
             Some(dir.clone())
         } else {
             None
         }
+    }
+
+    pub(crate) fn running_build_sha(&self) -> &str {
+        &self.stamps.build_sha
+    }
+
+    /// Start a background release build and automatic relaunch, updating the shared
+    /// deploy runtime state so the UI progress banner reflects the build.
+    pub(crate) fn start_background_rebuild(
+        self: &Arc<Self>,
+        app: AppHandle,
+        repo_dir: PathBuf,
+        initial_stage: &str,
+    ) -> Result<DeployActionResult, String> {
+        {
+            let mut rt = self
+                .runtime
+                .lock()
+                .map_err(|_| "deploy state lock poisoned".to_string())?;
+            if rt.building_app {
+                return Ok(DeployActionResult {
+                    action: "already_in_progress".to_string(),
+                    message: "Iris rebuild is already in progress.".to_string(),
+                });
+            }
+            rt.building_app = true;
+            rt.build_stage = Some(initial_stage.to_string());
+            rt.last_error = None;
+        }
+
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let build_dir = repo_dir.clone();
+            let build_res =
+                tokio::task::spawn_blocking(move || rebuild_release_binary(&build_dir)).await;
+
+            match build_res {
+                Ok(Ok(())) => {
+                    let exe = release_binary_path(&repo_dir);
+                    if !exe.is_file() {
+                        if let Ok(mut rt) = mgr.runtime.lock() {
+                            rt.building_app = false;
+                            rt.build_stage = None;
+                            rt.last_error = Some(format!(
+                                "Build succeeded, but compiled binary was not found at {}",
+                                exe.display()
+                            ));
+                        }
+                        return;
+                    }
+                    if let Ok(mut rt) = mgr.runtime.lock() {
+                        rt.build_stage = Some("Restarting Iris…".to_string());
+                    }
+                    if let Err(err) = spawn_delayed_relaunch_and_exit(app, exe) {
+                        if let Ok(mut rt) = mgr.runtime.lock() {
+                            rt.building_app = false;
+                            rt.build_stage = None;
+                            rt.last_error = Some(err);
+                        }
+                    }
+                }
+                Ok(Err(err)) => {
+                    if let Ok(mut rt) = mgr.runtime.lock() {
+                        rt.building_app = false;
+                        rt.build_stage = None;
+                        rt.last_error = Some(err);
+                    }
+                }
+                Err(join_err) => {
+                    if let Ok(mut rt) = mgr.runtime.lock() {
+                        rt.building_app = false;
+                        rt.build_stage = None;
+                        rt.last_error = Some(format!("Build task panicked: {join_err}"));
+                    }
+                }
+            }
+        });
+
+        Ok(DeployActionResult {
+            action: "rebuilding_app".to_string(),
+            message: initial_stage.to_string(),
+        })
     }
 
     /// Compute the current deploy/reload status without ever panicking or failing

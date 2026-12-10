@@ -8,6 +8,8 @@ export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
 export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
 /** How see-through menus, popovers and dialogs are (see `menuGlass.ts`). */
 export type MenuTransparency = 'glass' | 'more-solid' | 'solid';
+/** Release channel for in-app updates: tagged releases (`stable`) or `main` branch (`main`). */
+export type UpdateChannel = 'stable' | 'main';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
 /** What a working session is doing right now (see `sessionStatus.ts`). */
 export type SessionActivity = 'queued' | 'thinking' | 'tool' | 'writing';
@@ -73,6 +75,8 @@ export interface UiPreferences {
   statusBarVisible?: boolean;
   /** How see-through menus and dialogs are; missing means `glass` (see `menuGlass.ts`). */
   menuTransparency?: MenuTransparency;
+  /** Update channel (`stable` default, or `main`). */
+  updateChannel?: UpdateChannel;
   /**
    * What a new session starts with. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
@@ -903,6 +907,33 @@ export interface DeviceLoginStatus {
   status: 'pending' | 'approved' | 'denied' | 'expired' | 'cancelled' | 'error';
   errorMessage: string | null;
   accountEmail: string | null;
+}
+
+export interface UpdateCheckResult {
+  channel: UpdateChannel;
+  currentVersion: string;
+  currentSha: string;
+  latestVersion: string | null;
+  latestSha: string | null;
+  latestDate: string | null;
+  commitsBehind: number | null;
+  updateAvailable: boolean;
+  canApplyInApp: boolean;
+  mode: 'up_to_date' | 'installer' | 'git_rebuild' | 'external_link';
+  releaseUrl: string | null;
+  assetName: string | null;
+  assetUrl: string | null;
+  repoAvailable: boolean;
+  gatewayRestartNeeded: boolean;
+  pluginChanged: boolean;
+  summary: string;
+  checkedAtSecs: number;
+}
+
+export interface UpdateApplyResult {
+  action: 'up_to_date' | 'rebuilding_app' | 'installer_launched' | 'gateway_restarted' | 'open_url' | 'already_in_progress';
+  message: string;
+  url: string | null;
 }
 
 // --- Account switcher configuration (Settings: Accounts) ---

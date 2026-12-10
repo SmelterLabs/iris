@@ -176,6 +176,10 @@ pub struct UiPreferences {
     /// `solid`. The UI treats any other value as `glass`.
     #[serde(default = "default_menu_transparency")]
     pub menu_transparency: String,
+    /// Release channel for in-app update checks: `stable` (tagged releases, default)
+    /// or `main` (latest commits on the `main` branch).
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
     /// What a new session starts with. `None` in a `save_ui_preferences` payload
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -328,6 +332,10 @@ fn default_menu_transparency() -> String {
     "glass".to_string()
 }
 
+fn default_update_channel() -> String {
+    "stable".to_string()
+}
+
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
@@ -346,6 +354,7 @@ impl Default for UiPreferences {
             sidebar_text_size: default_text_size(),
             status_bar_visible: true,
             menu_transparency: default_menu_transparency(),
+            update_channel: default_update_channel(),
             new_session_defaults: None,
             folder_start_dirs: None,
             extra: serde_json::Map::new(),

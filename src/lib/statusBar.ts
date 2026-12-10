@@ -1,5 +1,11 @@
 import { shortSha } from './deploy';
-import type { DeployStatus, RunUsage, SessionMetrics, TurnRate } from './types';
+import type {
+  DeployStatus,
+  RunUsage,
+  SessionMetrics,
+  TurnRate,
+  UpdateCheckResult,
+} from './types';
 
 /**
  * Everything the bottom status bar shows, as plain functions with no Svelte or DOM dependency.
@@ -456,6 +462,8 @@ export interface VersionInput {
   status: DeployStatus | null;
   /** Local time of that answer. */
   checkedAtMs: number | null;
+  /** Optional channel-aware update check result (`Stable` or `Main`). */
+  updateCheck?: UpdateCheckResult | null;
 }
 
 /** `3 behind`; null when the count is zero or unknown. */
@@ -464,15 +472,50 @@ export function commitsBehindLabel(count: number | null | undefined): string | n
   return `${Math.floor(count)} behind`;
 }
 
-/** True when the update check found something to install. */
-export function updateAvailable(status: DeployStatus | null): boolean {
-  return Boolean(status && status.appStale && !status.buildingApp);
+/** True when the update check found something to install on the active channel. */
+export function updateAvailable(
+  status: DeployStatus | null,
+  updateCheck?: UpdateCheckResult | null,
+): boolean {
+  if (status?.buildingApp) return false;
+  if (updateCheck !== undefined) {
+    return Boolean(updateCheck?.updateAvailable);
+  }
+  return Boolean(status && status.appStale);
+}
+
+/** Connected Hermes gateway version segment, clearly separated from the Iris app version. */
+export function describeHermesVersion(
+  hermesVersion: string | null | undefined,
+  hostName?: string | null,
+): StatusSegment | null {
+  const cleaned = hermesVersion?.trim();
+  if (!cleaned) return null;
+  const formatted = cleaned.startsWith('v') || cleaned.startsWith('V') ? cleaned : `v${cleaned}`;
+  return {
+    id: 'hermes-version',
+    side: 'right',
+    icon: null,
+    text: `Hermes ${formatted}`,
+    compactText: null,
+    tone: 'dim',
+    meter: null,
+    action: null,
+    label: 'Hermes gateway version',
+    tooltip: [
+      `Hermes gateway ${formatted}`,
+      hostName ? `Host: ${hostName}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  };
 }
 
 export function describeVersion(input: VersionInput): StatusSegment {
   const sha = shortSha(input.status?.runningBuildSha ?? input.buildSha);
   const version = `v${input.appVersion}`;
   const status = input.status;
+  const updateCheck = input.updateCheck ?? null;
 
   const built = formatDateTime(input.buildDate === 'unstamped' ? null : input.buildDate);
   const installed = formatDateTime(
@@ -486,7 +529,10 @@ export function describeVersion(input: VersionInput): StatusSegment {
       : 'Last updated: unknown';
 
   let latestLine: string;
-  if (!status) {
+  if (updateCheck) {
+    const channelName = updateCheck.channel === 'main' ? 'Main' : 'Stable';
+    latestLine = `Channel: ${channelName} — ${updateCheck.summary}`;
+  } else if (!status) {
     latestLine = 'Latest available: not checked yet';
   } else if (!status.repoAvailable) {
     latestLine = 'Latest available: unknown (no source folder to compare with)';
@@ -498,20 +544,22 @@ export function describeVersion(input: VersionInput): StatusSegment {
     const behind = commitsBehindLabel(status.commitsBehind);
     latestLine = `Latest available: ${latest || 'unknown'}${behind ? ` (${behind})` : latestSha && latestSha === sha ? ' (up to date)' : ''}`;
   }
-  const checked = formatDateTime(input.checkedAtMs);
+  const checked = formatDateTime(
+    updateCheck ? updateCheck.checkedAtSecs * 1000 : input.checkedAtMs,
+  );
 
   return {
     id: 'version',
     side: 'right',
     icon: null,
-    text: sha ? `${version} · ${sha}` : version,
-    compactText: version,
+    text: sha ? `Iris ${version} · ${sha}` : `Iris ${version}`,
+    compactText: `Iris ${version}`,
     tone: 'normal',
     meter: null,
     action: null,
-    label: 'Iris version',
+    label: 'Iris app version',
     tooltip: [
-      `Iris ${version}${sha ? `, build ${sha}` : ''}`,
+      `Iris app ${version}${sha ? `, build ${sha}` : ''}`,
       updatedLine,
       latestLine,
       checked ? `Last checked: ${checked}` : null,
@@ -521,30 +569,41 @@ export function describeVersion(input: VersionInput): StatusSegment {
   };
 }
 
-/** The `3 behind` segment; null when there is nothing to show. */
-export function describeBehind(status: DeployStatus | null): StatusSegment | null {
-  const label = commitsBehindLabel(status?.commitsBehind);
-  if (!label || !status) return null;
-  const count = status.commitsBehind as number;
+/** The `3 behind` segment for Iris app commits; hidden on Stable so main commits never create noise. */
+export function describeBehind(
+  status: DeployStatus | null,
+  updateCheck?: UpdateCheckResult | null,
+): StatusSegment | null {
+  let count: number | null | undefined;
+  if (updateCheck !== undefined) {
+    if (!updateCheck || updateCheck.channel !== 'main') return null;
+    count = updateCheck.commitsBehind;
+  } else {
+    count = status?.commitsBehind;
+  }
+  const label = commitsBehindLabel(count);
+  if (!label || typeof count !== 'number') return null;
   return {
     id: 'behind',
     side: 'right',
     icon: 'behind',
-    text: label,
+    text: `Iris ${label}`,
     compactText: null,
     tone: 'normal',
     meter: null,
     action: null,
-    label: 'Commits behind',
-    tooltip: `${count} newer change${count === 1 ? '' : 's'} (commit${count === 1 ? '' : 's'}) ${
-      count === 1 ? 'is' : 'are'
-    } available that this build does not include.`,
+    label: 'Iris commits behind',
+    tooltip: `${count} newer Iris commit${count === 1 ? '' : 's'} available on main.`,
   };
 }
 
 /** The new-version marker; null when the update check found nothing to install. */
-export function describeUpdate(status: DeployStatus | null): StatusSegment | null {
-  if (!updateAvailable(status)) return null;
+export function describeUpdate(
+  status: DeployStatus | null,
+  updateCheck?: UpdateCheckResult | null,
+): StatusSegment | null {
+  if (!updateAvailable(status, updateCheck)) return null;
+  const target = updateCheck?.latestVersion ? ` (${updateCheck.latestVersion})` : '';
   return {
     id: 'update',
     side: 'right',
@@ -555,7 +614,7 @@ export function describeUpdate(status: DeployStatus | null): StatusSegment | nul
     meter: null,
     action: 'open-update',
     label: 'Update available',
-    tooltip: 'A newer Iris is ready. Click to open the update banner.',
+    tooltip: `A newer Iris update${target} is ready. Click to view details and update.`,
   };
 }
 
@@ -568,6 +627,7 @@ export function describeUpdate(status: DeployStatus | null): StatusSegment | nul
  */
 export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<SegmentMode, 'full'>]> = [
   ['version', 'compact'],
+  ['hermes-version', 'hidden'],
   ['cache', 'compact'],
   ['behind', 'hidden'],
   ['rate', 'hidden'],

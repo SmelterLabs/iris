@@ -19,6 +19,7 @@ pub mod session_metrics;
 pub mod session_titles;
 pub mod switcher;
 pub mod switcher_settings;
+pub mod updater;
 pub mod workspace_settings;
 
 use config::{
@@ -825,6 +826,33 @@ fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn check_app_updates(
+    state: State<'_, AppState>,
+    channel: Option<String>,
+) -> Result<updater::UpdateCheckResult, String> {
+    let cfg = state.snapshot_config()?;
+    let active = state.active_stream_count();
+    let resolved = updater::UpdateChannel::parse(
+        channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
+    );
+    updater::check_for_updates(resolved, &state.deploy, &cfg, &state.gateway, active).await
+}
+
+#[tauri::command]
+async fn apply_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel: Option<String>,
+) -> Result<updater::UpdateApplyResult, String> {
+    let cfg = state.snapshot_config()?;
+    let active = state.active_stream_count();
+    let resolved = updater::UpdateChannel::parse(
+        channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
+    );
+    updater::apply_update(app, resolved, &state.deploy, &cfg, &state.gateway, active).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // When relaunched by Rebuild & Restart, wait for the exiting instance to finish
@@ -916,6 +944,8 @@ pub fn run() {
             reload_or_restart_app,
             restart_local_gateway,
             dismiss_deploy_error,
+            check_app_updates,
+            apply_app_update,
             session_seen::get_session_seen,
             session_seen::save_session_seen,
             provider_auth::get_provider_auth,

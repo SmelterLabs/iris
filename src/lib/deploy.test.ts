@@ -44,94 +44,50 @@ describe('describeDeployBanner', () => {
     expect(model.visible).toBe(false);
   });
 
-  it('offers instant Reload UI in dev mode when only UI changed', () => {
-    const model = describeDeployBanner(
-      baseStatus({
-        isDevMode: true,
-        repoHeadSha: 'cccc3333dddd',
-        appStale: true,
-        uiOnlyStale: true,
-      }),
-    );
-    expect(model.visible).toBe(true);
-    expect(model.tone).toBe('amber');
-    expect(model.primaryAction?.kind).toBe('reload_app');
-    expect(model.primaryAction?.label).toBe('Reload UI');
-    expect(model.shaBadge).toBe('aaaa111 → cccc333');
+  it('stays hidden for routine app or plugin updates (handled by the status bar update dialog)', () => {
+    expect(
+      describeDeployBanner(
+        baseStatus({
+          isDevMode: true,
+          repoHeadSha: 'cccc3333dddd',
+          appStale: true,
+          uiOnlyStale: true,
+        }),
+      ).visible,
+    ).toBe(false);
+
+    expect(
+      describeDeployBanner(
+        baseStatus({
+          repoHeadSha: 'dddd4444eeee',
+          appStale: true,
+          rustStale: true,
+        }),
+      ).visible,
+    ).toBe(false);
+
+    expect(
+      describeDeployBanner(
+        baseStatus({
+          repoHeadSha: 'eeee5555ffff',
+          pluginStale: true,
+          gatewayNeedsRestart: true,
+        }),
+      ).visible,
+    ).toBe(false);
   });
 
-  it('offers Rebuild & Restart in release mode when Rust or UI changed', () => {
-    const model = describeDeployBanner(
-      baseStatus({
-        isDevMode: false,
-        repoHeadSha: 'dddd4444eeee',
-        appStale: true,
-        rustStale: true,
-      }),
-    );
-    expect(model.visible).toBe(true);
-    expect(model.primaryAction?.label).toBe('Rebuild & Restart');
-  });
-
-  it('offers direct Restart Iris when a newer binary is already built on disk', () => {
-    const model = describeDeployBanner(
-      baseStatus({
-        appStale: true,
-        binaryNewerOnDisk: true,
-      }),
-    );
-    expect(model.visible).toBe(true);
-    expect(model.primaryAction?.label).toBe('Restart Iris');
-  });
-
-  it('shows Sync & Restart Gateway when plugin is stale', () => {
-    const model = describeDeployBanner(
-      baseStatus({
-        repoHeadSha: 'eeee5555ffff',
-        pluginStale: true,
-        gatewayNeedsRestart: true,
-      }),
-    );
-    expect(model.visible).toBe(true);
-    expect(model.primaryAction?.kind).toBe('restart_gateway');
-    expect(model.primaryAction?.label).toBe('Sync & Restart Gateway');
-  });
-
-  it('shows both actions when both app and local gateway need attention', () => {
-    const model = describeDeployBanner(
-      baseStatus({
-        repoHeadSha: 'ffff6666aaaa',
-        appStale: true,
-        rustStale: true,
-        pluginStale: true,
-        gatewayNeedsRestart: true,
-      }),
-    );
-    expect(model.visible).toBe(true);
-    expect(model.primaryAction?.kind).toBe('reload_app');
-    expect(model.secondaryAction?.kind).toBe('restart_gateway');
-  });
-
-  it('surfaces active run warning only when relevant to the offered action', () => {
-    // App-only rebuild does not interrupt background gateway runs, so ignore gateway-only activeRuns.
-    const appOnlyWithGatewayRun = describeDeployBanner(
-      baseStatus({ appStale: true, rustStale: true, activeRuns: 1 }),
-      0,
-    );
-    expect(appOnlyWithGatewayRun.activeRunsWarning).toBeNull();
-
-    // App-only rebuild DOES warn when this Iris window has active streaming runs.
-    const appOnlyWithFrontendRuns = describeDeployBanner(
-      baseStatus({ appStale: true, rustStale: true, activeRuns: 1 }),
-      2,
-    );
-    expect(appOnlyWithFrontendRuns.activeRunsWarning).toBe('2 runs active');
-
-    // Gateway restart DOES warn for gateway-side active runs even when Iris itself is idle.
+  it('surfaces active run warning when an offline gateway restart is offered', () => {
     const gatewayWithRun = describeDeployBanner(
-      baseStatus({ pluginStale: true, gatewayNeedsRestart: true, activeRuns: 1 }),
+      baseStatus({
+        localGatewayOnline: false,
+        localGatewayStatus: 'offline',
+        gatewayNeedsRestart: true,
+        activeRuns: 1,
+      }),
       0,
     );
+    expect(gatewayWithRun.visible).toBe(true);
     expect(gatewayWithRun.activeRunsWarning).toBe('1 run active');
 
     expect(formatActiveRunsWarning(1)).toBe('1 run active');
@@ -151,13 +107,22 @@ describe('describeDeployBanner', () => {
     expect(model.dismissible).toBe(false);
   });
 
-  it('respects dismiss key until state changes', () => {
-    const st = baseStatus({ repoHeadSha: '123456789abc', appStale: true, rustStale: true });
+  it('respects dismiss key until gateway state changes', () => {
+    const st = baseStatus({
+      localGatewayOnline: false,
+      localGatewayStatus: 'offline',
+      gatewayNeedsRestart: true,
+    });
     const key = deployDismissKey(st);
     expect(describeDeployBanner(st, 0, key).visible).toBe(false);
 
-    const newer = baseStatus({ repoHeadSha: 'fedcba987654', appStale: true, rustStale: true });
-    expect(describeDeployBanner(newer, 0, key).visible).toBe(true);
+    const changed = baseStatus({
+      repoHeadSha: 'fedcba987654',
+      localGatewayOnline: false,
+      localGatewayStatus: 'offline',
+      gatewayNeedsRestart: true,
+    });
+    expect(describeDeployBanner(changed, 0, key).visible).toBe(true);
   });
 
   it('shows staged, non-dismissible progress with elapsed time during a gateway restart', () => {

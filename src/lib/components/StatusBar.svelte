@@ -5,6 +5,7 @@
     describeBehind,
     describeCache,
     describeContext,
+    describeHermesVersion,
     describeRate,
     describeUpdate,
     describeVersion,
@@ -13,7 +14,13 @@
     type SessionMetricsView,
     type StatusSegment,
   } from '../statusBar';
-  import type { DeployStatus, RunUsage, SessionDensity, TurnRate } from '../types';
+  import type {
+    DeployStatus,
+    RunUsage,
+    SessionDensity,
+    TurnRate,
+    UpdateCheckResult,
+  } from '../types';
   import StatusBarIcon from './StatusBarIcon.svelte';
 
   /**
@@ -41,6 +48,9 @@
     buildDate: string;
     deployStatus: DeployStatus | null;
     deployCheckedAtMs: number | null;
+    updateCheck?: UpdateCheckResult | null;
+    hermesVersion?: string | null;
+    hermesHostName?: string | null;
     onOpenUpdate: () => void;
   }
 
@@ -58,6 +68,9 @@
     buildDate,
     deployStatus,
     deployCheckedAtMs,
+    updateCheck = null,
+    hermesVersion = null,
+    hermesHostName = null,
     onOpenUpdate,
   }: Props = $props();
 
@@ -106,14 +119,16 @@
       );
     }
     list.push(
-      describeUpdate(deployStatus),
-      describeBehind(deployStatus),
+      describeUpdate(deployStatus, updateCheck),
+      describeBehind(deployStatus, updateCheck),
+      describeHermesVersion(hermesVersion, hermesHostName),
       describeVersion({
         appVersion,
         buildSha,
         buildDate,
         status: deployStatus,
         checkedAtMs: deployCheckedAtMs,
+        updateCheck,
       }),
     );
     return list.filter((segment): segment is StatusSegment => segment !== null);

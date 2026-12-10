@@ -14,8 +14,10 @@
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import TextZoomIndicator from './lib/components/TextZoomIndicator.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
+  import UpdateDialog from './lib/components/UpdateDialog.svelte';
   import {
     approveRun,
+    checkAppUpdates,
     createSession,
     deleteSession,
     forkSession,
@@ -65,6 +67,7 @@
     parseMenuTransparency,
     type MenuTransparency,
   } from './lib/menuGlass';
+  import { DEFAULT_UPDATE_CHANNEL, parseUpdateChannel } from './lib/updater';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import {
     EMPTY_AGENT_SETTINGS,
@@ -224,6 +227,8 @@
     TitleResult,
     TurnRate,
     UiPreferences,
+    UpdateChannel,
+    UpdateCheckResult,
   } from './lib/types';
 
   let bootstrap = $state<AppBootstrap | null>(null);
@@ -262,8 +267,36 @@
   let textZoomInput: TextZoomInput | null = null;
   let statusBarVisible = $state(true);
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
+  let updateChannel = $state<UpdateChannel>(DEFAULT_UPDATE_CHANNEL);
+  let updateCheck = $state<UpdateCheckResult | null>(null);
+  let updateChecking = $state(false);
+  let updateCheckError = $state<string | null>(null);
+  let updateDialogOpen = $state(false);
+  let updateCheckTimer: ReturnType<typeof setInterval> | null = null;
   // The stylesheet reads the level from the root element (theme/glass.css).
   $effect(() => applyMenuTransparency(menuTransparency));
+
+  const activeHermesHost = $derived.by(() => {
+    const selectedHostId = selectedSession?.hostId ?? null;
+    if (selectedHostId) {
+      const match = hostHealth.find((h) => h.hostId === selectedHostId && h.version);
+      if (match) return match;
+    }
+    return hostHealth.find((h) => h.online && h.version) ?? hostHealth.find((h) => h.version) ?? null;
+  });
+
+  async function refreshAppUpdateCheck(channel: UpdateChannel = updateChannel) {
+    if (updateChecking) return;
+    updateChecking = true;
+    updateCheckError = null;
+    try {
+      updateCheck = await checkAppUpdates(channel);
+    } catch (err) {
+      updateCheckError = err instanceof Error ? err.message : String(err);
+    } finally {
+      updateChecking = false;
+    }
+  }
 
   /** The complete `ui` section as it stands now; every save writes all of it. */
   function currentUi(): UiPreferences {
@@ -283,6 +316,7 @@
       sidebarTextSize,
       statusBarVisible,
       menuTransparency,
+      updateChannel,
     };
   }
 
@@ -1810,6 +1844,12 @@
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
+      updateChannel = parseUpdateChannel(data.config.ui.updateChannel);
+      void refreshAppUpdateCheck(updateChannel);
+      if (updateCheckTimer) clearInterval(updateCheckTimer);
+      updateCheckTimer = setInterval(() => {
+        void refreshAppUpdateCheck(updateChannel);
+      }, 5 * 60 * 1000);
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       agentSettings = parseAgentSettings(data.config.agentSettings);
       await restoreLocalSessionState(data.config);
@@ -1842,6 +1882,7 @@
     textZoomInput?.destroy();
     if (zoomIndicatorTimer) clearTimeout(zoomIndicatorTimer);
     if (zoomSaveTimer) clearTimeout(zoomSaveTimer);
+    if (updateCheckTimer) clearInterval(updateCheckTimer);
     unlistenFolderDrops?.();
     if (seenSaveTimer) {
       clearTimeout(seenSaveTimer);
@@ -1921,6 +1962,10 @@
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
+    if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
+      updateChannel = patch.updateChannel;
+      void refreshAppUpdateCheck(updateChannel);
+    }
     try {
       // Favorites, new-session defaults and the agent settings have their own save paths,
       // which roll back and rethrow on failure so the section that asked can show the error.
@@ -3017,6 +3062,7 @@
             agentSettings,
             statusBarVisible,
             menuTransparency,
+            updateChannel,
           }}
           config={{
             hosts: about.config.hosts,
@@ -3057,10 +3103,39 @@
       buildDate={bootstrap.buildDate}
       {deployStatus}
       {deployCheckedAtMs}
-      onOpenUpdate={() => (deployRevealRequest += 1)}
+      {updateCheck}
+      hermesVersion={activeHermesHost?.version ?? null}
+      hermesHostName={activeHermesHost?.name ?? null}
+      onOpenUpdate={() => {
+        updateDialogOpen = true;
+        if (!updateCheck && !updateChecking) {
+          void refreshAppUpdateCheck(updateChannel);
+        }
+      }}
     />
   {/if}
 </div>
+
+<UpdateDialog
+  open={updateDialogOpen}
+  channel={updateChannel}
+  check={updateCheck}
+  checking={updateChecking}
+  checkError={updateCheckError}
+  {deployStatus}
+  hermesVersion={activeHermesHost?.version ?? null}
+  hermesHostName={activeHermesHost?.name ?? null}
+  activeRuns={inFlightRunsCount}
+  onClose={() => (updateDialogOpen = false)}
+  onRecheck={() => refreshAppUpdateCheck(updateChannel)}
+  onUpdateStarted={() => {
+    deployRevealRequest += 1;
+  }}
+  onOpenSettingsAbout={() => {
+    settingsSectionId = 'about';
+    setSettingsOpen(true);
+  }}
+/>
 
 {#if zoomIndicator}
   <TextZoomIndicator
