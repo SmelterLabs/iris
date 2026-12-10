@@ -192,6 +192,15 @@ export async function getHostsHealth(): Promise<HostHealthStatus[]> {
   return invokeCommand<HostHealthStatus[]>('get_hosts_health');
 }
 
+/**
+ * Session keys (`<agentId>:<sessionId>`) with a turn in progress on their gateway, whoever
+ * started it. From the optional gateway bridge plugin; an agent without it contributes none.
+ */
+export async function listRunningSessions(): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return invokeCommand<string[]>('list_running_sessions');
+}
+
 export async function listAllSessions(query?: SessionListQuery): Promise<AllSessionsResponse> {
   if (!isTauriRuntime()) return { sessions: [], errors: [] };
   return invokeCommand<AllSessionsResponse>('list_all_sessions', { query: query ?? null });

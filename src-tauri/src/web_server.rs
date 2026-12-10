@@ -5,7 +5,7 @@
 //! streaming. All gateway bearer tokens remain strictly inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
-use crate::{account_pool, agent_models, folders, provider_auth, sandboxes, session_metrics, session_seen, session_titles, switcher_settings, workspace_settings, AppState, IrisState};
+use crate::{account_pool, agent_models, folders, provider_auth, running_sessions, sandboxes, session_metrics, session_seen, session_titles, switcher_settings, workspace_settings, AppState, IrisState};
 use axum::extract::{Path as AxumPath, State as AxumState};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -316,6 +316,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "list_running_sessions" => {
+            map_cmd(running_sessions::list_running_sessions(state).await)
+        }
         "get_session_metrics" => map_cmd(
             session_metrics::get_session_metrics(
                 state,

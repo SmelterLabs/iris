@@ -176,9 +176,15 @@ pub struct UiPreferences {
     pub order_by: String,
     pub order_direction: String,
     pub density: String,
-    /// Custom order of project group keys in the sidebar; empty means automatic order.
+    /// Saved manual order of project group keys in the sidebar, used while
+    /// `project_order_mode` is `manual`.
     #[serde(default)]
     pub project_order: Vec<String>,
+    /// How sidebar project groups are ordered: `manual` (the saved order) or `recent`
+    /// (most recently updated first). `None` in a file written before the setting
+    /// existed; the UI then picks `manual` when an order is saved and `recent` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_order_mode: Option<String>,
     /// Models starred in the model picker (non-secret UI state).
     #[serde(default)]
     pub favorite_models: Vec<FavoriteModel>,
@@ -404,6 +410,7 @@ impl Default for UiPreferences {
             order_direction: "desc".to_string(),
             density: "comfortable".to_string(),
             project_order: Vec::new(),
+            project_order_mode: None,
             favorite_models: Vec::new(),
             chat_width: default_chat_width(),
             activity_detail: default_activity_detail(),
@@ -694,7 +701,26 @@ mod tests {
         let cfg = load_or_init_config(&path).expect("load config");
         assert_eq!(cfg.ui.group_by, "agent");
         assert!(cfg.ui.project_order.is_empty());
+        assert_eq!(cfg.ui.project_order_mode, None);
         assert!(cfg.ui.favorite_models.is_empty());
+    }
+
+    #[test]
+    fn project_order_mode_is_absent_until_chosen_and_round_trips() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.project_order = vec!["demo-app".to_string(), "docs-site".to_string()];
+        save_config(&path, &cfg).expect("save config");
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(!raw.contains("\"projectOrderMode\""), "no mode is written before one is chosen");
+
+        // Choosing the automatic order keeps the saved manual order in the file.
+        cfg.ui.project_order_mode = Some("recent".to_string());
+        save_config(&path, &cfg).expect("save config");
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui.project_order_mode.as_deref(), Some("recent"));
+        assert_eq!(loaded.ui.project_order, cfg.ui.project_order);
     }
 
     #[test]

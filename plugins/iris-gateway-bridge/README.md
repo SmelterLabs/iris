@@ -27,6 +27,14 @@ The plugin also adds routes under `/api/iris/providers` (and `/p/<profile>/api/i
 - A key can only be written to the variable Hermes's provider registry names for that provider.
 - Sign-ins that Hermes marks as terminal-only are refused; Iris shows the command to run instead.
 
+## Running Sessions Route
+
+`GET /api/iris/sessions/running` (and `/p/<profile>/api/iris/sessions/running`) answers `{"bridge": {"version": 1}, "session_ids": [...]}`: the ids of the sessions the API server is running a turn in right now, oldest turn first. The stock session list has no "running" flag, so Iris can only tell that a session is working while it streams the turn itself; this route lets its sidebar show a turn that another client, a scheduled job or another agent started.
+
+- Only ids are served, never titles or message text, behind the gateway's own bearer check.
+- A turn is counted from the moment the API server starts it until it returns, fails or is cancelled. A turn that never reports its end stops counting after six hours.
+- Turns that do not run through the API server (a terminal chat on the same machine, for example) are not listed.
+
 ## Session Metrics Route
 
 `GET /api/iris/sessions/{id}/metrics` (and `/p/<profile>/api/iris/sessions/{id}/metrics`) feeds the context and prompt-cache items of Iris's status bar. The stock API server reports only a turn's token totals, when the turn ends; this route adds the figures Hermes already keeps on the agent that ran the turn:
