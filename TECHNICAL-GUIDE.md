@@ -54,7 +54,7 @@ C:\Dev\Iris\
 │   ├── app.css
 │   ├── App.svelte
 │   ├── theme/                      # Dusk to Morning Glass tokens (dusk.css) & surfaces (glass.css)
-│   ├── assets/lab-icons/           # Bundled lab and provider logos (SVG), with their licence
+│   ├── assets/lab-icons/           # Bundled product, lab and provider logos (colour SVG), with their licence
 │   ├── lib/                        # Types, IPC wrappers, stores, components
 │   │   └── settings/               # Settings view, section registry, one component per section
 │   └── dev/                        # Development-only check pages (not in the production bundle)
@@ -337,7 +337,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 ---
 
-## 5a. Model Names and Lab Logos
+## 5a. Model Names and Logos
 
 **Rule: a model is only ever shown through `src/lib/components/ModelLabel.svelte`, and only `src/lib/modelDisplay.ts` turns a model id into words.** No component prints a model id or formats one itself. The raw id stays the value for every request, config entry, favorite and comparison; only the display changes.
 
@@ -347,7 +347,15 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
   - `modelDisplayName`, `modelAccessibleName` (lab plus name, for `aria-label`) and `modelTooltip` (raw id plus provider) are for text that cannot hold an icon.
   - `modelMatchesSearch` is what the picker search uses: every word of the query must occur in the raw id, the readable name or the lab name.
   - `describeProvider(slug, models)` picks the logo of a provider row.
-- **How the lab is decided, in order:** the vendor segment of the id when it names a lab (`anthropic/…`, `vendor:model`, a cloud `region.vendor.model` id); then the model family (`FAMILY_LAB`, keyed by the leading word of the id); then the provider, but only one marked `firstParty` in `PROVIDER_ICONS` (it serves only its own lab's models). Otherwise the lab is `null` and the neutral icon is used. A reseller or router never decides the lab.
+  - `MODEL_ICONS` is the table that says which logo a model gets (see **Which logo** below).
+- **How the lab is decided, in order:** the vendor segment of the id when it names a lab (`anthropic/…`, `vendor:model`, a cloud `region.vendor.model` id); then the model family (`FAMILY_LAB`, keyed by the leading word of the id); then the provider, but only one marked `firstParty` in `PROVIDERS` (it serves only its own lab's models). Otherwise the lab is `null` and the neutral icon is used. A reseller or router never decides the lab.
+- **Which logo (`MODEL_ICONS`, the one table to change):** the logo is the product's own where it has one, in full colour.
+  - `MODEL_ICONS.family` is looked up first, by the leading word of the id: `claude` is the Claude mark, `gemini` the Google Antigravity mark, `grok` the Grok mark, and likewise Gemma, Kimi, Nova and Hunyuan.
+  - `MODEL_ICONS.lab` gives the logo of every other model of a lab. Anthropic's is the Claude mark and xAI's the Grok mark; the Anthropic and xAI marks are not bundled.
+  - The provider is never consulted, so a model offered through a router or a cloud keeps its own logo (`anthropic/claude-…` through a router shows Claude).
+  - A family logo applies only to the lab that publishes the family. An id whose vendor segment names another lab (`nvidia/llama-…`) takes that lab's logo.
+  - The accessible name stays the lab's name (`LABS`), whichever logo is drawn.
+- **Provider logos (`PROVIDERS`):** a rule names the lab behind a provider slug, a logo of the service's own, or both. A rule with only a lab shows `MODEL_ICONS.lab` for it, so a group header matches its rows; the Gemini and Google providers show the Antigravity mark like the Gemini rows. A provider without a rule takes the logo its models share, the lab's logo when they are one lab's with different logos, and the neutral icon otherwise.
 - **How the name is derived:**
   1. Brackets (`[1m]`), an `@suffix`, a cloud revision suffix (`-v1:0`), `provider:model` prefixes, a trailing `:tag`, path segments and a region/vendor dot prefix are split off. Context and tag suffixes are kept as trailing words; prefixes become `via`.
   2. Date stamps are removed from the tokens and kept as `stamp`: `YYYYMMDD`, `YYYY-MM-DD`, `YYMMDD`, `MMDD`, `YYMM` and `latest`. The first token is never treated as a date.
@@ -358,14 +366,22 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 - **A name supplied by the gateway** (`displayName`) wins over the derived name when it is usable (not the id again, no path characters, not overly long). `GET /api/model/options` lists model ids only today, so every name is currently derived; pass `displayName` through when a gateway starts sending one.
 - **Collisions:** entries of one list with the same name get the first of these that tells all of them apart: the date stamp, the provider (name, else slug), the routing prefix, the raw id. An entry without that detail stays plain (the undated build next to a dated one). List owners compute the tags and pass `tag` to `ModelLabel`: the picker per provider group (over the provider's whole list, so a search never changes a name) and for Favorites, the settings favorites list, and the sidebar over the distinct model ids of its sessions.
 - **`ModelLabel.svelte`:** props `model`, `provider`, `providerName`, `displayName`, `size` (`dense` for the sidebar and composer bar, `normal` elsewhere), `tag` and `class`. Text size and colour are inherited from where it is placed. The raw id (and provider name) is the `title` tooltip and `data-model-id`; it is never visible text.
-- **`LabIcon.svelte`:** one logo as an inline `<svg>` that fills with `currentColor` and is sized in `em` with a 12px floor, so it follows the text colour on every theme and stays legible in dense rows. With a `label` it is `role="img"` named after the lab; without one it is decorative. The lab's name is never rendered as text.
-- **Logos (`src/assets/lab-icons/`, registry in `src/lib/labIcons.ts`):** unmodified monochrome SVG files from Lobe Icons (`@lobehub/icons-static-svg`, MIT; the licence text and source are in that folder). Each is imported by name with `?raw`, so only the listed files are bundled and nothing is fetched at run time; there is no icon package dependency. `labIcons.test.ts` fails when a file is not imported, is not monochrome on a 24 by 24 view box, or references anything outside itself. The neutral icon is Iris's own drawing.
+- **`LabIcon.svelte`:** one logo as an inline `<svg>`, sized in `em` with a 12px floor. Every logo is drawn in the same square box with no backing shape, so the set reads as one family. With a `label` it is `role="img"` named after the lab or service; without one it is decorative. The name is never rendered as text. `muted` draws it grey and faint (a provider that is not connected). A drawing that defines gradients, masks or filters gets ids unique to each copy (`scopeSvgIds` with the component's `$props.id()`), so copies never share them.
+- **Colour and dark surfaces:** one rule for the whole set, and no chip behind any logo.
+  - A logo is drawn in its official colours.
+  - A mark that is officially black with a white variant (OpenAI, Grok, Z.ai, Ollama and others) is bundled as a file that draws with `currentColor`. It is the black mark on a light theme and the white one on a dark theme. The same holds for dark lettering inside a colour logo (Kimi, AWS).
+  - A colour too dark to see on a dark surface is listed per logo in `DARK_FILLS` (`labIcons.ts`) and drawn through `var(--logo-dark-fill, <official colour>)`. A theme with a dark surface sets `--logo-dark-fill: currentColor` (`dusk.css` does); a light theme leaves it unset and the official colour is used.
+  - No logo paints a fixed black or white.
+- **Logos (`src/assets/lab-icons/`, registry in `src/lib/labIcons.ts`):** unmodified SVG files from Lobe Icons (`@lobehub/icons-static-svg`, MIT; the licence text, the source and a table of every file are in that folder's `README.md`). The colour file is taken where the package has one, the plain file for the black-or-white marks. Each is imported by name with `?raw`, so only the listed files are bundled and nothing is fetched at run time; there is no icon package dependency. `labIcons.test.ts` fails when a file is not imported, is not listed in the README, is not on a 24 by 24 view box, references anything outside itself, paints a fixed black or white, or when a logo without colour is not in its `INK_ICONS` list. The neutral icon is Iris's own drawing.
+- **Dev check:** `pnpm run dev`, then open `/dev-checks/model-logos.html`. It draws every logo at 12, 14, 16 and 24 pixels, model labels of each family and provider headers, on the theme's surface and on a light one. It is not part of the production build.
 - **Unknown ids:** in a development build `describeModel` logs each id without a lab once (`console.debug`, prefix `[modelDisplay]`), which is the list to extend the tables from.
 - **Extending:**
   - *A new family of a known lab:* add the leading word to `FAMILY_LAB`.
-  - *A new lab:* add it to `LabId` and `LABS`, its vendor spellings to `VENDOR_LAB`, its families to `FAMILY_LAB`, and its logo as described in `src/assets/lab-icons/README.md`.
-  - *A provider logo:* add a rule to `PROVIDER_ICONS` (and `BRAND_NAMES` when it is not a lab).
-  - *A wrong name:* fix the rule if it is general, otherwise add the id (without prefix, date and tags) to `NAME_OVERRIDES`. Add a row to the tables in `modelDisplay.test.ts` either way.
+  - *A new lab:* add it to `LabId` and `LABS`, its vendor spellings to `VENDOR_LAB`, its families to `FAMILY_LAB`, its logo to `MODEL_ICONS.lab`, and the file as described in `src/assets/lab-icons/README.md`.
+  - *A product logo for a family:* add the file, then the leading word to `MODEL_ICONS.family`.
+  - *A provider logo:* add a rule to `PROVIDERS` (and `SERVICE_NAMES` when the logo is a service's own).
+  - *A wrong name:* fix the rule if it is general, otherwise add the id (without prefix, date and tags) to `NAME_OVERRIDES`.
+  - Add a row to the tables in `modelDisplay.test.ts` in every case; the logo tables there include the reseller cases.
 - **Guard tests:** `modelDisplaySites.test.ts` reads the source of every component and fails when markup prints a model id, or puts one in `title`, `aria-label` or similar, without going through the helpers above. `components/modelLabel.svelte.test.ts` mounts the label, the picker and a sidebar row in jsdom and checks that no raw id is visible text.
 
 ---

@@ -59,6 +59,8 @@
 
   /* Session status symbols: the light band that sweeps across a working title */
   --status-sweep: #ffffff;
+  /* Logo colours too dark for this surface are drawn in the text colour (labIcons.ts). */
+  --logo-dark-fill: currentColor;
 
   /* Heavy Glass Surface Layers */
   --glass-panel: rgb(255 255 255 / 0.042);
