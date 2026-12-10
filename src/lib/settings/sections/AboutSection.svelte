@@ -1,5 +1,12 @@
 <script lang="ts">
-  import { applyAppUpdate, checkAppUpdates, openConfigFolder, openExternalUrl } from '../../ipc';
+  import { onDestroy } from 'svelte';
+  import {
+    applyAppUpdate,
+    checkAppUpdates,
+    getDeployStatus,
+    openConfigFolder,
+    openExternalUrl,
+  } from '../../ipc';
   import type { UpdateChannel, UpdateCheckResult } from '../../types';
   import { formatBuildCommit, formatBuildStamp } from '../options';
   import SettingRow from '../SettingRow.svelte';
@@ -15,13 +22,54 @@
   let updateCheck = $state<UpdateCheckResult | null>(null);
   let updateError = $state<string | null>(null);
   let updateNotice = $state<string | null>(null);
+  let buildPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  function stopBuildPoll() {
+    if (buildPollTimer) {
+      clearInterval(buildPollTimer);
+      buildPollTimer = null;
+    }
+  }
+
+  function startBuildPoll() {
+    stopBuildPoll();
+    buildPollTimer = setInterval(async () => {
+      try {
+        const status = await getDeployStatus();
+        if (status.buildingApp) {
+          updateNotice = status.buildStage ?? 'Building & restarting Iris…';
+        } else if (status.lastError) {
+          stopBuildPoll();
+          updating = false;
+          updateNotice = null;
+          updateError = status.lastError;
+        } else {
+          stopBuildPoll();
+          updating = false;
+        }
+      } catch {
+        // App may already be exiting to relaunch
+      }
+    }, 1500);
+  }
+
+  onDestroy(stopBuildPoll);
 
   async function runCheck(channel: UpdateChannel) {
     checking = true;
     updateError = null;
-    updateNotice = null;
+    if (!updating) updateNotice = null;
     try {
-      updateCheck = await checkAppUpdates(channel);
+      const [checkRes, deploy] = await Promise.all([
+        checkAppUpdates(channel),
+        getDeployStatus().catch(() => null),
+      ]);
+      updateCheck = checkRes;
+      if (deploy?.buildingApp) {
+        updating = true;
+        updateNotice = deploy.buildStage ?? 'Building & restarting Iris…';
+        startBuildPoll();
+      }
     } catch (err) {
       updateCheck = null;
       updateError = err instanceof Error ? err.message : String(err);
@@ -35,7 +83,7 @@
   });
 
   async function handleChannelChange(next: UpdateChannel) {
-    if (next === ui.updateChannel) return;
+    if (next === ui.updateChannel || updating) return;
     await onUiChange({ updateChannel: next });
   }
 
@@ -43,17 +91,31 @@
     if (updating) return;
     updating = true;
     updateError = null;
-    updateNotice = null;
+    updateNotice = 'Starting update…';
+    let keepUpdating = false;
     try {
       const result = await applyAppUpdate(ui.updateChannel);
       if (result.action === 'open_url' && result.url) {
         await openExternalUrl(result.url);
       }
       updateNotice = result.message;
+      if (
+        result.action === 'rebuilding_app' ||
+        result.action === 'already_in_progress' ||
+        result.action === 'installer_launched'
+      ) {
+        keepUpdating = true;
+        if (result.action !== 'installer_launched') {
+          startBuildPoll();
+        }
+      }
     } catch (err) {
+      updateNotice = null;
       updateError = err instanceof Error ? err.message : String(err);
     } finally {
-      updating = false;
+      if (!keepUpdating) {
+        updating = false;
+      }
     }
   }
 
@@ -93,13 +155,19 @@
       ? 'Tracks the latest commits on the main branch.'
       : 'Receives tagged releases (default).'}
   >
-    <div class="iris-segmented" role="radiogroup" aria-label="Update channel">
+    <div
+      class="iris-card-subtle inline-flex items-center gap-0.5 rounded-lg p-0.5"
+      role="radiogroup"
+      aria-label="Update channel"
+    >
       <button
         type="button"
         role="radio"
         aria-checked={ui.updateChannel === 'stable'}
-        class="iris-segmented-btn px-3 py-1 text-xs"
-        data-active={ui.updateChannel === 'stable'}
+        disabled={updating}
+        class="rounded-md px-3 py-1 text-xs transition-colors disabled:opacity-50 {ui.updateChannel === 'stable'
+          ? 'iris-pill-active font-medium iris-ink'
+          : 'iris-muted hover:iris-text'}"
         onclick={() => handleChannelChange('stable')}
       >
         Stable
@@ -108,8 +176,10 @@
         type="button"
         role="radio"
         aria-checked={ui.updateChannel === 'main'}
-        class="iris-segmented-btn px-3 py-1 text-xs"
-        data-active={ui.updateChannel === 'main'}
+        disabled={updating}
+        class="rounded-md px-3 py-1 text-xs transition-colors disabled:opacity-50 {ui.updateChannel === 'main'
+          ? 'iris-pill-active font-medium iris-ink'
+          : 'iris-muted hover:iris-text'}"
         onclick={() => handleChannelChange('main')}
       >
         Main
@@ -119,11 +189,13 @@
 
   <SettingRow
     label="Status"
-    description={checking
-      ? 'Checking for updates…'
-      : updateCheck
-        ? updateCheck.summary
-        : 'Click Check to look for updates.'}
+    description={updating
+      ? (updateNotice ?? 'Updating Iris…')
+      : checking
+        ? 'Checking for updates…'
+        : updateCheck
+          ? updateCheck.summary
+          : 'Click Check to look for updates.'}
   >
     <div class="flex items-center gap-2">
       <button
@@ -136,11 +208,19 @@
       </button>
       <button
         type="button"
-        class="iris-btn-primary px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+        class="iris-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium disabled:opacity-60"
         disabled={checking || updating || !updateCheck?.updateAvailable}
         onclick={handleUpdateNow}
       >
-        {updating ? 'Updating…' : 'Update'}
+        {#if updating}
+          <span
+            class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"
+            aria-hidden="true"
+          ></span>
+          <span>Updating…</span>
+        {:else}
+          <span>Update</span>
+        {/if}
       </button>
     </div>
   </SettingRow>
@@ -152,7 +232,7 @@
     </p>
   {/if}
 
-  {#if updateNotice}
+  {#if updateNotice && !updating}
     <p class="iris-card-subtle rounded-lg px-3 py-2 text-xs iris-text">{updateNotice}</p>
   {/if}
 
