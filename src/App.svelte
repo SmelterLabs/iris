@@ -2274,27 +2274,31 @@
     const oldKey = sessionKey(s);
     let pending = findPending(oldKey);
     if (!pending) throw new Error('This session is no longer open. Start a new one.');
-    if (!pending.modelChosen && !pending.request.model) {
-      // Sent before the agent's models were known: apply the default model now, so the
-      // first message does not go out on another model than the Agents settings name.
-      let options: ModelOptionsResponse | null = modelOptionsByAgent[pending.agentId] ?? null;
-      if (!options && hasSavedDefaultModel(pending.agentId)) {
-        options = await getModelOptions(pending.agentId).catch((): ModelOptionsResponse | null => null);
-      }
-      const settled = withDefaultModel(pending, startModelFor(pending.agentId, options));
-      if (settled !== pending) {
-        pending = settled;
-        updatePending(oldKey, () => settled);
-      }
-    }
-
+    // Locked from here on: while the message is on its way the session is neither discarded
+    // on leave nor given another agent, folder or model. Every way out below unlocks it.
     sendingPendingKeys.add(oldKey);
-    const effort = resolveReasoningEffort(pending.reasoningEffort);
+    let effort = resolveReasoningEffort(pending.reasoningEffort);
     // Taken before the session is created, so the wait for the first token includes it.
     const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
     let accepted: AcceptedRun;
     try {
+      if (!pending.modelChosen && !pending.request.model) {
+        // Sent before the agent's models were known: apply the default model now, so the
+        // first message does not go out on another model than the Agents settings name.
+        let options: ModelOptionsResponse | null = modelOptionsByAgent[pending.agentId] ?? null;
+        if (!options && hasSavedDefaultModel(pending.agentId)) {
+          options = await getModelOptions(pending.agentId).catch((): ModelOptionsResponse | null => null);
+          // A model or effort picked during the wait is the user's decision and is kept.
+          pending = findPending(oldKey) ?? pending;
+          effort = resolveReasoningEffort(pending.reasoningEffort);
+        }
+        const settled = withDefaultModel(pending, startModelFor(pending.agentId, options));
+        if (settled !== pending) {
+          pending = settled;
+          updatePending(oldKey, () => settled);
+        }
+      }
       created = await createSession(pending.agentId, pending.request);
       // A new session with a chosen model starts on an explicit reasoning effort: the level
       // picked for it, else the default level. The effort can only be sent together with a
