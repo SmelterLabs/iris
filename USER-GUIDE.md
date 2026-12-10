@@ -6,7 +6,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 - **One instant window for all your agents and servers:** Switch between agents on your local computer and remote servers in milliseconds over Hermes's `:8642` gateway API.
 - **A session sidebar you can organize your way:** Group and order conversations across all your projects and agents, pin the ones you return to, and resize or hide the pane. See [Session Sidebar](#session-sidebar).
-- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The tabs are placeholders in this version. See [Workspace Rail](#workspace-rail).
+- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The **Terminal** tab runs real shells in your session's project folder; the other tabs are placeholders in this version. See [Workspace Rail](#workspace-rail).
 - **Full `/skill` autocomplete:** Type `/` in any chat to see and run that agent's installed skills, plus quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`).
 - **Every model & subscription:** Pick any model from any provider your Hermes gateway reports (subscription providers and local models) per session, and star the ones you use most.
 - **Approvals, steering, and crons:** Approve tool calls inline, steer or stop a running turn mid-stream, and pause/resume/run scheduled jobs across all connected hosts.
@@ -288,7 +288,7 @@ Naming is done by the agent's Hermes gateway, with the providers that gateway is
 
 ## Workspace Rail
 
-The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. In this version the tabs are placeholders: each one says what it will show, and none of them does anything yet.
+The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. The **Terminal** tab works (see [Terminal](#terminal) below). The other tabs are placeholders in this version: each one says what it will show and does nothing yet.
 
 - **Opening and closing:** click the panel button next to the Settings gear at the right of the top bar, or press `Ctrl+Shift+R`. The **×** at the top right of the rail closes it too. The chat makes room and takes the space back; nothing in the chat or the status bar moves otherwise.
 - **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than its default width of 420 pixels the tabs show their icons only; point at one to see its name.
@@ -297,6 +297,23 @@ The workspace rail is a panel on the right of the chat for the things you work o
 - **Narrow windows:** in a window narrower than 768 pixels the rail covers the chat instead of sitting beside it, and cannot be resized there. Close it to get back to the chat. Your saved width applies again in a wider window.
 - **Remembered:** whether the rail is open, its width and the tab you were on are saved with your other preferences and restored at the next launch.
 - **Closed means off:** while the rail is closed nothing in it is loaded or running.
+
+### Terminal
+
+The **Terminal** tab is a real terminal on your computer, beside the chat. It is part of the desktop app; Iris opened in a browser shows a note instead.
+
+- **Where a shell starts:** in the project folder of the session open in the chat. With no session open, it starts in your home folder. Point at a sub-tab to see its folder and the program it runs.
+- **Which shell:** on Windows, PowerShell 7 if it is installed, otherwise Windows PowerShell. On macOS and Linux, your login shell.
+- **More than one:** the first time you open the tab, one shell starts. **+** opens another in the folder of the session you have open at that moment, so you can keep shells for different projects side by side. Click a sub-tab to switch; a shell keeps running while you look at another sub-tab or another tab of the rail.
+- **Closing:** the **×** on a sub-tab ends its shell immediately, along with anything still running in it. Closing the rail ends every shell, and so does quitting Iris. Nothing is left running in the background, and nothing is restored at the next launch: if the rail was left open on the Terminal tab, Iris starts one fresh shell.
+- **When a shell ends on its own** (for example after `exit`), its sub-tab stays open, marked **(ended)**, with the exit code on the last line, so you can still read and copy its output. Close it when you are done.
+- **Clear** empties the screen and the scrollback of the terminal you are looking at.
+- **Send selection to chat:** select text in the terminal with the mouse, then click **Send selection to chat**. The text is added to the end of the message you are writing, as a code block, and the cursor moves to the message box. Nothing is sent until you send it. The button is off until text is selected and a session is open.
+- **Copy and paste:** `Ctrl+C` copies when text is selected and interrupts the running program when nothing is; `Ctrl+Shift+C` always copies. `Ctrl+V` pastes.
+- **Shortcuts:** while you type in the terminal, your keys go to the shell, so `Ctrl+N`, `Ctrl+R` and the other Iris shortcuts do what the shell does with them. `Ctrl+Shift+R` still closes the rail (and ends its shells).
+- **Colors and resizing:** the terminal uses the colors and the monospace font of the Iris theme, and re-wraps to the rail's width when you resize it.
+- **Sessions on another computer:** when the session's agent runs on a remote host, its project folder is not on your computer. The tab says so, and shells opened there start in your home folder on your own computer. Opening a shell on the remote host over SSH is not available in this version.
+- **If a shell does not start:** the sub-tab says why, for example that the session's folder no longer exists on this computer, with a **Try again** button.
 
 ## Chat Workspace & Slash Commands
 
