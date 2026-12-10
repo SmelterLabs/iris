@@ -12,6 +12,7 @@
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
+  import type { RailAttachment } from './lib/rightRailTabs';
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
   import RightRailIcon from './lib/components/RightRailIcon.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
@@ -2160,6 +2161,27 @@
     composerFocusKey = key;
   }
 
+  /**
+   * Files a rail tab attaches to the open session's message. The chat adds them through its
+   * own attachment path; `seq` changes with every request.
+   */
+  let railAttachments = $state<{ key: string; files: RailAttachment[]; seq: number } | null>(null);
+  let railAttachSeq = 0;
+
+  function attachFromRail(files: RailAttachment[]) {
+    if (!railSession || files.length === 0) return;
+    railAttachSeq += 1;
+    railAttachments = { key: sessionKey(railSession), files, seq: railAttachSeq };
+  }
+
+  /** The folder of the project the open session belongs to, when it has no folder of its own. */
+  const railProjectRoot = $derived.by(() => {
+    const name = railSession?.projectName?.trim().toLowerCase();
+    if (!name) return null;
+    const project = bootstrap?.config.projects.find((p) => p.name.trim().toLowerCase() === name);
+    return project?.path?.trim() || null;
+  });
+
   function handleRightRailWidthChange(next: number) {
     rightRailWidth = next;
     void persistUiQuietly();
@@ -3169,6 +3191,7 @@
           onAttachmentsPatch={patchAttachments}
           dropActive={folderDropZone === 'chat'}
           droppedFiles={chatDrop}
+          {railAttachments}
           onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
           onSteer={(text) => handleSteerTurn(selectedSession, text)}
           onStop={() => handleStopTurn(selectedSession)}
@@ -3228,6 +3251,8 @@
         session: railSession,
         sessionIsLocal: railSessionIsLocal,
         insertIntoComposer: railSession ? insertIntoComposer : undefined,
+        projectRoot: railProjectRoot,
+        attachToChat: railSession ? attachFromRail : undefined,
         openSettings: openSettingsSection,
       }}
       onWidthChange={handleRightRailWidthChange}

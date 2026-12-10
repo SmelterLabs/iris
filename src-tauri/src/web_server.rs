@@ -805,6 +805,14 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "list_workspace_dir" => map_cmd(
+            super::list_workspace_dir(state, req_arg(&args, "agentId")?, req_arg(&args, "path")?)
+                .await,
+        ),
+        "workspace_git_status" => map_cmd(
+            super::workspace_git_status(state, req_arg(&args, "agentId")?, req_arg(&args, "path")?)
+                .await,
+        ),
 
         // --- Deploy & update checks ---
         "get_deploy_status" => map_cmd(super::get_deploy_status(state).await),

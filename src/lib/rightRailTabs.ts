@@ -4,7 +4,7 @@
  * A tab without an entry here shows its empty state. To give a tab a body, add one line
  * that imports its component on demand:
  *
- *   files: () => import('./components/FileExplorerTab.svelte'),
+ *   changes: () => import('./components/ChangesTab.svelte'),
  *
  * The component receives `RightRailTabProps`. `RightRailFrame.svelte` calls the loader the
  * first time the tab is shown while the rail is open, so a body and everything it imports
@@ -30,6 +30,28 @@ export interface RightRailContext {
   insertIntoComposer?: (text: string) => void;
   /** Open the Settings view on the section with this id. Absent where there is no Settings. */
   openSettings?: (sectionId: string) => void;
+  /**
+   * The folder of the project the session belongs to, for a session that has no working
+   * folder of its own. Null when it has neither.
+   */
+  projectRoot?: string | null;
+  /**
+   * Adds files and folders of the session's host to the attachments of the message being
+   * written in the open session's chat, the same way its project file picker does. Missing
+   * while no chat is on screen.
+   */
+  attachToChat?: (files: RailAttachment[]) => void;
+}
+
+/** A file or folder on the session's host that a rail tab attaches to the chat. */
+export interface RailAttachment {
+  /** Path below the session's folder, with forward slashes. */
+  path: string;
+  name: string;
+  kind: 'file' | 'folder';
+  size: number | null;
+  /** Full path on the host. */
+  hostPath: string;
 }
 
 /** The rail's own width preset, for a tab that offers it next to its other controls. */
@@ -57,6 +79,7 @@ export type RightRailTabBodies = Partial<Record<RightRailTabId, RightRailTabLoad
 
 export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
   artifacts: () => import('./components/ArtifactViewerTab.svelte'),
+  files: () => import('./components/FileExplorerTab.svelte'),
   terminal: () => import('./components/TerminalTab.svelte'),
   browser: () => import('./components/SandboxBrowserTab.svelte'),
 };
