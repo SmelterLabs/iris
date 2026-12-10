@@ -609,6 +609,15 @@ pub async fn apply_update(
             .await
             .map_err(|e| format!("Git update task failed: {e}"))??;
 
+        // If this update also changes `iris-gateway-bridge` (or the local plugin is stale)
+        // and a local gateway host is configured, sync the plugin and restart the local
+        // gateway automatically so the user does not have to do it as a separate step.
+        if (check.plugin_changed || deploy_status.plugin_stale)
+            && deploy_status.local_gateway_host_id.is_some()
+        {
+            let _ = deploy.restart_local_gateway(cfg, gateway).await;
+        }
+
         let stage = match (channel, check.latest_version.as_deref()) {
             (UpdateChannel::Stable, Some(tag)) => format!("Building Iris {tag}…"),
             (UpdateChannel::Main, Some(sha)) => format!("Building Iris main ({sha})…"),
