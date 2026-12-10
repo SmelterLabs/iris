@@ -80,6 +80,22 @@ The answer is the file's raw bytes with its media type (`text/plain` for anythin
 - Every check is made on the resolved path, so a link cannot lead to a refused file. Refused with 403: anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, `.env` files, saved sign-in files (`.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`), and private key and key store files (`id_rsa`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx` and similar). Network (UNC) paths and a relative path without an absolute `base` answer 400. Archives, executables, office documents, audio, video and fonts answer 415.
 - A missing file answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
 
+
+## Git Changes Routes
+
+`GET /api/iris/git/changes` and `GET /api/iris/git/diff` (and both under `/p/<profile>`) let the Changes tab of Iris list what a session changed in a git repository on a gateway on another computer, and show the diff of one file.
+
+| Route | Query parameters | Answer |
+|---|---|---|
+| `/api/iris/git/changes` | `cwd`: the session's folder (absolute). | `status` (`ok`, `no_folder`, `not_repo` or `no_git`) and, when `ok`: `root`, `branch`, `porcelain` (the output of `git status --porcelain=v1 -z --untracked-files=all`), `numstat` (the output of `git diff --numstat -z` against the last commit), `untracked_lines` (line counts of untracked text files) and `truncated`. |
+| `/api/iris/git/diff` | `root`: the repository root the first route named. `path`: a file below it. `old_path`: the earlier path of a renamed file. `untracked`: `1` for a file git does not track. | `status` (`ok`, `too_large`, `missing`, `not_repo` or `no_git`) and, when `ok`, `diff`: the unified diff against the last commit. |
+
+- Both routes require the gateway's API key, checked by the gateway's own code.
+- Read-only: only `git rev-parse`, `symbolic-ref`, `hash-object`, `status` and `diff` are run. Nothing is staged, committed, checked out or written.
+- git runs without prompts, without the programs a repository's own configuration can name (external diff, text conversion, file monitor), and with paths taken literally.
+- `path` and `old_path` must be relative paths below the root, without `..`; anything else answers 400. The files the file preview route refuses (`.env`, key files, `.ssh` and similar) answer 403 here too, so their content is never part of a diff.
+- Limits: 4 MB of status output, 2 MB per diff. A longer diff answers `too_large`.
+
 ## Session Titles Route
 
 `/api/iris/titles` (and `/p/<profile>/api/iris/titles`) lets Iris name a session with a model without holding any provider credential.

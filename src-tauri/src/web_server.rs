@@ -805,6 +805,29 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "get_session_changes" => map_cmd(
+            super::get_session_changes(state, req_arg(&args, "agentId")?, opt_arg(&args, "cwd")?)
+                .await,
+        ),
+        "get_session_change_diff" => map_cmd(
+            super::get_session_change_diff(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "root")?,
+                req_arg(&args, "path")?,
+                opt_arg(&args, "oldPath")?,
+                opt_arg(&args, "untracked")?,
+            )
+            .await,
+        ),
+        "get_project_note" => {
+            map_cmd(super::get_project_note(state, req_arg(&args, "projectId")?))
+        }
+        "save_project_note" => map_cmd(super::save_project_note(
+            state,
+            req_arg(&args, "projectId")?,
+            req_arg(&args, "text")?,
+        )),
 
         // --- Deploy & update checks ---
         "get_deploy_status" => map_cmd(super::get_deploy_status(state).await),
