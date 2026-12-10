@@ -370,12 +370,92 @@ select optgroup {
  * Floating Surfaces (Modals, Popovers, Context Menus, Slash Palette)
  * ============================================================================ */
 
+/*
+ * .iris-float is the one style of everything that floats above the app: popup menus, the
+ * model picker, the slash palette, dialogs and the text size note. Do not give a floating
+ * surface its own background, blur or shadow; tune the --float-* tokens of the theme.
+ *
+ * The active level is set here, from the theme's levels, by the Menu transparency
+ * setting (data-menu-glass on the root element, see lib/menuGlass.ts) and by the system
+ * preferences further down.
+ */
+:root {
+  --float-alpha: var(--float-alpha-glass);
+  --float-backdrop: var(--float-backdrop-glass);
+  --float-scrim-filter: var(--float-scrim-blur);
+}
+
+:root[data-menu-glass="more-solid"] {
+  --float-alpha: var(--float-alpha-more-solid);
+}
+
+:root[data-menu-glass="solid"] {
+  --float-alpha: 100%;
+  --float-backdrop: none;
+  --float-scrim-filter: none;
+}
+
+/* The system asks for less transparency or more contrast: opaque, whatever the setting. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root:root {
+    --float-alpha: 100%;
+    --float-backdrop: none;
+    --float-scrim-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root:root {
+    --float-border: var(--float-border-contrast);
+  }
+}
+
+/* No backdrop blur in this webview: a see-through surface would show sharp text. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root:root {
+    --float-alpha: 100%;
+    --float-backdrop: none;
+    --float-scrim-filter: none;
+  }
+}
+
 .iris-float {
-  background: var(--glass-float);
-  backdrop-filter: var(--g-blur-float);
-  -webkit-backdrop-filter: var(--g-blur-float);
+  /* The quietest text is a step lighter on a floating surface (worst-case contrast). */
+  --text-dim: var(--float-text-dim);
+  background:
+    var(--float-sheen),
+    color-mix(in srgb, var(--float-surface) var(--float-alpha), transparent);
+  backdrop-filter: var(--float-backdrop);
+  -webkit-backdrop-filter: var(--float-backdrop);
   border-radius: var(--g-radius-pane);
-  box-shadow: var(--g-float-shadow);
+  box-shadow:
+    inset 0 0 0 1px var(--float-border),
+    inset 0 1px 0 var(--float-highlight),
+    var(--float-shadow);
+}
+
+/* On a hovered or selected row the fill is lighter, so the quietest text steps up again. */
+.iris-float :where(.iris-menu-item, .iris-row, .iris-wash-hover):hover,
+.iris-float :where(.iris-menu-item):focus-visible,
+.iris-float :where(.iris-row-selected, .iris-pill-active, .iris-control-active) {
+  --text-dim: var(--text-muted);
+}
+
+/*
+ * One blurred layer per surface. A control inside a floating surface would only blur the
+ * surface's own fill, and a dialog sits on a backdrop that has already blurred the app.
+ */
+.iris-float :where(.iris-pill, .iris-pill-active, .iris-control, .iris-control-active, .iris-input, .iris-card),
+.iris-modal-backdrop .iris-float {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Forced colours drop shadows, so the edge is drawn as an outline in the system's ink. */
+@media (forced-colors: active) {
+  .iris-float {
+    outline: 1px solid CanvasText;
+  }
 }
 
 /* One row of a popup menu (session actions, sidebar view menu). */
@@ -402,10 +482,11 @@ select optgroup {
   outline: none;
 }
 
+/* Behind a modal dialog: the app is dimmed and lightly blurred. */
 .iris-modal-backdrop {
-  background: var(--glass-backdrop);
-  backdrop-filter: var(--g-blur-pill);
-  -webkit-backdrop-filter: var(--g-blur-pill);
+  background: var(--float-scrim);
+  backdrop-filter: var(--float-scrim-filter);
+  -webkit-backdrop-filter: var(--float-scrim-filter);
 }
 
 /* Confirmation dialog (ConfirmDialogHost.svelte). */
