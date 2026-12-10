@@ -68,7 +68,12 @@
     type MenuTransparency,
   } from './lib/menuGlass';
   import { DEFAULT_UPDATE_CHANNEL, parseUpdateChannel } from './lib/updater';
-  import { parseFavorites, toggleFavorite } from './lib/modelPicker';
+  import {
+    mergeSameHostModelOptions,
+    parseFavorites,
+    resolveFavorites,
+    toggleFavorite,
+  } from './lib/modelPicker';
   import {
     EMPTY_AGENT_SETTINGS,
     findAgentOverride,
@@ -1500,7 +1505,42 @@
       loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: true };
       getModelOptions(agentId)
         .then((opts) => {
-          modelOptionsByAgent = { ...modelOptionsByAgent, [agentId]: opts };
+          const hostId = bootstrap?.config.agents.find((a) => a.id === agentId)?.hostId ?? null;
+          const sameHostAgentIds = hostId
+            ? (bootstrap?.config.agents.filter((a) => a.hostId === hostId).map((a) => a.id) ?? [])
+            : [agentId];
+          const peerOpts = sameHostAgentIds
+            .filter((id) => id !== agentId)
+            .map((id) => modelOptionsByAgent[id])
+            .filter((v): v is ModelOptionsResponse => Boolean(v));
+          const merged = mergeSameHostModelOptions(opts, peerOpts);
+          const nextMap: Record<string, ModelOptionsResponse> = {
+            ...modelOptionsByAgent,
+            [agentId]: merged,
+          };
+          for (const siblingId of sameHostAgentIds) {
+            if (siblingId !== agentId && nextMap[siblingId]) {
+              nextMap[siblingId] = mergeSameHostModelOptions(nextMap[siblingId], [merged]);
+            }
+          }
+          modelOptionsByAgent = nextMap;
+
+          // If a saved favorite on a connected provider is missing (cold gateway catalog),
+          // schedule one quiet refresh once the gateway finishes warming its model list.
+          if (!forceModels && favoriteModels.length > 0) {
+            const hasUnavailableConnectedFav = resolveFavorites(favoriteModels, merged).some(
+              (f) =>
+                !f.available &&
+                merged.providers.some(
+                  (p) => p.slug === f.provider && (p.authenticated === true || p.isUserDefined),
+                ),
+            );
+            if (hasUnavailableConnectedFav) {
+              setTimeout(() => {
+                void ensureAgentMetadata(agentId, true);
+              }, 2500);
+            }
+          }
         })
         .catch(() => {
           // Non-fatal
@@ -2823,7 +2863,10 @@
         </span>
       {/if}
 
-      <AccountSwitcherPill onReconnected={refreshAll} />
+      <AccountSwitcherPill
+        agentId={selectedSession?.agentId ?? null}
+        onReconnected={refreshAll}
+      />
 
       <button
         type="button"

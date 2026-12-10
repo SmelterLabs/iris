@@ -466,3 +466,11 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         approvals.install_routes(getattr(api_server, "APIServerAdapter", None))
     except Exception as exc:
         logger.warning("iris-gateway-bridge: approval routes unavailable: %s", exc)
+    try:
+        # Stock Hermes credential pool listing, priority switching, and cooldown reset
+        # (see account_pool.py).
+        from . import account_pool
+
+        account_pool.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: account pool routes unavailable: %s", exc)

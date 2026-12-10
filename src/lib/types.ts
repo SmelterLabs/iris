@@ -936,6 +936,30 @@ export interface UpdateApplyResult {
   url: string | null;
 }
 
+export interface PooledAccount {
+  id: string;
+  label: string;
+  authType: string;
+  priority: number;
+  active: boolean;
+  status: 'ready' | 'cooldown' | 'exhausted' | 'error';
+  statusDetail: string | null;
+  requestCount: number;
+}
+
+export interface ProviderAccountPool {
+  provider: string;
+  name: string;
+  accounts: PooledAccount[];
+}
+
+export interface AccountPoolSnapshot {
+  bridgeAvailable: boolean;
+  agentId: string;
+  hostName: string;
+  providers: ProviderAccountPool[];
+}
+
 // --- Account switcher configuration (Settings: Accounts) ---
 
 export interface SwitcherConfigIssue {
