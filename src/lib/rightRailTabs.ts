@@ -1,10 +1,10 @@
 /**
  * The bodies of the right rail's tabs.
  *
- * A tab without an entry here shows its empty state. To give a tab a body, add one line
- * that imports its component on demand:
+ * Every tab has an entry here; a tab id without one shows an empty state. A body is one
+ * line that imports its component on demand:
  *
- *   changes: () => import('./components/ChangesTab.svelte'),
+ *   files: () => import('./components/FileExplorerTab.svelte'),
  *
  * The component receives `RightRailTabProps`. `RightRailFrame.svelte` calls the loader the
  * first time the tab is shown while the rail is open, so a body and everything it imports

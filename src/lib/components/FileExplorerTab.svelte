@@ -746,7 +746,7 @@
               type="button"
               class="iris-pill px-2.5 py-0.5 text-[11px]"
               data-files-retry
-              onclick={() => root && void loadFolder(root)}
+              onclick={loadRoot}
             >
               Try again
             </button>

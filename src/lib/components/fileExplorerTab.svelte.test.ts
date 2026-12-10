@@ -793,9 +793,12 @@ describe('states with nothing to list', () => {
     expect(errorState()?.textContent).toContain(ROOT);
 
     folders[ROOT] = PROJECT[ROOT];
+    fake.gitAsked.length = 0;
     await click(one('[data-files-retry]'));
     expect(errorState()).toBeNull();
     expect(rowNames()).toContain('README.md');
+    // The git status failed with the folder, so it is asked for again with it.
+    expect(fake.gitAsked).toEqual([ROOT]);
   });
 
   it('offers no retry for a folder Iris refuses to list', async () => {
