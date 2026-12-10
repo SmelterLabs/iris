@@ -6,6 +6,7 @@ import type {
   RunPart,
   RunStreamPayload,
   RunUsage,
+  SentImage,
 } from './types';
 import {
   advanceRunTiming,
@@ -32,6 +33,9 @@ export function createInitialRunState(params: {
   sessionId: string;
   userText: string;
   attachments?: ChatAttachment[];
+  /** The message text exactly as sent, when the gateway has accepted it. */
+  sentText?: string | null;
+  sentImages?: SentImage[];
   nowMs?: number;
 }): ActiveRunState {
   const now = params.nowMs ?? Date.now();
@@ -42,6 +46,8 @@ export function createInitialRunState(params: {
     sessionKey: `${params.agentId}:${params.sessionId}`,
     userText: params.userText,
     attachments: params.attachments ?? [],
+    sentText: params.sentText ?? null,
+    sentImages: params.sentImages ?? [],
     status: 'queued',
     content: '',
     interim: [],
@@ -69,52 +75,6 @@ export const LIVE_DETAIL_LIMIT = 4000;
 
 function capDetail(text: string): string {
   return text.length > LIVE_DETAIL_LIMIT ? `${text.slice(0, LIVE_DETAIL_LIMIT - 1)}…` : text;
-}
-
-/**
- * The text of a message as the gateway stores it: the typed text followed by each
- * attached text file as a fenced section. Images are sent separately.
- */
-export function runInputText(text: string, attachments: ChatAttachment[]): string {
-  const sections: string[] = [];
-  const trimmed = text.trim();
-  if (trimmed) sections.push(trimmed);
-  for (const file of attachments) {
-    if (file.kind !== 'text') continue;
-    sections.push(`--- Attached file: ${file.name} ---\n${file.data}\n--- End of ${file.name} ---`);
-  }
-  return sections.join('\n\n');
-}
-
-/**
- * Builds the `input` payload for `POST /v1/runs`.
- * - Plain text without images -> plain string (cleanest wire shape).
- * - Text files -> appended as fenced blocks in the text body.
- * - Image attachments -> OpenAI-style multimodal content parts inside `[{ role: 'user', content: [...] }]`,
- *   which Hermes `_run_user_message` extracts directly as `user_message`.
- */
-export function buildRunInputPayload(
-  text: string,
-  attachments: ChatAttachment[],
-): string | Array<{ role: 'user'; content: Array<Record<string, unknown>> }> {
-  const images = attachments.filter((a) => a.kind === 'image');
-  const combinedText = runInputText(text, attachments);
-
-  if (images.length === 0) {
-    return combinedText;
-  }
-
-  const parts: Array<Record<string, unknown>> = [];
-  if (combinedText) {
-    parts.push({ type: 'text', text: combinedText });
-  }
-  for (const img of images) {
-    parts.push({
-      type: 'image_url',
-      image_url: { url: img.data },
-    });
-  }
-  return [{ role: 'user', content: parts }];
 }
 
 function asRecord(val: unknown): Record<string, unknown> | null {

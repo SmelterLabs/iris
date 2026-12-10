@@ -285,9 +285,18 @@ export function scrollAnchorDelta(anchor: ScrollAnchor, box: AnchorBox): number 
   return box.top + anchor.ratio * box.height - anchor.offset;
 }
 
-/** Whether a scroller is close enough to its end to count as following new content. */
-export function isNearScrollEnd(scrollHeight: number, scrollTop: number, clientHeight: number): boolean {
-  return scrollHeight - scrollTop - clientHeight < FOLLOW_BOTTOM_GAP_PX;
+/**
+ * Whether a scroller is close enough to its end to count as following new content. This
+ * is the one stick-to-end test: the transcript uses the default gap, the activity window
+ * of a turn a smaller one (`activityScroll.ts`).
+ */
+export function isNearScrollEnd(
+  scrollHeight: number,
+  scrollTop: number,
+  clientHeight: number,
+  gap: number = FOLLOW_BOTTOM_GAP_PX,
+): boolean {
+  return scrollHeight - scrollTop - clientHeight < gap;
 }
 
 // ---------------------------------------------------------------------------------------

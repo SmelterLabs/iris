@@ -2,10 +2,11 @@
  * New sessions that have not been created on the gateway yet, and the rules for when an
  * empty one is discarded.
  *
- * A session started from the New Session dialog exists only in Iris until its first message
- * is sent. While it is "pending" nothing has been written to the gateway, so an empty one can
+ * A new session exists only in Iris until its first message is sent. While it is "pending" nothing has been written to the gateway, so an empty one can
  * be dropped by simply forgetting it. Plain TypeScript, no Svelte or DOM dependency.
  */
+import { chipsToStore, parseStoredChips } from './attachments';
+import { parseReasoningEffort, parseSessionEfforts } from './reasoningEffort';
 import { deriveSessionProject, isWritableApiSession } from './sessions';
 import type {
   AgentConfig,
@@ -28,6 +29,7 @@ export const EMPTY_LOCAL_SESSION_STATE: LocalSessionState = {
   pendingSessions: [],
   orphanedSessions: [],
   leftoverCleanupAgents: [],
+  sessionEfforts: {},
 };
 
 /** A new session that only exists in Iris so far. */
@@ -39,8 +41,21 @@ export interface PendingSession {
   /** Unix seconds. */
   createdAt: number;
   pinned: boolean;
-  /** Reasoning effort picked with the model, applied once the session exists. */
+  /**
+   * Reasoning effort picked with the model, applied once the session exists. Absent until
+   * a level is picked, which reads as the default level (`resolveReasoningEffort`).
+   */
   reasoningEffort?: string;
+  /**
+   * True while the folder was not chosen for this session: `request.cwd` is then the agent's
+   * default folder (or absent), and follows the agent when another one is chosen.
+   */
+  folderAuto?: boolean;
+  /**
+   * True once the user decided the model, including "the agent's own default". Until then the
+   * saved default model is applied whenever the agent's gateway offers it.
+   */
+  modelChosen?: boolean;
 }
 
 export function sessionKeyOf(s: { agentId: string; id: string }): string {
@@ -130,6 +145,26 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
   return next;
 }
 
+/**
+ * Move a session's composer state to another key. A pending session's key holds its agent, so
+ * choosing another agent changes the key; the draft and attachments go with it. Returns the
+ * same records when there is nothing to move.
+ */
+export function rekeyComposerState(
+  state: Pick<LeaveState, 'drafts' | 'attachments'>,
+  fromKey: string,
+  toKey: string,
+): Pick<LeaveState, 'drafts' | 'attachments'> {
+  if (fromKey === toKey) return state;
+  const move = <T>(record: Record<string, T>): Record<string, T> => {
+    if (!(fromKey in record)) return record;
+    const next = { ...record, [toKey]: record[fromKey] };
+    delete next[fromKey];
+    return next;
+  };
+  return { drafts: move(state.drafts), attachments: move(state.attachments) };
+}
+
 /** Forget one pending session together with its composer state. */
 export function removePendingSession(
   state: Pick<LeaveState, 'pending' | 'drafts' | 'attachments'>,
@@ -155,18 +190,21 @@ export function leaveSession<S extends LeaveState>(
 }
 
 /**
- * The pending sessions worth writing to disk: those with a draft, and pinned ones. An empty
- * pending session is never written, so closing the app is enough to make it disappear.
- * Attachments are not stored, so a session holding only attachments lasts until the app closes.
+ * The pending sessions worth writing to disk: those with a draft or attachments, and pinned
+ * ones. An empty pending session is never written, so closing the app is enough to make it
+ * disappear. Attachments are stored as chips (id, name, size, thumbnail); the files themselves
+ * stay in the staging folder.
  */
 export function pendingRecordsToPersist(
   pending: readonly PendingSession[],
   drafts: Record<string, string>,
+  attachments: Record<string, readonly ChatAttachment[]> = {},
 ): PendingSessionRecord[] {
   const records: PendingSessionRecord[] = [];
   for (const p of pending) {
     const draft = drafts[sessionKeyOf(p)] ?? '';
-    if (!draft.trim() && !p.pinned) continue;
+    const chips = attachments[sessionKeyOf(p)] ?? [];
+    if (!draft.trim() && chips.length === 0 && !p.pinned) continue;
     records.push({
       id: p.id,
       agentId: p.agentId,
@@ -175,6 +213,9 @@ export function pendingRecordsToPersist(
       draft,
       pinned: p.pinned,
       ...(p.reasoningEffort ? { reasoningEffort: p.reasoningEffort } : {}),
+      ...(chips.length > 0 ? { attachments: chipsToStore(chips) } : {}),
+      ...(p.folderAuto ? { folderAuto: true } : {}),
+      ...(p.modelChosen ? { modelChosen: true } : {}),
     });
   }
   return records;
@@ -215,15 +256,24 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
       const id = cleanString(rec?.id);
       const agentId = cleanString(rec?.agentId);
       if (!rec || !id || !agentId || !id.startsWith(PENDING_ID_PREFIX)) continue;
-      const reasoningEffort = cleanString(rec.reasoningEffort);
+      // A record without a level, or naming none Iris knows, reads as the default level.
+      const reasoningEffort = parseReasoningEffort(rec.reasoningEffort);
+      const request = parseRequest(rec.request);
+      // A record written before the flag existed carries a model only if one was picked.
+      const modelChosen =
+        rec.modelChosen === true || (rec.modelChosen === undefined && Boolean(request.model));
+      const attachments = parseStoredChips(rec.attachments);
       pendingSessions.push({
         id,
         agentId,
-        request: parseRequest(rec.request),
+        request,
         createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : 0,
         draft: typeof rec.draft === 'string' ? rec.draft : '',
         pinned: rec.pinned === true,
         ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(rec.folderAuto === true ? { folderAuto: true } : {}),
+        ...(modelChosen ? { modelChosen: true } : {}),
       });
     }
   }
@@ -234,26 +284,34 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
     leftoverCleanupAgents: Array.isArray(obj.leftoverCleanupAgents)
       ? obj.leftoverCleanupAgents.filter((a): a is string => typeof a === 'string' && a !== '')
       : [],
+    sessionEfforts: parseSessionEfforts(obj.sessionEfforts),
   };
 }
 
 /**
- * Turn stored records back into pending sessions and their drafts. A record is restored only
- * if it still has content (a draft, or a pin) and its agent still exists.
+ * Turn stored records back into pending sessions with their drafts and attachment chips. A
+ * record is restored only if it still has content (a draft, attachments, or a pin) and its agent
+ * still exists.
  */
 export function restorePendingSessions(
   records: readonly PendingSessionRecord[],
   agents: readonly AgentConfig[],
-): { pending: PendingSession[]; drafts: Record<string, string> } {
+): {
+  pending: PendingSession[];
+  drafts: Record<string, string>;
+  attachments: Record<string, ChatAttachment[]>;
+} {
   const agentIds = new Set(agents.map((a) => a.id));
   const pending: PendingSession[] = [];
   const drafts: Record<string, string> = {};
+  const attachments: Record<string, ChatAttachment[]> = {};
   const seen = new Set<string>();
   for (const rec of records) {
     const key = sessionKeyOf(rec);
     if (seen.has(key) || !agentIds.has(rec.agentId)) continue;
     const hasDraft = rec.draft.trim().length > 0;
-    if (!hasDraft && !rec.pinned) continue;
+    const chips = rec.attachments ?? [];
+    if (!hasDraft && chips.length === 0 && !rec.pinned) continue;
     seen.add(key);
     pending.push({
       id: rec.id,
@@ -262,10 +320,13 @@ export function restorePendingSessions(
       createdAt: rec.createdAt,
       pinned: rec.pinned,
       ...(rec.reasoningEffort ? { reasoningEffort: rec.reasoningEffort } : {}),
+      ...(rec.folderAuto ? { folderAuto: true } : {}),
+      ...(rec.modelChosen ? { modelChosen: true } : {}),
     });
     if (hasDraft) drafts[key] = rec.draft;
+    if (chips.length > 0) attachments[key] = chips;
   }
-  return { pending, drafts };
+  return { pending, drafts, attachments };
 }
 
 // --- Leftover empty sessions on the gateway ---------------------------------------------

@@ -1,10 +1,16 @@
+pub mod attachment_commands;
+pub mod attachment_host;
+pub mod attachment_send;
+pub mod attachments;
 pub mod config;
 pub mod deploy;
 pub mod folders;
 pub mod gateway;
 pub mod local_state;
+pub mod project_files;
 pub mod provider_auth;
 pub mod secrets;
+pub mod session_models;
 pub mod session_seen;
 pub mod session_metrics;
 pub mod switcher;
@@ -46,9 +52,11 @@ impl AppState {
         let config_path = default_config_path().map_err(|e| e.to_string())?;
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
-        let gateway = Arc::new(GatewayClient::with_session_cwd_store(
+        let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
+        let gateway = Arc::new(GatewayClient::with_local_stores(
             Arc::new(OsSecretStore::new()),
             session_cwds_path,
+            session_models_path,
         ));
         Ok(Self {
             config_path,
@@ -749,6 +757,8 @@ pub fn run() {
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
 
+    let attachment_state = attachment_commands::AttachmentState::beside_config(&state.config_path);
+
     let mut builder = tauri::Builder::default();
     if !allow_multi {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -764,6 +774,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .manage(attachment_state)
         .invoke_handler(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
@@ -840,6 +851,23 @@ pub fn run() {
             folders::list_host_folders,
             folders::get_folder_start_dir,
             folders::remember_folder_start_dir,
+            attachment_commands::attachments_stage_paths,
+            attachment_commands::attachments_stage_text,
+            attachment_commands::attachments_read_clipboard,
+            attachment_commands::attachments_capture_targets,
+            attachment_commands::attachments_capture,
+            attachment_commands::attachments_preview,
+            attachment_commands::attachments_lookup,
+            attachment_commands::attachments_discard,
+            attachment_commands::attachments_prune,
+            attachment_commands::attachments_upload,
+            attachment_commands::attachments_cancel_upload,
+            attachment_commands::attachments_capabilities,
+            attachment_commands::attachments_model_vision,
+            attachment_commands::search_project_files,
+            attachment_commands::send_turn,
+            attachment_commands::sent_image_thumbnails,
+            attachment_commands::sent_image_preview,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Iris application");
