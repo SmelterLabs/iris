@@ -1,5 +1,5 @@
 //! Browser sandboxes: the remote browsers a user runs themselves (noVNC, Kasm, a browser in
-//! Docker, any self-hosted remote browser) and opens in the Browser tab of the right rail.
+//! Docker, any self-hosted remote browser) and opens in the Sandbox tab of the right rail.
 //!
 //! This module holds the address rules, the edits of `config.sandboxes`, and the connection
 //! test. The test asks the address for its response headers and works out whether the page

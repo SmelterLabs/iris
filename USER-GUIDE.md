@@ -6,7 +6,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 - **One instant window for all your agents and servers:** Switch between agents on your local computer and remote servers in milliseconds over Hermes's `:8642` gateway API.
 - **A session sidebar you can organize your way:** Group and order conversations across all your projects and agents, pin the ones you return to, and resize or hide the pane. See [Session Sidebar](#session-sidebar).
-- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The **Artifacts** tab reads Markdown, web pages, images, PDF files, code and diffs beside the chat, the **Files** tab browses your session's project folder, the **Terminal** tab runs real shells in that folder, the **Browser** tab shows your own remote browser sandbox and the **Changes** tab lists what a session changed and keeps your notes for the project. See [Workspace Rail](#workspace-rail).
+- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The **Artifacts** tab reads Markdown, web pages, images, PDF files, code and diffs beside the chat, the **Files** tab browses your session's project folder, the **Terminal** tab runs real shells in that folder, the **Sandbox** tab shows your own remote browser sandbox and the **Changes** tab lists what a session changed and keeps your notes for the project. See [Workspace Rail](#workspace-rail).
 - **Full `/skill` autocomplete:** Type `/` in any chat to see and run that agent's installed skills, plus quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`).
 - **Every model & subscription:** Pick any model from any provider your Hermes gateway reports (subscription providers and local models) per session, and star the ones you use most.
 - **Approvals, steering, and crons:** Approve tool calls inline, steer or stop a running turn mid-stream, and pause/resume/run scheduled jobs across all connected hosts.
@@ -54,7 +54,7 @@ Every change applies at once and is saved to your config file. There is no Save 
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
 - **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
-- **Sandboxes:** your own remote browsers, shown in the Browser tab of the workspace rail: add, edit, rename, remove and test them. See [Browser Tab: Your Own Browser Sandbox](#browser-tab-your-own-browser-sandbox).
+- **Sandboxes:** your own remote browsers, shown in the Sandbox tab of the workspace rail: add, edit, rename, remove and test them. See [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop).
 - **New session defaults:** what a new session starts with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
@@ -289,7 +289,7 @@ Naming is done by the agent's Hermes gateway, with the providers that gateway is
 
 ## Workspace Rail
 
-The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below), **Files** is the file tree of your session's folder (see [Files](#files) below), **Terminal** is a shell on your computer (see [Terminal](#terminal) below), **Browser** shows your own browser sandbox (see [Browser Tab: Your Own Browser Sandbox](#browser-tab-your-own-browser-sandbox)), and **Changes** lists what a session changed and keeps your notes for the project (see [Changes](#changes) below).
+The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Sandbox** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below), **Files** is the file tree of your session's folder (see [Files](#files) below), **Terminal** is a shell on your computer (see [Terminal](#terminal) below), **Sandbox** shows your own browser sandbox (see [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop)), and **Changes** lists what a session changed and keeps your notes for the project (see [Changes](#changes) below).
 
 - **Opening and closing:** click the panel button next to the Settings gear at the right of the top bar, or press `Ctrl+Shift+R`. The **×** at the top right of the rail closes it too. The chat makes room and takes the space back; nothing in the chat or the status bar moves otherwise.
 - **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than its default width of 420 pixels the tabs show their icons only; point at one to see its name.
@@ -429,9 +429,9 @@ The **Terminal** tab is a real terminal on your computer, beside the chat. It is
 - **Sessions on another computer:** when the session's agent runs on a remote host, its project folder is not on your computer. The tab says so, and shells opened there start in your home folder on your own computer. Opening a shell on the remote host over SSH is not available in this version.
 - **If a shell does not start:** the sub-tab says why, for example that the session's folder no longer exists on this computer, with a **Try again** button.
 
-### Browser Tab: Your Own Browser Sandbox
+### Sandbox Tab: Your Own Browser or Desktop
 
-The **Browser** tab shows a browser that you run yourself, on this computer or on a server, right beside the chat. Iris calls it a **sandbox**. Because the browser is yours and keeps running, the sites you sign in to stay signed in: logins, cookies and two-step sign-ins live inside your sandbox, not in a throwaway browser and not in Iris.
+The **Sandbox** tab shows a browser or a whole remote desktop that you run yourself, on this computer or on a server, right beside the chat. Iris calls it a **sandbox**. Because the browser is yours and keeps running, the sites you sign in to stay signed in: logins, cookies and two-step sign-ins live inside your sandbox, not in a throwaway browser and not in Iris.
 
 Anything you can open at a web address works: a noVNC desktop, a Kasm workspace, a browser running in Docker, or another self-hosted remote browser. Iris stores only a name, the address and an optional description. It never stores a password for a sandbox; you sign in inside the sandbox itself.
 
@@ -470,7 +470,7 @@ Run your remote browser on the server the way its own documentation describes (n
 
 #### Connect it in Iris
 
-1. Open the workspace rail (`Ctrl+Shift+R`) and click the **Browser** tab. With no sandbox configured, the tab shows a three-step setup. The same setup is under **Settings → Sandboxes**.
+1. Open the workspace rail (`Ctrl+Shift+R`) and click the **Sandbox** tab. With no sandbox configured, the tab shows a three-step setup. The same setup is under **Settings → Sandboxes**.
 2. **Step 1** explains what a sandbox is for.
 3. **Step 2, Pick a starting point:** click the card closest to what you have. It fills in a name and an address pattern for you to adjust:
    - **Self-hosted VPS / noVNC:** `https://sandbox.example.com/vnc.html`. Replace the host name with your server's.
@@ -480,7 +480,7 @@ Run your remote browser on the server the way its own documentation describes (n
 
    **Don't have one yet?** under the cards shows the Docker command from this guide with a **Copy** button.
 4. **Step 3, Test the connection and save:** check the name and the address, then click **Test connection**. Iris checks that the address answers and whether the sandbox can be shown inside the rail, and tells you the result in a sentence. Then click **Save sandbox**. If you click the save button without testing first, Iris runs the test and then saves.
-5. The Browser tab now shows your sandbox. Sign in to the sites you need inside it, once.
+5. The Sandbox tab now shows your sandbox. Sign in to the sites you need inside it, once.
 
 Only `http://` and `https://` addresses are accepted. An address may not contain a user name or a password.
 
@@ -498,9 +498,9 @@ The connection test decides where a sandbox is shown, and always says why:
 | An HTTPS certificate your computer does not trust (self-signed, for example) | Its own window |
 | A plain `http://` address while you use Iris itself over `https://` in a browser (not `localhost`) | Its own window |
 
-A sandbox set to its own window shows a short explanation and an **Open in dedicated window** button in the Browser tab instead of a blank area. You can change the choice yourself under **Where it is shown** when you add or edit a sandbox. If a sandbox that used to work inside the rail starts refusing it, the tab says so and offers **Open in dedicated window** and **Always use its own window**.
+A sandbox set to its own window shows a short explanation and an **Open in dedicated window** button in the Sandbox tab instead of a blank area. You can change the choice yourself under **Where it is shown** when you add or edit a sandbox. If a sandbox that used to work inside the rail starts refusing it, the tab says so and offers **Open in dedicated window** and **Always use its own window**.
 
-#### Using the Browser tab
+#### Using the Sandbox tab
 
 The bar at the top of the tab has, from left to right:
 
@@ -513,9 +513,9 @@ The bar at the top of the tab has, from left to right:
 - **Disconnect:** removes the sandbox from the tab to free memory. The sandbox itself keeps running where it is hosted, with everything in it. **Connect** brings it back.
 - **Manage sandboxes in Settings:** opens **Settings → Sandboxes**.
 
-Under the sandbox, the address is shown, with **Keep connected when I switch tabs**. It is on by default: the sandbox stays loaded while you look at another tab of the rail, so coming back is instant. Switch it off to have the sandbox disconnect when you leave the Browser tab and reconnect when you return; the choice lasts until you quit Iris.
+Under the sandbox, the address is shown, with **Keep connected when I switch tabs**. It is on by default: the sandbox stays loaded while you look at another tab of the rail, so coming back is instant. Switch it off to have the sandbox disconnect when you leave the Sandbox tab and reconnect when you return; the choice lasts until you quit Iris.
 
-Closing the rail always unloads the sandbox. Nothing is loaded again until you open the rail on the Browser tab.
+Closing the rail always unloads the sandbox. Nothing is loaded again until you open the rail on the Sandbox tab.
 
 #### Managing sandboxes (Settings → Sandboxes)
 
