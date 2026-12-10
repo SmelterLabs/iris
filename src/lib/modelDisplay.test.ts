@@ -399,7 +399,7 @@ describe('describeModel: unknown ids', () => {
 describe('describeModel: a name supplied by the gateway', () => {
   it('prefers a usable supplied name and still strips the lab', () => {
     expect(describeModel('claude-opus-5-5', { displayName: 'Claude Opus 5.5' }).name).toBe('Opus 5.5');
-    expect(describeModel('acme-xl-2', { displayName: 'Acme XL Two' }).name).toBe('Acme XL Two');
+    expect(describeModel('sample-xl-2', { displayName: 'Sample XL Two' }).name).toBe('Sample XL Two');
     expect(
       describeModel('anthropic/claude-opus-5.5', { displayName: 'Anthropic: Claude Opus 5.5' }).name,
     ).toBe('Opus 5.5');

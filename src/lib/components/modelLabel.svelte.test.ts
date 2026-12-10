@@ -108,8 +108,8 @@ describe('ModelLabel', () => {
   });
 
   it('prefers a usable name supplied by the gateway', () => {
-    const root = render(ModelLabel, { model: 'acme-xl-2', displayName: 'Acme XL Two' });
-    expect(visibleText(root)).toBe('Acme XL Two');
+    const root = render(ModelLabel, { model: 'sample-xl-2', displayName: 'Sample XL Two' });
+    expect(visibleText(root)).toBe('Sample XL Two');
   });
 });
 
