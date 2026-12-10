@@ -77,6 +77,8 @@ export interface UiPreferences {
   menuTransparency?: MenuTransparency;
   /** Update channel (`stable` default, or `main`). */
   updateChannel?: UpdateChannel;
+  /** The host selected in the header; null or missing means All hosts (see `hostFilter.ts`). */
+  hostFilter?: string | null;
   /**
    * What a new session starts with. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.

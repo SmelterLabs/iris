@@ -148,7 +148,7 @@
 <svelte:window onclick={handleWindowClick} onkeydown={handleKeydown} />
 
 {#if multiAccountProviders.length > 0 || open}
-  <div class="relative" bind:this={rootEl}>
+  <div class="relative shrink-0" bind:this={rootEl}>
     <button
       type="button"
       class="iris-pill inline-flex h-6 max-w-[210px] items-center gap-1.5 px-2.5 text-[11px]"
