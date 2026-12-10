@@ -203,9 +203,16 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 1. **Search** (`Ctrl+K`) with **+ New** beside it. Typing replaces the list with one flat **Results** list of matching sessions; `Esc` or **×** clears it.
-2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent.
+2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent. The chips stay on one row. When they do not all fit, the row scrolls sideways: turn the mouse wheel over it, click the small arrow that appears at an edge with more chips beyond it, or drag the slim scrollbar that appears while the pointer is on the row. The selected chip is always brought into view.
 3. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click any session to pin or unpin it, or use **Pin** in its menu.
 4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**, which starts a new session, or opens the **New project** dialog when grouped by project (see [Adding a Project](#adding-a-project)); the filter button next to it opens the view menu.
+
+**Choosing a host.** The host pills at the right of the top bar decide whose agents and sessions the sidebar shows. **All**, the first pill, shows every host and is the starting choice. Click a host pill to show only that host; its first agent is selected, unless the agent you had selected is on that host, in which case it stays selected. Click the selected host pill again, or **All**, to return to every host. Exactly one of the pills is highlighted at any time.
+
+- With **All** selected and more than one host configured, the agent chips are ordered by host, in the same order as the host pills, with the host's name in front of its chips. Hover a chip to read which host its agent is on.
+- Iris remembers the selected host across restarts. If that host has been removed since, Iris starts on **All**.
+- In a narrow window the host pills scroll sideways in their own space, in the same way as the agent chips, while **All**, the **Accounts** pill and the Settings gear stay where they are.
+- If the agent you are filtering by is removed, or moved to a host other than the selected one, the agent filter is cleared instead of leaving an empty list.
 
 **View menu** (the filter button in the Sessions header). Choices apply immediately and the menu stays open, so you can set up a whole view in one pass. With the keyboard: `Enter` opens it, the arrow keys move, `→` and `←` open and close **Grouping** and **Ordering**, `Esc` closes.
 

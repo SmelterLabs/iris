@@ -15,11 +15,13 @@
     reorderProjectKeys,
     resolveProjectPathForGroup,
   } from '../sessions';
+  import { agentFilterForHost, layoutAgentChips, validAgentFilter } from '../hostFilter';
   import { labelModelIds } from '../modelDisplay';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import { textScaleStyle } from '../textZoom';
   import type { NewSessionTrigger } from '../quickSession';
   import OfflineBanner from './OfflineBanner.svelte';
+  import OverflowRow from './OverflowRow.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
   import SidebarSessionRow from './SidebarSessionRow.svelte';
   import SidebarViewMenu from './SidebarViewMenu.svelte';
@@ -131,15 +133,18 @@
 
   let agentFilter = $state<string | null>(null);
   let prevHostFilter: string | null = null;
+  // A change of host selects an agent of that host (the one already selected when it is on
+  // the host, else the host's first); All hosts shows every agent.
   $effect(() => {
     if (hostFilter === prevHostFilter) return;
     prevHostFilter = hostFilter;
-    if (hostFilter) {
-      const firstOnHost = agents.find((a) => a.hostId === hostFilter);
-      agentFilter = firstOnHost ? firstOnHost.id : null;
-    } else {
-      agentFilter = null;
-    }
+    agentFilter = untrack(() => agentFilterForHost(agentFilter, hostFilter, agents));
+  });
+  // An agent that no longer has a chip (removed, or moved to another host) is not filtered
+  // by any more, so the list never stays empty behind a chip that is not on screen.
+  $effect(() => {
+    const valid = validAgentFilter(agentFilter, visibleAgents);
+    if (valid !== agentFilter) agentFilter = valid;
   });
   let search = $state('');
   let showArchived = $state(false);
@@ -155,9 +160,10 @@
   let contextMenu = $state<{ x: number; y: number; session: SessionSummary } | null>(null);
   let contextMenuEl = $state<HTMLDivElement | null>(null);
 
-  const visibleAgents = $derived(
-    hostFilter ? agents.filter((a) => a.hostId === hostFilter) : agents,
-  );
+  // The chips in display order: by host, each host introduced by its name, in the All
+  // hosts view of several hosts; as configured otherwise.
+  const chipLayout = $derived(layoutAgentChips(agents, hosts, hostFilter));
+  const visibleAgents = $derived(chipLayout.groups.flatMap((g) => g.agents));
 
   // Two different model ids never read the same in the list: the ids in use are labelled
   // together, and a row gets a tag only when its name would otherwise match another id's.
@@ -904,31 +910,46 @@
     </div>
 
     <!-- Agent filter chips -->
-    <div class="flex items-center gap-1 overflow-x-auto pb-0.5 text-scaled-[11px] [scrollbar-width:none]">
+    <OverflowRow label="Filter by agent" revealKey={agentFilter} class="text-scaled-[11px]">
       <button
         type="button"
         class="shrink-0 px-2.5 py-0.5 {agentFilter === null
           ? 'iris-pill-active font-medium'
           : 'iris-pill'}"
         aria-pressed={agentFilter === null}
+        data-overflow-current={agentFilter === null ? '' : undefined}
         onclick={() => (agentFilter = null)}
       >
         All
       </button>
-      {#each visibleAgents as a (a.id)}
-        <button
-          type="button"
-          class="inline-flex shrink-0 items-center gap-1 px-2.5 py-0.5 {agentFilter === a.id
-            ? 'iris-pill-active font-medium'
-            : 'iris-pill'}"
-          aria-pressed={agentFilter === a.id}
-          onclick={() => (agentFilter = agentFilter === a.id ? null : a.id)}
-        >
-          <span class="h-1.5 w-1.5 rounded-full" style="background-color: {a.color};"></span>
-          <span>{a.name}</span>
-        </button>
+      {#each chipLayout.groups as group (group.key)}
+        {#if chipLayout.showHosts && group.hostName}
+          <span
+            class="max-w-32 shrink-0 select-none truncate pl-1.5 text-scaled-[10px] font-medium iris-dim"
+            data-chip-host={group.key}
+            title="Agents on {group.hostName}"
+          >
+            {group.hostName}
+          </span>
+        {/if}
+        {#each group.agents as a (a.id)}
+          <button
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-0.5 {agentFilter ===
+            a.id
+              ? 'iris-pill-active font-medium'
+              : 'iris-pill'}"
+            aria-pressed={agentFilter === a.id}
+            data-overflow-current={agentFilter === a.id ? '' : undefined}
+            title={chipLayout.showHosts && group.hostName ? `${a.name} on ${group.hostName}` : undefined}
+            onclick={() => (agentFilter = agentFilter === a.id ? null : a.id)}
+          >
+            <span class="h-1.5 w-1.5 rounded-full" style="background-color: {a.color};"></span>
+            <span>{a.name}</span>
+          </button>
+        {/each}
       {/each}
-    </div>
+    </OverflowRow>
   </div>
 
   <!-- Non-blocking Unreachable Agent Banner -->

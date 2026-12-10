@@ -4,6 +4,18 @@ All notable changes to Iris are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Iris adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **All pill for hosts:** The host pills in the top bar now start with an **All** pill that shows agents and sessions from every host. Exactly one of **All** or a host pill is highlighted; clicking the selected host pill again still returns to **All**.
+- **Host selection is remembered:** Iris restores the selected host (or **All**) on the next launch, and falls back to **All** when that host no longer exists.
+- **Scrollable agent chips and host pills:** When the agent chips or the host pills do not fit, the row scrolls sideways with the mouse wheel, with small arrow buttons at an edge that hides items, or with a slim scrollbar shown on hover. A fade marks the edge with more items, and the selected chip is brought into view. In a narrow window **All**, **Accounts** and the Settings gear stay in place while the host pills scroll.
+- **Hosts in the agent chips:** With **All** selected and several hosts configured, the agent chips are grouped by host with the host's name in front of each group and in each chip's tooltip.
+
+### Fixed
+- **Agent filter left behind:** Removing the agent you were filtering by, or moving it to a host other than the selected one, now clears the agent filter instead of leaving an empty session list.
+- **Host switching keeps a matching agent:** Selecting a host keeps the agent you had selected when that agent is on the host; otherwise the host's first agent is selected, as before.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
