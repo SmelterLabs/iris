@@ -1,7 +1,7 @@
 """Which sessions have a turn in progress on this gateway, for the Iris sidebar.
 
 Iris marks a session as working while it streams that session's turn itself. A turn started by
-anything else (another client, a scheduled job, another agent's message) is invisible to it,
+anything else (another client, another agent's message) is invisible to it,
 because the gateway's session list carries no "running" flag. This module counts the turns the
 API server is running per session and serves the ids at ``GET /api/iris/sessions/running``.
 
