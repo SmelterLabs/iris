@@ -26,6 +26,7 @@ export async function resolveInlineMedia(
       height: null,
       dataUrl: null,
       local: false,
+      openable: false,
       reason: 'Inline local media requires the Iris desktop app.',
     };
   }

@@ -1,5 +1,5 @@
 /**
- * Inline media parsing, classification, and bounded caching for assistant replies.
+ * Inline media parsing, classification, and byte-bounded caching for assistant replies.
  *
  * Recognizes Hermes `MEDIA:<path>` directives (images, audio, video, and files) as well as
  * local/host file paths inside Markdown image tags (`![alt](C:\...)`, `![alt](/path/...)`,
@@ -20,6 +20,7 @@ export interface InlineMediaResult {
   height: number | null;
   dataUrl: string | null;
   local: boolean;
+  openable: boolean;
   reason: string | null;
 }
 
@@ -73,6 +74,7 @@ const FILE_EXTS = new Set([
   'rar',
   'rtf',
   'epub',
+  'log',
 ]);
 
 const ALL_DELIVERABLE_EXTS = [
@@ -137,24 +139,28 @@ export function formatMediaSize(bytes: number | null | undefined): string | null
 // Anchored `MEDIA:<path>` matcher modeled on Hermes's `MEDIA_TAG_CLEANUP_RE`:
 // - Allows optional wrapping quotes or backticks around the whole directive or just the path
 // - Supports Windows (`C:\...`, `C:/...`), POSIX (`/...`), home (`~/...`), `file://...`, and `https?://...`
-// - Supports spaces inside filenames up to a known deliverable extension
+// - Supports spaces inside filenames up to a known deliverable extension, NEVER crossing another `MEDIA:`
+// - Also supports whitespace-bounded bare paths with any simple extension (e.g. `.log`, `.py`, `.rs`)
 // - Stops cleanly before whitespace, punctuation, CJK terminators, or another glued `MEDIA:`
 const CJK_TERMINATORS = '（）〈〉《》：，。；！？、\u201c\u201d\u2018\u2019【】';
+const CJK_CLASS = CJK_TERMINATORS.split('')
+  .map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  .join('');
+const PATH_ANCHOR = `(?:https?:\\/\\/|file:\\/\\/|~[/\\\\]|\\/(?!\\/)|[A-Za-z]:[/\\\\])`;
+const BOUNDARY_LOOKAHEAD = `(?=[\\s\`"'*_,;:)\\]}\\[]|${CJK_CLASS}|MEDIA:|\\.(?:\\s|$)|$)`;
 
 const MEDIA_DIRECTIVE_START_RE = new RegExp(
   `^([\`"'*_]{0,2})MEDIA:\\s*(` +
     `\`[^\`\\n]+?\`` +
     `|"[^"\\n]+?"` +
     `|'[^'\\n]+?'` +
-    `|(?:https?:\\/\\/|file:\\/\\/|~[/\\\\]|\\/(?!\\/)|[A-Za-z]:[/\\\\])\\S+?(?:[^\\S\\n]+\\S+?)*?\\.(?:${ALL_DELIVERABLE_EXTS})` +
-    `)(?=[\\s\`"'*_,;:)\\]}\\[]|${CJK_TERMINATORS.split('').map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('|')}|MEDIA:|\\.(?:\\s|$)|$)([\`"'*_]{0,2})`,
+    `|${PATH_ANCHOR}(?:(?!MEDIA:)\\S)+?(?:[^\\S\\n]+(?!MEDIA:)\\S+?)*?\\.(?:${ALL_DELIVERABLE_EXTS})` +
+    `|${PATH_ANCHOR}(?:(?!MEDIA:)[^\\s\`"'*_,;:)\\]}\\[]|${CJK_CLASS})+?\\.[A-Za-z0-9]{1,10}` +
+    `)${BOUNDARY_LOOKAHEAD}([\`"'*_]{0,2})`,
   'i',
 );
 
-const MEDIA_WIDE_TEST_RE = new RegExp(
-  `MEDIA:\\s*[\`"']?(?:https?:\\/\\/|file:\\/\\/|~[/\\\\]|\\/(?!\\/)|[A-Za-z]:[/\\\\])`,
-  'i',
-);
+const MEDIA_WIDE_TEST_RE = new RegExp(`MEDIA:\\s*[\`"']?${PATH_ANCHOR}`, 'i');
 
 function stripWrappingQuotes(raw: string): string {
   const trimmed = raw.trim();
@@ -183,7 +189,6 @@ export function parseMediaDirectiveAt(src: string): ParsedMediaDirective | null 
   if (!cleaned || (!isLocalMediaTarget(cleaned) && !isRemoteHttpUrl(cleaned))) {
     return null;
   }
-  // Only consume matching closing wrapper markers when an opening wrapper was present.
   const consumedTrailing = leading ? trailing : '';
   const raw = src.slice(0, match[0].length - trailing.length + consumedTrailing.length);
   return {
@@ -199,17 +204,34 @@ export function hasInlineMediaDirective(markdown: string | null | undefined): bo
   return MEDIA_WIDE_TEST_RE.test(markdown);
 }
 
+interface CacheEntry {
+  value: InlineMediaResult;
+  bytes: number;
+}
+
+function estimateResultBytes(result: InlineMediaResult): number {
+  return result.dataUrl ? result.dataUrl.length : 128;
+}
+
 /**
- * Bounded LRU cache for resolved inline media results + in-flight request deduplication.
- * Keeps memory bounded even across long multi-session histories with many images.
+ * Bounded LRU cache (by both entry count and payload byte budget) with in-flight deduplication
+ * and a concurrency cap. Only successful (`status === 'ok'`) results are cached so transient
+ * failures (offline gateway, file still being written) recover automatically on the next render.
  */
 export class InlineMediaCache {
   private readonly limit: number;
-  private readonly entries = new Map<string, InlineMediaResult>();
+  private readonly maxBytes: number;
+  private readonly maxConcurrent: number;
+  private readonly entries = new Map<string, CacheEntry>();
   private readonly inflight = new Map<string, Promise<InlineMediaResult>>();
+  private totalBytes = 0;
+  private activeLoads = 0;
+  private readonly waitQueue: Array<() => void> = [];
 
-  constructor(limit = 120) {
+  constructor(limit = 120, maxBytes = 48 * 1024 * 1024, maxConcurrent = 4) {
     this.limit = Math.max(1, limit);
+    this.maxBytes = Math.max(1024, maxBytes);
+    this.maxConcurrent = Math.max(1, maxConcurrent);
   }
 
   private key(agentId: string, path: string, mode: InlineMediaMode): string {
@@ -222,18 +244,51 @@ export class InlineMediaCache {
     if (hit !== undefined) {
       this.entries.delete(k);
       this.entries.set(k, hit);
+      return hit.value;
     }
-    return hit;
+    return undefined;
   }
 
   set(agentId: string, path: string, mode: InlineMediaMode, value: InlineMediaResult): void {
+    if (value.status !== 'ok') return;
+    const bytes = estimateResultBytes(value);
+    if (bytes > this.maxBytes) return;
+
     const k = this.key(agentId, path, mode);
-    this.entries.delete(k);
-    this.entries.set(k, value);
-    if (this.entries.size > this.limit) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest !== undefined) this.entries.delete(oldest);
+    const prev = this.entries.get(k);
+    if (prev) {
+      this.totalBytes -= prev.bytes;
+      this.entries.delete(k);
     }
+    this.entries.set(k, { value, bytes });
+    this.totalBytes += bytes;
+
+    while (this.entries.size > this.limit || this.totalBytes > this.maxBytes) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.entries.get(oldestKey);
+      if (oldest) this.totalBytes -= oldest.bytes;
+      this.entries.delete(oldestKey);
+    }
+  }
+
+  private acquireSlot(): Promise<void> {
+    if (this.activeLoads < this.maxConcurrent) {
+      this.activeLoads += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      this.waitQueue.push(() => {
+        this.activeLoads += 1;
+        resolve();
+      });
+    });
+  }
+
+  private releaseSlot(): void {
+    this.activeLoads = Math.max(0, this.activeLoads - 1);
+    const next = this.waitQueue.shift();
+    if (next) next();
   }
 
   /** Return a cached result or deduplicate concurrent loads for the same `(agentId, path, mode)`. */
@@ -249,15 +304,20 @@ export class InlineMediaCache {
     const pending = this.inflight.get(k);
     if (pending) return pending;
 
-    const promise = loader()
-      .then((result) => {
-        // Cache successful media and definitive unavailable states so scrolling doesn't re-hit disk.
-        this.set(agentId, path, mode, result);
+    const promise = (async () => {
+      await this.acquireSlot();
+      try {
+        const result = await loader();
+        if (result.status === 'ok') {
+          this.set(agentId, path, mode, result);
+        }
         return result;
-      })
-      .finally(() => {
+      } finally {
+        this.releaseSlot();
         this.inflight.delete(k);
-      });
+      }
+    })();
+
     this.inflight.set(k, promise);
     return promise;
   }
@@ -265,8 +325,9 @@ export class InlineMediaCache {
   clear(): void {
     this.entries.clear();
     this.inflight.clear();
+    this.totalBytes = 0;
   }
 }
 
 /** Shared bounded cache for inline media thumbnails and full previews across chat turns. */
-export const inlineMediaCache = new InlineMediaCache(120);
+export const inlineMediaCache = new InlineMediaCache(120, 48 * 1024 * 1024, 4);

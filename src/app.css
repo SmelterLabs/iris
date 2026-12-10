@@ -86,6 +86,14 @@
   margin: 0.5em 0;
 }
 
+.iris-md .iris-md-img {
+  cursor: pointer;
+}
+
+.iris-md .iris-md-img:hover {
+  border-color: var(--glass-selected-edge);
+}
+
 /* Inline media directives (MEDIA:<path>) and local Markdown images */
 .iris-md .iris-media-slot,
 .iris-md .iris-media-block {

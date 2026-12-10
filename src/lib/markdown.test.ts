@@ -33,14 +33,14 @@ describe('renderMarkdown', () => {
       '1. Desk Bot',
       '   MEDIA:C:\\demo\\cache\\bot-1.jpg',
       '2. Chart',
-      '   ![Metrics](/home/demo/chart.png)',
+      '   ![Metrics](/home/demo/my%20chart.png)',
     ].join('\n');
 
     const html = renderMarkdown(md);
     expect(html).toContain('class="iris-media-slot"');
     expect(html).toContain('data-media-kind="image"');
     expect(html).toContain(`data-media-path="${encodeURIComponent('C:\\demo\\cache\\bot-1.jpg')}"`);
-    expect(html).toContain(`data-media-path="${encodeURIComponent('/home/demo/chart.png')}"`);
+    expect(html).toContain(`data-media-path="${encodeURIComponent('/home/demo/my chart.png')}"`);
     expect(html).toContain('data-media-alt="Metrics"');
   });
 

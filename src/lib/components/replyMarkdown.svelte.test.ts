@@ -19,6 +19,7 @@ afterEach(() => {
 async function flushMicrotasks() {
   await Promise.resolve();
   await Promise.resolve();
+  await Promise.resolve();
   flushSync();
 }
 
@@ -26,7 +27,7 @@ describe('ReplyMarkdown', () => {
   it('hydrates MEDIA: image directives and opens full-resolution preview on click', async () => {
     const onPreview = vi.fn<(subject: PreviewSubject) => void>();
     const loadMedia = vi.fn(
-      async (_agentId: string, path: string, mode: 'inline' | 'full'): Promise<InlineMediaResult> => ({
+      async (_agentId: string, _path: string, mode: 'inline' | 'full'): Promise<InlineMediaResult> => ({
         status: 'ok',
         kind: 'image',
         name: 'bot-1.jpg',
@@ -36,6 +37,7 @@ describe('ReplyMarkdown', () => {
         height: 768,
         dataUrl: mode === 'full' ? 'data:image/jpeg;base64,FULL' : 'data:image/jpeg;base64,INLINE',
         local: true,
+        openable: true,
         reason: null,
       }),
     );
@@ -64,7 +66,7 @@ describe('ReplyMarkdown', () => {
     expect(loaded).toEqual({ kind: 'image', url: 'data:image/jpeg;base64,FULL' });
   });
 
-  it('hydrates audio, video, local file, and unavailable media slots', async () => {
+  it('hydrates audio, video, openable vs non-openable files, and unavailable media slots', async () => {
     const openFile = vi.fn(async () => {});
     const loadMedia = vi.fn(async (_agentId: string, path: string): Promise<InlineMediaResult> => {
       if (path.endsWith('.mp3')) {
@@ -78,6 +80,7 @@ describe('ReplyMarkdown', () => {
           height: null,
           dataUrl: 'data:audio/mpeg;base64,AAA',
           local: true,
+          openable: true,
           reason: null,
         };
       }
@@ -92,6 +95,7 @@ describe('ReplyMarkdown', () => {
           height: null,
           dataUrl: 'data:video/mp4;base64,BBB',
           local: true,
+          openable: true,
           reason: null,
         };
       }
@@ -106,6 +110,22 @@ describe('ReplyMarkdown', () => {
           height: null,
           dataUrl: null,
           local: true,
+          openable: true,
+          reason: null,
+        };
+      }
+      if (path.endsWith('.exe')) {
+        return {
+          status: 'ok',
+          kind: 'file',
+          name: 'tool.exe',
+          mime: null,
+          size: 8192,
+          width: null,
+          height: null,
+          dataUrl: null,
+          local: true,
+          openable: false,
           reason: null,
         };
       }
@@ -119,6 +139,7 @@ describe('ReplyMarkdown', () => {
         height: null,
         dataUrl: null,
         local: true,
+        openable: false,
         reason: 'File not found.',
       };
     });
@@ -130,6 +151,7 @@ describe('ReplyMarkdown', () => {
           'MEDIA:/tmp/voice.mp3',
           'MEDIA:/tmp/clip.mp4',
           'MEDIA:/tmp/report.pdf',
+          'MEDIA:"/tmp/tool.exe"',
           'MEDIA:/tmp/gone.png',
         ].join('\n\n'),
         agentId: 'agent-alpha',
@@ -149,27 +171,71 @@ describe('ReplyMarkdown', () => {
     fileBtn?.click();
     expect(openFile).toHaveBeenCalledWith('agent-alpha', '/tmp/report.pdf');
 
+    // Non-openable executables must render as a non-interactive chip, never a launch button.
+    const nonOpenable = document.querySelector('span.iris-media-file-chip');
+    expect(nonOpenable?.textContent).toContain('tool.exe');
+    expect(document.querySelectorAll('button.iris-media-file-btn')).toHaveLength(1);
+
     const unavail = document.querySelector('.iris-media-unavailable');
     expect(unavail?.textContent).toContain('gone.png');
     expect(unavail?.textContent).toContain('File not found.');
   });
 
-  it('opens preview when clicking a remote HTTPS markdown image', () => {
+  it('defers fetching a trailing MEDIA: directive while streaming until streaming completes', async () => {
+    const loadMedia = vi.fn(
+      async (): Promise<InlineMediaResult> => ({
+        status: 'ok',
+        kind: 'image',
+        name: 'shot.png',
+        mime: 'image/png',
+        size: 100,
+        width: 10,
+        height: 10,
+        dataUrl: 'data:image/png;base64,AA==',
+        local: true,
+        openable: true,
+        reason: null,
+      }),
+    );
+
+    const props = $state({
+      text: 'Preview:\nMEDIA:/tmp/shot.png',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+      loadMedia,
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    await flushMicrotasks();
+    expect(loadMedia).not.toHaveBeenCalled();
+
+    props.streaming = false;
+    flushSync();
+    await flushMicrotasks();
+    expect(loadMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens preview for standalone HTTPS images but leaves linked images to their anchor', () => {
     const onPreview = vi.fn<(subject: PreviewSubject) => void>();
     mounted = mount(ReplyMarkdown, {
       target: document.body,
       props: {
-        text: '![Architecture](https://example.com/arch.png)',
+        text: '![Architecture](https://example.com/arch.png)\n\n[![Badge](https://example.com/badge.png)](https://example.com/docs)',
         agentId: 'agent-alpha',
         onPreview,
       },
     });
     flushSync();
 
-    const btn = document.querySelector<HTMLButtonElement>('button.iris-media-img-btn');
-    expect(btn).not.toBeNull();
-    btn?.click();
+    const imgs = document.querySelectorAll<HTMLImageElement>('img[data-media-preview-url]');
+    expect(imgs).toHaveLength(2);
+
+    imgs[0].click();
     expect(onPreview).toHaveBeenCalledTimes(1);
     expect(onPreview.mock.calls[0][0].title).toBe('Architecture');
+
+    imgs[1].click();
+    expect(onPreview).toHaveBeenCalledTimes(1);
   });
 });

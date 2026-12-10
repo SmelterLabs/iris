@@ -717,8 +717,14 @@ def test_media_rejects_non_media_extensions_and_denied_dirs(tmp_path):
     env_file = tmp_path / ".env"
     env_file.write_text("SECRET=1", encoding="utf-8")
     resp = _call(at.handle_media, FakeRequest(path=str(env_file)))
-    assert resp.status == 415
-    assert _body(resp)["error"]["code"] == "unsupported_media_type"
+    assert resp.status == 403
+    assert _body(resp)["error"]["code"] == "path_denied"
+
+    txt_file = tmp_path / "notes.txt"
+    txt_file.write_text("hello", encoding="utf-8")
+    resp_txt = _call(at.handle_media, FakeRequest(path=str(txt_file)))
+    assert resp_txt.status == 415
+    assert _body(resp_txt)["error"]["code"] == "unsupported_media_type"
 
     ssh_dir = tmp_path / ".ssh"
     ssh_dir.mkdir()
@@ -727,6 +733,19 @@ def test_media_rejects_non_media_extensions_and_denied_dirs(tmp_path):
     resp_denied = _call(at.handle_media, FakeRequest(path=str(sneaky)))
     assert resp_denied.status == 403
     assert _body(resp_denied)["error"]["code"] == "path_denied"
+
+
+def test_media_meta_mode_returns_file_metadata_without_bytes(tmp_path):
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4 demo")
+
+    resp = _call(at.handle_media, FakeRequest(path=str(pdf), meta="1"))
+    assert resp.status == 200
+    assert _body(resp) == {"kind": "file", "name": "report.pdf", "size": 13, "mime": None}
+
+    missing = _call(at.handle_media, FakeRequest(path=str(tmp_path / "missing.pdf"), meta="1"))
+    assert missing.status == 404
+    assert _body(missing)["error"]["code"] == "not_found"
 
 
 def test_media_returns_404_for_missing_file_and_400_for_relative(tmp_path):
@@ -740,11 +759,10 @@ def test_media_returns_404_for_missing_file_and_400_for_relative(tmp_path):
     assert _body(resp_rel)["error"]["code"] == "path_not_absolute"
 
 
-def test_media_enforces_size_limit(tmp_path, monkeypatch):
+def test_media_enforces_size_limit_through_public_route(tmp_path, monkeypatch):
     big = tmp_path / "huge.jpg"
     big.write_bytes(b"x" * 64)
     monkeypatch.setattr(at, "MAX_MEDIA_BYTES", 32)
-    with pytest.raises(at.AttachmentError) as exc:
-        at.read_media_file(str(big), max_bytes=32)
-    assert exc.value.status == 413
-    assert exc.value.code == "too_large"
+    resp = _call(at.handle_media, FakeRequest(path=str(big)))
+    assert resp.status == 413
+    assert _body(resp)["error"]["code"] == "too_large"

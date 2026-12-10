@@ -82,9 +82,24 @@ describe('parseMediaDirectiveAt', () => {
     });
   });
 
-  it('does not merge glued MEDIA tags or match relative non-paths', () => {
-    const first = parseMediaDirectiveAt('MEDIA:/a.pngMEDIA:/b.png');
-    expect(first?.path).toBe('/a.png');
+  it('does not merge glued or space-separated MEDIA tags and matches arbitrary bare extensions', () => {
+    const glued = parseMediaDirectiveAt('MEDIA:/a.pngMEDIA:/b.png');
+    expect(glued?.path).toBe('/a.png');
+
+    const logThenPng = parseMediaDirectiveAt('MEDIA:/tmp/run.log MEDIA:/tmp/chart.png');
+    expect(logThenPng).toEqual({
+      raw: 'MEDIA:/tmp/run.log',
+      path: '/tmp/run.log',
+      kind: 'file',
+    });
+
+    const arbitrary = parseMediaDirectiveAt('MEDIA:/tmp/script.py done');
+    expect(arbitrary).toEqual({
+      raw: 'MEDIA:/tmp/script.py',
+      path: '/tmp/script.py',
+      kind: 'file',
+    });
+
     expect(parseMediaDirectiveAt('MEDIA:not-a-path')).toBeNull();
     expect(hasInlineMediaDirective('Here:\nMEDIA:C:\\demo\\a.jpg')).toBe(true);
     expect(hasInlineMediaDirective('Just plain text')).toBe(false);
@@ -102,11 +117,12 @@ describe('InlineMediaCache', () => {
     height: 10,
     dataUrl: 'data:image/png;base64,AA==',
     local: true,
+    openable: true,
     reason: null,
   };
 
-  it('deduplicates concurrent loads and evicts oldest entries past the limit', async () => {
-    const cache = new InlineMediaCache(2);
+  it('deduplicates concurrent loads, skips caching failures, and enforces byte & count budgets', async () => {
+    const cache = new InlineMediaCache(5, 1024, 2);
     const loader = vi.fn(async () => sample);
     const [a, b] = await Promise.all([
       cache.getOrLoad('agent-1', '/a.png', 'inline', loader),
@@ -116,9 +132,22 @@ describe('InlineMediaCache', () => {
     expect(b).toEqual(sample);
     expect(loader).toHaveBeenCalledTimes(1);
 
-    cache.set('agent-1', '/b.png', 'inline', sample);
-    cache.set('agent-1', '/c.png', 'inline', sample);
-    expect(cache.get('agent-1', '/a.png', 'inline')).toBeUndefined();
-    expect(cache.get('agent-1', '/c.png', 'inline')).toEqual(sample);
+    // Unavailable responses must NOT be cached so transient failures recover.
+    const unavail: InlineMediaResult = { ...sample, status: 'unavailable', dataUrl: null, reason: 'Offline' };
+    let attempts = 0;
+    const flaky = vi.fn(async () => (++attempts === 1 ? unavail : sample));
+    const first = await cache.getOrLoad('agent-1', '/flaky.png', 'inline', flaky);
+    const second = await cache.getOrLoad('agent-1', '/flaky.png', 'inline', flaky);
+    expect(first.status).toBe('unavailable');
+    expect(second.status).toBe('ok');
+    expect(flaky).toHaveBeenCalledTimes(2);
+
+    // Byte budget evicts older entries even when count is below the limit.
+    const big1 = { ...sample, dataUrl: 'x'.repeat(700) };
+    const big2 = { ...sample, dataUrl: 'y'.repeat(700) };
+    cache.set('agent-1', '/big1.png', 'inline', big1);
+    cache.set('agent-1', '/big2.png', 'inline', big2);
+    expect(cache.get('agent-1', '/big1.png', 'inline')).toBeUndefined();
+    expect(cache.get('agent-1', '/big2.png', 'inline')).toEqual(big2);
   });
 });

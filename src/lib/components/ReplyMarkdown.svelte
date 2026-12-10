@@ -31,6 +31,27 @@
   let containerEl = $state<HTMLDivElement | null>(null);
   const renderedHtml = $derived(renderMarkdown(text, { cache: !streaming }));
 
+  /**
+   * True when `slot` has no non-whitespace content after it inside `root`. While a reply is
+   * still streaming, a trailing `MEDIA:` directive may still be receiving more characters of its
+   * filename, so we wait until either more text follows or streaming ends before fetching it.
+   */
+  function isTrailingInContainer(root: HTMLElement, slot: HTMLElement): boolean {
+    let cur: Node | null = slot;
+    while (cur && cur !== root) {
+      let sibling = cur.nextSibling;
+      while (sibling) {
+        if ((sibling.textContent ?? '').trim().length > 0) return false;
+        if (sibling instanceof HTMLElement && sibling.querySelector('img, audio, video, .iris-media-slot')) {
+          return false;
+        }
+        sibling = sibling.nextSibling;
+      }
+      cur = cur.parentNode;
+    }
+    return true;
+  }
+
   function buildPreviewSubject(
     currentAgentId: string,
     path: string,
@@ -52,12 +73,28 @@
         if (full.status === 'ok' && full.dataUrl) {
           return { kind: 'image', url: full.dataUrl };
         }
-        if (initial.dataUrl) {
-          return { kind: 'image', url: initial.dataUrl };
-        }
         throw new Error(full.reason ?? 'Could not load full-resolution image.');
       },
     };
+  }
+
+  function renderUnavailablePill(slot: HTMLElement, name: string, path: string, reason: string | null): void {
+    slot.replaceChildren();
+    slot.dataset.mediaState = 'unavailable';
+    const pill = document.createElement('span');
+    pill.className = 'iris-media-unavailable';
+    pill.title = path;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'iris-media-name';
+    nameEl.textContent = name;
+    pill.appendChild(nameEl);
+    if (reason) {
+      const reasonEl = document.createElement('span');
+      reasonEl.className = 'iris-media-reason';
+      reasonEl.textContent = `· ${reason}`;
+      pill.appendChild(reasonEl);
+    }
+    slot.appendChild(pill);
   }
 
   function renderSlotResult(
@@ -67,26 +104,13 @@
     alt: string,
     result: InlineMediaResult,
   ): void {
-    slot.replaceChildren();
-    slot.dataset.mediaState = result.status;
-
     if (result.status === 'unavailable') {
-      const pill = document.createElement('span');
-      pill.className = 'iris-media-unavailable';
-      pill.title = path;
-      const nameEl = document.createElement('span');
-      nameEl.className = 'iris-media-name';
-      nameEl.textContent = result.name;
-      pill.appendChild(nameEl);
-      if (result.reason) {
-        const reasonEl = document.createElement('span');
-        reasonEl.className = 'iris-media-reason';
-        reasonEl.textContent = `· ${result.reason}`;
-        pill.appendChild(reasonEl);
-      }
-      slot.appendChild(pill);
+      renderUnavailablePill(slot, result.name, path, result.reason);
       return;
     }
+
+    slot.replaceChildren();
+    slot.dataset.mediaState = result.status;
 
     if (result.kind === 'image' && result.dataUrl) {
       const btn = document.createElement('button');
@@ -102,6 +126,11 @@
       img.src = result.dataUrl;
       img.alt = alt || result.name;
       img.loading = 'lazy';
+      img.addEventListener('error', () => {
+        if (slot.isConnected) {
+          renderUnavailablePill(slot, result.name, path, 'Image could not be displayed.');
+        }
+      });
       btn.appendChild(img);
       slot.appendChild(btn);
       return;
@@ -149,35 +178,37 @@
       return;
     }
 
-    // General file (`MEDIA:/path/to/doc.pdf`, etc.)
-    const fileBtn = document.createElement(result.local ? 'button' : 'span');
-    fileBtn.className = result.local ? 'iris-media-file-btn' : 'iris-media-file-chip';
-    fileBtn.title = result.local ? `Open ${path}` : path;
-    if (result.local && fileBtn instanceof HTMLButtonElement) {
-      fileBtn.type = 'button';
-      fileBtn.addEventListener('click', () => {
+    // General file (`MEDIA:/path/to/doc.pdf`, etc.) — only clickable when Rust marks it openable.
+    const canOpen = result.local && result.openable;
+    const fileEl = document.createElement(canOpen ? 'button' : 'span');
+    fileEl.className = canOpen ? 'iris-media-file-btn' : 'iris-media-file-chip';
+    fileEl.title = canOpen ? `Open ${path}` : path;
+    if (canOpen && fileEl instanceof HTMLButtonElement) {
+      fileEl.type = 'button';
+      fileEl.addEventListener('click', () => {
         void openFile(currentAgentId, path);
       });
     }
     const nameEl = document.createElement('span');
     nameEl.className = 'iris-media-name';
     nameEl.textContent = result.name;
-    fileBtn.appendChild(nameEl);
+    fileEl.appendChild(nameEl);
 
     const size = formatMediaSize(result.size);
     if (size) {
       const meta = document.createElement('span');
       meta.className = 'iris-media-reason';
       meta.textContent = `· ${size}`;
-      fileBtn.appendChild(meta);
+      fileEl.appendChild(meta);
     }
-    slot.appendChild(fileBtn);
+    slot.appendChild(fileEl);
   }
 
   $effect(() => {
     const root = containerEl;
     const _html = renderedHtml;
     const currentAgentId = agentId;
+    const isStreaming = streaming;
     if (!root) return;
 
     let cancelled = false;
@@ -197,6 +228,9 @@
         renderSlotResult(slot, currentAgentId, path, alt, cached);
         continue;
       }
+      if (isStreaming && isTrailingInContainer(root, slot)) {
+        continue;
+      }
       void inlineMediaCache
         .getOrLoad(currentAgentId, path, 'inline', () => loadMedia(currentAgentId, path, 'inline'))
         .then((result) => {
@@ -206,18 +240,12 @@
         })
         .catch((err) => {
           if (!cancelled && slot.isConnected) {
-            renderSlotResult(slot, currentAgentId, path, alt, {
-              status: 'unavailable',
-              kind: 'file',
-              name: slot.dataset.mediaName ?? 'media',
-              mime: null,
-              size: null,
-              width: null,
-              height: null,
-              dataUrl: null,
-              local: false,
-              reason: err instanceof Error ? err.message : 'Could not load media.',
-            });
+            renderUnavailablePill(
+              slot,
+              slot.dataset.mediaName ?? 'media',
+              path,
+              err instanceof Error ? err.message : 'Could not load media.',
+            );
           }
         });
     }
@@ -229,11 +257,13 @@
 
   function handleClick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
-    const btn = target?.closest<HTMLButtonElement>('button.iris-media-img-btn[data-media-preview-url]');
-    if (!btn) return;
-    const url = btn.dataset.mediaPreviewUrl;
+    const img = target?.closest<HTMLImageElement>('img[data-media-preview-url]');
+    if (!img) return;
+    // Linked images (e.g. `[![badge](img)](https://...)`) should follow their link.
+    if (img.closest('a')) return;
+    const url = img.dataset.mediaPreviewUrl;
     if (!url) return;
-    const alt = btn.dataset.mediaAlt || 'Image';
+    const alt = img.alt || 'Image';
     onPreview({
       title: alt,
       details: url.startsWith('data:') ? [] : [url],

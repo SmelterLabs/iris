@@ -77,7 +77,16 @@ function renderClickableImage(src: string, alt: string, title?: string | null): 
   const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
   const safeAlt = escapeHtml(alt || 'Image');
   const safeSrc = escapeHtml(src);
-  return `<button type="button" class="iris-media-img-btn" data-media-preview-url="${safeSrc}" data-media-alt="${safeAlt}" aria-label="Preview ${safeAlt}"><img src="${safeSrc}" alt="${safeAlt}" loading="lazy"${titleAttr} /></button>`;
+  return `<img src="${safeSrc}" alt="${safeAlt}" loading="lazy" class="iris-md-img" data-media-preview-url="${safeSrc}"${titleAttr} />`;
+}
+
+function decodeMarkdownLocalHref(href: string): string {
+  if (/^file:\/\//i.test(href)) return href;
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    return href;
+  }
 }
 
 const markedInstance = new Marked({
@@ -126,7 +135,7 @@ const markedInstance = new Marked({
       const href = (token.href ?? '').trim();
       const alt = token.text ?? '';
       if (isLocalMediaTarget(href)) {
-        return renderMediaSlot(href, 'image', alt);
+        return renderMediaSlot(decodeMarkdownLocalHref(href), 'image', alt);
       }
       return renderClickableImage(href, alt, token.title);
     },
