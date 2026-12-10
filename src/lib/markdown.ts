@@ -98,6 +98,13 @@ function decodeMarkdownLocalHref(href: string): string {
   }
 }
 
+/**
+ * How many links are being rendered around the current inline text. A file path written as
+ * inline code inside a link must stay plain code: the link already is the thing to click, and a
+ * button inside a link or inside another button is invalid HTML that the browser re-nests.
+ */
+let linkDepth = 0;
+
 const markedInstance = new Marked({
   gfm: true,
   breaks: true,
@@ -136,7 +143,13 @@ const markedInstance = new Marked({
     },
     link(token: Tokens.Link): string {
       const href = token.href ?? '';
-      const label = this.parser.parseInline(token.tokens);
+      let label: string;
+      linkDepth += 1;
+      try {
+        label = this.parser.parseInline(token.tokens);
+      } finally {
+        linkDepth -= 1;
+      }
       const artifact = artifactLinkTarget(href);
       if (artifact) return renderArtifactLink(artifact, label);
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
@@ -144,7 +157,7 @@ const markedInstance = new Marked({
     },
     codespan(token: Tokens.Codespan): string {
       const code = `<code>${escapeHtml(token.text)}</code>`;
-      const artifact = artifactPathFromCode(token.text);
+      const artifact = linkDepth === 0 ? artifactPathFromCode(token.text) : null;
       return artifact ? renderArtifactLink(artifact, code) : code;
     },
     image(token: Tokens.Image): string {

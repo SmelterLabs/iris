@@ -91,4 +91,26 @@ describe('renderMarkdown', () => {
     const fenced = renderMarkdown('```text\nsrc/lib/artifacts.ts\n```');
     expect(fenced).not.toContain('data-artifact-path');
   });
+
+  it('keeps a code-formatted path inside a link as plain code, so the link decides what opens', () => {
+    const web = renderMarkdown(
+      '[`src/lib/artifacts.ts`](https://example.com/repo/blob/main/src/lib/artifacts.ts)',
+      { cache: false },
+    );
+    expect(web).not.toContain('data-artifact-path');
+    expect(web).toContain(
+      '<a href="https://example.com/repo/blob/main/src/lib/artifacts.ts" target="_blank" rel="noopener noreferrer"><code>src/lib/artifacts.ts</code></a>',
+    );
+
+    const file = renderMarkdown('[`src/app.ts`](/workspace/demo-app/src/app.ts)', { cache: false });
+    expect(file.match(/<button/g)).toHaveLength(1);
+    expect(file).toContain(
+      `data-artifact-path="${encodeURIComponent('/workspace/demo-app/src/app.ts')}" title="Open /workspace/demo-app/src/app.ts in Artifacts"><code>src/app.ts</code></button>`,
+    );
+
+    // Code after a link is linked again.
+    const after = renderMarkdown('[`a/b.ts`](https://example.com/x) then `src/c.ts`', { cache: false });
+    expect(after.match(/data-artifact-path=/g)).toHaveLength(1);
+    expect(after).toContain(`data-artifact-path="${encodeURIComponent('src/c.ts')}"`);
+  });
 });
