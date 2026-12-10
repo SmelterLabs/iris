@@ -3,6 +3,7 @@
   import {
     getAccountPool,
     renameAccountPoolCredential,
+    reorderAccountPoolCredentials,
     resetAccountPoolCooldowns,
     setAccountPoolPriority,
   } from '../../ipc';
@@ -19,6 +20,8 @@
   let busyKey = $state<string | null>(null);
   let editingKey = $state<string | null>(null);
   let editingLabel = $state('');
+  let dragging = $state<{ agentId: string; provider: string; id: string } | null>(null);
+  let dragOverId = $state<string | null>(null);
 
   /** One representative agent per configured host so we query each host's pool once. */
   const hostRepresentatives = $derived.by(() => {
@@ -122,6 +125,52 @@
     }
   }
 
+  async function applyOrder(agentId: string, provider: string, orderedIds: string[]) {
+    busyKey = `${agentId}:${provider}:order`;
+    try {
+      const updated = await reorderAccountPoolCredentials(provider, orderedIds, agentId);
+      updateHostProvider(agentId, updated);
+    } catch (err) {
+      errors = { ...errors, [agentId]: err instanceof Error ? err.message : String(err) };
+    } finally {
+      busyKey = null;
+    }
+  }
+
+  async function handleDrop(
+    agentId: string,
+    provider: string,
+    accounts: ProviderAccountPool['accounts'],
+    targetId: string,
+  ) {
+    const src = dragging;
+    dragging = null;
+    dragOverId = null;
+    if (!src || src.agentId !== agentId || src.provider !== provider || src.id === targetId) return;
+    const ids = accounts.map((a) => a.id);
+    const fromIdx = ids.indexOf(src.id);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, src.id);
+    await applyOrder(agentId, provider, ids);
+  }
+
+  async function moveAccount(
+    agentId: string,
+    provider: string,
+    accounts: ProviderAccountPool['accounts'],
+    index: number,
+    delta: -1 | 1,
+  ) {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= accounts.length) return;
+    const ids = accounts.map((a) => a.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(nextIdx, 0, moved);
+    await applyOrder(agentId, provider, ids);
+  }
+
   onMount(() => {
     void loadAll();
   });
@@ -194,13 +243,60 @@
                 </div>
 
                 <div class="space-y-1">
-                  {#each group.accounts as account (account.id)}
+                  {#each group.accounts as account, idx (account.id)}
                     {@const rowKey = `${rep.agentId}:${group.provider}:${account.id}`}
-                    {@const isBusy = busyKey === rowKey || busyKey === `${rowKey}:rename`}
+                    {@const isBusy =
+                      busyKey === rowKey ||
+                      busyKey === `${rowKey}:rename` ||
+                      busyKey === `${rep.agentId}:${group.provider}:order`}
                     {@const isEditing = editingKey === rowKey}
+                    {@const isDragOver =
+                      dragOverId === account.id &&
+                      dragging?.agentId === rep.agentId &&
+                      dragging?.provider === group.provider &&
+                      dragging?.id !== account.id}
                     <div
-                      class="iris-card-subtle flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-xs"
+                      draggable={!isEditing && !busyKey}
+                      role="listitem"
+                      ondragstart={(e) => {
+                        dragging = { agentId: rep.agentId, provider: group.provider, id: account.id };
+                        if (e.dataTransfer) {
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', account.id);
+                        }
+                      }}
+                      ondragover={(e) => {
+                        if (
+                          dragging &&
+                          dragging.agentId === rep.agentId &&
+                          dragging.provider === group.provider
+                        ) {
+                          e.preventDefault();
+                          dragOverId = account.id;
+                        }
+                      }}
+                      ondragleave={() => {
+                        if (dragOverId === account.id) dragOverId = null;
+                      }}
+                      ondrop={(e) => {
+                        e.preventDefault();
+                        void handleDrop(rep.agentId, group.provider, group.accounts, account.id);
+                      }}
+                      ondragend={() => {
+                        dragging = null;
+                        dragOverId = null;
+                      }}
+                      class="iris-card-subtle flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-colors {isDragOver
+                        ? 'ring-1 ring-indigo-400/70'
+                        : ''}"
                     >
+                      <span
+                        class="cursor-grab select-none px-0.5 text-sm leading-none iris-muted active:cursor-grabbing"
+                        title="Drag to reorder priority"
+                        aria-hidden="true"
+                      >
+                        ⋮⋮
+                      </span>
                       <div class="min-w-0 flex-1">
                         {#if isEditing}
                           <input
@@ -250,6 +346,26 @@
                         {:else}
                           <button
                             type="button"
+                            class="iris-control px-1.5 py-1 text-[11px] disabled:opacity-35"
+                            disabled={Boolean(busyKey) || idx === 0}
+                            title="Move up"
+                            aria-label="Move up"
+                            onclick={() => moveAccount(rep.agentId, group.provider, group.accounts, idx, -1)}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            class="iris-control px-1.5 py-1 text-[11px] disabled:opacity-35"
+                            disabled={Boolean(busyKey) || idx === group.accounts.length - 1}
+                            title="Move down"
+                            aria-label="Move down"
+                            onclick={() => moveAccount(rep.agentId, group.provider, group.accounts, idx, 1)}
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
                             class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
                             disabled={Boolean(busyKey)}
                             onclick={() =>
@@ -268,7 +384,7 @@
                               disabled={Boolean(busyKey)}
                               onclick={() => handlePromote(rep.agentId, group.provider, account.id)}
                             >
-                              {isBusy ? 'Switching…' : 'Use first'}
+                              {isBusy ? 'Switching…' : 'Use now'}
                             </button>
                           {/if}
                         {/if}

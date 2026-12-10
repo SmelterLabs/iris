@@ -639,3 +639,15 @@ export async function renameAccountPoolCredential(
     label,
   });
 }
+
+export async function reorderAccountPoolCredentials(
+  provider: string,
+  order: string[],
+  agentId?: string | null,
+): Promise<ProviderAccountPool> {
+  return invoke<ProviderAccountPool>('reorder_account_pool_credentials', {
+    agentId: agentId ?? null,
+    provider,
+    order,
+  });
+}

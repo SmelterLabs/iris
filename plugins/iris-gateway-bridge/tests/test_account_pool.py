@@ -94,3 +94,23 @@ def test_promote_unknown_credential_raises_key_error():
             read_pool=lambda _p=None: [{"id": "a1", "label": "acct-one", "priority": 0}],
             write_pool=lambda _p, e, **_k: e,
         )
+
+
+def test_reorder_credentials_assigns_sequential_priorities():
+    store = {
+        "claude": [
+            {"id": "c1", "label": "one@example.com", "auth_type": "oauth", "priority": 0},
+            {"id": "c2", "label": "two@example.com", "auth_type": "oauth", "priority": 1},
+            {"id": "c3", "label": "three@example.com", "auth_type": "oauth", "priority": 2},
+        ]
+    }
+    res = account_pool.reorder_credentials(
+        "claude",
+        ["c3", "c1", "c2"],
+        read_pool=lambda p=None: store.get(p, []) if p else store,
+        write_pool=lambda p, e, **_k: store.__setitem__(p, e) or e,
+    )
+    assert [a["id"] for a in res["accounts"]] == ["c3", "c1", "c2"]
+    assert [a["priority"] for a in res["accounts"]] == [0, 1, 2]
+    assert res["accounts"][0]["active"] is True
+
