@@ -8,6 +8,7 @@
 import { chipsToStore, parseStoredChips } from './attachments';
 import { parseReasoningEffort, parseSessionEfforts } from './reasoningEffort';
 import { deriveSessionProject, isWritableApiSession } from './sessions';
+import { parseTitleRecords } from './sessionTitles';
 import type {
   AgentConfig,
   ChatAttachment,
@@ -29,6 +30,7 @@ export const EMPTY_LOCAL_SESSION_STATE: LocalSessionState = {
   pendingSessions: [],
   orphanedSessions: [],
   leftoverCleanupAgents: [],
+  titleRecords: {},
   sessionEfforts: {},
 };
 
@@ -284,6 +286,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
     leftoverCleanupAgents: Array.isArray(obj.leftoverCleanupAgents)
       ? obj.leftoverCleanupAgents.filter((a): a is string => typeof a === 'string' && a !== '')
       : [],
+    titleRecords: parseTitleRecords(obj.titleRecords),
     sessionEfforts: parseSessionEfforts(obj.sessionEfforts),
   };
 }
@@ -368,6 +371,9 @@ export function selectLeftoverCandidates(
     if (s.status !== 'idle') return false;
     if (s.messageCount !== 0) return false;
     if (s.preview.trim() !== '') return false;
+    // A session that was given a name, by anyone, is not an abandoned empty one. The title
+    // text is compared as well for gateways whose answer does not say where it came from.
+    if ((s.titleOrigin ?? 'none') !== 'none') return false;
     if (s.title.trim() !== UNTITLED_SESSION_TITLE) return false;
     const source = (s.source ?? '').trim().toLowerCase();
     return source !== 'bot_room' && isWritableApiSession(s);

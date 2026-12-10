@@ -26,6 +26,8 @@
     onOpenMenu: (at: { x: number; y: number }, viaKeyboard: boolean) => void;
     onCommitRename: (title: string) => void;
     onCancelRename: () => void;
+    /** Called once the row is on screen while its session still has no name of its own. */
+    onNeedsTitle?: ((session: SessionSummary) => void) | null;
   }
 
   let {
@@ -42,14 +44,38 @@
     onOpenMenu,
     onCommitRename,
     onCancelRename,
+    onNeedsTitle = null,
   }: Props = $props();
+
+  let rowEl = $state<HTMLElement | null>(null);
+
+  // A session without a name asks for one only when its row is actually seen, so a long list
+  // of old sessions is named as it is scrolled through and never all at once.
+  // The effect depends on this flag alone, so the observer is not rebuilt each time the
+  // session's other details (message count, last activity) change.
+  const wantsTitle = $derived(Boolean(session.titleWanted));
+
+  $effect(() => {
+    if (!wantsTitle || !onNeedsTitle || !rowEl) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const notify = onNeedsTitle;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        observer.disconnect();
+        notify(session);
+      }
+    });
+    observer.observe(rowEl);
+    return () => observer.disconnect();
+  });
 
   let renameDraft = $state('');
   let renameSettled = false;
 
   $effect(() => {
     if (renaming) {
-      renameDraft = session.title;
+      // The placeholder is not a name to start editing from.
+      renameDraft = session.titlePending ? '' : session.title;
       renameSettled = false;
     }
   });
@@ -65,7 +91,7 @@
   // Title, then the status in words, then the details.
   const tooltip = $derived(
     [
-      session.title,
+      session.titlePending ? 'Naming this session…' : session.title,
       indicator.label,
       [
         session.agentName,
@@ -155,6 +181,7 @@
     ? 'min-h-11'
     : 'min-h-6.5'} {selected ? 'iris-row-selected' : 'iris-row'} {busy ? 'opacity-50' : ''}"
   role="presentation"
+  bind:this={rowEl}
   oncontextmenu={(e) => {
     e.preventDefault();
     onOpenMenu({ x: e.clientX, y: e.clientY }, false);
@@ -197,10 +224,24 @@
             ? 'font-semibold iris-ink'
             : selected
               ? 'font-medium iris-ink'
-              : 'iris-text'} {indicator.sweep ? 'title-sweep' : ''}"
+              : 'iris-text'} {session.titlePending
+            ? 'title-naming'
+            : indicator.sweep
+              ? 'title-sweep'
+              : ''}"
           data-unread={session.unread ? 'true' : undefined}
+          data-title-state={session.titlePending
+            ? 'naming'
+            : session.titleProvisional
+              ? 'provisional'
+              : undefined}
         >
-          {session.title}
+          {#if session.titlePending}
+            <span class="sr-only">Naming this session</span>
+            <span aria-hidden="true">{session.title}</span>
+          {:else}
+            {session.title}
+          {/if}
         </span>
         {@render details()}
       </span>
@@ -258,11 +299,32 @@
     }
   }
 
+  /* A session whose name is being written: a quiet, dimmed placeholder that breathes. */
+  .title-naming {
+    color: var(--text-dim, currentColor);
+    font-style: italic;
+    font-weight: 400;
+    animation: title-naming 1.6s ease-in-out infinite alternate;
+  }
+
+  @keyframes title-naming {
+    from {
+      opacity: 0.45;
+    }
+    to {
+      opacity: 0.9;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .title-sweep {
       background-image: none;
       -webkit-text-fill-color: currentColor;
       animation: none;
+    }
+    .title-naming {
+      animation: none;
+      opacity: 0.7;
     }
   }
 </style>
