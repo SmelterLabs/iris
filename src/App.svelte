@@ -2146,6 +2146,12 @@
   }
 
   /** Close from inside the rail: its button is gone, so focus goes to the topbar toggle. */
+  /** Open Settings on one section; used by rail tabs that have a page there. */
+  function openSettingsSection(sectionId: string) {
+    settingsSectionId = sectionId;
+    setSettingsOpen(true);
+  }
+
   function closeRightRail() {
     setRightRailOpen(false);
     rightRailToggle?.focus();
@@ -3182,7 +3188,10 @@
       width={rightRailWidth}
       tab={rightRailTab}
       reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
-      context={{ session: activeView === 'sessions' ? selectedSession : null }}
+      context={{
+        session: activeView === 'sessions' ? selectedSession : null,
+        openSettings: openSettingsSection,
+      }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}
       onClose={closeRightRail}

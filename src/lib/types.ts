@@ -140,11 +140,26 @@ export interface AccountSwitcherConfig {
   hostId: string | null;
 }
 
+/** Where a browser sandbox is shown: inside the right rail, or in a window of its own. */
+export type SandboxDisplayMode = 'embedded' | 'window';
+
+/** A remote browser the user runs themselves, shown in the Browser tab of the right rail. */
+export interface SandboxConfig {
+  id: string;
+  name: string;
+  /** An `http://` or `https://` address. */
+  url: string;
+  description?: string | null;
+  displayMode: SandboxDisplayMode;
+}
+
 export interface IrisConfig {
   version: number;
   hosts: HostConfig[];
   agents: AgentConfig[];
   projects: ProjectConfig[];
+  /** Missing in config files written before sandboxes existed. */
+  sandboxes?: SandboxConfig[];
   ui: UiPreferences;
   accountSwitcher?: AccountSwitcherConfig | null;
   /** Missing in config files written before the setting existed. */

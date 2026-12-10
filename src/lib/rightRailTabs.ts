@@ -18,6 +18,16 @@ import type { SessionSummary } from './types';
 export interface RightRailContext {
   /** The session open in the chat, or null when none is. */
   session: SessionSummary | null;
+  /** Open the Settings view on the section with this id. Absent where there is no Settings. */
+  openSettings?: (sectionId: string) => void;
+}
+
+/** The rail's own width preset, for a tab that offers it next to its other controls. */
+export interface RightRailWidthControl {
+  /** Whether the rail is at its Wide width now. */
+  wide: boolean;
+  /** Switch between Normal and Wide, exactly as the rail's own preset button does. */
+  toggleWide: () => void;
 }
 
 export interface RightRailTabProps {
@@ -27,10 +37,14 @@ export interface RightRailTabProps {
    */
   active: boolean;
   context: RightRailContext;
+  /** Null while the rail covers the window and has no width of its own. */
+  rail?: RightRailWidthControl | null;
 }
 
 export type RightRailTabLoader = () => Promise<{ default: Component<RightRailTabProps> }>;
 
 export type RightRailTabBodies = Partial<Record<RightRailTabId, RightRailTabLoader>>;
 
-export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {};
+export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
+  browser: () => import('./components/SandboxBrowserTab.svelte'),
+};
