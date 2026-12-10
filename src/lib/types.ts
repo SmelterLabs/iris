@@ -389,6 +389,13 @@ export type TitleRecords = Record<string, TitleRecord>;
 export interface SeenMarker {
   updatedAt: number;
   messageCount: number;
+  /** The user marked the session as unread; it stays unread until it is opened. */
+  manualUnread?: boolean;
+  /**
+   * The session was marked as unread while it was the one in view: it stays unread until
+   * the user leaves it and opens it again. Only meaningful together with `manualUnread`.
+   */
+  heldInView?: boolean;
 }
 
 /** Seen markers keyed by session key (`<agentId>:<sessionId>`). */

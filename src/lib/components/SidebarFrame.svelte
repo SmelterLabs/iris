@@ -12,17 +12,28 @@
     /** Saved width in pixels. The width shown is this value clamped to the window. */
     width: number;
     collapsed: boolean;
+    /** When the viewport is narrower than 768px, controls the slide-over drawer. */
+    mobileDrawerOpen?: boolean;
+    onCloseMobileDrawer?: () => void;
     /** Called once when a drag, key press or reset settles on a new width. */
     onWidthChange: (width: number) => void;
     children: Snippet;
   }
 
-  let { width, collapsed, onWidthChange, children }: Props = $props();
+  let {
+    width,
+    collapsed,
+    mobileDrawerOpen = false,
+    onCloseMobileDrawer,
+    onWidthChange,
+    children,
+  }: Props = $props();
 
   let viewportWidth = $state(0);
   // Width while a drag is in progress; null when the saved width applies.
   let dragWidth = $state<number | null>(null);
 
+  const isNarrow = $derived(viewportWidth > 0 && viewportWidth < 768);
   const maxWidth = $derived(sidebarMaxWidthFor(viewportWidth));
   const shownWidth = $derived(dragWidth ?? clampSidebarWidth(width, viewportWidth));
 
@@ -112,29 +123,47 @@
 
 <svelte:window bind:innerWidth={viewportWidth} />
 
-<div
-  class={collapsed ? 'hidden' : 'relative flex min-h-0 shrink-0'}
-  style:width="{shownWidth}px"
->
-  {@render children()}
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+{#if isNarrow}
+  {#if mobileDrawerOpen}
+    <button
+      type="button"
+      class="iris-modal-backdrop fixed inset-0 z-40"
+      aria-label="Close sidebar"
+      onclick={() => onCloseMobileDrawer?.()}
+    ></button>
+  {/if}
   <div
-    class="iris-resize-handle {dragWidth !== null ? 'iris-resize-handle-active' : ''}"
-    role="separator"
-    aria-orientation="vertical"
-    aria-label="Resize sidebar"
-    aria-valuemin={SIDEBAR_MIN_WIDTH}
-    aria-valuemax={maxWidth}
-    aria-valuenow={shownWidth}
-    tabindex="0"
-    title="Drag to resize · double-click to reset"
-    onpointerdown={handlePointerDown}
-    onpointermove={handlePointerMove}
-    onpointerup={handlePointerUp}
-    onpointercancel={() => endDrag(false)}
-    onlostpointercapture={() => endDrag(true)}
-    ondblclick={() => commit(SIDEBAR_DEFAULT_WIDTH)}
-    onkeydown={handleKeydown}
-  ></div>
-</div>
+    class={mobileDrawerOpen
+      ? 'iris-float fixed inset-y-0 left-0 z-50 flex min-h-0 w-[min(86vw,340px)] max-w-full rounded-none'
+      : 'hidden'}
+  >
+    {@render children()}
+  </div>
+{:else}
+  <div
+    class={collapsed ? 'hidden' : 'relative flex min-h-0 shrink-0'}
+    style:width="{shownWidth}px"
+  >
+    {@render children()}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="iris-resize-handle {dragWidth !== null ? 'iris-resize-handle-active' : ''}"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize sidebar"
+      aria-valuemin={SIDEBAR_MIN_WIDTH}
+      aria-valuemax={maxWidth}
+      aria-valuenow={shownWidth}
+      tabindex="0"
+      title="Drag to resize · double-click to reset"
+      onpointerdown={handlePointerDown}
+      onpointermove={handlePointerMove}
+      onpointerup={handlePointerUp}
+      onpointercancel={() => endDrag(false)}
+      onlostpointercapture={() => endDrag(true)}
+      ondblclick={() => commit(SIDEBAR_DEFAULT_WIDTH)}
+      onkeydown={handleKeydown}
+    ></div>
+  </div>
+{/if}

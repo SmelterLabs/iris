@@ -42,7 +42,7 @@
     {#each hosts as h (h.hostId)}
       <button
         type="button"
-        class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 py-0.5 {hostFilter ===
+        class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-0.5 sm:px-2.5 {hostFilter ===
         h.hostId
           ? 'iris-pill-active'
           : 'iris-pill'}"
@@ -54,7 +54,7 @@
         <span class="h-1.5 w-1.5 rounded-full {hostDotClass(h)}"></span>
         <span>{h.name}</span>
         {#if h.online}
-          <span class="font-mono text-[10px] iris-dim">{h.latencyMs}ms</span>
+          <span class="hidden font-mono text-[10px] iris-dim md:inline">{h.latencyMs}ms</span>
         {:else}
           <span class="text-[10px]" style="color: var(--err-ink);">offline</span>
         {/if}
