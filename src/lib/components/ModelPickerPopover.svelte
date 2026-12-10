@@ -255,7 +255,7 @@
     tabindex="-1"
     use:portal
     data-side={placement.side}
-    class="iris-float fixed z-[60] flex flex-col overflow-hidden"
+    class="iris-float fixed z-[60] flex flex-col"
     style="left: {placement.left}px; {placement.top === null
       ? `bottom: ${placement.bottom}px`
       : `top: ${placement.top}px`}; width: {placement.width}px; max-height: {placement.maxHeight}px;"
