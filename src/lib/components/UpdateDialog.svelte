@@ -86,14 +86,14 @@
 
 {#if open}
   <div
-    class="iris-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+    class="iris-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
     role="presentation"
     onclick={(e) => {
       if (e.target === e.currentTarget && !applying) onClose();
     }}
   >
     <div
-      class="iris-dialog w-full max-w-md rounded-xl p-5"
+      class="iris-float w-full max-w-md rounded-xl p-5"
       role="dialog"
       aria-modal="true"
       aria-labelledby="iris-update-dialog-title"

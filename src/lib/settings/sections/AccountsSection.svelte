@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import {
     getAccountPool,
+    renameAccountPoolCredential,
     resetAccountPoolCooldowns,
     setAccountPoolPriority,
   } from '../../ipc';
@@ -16,6 +17,8 @@
   let snapshots = $state<AccountPoolSnapshot[]>([]);
   let errors = $state<Record<string, string>>({});
   let busyKey = $state<string | null>(null);
+  let editingKey = $state<string | null>(null);
+  let editingLabel = $state('');
 
   /** One representative agent per configured host so we query each host's pool once. */
   const hostRepresentatives = $derived.by(() => {
@@ -85,6 +88,33 @@
     try {
       const updated = await resetAccountPoolCooldowns(provider, agentId);
       updateHostProvider(agentId, updated);
+    } catch (err) {
+      errors = { ...errors, [agentId]: err instanceof Error ? err.message : String(err) };
+    } finally {
+      busyKey = null;
+    }
+  }
+
+  function startRename(agentId: string, provider: string, credentialId: string, currentLabel: string) {
+    editingKey = `${agentId}:${provider}:${credentialId}`;
+    editingLabel = currentLabel;
+  }
+
+  function cancelRename() {
+    editingKey = null;
+    editingLabel = '';
+  }
+
+  async function saveRename(agentId: string, provider: string, credentialId: string) {
+    const trimmed = editingLabel.trim();
+    if (!trimmed) return;
+    const key = `${agentId}:${provider}:${credentialId}:rename`;
+    busyKey = key;
+    try {
+      const updated = await renameAccountPoolCredential(provider, credentialId, trimmed, agentId);
+      updateHostProvider(agentId, updated);
+      editingKey = null;
+      editingLabel = '';
     } catch (err) {
       errors = { ...errors, [agentId]: err instanceof Error ? err.message : String(err) };
     } finally {
@@ -165,12 +195,33 @@
 
                 <div class="space-y-1">
                   {#each group.accounts as account (account.id)}
-                    {@const isBusy = busyKey === `${rep.agentId}:${group.provider}:${account.id}`}
+                    {@const rowKey = `${rep.agentId}:${group.provider}:${account.id}`}
+                    {@const isBusy = busyKey === rowKey || busyKey === `${rowKey}:rename`}
+                    {@const isEditing = editingKey === rowKey}
                     <div
                       class="iris-card-subtle flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-xs"
                     >
-                      <div class="min-w-0">
-                        <div class="truncate font-medium iris-text">{account.label}</div>
+                      <div class="min-w-0 flex-1">
+                        {#if isEditing}
+                          <input
+                            type="text"
+                            class="iris-input w-full max-w-xs px-2 py-1 text-xs"
+                            bind:value={editingLabel}
+                            disabled={isBusy}
+                            aria-label="Account name"
+                            onkeydown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void saveRename(rep.agentId, group.provider, account.id);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelRename();
+                              }
+                            }}
+                          />
+                        {:else}
+                          <div class="truncate font-medium iris-text">{account.label}</div>
+                        {/if}
                         <div class="mt-0.5 text-[11px] iris-muted">
                           Priority {account.priority}
                           {#if account.status !== 'ready'}
@@ -178,20 +229,48 @@
                           {/if}
                         </div>
                       </div>
-                      <div class="shrink-0">
-                        {#if account.active}
-                          <span class="rounded-md bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
-                            Active
-                          </span>
+                      <div class="flex shrink-0 items-center gap-1.5">
+                        {#if isEditing}
+                          <button
+                            type="button"
+                            class="iris-btn-primary px-2.5 py-1 text-[11px] disabled:opacity-50"
+                            disabled={isBusy || !editingLabel.trim()}
+                            onclick={() => saveRename(rep.agentId, group.provider, account.id)}
+                          >
+                            {isBusy ? 'Saving…' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
+                            disabled={isBusy}
+                            onclick={cancelRename}
+                          >
+                            Cancel
+                          </button>
                         {:else}
                           <button
                             type="button"
-                            class="iris-control px-2.5 py-1 text-[11px] disabled:opacity-50"
+                            class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
                             disabled={Boolean(busyKey)}
-                            onclick={() => handlePromote(rep.agentId, group.provider, account.id)}
+                            onclick={() =>
+                              startRename(rep.agentId, group.provider, account.id, account.label)}
                           >
-                            {isBusy ? 'Switching…' : 'Use first'}
+                            Rename
                           </button>
+                          {#if account.active}
+                            <span class="rounded-md bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+                              Active
+                            </span>
+                          {:else}
+                            <button
+                              type="button"
+                              class="iris-control px-2.5 py-1 text-[11px] disabled:opacity-50"
+                              disabled={Boolean(busyKey)}
+                              onclick={() => handlePromote(rep.agentId, group.provider, account.id)}
+                            >
+                              {isBusy ? 'Switching…' : 'Use first'}
+                            </button>
+                          {/if}
                         {/if}
                       </div>
                     </div>

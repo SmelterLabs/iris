@@ -142,7 +142,7 @@
 
     {#if open}
       <div
-        class="iris-popover absolute right-0 top-8 z-50 w-80 rounded-xl p-3"
+        class="iris-float absolute right-0 top-8 z-50 w-80 rounded-xl p-3"
         role="menu"
         aria-label="Switch accounts"
       >
