@@ -17,6 +17,7 @@ pub mod sandboxes;
 pub mod secrets;
 pub mod session_models;
 pub mod session_seen;
+pub mod running_sessions;
 pub mod session_metrics;
 pub mod session_titles;
 pub mod switcher;
@@ -1185,6 +1186,7 @@ pub fn run() {
             provider_auth::set_provider_api_key,
             provider_auth::open_external_url,
             session_metrics::get_session_metrics,
+            running_sessions::list_running_sessions,
             agent_models::get_agent_fallback_chain,
             agent_models::set_agent_fallback_chain,
             agent_models::get_session_model_events,

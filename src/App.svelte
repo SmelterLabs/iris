@@ -39,6 +39,7 @@
     getSessionModelEvents,
     getTitleCapabilities,
     listAllSessions,
+    listRunningSessions,
     listPendingApprovals,
     listSkills,
     listenDeepLink,
@@ -142,6 +143,7 @@
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
+  import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
     AUTO_MODEL_BACKOFF_MS,
     TITLE_TIMEOUT_MS,
@@ -478,6 +480,11 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let unlistenRunEvents: UnlistenFn | null = null;
+  // Sessions with a turn in progress that this window is not streaming (see remoteRunning.ts).
+  let remoteRunning = $state<ReadonlySet<string>>(new Set());
+  let remoteRunningTimer: ReturnType<typeof setTimeout> | null = null;
+  let remoteRunningStopped = false;
+  const remoteRunningRefreshedFor = new Set<string>();
   let unlistenDeepLink: UnlistenFn | null = null;
   let unlistenConfigChanged: UnlistenFn | null = null;
   let unlistenFolderDrops: UnlistenFn | null = null;
@@ -796,6 +803,7 @@
       const key = sessionKey(s);
       const run = activeRuns[key];
       let live = overlayRunOnSession(s, run);
+      live = overlayRemoteRunning(live, remoteRunning.has(key), Boolean(run));
       // While a turn streams, the time of last activity follows the stream.
       if (run && !isRunTerminal(run.status)) {
         const streamedAt = Math.floor(run.updatedAt / 1000);
@@ -1627,6 +1635,34 @@
     }
   });
 
+  /**
+   * Ask the gateways which sessions are working, so a turn started by another client, a
+   * scheduled job or another agent shows in the sidebar. Skipped while the window is hidden.
+   */
+  async function pollRemoteRunning() {
+    remoteRunningTimer = null;
+    if (remoteRunningStopped) return;
+    if (document.visibilityState !== 'hidden') {
+      try {
+        const latest = await listRunningSessions();
+        const known = new Set(sessions.map((s) => sessionKey(s)));
+        const change = applyRemoteRunning(remoteRunning, latest, known, remoteRunningRefreshedFor);
+        for (const key of latest) {
+          if (!known.has(key)) remoteRunningRefreshedFor.add(key);
+        }
+        for (const key of [...remoteRunningRefreshedFor]) {
+          if (!latest.includes(key)) remoteRunningRefreshedFor.delete(key);
+        }
+        remoteRunning = change.running;
+        if (change.refresh && !loadingSessions) void refreshAll();
+      } catch {
+        // A hint only: the sidebar keeps what it last knew.
+      }
+    }
+    if (remoteRunningStopped) return;
+    remoteRunningTimer = setTimeout(() => void pollRemoteRunning(), remoteRunningPollDelay(remoteRunning));
+  }
+
   async function refreshAll() {
     loadingSessions = true;
     actionError = null;
@@ -1976,6 +2012,7 @@
       }
       seenReady = true;
       await refreshAll();
+      void pollRemoteRunning();
       const initialLink = await takePendingDeepLink();
       if (initialLink) {
         void openDeepLinkTarget(initialLink);
@@ -1992,6 +2029,8 @@
     window.removeEventListener('beforeunload', flushLocalSessionState);
     flushLocalSessionState();
     unlistenRunEvents?.();
+    remoteRunningStopped = true;
+    if (remoteRunningTimer) clearTimeout(remoteRunningTimer);
     unlistenDeepLink?.();
     unlistenConfigChanged?.();
     textZoomInput?.destroy();
