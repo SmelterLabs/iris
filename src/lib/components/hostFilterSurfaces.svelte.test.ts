@@ -394,3 +394,60 @@ describe('chip row that does not fit', () => {
     expect(current()).toEqual(['Gamma']);
   });
 });
+
+describe('other configured projects drawer under an agent filter', () => {
+  const PROJECTS = [
+    { id: 'demo-app', name: 'Demo App', path: '/workspace/demo-app' },
+    { id: 'docs-site', name: 'Docs Site', path: '/workspace/docs-site' },
+    { id: 'cli-tool', name: 'CLI Tool', path: '/workspace/cli-tool' },
+  ];
+
+  it('tucks unmatched configured projects into a collapsed drawer when filtered by agent', () => {
+    const onNewSession = vi.fn();
+    const onAgentFilterChange = vi.fn();
+    const { root } = renderSidebar({
+      groupBy: 'project',
+      projects: PROJECTS,
+      onNewSession,
+      onAgentFilterChange,
+    });
+
+    // With All selected, every configured project is in the main list and no drawer appears.
+    expect(root.querySelector('[data-other-projects-toggle]')).toBeNull();
+    expect(root.textContent).toContain('Demo App');
+    expect(root.textContent).toContain('Docs Site');
+    expect(root.textContent).toContain('CLI Tool');
+
+    // Filter to Alpha (which only has a session in Demo App).
+    click(pill(chipRow(root), 'Alpha'));
+    expect(onAgentFilterChange).toHaveBeenLastCalledWith('agent-alpha');
+
+    const toggle = root.querySelector<HTMLButtonElement>('[data-other-projects-toggle]')!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(text(toggle)).toBe('2 other projects');
+    expect(root.textContent).not.toContain('Docs Site');
+
+    // Expanding reveals the remaining configured projects and lets the user start a session
+    // for the filtered agent directly in one of them.
+    click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(root.textContent).toContain('Docs Site');
+    expect(root.textContent).toContain('CLI Tool');
+
+    const newInDocs = root.querySelector<HTMLButtonElement>('button[aria-label="New session in Docs Site"]')!;
+    expect(newInDocs).not.toBeNull();
+    click(newInDocs);
+    expect(onNewSession).toHaveBeenCalledWith({
+      preferredAgentId: 'agent-alpha',
+      projectPath: '/workspace/docs-site',
+      projectName: 'Docs Site',
+    });
+
+    // Clearing the agent filter removes the drawer and restores all projects to the main list.
+    click(pill(chipRow(root), 'All'));
+    expect(onAgentFilterChange).toHaveBeenLastCalledWith(null);
+    expect(root.querySelector('[data-other-projects-toggle]')).toBeNull();
+    expect(root.textContent).toContain('Docs Site');
+  });
+});

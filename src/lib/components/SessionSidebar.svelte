@@ -70,6 +70,7 @@
     /** Reload hosts and sessions. A returned promise settles when the attempt is over. */
     onRefresh: () => void | Promise<void>;
     onHostFilterChange: (hostId: string | null) => void;
+    onAgentFilterChange?: (agentId: string | null) => void;
     onDialsChange: (next: {
       groupBy: GroupByDial;
       orderBy: OrderByDial;
@@ -117,6 +118,7 @@
     folderDropHover = false,
     onRefresh,
     onHostFilterChange,
+    onAgentFilterChange,
     onDialsChange,
     onProjectOrderChange,
     onPinToggle,
@@ -149,9 +151,16 @@
     const valid = validAgentFilter(agentFilter, visibleAgents);
     if (valid !== agentFilter) agentFilter = valid;
   });
+  $effect(() => {
+    onAgentFilterChange?.(agentFilter);
+  });
   let search = $state('');
   let showArchived = $state(false);
   let hideAutomated = $state(true);
+  let showOtherProjects = $state(false);
+  $effect(() => {
+    if (!agentFilter || groupBy !== 'project') showOtherProjects = false;
+  });
 
   /** The project group marked after it was added or jumped to; cleared by picking a session. */
   let selectedProjectKey = $state<string | null>(null);
@@ -207,6 +216,22 @@
   const groups = $derived(
     groupBy === 'project' ? applyProjectOrder(automaticGroups(), projectOrder) : automaticGroups(),
   );
+
+  // Configured projects with no matching sessions while an agent filter is active.
+  // Tucked into a collapsed drawer at the bottom so filtered views stay uncluttered while
+  // configured projects remain discoverable and one click away for starting a new session.
+  const otherProjectGroups = $derived.by<SessionGroup[]>(() => {
+    if (groupBy !== 'project' || !agentFilter) return [];
+    const shownKeys = new Set(groups.map((g) => g.key));
+    const hidden = projects
+      .filter((p) => !shownKeys.has(p.name.trim().toLowerCase()))
+      .map((p) => ({
+        key: p.name.trim().toLowerCase(),
+        label: p.name,
+        sessions: [] as SessionSummary[],
+      }));
+    return hidden.length > 0 ? applyProjectOrder(hidden, projectOrder) : [];
+  });
 
   // Keys of the project groups that can be moved, in displayed order (excludes Unassigned).
   const reorderableKeys = $derived(
@@ -1123,6 +1148,35 @@
                 {/if}
               </div>
             {/each}
+          </div>
+        {/if}
+        {#if otherProjectGroups.length > 0}
+          <div class="pt-1" data-other-projects>
+            <button
+              type="button"
+              class="iris-row iris-focus-ring flex min-h-6.5 w-full items-center gap-1.5 px-2 py-0.5 text-left text-scaled-[11px] iris-dim"
+              aria-expanded={showOtherProjects}
+              data-other-projects-toggle
+              onclick={() => (showOtherProjects = !showOtherProjects)}
+            >
+              <SidebarIcon
+                name="chevron"
+                size={11}
+                class="shrink-0 transition {showOtherProjects ? 'rotate-90' : ''}"
+              />
+              <span class="truncate">
+                {otherProjectGroups.length === 1
+                  ? '1 other project'
+                  : `${otherProjectGroups.length} other projects`}
+              </span>
+            </button>
+            {#if showOtherProjects}
+              <div class="grid grid-cols-[minmax(0,1fr)] gap-px pt-0.5 opacity-80">
+                {#each otherProjectGroups as group (group.key)}
+                  {@render groupRowHeader(group, false)}
+                {/each}
+              </div>
+            {/if}
           </div>
         {/if}
       {/if}

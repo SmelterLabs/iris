@@ -267,6 +267,8 @@
   let selectedSessionKey = $state<string | null>(null);
   /** The host whose agents and sessions are shown; null is All hosts. Saved with the `ui` preferences. */
   let hostFilter = $state<string | null>(null);
+  /** The agent chip currently active in the sidebar; null is All agents. */
+  let sidebarAgentFilter = $state<string | null>(null);
   /** The new session that was just opened; the chat puts the cursor in its composer once. */
   let composerFocusKey = $state<string | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
@@ -2431,6 +2433,23 @@
     droppedFolder = null;
   }
 
+  /** Explain why an already-configured project may not be visible in the main sidebar list. */
+  function duplicateProjectHint(project: ProjectConfig): string | null {
+    if (groupBy !== 'project' || !sidebarAgentFilter || !bootstrap) return null;
+    const agent = bootstrap.config.agents.find((a) => a.id === sidebarAgentFilter);
+    if (!agent) return null;
+    const key = project.name.trim().toLowerCase();
+    const hasMatchingSession = sessionsWithLiveStatus.some(
+      (s) =>
+        s.agentId === sidebarAgentFilter &&
+        !s.archived &&
+        s.status !== 'archived' &&
+        !s.pinned &&
+        (s.projectName ?? '').trim().toLowerCase() === key,
+    );
+    return hasMatchingSession ? null : `Hidden by the ${agent.name} filter.`;
+  }
+
   /** Show a project in the sidebar: the one just added, or the one a chosen folder belongs to. */
   function revealProjectGroup(project: ProjectConfig) {
     if (bootstrap && !bootstrap.config.projects.some((p) => p.id === project.id)) {
@@ -3109,6 +3128,7 @@
         folderDropHover={folderDropZone === 'projects'}
         onRefresh={refreshAll}
         onHostFilterChange={setHostFilter}
+        onAgentFilterChange={(id) => (sidebarAgentFilter = id)}
         onDialsChange={handleDialsChange}
         onProjectOrderChange={handleProjectOrderChange}
         onPinToggle={handlePinToggle}
@@ -3382,6 +3402,7 @@
     onClose={closeAddProject}
     onAdded={revealProjectGroup}
     onJump={revealProjectGroup}
+    duplicateHint={duplicateProjectHint}
   />
 {/if}
 
