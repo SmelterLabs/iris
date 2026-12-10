@@ -805,6 +805,14 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "list_workspace_dir" => map_cmd(
+            super::list_workspace_dir(state, req_arg(&args, "agentId")?, req_arg(&args, "path")?)
+                .await,
+        ),
+        "workspace_git_status" => map_cmd(
+            super::workspace_git_status(state, req_arg(&args, "agentId")?, req_arg(&args, "path")?)
+                .await,
+        ),
         "get_session_changes" => map_cmd(
             super::get_session_changes(state, req_arg(&args, "agentId")?, opt_arg(&args, "cwd")?)
                 .await,
@@ -858,6 +866,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         // Desktop-only commands return a clear message when invoked from a browser.
         "open_config_folder"
         | "open_local_media"
+        | "open_workspace_folder"
         | "open_external_url"
         | "attachments_capture"
         | "reload_or_restart_app" => Err((

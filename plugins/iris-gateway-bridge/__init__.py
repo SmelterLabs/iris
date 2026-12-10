@@ -467,6 +467,13 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
     except Exception as exc:
         logger.warning("iris-gateway-bridge: file preview route unavailable: %s", exc)
     try:
+        # Folder contents and git status for the Files tab of Iris (see file_tree.py).
+        from . import file_tree
+
+        file_tree.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: file tree routes unavailable: %s", exc)
+    try:
         # Changed files and diffs of a session's repository, for the Changes tab (see git_changes.py).
         from . import git_changes
 

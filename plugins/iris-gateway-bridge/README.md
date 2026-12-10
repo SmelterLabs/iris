@@ -62,6 +62,22 @@ The answer names the folder, its parent, the path separator, the home folder, th
 - Read-only: nothing is created, changed or deleted.
 - Only absolute paths are accepted. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
 
+## File Tree Routes
+
+`GET /api/iris/fs/tree` and `GET /api/iris/fs/git-status` (also under `/p/<profile>`) let the Files tab of Iris show the file tree of a session whose project folder is on a gateway on another computer.
+
+| Route | Answer |
+|---|---|
+| `GET /api/iris/fs/tree?path=<absolute folder>` | The files and folders directly inside the folder: `name`, `path`, `kind` (`file` or `folder`), `size` and `hidden` for each, folders first and each group by name, at most 2000 with `truncated` set when cut. One level only; Iris asks for a sub-folder when it is expanded. |
+| `GET /api/iris/fs/git-status?path=<absolute folder>` | `status` (`ok`, `not_a_repo`, `unavailable` or `error`) and the changed files below the folder: `path` relative to it, `status` (`modified`, `added`, `untracked` or `deleted`) and `dir` (true for an untracked folder), at most 5000. |
+
+- Both routes require the gateway's API key, checked by the gateway's own code.
+- Read-only: names, kinds and sizes are listed, and no file is opened, created, changed or deleted.
+- Only absolute paths are accepted (`~` is expanded); network (UNC) paths answer 400. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without these routes.
+- Every check is made on the resolved path, so a link cannot lead into a refused folder. Anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker` answers 403.
+- `hidden` is true for `.git`, `node_modules`, `target` and `__pycache__` and for entries with the Windows hidden or system attribute. They are still listed; Iris decides whether to show them.
+- Git status runs `git rev-parse --show-prefix` and `git status --porcelain=v1 -z --untracked-files=normal` in the folder, with a 10 second limit. Git is started with `--no-optional-locks` and `-c core.fsmonitor=false`, so it writes nothing to the repository and does not run a file-system monitor hook named by the repository's configuration. When git is not installed or does not answer in time, `status` is `unavailable`.
+
 ## File Preview Route
 
 `GET /api/iris/fs/read` (and `/p/<profile>/api/iris/fs/read`) lets the Artifacts tab of Iris show a file that lives on a gateway on another computer.
