@@ -18,6 +18,16 @@ import type { SessionSummary } from './types';
 export interface RightRailContext {
   /** The session open in the chat, or null when none is. */
   session: SessionSummary | null;
+  /**
+   * Whether that session's agent runs on this computer, so that its folder exists here.
+   * Missing means it does.
+   */
+  sessionIsLocal?: boolean;
+  /**
+   * Adds text to the end of the message being written in the open session's chat and puts
+   * the cursor there. Missing while no chat is on screen.
+   */
+  insertIntoComposer?: (text: string) => void;
 }
 
 export interface RightRailTabProps {
@@ -35,4 +45,5 @@ export type RightRailTabBodies = Partial<Record<RightRailTabId, RightRailTabLoad
 
 export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
   artifacts: () => import('./components/ArtifactViewerTab.svelte'),
+  terminal: () => import('./components/TerminalTab.svelte'),
 };

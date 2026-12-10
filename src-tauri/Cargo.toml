@@ -29,6 +29,7 @@ desktop = [
     "dep:keyring",
     "dep:arboard",
     "dep:xcap",
+    "dep:portable-pty",
 ]
 web = [
     "dep:axum",
@@ -62,6 +63,8 @@ xcap = { version = "0.9", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 base64 = "0.22"
 sha2 = "0.10"
+# Workspace rail terminal: ConPTY on Windows, POSIX PTY elsewhere
+portable-pty = { version = "0.9", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
