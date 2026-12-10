@@ -242,12 +242,21 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 When more than one applies, the one higher in the table is shown. While a session is thinking, using a tool or writing, a soft band of light also moves back and forth across its title. With the system setting for reduced motion switched on, every symbol holds still and the band is off; the shapes and colors alone still tell the states apart. The thinking, tool and writing symbols follow a reply that this Iris window is receiving. A session that is busy somewhere else (started from another client, or by a schedule) shows **Thinking** until it is done.
 
-**Unread sessions.** A session becomes unread when new messages arrive in it while you are not looking at it: it finished in the background, it finished while Iris was not the focused window, or something was added to it from another client. Opening the session marks it read. A session that finishes while it is open in the focused Iris window never becomes unread; if Iris was in the background at that moment, the session is unread until you come back to it. A session that is still working is never shown as unread.
+**Unread sessions.** A session becomes unread when new messages arrive in it while you are not looking at it: it finished in the background, it finished while Iris was not the focused window, or something was added to it from another client. Opening the session marks it read. A session that finishes while it is open in the focused Iris window never becomes unread; if Iris was in the background at that moment, the session is unread until you come back to it. A session that is still working is not shown as unread on its own account.
 
 - Unread is kept **per installation**, on this computer. It is not stored on the gateway and does not follow you to Iris on another computer.
 - The first time Iris sees a session (the first launch, a newly added host or agent) the session counts as read, so an existing history does not light up.
 - Renaming, pinning or archiving a session does not make it unread.
 - Other clients' activity shows up when the session list is refreshed (`Ctrl+R`, or **Refresh all hosts** in the view menu).
+
+**Marking a session unread or read yourself.** Right-click a session (or use the actions button at the end of its row) and choose **Mark as unread** to flag it as something to come back to. On a session that is already unread the same item reads **Mark as read** and clears it without opening the session.
+
+- A session you marked stays unread until you open it. The mark is kept when Iris is closed and opened again.
+- If you mark the session you are looking at, it stays unread while you remain in it. It is read the next time you open it after having gone to another session.
+- A session you marked while it is working keeps its working symbol and shows its title in bold; the green speech bubble appears when it is done.
+- A new session that has not sent its first message has nothing to read, so the item is not offered there.
+
+**Unread sessions you cannot see.** When a group is collapsed, or some of its sessions are behind **Show all N sessions**, and one of the sessions out of sight is unread, the group's header shows a small green dot after its name. The dot goes away when the session is listed or read.
 
 **Collapsing.** Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it; a small arrow appears on hover. Collapsed groups are remembered separately for each grouping and stay collapsed after a restart.
 
@@ -427,7 +436,7 @@ Sessions sidebar:
 - `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search or agent filter)
 - `Esc` — Cancel dragging a project group
 - `Enter` / `Esc` — Save or cancel while renaming a session
-- `Right-click` on any session row — Pin/Unpin, Rename, Fork, Archive/Unarchive, or Delete
+- `Right-click` on any session row — Pin/Unpin, Mark as unread/read, Rename, Fork, Archive/Unarchive, or Delete
 - `Shift+click` on any session row — Pin or unpin it
 
 Confirmation dialogs (Iris asks before it deletes a session or a scheduled job):

@@ -2,6 +2,8 @@
  * Unread sessions. Iris remembers, per session, the last activity that was seen on this
  * installation (a "seen marker"); a session with more messages than its marker is unread.
  *
+ * A session can also be marked as unread by hand; that mark is stored on the same marker.
+ *
  * The message count is the activity marker. The activity time is not used for the
  * decision, because renaming, pinning or archiving a session moves it without adding
  * anything to read. It is stored only to decide which markers to drop first.
@@ -33,15 +35,58 @@ export function hasUnseenActivity(
 }
 
 /**
- * A session is unread when it has unseen activity, is not working, and is not the session
- * on screen (`onScreen`: open in the chat view of a focused window).
+ * A session is unread when the user marked it as unread, or when it has unseen activity,
+ * is not working, and is not the session on screen (`onScreen`: open in the chat view of a
+ * focused window).
  */
 export function isSessionUnread(
   session: Pick<SessionSummary, 'messageCount' | 'status'>,
   marker: SeenMarker | undefined,
   onScreen: boolean,
 ): boolean {
+  if (marker?.manualUnread) return true;
   return !onScreen && !isWorkingStatus(session.status) && hasUnseenActivity(session, marker);
+}
+
+/**
+ * Mark a session as unread by hand. `viewing` says the session is the one in view: it then
+ * stays unread until the user leaves it and opens it again (see `reconcileSeenMarkers`).
+ */
+export function markSessionUnread(
+  markers: SeenMarkers,
+  session: KeyedSession,
+  viewing: boolean,
+): SeenMarkers {
+  const key = seenKey(session);
+  const base = markers[key] ?? markerOf(session);
+  const next: SeenMarker = {
+    updatedAt: base.updatedAt,
+    messageCount: base.messageCount,
+    manualUnread: true,
+  };
+  if (viewing) next.heldInView = true;
+  return { ...markers, [key]: next };
+}
+
+/** Mark a session as read by hand: everything up to its current activity counts as seen. */
+export function markSessionRead(markers: SeenMarkers, session: KeyedSession): SeenMarkers {
+  const key = seenKey(session);
+  const marker = markers[key];
+  if (
+    marker &&
+    !marker.manualUnread &&
+    !marker.heldInView &&
+    marker.messageCount === session.messageCount
+  ) {
+    return markers;
+  }
+  return {
+    ...markers,
+    [key]: {
+      messageCount: session.messageCount,
+      updatedAt: Math.max(marker?.updatedAt ?? 0, session.updatedAt),
+    },
+  };
 }
 
 /**
@@ -49,7 +94,11 @@ export function isSessionUnread(
  *
  * - A session with no marker gets one at its current activity: the first time Iris sees a
  *   session it counts as read.
- * - The session on screen (`onScreenKey`) is marked as seen up to its current activity.
+ * - The session on screen (`onScreenKey`) is marked as seen up to its current activity, and
+ *   a mark made by hand is cleared: opening a session reads it.
+ * - Exception: a session marked as unread while it was in view keeps its mark for as long
+ *   as it stays the selected session (`selectedKey`). Once another session is selected the
+ *   mark becomes an ordinary one, cleared the next time the session is opened.
  * - A marker never stays above the session's message count (a gateway may shorten a
  *   history), so later activity is not missed.
  *
@@ -59,6 +108,7 @@ export function reconcileSeenMarkers(
   markers: SeenMarkers,
   sessions: readonly KeyedSession[],
   onScreenKey: string | null,
+  selectedKey: string | null = onScreenKey,
 ): SeenMarkers {
   let next: SeenMarkers | null = null;
   const set = (key: string, marker: SeenMarker) => {
@@ -68,11 +118,21 @@ export function reconcileSeenMarkers(
 
   for (const session of sessions) {
     const key = seenKey(session);
-    const marker = markers[key];
+    let marker = markers[key];
     if (!marker) {
       set(key, markerOf(session));
-    } else if (key === onScreenKey) {
+      continue;
+    }
+    if (marker.heldInView && (key !== selectedKey || !marker.manualUnread)) {
+      // The user left the session (or the flag is stray): the hold is over.
+      const { heldInView: _held, ...released } = marker;
+      marker = released;
+      set(key, marker);
+    }
+    if (key === onScreenKey) {
+      if (marker.heldInView) continue;
       if (
+        marker.manualUnread ||
         marker.messageCount !== session.messageCount ||
         marker.updatedAt < session.updatedAt
       ) {
@@ -152,7 +212,12 @@ export function parseSeenMarkers(raw: unknown): SeenMarkers {
     const entry = value as Record<string, unknown>;
     const messageCount = asCount(entry.messageCount);
     if (messageCount === null) continue;
-    out[key] = { messageCount, updatedAt: asCount(entry.updatedAt) ?? 0 };
+    const marker: SeenMarker = { messageCount, updatedAt: asCount(entry.updatedAt) ?? 0 };
+    if (entry.manualUnread === true) {
+      marker.manualUnread = true;
+      if (entry.heldInView === true) marker.heldInView = true;
+    }
+    out[key] = marker;
   }
   return out;
 }
