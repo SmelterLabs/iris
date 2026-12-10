@@ -360,7 +360,7 @@ pub async fn send_api_key(
     Ok(text(raw.get("key_env")).unwrap_or_default())
 }
 
-fn open_in_system_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_in_system_browser(url: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
     #[cfg(windows)]

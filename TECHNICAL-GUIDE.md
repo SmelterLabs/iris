@@ -85,6 +85,7 @@ Iris/
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 │       ├── local_state.rs          # session-state.json: unsent new sessions and cleanup bookkeeping
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
+│       ├── sandboxes.rs            # Browser sandboxes: address rules, list edits, connection test, sandbox windows
 │       ├── switcher.rs             # Optional local account-switcher bridge
 │       ├── switcher_settings.rs    # Account-switcher configuration: validation and save
 │       ├── terminal.rs             # Shells of the workspace rail's Terminal tab (desktop app only)
@@ -170,6 +171,15 @@ User configuration is stored outside the repository at the OS app-config directo
       "defaultAgentId": "local-root"
     }
   ],
+  "sandboxes": [
+    {
+      "id": "workstation-sandbox",
+      "name": "Workstation Sandbox",
+      "url": "https://sandbox.example.com/",
+      "description": "Persistent browser with saved logins",
+      "displayMode": "embedded"
+    }
+  ],
   "ui": {
     "groupBy": "updated",
     "orderBy": "updated",
@@ -238,6 +248,8 @@ User configuration is stored outside the repository at the OS app-config directo
 
 `ui.rightRailOpen` (default `false`), `ui.rightRailWidth` (whole pixels, default 420) and `ui.rightRailTab` (default `artifacts`) hold the state of the right rail (§8h). All three are optional with serde defaults, so config files written before the rail existed load unchanged. Rust stores the values as given; `src/lib/rightRail.ts` reads them: `parseRightRailOpen` treats anything but `true` as closed, `parseRightRailWidth` clamps to 320–900, and `parseRightRailTab` turns an unknown tab id into `artifacts`.
 
+`sandboxes` holds the browser sandboxes of the right rail's Browser tab (§8i): `id` (a slug generated from the name on creation, never changed), `name`, `url` (an `http://` or `https://` address), `description` (optional, written as `null` when unset) and `displayMode` (`embedded` or `window`; any other value reads as `embedded`, so one odd value never fails the config load). The list is optional with a serde default, so config files written before it existed load unchanged. It holds no credentials.
+
 `ui.folderStartDirs` maps a host id to the folder the folder chooser last picked from on that host (key `this-computer` when no host is involved), so the chooser opens there next time (see §8d). It is optional, absent until a folder was picked, and written only by its own command; like `newSessionDefaults`, a `save_ui_preferences` payload without it keeps the stored value.
 
 `agentSettings` holds the default model and the fallback models, for all agents (`global`) and per agent (`agents`, keyed by `hostId` and `agentId`); see §6c. Every part is optional with a serde default, so older config files load unchanged. `fallbackModels` is an ordered array of at most 10 `{ provider, model }` pairs. In an agent entry, `defaultModel: null` and `fallbackModels: null` mean "inherit the global value", while `fallbackModels: []` means "no fallback for this agent"; an entry that overrides nothing is not written. Entries of agents that are no longer configured are kept until removed in Settings. The object holds no credentials.
@@ -299,7 +311,7 @@ Hosts may optionally specify `hermesHome` (local Hermes data directory), `gatewa
 
 ### Saving the config file (`save_config`)
 
-Every writer goes through `config::save_config`, which writes a temp file and renames it over `config.json`. Before writing, it copies fields this version of Iris does not know from the file on disk into the new content, so a save never drops them (for example settings written by a newer version). Only the fixed-shape parts are merged: the top level, `ui`, `accountSwitcher`, and the entries of `hosts`, `agents` and `projects` matched by `id`. Values inside those are never merged, so a field holding a free-form map can still have keys removed, and a removed host, agent or project is not brought back. Known fields keep the order shown above and unknown fields follow them (`serde_json` is built with `preserve_order` for this).
+Every writer goes through `config::save_config`, which writes a temp file and renames it over `config.json`. Before writing, it copies fields this version of Iris does not know from the file on disk into the new content, so a save never drops them (for example settings written by a newer version). Only the fixed-shape parts are merged: the top level, `ui`, `accountSwitcher`, and the entries of `hosts`, `agents`, `projects` and `sandboxes` matched by `id`. Values inside those are never merged, so a field holding a free-form map can still have keys removed, and a removed host, agent or project is not brought back. Known fields keep the order shown above and unknown fields follow them (`serde_json` is built with `preserve_order` for this).
 
 `IRIS_CONFIG_PATH` names a config file to use instead of the platform default. It is a development aid: together with `IRIS_ALLOW_MULTI_INSTANCE=1` it lets a test window run against a scratch file without editing your real hosts and agents.
 
@@ -705,7 +717,7 @@ Hermes already has an ordered, unbounded fallback chain per profile (`fallback_p
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
 - **Appearance** holds chat width, the two text sizes (§8e), activity detail (§8c), session list density, menu transparency (`menuTransparency`, §8g) and the status bar switch (`statusBarVisible`, §8b).
-- **Sections today:** Appearance, Sidebar, Hosts & gateways and Agents & projects (§4), Agents (§6c), New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
+- **Sections today:** Appearance, Sidebar, Hosts & gateways and Agents & projects (§4), Agents (§6c), Sandboxes (§8i), New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
 
@@ -1134,7 +1146,7 @@ A modal dialog is an `iris-float` panel inside an `iris-modal-backdrop`. The bac
 
 ## 8h. Right Rail (`src/lib/rightRail.ts`, `rightRailTabs.ts`, `RightRailFrame.svelte`)
 
-The right rail is a resizable pane on the right of the main pane with a tab strip on top: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes** (ids `artifacts`, `files`, `terminal`, `browser`, `changes`). The **Terminal** tab has a body (see **Terminal tab** below); a tab without a registered body shows an empty state.
+The right rail is a resizable pane on the right of the main pane with a tab strip on top: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes** (ids `artifacts`, `files`, `terminal`, `browser`, `changes`). The **Terminal** tab has a body (see **Terminal tab** below) and so does the **Browser** tab (§8i); a tab without a registered body shows an empty state.
 
 **Rule: while the rail is closed it costs nothing.** `RightRailFrame` renders nothing and imports nothing while `open` is false, and a tab body is imported only the first time its tab is on screen. A tab body must not be imported statically from anywhere.
 
@@ -1143,7 +1155,7 @@ The right rail is a resizable pane on the right of the main pane with a tab stri
 - **Logic (`rightRail.ts`, plain TypeScript, tests in `rightRail.test.ts`):** the tab list, the limits (default 420, 320–900), `clampRightRailWidth(width, viewportWidth, reservedWidth)`, the presets and the parsers of the saved values. The width shown is the saved width clamped to the window: the rail leaves the sidebar's width (`reservedWidth`) and `MAIN_PANE_MIN_WIDTH` free, never goes below its own minimum, and the saved value is not rewritten by a small window.
 - **Frame (`RightRailFrame.svelte`, tests in `rightRailFrame.svelte.test.ts`):** the pane (`iris-right-rail`, the sidebar's material with the hairline on the left), a 7px handle on the left edge (`iris-resize-handle-left`: pointer capture, at most one width change per animation frame, one save on release, double-click and `Enter` reset, arrow keys, `Home`, `End`; `←` widens because the handle is on the left), the tab strip (`role="tablist"`, arrow keys, `Home`, `End`), the width preset button and the close button. Below `RIGHT_RAIL_LABELS_MIN_WIDTH` (the default width, 420px) the strip shows icons only, each with its name as tooltip and `aria-label`. A tab never shrinks or truncates; the threshold is what keeps the labels inside the strip, so widen it if a label is added or renamed.
 - **Width presets:** one button switches between **Normal** (the default width) and **Wide** (half the window, clamped like any other width). `nextRightRailPreset` offers Wide unless the rail is already as wide as Wide gets in this window. A preset is a width like any other and is saved as `rightRailWidth`.
-- **Adding a tab body (`rightRailTabs.ts`):** add one entry to `RIGHT_RAIL_TAB_BODIES`, for example `files: () => import('./components/FileExplorerTab.svelte')`. The component receives `RightRailTabProps`: `active` (whether its tab is on screen) and `context` (`RightRailContext`: the session open in the chat, whether its host is this computer, and `insertIntoComposer`; extend the interface and the `context` passed in `App.svelte` when a tab needs more). The frame's markup does not change.
+- **Adding a tab body (`rightRailTabs.ts`):** add one entry to `RIGHT_RAIL_TAB_BODIES`, for example `files: () => import('./components/FileExplorerTab.svelte')`. The component receives `RightRailTabProps`: `active` (whether its tab is on screen), `context` (`RightRailContext`: the session open in the chat, whether its host is this computer, `insertIntoComposer`, and `openSettings(sectionId)`, which opens the Settings view on a section; extend the interface and the `context` passed in `App.svelte` when a tab needs more) and `rail` (`{ wide, toggleWide }`, the frame's own width preset for a tab that offers it beside its other controls; `null` while the rail covers the window). The frame's markup does not change.
 - **Body lifecycle:** a body is mounted when its tab is first shown and stays mounted, hidden, while another tab is shown, so a terminal or a browser frame survives a tab switch; it should stop background work while `active` is false. Closing the rail unmounts every body, and reopening mounts only the tab on screen. A failed import shows **This tab could not be loaded** with **Try again**.
 - **Shortcut:** `app.toggleRightRail`, `Ctrl+Shift+R`, always cancelled so the webview does not reload. `app.refresh` (`Ctrl+R`) requires Shift to be up, so one key press never does both.
 - **Narrow windows:** below `RIGHT_RAIL_OVERLAY_BELOW` (768px, where the sidebar becomes a drawer) the rail does not dock: it covers the workspace row (`iris-float absolute inset-0`, under the Settings view), has no handle and no preset button, and its labels follow the window width. The saved width is untouched and applies again when the window grows.
@@ -1180,11 +1192,70 @@ The Terminal tab runs interactive shells on the computer Iris runs on, one per s
 
 ---
 
+## 8i. Browser Sandboxes (`sandboxes.rs`, `src/lib/sandboxes.ts`, `SandboxBrowserTab.svelte`)
+
+The Browser tab of the right rail shows a remote browser the user runs themselves (noVNC, Kasm, a browser in Docker, any self-hosted remote browser) in a frame, so logins and cookies stay in the user's own environment. Iris stores a name and an address per sandbox (`config.sandboxes`, §4) and no credentials.
+
+**Rules a change must keep:**
+
+- **No address is built into Iris.** Every address comes from `config.sandboxes`. The starter cards fill in `example.com` patterns and `http://localhost:6901`; tests and docs use the same invented values.
+- **Only `http://` and `https://`.** `sandboxes::validate_sandbox_url` is the one gate: every create and update, the connection test, a sandbox window and the system browser all go through it. It also refuses user names and passwords in the address and a `password` query parameter, which would be a credential in the config file. `sandboxUrlError` in `src/lib/sandboxes.ts` repeats the rules for the form, and `safeSandboxUrl` is applied once more right before an address is given to the frame, whatever the saved value is.
+- **Never a blank frame.** The frame is mounted only after a connection test of the address has passed (`sandboxView`). A sandbox that is down, refuses to be framed, or has no usable address gets a sentence and a button.
+- **Closed rail, nothing loaded.** The tab is a rail body (§8h): it is imported on first use and unmounted when the rail closes, which removes the frame. It must stay out of every static import.
+
+### Rust (`src-tauri/src/sandboxes.rs`)
+
+Plain functions over `IrisConfig`, unit-tested without a running app, with thin commands below them.
+
+- **List edits:** `create_sandbox`, `update_sandbox`, `rename_sandbox`, `remove_sandbox`. Names are unique (case-insensitive), at most 60 characters; descriptions at most 200; at most 24 sandboxes. Errors are `SettingsError` with a message per field (`name`, `url`, `description`), as for hosts and agents (§4). An update without `displayMode` keeps the saved mode.
+- **Commands:** `sandboxes_list`, `sandboxes_create`, `sandboxes_update`, `sandboxes_rename`, `sandboxes_remove`. Each change goes through `workspace_settings::apply_and_save` and answers with the new list. Rust then emits `iris://sandboxes-changed` with the list, which the Browser tab and the Settings section both listen to. It is a separate event from `iris://config-changed` on purpose: that one makes `App.svelte` reload sessions and host health, which a sandbox change does not need.
+- **Connection test (`probe_sandbox`, command `sandboxes_test_connection { url, embedderOrigin }`):** one `GET` with 4 s connect and 8 s total timeouts, redirects followed, body not read. The outcome is `reachable`, `server_error` (HTTP 5xx: something answered, the sandbox behind it probably did not), `unreachable` or `invalid_url`. A 401 or 403 counts as reachable (a protected sandbox) and a 404 as reachable with a note. The result carries `displayMode`, a `reason` code and `message`, the sentence shown to the user (`frame_reason_text`).
+- **Untrusted certificates:** when an `https://` request fails for a reason other than a timeout, it is repeated once with certificate checks off. If that answers, the certificate is the problem: the result is `reachable`, `window`, reason `untrusted_certificate`, because a frame with a certificate error stays blank while a window shows the webview's own warning page. Nothing but the request line is sent on that second request.
+- **Framing verdict (`frame_verdict`, a pure function):** decides from the headers of the final response whether the page may be framed by `embedderOrigin`, the origin the Iris interface is loaded from (the webview sends `window.location.origin`; it is only compared, never fetched).
+  1. Iris served over `https://` and a plain `http://` sandbox that is not a loopback host: `window` (`mixed_content`).
+  2. Any `Content-Security-Policy` with a `frame-ancestors` directive decides alone, and `X-Frame-Options` is then ignored, as browsers do. A header value may hold several comma-separated policies and every policy must allow the embedder; only the first `frame-ancestors` of a policy counts. A source matches when it is `*`, a scheme (`http:` also covers `https:`), `'self'` with the same origin, or a host source whose scheme, host (`*.` wildcard) and port (`*`, a number, or the scheme's default when absent) match. No match: `window`, with reason `frame_ancestors_none`, `frame_ancestors_self` or `frame_ancestors_other`.
+  3. Otherwise `X-Frame-Options`: `DENY` anywhere gives `window`; `SAMEORIGIN` gives `window` unless the origins are equal. `ALLOW-FROM` and unknown values are ignored, as current browsers ignore them.
+  4. Otherwise `embedded`.
+  `Content-Security-Policy-Report-Only` restricts nothing and is not read.
+- **Sandbox window (`sandboxes_open_window { sandboxId }`, desktop only):** an `async` command (creating a window from a synchronous command deadlocks on Windows) that reads the address from the config, never from the webview, and opens a `WebviewWindow` with the label `sandbox-<id>`, or focuses the one that is open. The window gets no access to Iris commands: `capabilities/default.json` grants the app's permissions to the `main` window only, and remote pages are not listed in any capability. Keep it that way.
+- **System browser (`sandboxes_open_external { sandboxId }`):** also reads the address from the config and hands it to the system URL handler as a single argument. It exists because `open_external_url` accepts `https://` only, and a local sandbox is usually `http://localhost`.
+- **Web server:** `web_server.rs` dispatches the list, edit and test commands. The two open commands are desktop only; in a browser the frontend opens a browser window instead (`sandboxesIpc.ts`).
+
+### Frontend
+
+- **`src/lib/sandboxes.ts`** (plain TypeScript, tests in `sandboxes.test.ts`): the address and form rules, the starter cards (`SANDBOX_TEMPLATES`), the Docker example (`DOCKER_EXAMPLE_COMMAND`), the wording of a test result (`describeProbe`), and `sandboxView(sandbox, connected, probe)`, which names what the tab shows: `frame`, `window`, `blocked`, `unreachable`, `checking`, `disconnected` or `invalid`.
+- **`src/lib/sandboxesIpc.ts`:** command wrappers. The web transport delivers a command error as JSON text; `readCommandError` turns it back into the `{ message, fields }` object the desktop app delivers.
+- **`SandboxForm.svelte`:** name, address, description, **Test connection** and **Where it is shown**. Saving always follows a test of the address in the form: a click on the save button runs the test first when there is none for that address. A reachable sandbox is saved with the mode the test found, unless the user picked the other one afterwards. One that does not answer is not saved until the button, now **Save anyway**, is clicked again.
+- **`SandboxSetupGuide.svelte`:** the three steps (why, starter cards with the collapsible Docker example, the form). The Browser tab shows it while the list is empty; Settings → Sandboxes shows it while the list is empty and for **Add sandbox**.
+- **`SandboxBrowserTab.svelte`** (the rail body, registered in `rightRailTabs.ts`):
+  - *Two tests, two jobs.* `gate` is the test a frame waits for, taken when the tab connects, the sandbox is switched or edited, or **Try again** is clicked. `live` is the most recent test and only feeds the reachability indicator. A later failed check therefore never takes a working frame away.
+  - *Indicator.* Refreshed every `REACHABILITY_POLL_MS` (30 s) while the tab is `active` and the document is visible, and not otherwise.
+  - *Lifecycle.* Closing the rail unmounts the component and with it the frame. While the rail is open and another tab is shown the frame stays (the body is hidden, not unmounted). **Disconnect** removes the frame until **Connect**. With **Keep connected when I switch tabs** off, leaving the tab disconnects and returning reconnects. That switch and the selected sandbox are module state of the component: they last while the app runs and are not saved.
+  - *Frame attributes.* `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads allow-pointer-lock"` leaves out `allow-top-navigation`, so the framed page cannot navigate the Iris window; `allow` grants clipboard, fullscreen and autoplay; `referrerpolicy="no-referrer"`. The frame is recreated (`{#key}`) by **Reload** and when the sandbox or its address changes.
+  - *Toolbar.* Selector (more than one sandbox), reachability, Reload, Wide (the `rail` prop of §8h), Open in dedicated window, Open in external browser, Disconnect or Connect, and a link to Settings (`context.openSettings('sandboxes')`).
+- **`src/lib/settings/SandboxesSection.svelte`** (registry id `sandboxes`): the list with **Test connection**, **Rename**, **Edit** and **Remove** (through `confirmDialog`, §7a). A row's test saves the mode it finds when that differs from the saved one, and says so. Like the hosts section it reads and writes through its own commands instead of the shared section props.
+
+### The Docker example
+
+The command shown in the setup and in `USER-GUIDE.md` uses the documented options of the LinuxServer.io Chromium image: `/config` as the persistent volume, `--shm-size`, container port 3000 for HTTP and 3001 for HTTPS with a self-signed certificate. It publishes both on `127.0.0.1` only, because the image has no sign-in by default. Its documentation says HTTPS is required for the web interface; the HTTP address is offered because browsers treat `http://localhost` as a secure context, and the HTTPS address is given as the fallback. Re-check the image's documentation when changing the command; `sandboxes.test.ts` holds the command and the Local Docker Browser card to the same port.
+
+### Tests
+
+`cargo test` (`sandboxes::tests`, `config::tests`): config round trip and files without the list, the address rules, list edits and their field errors, every branch of `frame_verdict`, and `probe_sandbox` against local test servers (headers, sign-in, 5xx, nothing listening, invalid address). `sandboxes.test.ts`: the same address rules in TypeScript, the form, the cards, the Docker command and `sandboxView`. `sandboxSurfaces.svelte.test.ts` mounts the tab and the Settings section over a mocked `sandboxesIpc`: the guided setup from empty to a saved sandbox, the frame appearing only after a passed test, the unreachable, blocked and invalid screens, Disconnect, leaving the tab with and without keep-alive, the selector, and add, edit, rename, remove and test in Settings.
+
+### Known limits
+
+- The verdict models `frame-ancestors` and `X-Frame-Options` as current browsers apply them, but a server can answer a frame differently from a plain request (by `Sec-Fetch-Dest`, cookies or user agent). When a frame turns out blank although the test passed, the user switches the sandbox to its own window under **Where it is shown**.
+- Whether a sign-in prompt of HTTP basic authentication appears inside a frame depends on the webview. A sandbox protected that way may need its own window.
+- A sandbox window stays open when its sandbox is removed or the rail is closed, until the user closes it or quits Iris.
+
+---
+
 ## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, the activity window's scroll rules, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing, menu transparency levels, and the theme contract including the contrast of text on floating surfaces, §8g), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, a jsdom component test of the activity window (cap, following, wheel, hidden errors), and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, the activity window's scroll rules, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing, menu transparency levels, browser sandbox address rules, starter cards and what the Browser tab shows (§8i), and the theme contract including the contrast of text on floating surfaces, §8g), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, a jsdom component test of the activity window (cap, following, wheel, hidden errors), and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests, including the session model choice (§5b) and the rail's terminal, whose tests start real shells (§8h).
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
