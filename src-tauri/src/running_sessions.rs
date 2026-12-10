@@ -2,7 +2,7 @@
 //!
 //! Served per agent by the optional `iris-gateway-bridge` route `GET /api/iris/sessions/running`.
 //! The gateway's session list has no "running" flag, so without this a turn started by another
-//! client, a scheduled job or another agent stays invisible until the session is opened.
+//! client or another agent's message stays invisible until the session is opened.
 //!
 //! Every configured agent is asked in parallel and the answers are merged into session keys
 //! (`<agentId>:<sessionId>`). An agent whose gateway lacks the plugin, is offline or answers
