@@ -139,6 +139,79 @@ select optgroup {
   background: var(--accent);
 }
 
+/* Right rail: the same material as the sidebar, on the right edge of the workspace. */
+.iris-right-rail {
+  background: var(--glass-panel);
+  -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
+  border-left: 1px solid var(--glass-hairline);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+}
+
+/* Drag handle on the right rail's left edge: a 7px hit area drawn as a 2px line. */
+.iris-resize-handle-left {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 7px;
+  z-index: 20;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.iris-resize-handle-left::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background var(--g-ease);
+}
+
+.iris-resize-handle-left:hover::after,
+.iris-resize-handle-left:focus-visible::after,
+.iris-resize-handle-left.iris-resize-handle-active::after {
+  background: var(--accent);
+}
+
+/* One tab of the right rail's strip: an icon, and a short label when the rail is wide.
+   The selected tab keeps the weight of the others, so selecting never changes a width. */
+.iris-rail-tab {
+  display: inline-flex;
+  height: 1.5rem;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border-radius: var(--g-radius-row);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-dim);
+  outline: none;
+  transition: color var(--g-ease), background var(--g-ease), box-shadow var(--g-ease);
+}
+
+.iris-rail-tab:hover {
+  color: var(--text);
+  background: var(--glass-wash);
+}
+
+.iris-rail-tab:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
+.iris-rail-tab-active,
+.iris-rail-tab-active:hover {
+  color: var(--ink);
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+}
+
 .iris-chat-header {
   background: var(--glass-panel);
   -webkit-backdrop-filter: var(--g-blur-pane);

@@ -6,6 +6,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 - **One instant window for all your agents and servers:** Switch between agents on your local computer and remote servers in milliseconds over Hermes's `:8642` gateway API.
 - **A session sidebar you can organize your way:** Group and order conversations across all your projects and agents, pin the ones you return to, and resize or hide the pane. See [Session Sidebar](#session-sidebar).
+- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The tabs are placeholders in this version. See [Workspace Rail](#workspace-rail).
 - **Full `/skill` autocomplete:** Type `/` in any chat to see and run that agent's installed skills, plus quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`).
 - **Every model & subscription:** Pick any model from any provider your Hermes gateway reports (subscription providers and local models) per session, and star the ones you use most.
 - **Approvals, steering, and crons:** Approve tool calls inline, steer or stop a running turn mid-stream, and pause/resume/run scheduled jobs across all connected hosts.
@@ -285,6 +286,18 @@ Iris names each session for you. A few seconds after you send the first message,
 
 Naming is done by the agent's Hermes gateway, with the providers that gateway is signed in to; Iris never contacts a model provider itself. Each name costs a small number of tokens: usually under 1,000 in and about 15 out, more for a very long first message. Choosing the model and switching naming off are under **Settings → New session defaults**. **Regenerate title** and the naming model need the `iris-gateway-bridge` plugin on the gateway; without it, Iris shows the name Hermes writes on its own.
 
+## Workspace Rail
+
+The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. In this version the tabs are placeholders: each one says what it will show, and none of them does anything yet.
+
+- **Opening and closing:** click the panel button next to the Settings gear at the right of the top bar, or press `Ctrl+Shift+R`. The **×** at the top right of the rail closes it too. The chat makes room and takes the space back; nothing in the chat or the status bar moves otherwise.
+- **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than its default width of 420 pixels the tabs show their icons only; point at one to see its name.
+- **Resizing:** drag the left edge of the rail to any width between 320 and 900 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width of 420 pixels. With the edge focused, `←` widens and `→` narrows the rail in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default.
+- **Normal and Wide:** the button left of the **×** switches the rail to **Wide**, half the window, which suits reading a document beside the chat. Click it again for **Normal**, the default width.
+- **Narrow windows:** in a window narrower than 768 pixels the rail covers the chat instead of sitting beside it, and cannot be resized there. Close it to get back to the chat. Your saved width applies again in a wider window.
+- **Remembered:** whether the rail is open, its width and the tab you were on are saved with your other preferences and restored at the next launch.
+- **Closed means off:** while the rail is closed nothing in it is loaded or running.
+
 ## Chat Workspace & Slash Commands
 
 ### Reading a turn
@@ -430,6 +443,7 @@ A dash (`—`) means Iris does not have the figure, never that it is zero. Conte
 General:
 - `Ctrl+K` — Focus the session search box (shows the sidebar first if it is hidden)
 - `Ctrl+B` — Hide or show the session sidebar
+- `Ctrl+Shift+R` — Open or close the workspace rail on the right of the chat (see [Workspace Rail](#workspace-rail))
 - `Ctrl+N` — Start a new session: a blank chat with the cursor in the composer (starting from **New session defaults**)
 - `Ctrl+,` — Open or close Settings
 - `Ctrl+Shift+A` — Jump to the next session waiting for tool approval
