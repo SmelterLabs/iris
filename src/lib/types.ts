@@ -673,6 +673,27 @@ export interface RunApprovalRequest {
   choices: string[];
 }
 
+export interface GatewayPendingApproval {
+  agentId: string;
+  hostId: string;
+  sessionId: string;
+  runId: string | null;
+  requestId: string;
+  executionGeneration: number | null;
+  tool: string | null;
+  command: string | null;
+  description: string | null;
+  reason: string | null;
+  choices: string[];
+}
+
+export interface RespondPendingApprovalRequest {
+  sessionId: string;
+  requestId: string;
+  executionGeneration: number;
+  choice: string;
+}
+
 /**
  * One entry of a live run's ordered timeline. Text, reasoning and tool activity are
  * recorded in arrival order so a turn can be rendered as one continuous flow.

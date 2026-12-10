@@ -459,3 +459,10 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         attachments.install_routes(getattr(api_server, "APIServerAdapter", None))
     except Exception as exc:
         logger.warning("iris-gateway-bridge: attachment routes unavailable: %s", exc)
+    try:
+        # Gateway-wide pending approval listing and resolution (see approvals.py).
+        from . import approvals
+
+        approvals.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: approval routes unavailable: %s", exc)

@@ -13,6 +13,7 @@ import type {
   DeviceLoginStatus,
   FavoriteModel,
   GatewayFallbackChain,
+  GatewayPendingApproval,
   HostHealthStatus,
   LocalSessionState,
   ModelOptionsResponse,
@@ -20,6 +21,7 @@ import type {
   PatchSessionRequest,
   ProjectConfig,
   ProviderAuthSnapshot,
+  RespondPendingApprovalRequest,
   RunStreamPayload,
   SeenMarkers,
   SessionListQuery,
@@ -327,6 +329,18 @@ export async function approveRun(
   body: Record<string, unknown>,
 ): Promise<unknown> {
   return invoke<unknown>('approve_run', { agentId, runId, body });
+}
+
+export async function listPendingApprovals(): Promise<GatewayPendingApproval[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<GatewayPendingApproval[]>('list_pending_approvals');
+}
+
+export async function respondPendingApproval(
+  agentId: string,
+  body: RespondPendingApprovalRequest,
+): Promise<unknown> {
+  return invoke<unknown>('respond_pending_approval', { agentId, body });
 }
 
 export async function steerRun(

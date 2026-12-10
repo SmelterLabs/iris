@@ -31,10 +31,12 @@
     getSessionModelEvents,
     getTitleCapabilities,
     listAllSessions,
+    listPendingApprovals,
     listSkills,
     listenRunEvents,
     loadLocalSessionState,
     patchSession,
+    respondPendingApproval,
     saveAgentSettings,
     saveLocalSessionState,
     saveNewSessionDefaults,
@@ -191,6 +193,7 @@
     ChatWidthMode,
     DeployStatus,
     FavoriteModel,
+    GatewayPendingApproval,
     GroupByDial,
     HostHealthStatus,
     IrisConfig,
@@ -202,6 +205,7 @@
     NewSessionDefaults,
     OrderByDial,
     OrderDirection,
+    RunApprovalRequest,
     RunStreamPayload,
     RunUsage,
     SeenMarkers,
@@ -360,6 +364,7 @@
   // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
   // never drops active streams, tool approvals, drafts, or attachments.
   let activeRuns = $state<Record<string, ActiveRunState>>({});
+  let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
   let historyVersions = $state<Record<string, number>>({});
   let lastUsageBySession = $state<Record<string, RunUsage>>({});
   let draftsBySession = $state<Record<string, string>>({});
@@ -1372,8 +1377,19 @@
     untrack(() => refreshSelectedSessionMetrics(3000));
   });
 
+  const externalApprovalsBySession = $derived.by(() => {
+    const out: Record<string, GatewayPendingApproval> = {};
+    for (const item of gatewayApprovals) {
+      const key = `${item.agentId}:${item.sessionId}`;
+      if (activeRuns[key]?.pendingApproval) continue;
+      if (!out[key]) out[key] = item;
+    }
+    return out;
+  });
+
   const pendingApprovalsCount = $derived(
-    Object.values(activeRuns).filter((r) => r.status === 'waiting_for_approval').length,
+    Object.values(activeRuns).filter((r) => r.status === 'waiting_for_approval').length +
+      Object.keys(externalApprovalsBySession).length,
   );
 
   const inFlightRunsCount = $derived(
@@ -1468,10 +1484,12 @@
     actionError = null;
     const requestedAtMs = Date.now();
     try {
-      const [health, sessRes] = await Promise.all([
+      const [health, sessRes, pendingGatewayApprovals] = await Promise.all([
         getHostsHealth(),
         listAllSessions({ limit: SESSION_PAGE_LIMIT }),
+        listPendingApprovals().catch((): GatewayPendingApproval[] => []),
       ]);
+      gatewayApprovals = pendingGatewayApprovals;
       const prevSelected = selectedSession;
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
@@ -2520,18 +2538,35 @@
   async function handleApproveTurn(s: SessionSummary, choice: string) {
     const key = sessionKey(s);
     const run = activeRuns[key];
-    if (!run?.pendingApproval) return;
-
-    let polled: Record<string, unknown> | null = null;
-    if (run.pendingApproval.executionGeneration == null || !run.pendingApproval.requestId) {
-      try {
-        polled = await getRun(s.agentId, run.runId);
-      } catch {
-        // Fall back to the fields already present on the SSE approval event
+    if (run?.pendingApproval) {
+      let polled: Record<string, unknown> | null = null;
+      if (run.pendingApproval.executionGeneration == null || !run.pendingApproval.requestId) {
+        try {
+          polled = await getRun(s.agentId, run.runId);
+        } catch {
+          // Fall back to the fields already present on the SSE approval event
+        }
       }
+      const body = buildApprovalResponseBody(choice, run.pendingApproval, polled);
+      await approveRun(s.agentId, run.runId, body);
+      return;
     }
-    const body = buildApprovalResponseBody(choice, run.pendingApproval, polled);
-    await approveRun(s.agentId, run.runId, body);
+
+    const ext = externalApprovalsBySession[key];
+    if (!ext) return;
+    if (ext.executionGeneration === null) {
+      throw new Error('Pending approval is missing execution_generation; refresh and try again.');
+    }
+    await respondPendingApproval(s.agentId, {
+      sessionId: ext.sessionId,
+      requestId: ext.requestId,
+      executionGeneration: ext.executionGeneration,
+      choice,
+    });
+    gatewayApprovals = gatewayApprovals.filter(
+      (item) => !(item.agentId === ext.agentId && item.sessionId === ext.sessionId && item.requestId === ext.requestId),
+    );
+    historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
   }
 
   async function handleSelectModel(
@@ -2569,6 +2604,13 @@
     if (waiting) {
       setSettingsOpen(false);
       selectedSessionKey = waiting.sessionKey;
+      activeView = 'sessions';
+      return;
+    }
+    const firstExternalKey = Object.keys(externalApprovalsBySession)[0];
+    if (firstExternalKey) {
+      setSettingsOpen(false);
+      selectedSessionKey = firstExternalKey;
       activeView = 'sessions';
     }
   }
@@ -2816,6 +2858,18 @@
           session={selectedSession}
           hostName={hostNameFor(selectedSession.hostId)}
           activeRun={activeRuns[selKey] ?? null}
+          externalApproval={externalApprovalsBySession[selKey]
+            ? ({
+                runId: externalApprovalsBySession[selKey].runId ?? '',
+                requestId: externalApprovalsBySession[selKey].requestId,
+                executionGeneration: externalApprovalsBySession[selKey].executionGeneration,
+                tool: externalApprovalsBySession[selKey].tool,
+                command: externalApprovalsBySession[selKey].command,
+                description: externalApprovalsBySession[selKey].description,
+                reason: externalApprovalsBySession[selKey].reason,
+                choices: externalApprovalsBySession[selKey].choices,
+              } satisfies RunApprovalRequest)
+            : null}
           historyVersion={historyVersions[selKey] ?? 0}
           lastUsage={lastUsageBySession[selKey] ?? null}
           modelNotices={modelNoticesBySession[selKey] ?? []}

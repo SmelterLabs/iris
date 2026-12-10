@@ -99,6 +99,7 @@
     ModelOptionsResponse,
     ProjectConfig,
     PersistedMessage,
+    RunApprovalRequest,
     RunUsage,
     SessionSummary,
     SkillInfo,
@@ -127,6 +128,7 @@
     session: SessionSummary;
     hostName: string;
     activeRun: ActiveRunState | null;
+    externalApproval?: RunApprovalRequest | null;
     historyVersion: number;
     lastUsage: RunUsage | null;
     /** Turns of this session that ran on another model than they started on. */
@@ -194,6 +196,7 @@
     session,
     hostName,
     activeRun,
+    externalApproval = null,
     historyVersion,
     lastUsage,
     modelNotices = [],
@@ -1685,9 +1688,9 @@
   <!-- Composer Area -->
   <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2">
     <div class="iris-chat-column relative">
-      {#if activeRun?.pendingApproval}
+      {#if activeRun?.pendingApproval ?? externalApproval}
         <ApprovalCard
-          approval={activeRun.pendingApproval}
+          approval={(activeRun?.pendingApproval ?? externalApproval)!}
           submitting={approving}
           onRespond={handleApprovalResponse}
         />
