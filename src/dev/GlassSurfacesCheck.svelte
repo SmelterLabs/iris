@@ -147,7 +147,7 @@
           modelOptions={CHECK_MODEL_OPTIONS['agent-alpha']}
           loadingModelOptions={false}
           onDraftChange={(text) => (draft = text)}
-          onAttachmentsChange={noop}
+          onAttachmentsPatch={noop}
           onSend={noopAsync}
           onSteer={noopAsync}
           onStop={noopAsync}
