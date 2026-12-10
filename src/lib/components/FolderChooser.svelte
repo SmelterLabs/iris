@@ -54,6 +54,8 @@
     onVerdict?: (verdict: FolderVerdict) => void;
     /** Go to the project that already uses the folder. Without it only the message is shown. */
     onJump?: (project: ProjectConfig) => void;
+    /** Optional extra note appended to the duplicate-folder message (e.g. active filter context). */
+    duplicateHint?: ((project: ProjectConfig) => string | null) | null;
   }
 
   let {
@@ -72,6 +74,7 @@
     onChange,
     onVerdict,
     onJump,
+    duplicateHint = null,
   }: Props = $props();
 
   /** How long a typed path may settle before the folder is asked about. */
@@ -287,12 +290,15 @@
   {/if}
 
   {#if showStatus && verdict.state !== 'empty'}
+    {@const extraDuplicateHint = verdict.duplicate ? duplicateHint?.(verdict.duplicate) : null}
     <div
       class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-relaxed {toneColor ? '' : 'iris-dim'}"
       style={toneColor ? `color: ${toneColor};` : undefined}
       role={verdict.state === 'error' ? 'alert' : 'status'}
     >
-      <span class="[overflow-wrap:anywhere]">{verdict.message}</span>
+      <span class="[overflow-wrap:anywhere]">
+        {verdict.message}{extraDuplicateHint ? ` ${extraDuplicateHint}` : ''}
+      </span>
       {#if verdict.git}
         <span class="iris-muted">{verdict.git}</span>
       {/if}
