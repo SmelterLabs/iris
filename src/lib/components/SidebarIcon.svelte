@@ -12,6 +12,9 @@
     grabber: 'M6 4v.01M10 4v.01M6 8v.01M10 8v.01M6 12v.01M10 12v.01',
     archive: 'M2 3.25h12v2.5H2zM3 5.75v7h10v-7M6.5 8.5h3',
     check: 'm3.5 8.5 3 3 6-7',
+    // The outline of the unread status symbol.
+    unread:
+      'M3.6 2.8h8.8a1.8 1.8 0 0 1 1.8 1.8v4.6a1.8 1.8 0 0 1-1.8 1.8H8.2L5 13.6V11H3.6a1.8 1.8 0 0 1-1.8-1.8V4.6a1.8 1.8 0 0 1 1.8-1.8z',
     // Attach menu and attachment chips.
     upload: 'M8 10.5V2.75M5 5.5l3-3 3 3M2.75 10v3.25h10.5V10',
     file: 'M4 1.75h5l3.25 3.25v9.25H4zM9 1.75V5h3.25',

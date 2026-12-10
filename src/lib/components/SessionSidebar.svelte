@@ -76,6 +76,8 @@
     }) => void;
     onProjectOrderChange: (order: string[]) => void;
     onPinToggle: (session: SessionSummary) => Promise<void>;
+    /** Mark the session as unread, or as read when it is unread. No menu item without it. */
+    onUnreadToggle?: ((session: SessionSummary) => void) | null;
     onRename: (session: SessionSummary, title: string) => Promise<void>;
     /** Write a new name for the session from its conversation so far. */
     onRegenerateTitle?: ((session: SessionSummary) => Promise<void>) | null;
@@ -116,6 +118,7 @@
     onDialsChange,
     onProjectOrderChange,
     onPinToggle,
+    onUnreadToggle = null,
     onRename,
     onRegenerateTitle = null,
     canRegenerateTitle = () => true,
@@ -519,7 +522,15 @@
     if (confirmed) await runAction(session, () => onDelete(session));
   }
 
-  const CONTEXT_MENU_SIZE = { width: 160, height: 220 };
+  const CONTEXT_MENU_SIZE = { width: 160, height: 250 };
+
+  /** The read state is local and changes at once: no busy state on the row. */
+  function toggleUnread(session: SessionSummary) {
+    const returnFocus = contextMenuOpener;
+    contextMenu = null;
+    onUnreadToggle?.(session);
+    if (returnFocus?.isConnected) returnFocus.focus();
+  }
 
   /** Naming runs in the background: the row shows its own placeholder, not the busy state. */
   function regenerateTitle(session: SessionSummary) {
@@ -617,6 +628,17 @@
     return list.slice(0, GROUP_PREVIEW_COUNT);
   }
 
+  /**
+   * Whether a group has unread sessions that are not listed right now: all of them while
+   * the group is collapsed, otherwise the ones behind "Show all N sessions".
+   */
+  function hasHiddenUnread(group: { key: string; sessions: SessionSummary[] }): boolean {
+    const hidden = isCollapsed(group.key)
+      ? group.sessions
+      : group.sessions.slice(visibleSlice(group.key, group.sessions).length);
+    return hidden.some((s) => s.unread);
+  }
+
   function agentColorForGroup(sample: SessionSummary | undefined): string | undefined {
     return sample?.agentColor;
   }
@@ -652,6 +674,18 @@
     onCancelRename={() => (renamingKey = null)}
     onNeedsTitle={onTitleWanted}
   />
+{/snippet}
+
+<!-- Marker on a group header: unread sessions are inside but not listed. Same color token
+     as the unread status symbol; it sits in the header's text line, so the row keeps its height. -->
+{#snippet hiddenUnreadMark()}
+  <span
+    class="size-1.5 shrink-0 rounded-full"
+    style="background-color: var(--ok);"
+    data-unread-marker
+    title="Unread sessions inside"
+    aria-hidden="true"
+  ></span>
 {/snippet}
 
 {#snippet caret(open: boolean, revealClass: string)}
@@ -729,6 +763,8 @@
 {#snippet groupRowHeader(group: { key: string; label: string; sessions: SessionSummary[] }, movable: boolean)}
   {@const collapsed = isCollapsed(group.key)}
   {@const hasSessions = group.sessions.length > 0}
+  {@const hiddenUnread = hasHiddenUnread(group)}
+  {@const unreadNote = hiddenUnread ? ', unread sessions inside' : ''}
   <div
     class="iris-row group/hdr grid min-h-6.5 grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1 {movable
       ? 'cursor-grab'
@@ -745,8 +781,8 @@
       aria-expanded={hasSessions ? !collapsed : undefined}
       aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       aria-label={movable
-        ? `${group.label}, ${hasSessions ? (collapsed ? 'collapsed' : 'expanded') : 'empty'}, ${group.sessions.length} sessions. Alt plus arrow up or arrow down moves this project group.`
-        : `${group.label}, ${group.sessions.length} sessions`}
+        ? `${group.label}, ${hasSessions ? (collapsed ? 'collapsed' : 'expanded') : 'empty'}, ${group.sessions.length} sessions${unreadNote}. Alt plus arrow up or arrow down moves this project group.`
+        : `${group.label}, ${group.sessions.length} sessions${unreadNote}`}
     >
       <!-- Lead cell: the group's glyph, swapped for a grip while a movable header is hovered. -->
       <span class="relative grid size-3.5 shrink-0 place-items-center iris-dim">
@@ -773,6 +809,9 @@
         {/if}
       </span>
       <span class="min-w-0 truncate text-scaled-[13px] leading-[1.35]" title={group.label}>{group.label}</span>
+      {#if hiddenUnread}
+        {@render hiddenUnreadMark()}
+      {/if}
       {#if hasSessions}
         {@render caret(
           !collapsed,
@@ -803,12 +842,17 @@
       type="button"
       class="iris-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left"
       aria-expanded={!collapsed}
-      aria-label="{collapsed ? 'Show' : 'Hide'} {group.label} sessions"
+      aria-label="{collapsed ? 'Show' : 'Hide'} {group.label} sessions{collapsed && hasHiddenUnread(group)
+        ? ', unread sessions inside'
+        : ''}"
       onclick={() => toggleGroup(group.key)}
     >
       <span class="shrink-0 truncate text-scaled-[10px] font-semibold uppercase tracking-[0.12em] iris-dim">
         {group.label}
       </span>
+      {#if collapsed && hasHiddenUnread(group)}
+        {@render hiddenUnreadMark()}
+      {/if}
       {@render caret(
         !collapsed,
         'group-hover/hdr:opacity-100 group-has-[:focus-visible]/hdr:opacity-100',
@@ -1089,6 +1133,18 @@
       <span>{s.pinned ? 'Unpin' : 'Pin'}</span>
       <SidebarIcon name="pin" size={12} class="iris-dim" />
     </button>
+    <!-- A new session without a first message has nothing to read. -->
+    {#if onUnreadToggle && !s.localOnly}
+      <button
+        type="button"
+        role="menuitem"
+        class="iris-menu-item justify-between"
+        onclick={() => toggleUnread(s)}
+      >
+        <span>{s.unread ? 'Mark as read' : 'Mark as unread'}</span>
+        <SidebarIcon name="unread" size={12} class="iris-dim" />
+      </button>
+    {/if}
     <button type="button" role="menuitem" class="iris-menu-item justify-between" onclick={() => beginRename(s)}>
       <span>Rename</span>
       <span class="iris-dim">✎</span>
