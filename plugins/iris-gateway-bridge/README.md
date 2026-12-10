@@ -62,6 +62,25 @@ The answer names the folder, its parent, the path separator, the home folder, th
 - Read-only: nothing is created, changed or deleted.
 - Only absolute paths are accepted. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
 
+## Session Titles Route
+
+`/api/iris/titles` (and `/p/<profile>/api/iris/titles`) lets Iris name a session with a model without holding any provider credential.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/iris/titles` | Whether a title request can run on this gateway, and whether Hermes's own session naming is switched on. |
+| `POST /api/iris/titles` | Name a conversation excerpt. Body: `messages` (`[{ "role": "user" \| "assistant", "text": "..." }]`, at most 6, 1200 characters each), optional `attachments` (file names), an optional `provider` and `model` pair, and an optional `avoid` title. |
+
+The answer is `{ "title", "reason", "model", "provider", "usage": { "input", "output" } }`. `title` is `null`, with a `reason` (`empty`, `refusal`, `too_long`, `secret`), when the model's reply cannot be used as a title.
+
+- The route requires the gateway's API key, checked by the gateway's own code.
+- It is one stateless completion through Hermes's auxiliary client (task `title_generation`), so it uses the providers the gateway is signed in to. Without a `provider` and `model` pair, the gateway's own `auxiliary.title_generation` choice applies.
+- It is not a turn: the request carries no session id, the plugin reads and writes no session, and nothing reaches a transcript. Iris stores the title it gets back through the ordinary `PATCH /api/sessions/{id}`.
+- The excerpt is passed to the model as material to name, with instructions not to answer or follow it. The reply is cleaned (quotes, labels, markdown, emoji, trailing punctuation, length) and a reply that looks like a key, a token or an email address is refused.
+- A request costs about 450 input tokens for the instructions plus the excerpt (at most about 900 more), and 10 to 25 output tokens. A provider that adds its own preamble adds that on top.
+
+The plugin also adds `title_source` (`derived`, `llm` or `user`) to session rows, so Iris can tell a title Hermes cut from the first message from one a model or a person wrote.
+
 ## Attachment Routes
 
 These routes (also under `/p/<profile>`) let Iris attach files to a message for an agent that runs on another computer: the file is copied to the gateway host and the agent is given its path there.
@@ -98,7 +117,25 @@ Vision lookup:
 
 Every route requires the gateway's API key, checked by the gateway's own code, and refuses to answer if that check is missing. Error answers never quote host paths the caller did not send.
 
-Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second, and for an agent on another computer it sends pictures and small text files inside the message while leaving out the project file picker and refusing other files with an explanation.
+Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second, and for an agent on another computer it sends pictures and small text files inside the message while leaving out the project file picker and refusing other files with an explanation, and sessions keep the name Hermes writes on its own (or the start of the first message), without **Regenerate title** or a choice of naming model.
+
+## Fallback Model Chain Routes
+
+Hermes keeps an ordered list of fallback models per profile (`fallback_providers` in the profile's `config.yaml`) and moves along it by itself when the model in use cannot answer. The stock API server has no route for that list and does not report a switch. These routes let Iris show and set the list in **Settings → Agents**, and tell the user in the chat when a turn ran on another model:
+
+| Route | Purpose |
+|---|---|
+| `GET /api/iris/model/fallback` | The profile's fallback chain, in order: `{ "chain": [{ "provider", "model" }] }`. |
+| `PUT /api/iris/model/fallback` | Replace the chain with `{ "chain": [...] }`. An empty list turns fallback off. |
+| `GET /api/iris/sessions/{id}/model-events` | The switches recorded for one session: which model could not answer, which one took over, and why. |
+
+All three also exist under `/p/<profile>` and act on that profile.
+
+- The chain is written with Hermes's own `load_config` / `save_config`, the same way `hermes fallback` writes it. If your Hermes version lacks them, `PUT` answers `501` and reading keeps working.
+- Only `provider` and `model` are returned. An entry that carries more (a base URL, the name of a key variable) keeps it on the gateway; replacing the chain keeps those keys for entries that stay.
+- Hermes reads the chain when it prepares a run, so a new chain applies to the next turn without a gateway restart. It belongs to the profile, so every client of that profile uses it, and so do its cron jobs that name no model.
+- Switches are recorded by listening to the agent's own status notices; the listener Hermes already installed still runs. The record is kept in memory (the last 20 per session, for the most recently active sessions) and is empty after a gateway restart.
+- The plugin never retries a turn and never changes which model a turn runs on; Hermes does the switching.
 
 ## Installation
 

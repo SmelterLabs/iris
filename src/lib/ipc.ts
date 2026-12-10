@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AccountSwitcherConfig,
+  AgentSettings,
   AllJobsResponse,
   AllSessionsResponse,
   AppBootstrap,
@@ -10,6 +11,8 @@ import type {
   DeployStatus,
   DeviceLoginStart,
   DeviceLoginStatus,
+  FavoriteModel,
+  GatewayFallbackChain,
   HostHealthStatus,
   LocalSessionState,
   ModelOptionsResponse,
@@ -21,6 +24,7 @@ import type {
   SeenMarkers,
   SessionListQuery,
   SessionMetrics,
+  SessionModelEvents,
   SessionSummary,
   SkillInfo,
   SwitchAccepted,
@@ -28,6 +32,9 @@ import type {
   SwitcherConfigIssue,
   SwitcherPreflight,
   SwitcherStatus,
+  TitleCapabilities,
+  TitleRequest,
+  TitleResult,
   UiPreferences,
 } from './types';
 
@@ -76,6 +83,7 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
           collapsedGroups: [],
           chatTextSize: 100,
           sidebarTextSize: 100,
+          menuTransparency: 'glass',
         },
       },
     };
@@ -101,6 +109,33 @@ export async function saveNewSessionDefaults(
 ): Promise<NewSessionDefaults> {
   if (!isTauriRuntime()) return defaults;
   return invoke<NewSessionDefaults>('save_new_session_defaults', { defaults });
+}
+
+/** Save the Agents settings; resolves with what was written (cleaned by the backend). */
+export async function saveAgentSettings(settings: AgentSettings): Promise<AgentSettings> {
+  if (!isTauriRuntime()) return settings;
+  return invoke<AgentSettings>('save_agent_settings', { settings });
+}
+
+/** The fallback chain the agent's gateway profile uses now. */
+export async function getAgentFallbackChain(agentId: string): Promise<GatewayFallbackChain> {
+  return invoke<GatewayFallbackChain>('get_agent_fallback_chain', { agentId });
+}
+
+/** Replace the fallback chain of the agent's gateway profile; an empty list means no fallback. */
+export async function setAgentFallbackChain(
+  agentId: string,
+  chain: FavoriteModel[],
+): Promise<GatewayFallbackChain> {
+  return invoke<GatewayFallbackChain>('set_agent_fallback_chain', { agentId, chain });
+}
+
+/** The model switches the gateway recorded for a session. */
+export async function getSessionModelEvents(
+  agentId: string,
+  sessionId: string,
+): Promise<SessionModelEvents> {
+  return invoke<SessionModelEvents>('get_session_model_events', { agentId, sessionId });
 }
 
 /** Raw contents of the local session state file; parse with `parseLocalSessionState`. */
@@ -400,6 +435,22 @@ export async function getSessionMetrics(
   sessionId: string,
 ): Promise<SessionMetrics> {
   return invoke<SessionMetrics>('get_session_metrics', { agentId, sessionId });
+}
+
+/** What the agent's gateway can do about session names; rejects when it cannot be reached. */
+export async function getTitleCapabilities(agentId: string): Promise<TitleCapabilities> {
+  return invoke<TitleCapabilities>('get_title_capabilities', { agentId });
+}
+
+/**
+ * Ask the agent's gateway to name a conversation excerpt. A gateway problem is an `outcome`,
+ * not a rejection; nothing is written to any session.
+ */
+export async function generateSessionTitle(
+  agentId: string,
+  request: TitleRequest,
+): Promise<TitleResult> {
+  return invoke<TitleResult>('generate_session_title', { agentId, request });
 }
 
 /** Model catalog with every provider re-probed by the gateway; slower than `getModelOptions`. */

@@ -49,8 +49,10 @@ Every change applies at once and is saved to your config file. There is no Save 
 
     A summary line you open or close yourself stays the way you left it, whatever this setting says.
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
+  - **Menu transparency:** how see-through popup menus, the model picker, the command list of the message box and dialogs are. **Glass** (the default) is frosted glass: what is behind a menu shows only as soft, blurred colour, never as readable text. **More solid** lets just a hint through. **Solid** is fully opaque with no blur, which is also the lightest on the graphics card. If your system is set to reduce transparency effects or to increase contrast, menus and dialogs are always solid, whatever is chosen here. While a dialog is open, the rest of the window is dimmed and slightly blurred.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
+- **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
 - **New session defaults:** what a new session starts with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
@@ -130,13 +132,46 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 - **Default host:** new sessions start on this host. If you do not also pick a default agent, the first agent on that host is used.
 - **Default agent:** the agent new sessions start on. Choosing a host narrows this list to that host's agents.
 - **Default project:** the project folder new sessions start in. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
-- **Default model:** the model new sessions start on. Click the button to open the model picker (see **One model picker everywhere** below); it lists the models of the agent new sessions would start on. **The agent's own default**, the first row, clears the setting. If that agent's gateway cannot be reached, the picker says why and offers **Try again**; your saved choice is kept.
+- **Default model:** this setting has moved to **Settings → Agents**, where it can be set for all agents and for each agent (see **Agents: Default Model and Fallback Models** below). A default model you had saved here is carried over as the default for all agents.
 
-The defaults only decide what a new session starts with; you can still change agent, folder and model beside the composer before sending the first message. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
+- **Auto-name sessions:** on by default. Iris gives each new session a short name written by a model from your first message (see [Session Names](#session-names)). When it is off, a session shows the start of its first message until you rename it or the gateway names it.
+- **Naming model:** the model that writes those names, chosen with the same model picker. **Automatic**, the first row, lets Iris pick a small, fast model from what each agent's gateway offers; the line under the button says which one that currently is. Naming uses a small number of tokens per session, so a small model is the best fit. A chosen model is used on every gateway that offers it; the others use the automatic choice.
 
-If a default points at a host, agent or project that has since been removed, or at a model the agent's gateway no longer offers, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, a new session simply starts as if that default were not set. A default model is checked against the session's agent, also after you choose another agent beside the composer, so it is used for agents that offer it and skipped for those that do not. A model you picked yourself is never replaced.
+The first four defaults only decide what a new session starts with; you can still change agent, folder and model beside the composer before sending the first message. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
+
+If a default points at a host, agent or project that has since been removed, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, a new session simply starts as if that default were not set.
 
 **Favorite models** on the same page lists the models you starred in any model picker. Use **↑** and **↓** to change their order and **Remove** to unstar one. Every model picker shows favorites in this order, and stars you add or remove in a picker appear here.
+
+### Agents: Default Model and Fallback Models
+
+Open **Settings** and choose **Agents**. This page decides which model a new session starts on and which models stand in when that model cannot answer. (**Agents & projects** is a different page: it is where you add and remove agents.)
+
+**All agents** at the top holds the values every agent uses unless it has its own:
+
+- **Default model:** the model new sessions start on. **Each agent's own default**, the first row of the picker, clears it; the host then decides, as before.
+- **Fallback models:** an ordered list of models to try when the current model is unavailable. It starts as one empty picker labelled **Fallback**. **+ Add fallback** adds another (**Fallback 2**, **Fallback 3**, up to ten). Remove an entry with **Remove**; reorder by dragging the handle, with the **↑** and **↓** buttons, or with the arrow keys while the handle is focused. An empty list means no fallback.
+
+Below that is one card per agent, grouped by host when you have more than one host. Each card has the same two settings:
+
+- **Without a value of its own** an agent shows what it inherits in muted text, for example **Opus 5.5 · inherited**, or **host default** when nothing is set for all agents either.
+- **Pick a model** to give the agent its own default. **Use global** removes it again.
+- **Fallback models** are overridden as a whole list: **Set for this agent** starts from a copy of the global list, which the agent's list then replaces (the two are never combined). **No fallback** turns fallback off for that agent only, which is different from inheriting. **Use global** goes back to the global list.
+- The default model and the fallback list are independent: an agent can have its own default and still inherit the list, or the other way round.
+
+**Which model a new session gets:** the agent's own default, otherwise the default for all agents, otherwise the model the host is configured to use. A new session shows the result in the model picker beside the composer as soon as its agent's model list has loaded, and follows when you choose another agent there; you can still pick another model, or **Agent default**, before the first message, and what you pick is never replaced. A change on this page applies to the next session you start, without a restart; sessions that already exist keep their model.
+
+**Models a host does not offer.** Each agent's pickers list the models of that agent's host; the pickers under **All agents** list the models of all your hosts together. If a model chosen for all agents is not offered on an agent's host, that agent's card shows a small **Not offered** note and the model is skipped for that agent. The same happens when a saved model is later removed from a host: your choice is kept, marked, and skipped until the host offers it again. A model that is already the default, or already earlier in the list, is greyed out in the later pickers with the reason next to it.
+
+**What a fallback does.** The switching is done by the agent's host (Hermes), in the middle of a turn: when the model in use is rate limited, out of quota, overloaded or no longer available, the host moves to the next model in the list and continues the same turn, without running any tool a second time. Entries it cannot use are skipped, and it never goes back to a model it already tried. When the list is used up the turn ends with an error. The next turn starts on the session's own model again.
+
+- **The list is stored on the host.** Iris writes an agent's list to its host when you change it. That needs the optional `iris-gateway-bridge` plugin on that host; without it the card says that the host keeps its own fallback configuration, and everything else on this page still works. Because the list lives on the host, it also applies to that agent's turns started outside Iris.
+- **A list that was set up on the host by hand is not overwritten** by opening this page. The card shows what the host currently uses, with **Apply this list** (use what this page shows) and **Keep the host's list** (take the host's list over as this agent's own; nothing is changed on the host). A host list longer than 10 models is taken over up to the first 10.
+- **You are always told.** A turn that moved to another model gets a quiet line under it in the chat, naming the models that could not answer and the one that was used, or every model that was tried when none could answer. Iris never switches silently.
+
+**Agents that are gone.** Settings saved for an agent you later removed are kept under **No longer available** at the bottom, and apply again if the agent comes back. **Remove** deletes them.
+
+**Offline hosts.** The page opens with your saved values even when a host cannot be reached. That agent's card says **Model list unavailable**, nothing is marked as missing, and the list loads by itself once the host answers again.
 
 ### Empty New Sessions
 
@@ -182,7 +217,9 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 **Offline agents.** When an agent's sessions could not be loaded, a banner above the list names it, for example **1 offline (Alpha)**; the sessions of the other agents stay usable. Click **Retry** to try again: the button shows a spinner and **Retrying…** and cannot be clicked again until the attempt is over. The banner disappears when every agent answers; otherwise the button returns to **Retry**. With the system setting for reduced motion switched on, the spinner is a still dot.
 
-**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as its logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Regenerate title, Fork, Archive, Delete).
+
+**Names.** Sessions are named automatically from your first message; see [Session Names](#session-names) below.
 
 **Status symbols.** The symbol in front of a title says what the session is doing. Its color belongs to the state, never to the agent; the agent keeps its own color on the second line. Hover a row to read the state in words.
 
@@ -213,6 +250,20 @@ When more than one applies, the one higher in the table is shown. While a sessio
 
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
 
+### Session Names
+
+Iris names each session for you. A few seconds after you send the first message, a model reads that message (and the names of any attached files) and writes a short title that says what the session is about, for example **Upgrade the app server to the latest release**. The title is in the language you wrote in.
+
+- **While the name is being written** the row and the chat header show **Naming…**, dimmed. Your message is not held up: naming runs beside the turn and is never part of the conversation.
+- **A first message that says very little**, such as a single word or a greeting, is named once more after the first reply, when there is more to go on.
+- **Your own name always wins.** Rename a session at any time, also while it is being named, and Iris never changes it again.
+- **A name is written once.** It does not change as the conversation goes on. To get a new one, right-click the session and choose **Regenerate title**; it is written from the conversation so far. If that fails, the old name stays.
+- **If no name can be written** (the gateway is unreachable, the request takes longer than about 20 seconds, or the gateway cannot name sessions), the session shows the start of your first message instead. Iris tries once more when the first reply is complete, and again after a lost connection returns. No error is shown.
+- **Older sessions without a name** are named one at a time as you scroll to them or open them, slowly, so starting Iris never triggers a burst of requests.
+- **The message count and the time of last activity** in the header and the sidebar now follow a running turn instead of waiting for it to end.
+
+Naming is done by the agent's Hermes gateway, with the providers that gateway is signed in to; Iris never contacts a model provider itself. Each name costs a small number of tokens: usually under 1,000 in and about 15 out, more for a very long first message. Choosing the model and switching naming off are under **Settings → New session defaults**. **Regenerate title** and the naming model need the `iris-gateway-bridge` plugin on the gateway; without it, Iris shows the name Hermes writes on its own.
+
 ## Chat Workspace & Slash Commands
 
 ### Reading a turn
@@ -222,10 +273,15 @@ Only what was written to be read sits in a bubble: your message on the right, th
 Each bubble is only as wide as its content, so a short message is a small bubble at its own edge. A bubble grows to at most about four fifths of the chat width; long messages from both sides therefore overlap in the middle, and the strip at the far edge stays free for the other side. Text inside your bubbles still reads left to right from the bubble's left edge, and attached pictures line up with the right edge. Replies with code, tables or pictures always take the full allowed width, and so does a reply while the agent is still working, so it does not change width as the text arrives (a short plain reply settles to its own size once the turn ends). When the chat area is very small, bubbles on both sides use the whole width. This works the same at every **Chat width** setting.
 
 - **One line per event.** A tool line shows a state mark (a spinner while it runs, `✓` when done, `✕` in red when it failed), the tool's name, a short summary of what it was called with, and how long it took. A tool call and its result are one line. Reasoning is in italics. If the agent writes some text, uses tools and writes again, you see bubble, gray lines, bubble, in that order.
-- **While the agent is working,** lines appear as they happen. The list grows to about 380 pixels (roughly four inches) and then becomes a rolling window that keeps the newest lines in view, with older ones fading out at its top. Scroll back inside the window to read earlier lines; it stops following until you scroll back to its end. One status line at the bottom says what the agent is doing right now and how long the turn has been going. Click it to hide or show the lines.
+- **While the agent is working,** lines appear as they happen, and the list follows the newest one. One status line at the bottom says what the agent is doing right now and how long the turn has been going. Click it to hide or show the lines.
+- **A long list scrolls in its own window.** The lines of one stretch of work grow to ten rows. From there the list keeps that height and scrolls by itself, so a turn with many tool calls does not push the conversation down the page. This is the same while the agent works, in a finished turn you have opened, after a reload, and with **Activity detail** set to Expanded. The height is counted in rows of text, so it follows the chat text size (`Ctrl` + mouse wheel). A list of ten lines or fewer looks as before: no scroll bar and no empty space.
+  - *Following:* while the agent works, the window stays on the newest line. Scroll up inside it to read earlier lines and it stops following; scroll back to its end and it follows again. A finished turn opens at its first line.
+  - *What is out of view:* lines fade out at the top edge when there are more above, and at the bottom edge when there are more below. A thin scroll bar appears beside the list while the pointer is over it.
+  - *Mouse wheel:* over the list, the wheel scrolls the list. Once the list is at its top or bottom, the wheel carries on scrolling the chat, so the pointer never gets stuck on a list.
+  - *Keyboard:* `Tab` to the list, then the arrow keys, `Page Up` and `Page Down` scroll it.
 - **When the turn ends,** the lines fold into one summary line, for example **Worked for 2m 13s · 5 tool calls**. A stopped turn reads **Stopped after …**, a failed one **Failed after …**. Click the summary line to list the lines again, and click it once more to fold them.
-- **Errors stay visible.** A failed tool call, or the reason a turn failed, stays on screen in red under the summary line even when everything else is folded.
-- **Details on demand.** Click a tool line to see its arguments and its result underneath, in plain monospace text with its own scroll bar; click again to close. Long reasoning opens the same way.
+- **Errors stay visible.** A failed tool call, or the reason a turn failed, stays on screen in red under the summary line even when everything else is folded. In an open list that scrolls, a failed line that is out of view is counted at that edge in red (**↑ 1 error above**, **↓ 2 errors below**); click the count to scroll to it.
+- **Details on demand.** Click a tool line to see its arguments and its result underneath, in plain monospace text; click again to close. Long reasoning opens the same way. Inside a list the details are part of the list and scroll with it, so there is never a second scroll bar inside the window; a long result is read by scrolling the list. While the agent works, opening details stops the list from following until you scroll back to its end. Details of a failed line shown under a folded summary keep their own scroll bar.
 - **Anything that needs your answer is a card,** never a gray line: an approval request appears as the amber card above the message box.
 - **The same after a reload.** A turn looks the same while it streams, after it has finished, after **Refresh**, and after restarting Iris. Durations of a reloaded turn come from the times the gateway stored, so they can differ from the live figure by a second or so. While a tool is running Iris shows the gateway's short preview of it; the full arguments and result are available once the turn has been stored.
 - **Your choice wins.** Open or fold a summary line and it stays that way. **Settings → Appearance → Activity detail** sets what happens when you have not chosen: Compact, Expanded or Hidden.
@@ -253,18 +309,19 @@ When an agent includes media in a reply — using Hermes `MEDIA:<path>` tags, Ma
   - **Search:** Type in the search box to see matching models across all providers, with their providers expanded automatically. A search matches the readable name (`fable 5.2`), the model's technical id (`claude-fable-5-2`) and the lab (`anthropic`). Clear the search to return to the collapsed list.
   - **Favorites:** Click the star next to any model to pin it to the **Favorites** section at the top of the picker; click the star again to remove it. Favorites are saved with your UI preferences and survive restarts. A favorite your gateway no longer offers stays listed as **unavailable** until you unstar it.
   - **Keyboard:** The search box is focused when the picker opens; `Tab` or the `↑`/`↓` arrow keys move through providers, models and stars, and `Enter` activates the focused item.
-- **One model picker everywhere:** Every place where you choose a model uses this same picker: the composer bar and **Default model** in **Settings → New session defaults**. Each is a button showing the current choice; clicking it opens the picker next to the button, above or below depending on where there is room.
+- **One model picker everywhere:** Every place where you choose a model uses this same picker: the composer bar, and the default and fallback models in **Settings → Agents**. Each is a button showing the current choice; clicking it opens the picker next to the button, above or below depending on where there is room.
   - **Same list, same favorites:** Providers are collapsed, search expands matches, unconnected providers come last, and the **Favorites** section is one shared list. A model you star in one picker is starred in all of them.
   - **Whose models:** The picker lists the models of the agent it is about, named under its title. In a new session that is the agent chosen beside the composer, and the list follows when you choose another agent. Use **↻** to reload it.
-  - **No specific model:** Where a model is optional, the first row says so (**Agent default** in the composer of a new session, **The agent's own default** in Settings). Pick it to go back to no specific model.
+  - **No specific model:** Where a model is optional, the first row says so (**Agent default** in the composer of a new session, **Each agent's own default** or the inherited value in **Settings → Agents**). Pick it to go back to no specific model.
   - **Loading and errors:** While the list is loading the picker says so. If the gateway cannot be reached it shows the reason and a **Try again** button; favorites and the first row stay usable.
   - **Esc:** Closes the picker only. A Settings page underneath stays open, and focus returns to the button (to the composer, for the composer's picker).
   - **Reasoning effort** is offered only in the composer picker, because it applies to a running session. There is no "default" level: Iris always tells the gateway which level to use, **Med** unless you picked another.
-- **How models are named:** Everywhere Iris shows a model (the sidebar, the composer bar, the model picker, Settings and Crons) you see the logo of the lab that made it followed by a readable name, for example the Anthropic logo and **Fable 5.2** instead of `claude-fable-5-2`.
+- **How models are named:** Everywhere Iris shows a model (the sidebar, the composer bar, the model picker, Settings and Crons) you see its logo in full colour followed by a readable name, for example the Claude logo and **Fable 5.2** instead of `claude-fable-5-2`.
+  - **Which logo:** the product's own where it has one (Claude for Claude models, Google Antigravity for Gemini models, Grok for Grok models), otherwise the logo of the lab that made it. A model keeps its own logo when you reach it through a router or a cloud provider. Logos that are officially black, such as OpenAI's and Grok's, are shown in white on the dark theme.
   - **The technical id is one hover away:** rest the pointer on a model name to see its exact id, and the provider it comes through where that is known. Iris still uses that id for everything it sends to your gateway; only what you read has changed.
   - **What the name keeps and drops:** routing prefixes (`anthropic/`, `openrouter/...`, cloud region prefixes) and date stamps are dropped. Versions are written with a dot (`5-2` becomes **5.2**). Variants stay as words: **Mini**, **Pro**, **Flash**, **Preview**, **Thinking**, and **1M** for a one-million-token context variant.
   - **Two models never share a name in one list:** when they would (a dated and an undated build, or the same model through two providers), the smaller detail that tells them apart is added in lighter text: the date, or the provider.
-  - **Provider rows** in the model picker and in **Settings → Models & providers** carry a logo as well: the lab's for a provider that serves one lab, the service's own for a reseller.
+  - **Provider rows** in the model picker and in **Settings → Models & providers** carry a logo as well: the same one as its models for a provider that serves one lab, the service's own for a reseller. The logo of a provider that is not connected is grey.
   - **Unknown makers:** a model whose lab Iris does not recognize gets a neutral stack icon and a tidied-up version of its id. Iris never guesses a logo.
   - **Screen readers** hear the lab's name before the model name; the lab's name is not shown as text.
 - **Attachments:** Click the **+** button in the composer bar, paste (`Ctrl+V`), or drop files on the chat. See [Attachments](#attachments) below.

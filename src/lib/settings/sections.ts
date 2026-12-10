@@ -2,6 +2,7 @@ import type { Component } from 'svelte';
 import AboutSection from './sections/AboutSection.svelte';
 import AccountsSection from './sections/AccountsSection.svelte';
 import AgentsProjectsSection from './sections/AgentsProjectsSection.svelte';
+import AgentsSection from './sections/AgentsSection.svelte';
 import AppearanceSection from './sections/AppearanceSection.svelte';
 import HostsGatewaysSection from './sections/HostsGatewaysSection.svelte';
 import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte';
@@ -30,7 +31,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'appearance',
     label: 'Appearance',
-    summary: 'Chat width, text sizes, activity detail, session list density and the status bar.',
+    summary: 'Chat width, text sizes, activity detail, session list density, menu transparency and the status bar.',
     component: AppearanceSection,
   },
   {
@@ -52,9 +53,16 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     component: AgentsProjectsSection,
   },
   {
+    // `agents` is the id of "Agents & projects" (the roster); this one holds per-agent settings.
+    id: 'agent-settings',
+    label: 'Agents',
+    summary: 'The default model and the fallback models, for all agents and for each agent.',
+    component: AgentsSection,
+  },
+  {
     id: 'new-session',
     label: 'New session defaults',
-    summary: 'What a new session starts with, and your favorite models.',
+    summary: 'The host, agent and project a new session starts with, and your favorite models.',
     component: NewSessionDefaultsSection,
   },
   {

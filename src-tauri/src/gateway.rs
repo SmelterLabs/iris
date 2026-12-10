@@ -125,6 +125,18 @@ pub struct NormalizedSession {
     pub updated_at: i64,
     pub message_count: u64,
     pub source: Option<String>,
+    /// Where `title` comes from: `gateway` (the session has a title of its own), `preview`
+    /// (cut from the first message because it has none) or `none` (nothing to show).
+    #[serde(default = "default_title_origin")]
+    pub title_origin: String,
+    /// Who named the session on the gateway (`derived`, `llm` or `user`), when the gateway
+    /// says so (the bridge plugin adds it); `None` otherwise.
+    #[serde(default)]
+    pub title_source: Option<String>,
+}
+
+fn default_title_origin() -> String {
+    "gateway".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +297,8 @@ struct RawSession {
     git_branch: Option<String>,
     git_repo_root: Option<String>,
     billing_provider: Option<String>,
+    #[serde(default)]
+    title_source: Option<String>,
     parent_session_id: Option<String>,
 }
 
@@ -1743,17 +1757,32 @@ fn normalize_session(
     let project_inferred = derived.inferred || cwd_from_fallback;
 
     let preview = raw.preview.unwrap_or_default().trim().to_string();
-    let title = raw
+    let gateway_title = raw
         .title
         .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| {
-            if !preview.is_empty() {
-                truncate_chars(&preview, 64)
-            } else {
-                "Untitled session".to_string()
-            }
-        });
+        .filter(|t| !t.is_empty());
+    let title_origin = if gateway_title.is_some() {
+        "gateway"
+    } else if !preview.is_empty() {
+        "preview"
+    } else {
+        "none"
+    };
+    // Only a session that really has a title has a provenance worth reporting.
+    let title_source = gateway_title.as_ref().and_then(|_| {
+        raw.title_source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| matches!(*s, "derived" | "llm" | "user"))
+            .map(ToString::to_string)
+    });
+    let title = gateway_title.unwrap_or_else(|| {
+        if !preview.is_empty() {
+            truncate_chars(&preview, 64)
+        } else {
+            "Untitled session".to_string()
+        }
+    });
 
     let created_at = raw.started_at.unwrap_or(0.0) as i64;
     let updated_at = raw
@@ -1790,6 +1819,8 @@ fn normalize_session(
         updated_at,
         message_count: raw.message_count,
         source: raw.source,
+        title_origin: title_origin.to_string(),
+        title_source,
     }
 }
 
@@ -2079,6 +2110,7 @@ mod tests {
             }],
             ui: Default::default(),
             account_switcher: None,
+            agent_settings: Default::default(),
         }
     }
 
@@ -2117,6 +2149,9 @@ mod tests {
 
         let worker_sess = all.sessions.iter().find(|s| s.id == "sess-2").unwrap();
         assert_eq!(worker_sess.title, "Worker preview text");
+        // No title of its own: the text shown is cut from the first message.
+        assert_eq!(worker_sess.title_origin, "preview");
+        assert_eq!(worker_sess.title_source, None);
         assert_eq!(worker_sess.project_name, "worker-proj");
         assert!(worker_sess.project_inferred);
         assert_eq!(worker_sess.cwd, None);

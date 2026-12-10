@@ -8,7 +8,6 @@ import {
   parseNewSessionDefaults,
   removeFavoriteAt,
   resolveDefaultAgent,
-  resolveDefaultModel,
   resolveNewSessionPrefill,
   withDefaultHost,
 } from './sessionDefaults';
@@ -64,7 +63,7 @@ describe('parseNewSessionDefaults', () => {
     );
   });
 
-  it('keeps well-formed values', () => {
+  it('keeps well-formed values and leaves out the model, which moved to the Agents settings', () => {
     expect(
       parseNewSessionDefaults({
         hostId: 'host-local',
@@ -76,8 +75,21 @@ describe('parseNewSessionDefaults', () => {
       hostId: 'host-local',
       agentId: 'agent-alpha',
       projectId: 'demo-app',
-      model: { provider: 'provider-alpha', model: 'alpha-large' },
+      autoName: true,
+      namingModel: null,
     });
+  });
+
+  it('reads the naming settings, with auto-naming on unless switched off', () => {
+    expect(parseNewSessionDefaults({}).autoName).toBe(true);
+    expect(parseNewSessionDefaults({ autoName: 'no' }).autoName).toBe(true);
+    const off = parseNewSessionDefaults({
+      autoName: false,
+      namingModel: { provider: 'provider-alpha', model: 'alpha-mini', extra: 1 },
+    });
+    expect(off.autoName).toBe(false);
+    expect(off.namingModel).toEqual({ provider: 'provider-alpha', model: 'alpha-mini' });
+    expect(parseNewSessionDefaults({ namingModel: { provider: 'p' } }).namingModel).toBeNull();
   });
 });
 
@@ -198,16 +210,7 @@ describe('resolveNewSessionPrefill', () => {
   });
 });
 
-describe('default model', () => {
-  it('is pre-selected only when the gateway offers it', () => {
-    const offered = { provider: 'provider-alpha', model: 'alpha-small' };
-    expect(resolveDefaultModel(defaults({ model: offered }), options)).toEqual(offered);
-    expect(resolveDefaultModel(defaults({ model: { provider: 'provider-alpha', model: 'retired' } }), options)).toBeNull();
-    expect(resolveDefaultModel(defaults({ model: { provider: 'provider-gone', model: 'alpha-small' } }), options)).toBeNull();
-    expect(resolveDefaultModel(defaults({ model: offered }), null)).toBeNull();
-    expect(resolveDefaultModel(EMPTY_NEW_SESSION_DEFAULTS, options)).toBeNull();
-  });
-
+describe('model select value', () => {
   it('round-trips through a select value, including model ids that contain colons', () => {
     const model = { provider: 'provider-alpha', model: 'family::variant:latest' };
     expect(parseModelSelectValue(modelSelectValue(model))).toEqual(model);
@@ -218,33 +221,17 @@ describe('default model', () => {
 
 describe('describeNewSessionDefaults', () => {
   it('reports unset, present and missing values', () => {
-    expect(describeNewSessionDefaults(EMPTY_NEW_SESSION_DEFAULTS, roster, options)).toEqual({
+    expect(describeNewSessionDefaults(EMPTY_NEW_SESSION_DEFAULTS, roster)).toEqual({
       host: 'unset',
       agent: 'unset',
       project: 'unset',
-      model: 'unset',
     });
     expect(
       describeNewSessionDefaults(
-        defaults({
-          hostId: 'host-local',
-          agentId: 'agent-removed',
-          projectId: 'docs-site',
-          model: { provider: 'provider-alpha', model: 'retired' },
-        }),
+        defaults({ hostId: 'host-local', agentId: 'agent-removed', projectId: 'docs-site' }),
         roster,
-        options,
       ),
-    ).toEqual({ host: 'ok', agent: 'missing', project: 'ok', model: 'missing' });
-  });
-
-  it('does not call a model missing while the gateway cannot be asked', () => {
-    const status = describeNewSessionDefaults(
-      defaults({ model: { provider: 'provider-alpha', model: 'alpha-large' } }),
-      roster,
-      null,
-    );
-    expect(status.model).toBe('unknown');
+    ).toEqual({ host: 'ok', agent: 'missing', project: 'ok' });
   });
 });
 

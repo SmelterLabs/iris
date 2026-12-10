@@ -2,16 +2,16 @@
  * New-session defaults: what a new session starts with.
  *
  * Plain TypeScript with no Svelte or DOM dependency. Every default is optional, and one
- * that names a host, agent, project or model that no longer exists is ignored when a
- * session is started (the session starts as if it were unset) and reported as `missing`
- * so Settings can say so.
+ * that names a host, agent or project that no longer exists is ignored when a session is
+ * started (the session starts as if it were unset) and reported as `missing` so Settings
+ * can say so.
+ *
+ * The model a new session starts on is not decided here: see `agentModels.ts`.
  */
-import { providerModels } from './modelPicker';
 import type {
   AgentConfig,
   FavoriteModel,
   HostConfig,
-  ModelOptionsResponse,
   NewSessionDefaults,
   ProjectConfig,
 } from './types';
@@ -20,7 +20,8 @@ export const EMPTY_NEW_SESSION_DEFAULTS: NewSessionDefaults = {
   hostId: null,
   agentId: null,
   projectId: null,
-  model: null,
+  autoName: true,
+  namingModel: null,
 };
 
 function cleanId(value: unknown): string | null {
@@ -31,17 +32,19 @@ function cleanId(value: unknown): string | null {
 export function parseNewSessionDefaults(raw: unknown): NewSessionDefaults {
   if (!raw || typeof raw !== 'object') return { ...EMPTY_NEW_SESSION_DEFAULTS };
   const src = raw as Record<string, unknown>;
-  let model: FavoriteModel | null = null;
-  if (src.model && typeof src.model === 'object') {
-    const provider = cleanId((src.model as Record<string, unknown>).provider);
-    const id = cleanId((src.model as Record<string, unknown>).model);
-    if (provider && id) model = { provider, model: id };
-  }
+  const readModel = (value: unknown): FavoriteModel | null => {
+    if (!value || typeof value !== 'object') return null;
+    const provider = cleanId((value as Record<string, unknown>).provider);
+    const id = cleanId((value as Record<string, unknown>).model);
+    return provider && id ? { provider, model: id } : null;
+  };
   return {
     hostId: cleanId(src.hostId),
     agentId: cleanId(src.agentId),
     projectId: cleanId(src.projectId),
-    model,
+    // On unless switched off: a config file written before the setting existed has no key.
+    autoName: src.autoName !== false,
+    namingModel: readModel(src.namingModel),
   };
 }
 
@@ -75,27 +78,6 @@ export function resolveDefaultProject(
 ): ProjectConfig | null {
   if (!defaults.projectId) return null;
   return projects.find((p) => p.id === defaults.projectId) ?? null;
-}
-
-/** True when the gateway's current answer lists this provider and model. */
-export function isModelOffered(
-  options: ModelOptionsResponse | null,
-  model: FavoriteModel,
-): boolean {
-  const provider = options?.providers.find((p) => p.slug === model.provider);
-  return provider ? providerModels(provider).includes(model.model) : false;
-}
-
-/**
- * The default model to pre-select for an agent whose model options have loaded, or null
- * when there is no default or that gateway does not offer it.
- */
-export function resolveDefaultModel(
-  defaults: NewSessionDefaults,
-  options: ModelOptionsResponse | null,
-): FavoriteModel | null {
-  if (!defaults.model || !options) return null;
-  return isModelOffered(options, defaults.model) ? defaults.model : null;
 }
 
 export interface NewSessionPrefillInput {
@@ -156,20 +138,17 @@ export function resolveNewSessionPrefill(input: NewSessionPrefillInput): NewSess
   return { agentId, projectPath: null, projectExplicit: false };
 }
 
-/** `unknown` is only used for the model while the gateway's offer could not be read. */
-export type DefaultState = 'unset' | 'ok' | 'missing' | 'unknown';
+export type DefaultState = 'unset' | 'ok' | 'missing';
 
 export interface NewSessionDefaultsStatus {
   host: DefaultState;
   agent: DefaultState;
   project: DefaultState;
-  model: DefaultState;
 }
 
 export function describeNewSessionDefaults(
   defaults: NewSessionDefaults,
   roster: Roster,
-  modelOptions: ModelOptionsResponse | null,
 ): NewSessionDefaultsStatus {
   const state = (id: string | null, found: boolean): DefaultState =>
     !id ? 'unset' : found ? 'ok' : 'missing';
@@ -177,13 +156,6 @@ export function describeNewSessionDefaults(
     host: state(defaults.hostId, roster.hosts.some((h) => h.id === defaults.hostId)),
     agent: state(defaults.agentId, roster.agents.some((a) => a.id === defaults.agentId)),
     project: state(defaults.projectId, roster.projects.some((p) => p.id === defaults.projectId)),
-    model: !defaults.model
-      ? 'unset'
-      : !modelOptions
-        ? 'unknown'
-        : isModelOffered(modelOptions, defaults.model)
-          ? 'ok'
-          : 'missing',
   };
 }
 

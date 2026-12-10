@@ -6,6 +6,8 @@ export type SessionDensity = 'compact' | 'comfortable';
 export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
 /** How much agent activity the chat transcript lists (see `transcript.ts`). */
 export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
+/** How see-through menus, popovers and dialogs are (see `menuGlass.ts`). */
+export type MenuTransparency = 'glass' | 'more-solid' | 'solid';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
 /** What a working session is doing right now (see `sessionStatus.ts`). */
 export type SessionActivity = 'queued' | 'thinking' | 'tool' | 'writing';
@@ -67,6 +69,8 @@ export interface UiPreferences {
   sidebarTextSize?: number;
   /** Whether the bottom status bar is shown; missing means shown. */
   statusBarVisible?: boolean;
+  /** How see-through menus and dialogs are; missing means `glass` (see `menuGlass.ts`). */
+  menuTransparency?: MenuTransparency;
   /**
    * What a new session starts with. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
@@ -80,8 +84,37 @@ export interface NewSessionDefaults {
   agentId: string | null;
   /** `projects[].id`; null means automatic (see `resolveNewSessionPrefill`). */
   projectId: string | null;
-  /** null means the agent's own default model. */
-  model: FavoriteModel | null;
+  /** Name a new session from its first message. Missing in older config files, which means on. */
+  autoName: boolean;
+  /** The model that writes session names; null means automatic (see `sessionTitles.ts`). */
+  namingModel: FavoriteModel | null;
+}
+
+/** Model settings that apply to every agent unless the agent overrides them. */
+export interface GlobalAgentSettings {
+  /** null means each agent's own default model. */
+  defaultModel: FavoriteModel | null;
+  /** Tried in this order when the current model is unavailable; empty means no fallback. */
+  fallbackModels: FavoriteModel[];
+}
+
+/** One agent's own settings, keyed by host id plus agent id. */
+export interface AgentOverride {
+  hostId: string;
+  agentId: string;
+  /** null means the global default model is used. */
+  defaultModel: FavoriteModel | null;
+  /**
+   * null means the global chain is used. An empty list means this agent has no fallback.
+   * A list replaces the global chain; the two are never merged.
+   */
+  fallbackModels: FavoriteModel[] | null;
+}
+
+/** Settings → Agents (see `agentModels.ts`). Stored as `agentSettings` in the config file. */
+export interface AgentSettings {
+  global: GlobalAgentSettings;
+  agents: AgentOverride[];
 }
 
 export interface AccountSwitcherConfig {
@@ -98,6 +131,8 @@ export interface IrisConfig {
   projects: ProjectConfig[];
   ui: UiPreferences;
   accountSwitcher?: AccountSwitcherConfig | null;
+  /** Missing in config files written before the setting existed. */
+  agentSettings?: AgentSettings | null;
 }
 
 export interface AppBootstrap {
@@ -155,7 +190,20 @@ export interface SessionSummary {
   updatedAt: number;
   messageCount: number;
   source?: string | null;
+  /**
+   * Where `title` comes from: `gateway` (the session has a title of its own), `preview` (cut
+   * from its first message) or `none`. Missing means `gateway`.
+   */
+  titleOrigin?: 'gateway' | 'preview' | 'none';
+  /** Who named the session on the gateway, when the gateway says (bridge plugin). */
+  titleSource?: 'derived' | 'llm' | 'user' | null;
   // The fields below are set by Iris itself and never come from a gateway.
+  /** A name is being written: the row shows a placeholder instead of `title`. */
+  titlePending?: boolean;
+  /** `title` is a stand-in that a model title may still replace. */
+  titleProvisional?: boolean;
+  /** The session has messages but no name yet; naming it is asked for once it is on screen. */
+  titleWanted?: boolean;
   /** Sub-state of a `running` session, from the run Iris is streaming. */
   activity?: SessionActivity;
   /** Name of the tool in use while `activity` is `tool`, when known. */
@@ -200,12 +248,130 @@ export interface LocalSessionState {
   orphanedSessions: SessionRef[];
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   leftoverCleanupAgents: string[];
+  /** Sessions whose name is not final yet (see `sessionTitles.ts`), by session key. */
+  titleRecords?: TitleRecords;
   /**
    * Reasoning effort chosen per gateway session, keyed by `<agentId>:<sessionId>`. Only
    * levels other than the default are listed.
    */
   sessionEfforts: Record<string, string>;
 }
+
+/** The fallback chain a gateway profile uses now (optional `iris-gateway-bridge` route). */
+export interface GatewayFallbackChain {
+  /** False when the gateway does not have the bridge plugin's chain route. */
+  bridgeAvailable: boolean;
+  /** False when the chain can be read but not stored. */
+  writable: boolean;
+  chain: FavoriteModel[];
+}
+
+/** One switch from a model that could not answer to the next model of the chain. */
+export interface ModelSwitchEvent {
+  seq: number;
+  /** Epoch seconds on the gateway's clock. */
+  at: number;
+  from: FavoriteModel;
+  to: FavoriteModel;
+  reason: string | null;
+}
+
+export interface SessionModelEvents {
+  bridgeAvailable: boolean;
+  gatewayNow: number | null;
+  events: ModelSwitchEvent[];
+}
+
+/** A model named in a chat notice; the provider is unknown when only the id was reported. */
+export interface NoticeModel {
+  model: string;
+  provider: string | null;
+}
+
+/**
+ * A quiet line in the chat saying that a turn did not run on the model it started on.
+ * Kept in memory only.
+ */
+export interface ModelNotice {
+  runId: string;
+  /** The transcript turn the line belongs to once the run's turn comes from stored messages. */
+  turnId: string | null;
+  /** `switched`: the last model of `tried` answered. `exhausted`: none of them did. */
+  kind: 'switched' | 'exhausted';
+  /** Every model that was tried, in order. */
+  tried: NoticeModel[];
+  /** Why the first model could not answer, when the gateway said. */
+  reason: string | null;
+}
+
+/** What a gateway can do about session names (`GET /api/iris/titles`). */
+export interface TitleCapabilities {
+  /** False when the gateway does not have the bridge plugin's title routes. */
+  bridgeAvailable: boolean;
+  /** The gateway can run a title request. */
+  available: boolean;
+  /** Hermes names sessions itself; null when the gateway could not tell. */
+  nativeEnabled: boolean | null;
+  /** Hermes's own naming uses a model, not only a cut of the first message. */
+  nativeModel: boolean | null;
+}
+
+export interface TitleMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface TitleRequest {
+  messages: TitleMessage[];
+  /** File names of attachments sent with the first message. */
+  attachments?: string[];
+  provider?: string | null;
+  model?: string | null;
+  /** The current title, when the user asked for a different one. */
+  avoid?: string | null;
+}
+
+export interface TitleResult {
+  outcome: 'ok' | 'no_title' | 'no_bridge' | 'unreachable' | 'failed';
+  title: string | null;
+  reason: string | null;
+  model: string | null;
+  provider: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+/**
+ * Iris's own note about a session whose name is not final. A session without a record is
+ * settled: whatever title its gateway holds stays.
+ */
+export interface TitleRecord {
+  /** `first`: named from its first message. `backfill`: an older session. `regenerate`: asked for by the user. */
+  kind: 'first' | 'backfill' | 'regenerate';
+  /**
+   * `pending`: a name is being written. `provisional`: `title` is a stand-in cut from the
+   * first message. `named`: a model named it from a thin first message, and it is named once
+   * more after the first reply.
+   */
+  phase: 'pending' | 'provisional' | 'named';
+  /** The stand-in shown while `provisional`. */
+  title: string | null;
+  /** The title Iris last stored on the gateway for this session, if any. */
+  written: string | null;
+  /** The first message, shortened; what a later attempt names the session from. */
+  prompt: string;
+  attachments: string[];
+  /** The first message says too little to name the session well. */
+  thin: boolean;
+  /** The one retry at the end of the first turn has been used. */
+  retried: boolean;
+  /** The gateway could not be reached; try again when it answers. */
+  retryWhenOnline: boolean;
+  /** Milliseconds. */
+  startedAt: number;
+}
+
+export type TitleRecords = Record<string, TitleRecord>;
 
 /** The last activity of a session that was seen on this installation (see `unread.ts`). */
 export interface SeenMarker {
@@ -550,6 +716,9 @@ export interface ActiveRunState {
   usage: RunUsage | null;
   servedModel: string | null;
   servedProvider: string | null;
+  /** The model Iris asked for, as the gateway echoes it back; null when none was sent. */
+  requestedModel?: string | null;
+  requestedProvider?: string | null;
   error: string | null;
   lastSeq: number | null;
   reconnectAttempts: number;

@@ -94,6 +94,7 @@
     ChatAttachment,
     FavoriteModel,
     HostCapabilities,
+    ModelNotice,
     HostConfig,
     ModelOptionsResponse,
     ProjectConfig,
@@ -103,6 +104,7 @@
     SkillInfo,
   } from '../types';
   import ActivityStream from './ActivityStream.svelte';
+  import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
   import AttachMenu from './AttachMenu.svelte';
   import AttachmentChips from './AttachmentChips.svelte';
@@ -113,8 +115,10 @@
   import ScreenshotPicker from './ScreenshotPicker.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
+  import ModelNoticeLine from './ModelNoticeLine.svelte';
   import ModelPicker from './ModelPicker.svelte';
   import ReplyMarkdown from './ReplyMarkdown.svelte';
+  import { noticesForTurn } from '../modelNotices';
   import SessionAgentControl from './SessionAgentControl.svelte';
   import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
@@ -125,6 +129,10 @@
     activeRun: ActiveRunState | null;
     historyVersion: number;
     lastUsage: RunUsage | null;
+    /** Turns of this session that ran on another model than they started on. */
+    modelNotices?: readonly ModelNotice[];
+    /** A run's live turn was replaced by its stored turn; the notice moves with it. */
+    onNoticeAnchored?: (runId: string, turnId: string) => void;
     /** How much agent activity the transcript lists (Settings, Appearance). */
     activityDetail?: ActivityDetailMode;
     draft: string;
@@ -188,6 +196,8 @@
     activeRun,
     historyVersion,
     lastUsage,
+    modelNotices = [],
+    onNoticeAnchored,
     activityDetail = 'compact',
     draft,
     attachments,
@@ -815,14 +825,21 @@
     lastSessionKey = key;
   });
 
+  // The history depends on which session is shown, not on the summary object: that object is
+  // replaced on every stream event of a running turn (status, counts, title), and reading it
+  // directly here would fetch the whole history again each time.
+  const historyAgentId = $derived(session.agentId);
+  const historySessionId = $derived(session.id);
+  const historyLocalOnly = $derived(Boolean(session.localOnly));
+
   // Load persisted messages whenever session or historyVersion changes
   $effect(() => {
-    const aid = session.agentId;
-    const sid = session.id;
+    const aid = historyAgentId;
+    const sid = historySessionId;
     const _ver = historyVersion;
     const _manual = manualRefreshTick;
     // A new session that has not been created on the gateway yet has no history to load.
-    if (session.localOnly) {
+    if (historyLocalOnly) {
       messages = [];
       loadingHistory = false;
       historyError = null;
@@ -935,20 +952,23 @@
 
   // Once a run has ended and its turn comes from stored messages, the user's fold choices
   // for the live turn move over to the stored turn, so nothing folds or unfolds by itself.
-  let lastLive: { turnId: string; context: LiveMatchContext } | null = null;
+  let lastLive: { runId: string; turnId: string; context: LiveMatchContext } | null = null;
   $effect(() => {
     const context = liveContext;
     const stored = historyTurns;
     if (activeRun && context) {
-      lastLive = { turnId: liveTurnId(activeRun.runId), context };
+      lastLive = { runId: activeRun.runId, turnId: liveTurnId(activeRun.runId), context };
       return;
     }
     if (!lastLive) return;
     const index = findLiveTurnInHistory(stored, lastLive.context);
     if (index === -1) return;
     const from = lastLive.turnId;
+    const runId = lastLive.runId;
     lastLive = null;
     foldChoices = carryFoldChoices(untrack(() => foldChoices), from, stored[index].id);
+    const storedTurnId = stored[index].id;
+    untrack(() => onNoticeAnchored?.(runId, storedTurnId));
   });
 
   /** Whether a block is the place for the running turn's status line. */
@@ -1004,8 +1024,11 @@
 
   function handleTranscriptScroll() {
     if (!transcriptEl) return;
-    const gap = transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight;
-    pinnedToBottom = gap < 96;
+    pinnedToBottom = isNearScrollEnd(
+      transcriptEl.scrollHeight,
+      transcriptEl.scrollTop,
+      transcriptEl.clientHeight,
+    );
   }
 
   async function handleTranscriptClick(e: MouseEvent) {
@@ -1316,7 +1339,15 @@
   <div class="iris-chat-header flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2">
     <div class="min-w-0 flex-1">
       <div class="flex items-center gap-2">
-        <h1 class="truncate text-sm font-semibold iris-ink">{session.title}</h1>
+        {#if session.titlePending}
+          <!-- The name is being written: a quiet placeholder, never a truncated prompt. -->
+          <h1 class="iris-title-naming truncate text-sm italic iris-dim" data-title-state="naming">
+            <span class="sr-only">Naming this session</span>
+            <span aria-hidden="true">{session.title}</span>
+          </h1>
+        {:else}
+          <h1 class="truncate text-sm font-semibold iris-ink">{session.title}</h1>
+        {/if}
         {#if session.pinned}
           <span class="text-xs" style="color: var(--warn);" title="Pinned">★</span>
         {/if}
@@ -1594,6 +1625,10 @@
                 onToggleItem={toggleItem}
               />
             {/if}
+
+            {#each noticesForTurn(modelNotices, turn.id, liveTurnId) as notice (notice.runId)}
+              <ModelNoticeLine {notice} />
+            {/each}
 
             {#if activeRun && turn === liveTurn}
               {#if activeRun.pendingSteer}

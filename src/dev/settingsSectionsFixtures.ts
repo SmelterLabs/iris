@@ -1,5 +1,6 @@
 import type {
   AgentConfig,
+  AgentSettings,
   FavoriteModel,
   HostConfig,
   ModelOptionsResponse,
@@ -38,7 +39,37 @@ export const CHECK_MISSING_DEFAULTS: NewSessionDefaults = {
   hostId: 'host-removed',
   agentId: 'agent-removed',
   projectId: 'project-removed',
-  model: { provider: 'provider-alpha', model: 'alpha-retired' },
+  autoName: true,
+  namingModel: null,
+};
+
+/**
+ * Saved model settings: a global default and chain, one agent with its own values, and
+ * settings left behind by an agent that is no longer configured.
+ */
+export const CHECK_AGENT_SETTINGS: AgentSettings = {
+  global: {
+    defaultModel: { provider: 'provider-alpha', model: 'alpha-large' },
+    fallbackModels: [
+      { provider: 'provider-beta', model: 'beta-one' },
+      { provider: 'provider-alpha', model: 'alpha-small' },
+      { provider: 'provider-alpha', model: 'alpha-retired' },
+    ],
+  },
+  agents: [
+    {
+      hostId: 'host-remote',
+      agentId: 'agent-beta',
+      defaultModel: { provider: 'provider-beta', model: 'beta-two' },
+      fallbackModels: [{ provider: 'provider-beta', model: 'beta-one' }],
+    },
+    {
+      hostId: 'host-remote',
+      agentId: 'agent-removed',
+      defaultModel: { provider: 'provider-beta', model: 'beta-one' },
+      fallbackModels: [],
+    },
+  ],
 };
 
 /** What each agent's gateway offers; `agent-gamma` is offline and has no entry. */

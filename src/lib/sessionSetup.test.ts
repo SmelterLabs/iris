@@ -5,6 +5,12 @@ import {
   sessionKeyOf,
   type PendingSession,
 } from './pendingSessions';
+import {
+  EMPTY_AGENT_SETTINGS,
+  resolveSessionStartModel,
+  setAgentDefaultModel,
+  setGlobalDefaultModel,
+} from './agentModels';
 import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from './sessionDefaults';
 import {
   NO_FOLDER_LABEL,
@@ -21,6 +27,8 @@ import {
 } from './sessionSetup';
 import type {
   AgentConfig,
+  AgentSettings,
+  FavoriteModel,
   HostConfig,
   ModelOptionsResponse,
   NewSessionDefaults,
@@ -43,6 +51,25 @@ const projects: ProjectConfig[] = [
   { id: 'docs-site', name: 'Docs Site', path: '/workspace/docs-site' },
 ];
 const roster = { hosts, agents, projects };
+
+/** What the Agents settings give a pending session's agent, applied the way `App.svelte` does. */
+function applySettings(
+  pending: PendingSession,
+  settings: AgentSettings,
+  options: ModelOptionsResponse | null,
+): PendingSession {
+  const agent = agents.find((a) => a.id === pending.agentId)!;
+  return withDefaultModel(pending, resolveSessionStartModel(settings, agent, options));
+}
+
+/** The same with one default model saved for all agents (`null`: none). */
+function applyDefault(
+  pending: PendingSession,
+  saved: FavoriteModel | null,
+  options: ModelOptionsResponse | null,
+): PendingSession {
+  return applySettings(pending, setGlobalDefaultModel(EMPTY_AGENT_SETTINGS, saved), options);
+}
 const identity = { id: 'pending-test', createdAt: 1_700_000_000 };
 
 const alphaOptions: ModelOptionsResponse = {
@@ -229,7 +256,7 @@ describe('changing the agent before the first message', () => {
 
   it('withdraws a model applied from the saved default and keeps one picked by hand', () => {
     const start = open(null)!;
-    const auto = withDefaultModel(start, { provider: 'provider-alpha', model: 'alpha-small' }, alphaOptions);
+    const auto = applyDefault(start, { provider: 'provider-alpha', model: 'alpha-small' }, alphaOptions);
     expect(auto.request).toMatchObject({ provider: 'provider-alpha', model: 'alpha-small' });
     const moved = withPendingAgent(auto, agents[1]);
     expect(moved.request.model).toBeUndefined();
@@ -260,27 +287,38 @@ describe('the saved default model', () => {
   const saved = { provider: 'provider-alpha', model: 'alpha-small' };
 
   it('waits for the agent\'s model list and applies only what that gateway offers', () => {
-    expect(withDefaultModel(start, saved, null)).toBe(start);
-    expect(withDefaultModel(start, saved, betaOptions)).toBe(start);
-    const applied = withDefaultModel(start, saved, alphaOptions);
+    expect(applyDefault(start, saved, null)).toBe(start);
+    expect(applyDefault(start, saved, betaOptions)).toBe(start);
+    const applied = applyDefault(start, saved, alphaOptions);
     expect(applied.request).toMatchObject(saved);
     expect(applied.modelChosen).toBe(false);
-    expect(withDefaultModel(applied, saved, alphaOptions)).toBe(applied);
+    expect(applyDefault(applied, saved, alphaOptions)).toBe(applied);
   });
 
   it('is withdrawn when the default is cleared or no longer offered', () => {
-    const applied = withDefaultModel(start, saved, alphaOptions);
-    expect(withDefaultModel(applied, null, alphaOptions).request.model).toBeUndefined();
-    expect(withDefaultModel(applied, saved, betaOptions).request.model).toBeUndefined();
+    const applied = applyDefault(start, saved, alphaOptions);
+    expect(applyDefault(applied, null, alphaOptions).request.model).toBeUndefined();
+    expect(applyDefault(applied, saved, betaOptions).request.model).toBeUndefined();
   });
 
   it('never replaces a model the user picked, nor their choice of the agent default', () => {
     const picked = withChosenModel(start, { provider: 'provider-alpha', model: 'alpha-large' });
-    expect(withDefaultModel(picked, saved, alphaOptions)).toBe(picked);
-    const agentDefault = withChosenModel(withDefaultModel(start, saved, alphaOptions), null);
+    expect(applyDefault(picked, saved, alphaOptions)).toBe(picked);
+    const agentDefault = withChosenModel(applyDefault(start, saved, alphaOptions), null);
     expect(agentDefault.request.model).toBeUndefined();
     expect(agentDefault.modelChosen).toBe(true);
-    expect(withDefaultModel(agentDefault, saved, alphaOptions)).toBe(agentDefault);
+    expect(applyDefault(agentDefault, saved, alphaOptions)).toBe(agentDefault);
+  });
+
+  it("prefers the agent's own default over the one for all agents, also after a move", () => {
+    const own = { provider: 'provider-alpha', model: 'alpha-large' };
+    const settings = setAgentDefaultModel(setGlobalDefaultModel(EMPTY_AGENT_SETTINGS, saved), agents[0], own);
+    const applied = applySettings(start, settings, alphaOptions);
+    expect(applied.request).toMatchObject(own);
+    // Another agent has no model of its own, and its gateway does not offer the global one.
+    const moved = withPendingAgent(applied, agents[1]);
+    expect(moved.request.model).toBeUndefined();
+    expect(applySettings(moved, settings, betaOptions)).toBe(moved);
   });
 
   it('drops the reasoning effort with the model it was picked for', () => {
