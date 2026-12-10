@@ -538,9 +538,12 @@
 
   type SidebarGroup = { key: string; label: string; sessions: SessionSummary[] };
 
-  /** What a new session started from the sidebar's own buttons is for: the agent filter, if any. */
+  /**
+   * What a new session started from the sidebar's own buttons is for. The agent filter is
+   * passed as a preference only: it never overrides the agent of a project.
+   */
   function generalTrigger(): NewSessionTrigger {
-    return { agentId: agentFilter ?? undefined };
+    return { preferredAgentId: agentFilter ?? undefined };
   }
 
   /** What a new session started from a group header is for. */

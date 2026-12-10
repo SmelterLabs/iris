@@ -113,19 +113,19 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 A new session starts with one click: there is no dialog to fill in. The session opens with the cursor in the message box, and its agent, host and project are shown in the chat header and its model on the composer bar, where you can still change the model before the first message.
 
 - **From a project:** hover a project in the sidebar and click **+**, or right-click the project and choose **New session**. The session uses that project and the project's agent.
-- **From anywhere else:** click **+ New** or press `Ctrl+N`. While a session is open, the new one uses that session's project and the project's agent. With nothing open, or when the open session has no project, it uses your **New session defaults**. With an agent chip selected in the sidebar, it uses that agent.
+- **From anywhere else:** click **+ New** or press `Ctrl+N`. While a session is open, the new one uses that session's project and the project's agent. A session in a subfolder of a project counts as a session of that project, and the new one starts in the project's folder. With nothing open (including while you are in Crons or Settings), or when the open session has no project, it uses your **New session defaults**; with an agent chip selected in the sidebar, it uses that agent instead of the default agent. The agent chip never changes which agent a project uses.
 - **`/new` in a chat** starts a session with the same agent and project as that chat.
 
 **Which agent a project uses.** The first of these that names an agent:
 
 1. The project's **Default agent** (**Settings → Agents & projects**, in the project's form).
 2. The agent whose default project is this project. If several agents have it as their default project, this step is skipped.
-3. The agent of the most recent session in the project.
+3. The agent of the most recent session in the project. Iris loads the 100 most recent sessions of each agent; if an agent has more and one of its older sessions could be the project's most recent, Iris opens the dialog with its best guess filled in instead of guessing. Set the project's **Default agent** to settle it.
 4. The **Default agent** under **Settings → New session defaults** (or the first agent on the **Default host**).
 
-**Which model.** The **Default model** under **Settings → New session defaults** when the session's agent offers it, otherwise the agent's own default.
+**Which model.** The **Default model** under **Settings → New session defaults** when the session's agent offers it, otherwise the agent's own default. This also holds when you send the first message before the agent's model list has loaded, and a model you pick on the composer bar always wins.
 
-**When the dialog still opens.** If Iris cannot tell which agent to use (none of the four steps names one), if that agent or its host is offline, or if a saved default names something that was removed, the New Session dialog opens with everything Iris does know already filled in, so you only pick what is missing.
+**When the dialog still opens.** If Iris cannot tell which agent to use (none of the four steps names one, or step 3 cannot be answered), if that agent or its host is offline, or if a saved default names something that was removed, the New Session dialog opens with everything Iris does know already filled in, so you only pick what is missing. Right after Iris starts, a click may wait a moment for the first host check before the session or the dialog appears.
 
 **Choosing everything yourself.** The dialog with **Agent**, **Project Folder**, **Title** and **Starting Model** is always available:
 
@@ -133,7 +133,7 @@ A new session starts with one click: there is no dialog to fill in. The session 
 - `Shift`+click on any **+** or on **+ New**.
 - `Ctrl+Shift+N`.
 
-**No pile of empty sessions.** Clicking **+** again while you are in a new session for the same project that you have not typed in simply puts the cursor back in it. An empty new session that you leave is removed (see [Empty New Sessions](#empty-new-sessions)).
+**No pile of empty sessions.** Clicking **+** again while you are in a new session for the same project that you have not typed in simply puts the cursor back in it, keeping the agent and model it has, also when you chose them in the dialog. An empty new session that you leave is removed (see [Empty New Sessions](#empty-new-sessions)).
 
 ### New Session Defaults
 

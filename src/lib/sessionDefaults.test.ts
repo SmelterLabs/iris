@@ -9,6 +9,7 @@ import {
   removeFavoriteAt,
   resolveDefaultAgent,
   resolveDefaultModel,
+  withDefaultModel,
   resolveNewSessionPrefill,
   withDefaultHost,
 } from './sessionDefaults';
@@ -214,6 +215,20 @@ describe('default model', () => {
     expect(resolveDefaultModel(defaults({ model: { provider: 'provider-gone', model: 'alpha-small' } }), options)).toBeNull();
     expect(resolveDefaultModel(defaults({ model: offered }), null)).toBeNull();
     expect(resolveDefaultModel(EMPTY_NEW_SESSION_DEFAULTS, options)).toBeNull();
+  });
+
+  it('is filled into a new session request unless a model was chosen or it is not offered', () => {
+    const offered = { provider: 'provider-alpha', model: 'alpha-small' };
+    const request: { cwd: string; provider?: string; model?: string } = { cwd: '/workspace/demo-app' };
+    expect(withDefaultModel(request, offered, options)).toEqual({
+      cwd: '/workspace/demo-app',
+      ...offered,
+    });
+    const chosen = { provider: 'provider-alpha', model: 'alpha-large' };
+    expect(withDefaultModel(chosen, offered, options)).toBe(chosen);
+    const bare = {};
+    expect(withDefaultModel(bare, { provider: 'provider-alpha', model: 'retired' }, options)).toBe(bare);
+    expect(withDefaultModel(bare, offered, null)).toBe(bare);
   });
 
   it('round-trips through a select value, including model ids that contain colons', () => {

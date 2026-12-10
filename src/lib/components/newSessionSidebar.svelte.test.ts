@@ -180,9 +180,9 @@ describe('the New button', () => {
   it('starts a session with no project of its own, and asks for the dialog on Shift+click', () => {
     const { root, onNewSession } = renderSidebar();
     click(newButton(root));
-    expect(onNewSession).toHaveBeenLastCalledWith({ agentId: undefined }, { withOptions: false });
+    expect(onNewSession).toHaveBeenLastCalledWith({ preferredAgentId: undefined }, { withOptions: false });
     click(newButton(root), { shiftKey: true });
-    expect(onNewSession).toHaveBeenLastCalledWith({ agentId: undefined }, { withOptions: true });
+    expect(onNewSession).toHaveBeenLastCalledWith({ preferredAgentId: undefined }, { withOptions: true });
   });
 
   it('lists both ways, with their shortcuts, in its menu', () => {
@@ -195,7 +195,7 @@ describe('the New button', () => {
     expect(menu()?.textContent).toContain('Ctrl+Shift+N');
 
     click(menu()!.querySelectorAll('[role="menuitem"]')[1]);
-    expect(onNewSession).toHaveBeenCalledWith({ agentId: undefined }, { withOptions: true });
+    expect(onNewSession).toHaveBeenCalledWith({ preferredAgentId: undefined }, { withOptions: true });
     expect(menu()).toBeNull();
   });
 

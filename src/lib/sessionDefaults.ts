@@ -101,6 +101,19 @@ export function resolveDefaultModel(
   return isModelOffered(options, defaults.model) ? defaults.model : null;
 }
 
+/**
+ * The request of a new session with the default model filled in. A model already chosen for
+ * the session is kept, and so is the request when the gateway does not offer the default.
+ */
+export function withDefaultModel<T extends { provider?: string; model?: string }>(
+  request: T,
+  model: FavoriteModel,
+  options: ModelOptionsResponse | null,
+): T {
+  if (request.model || !isModelOffered(options, model)) return request;
+  return { ...request, provider: model.provider, model: model.model };
+}
+
 export interface NewSessionPrefillInput {
   /** Explicit context of the click: "+" on a sidebar group, `/new` in a chat, an agent filter. */
   preset: { agentId?: string | null; projectPath?: string | null; projectInferred?: boolean } | null;

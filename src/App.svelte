@@ -62,16 +62,17 @@
     parseLocalSessionState,
     pendingRecordsToPersist,
     findReusablePendingSession,
+    isEmptyPendingSession,
     removePendingSession,
     restorePendingSessions,
     selectLeftoverCandidates,
     type PendingSession,
   } from './lib/pendingSessions';
-  import { isAgentAvailable, planNewSession, type NewSessionTrigger } from './lib/quickSession';
+  import { agentAvailability, planNewSession, type NewSessionTrigger } from './lib/quickSession';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
-    isModelOffered,
+    withDefaultModel,
     parseNewSessionDefaults,
     resolveDefaultModel,
     resolveNewSessionPrefill,
@@ -555,13 +556,14 @@
       preset: newSessionPreset,
       defaults: newSessionDefaults,
       roster: { hosts, agents, projects },
-      inView: selectedSession
-        ? {
-            agentId: selectedSession.agentId,
-            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
-            projectInferred: Boolean(selectedSession.projectInferred),
-          }
-        : null,
+      inView:
+        selectedSession && sessionInView
+          ? {
+              agentId: selectedSession.agentId,
+              projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
+              projectInferred: Boolean(selectedSession.projectInferred),
+            }
+          : null,
     });
   });
 
@@ -683,19 +685,33 @@
         });
     }
 
-    if ((forceModels || !modelOptionsByAgent[agentId]) && !loadingModelsByAgent[agentId]) {
-      loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: true };
-      getModelOptions(agentId)
-        .then((opts) => {
-          modelOptionsByAgent = { ...modelOptionsByAgent, [agentId]: opts };
-        })
-        .catch(() => {
-          // Non-fatal
-        })
-        .finally(() => {
-          loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: false };
-        });
-    }
+    void loadModelOptions(agentId, forceModels);
+  }
+
+  const modelOptionRequests = new Map<string, Promise<ModelOptionsResponse | null>>();
+
+  /**
+   * The agent's model list: the cached answer, else the request already under way, else a new
+   * request. Resolves with null when the gateway cannot be asked; never rejects.
+   */
+  function loadModelOptions(agentId: string, force = false): Promise<ModelOptionsResponse | null> {
+    const running = modelOptionRequests.get(agentId);
+    if (running) return running;
+    const cached = modelOptionsByAgent[agentId];
+    if (cached && !force) return Promise.resolve(cached);
+    loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: true };
+    const request = getModelOptions(agentId)
+      .then((opts) => {
+        modelOptionsByAgent = { ...modelOptionsByAgent, [agentId]: opts };
+        return opts as ModelOptionsResponse | null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        modelOptionRequests.delete(agentId);
+        loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: false };
+      });
+    modelOptionRequests.set(agentId, request);
+    return request;
   }
 
   $effect(() => {
@@ -704,7 +720,19 @@
     }
   });
 
-  async function refreshAll() {
+  /** The reload of host status and sessions that is under way, if any. */
+  let refreshInFlight: Promise<void> | null = null;
+
+  function refreshAll(): Promise<void> {
+    const run = reloadHostsAndSessions();
+    refreshInFlight = run;
+    void run.finally(() => {
+      if (refreshInFlight === run) refreshInFlight = null;
+    });
+    return run;
+  }
+
+  async function reloadHostsAndSessions() {
     loadingSessions = true;
     actionError = null;
     try {
@@ -1322,56 +1350,91 @@
         const options = pending ? optionsByAgent[pending.agentId] : null;
         if (pending && !options) continue;
         awaitingDefaultModel.delete(key);
-        if (pending && options && !pending.request.model && isModelOffered(options, model)) {
-          updatePending(key, (p) => ({
-            ...p,
-            request: { ...p.request, provider: model.provider, model: model.model },
-          }));
+        if (pending && options) {
+          updatePending(key, (p) => ({ ...p, request: withDefaultModel(p.request, model, options) }));
         }
       }
     });
   });
 
+  /** Agents whose loaded session list is cut off at the page size. */
+  function agentsWithTruncatedHistory(): string[] {
+    const counts = new Map<string, number>();
+    for (const s of sessions) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
+    return [...counts].filter(([, n]) => n >= SESSION_PAGE_LIMIT).map(([id]) => id);
+  }
+
+  /** Counts "new session" actions, so one that waited for a host check yields to a later one. */
+  let newSessionSeq = 0;
+
   /**
    * The one entry point of every "new session" action. Starts the session at once when the
    * project, its agent and the model are known (`planNewSession`), otherwise opens the dialog
-   * pre-filled with what is known. Asking again while an empty new session for the same agent
-   * and project exists goes back to that one.
+   * pre-filled with what is known. Asking again while sitting in an empty new session for the
+   * same project goes back to that one.
    */
   function startNewSession(trigger: NewSessionTrigger | null, withOptions = false) {
+    const seq = ++newSessionSeq;
+    void runNewSession(trigger, withOptions, seq);
+  }
+
+  async function runNewSession(
+    trigger: NewSessionTrigger | null,
+    withOptions: boolean,
+    seq: number,
+    hostsChecked = false,
+  ) {
     if (!bootstrap) return;
     const { hosts, agents, projects } = bootstrap.config;
+    // Only a session on screen lends its project: one left open behind Crons or Settings does not.
+    const shown = sessionInView ? selectedSession : null;
+    const leaveState = {
+      pending: pendingSessions,
+      drafts: draftsBySession,
+      attachments: attachmentsBySession,
+      sending: sendingPendingKeys,
+    };
     const plan = planNewSession({
       trigger,
       withOptions,
-      inView: selectedSession
+      inView: shown
         ? {
-            agentId: selectedSession.agentId,
-            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
-            projectName: selectedSession.projectName,
-            projectInferred: Boolean(selectedSession.projectInferred),
+            agentId: shown.agentId,
+            projectPath: resolveProjectPathForSession(shown, projects, agents) ?? null,
+            projectName: shown.projectName,
+            projectInferred: Boolean(shown.projectInferred),
+            emptyNew: isEmptyPendingSession(leaveState, sessionKey(shown)),
           }
         : null,
       defaults: newSessionDefaults,
       roster: { hosts, agents, projects },
       sessions,
-      isAgentAvailable: (agent) => isAgentAvailable(agent, { hosts, hostHealth, fetchErrors }),
+      truncatedAgentIds: agentsWithTruncatedHistory(),
+      agentAvailability: (agent) => {
+        const known = agentAvailability(agent, { hosts, hostHealth, fetchErrors });
+        // A host that still has no answer after a check cannot be counted on.
+        return known === 'unknown' && hostsChecked ? 'unavailable' : known;
+      },
     });
+
+    if (plan.kind === 'check-availability') {
+      // Iris has not heard from this agent's host yet (it just started, or the host is new).
+      // Wait for the check instead of opening a composer that may not be able to send.
+      await (refreshInFlight ?? refreshAll());
+      if (seq === newSessionSeq) await runNewSession(trigger, withOptions, seq, true);
+      return;
+    }
     if (plan.kind === 'dialog') {
       newSessionPreset = plan.preset;
       showNewModal = true;
       return;
     }
+    if (plan.kind === 'reuse') {
+      if (shown) showSessionReadyToType(sessionKey(shown));
+      return;
+    }
 
-    const existing = findReusablePendingSession(
-      {
-        pending: pendingSessions,
-        drafts: draftsBySession,
-        attachments: attachmentsBySession,
-        sending: sendingPendingKeys,
-      },
-      plan,
-    );
+    const existing = findReusablePendingSession(leaveState, plan);
     if (existing) {
       showSessionReadyToType(sessionKey(existing));
       return;
@@ -1433,7 +1496,7 @@
    */
   async function sendFirstTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
     const oldKey = sessionKey(s);
-    const pending = findPending(oldKey);
+    let pending = findPending(oldKey);
     if (!pending) throw new Error('This session is no longer open. Start a new one.');
 
     sendingPendingKeys.add(oldKey);
@@ -1442,6 +1505,20 @@
     let created: SessionSummary | null = null;
     let runId: string;
     try {
+      // The default model is still waiting for the agent's model list: get the list before the
+      // session is created, since the model cannot be changed in a request already sent.
+      const defaultModel = awaitingDefaultModel.get(oldKey);
+      if (defaultModel) {
+        const options = await loadModelOptions(pending.agentId);
+        awaitingDefaultModel.delete(oldKey);
+        // Read again: a model picked by hand while the list loaded wins.
+        pending = findPending(oldKey) ?? pending;
+        if (options) {
+          const request = withDefaultModel(pending.request, defaultModel, options);
+          pending = { ...pending, request };
+          updatePending(oldKey, (p) => ({ ...p, request }));
+        }
+      }
       created = await createSession(pending.agentId, pending.request);
       if (pending.reasoningEffort && pending.request.provider && pending.request.model) {
         await setSessionModel(created.agentId, created.id, {

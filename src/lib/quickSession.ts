@@ -25,8 +25,14 @@ interface Roster {
 
 /** What the "new session" action was taken on. */
 export interface NewSessionTrigger {
-  /** An agent named by the action itself: an agent group, the agent filter, `/new` in a chat. */
+  /** An agent named by the action itself: an agent group, `/new` in a chat. */
   agentId?: string | null;
+  /**
+   * The agent the sidebar is filtered to. A filter is a way of looking at the list, so it
+   * never decides the agent of a project; it only stands in for the default agent when the
+   * session has no project.
+   */
+  preferredAgentId?: string | null;
   /** Folder of the project the action was taken on. */
   projectPath?: string | null;
   /** Name the project is listed under, for projects that are not configured. */
@@ -63,6 +69,31 @@ export interface ProjectAgentInput {
   defaults: NewSessionDefaults;
   roster: Roster;
   sessions: readonly ProjectSession[];
+  /**
+   * Agents whose loaded session list is cut off at the page size, so older sessions of theirs
+   * are not in `sessions`.
+   */
+  truncatedAgentIds?: readonly string[];
+}
+
+export interface ProjectAgentResult {
+  agent: AgentConfig;
+  source: AgentSource;
+  /**
+   * The loaded session lists cannot show which agent had the most recent session in the
+   * project, so this agent is a suggestion for the dialog and not a decision.
+   */
+  uncertain?: boolean;
+}
+
+/** The configured project a folder belongs to: the one at that folder or the nearest above it. */
+function owningProject(path: string, projects: ProjectConfig[]): ProjectConfig | null {
+  return findMatchingProject(path, projects) ?? null;
+}
+
+/** One key per project: the owning configured project's folder, else the folder itself. */
+function projectKeyOf(path: string, projects: ProjectConfig[]): string {
+  return normalizePathKey(owningProject(path, projects)?.path ?? path);
 }
 
 /**
@@ -75,16 +106,16 @@ export interface ProjectAgentInput {
  * 3. the agent of the most recently updated session in the project;
  * 4. the default agent for new sessions.
  *
- * Returns null when none of them does.
+ * A folder inside a configured project counts as that project. Returns null when no rule
+ * names an agent. When rule 3 cannot be answered from the loaded session lists (an agent's
+ * list is cut off and its older sessions could be the most recent ones in the project), the
+ * result is marked `uncertain`.
  */
-export function resolveProjectAgent(
-  input: ProjectAgentInput,
-): { agent: AgentConfig; source: AgentSource } | null {
+export function resolveProjectAgent(input: ProjectAgentInput): ProjectAgentResult | null {
   const { roster, defaults, sessions } = input;
-  const pathKey = normalizePathKey(input.projectPath);
-  if (!pathKey) return null;
-  const project = findMatchingProject(input.projectPath, roster.projects) ?? null;
-  const configured = project && normalizePathKey(project.path) === pathKey ? project : null;
+  if (!normalizePathKey(input.projectPath)) return null;
+  const configured = owningProject(input.projectPath, roster.projects);
+  const pathKey = normalizePathKey(configured?.path ?? input.projectPath);
   const byId = (id: string | null | undefined) =>
     id ? (roster.agents.find((a) => a.id === id) ?? null) : null;
 
@@ -114,29 +145,49 @@ export function resolveProjectAgent(
     }
     if (inProject && (!latest || s.updatedAt > latest.updatedAt)) latest = s;
   }
+  // A cut-off list holds its agent's most recent sessions, so what is missing from it is
+  // older than the oldest session it does hold. Only then can a missing session be newer
+  // than the one found here.
+  const latestAt = latest?.updatedAt ?? -Infinity;
+  const uncertain = (input.truncatedAgentIds ?? []).some((id) => {
+    if (id === latest?.agentId || !byId(id)) return false;
+    let oldestLoaded = Infinity;
+    for (const s of sessions) {
+      if (s.agentId === id && !s.localOnly) oldestLoaded = Math.min(oldestLoaded, s.updatedAt);
+    }
+    return oldestLoaded > latestAt;
+  });
+
   const recent = byId(latest?.agentId);
-  if (recent) return { agent: recent, source: 'recent-session' };
+  if (recent) return { agent: recent, source: 'recent-session', ...(uncertain ? { uncertain } : {}) };
 
   const globalDefault = resolveDefaultAgent(defaults, roster);
-  return globalDefault ? { agent: globalDefault, source: 'global-default' } : null;
+  if (!globalDefault) return null;
+  return { agent: globalDefault, source: 'global-default', ...(uncertain ? { uncertain } : {}) };
 }
 
+export type AgentAvailability = 'available' | 'unavailable' | 'unknown';
+
 /**
- * Whether a session can be started on this agent right now, as far as Iris knows: its host
- * is configured, was not offline at the last check, and the agent's own session list loaded.
- * A host that has not been checked yet counts as available.
+ * Whether a session can be started on this agent right now, as far as Iris knows.
+ * `available`: its host answered the last check and the agent's own session list loaded.
+ * `unavailable`: the host is not configured, was offline, or the agent's list failed.
+ * `unknown`: the host has not been checked yet (Iris just started, or the host is new), so
+ * neither can be said.
  */
-export function isAgentAvailable(
+export function agentAvailability(
   agent: Pick<AgentConfig, 'id' | 'hostId'>,
   state: {
     hosts: readonly Pick<HostConfig, 'id'>[];
     hostHealth: readonly Pick<HostHealthStatus, 'hostId' | 'online'>[];
     fetchErrors: readonly Pick<AgentFetchError, 'agentId'>[];
   },
-): boolean {
-  if (!state.hosts.some((h) => h.id === agent.hostId)) return false;
-  if (state.hostHealth.some((h) => h.hostId === agent.hostId && !h.online)) return false;
-  return !state.fetchErrors.some((e) => e.agentId === agent.id);
+): AgentAvailability {
+  if (!state.hosts.some((h) => h.id === agent.hostId)) return 'unavailable';
+  const health = state.hostHealth.find((h) => h.hostId === agent.hostId);
+  if (!health) return 'unknown';
+  if (!health.online) return 'unavailable';
+  return state.fetchErrors.some((e) => e.agentId === agent.id) ? 'unavailable' : 'available';
 }
 
 export interface NewSessionPlanInput {
@@ -149,11 +200,15 @@ export interface NewSessionPlanInput {
     projectPath: string | null;
     projectName?: string | null;
     projectInferred?: boolean;
+    /** It is a new session nothing was typed into, with no first message on its way. */
+    emptyNew?: boolean;
   } | null;
   defaults: NewSessionDefaults;
   roster: Roster;
   sessions: readonly ProjectSession[];
-  isAgentAvailable: (agent: AgentConfig) => boolean;
+  /** See `ProjectAgentInput.truncatedAgentIds`. */
+  truncatedAgentIds?: readonly string[];
+  agentAvailability: (agent: AgentConfig) => AgentAvailability;
 }
 
 /** Why the dialog is shown instead of starting the session. */
@@ -161,6 +216,7 @@ export type DialogReason =
   | 'requested'
   | 'always-ask'
   | 'no-agent'
+  | 'history-incomplete'
   | 'agent-unavailable'
   | 'defaults-incomplete';
 
@@ -178,6 +234,10 @@ export type NewSessionPlan =
       cwd: string | undefined;
       agentSource: AgentSource;
     }
+  /** The empty new session in view already is what was asked for: go back to it. */
+  | { kind: 'reuse' }
+  /** The agent's host has not been checked yet: check it, then plan again. */
+  | { kind: 'check-availability'; agentId: string }
   | {
       kind: 'dialog';
       reason: DialogReason;
@@ -194,12 +254,16 @@ export type NewSessionPlan =
  * new-session defaults must resolve: the default agent, and the default project if one is set.
  * The session starts at once when an agent was found and is available; in every other case
  * the result is the dialog, pre-filled with what was found.
+ *
+ * Before any agent is worked out: when the session in view is an untouched new session for
+ * the same project, the plan is to go back to it, whatever agent and model it was given.
  */
 export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
   const { trigger, inView, defaults, roster } = input;
-  const explicitAgent = trigger?.agentId
-    ? (roster.agents.find((a) => a.id === trigger.agentId) ?? null)
-    : null;
+  const byId = (id: string | null | undefined) =>
+    id ? (roster.agents.find((a) => a.id === id) ?? null) : null;
+  const explicitAgent = byId(trigger?.agentId);
+  const preferredAgent = byId(trigger?.preferredAgentId);
 
   let projectPath = trigger?.projectPath?.trim() || null;
   let projectName = trigger?.projectName ?? null;
@@ -210,40 +274,58 @@ export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
     inView?.projectPath?.trim() &&
     (!explicitAgent || explicitAgent.id === inView.agentId)
   ) {
-    projectPath = inView.projectPath.trim();
+    // The project, not the exact folder: a session in a subfolder starts the new one where
+    // the project's own "+" would.
+    const borrowed = inView.projectPath.trim();
+    projectPath = owningProject(borrowed, roster.projects)?.path.trim() || borrowed;
     projectName = inView.projectName ?? null;
     projectInferred = Boolean(inView.projectInferred);
   }
 
-  let agent: AgentConfig | null = explicitAgent;
-  let agentSource: AgentSource = 'explicit';
   let defaultsIncomplete = false;
-
-  if (projectPath) {
-    if (!agent) {
-      const resolved = resolveProjectAgent({
-        projectPath,
-        projectName,
-        defaults,
-        roster,
-        sessions: input.sessions,
-      });
-      agent = resolved?.agent ?? null;
-      if (resolved) agentSource = resolved.source;
-    }
-  } else {
-    if (!agent) {
-      agent = resolveDefaultAgent(defaults, roster);
-      agentSource = 'global-default';
-    }
+  const hasProjectContext = Boolean(projectPath);
+  if (!projectPath) {
     const defaultProject = resolveDefaultProject(defaults, roster.projects);
     // A default project that was removed is something only the user can replace.
     if (defaults.projectId && !defaultProject) defaultsIncomplete = true;
     if (defaultProject?.path.trim()) projectPath = defaultProject.path.trim();
   }
 
+  const askFirst = Boolean(input.withOptions || defaults.alwaysAsk);
+  if (!askFirst && inView?.emptyNew && (!explicitAgent || explicitAgent.id === inView.agentId)) {
+    const shown = inView.projectPath?.trim() || null;
+    const sameProject =
+      projectPath && shown
+        ? projectKeyOf(projectPath, roster.projects) === projectKeyOf(shown, roster.projects)
+        : !projectPath && !shown && (!preferredAgent || preferredAgent.id === inView.agentId);
+    if (sameProject) return { kind: 'reuse' };
+  }
+
+  let agent: AgentConfig | null = explicitAgent;
+  let agentSource: AgentSource = 'explicit';
+  let historyIncomplete = false;
+
+  if (!agent && hasProjectContext && projectPath) {
+    const resolved = resolveProjectAgent({
+      projectPath,
+      projectName,
+      defaults,
+      roster,
+      sessions: input.sessions,
+      truncatedAgentIds: input.truncatedAgentIds,
+    });
+    agent = resolved?.agent ?? null;
+    if (resolved) agentSource = resolved.source;
+    historyIncomplete = Boolean(resolved?.uncertain);
+  } else if (!agent) {
+    agent = preferredAgent ?? resolveDefaultAgent(defaults, roster);
+    agentSource = preferredAgent ? 'explicit' : 'global-default';
+  }
+
+  // With nothing else to go on, the dialog at least opens on the agent the list is filtered to.
+  const presetAgent = agent ?? preferredAgent;
   const preset: NewSessionDialogPreset = {
-    ...(agent ? { agentId: agent.id } : {}),
+    ...(presetAgent ? { agentId: presetAgent.id } : {}),
     ...(projectPath ? { projectPath, projectInferred } : {}),
   };
   const dialog = (reason: DialogReason): NewSessionPlan => ({ kind: 'dialog', reason, preset });
@@ -251,8 +333,11 @@ export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
   if (input.withOptions) return dialog('requested');
   if (defaults.alwaysAsk) return dialog('always-ask');
   if (!agent) return dialog('no-agent');
+  if (historyIncomplete) return dialog('history-incomplete');
   if (defaultsIncomplete) return dialog('defaults-incomplete');
-  if (!input.isAgentAvailable(agent)) return dialog('agent-unavailable');
+  const availability = input.agentAvailability(agent);
+  if (availability === 'unavailable') return dialog('agent-unavailable');
+  if (availability === 'unknown') return { kind: 'check-availability', agentId: agent.id };
 
   return {
     kind: 'create',

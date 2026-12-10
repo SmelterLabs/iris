@@ -123,6 +123,13 @@ export function shouldDiscardOnLeave(state: LeaveState, key: string): boolean {
   return !hasComposerContent(state.drafts[key], state.attachments[key]);
 }
 
+/** A new session nothing was typed into or attached to, with no first message on its way. */
+export function isEmptyPendingSession(state: LeaveState, key: string): boolean {
+  if (!state.pending.some((p) => sessionKeyOf(p) === key)) return false;
+  if (state.sending.has(key)) return false;
+  return !hasComposerContent(state.drafts[key], state.attachments[key]);
+}
+
 /**
  * An empty new session that already exists for this agent and folder, so that asking for
  * another one reuses it instead of piling up empty sessions. A session with a draft or
@@ -136,9 +143,7 @@ export function findReusablePendingSession(
   return state.pending.find((p) => {
     if (p.agentId !== target.agentId) return false;
     if (normalizePathKey(p.request.cwd ?? '') !== folder) return false;
-    const key = sessionKeyOf(p);
-    if (state.sending.has(key)) return false;
-    return !hasComposerContent(state.drafts[key], state.attachments[key]);
+    return isEmptyPendingSession(state, sessionKeyOf(p));
   });
 }
 
