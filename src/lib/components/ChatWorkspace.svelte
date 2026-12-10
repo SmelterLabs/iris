@@ -1682,18 +1682,16 @@
     {/if}
   </div>
 
-  <!-- Inline Tool Approval Card (docked right above composer) -->
-  {#if activeRun?.pendingApproval}
-    <ApprovalCard
-      approval={activeRun.pendingApproval}
-      submitting={approving}
-      onRespond={handleApprovalResponse}
-    />
-  {/if}
-
   <!-- Composer Area -->
   <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2">
     <div class="iris-chat-column relative">
+      {#if activeRun?.pendingApproval}
+        <ApprovalCard
+          approval={activeRun.pendingApproval}
+          submitting={approving}
+          onRespond={handleApprovalResponse}
+        />
+      {/if}
       {#if showMentionPalette}
         <MentionPalette
           items={mentionItems}

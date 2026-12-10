@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyPolledRunStatus,
   applyRunStreamPayload,
+  buildApprovalResponseBody,
   createInitialRunState,
 } from './runs';
 import type { RunStreamPayload } from './types';
@@ -211,5 +212,52 @@ describe('durable run SSE reducer', () => {
     });
     expect(sent.sentText).toBe('Describe it');
     expect(sent.sentImages).toHaveLength(1);
+  });
+
+  it('builds exact 3-key authority approval payload and falls back cleanly for legacy gateways', () => {
+    const approval = {
+      runId: 'run_9',
+      requestId: 'prompt_abc',
+      executionGeneration: null,
+      tool: 'patch',
+      command: '<write to CLAUDE.md>',
+      description: 'Protected file write',
+      reason: null,
+      choices: ['once', 'deny'],
+    };
+
+    const authorityBody = buildApprovalResponseBody('once', approval, {
+      execution_generation: 7,
+      pending_controls: [{ kind: 'approval', prompt_id: 'prompt_abc' }],
+    });
+    expect(authorityBody).toEqual({
+      request_id: 'prompt_abc',
+      execution_generation: 7,
+      choice: 'once',
+    });
+    expect(Object.keys(authorityBody).sort()).toEqual([
+      'choice',
+      'execution_generation',
+      'request_id',
+    ]);
+
+    // When requestId was missing on SSE, recover prompt_id from polled pending_controls
+    const recoveredBody = buildApprovalResponseBody(
+      'deny',
+      { ...approval, requestId: null },
+      {
+        execution_generation: 12,
+        pending_controls: [{ kind: 'approval', prompt_id: 'prompt_from_poll' }],
+      },
+    );
+    expect(recoveredBody).toEqual({
+      request_id: 'prompt_from_poll',
+      execution_generation: 12,
+      choice: 'deny',
+    });
+
+    // Legacy gateway without execution_generation
+    const legacyBody = buildApprovalResponseBody('once', approval, null);
+    expect(legacyBody).toEqual({ choice: 'once', request_id: 'prompt_abc' });
   });
 });
