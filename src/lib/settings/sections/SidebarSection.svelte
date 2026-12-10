@@ -1,13 +1,16 @@
 <script lang="ts">
   import type { GroupByDial, OrderByDial } from '../../types';
   import ChoiceGroup from '../ChoiceGroup.svelte';
-  import { GROUP_BY_OPTIONS, ORDER_BY_OPTIONS, ORDER_DIRECTION_OPTIONS } from '../options';
+  import {
+    GROUP_BY_OPTIONS,
+    ORDER_BY_OPTIONS,
+    ORDER_DIRECTION_OPTIONS,
+    PROJECT_ORDER_MODE_OPTIONS,
+  } from '../options';
   import SettingRow from '../SettingRow.svelte';
   import type { SettingsSectionProps } from '../types';
 
   let { ui, onUiChange }: SettingsSectionProps = $props();
-
-  const hasCustomProjectOrder = $derived(ui.projectOrder.length > 0);
 </script>
 
 <SettingRow
@@ -58,16 +61,12 @@
 
 <SettingRow
   label="Project order"
-  description={hasCustomProjectOrder
-    ? 'Project groups are in the order you arranged them. Resetting returns them to automatic order.'
-    : 'Project groups are in automatic order. Drag a project header in the sidebar to arrange them.'}
+  description="With sessions grouped by project: Manual keeps the order you arranged by dragging project rows in the sidebar. Most recent first puts the project with the most recently updated session on top, and keeps your manual order for when you switch back."
 >
-  <button
-    type="button"
-    class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"
-    disabled={!hasCustomProjectOrder}
-    onclick={() => onUiChange({ projectOrder: [] })}
-  >
-    Reset project order
-  </button>
+  <ChoiceGroup
+    label="Project order"
+    value={ui.projectOrderMode}
+    choices={PROJECT_ORDER_MODE_OPTIONS}
+    onChange={(projectOrderMode) => onUiChange({ projectOrderMode })}
+  />
 </SettingRow>

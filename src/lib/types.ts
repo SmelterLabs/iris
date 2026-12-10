@@ -2,6 +2,8 @@ export type GroupByDial = 'project' | 'agent' | 'updated' | 'status' | 'none';
 export type OrderByDial = 'updated' | 'created' | 'status' | 'agent' | 'project' | 'title';
 export type OrderDirection = 'asc' | 'desc';
 export type SessionDensity = 'compact' | 'comfortable';
+/** How project groups are ordered in the sidebar: the saved dragged order, or most recent first. */
+export type ProjectOrderMode = 'manual' | 'recent';
 /** Width of the chat column inside the chat area (see `chatWidth.ts`). */
 export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
 /** How much agent activity the chat transcript lists (see `transcript.ts`). */
@@ -56,8 +58,10 @@ export interface UiPreferences {
   orderBy: OrderByDial;
   orderDirection: OrderDirection;
   density: SessionDensity;
-  /** Custom order of project group keys; empty means automatic order. */
+  /** Saved manual order of project group keys; used while the project order mode is `manual`. */
   projectOrder: string[];
+  /** `manual` or `recent`; missing in config files written before the setting existed (`parseProjectOrderMode`). */
+  projectOrderMode?: string | null;
   favoriteModels?: FavoriteModel[];
   /** Chat column width; missing in config files written before the setting existed. */
   chatWidth?: ChatWidthMode;

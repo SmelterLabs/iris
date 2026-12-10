@@ -34,6 +34,8 @@
     onAdded: (project: ProjectConfig) => void;
     /** The folder already is a project and the user asked to go to it. */
     onJump: (project: ProjectConfig) => void;
+    /** Optional extra note appended when the chosen folder already belongs to a project. */
+    duplicateHint?: ((project: ProjectConfig) => string | null) | null;
   }
 
   let {
@@ -46,6 +48,7 @@
     onClose,
     onAdded,
     onJump,
+    duplicateHint = null,
   }: Props = $props();
 
   const ID = 'add-project';
@@ -69,7 +72,7 @@
   const canDropHere = $derived(localHostId(hosts) !== null);
 
   const nameError = $derived.by(() => {
-    if (!path) return null;
+    if (!path || verdict?.state === 'duplicate') return null;
     return serverNameError ?? validateProjectForm({ name, path }, projects, null).name ?? null;
   });
   const canAdd = $derived(Boolean(verdict?.canUse) && !nameError && !saving);
@@ -228,6 +231,7 @@
             onChange={applyFolder}
             onVerdict={(v) => (verdict = v)}
             {onJump}
+            {duplicateHint}
           />
           {#if dropNotice}
             <p class="text-[11px] leading-relaxed" style="color: var(--warn-ink);" role="alert">{dropNotice}</p>

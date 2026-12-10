@@ -52,7 +52,7 @@ Every change applies at once and is saved to your config file. There is no Save 
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Menu transparency:** how see-through popup menus, the model picker, the command list of the message box and dialogs are. **Glass** (the default) is frosted glass: what is behind a menu shows only as soft, blurred colour, never as readable text. **More solid** lets just a hint through. **Solid** is fully opaque with no blur, which is also the lightest on the graphics card. If your system is set to reduce transparency effects or to increase contrast, menus and dialogs are always solid, whatever is chosen here. While a dialog is open, the rest of the window is dimmed and slightly blurred.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
-- **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
+- **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Project order** (Manual or Most recent first). These are the same preferences the sidebar's view menu changes; use whichever is closer.
 - **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
 - **Sandboxes:** your own remote browsers, shown in the Sandbox tab of the workspace rail: add, edit, rename, remove and test them. See [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop).
 - **New session defaults:** what a new session starts with, and your favorite models (described below).
@@ -93,7 +93,7 @@ What Iris tells you under the folder:
 
 - **Folder found**, with **Git repository, branch …** when the folder is a git work tree (or **Inside a git repository** for a folder below one), or **Not a git repository**.
 - **This folder does not exist**, **This is a file, not a folder**, or that access is denied. The project cannot be added until you choose another folder.
-- **This folder is already the project "…"**, with a **Go to …** button that closes the dialog and shows that project instead of adding it twice.
+- **This folder is already the project "…"**, with a **Go to …** button that closes the dialog and shows that project instead of adding it twice. If the project is currently hidden by an active agent filter, the notice mentions which filter is hiding it.
 - **Not checked** when Iris could not ask the host about the folder. The path is then saved exactly as you typed it.
 
 **Dragging a folder in.** Drag a folder from your file manager onto the Projects list, or onto the open dialog, to choose it. This works for hosts on this computer only, because a dragged folder is on this computer.
@@ -220,14 +220,18 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 - **Grouping**
   - **Updated** (the default): one list by last activity. The most recent run of sessions comes first without a caption, then captions for **Earlier today**, **Yesterday**, **Earlier this week**, **Last week**, **Earlier this month**, and one per earlier month.
-  - **Project:** one row per project with its three most recent sessions underneath; **Show all N sessions** lists the rest. Configured projects appear even before they have a session. Sessions without a project are under **Unassigned**, always last.
+  - **Project:** one row per project with its three most recent sessions underneath; **Show all N sessions** lists the rest. Configured projects appear even before they have a session — when filtered to a single agent, configured projects with no matching sessions are tucked into a collapsed **N other projects** drawer at the bottom so you can expand them and start a new session there without leaving the filter. Sessions without a project are under **Unassigned**, always last.
   - **Status:** **Working** (running or waiting for approval), then **Failed**, **Unread** and **Done**. A group with no sessions is left out.
   - **Agent:** one row per agent, with the same three-session preview.
   - **None:** a plain list.
-- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first: waiting for approval, working, failed, unread, read, archived), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Project and agent groups are listed with the most recently active first, or alphabetically when ordering by name.
+- **Ordering:** **Updated**, **Created**, **Status** (sessions needing you first: waiting for approval, working, failed, unread, read, archived), **Name**, **Project**, or **Agent**, plus **Reverse order**. Ordering applies inside each group. Agent groups are listed with the most recently active first, or alphabetically when ordering by name. For project groups, see **Project order**.
+- **Project order** (shown while **Grouping** is **Project**): how the project rows themselves are arranged.
+  - **Manual:** the order you arranged by dragging. It never changes on its own. A project you have not placed yet is listed after the ones you have.
+  - **Most recent first:** the project with the most recently updated session is on top, then the next, and so on. While **Ordering** is **Name** or **Project** the projects are listed by name instead, and the choice reads **By name**.
+  - Switching to **Most recent first** keeps your manual order; switching back to **Manual** restores it exactly. The first time you choose **Manual**, it starts from the order on screen.
 - **Compact rows:** one line per session instead of two.
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
-- **Collapse all / Expand all**, **Reset project order** (when you have reordered projects) and **Refresh all hosts**.
+- **Collapse all / Expand all** and **Refresh all hosts**.
 
 **Offline agents.** When an agent's sessions could not be loaded, a banner above the list names it, for example **1 offline (Alpha)**; the sessions of the other agents stay usable. Click **Retry** to try again: the button shows a spinner and **Retrying…** and cannot be clicked again until the attempt is over. The banner disappears when every agent answers; otherwise the button returns to **Retry**. With the system setting for reduced motion switched on, the spinner is a still dot.
 
@@ -269,7 +273,13 @@ When more than one applies, the one higher in the table is shown. While a sessio
 
 **Collapsing.** Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it; a small arrow appears on hover. Collapsed groups are remembered separately for each grouping and stay collapsed after a restart.
 
-**Reordering projects.** With **Grouping** set to **Project** and no agent chip selected, drag a project row to move it, or focus it and press `Alt+↑` / `Alt+↓`. Sessions inside a project keep their order, **Unassigned** stays last, and the order is remembered.
+**Reordering projects.** With **Grouping** set to **Project**, drag a project row to move it: press on the row, move a little, and a line shows where it will land. Dropping it anywhere on another project, its sessions included, places it before or after that project. Near the top or bottom edge the list scrolls by itself, and `Esc` cancels. A plain click still folds or unfolds the project. From the keyboard, focus a project row and press `Alt+↑` / `Alt+↓`; a screen reader announces the new position. Sessions inside a project keep their order, **Unassigned** stays last, and the order is remembered across restarts.
+
+- Reordering also works with an agent chip or a host selected. The projects that selection hides keep their place.
+- While searching, the list is flat and there are no project rows to move.
+- Moving a project while **Project order** is **Most recent first** switches it to **Manual**, starting from the order on screen plus your move, and a short note at the bottom of the sidebar says **Project order is now Manual**.
+
+**A list that holds still.** With **Project order** set to **Most recent first**, a project moves up when one of its sessions is updated. Project rows never move while the pointer is over the sidebar, while you are moving through it with the keyboard, or during a drag; the new order is applied when you move away, with a brief slide (no slide when your system is set to reduce motion). The sessions inside a project still update at once. Opening or selecting a session does not count as an update.
 
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
 
@@ -708,7 +718,7 @@ General:
 - `Esc` — Close the New project dialog, Settings, or an open agent, folder or model chooser
 
 Sessions sidebar:
-- `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search or agent filter)
+- `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search)
 - `Esc` — Cancel dragging a project group
 - `Enter` / `Esc` — Save or cancel while renaming a session
 - `Right-click` on any session row — Pin/Unpin, Mark as unread/read, Rename, Fork, Archive/Unarchive, or Delete
