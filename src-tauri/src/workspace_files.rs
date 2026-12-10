@@ -1,4 +1,4 @@
-//! Read-only file previews for the Artifacts tab of the right rail.
+//! File access for the Artifacts, Files and Changes tabs of the right rail.
 //!
 //! `preview_file` reads one file for display and never writes, lists or runs anything.
 //!
@@ -11,7 +11,16 @@
 //! Every outcome is a `FilePreview` with a `status`; a refused or failed read is not an `Err`, so
 //! the viewer can show the matching state.
 //!
-//! The second half of the file serves the Changes tab: the changed files of a session's git
+//! The Files tab of the right rail uses the next part of this module:
+//!
+//! - `list_dir` lists one folder, one level deep, for a tree that asks for a folder's children
+//!   only when it is expanded. A remote host answers through `GET /api/iris/fs/tree`.
+//! - `git_status` reports the changed files below a folder by running `git status` there
+//!   (`GET /api/iris/fs/git-status` on a remote host). Nothing is written: optional index locks
+//!   are off and the repository's own file-system monitor hook is not run.
+//! - `open_folder_in_file_manager` shows a folder of this computer in the platform file manager.
+//!
+//! The last part of the file serves the Changes tab: the changed files of a session's git
 //! repository with the diff of each (read-only, local git or the bridge plugin), and the
 //! Markdown note Iris keeps for each project in its own config folder.
 
@@ -21,11 +30,14 @@ use crate::gateway::{GatewayClient, GatewayError};
 use crate::inline_media::{is_denied_path, strip_file_scheme};
 use base64::Engine;
 use directories::BaseDirs;
+use reqwest::Method;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const PREVIEW_ROUTE: &str = "/api/iris/fs/read";
 const MAX_PATH_CHARS: usize = 4096;
@@ -530,6 +542,556 @@ pub async fn preview_file(
     Ok(finish_preview(&name, &shown, false, class, body, limit))
 }
 
+// --- Files tab: folder listing -------------------------------------------------------------
+
+const TREE_ROUTE: &str = "/api/iris/fs/tree";
+const GIT_STATUS_ROUTE: &str = "/api/iris/fs/git-status";
+/// Most entries of one folder that are listed.
+pub const MAX_DIR_ENTRIES: usize = 2000;
+/// Most changed paths a git status answer carries.
+pub const MAX_GIT_ENTRIES: usize = 5000;
+/// Most bytes of `git status` output that are read.
+const MAX_GIT_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Names the tree hides until hidden entries are asked for: version-control data, dependencies
+/// and build output.
+pub const HIDDEN_NAMES: &[&str] = &[".git", "node_modules", "target", "__pycache__"];
+
+/// Whether an entry is hidden by default, judged by its name alone.
+pub fn is_hidden_name(name: &str) -> bool {
+    HIDDEN_NAMES.contains(&name.to_ascii_lowercase().as_str())
+}
+
+#[cfg(windows)]
+fn has_hidden_attribute(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+    meta.file_attributes() & HIDDEN_OR_SYSTEM != 0
+}
+
+#[cfg(not(windows))]
+fn has_hidden_attribute(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirEntry {
+    pub name: String,
+    /// Full path on the host the folder is on.
+    pub path: String,
+    /// `file` or `folder`.
+    pub kind: String,
+    pub size: Option<u64>,
+    /// Hidden until the tree is asked to show hidden entries.
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirListing {
+    /// `ok`, `missing`, `denied`, `invalid`, `no_bridge`, `unreachable` or `error`.
+    pub status: String,
+    /// The folder that was listed: canonical on a local host.
+    pub path: String,
+    pub name: String,
+    /// Folders first, each group by name.
+    pub entries: Vec<DirEntry>,
+    /// True when the folder holds more than `MAX_DIR_ENTRIES` entries.
+    pub truncated: bool,
+    pub local: bool,
+    pub reason: Option<String>,
+}
+
+impl DirListing {
+    fn failed(status: &str, path: &str, local: bool, reason: impl Into<String>) -> Self {
+        Self {
+            status: status.to_string(),
+            path: path.to_string(),
+            name: filename_of(path),
+            entries: Vec::new(),
+            truncated: false,
+            local,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
+/// Why a folder on this computer is not used, as a status and a sentence.
+type FolderProblem = (&'static str, &'static str);
+
+/// The canonical folder a request names: an absolute path that exists, is a folder, is not on a
+/// network share and is not one of the refused locations.
+fn resolve_local_folder(raw: &str) -> Result<PathBuf, FolderProblem> {
+    let target = resolve_local_target(raw, None).map_err(|reason| {
+        if reason.contains("relative") {
+            ("invalid", "The folder path must be a full path.")
+        } else if reason.contains("network share") {
+            ("invalid", "Folders on a network share are not listed.")
+        } else {
+            ("invalid", "This is not a valid folder path.")
+        }
+    })?;
+    let canonical = fs::canonicalize(&target).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => (
+            "missing",
+            "This folder was not found. It may have been moved, renamed or deleted.",
+        ),
+        std::io::ErrorKind::PermissionDenied => (
+            "denied",
+            "This folder cannot be opened with your account's permissions.",
+        ),
+        _ => ("error", "This folder could not be accessed."),
+    })?;
+    if is_denied_path(&canonical) {
+        return Err(("denied", "Iris does not list folders that usually hold passwords or keys."));
+    }
+    if !canonical.is_dir() {
+        return Err(("invalid", "This path is a file, not a folder."));
+    }
+    Ok(canonical)
+}
+
+/// Folders first, then by name without regard to case.
+fn sort_entries(entries: &mut [DirEntry]) {
+    entries.sort_by_cached_key(|e| (e.kind != "folder", e.name.to_lowercase(), e.name.clone()));
+}
+
+/// List one folder on this computer, one level deep.
+pub fn list_local_dir(raw_path: &str) -> DirListing {
+    list_local_dir_with_limit(raw_path, MAX_DIR_ENTRIES)
+}
+
+/// `list_local_dir` with an explicit entry limit, so the limit can be tested with a small folder.
+pub fn list_local_dir_with_limit(raw_path: &str, limit: usize) -> DirListing {
+    let requested = strip_file_scheme(raw_path);
+    let folder = match resolve_local_folder(raw_path) {
+        Ok(folder) => folder,
+        Err((status, reason)) => return DirListing::failed(status, &requested, true, reason),
+    };
+    let shown = display_path(&folder);
+    let reader = match fs::read_dir(&folder) {
+        Ok(reader) => reader,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return DirListing::failed(
+                "denied",
+                &shown,
+                true,
+                "This folder cannot be opened with your account's permissions.",
+            );
+        }
+        Err(_) => return DirListing::failed("error", &shown, true, "This folder could not be listed."),
+    };
+
+    let mut entries = Vec::new();
+    for entry in reader.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let path = entry.path();
+        // What a link points at decides whether it is a folder; the link itself whether it is hidden.
+        let own = entry.metadata().ok();
+        let target = fs::metadata(&path).ok();
+        let is_dir = target.as_ref().is_some_and(fs::Metadata::is_dir);
+        entries.push(DirEntry {
+            hidden: is_hidden_name(&name) || own.as_ref().is_some_and(has_hidden_attribute),
+            kind: if is_dir { "folder" } else { "file" }.to_string(),
+            size: target.filter(|m| m.is_file()).map(|m| m.len()),
+            path: display_path(&path),
+            name,
+        });
+    }
+    sort_entries(&mut entries);
+    let truncated = entries.len() > limit;
+    entries.truncate(limit);
+    DirListing {
+        status: "ok".to_string(),
+        name: filename_of(&shown),
+        path: shown,
+        entries,
+        truncated,
+        local: true,
+        reason: None,
+    }
+}
+
+fn bridge_error<'a>(body: &'a Value) -> Option<(&'a str, String)> {
+    if body.pointer("/error/type").and_then(Value::as_str) != Some("iris_bridge_error") {
+        return None;
+    }
+    let code = body.pointer("/error/code").and_then(Value::as_str).unwrap_or("");
+    let message = body
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .map(|m| m.chars().take(200).collect::<String>())
+        .unwrap_or_default();
+    Some((code, message))
+}
+
+/// Status and reason for an answer of the remote folder route that is not a success.
+fn classify_remote_tree_failure(status: u16, body: &Value) -> (&'static str, String) {
+    let or = |message: String, fallback: &str| {
+        if message.is_empty() { fallback.to_string() } else { message }
+    };
+    match (status, bridge_error(body)) {
+        (404 | 405 | 501, None) => (
+            "no_bridge",
+            "This host's gateway does not list files. Install or update the optional \
+             iris-gateway-bridge plugin on that host to browse its files here."
+                .to_string(),
+        ),
+        (401, None) => ("error", "The host rejected the access token.".to_string()),
+        (_, None) => ("error", format!("The host answered with HTTP {status}.")),
+        (404, Some(_)) => (
+            "missing",
+            "This folder was not found on the host. It may have been moved, renamed or deleted."
+                .to_string(),
+        ),
+        (403, Some((_, message))) => ("denied", or(message, "The host refused to list this folder.")),
+        (400, Some((_, message))) => ("invalid", or(message, "This is not a valid folder path.")),
+        (_, Some((_, message))) => ("error", or(message, "The host could not list this folder.")),
+    }
+}
+
+fn json_text(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|s| is_plain_text_path(s))
+        .map(ToString::to_string)
+}
+
+/// Read the remote folder route's answer. `None` when it is not what the plugin sends.
+fn parse_remote_listing(body: &Value) -> Option<DirListing> {
+    let path = json_text(body.get("path"))?;
+    let mut entries = Vec::new();
+    for raw in body.get("entries")?.as_array()?.iter().take(MAX_DIR_ENTRIES) {
+        let (Some(name), Some(entry_path)) = (json_text(raw.get("name")), json_text(raw.get("path")))
+        else {
+            continue;
+        };
+        let is_dir = raw.get("kind").and_then(Value::as_str) == Some("folder");
+        entries.push(DirEntry {
+            hidden: raw.get("hidden").and_then(Value::as_bool).unwrap_or(false) || is_hidden_name(&name),
+            kind: if is_dir { "folder" } else { "file" }.to_string(),
+            size: raw.get("size").and_then(Value::as_u64).filter(|_| !is_dir),
+            path: entry_path,
+            name,
+        });
+    }
+    sort_entries(&mut entries);
+    Some(DirListing {
+        status: "ok".to_string(),
+        name: json_text(body.get("name")).unwrap_or_else(|| filename_of(&path)),
+        path,
+        entries,
+        truncated: body.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+        local: false,
+        reason: None,
+    })
+}
+
+const HOST_UNREACHABLE: &str =
+    "The host could not be reached. Check that its gateway is running, then try again.";
+
+/// List one folder for the Files tab: from disk for an agent on this computer, through the bridge
+/// plugin for an agent on another one.
+pub async fn list_dir(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    raw_path: &str,
+) -> Result<DirListing, String> {
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if is_local_base_url(&host.base_url) {
+        let path = raw_path.to_string();
+        return tokio::task::spawn_blocking(move || list_local_dir(&path))
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    let cleaned = strip_file_scheme(raw_path);
+    let fail = |status: &str, reason: &str| DirListing::failed(status, &cleaned, false, reason);
+    if !is_plain_text_path(&cleaned) || is_network_path(&cleaned) {
+        return Ok(fail("invalid", "This is not a valid folder path."));
+    }
+    let (status, body) = match gateway
+        .agent_call_raw(cfg, agent_id, Method::GET, TREE_ROUTE, &[("path", cleaned.as_str())])
+        .await
+    {
+        Ok(answer) => answer,
+        Err(_) => return Ok(fail("unreachable", HOST_UNREACHABLE)),
+    };
+    if !(200..300).contains(&status) {
+        let (kind, reason) = classify_remote_tree_failure(status, &body);
+        return Ok(fail(kind, &reason));
+    }
+    Ok(parse_remote_listing(&body)
+        .unwrap_or_else(|| fail("error", "The host sent an answer Iris could not read.")))
+}
+
+// --- Files tab: git status -----------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileStatus {
+    /// Path below the folder that was asked about, with forward slashes and no trailing slash.
+    pub path: String,
+    /// `modified`, `added`, `untracked` or `deleted`.
+    pub status: String,
+    /// True for an untracked folder, which stands for everything inside it.
+    pub dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatusOutcome {
+    /// `ok`, `not_a_repo` (also: no folder, or a refused one), `unavailable` (git is not
+    /// installed, did not finish in time, or the host has no such route) or `error`.
+    pub status: String,
+    pub entries: Vec<GitFileStatus>,
+    pub truncated: bool,
+}
+
+impl GitStatusOutcome {
+    fn without_entries(status: &str) -> Self {
+        Self { status: status.to_string(), entries: Vec::new(), truncated: false }
+    }
+}
+
+/// The status a two-letter porcelain code stands for; `None` for an ignored file.
+fn classify_porcelain_code(x: u8, y: u8) -> Option<&'static str> {
+    Some(match (x, y) {
+        (b'!', b'!') => return None,
+        (b'?', b'?') => "untracked",
+        // Unmerged paths are files with conflicts to resolve.
+        (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => "modified",
+        (_, b'D') | (b'D', _) => "deleted",
+        (b'A', _) | (_, b'A') => "added",
+        _ => "modified",
+    })
+}
+
+/// Read the output of `git status --porcelain=v1 -z`.
+///
+/// Git names paths from the top of the repository; `prefix` is the asked folder's own path
+/// below that top (`git rev-parse --show-prefix`, empty or ending in `/`) and is removed, so the
+/// answer is relative to the asked folder. Paths outside it are dropped.
+pub fn parse_porcelain_status(output: &[u8], prefix: &str, limit: usize) -> (Vec<GitFileStatus>, bool) {
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let mut records = output.split(|b| *b == 0);
+    while let Some(record) = records.next() {
+        if record.len() < 4 || record[2] != b' ' {
+            continue;
+        }
+        let (x, y) = (record[0], record[1]);
+        // A rename or copy is followed by the path it came from, as a record of its own.
+        if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+            records.next();
+        }
+        let Some(status) = classify_porcelain_code(x, y) else {
+            continue;
+        };
+        let full = String::from_utf8_lossy(&record[3..]);
+        let Some(below) = full.strip_prefix(prefix) else {
+            continue;
+        };
+        let dir = below.ends_with('/');
+        let path = below.trim_end_matches('/');
+        if path.is_empty() {
+            continue;
+        }
+        if entries.len() >= limit {
+            truncated = true;
+            break;
+        }
+        entries.push(GitFileStatus { path: path.to_string(), status: status.to_string(), dir });
+    }
+    (entries, truncated)
+}
+
+enum GitRun {
+    Done { success: bool, stdout: Vec<u8> },
+    /// Git is not installed, or did not finish in time.
+    Unavailable,
+}
+
+/// Run git in `folder` and collect its output, without ever writing to the repository: optional
+/// index locks are off and a file-system monitor hook named by the repository's config is not run.
+fn run_git(folder: &Path, args: &[&str], timeout: Duration) -> GitRun {
+    let mut cmd = Command::new("git");
+    cmd.arg("--no-optional-locks")
+        .args(["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])
+        .arg("-C")
+        .arg(folder)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return GitRun::Unavailable;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        return GitRun::Unavailable;
+    };
+    // Read on a thread so a large answer cannot fill the pipe and stall git.
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.take(MAX_GIT_OUTPUT_BYTES).read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(15)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return GitRun::Unavailable;
+            }
+        }
+    };
+    GitRun::Done { success, stdout: reader.join().unwrap_or_default() }
+}
+
+/// The changed files below a folder on this computer.
+pub fn local_git_status(raw_path: &str) -> GitStatusOutcome {
+    let Ok(folder) = resolve_local_folder(raw_path) else {
+        return GitStatusOutcome::without_entries("not_a_repo");
+    };
+    let prefix = match run_git(&folder, &["rev-parse", "--show-prefix"], GIT_TIMEOUT) {
+        GitRun::Unavailable => return GitStatusOutcome::without_entries("unavailable"),
+        GitRun::Done { success: false, .. } => return GitStatusOutcome::without_entries("not_a_repo"),
+        GitRun::Done { stdout, .. } => String::from_utf8_lossy(&stdout).trim().to_string(),
+    };
+    let args = ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."];
+    match run_git(&folder, &args, GIT_TIMEOUT) {
+        GitRun::Unavailable => GitStatusOutcome::without_entries("unavailable"),
+        GitRun::Done { success: false, .. } => GitStatusOutcome::without_entries("error"),
+        GitRun::Done { stdout, .. } => {
+            let (entries, truncated) = parse_porcelain_status(&stdout, &prefix, MAX_GIT_ENTRIES);
+            GitStatusOutcome { status: "ok".to_string(), entries, truncated }
+        }
+    }
+}
+
+/// Read the remote git status route's answer.
+fn parse_remote_git_status(body: &Value) -> GitStatusOutcome {
+    let status = match body.get("status").and_then(Value::as_str) {
+        Some("ok") => "ok",
+        Some("not_a_repo") => "not_a_repo",
+        Some("unavailable") => "unavailable",
+        _ => "error",
+    };
+    let mut entries = Vec::new();
+    if let Some(list) = body.get("entries").and_then(Value::as_array) {
+        for raw in list.iter().take(MAX_GIT_ENTRIES) {
+            let Some(path) = json_text(raw.get("path")) else {
+                continue;
+            };
+            let kind = match raw.get("status").and_then(Value::as_str) {
+                Some("modified") => "modified",
+                Some("added") => "added",
+                Some("untracked") => "untracked",
+                Some("deleted") => "deleted",
+                _ => continue,
+            };
+            entries.push(GitFileStatus {
+                path,
+                status: kind.to_string(),
+                dir: raw.get("dir").and_then(Value::as_bool).unwrap_or(false),
+            });
+        }
+    }
+    GitStatusOutcome {
+        status: status.to_string(),
+        entries,
+        truncated: body.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+    }
+}
+
+/// The changed files below a folder, for the dots of the Files tab. A host that cannot say (no
+/// git, no plugin, not reachable) answers `unavailable`, and the tree shows no dots.
+pub async fn git_status(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    raw_path: &str,
+) -> Result<GitStatusOutcome, String> {
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if is_local_base_url(&host.base_url) {
+        let path = raw_path.to_string();
+        return tokio::task::spawn_blocking(move || local_git_status(&path))
+            .await
+            .map_err(|e| e.to_string());
+    }
+    let cleaned = strip_file_scheme(raw_path);
+    if !is_plain_text_path(&cleaned) || is_network_path(&cleaned) {
+        return Ok(GitStatusOutcome::without_entries("not_a_repo"));
+    }
+    let answer = gateway
+        .agent_call_raw(cfg, agent_id, Method::GET, GIT_STATUS_ROUTE, &[("path", cleaned.as_str())])
+        .await;
+    Ok(match answer {
+        Ok((status, body)) if (200..300).contains(&status) => parse_remote_git_status(&body),
+        _ => GitStatusOutcome::without_entries("unavailable"),
+    })
+}
+
+// --- Files tab: the platform file manager --------------------------------------------------
+
+/// Program and argument that show a folder in the platform file manager.
+fn file_manager_command(folder: &Path) -> (&'static str, String) {
+    let program = if cfg!(target_os = "windows") {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    (program, display_path(folder))
+}
+
+/// The folder `open_folder_in_file_manager` would show, after every check.
+fn folder_to_show(cfg: &IrisConfig, agent_id: &str, raw_path: &str) -> Result<PathBuf, String> {
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if !is_local_base_url(&host.base_url) {
+        return Err("Only folders on this computer can be opened in the file manager.".to_string());
+    }
+    resolve_local_folder(raw_path).map_err(|(_, reason)| reason.to_string())
+}
+
+/// Show a folder of this computer in the platform file manager. The path is only ever handed
+/// over as a folder to show: it must exist, be a folder and pass the same checks as a listing.
+pub fn open_folder_in_file_manager(cfg: &IrisConfig, agent_id: &str, raw_path: &str) -> Result<(), String> {
+    let folder = folder_to_show(cfg, agent_id, raw_path)?;
+    let (program, arg) = file_manager_command(&folder);
+    Command::new(program)
+        .arg(arg)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open the folder with {program}: {e}"))
+}
+
 // --- Changed files of a session (Changes tab) ---------------------------------------------
 //
 // `session_changes` lists what differs from the last commit in the repository a session works
@@ -554,8 +1116,6 @@ const MAX_UNTRACKED_COUNTED: usize = 300;
 const MAX_UNTRACKED_COUNT_BYTES: u64 = 1024 * 1024;
 /// Largest answer of a remote route: the lists above plus the JSON around them.
 const MAX_REMOTE_CHANGES_BYTES: usize = 2 * MAX_GIT_LIST_BYTES + 1024 * 1024;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// One entry of `git status --porcelain=v1 -z`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1565,6 +2125,300 @@ mod tests {
             "/workspace/demo-app/a.md"
         );
         assert_eq!(remote_display_path("a.md", None), "a.md");
+    }
+
+    // --- Files tab ---------------------------------------------------------------------
+
+    /// An invented project: sources, a document, dependencies and version-control data.
+    fn demo_project() -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src").join("lib")).unwrap();
+        fs::create_dir(root.join("Docs")).unwrap();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::create_dir(root.join("__pycache__")).unwrap();
+        fs::write(root.join("README.md"), "# Demo\n").unwrap();
+        fs::write(root.join("app.ts"), "export {};\n").unwrap();
+        fs::write(root.join(".gitignore"), "target\n").unwrap();
+        fs::write(root.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn lists_one_level_with_folders_first_and_marks_hidden_names() {
+        let dir = demo_project();
+        let listing = list_local_dir(&path_text(dir.path()));
+        assert_eq!(listing.status, "ok");
+        assert!(listing.local);
+        assert!(!listing.truncated);
+        assert!(!listing.path.starts_with(r"\\?\"));
+
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [".git", "__pycache__", "Docs", "node_modules", "src", ".gitignore", "app.ts", "README.md"]
+        );
+        // One level only: nothing from inside `src`.
+        assert!(!names.contains(&"main.rs"));
+
+        let entry = |name: &str| listing.entries.iter().find(|e| e.name == name).unwrap();
+        for hidden in [".git", "node_modules", "__pycache__"] {
+            assert!(entry(hidden).hidden, "{hidden}");
+        }
+        for shown in ["Docs", "src", ".gitignore", "README.md"] {
+            assert!(!entry(shown).hidden, "{shown}");
+        }
+        assert_eq!(entry("src").kind, "folder");
+        assert_eq!(entry("src").size, None);
+        assert_eq!(entry("README.md").kind, "file");
+        assert_eq!(entry("README.md").size, Some(7));
+        assert!(entry("README.md").path.ends_with("README.md"));
+        assert!(Path::new(&entry("src").path).is_absolute());
+
+        // A folder's children are listed when that folder is asked for.
+        let inner = list_local_dir(&entry("src").path);
+        let inner_names: Vec<&str> = inner.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(inner_names, ["lib", "main.rs"]);
+    }
+
+    #[test]
+    fn hidden_names_are_matched_whole_and_without_regard_to_case() {
+        assert!(is_hidden_name("node_modules"));
+        assert!(is_hidden_name("Node_Modules"));
+        assert!(is_hidden_name("target"));
+        assert!(!is_hidden_name("targets"));
+        assert!(!is_hidden_name(".github"));
+        assert!(!is_hidden_name(".gitignore"));
+    }
+
+    #[test]
+    fn a_folder_with_more_entries_than_the_limit_is_cut_and_says_so() {
+        let dir = tempdir().unwrap();
+        for i in 0..5 {
+            fs::write(dir.path().join(format!("file-{i}.txt")), "x").unwrap();
+        }
+        let listing = list_local_dir_with_limit(&path_text(dir.path()), 3);
+        assert_eq!(listing.entries.len(), 3);
+        assert!(listing.truncated);
+
+        let empty = tempdir().unwrap();
+        let listing = list_local_dir(&path_text(empty.path()));
+        assert_eq!(listing.status, "ok");
+        assert!(listing.entries.is_empty());
+        assert!(!listing.truncated);
+    }
+
+    #[test]
+    fn listing_refuses_unsafe_and_unusable_paths() {
+        let dir = demo_project();
+        let root = dir.path();
+        let ssh = root.join(".ssh");
+        fs::create_dir(&ssh).unwrap();
+        fs::write(ssh.join("config"), "Host demo").unwrap();
+
+        for path in ["src", "./src", "..", "", "demo\0app"] {
+            assert_eq!(list_local_dir(path).status, "invalid", "{path:?}");
+        }
+        for path in [r"\\fileserver\share\demo-app", "//fileserver/share/demo-app"] {
+            let listing = list_local_dir(path);
+            assert_eq!(listing.status, "invalid", "{path:?}");
+            assert!(listing.reason.unwrap().contains("network share"));
+        }
+        assert_eq!(list_local_dir(&path_text(&root.join("gone"))).status, "missing");
+        let file = list_local_dir(&path_text(&root.join("README.md")));
+        assert_eq!(file.status, "invalid");
+        assert!(file.reason.unwrap().contains("file, not a folder"));
+
+        let denied = list_local_dir(&path_text(&ssh));
+        assert_eq!(denied.status, "denied");
+        assert!(denied.entries.is_empty());
+        // A path that climbs into a refused folder is judged by where it ends.
+        let climbed = root.join("src").join("..").join(".ssh");
+        assert_eq!(list_local_dir(&path_text(&climbed)).status, "denied");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_refused_folder_is_refused() {
+        let dir = tempdir().unwrap();
+        let ssh = dir.path().join(".ssh");
+        fs::create_dir(&ssh).unwrap();
+        let link = dir.path().join("keys");
+        std::os::unix::fs::symlink(&ssh, &link).unwrap();
+        assert_eq!(list_local_dir(&path_text(&link)).status, "denied");
+    }
+
+    fn status_of<'a>(entries: &'a [GitFileStatus], path: &str) -> Option<&'a GitFileStatus> {
+        entries.iter().find(|e| e.path == path)
+    }
+
+    #[test]
+    fn parses_porcelain_status_records() {
+        let output = b" M src/app.ts\0M  src/lib/util.ts\0A  src/new.ts\0AM src/fresh.ts\0\
+?? notes.txt\0?? scratch/\0 D src/old.ts\0D  src/gone.ts\0R  src/renamed.ts\0src/before.ts\0\
+UU src/conflict.ts\0!! dist/\0";
+        let (entries, truncated) = parse_porcelain_status(output, "", 100);
+        assert!(!truncated);
+        let kind = |path: &str| status_of(&entries, path).map(|e| e.status.as_str());
+        assert_eq!(kind("src/app.ts"), Some("modified"));
+        assert_eq!(kind("src/lib/util.ts"), Some("modified"));
+        assert_eq!(kind("src/new.ts"), Some("added"));
+        assert_eq!(kind("src/fresh.ts"), Some("added"));
+        assert_eq!(kind("notes.txt"), Some("untracked"));
+        assert_eq!(kind("src/old.ts"), Some("deleted"));
+        assert_eq!(kind("src/gone.ts"), Some("deleted"));
+        assert_eq!(kind("src/renamed.ts"), Some("modified"));
+        assert_eq!(kind("src/conflict.ts"), Some("modified"));
+        // The path a rename came from is not an entry of its own, and ignored files are left out.
+        assert_eq!(kind("src/before.ts"), None);
+        assert_eq!(kind("dist"), None);
+        // An untracked folder is one entry that stands for everything inside it.
+        let scratch = status_of(&entries, "scratch").unwrap();
+        assert!(scratch.dir);
+        assert_eq!(scratch.status, "untracked");
+        assert!(!status_of(&entries, "notes.txt").unwrap().dir);
+        assert_eq!(entries.len(), 10);
+    }
+
+    #[test]
+    fn porcelain_paths_are_made_relative_to_the_asked_folder() {
+        let output = b" M packages/web/src/app.ts\0?? packages/web/notes.txt\0 M packages/api/main.py\0";
+        let (entries, _) = parse_porcelain_status(output, "packages/web/", 100);
+        let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["src/app.ts", "notes.txt"]);
+    }
+
+    #[test]
+    fn porcelain_parsing_survives_odd_input_and_honours_the_limit() {
+        assert!(parse_porcelain_status(b"", "", 10).0.is_empty());
+        assert!(parse_porcelain_status(b"garbage\0\0M\0", "", 10).0.is_empty());
+        let (entries, truncated) = parse_porcelain_status(b" M a.ts\0 M b.ts\0 M c.ts\0", "", 2);
+        assert_eq!(entries.len(), 2);
+        assert!(truncated);
+        let (entries, _) = parse_porcelain_status(" M docs/caf\u{e9}.md\0".as_bytes(), "", 10);
+        assert_eq!(entries[0].path, "docs/caf\u{e9}.md");
+    }
+
+    #[test]
+    fn reads_the_status_of_a_real_repository_relative_to_the_asked_folder() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        assert!(matches!(
+            run_git(root, &["init", "--quiet"], GIT_TIMEOUT),
+            GitRun::Done { success: true, .. }
+        ));
+        fs::create_dir(root.join("web")).unwrap();
+        fs::write(root.join("web").join("staged.ts"), "export {};\n").unwrap();
+        fs::write(root.join("web").join("loose.ts"), "export {};\n").unwrap();
+        fs::write(root.join("top.md"), "# Top\n").unwrap();
+        assert!(matches!(
+            run_git(root, &["add", "web/staged.ts"], GIT_TIMEOUT),
+            GitRun::Done { success: true, .. }
+        ));
+
+        let whole = local_git_status(&path_text(root));
+        assert_eq!(whole.status, "ok");
+        let kind = |path: &str| status_of(&whole.entries, path).map(|e| e.status.clone());
+        assert_eq!(kind("web/staged.ts").as_deref(), Some("added"));
+        assert_eq!(kind("web/loose.ts").as_deref(), Some("untracked"));
+        assert_eq!(kind("top.md").as_deref(), Some("untracked"));
+
+        // Asked about a sub-folder, paths are relative to it and the rest is left out.
+        let part = local_git_status(&path_text(&root.join("web")));
+        assert_eq!(part.status, "ok");
+        let mut paths: Vec<&str> = part.entries.iter().map(|e| e.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["loose.ts", "staged.ts"]);
+    }
+
+    #[test]
+    fn a_folder_that_is_no_repository_or_no_folder_has_no_status() {
+        let dir = tempdir().unwrap();
+        let outcome = local_git_status(&path_text(dir.path()));
+        assert!(matches!(outcome.status.as_str(), "not_a_repo" | "unavailable"));
+        assert!(outcome.entries.is_empty());
+        assert_eq!(local_git_status("relative/folder").status, "not_a_repo");
+        assert_eq!(local_git_status(r"\\fileserver\share").status, "not_a_repo");
+        assert_eq!(local_git_status(&path_text(&dir.path().join("gone"))).status, "not_a_repo");
+    }
+
+    #[test]
+    fn remote_folder_answers_are_read_and_failures_told_apart() {
+        let body = json!({
+            "bridge": { "version": 1 },
+            "path": "/workspace/demo-app",
+            "name": "demo-app",
+            "entries": [
+                { "name": "README.md", "path": "/workspace/demo-app/README.md", "kind": "file", "size": 120, "hidden": false },
+                { "name": "src", "path": "/workspace/demo-app/src", "kind": "folder", "size": null, "hidden": false },
+                { "name": "node_modules", "path": "/workspace/demo-app/node_modules", "kind": "folder" },
+                { "name": "", "path": "/workspace/demo-app/" },
+                "not an entry"
+            ],
+            "truncated": true
+        });
+        let listing = parse_remote_listing(&body).unwrap();
+        assert_eq!(listing.status, "ok");
+        assert!(!listing.local);
+        assert!(listing.truncated);
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["node_modules", "src", "README.md"]);
+        assert!(listing.entries[0].hidden);
+        assert_eq!(listing.entries[2].size, Some(120));
+        assert!(parse_remote_listing(&json!({ "entries": [] })).is_none());
+        assert!(parse_remote_listing(&json!({ "path": "/workspace/demo-app" })).is_none());
+
+        let bridge = |code: &str, message: &str| {
+            json!({ "error": { "type": "iris_bridge_error", "code": code, "message": message } })
+        };
+        let (kind, reason) = classify_remote_tree_failure(404, &Value::Null);
+        assert_eq!(kind, "no_bridge");
+        assert!(reason.contains("iris-gateway-bridge"));
+        assert_eq!(classify_remote_tree_failure(405, &Value::Null).0, "no_bridge");
+        assert_eq!(classify_remote_tree_failure(404, &bridge("folder_not_found", "gone")).0, "missing");
+        assert_eq!(classify_remote_tree_failure(403, &bridge("path_denied", "no")).0, "denied");
+        assert_eq!(classify_remote_tree_failure(400, &bridge("invalid_path", "bad")).0, "invalid");
+        assert_eq!(classify_remote_tree_failure(401, &Value::Null).0, "error");
+        assert!(classify_remote_tree_failure(500, &Value::Null).1.contains("500"));
+    }
+
+    #[test]
+    fn remote_git_answers_are_read_and_unknown_statuses_dropped() {
+        let outcome = parse_remote_git_status(&json!({
+            "status": "ok",
+            "entries": [
+                { "path": "src/app.ts", "status": "modified", "dir": false },
+                { "path": "scratch", "status": "untracked", "dir": true },
+                { "path": "src/odd.ts", "status": "renamed" },
+                { "status": "modified" }
+            ],
+            "truncated": false
+        }));
+        assert_eq!(outcome.status, "ok");
+        assert_eq!(outcome.entries.len(), 2);
+        assert!(outcome.entries[1].dir);
+        assert_eq!(parse_remote_git_status(&json!({ "status": "not_a_repo" })).status, "not_a_repo");
+        assert_eq!(parse_remote_git_status(&Value::Null).status, "error");
+    }
+
+    #[test]
+    fn the_file_manager_is_handed_a_plain_folder_path() {
+        let dir = tempdir().unwrap();
+        let folder = resolve_local_folder(&path_text(dir.path())).unwrap();
+        let (program, arg) = file_manager_command(&folder);
+        assert!(!program.is_empty());
+        assert!(!arg.starts_with(r"\\?\"));
+        assert!(Path::new(&arg).is_dir());
+
+        let file = dir.path().join("notes.md");
+        fs::write(&file, "# Notes").unwrap();
+        assert!(resolve_local_folder(&path_text(&file)).is_err());
+        assert!(resolve_local_folder(r"\\fileserver\share").is_err());
+        assert!(resolve_local_folder("demo-app").is_err());
     }
 
     // --- Changed files ---

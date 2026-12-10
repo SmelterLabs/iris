@@ -174,6 +174,11 @@
     dropActive?: boolean;
     /** Files dropped on the chat; `seq` changes with every drop. */
     droppedFiles?: { paths: string[]; seq: number } | null;
+    /**
+     * Files of the session's host that the workspace rail attaches; `key` names the session
+     * they are for and `seq` changes with every request.
+     */
+    railAttachments?: { key: string; files: ProjectEntry[]; seq: number } | null;
     onSend: (text: string, attachments: ChatAttachment[]) => Promise<void>;
     onSteer: (text: string) => Promise<void>;
     onStop: () => Promise<void>;
@@ -222,6 +227,7 @@
     onAttachmentsPatch,
     dropActive = false,
     droppedFiles = null,
+    railAttachments = null,
     onSend,
     onSteer,
     onStop,
@@ -716,6 +722,19 @@
     untrack(() => {
       composerError = null;
       void attachPaths(drop.paths, 'drop');
+    });
+  });
+
+  // A request made before this chat was on screen is not replayed into it.
+  let lastRailAttachSeq = untrack(() => railAttachments?.seq ?? 0);
+  $effect(() => {
+    const request = railAttachments;
+    if (!request || request.seq === lastRailAttachSeq) return;
+    lastRailAttachSeq = request.seq;
+    untrack(() => {
+      if (request.key !== viewKey) return;
+      composerError = null;
+      attachProjectEntries(request.files);
     });
   });
 

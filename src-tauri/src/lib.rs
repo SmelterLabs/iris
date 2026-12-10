@@ -597,6 +597,39 @@ async fn preview_workspace_file(
     workspace_files::preview_file(&state.gateway, &cfg, &agent_id, &path, base.as_deref()).await
 }
 
+/// One folder, one level deep, for the Files tab of the right rail.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn list_workspace_dir(
+    state: State<'_, AppState>,
+    agent_id: String,
+    path: String,
+) -> Result<workspace_files::DirListing, String> {
+    let cfg = state.snapshot_config()?;
+    workspace_files::list_dir(&state.gateway, &cfg, &agent_id, &path).await
+}
+
+/// The changed files below a folder, for the git dots of the Files tab.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn workspace_git_status(
+    state: State<'_, AppState>,
+    agent_id: String,
+    path: String,
+) -> Result<workspace_files::GitStatusOutcome, String> {
+    let cfg = state.snapshot_config()?;
+    workspace_files::git_status(&state.gateway, &cfg, &agent_id, &path).await
+}
+
+/// Show a folder of this computer in the platform file manager.
+#[cfg_attr(feature = "desktop", tauri::command)]
+fn open_workspace_folder(
+    state: State<'_, AppState>,
+    agent_id: String,
+    path: String,
+) -> Result<(), String> {
+    let cfg = state.snapshot_config()?;
+    workspace_files::open_folder_in_file_manager(&cfg, &agent_id, &path)
+}
+
 /// The changed files of the git repository a session works in (Changes tab).
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_session_changes(
@@ -1206,6 +1239,9 @@ pub fn run() {
             attachment_commands::sent_image_preview,
             resolve_inline_media,
             preview_workspace_file,
+            list_workspace_dir,
+            workspace_git_status,
+            open_workspace_folder,
             get_session_changes,
             get_session_change_diff,
             get_project_note,

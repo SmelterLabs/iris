@@ -6,7 +6,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 - **One instant window for all your agents and servers:** Switch between agents on your local computer and remote servers in milliseconds over Hermes's `:8642` gateway API.
 - **A session sidebar you can organize your way:** Group and order conversations across all your projects and agents, pin the ones you return to, and resize or hide the pane. See [Session Sidebar](#session-sidebar).
-- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The **Artifacts** tab reads Markdown, web pages, images, PDF files, code and diffs beside the chat, the **Terminal** tab runs real shells in your session's project folder and the **Browser** tab shows your own remote browser sandbox; the other tabs are placeholders in this version. See [Workspace Rail](#workspace-rail).
+- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The **Artifacts** tab reads Markdown, web pages, images, PDF files, code and diffs beside the chat, the **Files** tab browses your session's project folder, the **Terminal** tab runs real shells in that folder, the **Browser** tab shows your own remote browser sandbox and the **Changes** tab lists what a session changed and keeps your notes for the project. See [Workspace Rail](#workspace-rail).
 - **Full `/skill` autocomplete:** Type `/` in any chat to see and run that agent's installed skills, plus quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`).
 - **Every model & subscription:** Pick any model from any provider your Hermes gateway reports (subscription providers and local models) per session, and star the ones you use most.
 - **Approvals, steering, and crons:** Approve tool calls inline, steer or stop a running turn mid-stream, and pause/resume/run scheduled jobs across all connected hosts.
@@ -289,7 +289,7 @@ Naming is done by the agent's Hermes gateway, with the providers that gateway is
 
 ## Workspace Rail
 
-The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below), the **Terminal** tab works (see [Terminal](#terminal) below), the **Browser** tab shows your own browser sandbox (see [Browser Tab: Your Own Browser Sandbox](#browser-tab-your-own-browser-sandbox)), and **Changes** lists what a session changed and keeps your notes for the project (see [Changes](#changes) below). The **Files** tab is a placeholder in this version: it says what it will show and does nothing yet.
+The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below), **Files** is the file tree of your session's folder (see [Files](#files) below), **Terminal** is a shell on your computer (see [Terminal](#terminal) below), **Browser** shows your own browser sandbox (see [Browser Tab: Your Own Browser Sandbox](#browser-tab-your-own-browser-sandbox)), and **Changes** lists what a session changed and keeps your notes for the project (see [Changes](#changes) below).
 
 - **Opening and closing:** click the panel button next to the Settings gear at the right of the top bar, or press `Ctrl+Shift+R`. The **×** at the top right of the rail closes it too. The chat makes room and takes the space back; nothing in the chat or the status bar moves otherwise.
 - **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than its default width of 420 pixels the tabs show their icons only; point at one to see its name.
@@ -303,7 +303,7 @@ The workspace rail is a panel on the right of the chat for the things you work o
 
 The **Artifacts** tab is a reader for the files a session produces or mentions, shown beside the conversation.
 
-**Opening a file.** Click a file in a reply. Iris recognises:
+**Opening a file.** Click a file in a reply, or in the [Files](#files) tab. In a reply, Iris recognises:
 
 - a link to a file, such as `[the guide](docs/guide.md)` or a link to a full path;
 - a file path written as code, such as `src/app.ts`, `src/app.ts:12` (the line number is ignored) or a full path. A bare name with no folder, such as `config.json`, is left as text;
@@ -333,6 +333,46 @@ The file opens in the Artifacts tab, and the rail opens if it was closed. A path
 - **This file is not opened here:** Iris does not open files that usually hold passwords or keys: `.env` files, anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, saved sign-in files such as `.netrc` and `.npmrc`, and private key files such as `id_rsa` or `*.pem`. Files on a network share (`\\server\share\…`) are not opened either.
 
 **Agents on another computer.** The file is read on the computer the agent runs on. That needs the optional `iris-gateway-bridge` plugin on that host's gateway, version 0.6.0 or later. Without it the tab shows **This host cannot show files yet** and says so; nothing else in Iris is affected. After installing or updating the plugin and restarting that gateway, click **Try again**.
+
+### Files
+
+The **Files** tab is the file tree of the folder your session works in, beside the conversation.
+
+**Which folder it shows.** The tree starts at the working folder of the session on screen. A session with no folder of its own starts at the folder of its project. Switch to another session and the tree switches to that session's folder; a session with no folder at all shows a note instead.
+
+**Browsing.**
+
+- Click a folder to open or close it. Iris reads a folder only when you open it, so a large project opens as fast as a small one.
+- The path bar at the top shows where the tree starts. Click any folder in it to start the tree there instead; the house button takes you back to the session's folder.
+- **Refresh** (the circular arrow) reads the open folders again, which is how you see files an agent just created. The tree is also read again each time you come back to the tab.
+- With a row focused, `↑` / `↓` move, `→` / `←` open and close a folder, `Enter` opens, and `Shift+F10` shows the row's menu.
+
+**Hidden items.** `.git`, `node_modules`, `target` and `__pycache__` are hidden, as are files your system marks as hidden. Click the eye button to show them, greyed; click it again to hide them. Other files that start with a dot, such as `.gitignore`, are always listed.
+
+**Finding a file.** Type part of a name in **Filter files by name**. Iris searches the whole folder, including folders you have not opened, and lists the matches with the folder each one is in. Several words narrow the search (`app test` finds `src/app.test.ts`). Dependency and build folders are not searched. Clear the box, or press `Esc`, to return to the tree as you left it.
+
+**Git status.** In a git repository, a small dot at the end of a row marks a change:
+
+| Dot | Meaning |
+|---|---|
+| Amber | Modified |
+| Green | Added (new and staged) |
+| Violet | Untracked (new, not yet added) |
+
+A folder carries the dot of what is inside it. Point at a dot to read what it means. The dots are read when the tree is, so use **Refresh** after an agent has worked. Outside a repository, or when git is not installed, there are no dots.
+
+**What you can do with a row.** Point at a row for its buttons, or right-click it for the full menu:
+
+- **Open in Artifacts:** shows the file in the [Artifacts](#artifacts) tab. Clicking a file does this for the formats Iris has a viewer for. A file of a kind Iris does not know is only selected by a click; the button tries it as plain text. Archives, programs and other binary files cannot be opened.
+- **Attach to chat:** adds the file or folder to the message you are writing, exactly as if you had picked it with the paperclip. Nothing is sent until you send the message.
+- **Copy relative path** (the row button) copies the path below the tree's top folder, such as `src/app.ts`. **Copy full path** is in the right-click menu.
+- For a folder, the menu also offers **Show only this folder** and **Open in the file manager**.
+
+**Open in the file manager** (the arrow button at the top) opens the folder in Explorer, Finder or your Linux file manager. It works for folders on this computer in the desktop app; for an agent on another computer, and in Iris opened in a browser, the button is greyed and says why.
+
+**Agents on another computer.** The files are listed on the computer the agent runs on. That needs the optional `iris-gateway-bridge` plugin on that host's gateway, version 0.8.0 or later. Without it the tab shows **This host cannot list files yet** and says so; nothing else in Iris is affected. After installing or updating the plugin and restarting that gateway, click **Try again**.
+
+**What is not listed.** Iris does not list folders that usually hold passwords or keys (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`) or folders on a network share (`\\server\share\…`). A folder with more than 2,000 items shows the first 2,000 and says so.
 
 ### Changes
 
