@@ -291,6 +291,20 @@ describe('planNewSession', () => {
     expect(pending).toMatchObject({ agentId: 'agent-beta', request: { cwd: DEMO }, folderAuto: false });
   });
 
+  it('keeps the exact folder when the other agent has a home that differs only in spelling', () => {
+    // On a case-sensitive host these are two folders.
+    const upper = '/workspace/Demo';
+    const roster = {
+      hosts,
+      agents: [agent('agent-alpha', { defaultProject: upper }), agent('agent-beta', { defaultProject: '/workspace/demo' })],
+      projects: [{ id: 'demo', name: 'Demo', path: upper, defaultAgentId: 'agent-beta' }],
+    };
+    const result = plan({ inView: { agentId: 'agent-alpha', projectPath: upper, projectInferred: true }, roster });
+    if (result.kind !== 'create') throw new Error('expected a new session');
+    const pending = startPendingSession(result.prefill, roster.agents, { id: 'pending-a', createdAt: 1 });
+    expect(pending).toMatchObject({ agentId: 'agent-beta', request: { cwd: upper }, folderAuto: false });
+  });
+
   it('means the same project as the sidebar group a chat is listed in', () => {
     // A repository root and a folder nested in it are separate projects with different agents.
     const nested: ProjectConfig[] = [

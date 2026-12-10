@@ -210,6 +210,8 @@ export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
   let projectPath = trigger?.projectPath?.trim() || null;
   let projectName = trigger?.projectName ?? null;
   let projectInferred = Boolean(trigger?.projectInferred);
+  // The agent whose default folder an inferred project is.
+  let inferredFromAgentId = trigger?.agentId ?? null;
   if (
     !projectPath &&
     !trigger?.noProject &&
@@ -222,6 +224,7 @@ export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
     projectPath = owningProject(borrowed, roster.projects)?.path.trim() || borrowed;
     projectName = inView.projectName ?? null;
     projectInferred = Boolean(inView.projectInferred);
+    inferredFromAgentId = inView.agentId;
   }
 
   const hasProjectContext = Boolean(projectPath);
@@ -266,16 +269,12 @@ export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
     prefill: {
       agentId: agent?.id ?? null,
       projectPath,
-      // A folder that is only the default of the agent the session opens on keeps following
-      // that agent. Once the project's rules pick another agent, the folder is the project's
-      // and must stay, or the session would move to the other agent's own default folder.
+      // A folder inferred from an agent's default keeps following that agent, and only that
+      // agent. Once the project's rules pick another one the folder is the project's and must
+      // stay exactly as it is, or the session would move to the other agent's default folder.
       projectExplicit:
         Boolean(projectPath) &&
-        !(
-          hasProjectContext &&
-          projectInferred &&
-          normalizePathKey(agent?.defaultProject ?? '') === normalizePathKey(projectPath ?? '')
-        ),
+        !(hasProjectContext && projectInferred && agent !== null && agent.id === inferredFromAgentId),
     },
     agentSource,
   };
