@@ -2229,6 +2229,7 @@ mod tests {
                 path: "/workspace/demo-app".to_string(),
                 default_agent_id: None,
             }],
+            sandboxes: Vec::new(),
             ui: Default::default(),
             account_switcher: None,
             agent_settings: Default::default(),

@@ -9,6 +9,7 @@ import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte
 import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
 import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
+import SandboxesSection from './SandboxesSection.svelte';
 import type { SettingsSectionProps } from './types';
 
 export interface SettingsSection {
@@ -58,6 +59,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: 'Agents',
     summary: 'The default model and the fallback models, for all agents and for each agent.',
     component: AgentsSection,
+  },
+  {
+    id: 'sandboxes',
+    label: 'Sandboxes',
+    summary: 'Your own remote browsers, shown in the Browser tab of the workspace rail.',
+    // Reads and writes through its own commands; the shared section props are unused.
+    component: SandboxesSection as unknown as Component<SettingsSectionProps>,
   },
   {
     id: 'new-session',
