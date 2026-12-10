@@ -515,6 +515,7 @@ Iris never sends a turn again by itself: a failed turn may already have run tool
 - A session's model record lives on this installation. Another client, or Iris on another computer, continues the session on the agent's default.
 - `isModelAvailabilityError` judges a failed turn by its error text (HTTP status codes, rate and quota limits, missing models, missing credentials, timeouts). A failure it does not recognise shows no offer.
 - Iris manages the first entry of the chain only.
+- The `fallback-answered` notice needs the gateway to say which model answered. When `run.completed` names none, Iris reads the session again, and for a session with a chosen model that answer is the choice itself (§5b), so a switch inside such a turn goes unreported on those gateways.
 
 ### Settings section (`AgentSettingsSection.svelte`)
 
