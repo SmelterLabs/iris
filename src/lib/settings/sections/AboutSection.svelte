@@ -1,13 +1,61 @@
 <script lang="ts">
-  import { openConfigFolder } from '../../ipc';
+  import { applyAppUpdate, checkAppUpdates, openConfigFolder, openExternalUrl } from '../../ipc';
+  import type { UpdateChannel, UpdateCheckResult } from '../../types';
   import { formatBuildCommit, formatBuildStamp } from '../options';
   import SettingRow from '../SettingRow.svelte';
   import type { SettingsSectionProps } from '../types';
 
-  let { app }: SettingsSectionProps = $props();
+  let { ui, app, onUiChange }: SettingsSectionProps = $props();
 
   let opening = $state(false);
   let openError = $state<string | null>(null);
+
+  let checking = $state(false);
+  let updating = $state(false);
+  let updateCheck = $state<UpdateCheckResult | null>(null);
+  let updateError = $state<string | null>(null);
+  let updateNotice = $state<string | null>(null);
+
+  async function runCheck(channel: UpdateChannel) {
+    checking = true;
+    updateError = null;
+    updateNotice = null;
+    try {
+      updateCheck = await checkAppUpdates(channel);
+    } catch (err) {
+      updateCheck = null;
+      updateError = err instanceof Error ? err.message : String(err);
+    } finally {
+      checking = false;
+    }
+  }
+
+  $effect(() => {
+    void runCheck(ui.updateChannel);
+  });
+
+  async function handleChannelChange(next: UpdateChannel) {
+    if (next === ui.updateChannel) return;
+    await onUiChange({ updateChannel: next });
+  }
+
+  async function handleUpdateNow() {
+    if (updating) return;
+    updating = true;
+    updateError = null;
+    updateNotice = null;
+    try {
+      const result = await applyAppUpdate(ui.updateChannel);
+      if (result.action === 'open_url' && result.url) {
+        await openExternalUrl(result.url);
+      }
+      updateNotice = result.message;
+    } catch (err) {
+      updateError = err instanceof Error ? err.message : String(err);
+    } finally {
+      updating = false;
+    }
+  }
 
   async function handleOpenFolder() {
     opening = true;
@@ -23,10 +71,10 @@
 </script>
 
 <div class="iris-card px-4 py-3.5">
-  <div class="text-[13px] font-medium iris-ink">Iris</div>
+  <div class="text-[13px] font-medium iris-ink">Iris app</div>
   <dl class="mt-2 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-xs">
-    <dt class="iris-muted">Version</dt>
-    <dd class="font-mono iris-text">{app.appVersion}</dd>
+    <dt class="iris-muted">App version</dt>
+    <dd class="font-mono iris-text">v{app.appVersion}</dd>
     <dt class="iris-muted">Build commit</dt>
     <dd class="font-mono iris-text" title={formatBuildStamp(app.buildSha)}>
       {formatBuildCommit(app.buildSha)}
@@ -34,6 +82,83 @@
     <dt class="iris-muted">Build date</dt>
     <dd class="font-mono iris-text">{formatBuildStamp(app.buildDate)}</dd>
   </dl>
+</div>
+
+<div class="iris-card space-y-3 px-4 py-3.5">
+  <div class="text-[13px] font-medium iris-ink">Updates</div>
+
+  <SettingRow
+    label="Update channel"
+    description={ui.updateChannel === 'main'
+      ? 'Tracks the latest commits on the main branch.'
+      : 'Receives tagged releases (default).'}
+  >
+    <div class="iris-segmented" role="radiogroup" aria-label="Update channel">
+      <button
+        type="button"
+        role="radio"
+        aria-checked={ui.updateChannel === 'stable'}
+        class="iris-segmented-btn px-3 py-1 text-xs"
+        data-active={ui.updateChannel === 'stable'}
+        onclick={() => handleChannelChange('stable')}
+      >
+        Stable
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={ui.updateChannel === 'main'}
+        class="iris-segmented-btn px-3 py-1 text-xs"
+        data-active={ui.updateChannel === 'main'}
+        onclick={() => handleChannelChange('main')}
+      >
+        Main
+      </button>
+    </div>
+  </SettingRow>
+
+  <SettingRow
+    label="Status"
+    description={checking
+      ? 'Checking for updates…'
+      : updateCheck
+        ? updateCheck.summary
+        : 'Click Check to look for updates.'}
+  >
+    <div class="flex items-center gap-2">
+      <button
+        type="button"
+        class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"
+        disabled={checking || updating}
+        onclick={() => runCheck(ui.updateChannel)}
+      >
+        {checking ? 'Checking…' : 'Check'}
+      </button>
+      <button
+        type="button"
+        class="iris-btn-primary px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+        disabled={checking || updating || !updateCheck?.updateAvailable}
+        onclick={handleUpdateNow}
+      >
+        {updating ? 'Updating…' : 'Update'}
+      </button>
+    </div>
+  </SettingRow>
+
+  {#if updateCheck?.gatewayRestartNeeded || updateCheck?.pluginChanged}
+    <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs">
+      This update includes changes to <code class="font-mono">iris-gateway-bridge</code> and will
+      require restarting your local Hermes gateway.
+    </p>
+  {/if}
+
+  {#if updateNotice}
+    <p class="iris-card-subtle rounded-lg px-3 py-2 text-xs iris-text">{updateNotice}</p>
+  {/if}
+
+  {#if updateError}
+    <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{updateError}</p>
+  {/if}
 </div>
 
 <SettingRow

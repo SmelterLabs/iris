@@ -12,6 +12,7 @@ import type {
   OrderDirection,
   ProjectConfig,
   SessionDensity,
+  UpdateChannel,
 } from '../types';
 
 /**
@@ -37,6 +38,8 @@ export interface SettingsUiState {
   statusBarVisible: boolean;
   /** How see-through menus, popovers and dialogs are. */
   menuTransparency: MenuTransparency;
+  /** Release channel for in-app updates (`stable` default, or `main`). */
+  updateChannel: UpdateChannel;
 }
 
 /** The configured roster, for sections that offer hosts, agents or projects to choose from. */

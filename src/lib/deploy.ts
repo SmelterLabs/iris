@@ -174,9 +174,16 @@ export function describeDeployBanner(
     };
   }
 
-  const needsGateway =
-    status.gatewayNeedsRestart && Boolean(status.localGatewayHostId) && !gatewayRestartInFlight;
-  if (!needsApp && !needsGateway) {
+  // Routine app or plugin updates surface quietly through the bottom-right "Update available"
+  // pill (respecting the user's Stable / Main channel) rather than dropping a full-width top
+  // banner. Keep the top banner strictly for active progress, errors, and offline/unhealthy
+  // local gateways.
+  const gatewayUnhealthy =
+    status.gatewayNeedsRestart &&
+    !status.pluginStale &&
+    Boolean(status.localGatewayHostId) &&
+    !gatewayRestartInFlight;
+  if (!gatewayUnhealthy) {
     return hidden;
   }
 
@@ -185,52 +192,16 @@ export function describeDeployBanner(
     return hidden;
   }
 
-  const appAction: DeployBannerAction | null = needsApp
-    ? {
-        kind: 'reload_app',
-        label: appActionLabel(status),
-        disabled: false,
-      }
-    : null;
+  const gwAction: DeployBannerAction = {
+    kind: 'restart_gateway',
+    label: gatewayActionLabel(status),
+    disabled: false,
+  };
 
-  const gwAction: DeployBannerAction | null = needsGateway
-    ? {
-        kind: 'restart_gateway',
-        label: gatewayActionLabel(status),
-        disabled: false,
-      }
-    : null;
-
-  let headline: string;
-  let detail: string | null = null;
-
-  if (needsApp && needsGateway) {
-    headline = 'Iris app & local Hermes gateway have updates';
-    detail = status.pluginStale
-      ? 'Both Iris and iris-gateway-bridge have newer commits.'
-      : 'Iris has new changes and the local gateway needs a restart.';
-  } else if (needsApp) {
-    if (status.isDevMode && status.uiOnlyStale) {
-      headline = 'New Iris UI ready';
-      detail = 'Frontend source changed — reload the view to pick it up.';
-    } else if (status.binaryNewerOnDisk && !status.rustStale && !status.uiOnlyStale) {
-      headline = 'Updated Iris binary ready on disk';
-      detail = 'Restart Iris to switch to the newly compiled binary.';
-    } else {
-      headline = 'Iris update available';
-      detail = status.rustStale
-        ? 'Rust backend changed — rebuild & restart Iris to apply.'
-        : 'New commits detected in this checkout — rebuild & restart Iris.';
-    }
-  } else if (status.pluginStale) {
-    headline = 'Gateway plugin updated';
-    detail = 'Sync iris-gateway-bridge and restart the local Hermes gateway.';
-  } else {
-    headline = !status.localGatewayOnline
-      ? 'Local Hermes gateway is offline'
-      : `Local Hermes gateway is ${status.localGatewayStatus ?? 'unhealthy'}`;
-    detail = 'Restart the local gateway to restore live session and run streaming.';
-  }
+  const headline = !status.localGatewayOnline
+    ? 'Local Hermes gateway is offline'
+    : `Local Hermes gateway is ${status.localGatewayStatus ?? 'unhealthy'}`;
+  const detail = 'Restart the local gateway to restore live session and run streaming.';
 
   return {
     visible: true,
@@ -238,10 +209,10 @@ export function describeDeployBanner(
     busy: false,
     headline,
     detail,
-    shaBadge: needsApp || status.pluginStale ? shaBadge : null,
-    activeRunsWarning: needsGateway ? gatewayActiveRunsWarning : appActiveRunsWarning,
-    primaryAction: appAction ?? gwAction,
-    secondaryAction: appAction && gwAction ? gwAction : null,
+    shaBadge: null,
+    activeRunsWarning: gatewayActiveRunsWarning,
+    primaryAction: gwAction,
+    secondaryAction: null,
     dismissible: true,
   };
 }
