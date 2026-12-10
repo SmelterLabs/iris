@@ -20,6 +20,8 @@ pub mod session_metrics;
 pub mod session_titles;
 pub mod switcher;
 pub mod switcher_settings;
+#[cfg(feature = "desktop")]
+pub mod terminal;
 pub mod updater;
 #[cfg(feature = "web")]
 pub mod web_server;
@@ -1020,6 +1022,7 @@ pub fn run() {
         .manage(state)
         .manage(pending_deep_link)
         .manage(attachment_state)
+        .manage(terminal::TerminalManager::new())
         .invoke_handler(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
@@ -1131,9 +1134,22 @@ pub fn run() {
             attachment_commands::sent_image_preview,
             resolve_inline_media,
             open_local_media,
+            terminal::terminal_spawn,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_kill,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Iris application");
+        .build(tauri::generate_context!())
+        .expect("error while running Iris application")
+        .run(|app, event| {
+            // No shell of the workspace rail's terminal outlives the app.
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                if let Some(terminals) = app.try_state::<terminal::TerminalManager>() {
+                    terminals.kill_all();
+                }
+            }
+        });
 }
 
 #[cfg(test)]
