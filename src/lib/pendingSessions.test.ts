@@ -101,18 +101,6 @@ describe('hasComposerContent', () => {
   });
 });
 
-describe('buildPendingSummary title', () => {
-  it('marks a new session without a name as untitled and one with a name as titled', () => {
-    expect(buildPendingSummary(pending('a'), agents, projects)).toMatchObject({
-      title: UNTITLED_SESSION_TITLE,
-      titleSource: 'none',
-    });
-    expect(
-      buildPendingSummary(pending('b', { request: { title: '  Release notes ' } }), agents, projects),
-    ).toMatchObject({ title: 'Release notes', titleSource: 'gateway' });
-  });
-});
-
 describe('buildPendingSummary', () => {
   it('lists the new session under its project, marked as local only', () => {
     const summary = buildPendingSummary(
@@ -344,9 +332,21 @@ describe('what survives a restart', () => {
         pendingSessions: [],
         orphanedSessions: [],
         leftoverCleanupAgents: [],
+        titleRecords: {},
         sessionEfforts: {},
       });
     }
+  });
+
+  it('keeps the naming records of sessions whose name is not final', () => {
+    const stored = parseLocalSessionState({
+      version: 1,
+      titleRecords: {
+        'agent-alpha:sess-1': { kind: 'first', phase: 'provisional', title: 'Fix the login page', prompt: 'fix the login page' },
+        'not-a-key': { phase: 'provisional', title: 'Ignored' },
+      },
+    });
+    expect(Object.keys(stored.titleRecords ?? {})).toEqual(['agent-alpha:sess-1']);
   });
 
   it('reads a new session saved without a reasoning effort as medium, and keeps a saved level', () => {
@@ -426,32 +426,9 @@ describe('selectLeftoverCandidates', () => {
       remote('other-surface', { source: 'cli' }),
       remote('bot-room', { source: 'bot_room' }),
       remote('pending-x', { localOnly: true }),
-    ];
-    expect(selectLeftoverCandidates(list, ctx)).toEqual([]);
-  });
-
-  it('goes by the title the gateway stores, not by the title on screen', () => {
-    // An empty session stays a candidate whatever name it is shown under: a provisional
-    // title exists only in Iris.
-    const emptyButNamedOnScreen = remote('empty', {
-      title: 'Why does the export fail',
-      titleSource: 'none',
-    });
-    // A session the user really named "Untitled session" has a title and is kept.
-    const namedLikeThePlaceholder = remote('named', {
-      title: UNTITLED_SESSION_TITLE,
-      titleSource: 'gateway',
-    });
-    const picked = selectLeftoverCandidates([emptyButNamedOnScreen, namedLikeThePlaceholder], ctx);
-    expect(picked.map((s) => s.id)).toEqual(['empty']);
-  });
-
-  it('never shortlists a session with content because its title is provisional', () => {
-    const list = [
-      // First turn under way: the gateway has no title yet, Iris counted the sent message.
-      remote('first-turn', { titleSource: 'none', messageCount: 1 }),
-      // Named from the preview of its first message.
-      remote('from-preview', { title: 'Hello there', titleSource: 'preview', preview: 'Hello there', messageCount: 2 }),
+      // Named by the gateway or shown under its first message: it has content.
+      remote('named-by-gateway', { titleOrigin: 'gateway' }),
+      remote('named-by-preview', { titleOrigin: 'preview' }),
     ];
     expect(selectLeftoverCandidates(list, ctx)).toEqual([]);
   });

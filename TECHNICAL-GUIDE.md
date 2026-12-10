@@ -80,6 +80,7 @@ C:\Dev\Iris\
 │       ├── session_seen.rs         # Seen markers of the unread state (session-seen.json)
 │       ├── session_models.rs       # Model chosen per session (session-models.json), sent with every run
 │       ├── session_metrics.rs      # Per-session context and cache figures (bridge plugin client)
+│       ├── session_titles.rs       # Session naming requests (bridge plugin client)
 │       ├── gateway.rs              # Multi-host :8642 HTTP/SSE client & normalizer
 │       ├── local_state.rs          # session-state.json: unsent new sessions and cleanup bookkeeping
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
@@ -93,6 +94,7 @@ C:\Dev\Iris\
         ├── provider_auth.py        # Provider sign-in status and sign-in routes
         ├── session_metrics.py      # Per-session context, token and prompt-cache figures
         ├── folders.py              # Folder listing route for the in-app folder browser
+        ├── session_titles.py       # One-shot model call that names a session
         ├── attachments.py          # File upload, project file search and model vision routes
         ├── README.md
         └── tests/
@@ -113,7 +115,7 @@ Endpoints Iris consumes:
 | Host health | `GET /health`, `GET /health/detailed` | Used for status indicators and auto-reconnect after gateway restarts |
 | Session list | `GET /api/sessions` | Supports `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children` |
 | Session CRUD | `POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/fork` | Pin, rename, archive, fork, delete. `POST /api/sessions` is sent with a new session's first message, not when the session is opened (§6a). `PATCH` accepts `title`, `pinned`, `archived`, `hidden`, `unread` and `end_reason` only and answers 400 for any other field, so the folder (and the agent) of an existing session cannot be changed (§6b). It carries `cwd` (selected/in-view project, else `agent.defaultProject`, else omitted). Stock Hermes ignores `cwd` on create; `iris-gateway-bridge` persists it to the session store. |
-| Messages | `GET /api/sessions/{id}/messages` | Full message history with tool calls & reasoning. `order=latest` (the default in Iris) pages back from the newest message; `order=oldest` reads from the first one and is used to name a session that was stored without a title (§6c) |
+| Messages | `GET /api/sessions/{id}/messages` | Full message history with tool calls & reasoning |
 | Durable runs & SSE | `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` | Primary execution path; survives session switches. `input` is a string, or one user message whose content holds a text part and up to 10 `image_url` parts with `data:` URLs (§8f). The request body is limited to 10 MB. A run is served by the `provider` and `model` its own request names, else by the agent's default model; Rust adds the session's chosen model to every run (§5b) |
 | Mid-turn control | `POST /v1/runs/{id}/approval`, `POST /v1/runs/{id}/steer`, `POST /v1/runs/{id}/stop` | Inline tool approvals, steering, cancellation |
 | Fallback stream | `POST /api/sessions/{id}/chat/stream` | Compatible SSE streaming endpoint |
@@ -122,6 +124,7 @@ Endpoints Iris consumes:
 | Crons / jobs | `GET/POST/PATCH/DELETE /api/jobs`, `/pause`, `/resume`, `/run` | Unified schedule management across hosts |
 | Session metrics (optional plugin) | `GET /api/iris/sessions/{id}/metrics` | Served by `iris-gateway-bridge`; context size and limit, prompt-cache expiry, token breakdown. A gateway without it answers 404 and the status bar shows a dash (see §8b) |
 | Folder listing (optional plugin) | `GET /api/iris/fs/dirs?path=&hidden=&entries=` | Served by `iris-gateway-bridge`; lists folders only, for the folder browser of a host on another computer. A gateway without it answers 404 and Iris falls back to a typed path (see §8d) |
+| Session names (optional plugin) | `GET /api/iris/titles`, `POST /api/iris/titles` | Served by `iris-gateway-bridge`; one stateless model call that names a conversation excerpt and writes nothing. A gateway without it answers 404 and Iris relies on the gateway's own naming, then on a cut of the first message (see §6b) |
 | Attachment uploads (optional plugin) | `GET /api/iris/attachments/capabilities`, `PUT /api/iris/attachments/uploads?name=`, `DELETE /api/iris/attachments/uploads?path=` | Served by `iris-gateway-bridge`; receives a file for an agent on another computer as a streamed request body. A gateway without it answers 404; pictures and small text files still travel inside the message (§8f) |
 | Project file search (optional plugin) | `GET /api/iris/fs/files?root=&q=&limit=&hidden=` | Served by `iris-gateway-bridge`; names and sizes of files and folders below a project folder on another computer, for the project file picker and `@` references |
 | Model vision (optional plugin) | `GET /api/iris/models/vision?provider=&model=` | Served by `iris-gateway-bridge`; `supports_vision` is `true`, `false` or `null` (unknown) |
@@ -405,7 +408,7 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
 
 ## 6. New Session Defaults
 
-- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId, model }`, each optional (`config.rs` `NewSessionDefaults`). `projectId` is a `projects[].id`; `model` is a `{ provider, model }` pair like a favorite. Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
+- **Storage:** `ui.newSessionDefaults` is `{ hostId, agentId, projectId, model, autoName, namingModel }`, each optional (`config.rs` `NewSessionDefaults`). `autoName` is written only when it is `false` (naming is on by default) and `namingModel` is a `{ provider, model }` pair; both belong to session naming (§6b). `projectId` is a `projects[].id`; `model` is a `{ provider, model }` pair like a favorite. Ids are stored as given and are not validated against the roster on save, because the roster can change later anyway.
 - **Saving:** the dedicated command `save_new_session_defaults` writes only this object, through the same `save_config` path as every other setting (temp file plus rename). It trims ids and drops blank or half-filled values. `save_ui_preferences` still replaces the rest of the `ui` section, and treats a payload without `newSessionDefaults` as "not sent": `UiPreferences::carrying_over` keeps the stored value. A caller that saves sidebar dials or favorites therefore never has to know about this field.
 - **Logic module:** `src/lib/sessionDefaults.ts` is plain TypeScript (tests in `sessionDefaults.test.ts`). `resolveNewSessionPrefill` decides what a new session starts with. For each field the order is: the explicit context of the click (the `+` on a sidebar group, an agent filter, `/new` in a chat), then the saved default, then the behavior that existed before defaults (agent and project of the session in view, then the first agent). The project in view is only carried over when the new session stays on the same agent. `App.svelte` (`startNewSession`) calls it and turns the result into a pending session with `startPendingSession` (§6b).
 - **Missing values fall back silently:** a default naming a removed host, agent or project resolves to nothing and the next step in the order applies. `describeNewSessionDefaults` reports each field as `unset`, `ok`, `missing`, or (model only) `unknown`, and the Settings section shows `missing` as "No longer available".
@@ -438,14 +441,63 @@ The Settings sections **Hosts & gateways** and **Agents & projects** edit `hosts
     ],
     "orphanedSessions": [{ "agentId": "local-root", "sessionId": "sess-1" }],
     "leftoverCleanupAgents": ["local-root"],
+    "titleRecords": {
+      "local-root:sess-2": { "kind": "first", "phase": "provisional", "title": "Fix the login page",
+        "written": null, "prompt": "fix the login page", "attachments": [], "thin": false,
+        "retried": false, "retryWhenOnline": true, "startedAt": 1700000000000 }
+    },
     "sessionEfforts": { "local-root:sess-2": "high" }
   }
   ```
 
   `sessionEfforts` holds the reasoning effort chosen per gateway session (§5). It and a pending session's `reasoningEffort` are optional, so a file written by an earlier version loads unchanged and reads as `medium`.
 
+  `titleRecords` belongs to session naming (§6b) and holds only sessions whose name is not final.
+
   Only pending sessions with a non-blank draft, attachment chips or a pin are written (`pendingRecordsToPersist`), and only those are restored (`restorePendingSessions`), so closing the app is what removes an empty one. A record's optional `attachments` array holds the chips (id, name, size, thumbnail), never file content; see §8f for what happens to them at launch. Saves are debounced by 250 ms and flushed on `beforeunload`; a failed save is silent and retried on the next change. Drafts of sessions that already exist on a gateway are still kept in memory only.
-- **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that have no title on the gateway (`titleSource: 'none'`, §6c), no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
+- **Launch cleanup (`cleanUpEmptyGatewaySessions`):** runs once per launch after the first session list. It handles `orphanedSessions` and, once per agent, leftovers from versions that created sessions immediately. `selectLeftoverCandidates` shortlists sessions that are untitled (no gateway title and no title shown from a preview), have no preview and no messages, are idle, not pinned, not archived, were created through the gateway API, and are not in use. `cleanupEmptySessions` then loads each one's message history and deletes it only when that history is positively empty. An unreachable host, an unrecognised answer or a failed delete leaves the session alone and reports it as unresolved; an HTTP 404 counts as already gone. An agent is added to `leftoverCleanupAgents` only when its session list loaded and nothing of its own is unresolved (`agentsDoneAfterCleanup`), so an offline host is retried at the next launch and a finished agent is never scanned again. Nothing here shows an error or blocks the UI.
+
+---
+
+## 6b. Session Names (`src/lib/sessionTitles.ts`, `session_titles.rs`, `session_titles.py`)
+
+**Rule: a session that holds a message never shows "Untitled session". It is named by a model from its first message, shortly after that message is sent, and the name is written once.**
+
+### What Hermes does on its own, and why Iris did not show it
+
+Hermes names sessions itself (`agent/title_generator.py`). At the start of a session's first turn it stores an instant title cut from the first line of the message (48 characters and an ellipsis, provenance `derived`), then asks a model for a better one on a background thread and stores that as provenance `llm`. A greeting gets a placeholder that is retried on the next two turns. The model is the `auxiliary.title_generation` task of the gateway's `config.yaml` (`enabled`, `model_upgrade_enabled`, `provider`, `model`, `timeout`); with `provider: auto` and no model it is the session's main model. A self-hosted model defers the request to the end of the turn. A title set through `PATCH /api/sessions/{id}` has provenance `user` and is never replaced by Hermes; titles are unique per gateway and at most 100 characters.
+
+Iris did not show any of it because it never read the session again during the first turn. `POST /api/sessions` answers before a message exists, so the row it returned had no title and a message count of 0, and the next read of the session happened only when the turn ended. A long first turn therefore sat on "Untitled session" and "0 msgs" for its whole length.
+
+### Mechanism
+
+- **History is loaded per session, not per summary.** `ChatWorkspace.svelte` keys its history request on the session's agent and id. The summary object it receives is replaced on every stream event of a running turn, and keying on that object fetched the whole history again for each event.
+- **Live re-reads.** After a first message is accepted, `App.svelte` reads `GET /api/sessions/{id}` at 1.2, 2.5, 4, 6, 9, 13 and 20 seconds (`TITLE_WATCH_DELAYS_MS`), and again whenever a step of the turn finishes (at most once every 5 seconds). `mergeLiveSummary` takes the fresh row but never lets the message count or the time of last activity go backwards. This is what makes the count, the last-activity time and a gateway-written title appear during the turn. There is no polling outside a running turn.
+- **Answers older than the screen (`src/lib/sessionList.ts`).** A session list is read a moment before it arrives, so `mergeSessionList` keeps three things it cannot know yet: a session Iris created after the list was requested (`createdHereAtMs`), the message count and last activity of a session whose turn is running (`mergeLiveSummary`), and a name the user gave after the request (`renamedAtMs`). The answer to a pin, archive or rename is a whole session summary; `applySessionChange` takes only the fields that were asked to change from it (`withFields`), so it cannot take back a counted message or a newer name. A pending session counts its first message while that message is being sent (`firstTurnSentAt`).
+- **Who writes the title (`chooseTitleMechanism`).**
+  - `native`: the gateway names sessions with a model and no naming model is chosen in Iris. Iris only watches for the title. If none has arrived after `NATIVE_GRACE_MS` (8 s), it asks the title route itself.
+  - `bridge`: the gateway does not name with a model, or a naming model is chosen in Settings (a choice only the title route can honour). Iris asks the title route at once.
+  - `watch`: the gateway has no title route, or could not be asked. Iris watches for a title and shows the fallback after `TITLE_TIMEOUT_MS` (20 s).
+  - `off`: **Auto-name sessions** is off. Iris asks for nothing, shows the fallback, and still takes over a title the gateway writes. The fallback is never stored on the gateway in this mode: a stored title counts as a rename by hand and would stop the gateway from naming the session.
+- **The title route** is `POST /api/iris/titles` of `iris-gateway-bridge`: one stateless completion through Hermes's auxiliary client (`call_llm`, task `title_generation`, reasoning off, 256 output tokens at most). It carries no session id, writes nothing, and so cannot appear in a transcript, a prompt cache or a turn. The provider credentials are the gateway's; Iris never calls a model provider and holds no provider key. `GET /api/iris/titles` reports whether the route can run and whether Hermes's own naming is on. The plugin also adds `title_source` (`derived`, `llm`, `user`) to session rows.
+- **Storing.** A title Iris obtained is stored with the ordinary rename (`PATCH /api/sessions/{id}`). Because titles are unique per gateway, a refused title is retried as `Title (2)`, `(3)`, `(4)` (`titleVariants`).
+- **Rust (`session_titles.rs`).** `get_title_capabilities` and `generate_session_title` resolve the bearer token in Rust like every other gateway call. `generate_session_title` never rejects for a gateway reason: it returns an outcome (`ok`, `no_title`, `no_bridge`, `unreachable`, `failed`), so the frontend has no error to show. `normalize_session` reports `titleOrigin` (`gateway`, `preview`, `none`) and `titleSource` beside the title text.
+
+### Decisions (`sessionTitles.ts`, plain TypeScript)
+
+- **Cleaning (`cleanGeneratedTitle`, mirrored by `clean_title` in the plugin).** Takes the first line, unwraps think blocks, code fences and `{"title": ...}`, removes labels, markdown, quotes, emoji, control characters and trailing punctuation, replaces a URL by its host and a path by its last segment, and caps the result at 60 characters on a word boundary. It rejects an empty answer, a refusal, an answer longer than 110 characters or 12 words (a sentence, not a title), and anything that looks like a key, token or email address. A rejected answer is treated like a failed request.
+- **Precedence (`titleAuthority`, `canReplaceTitle`).** `user` > `llm` > `provisional` > `none`. A rename settles the session: its record is dropped and the attempt counter is advanced, so an answer still in flight is discarded. A model title is written once. The two exceptions are a first message that was too thin to name (`isThinPrompt`: one or two words, or only a greeting), which is named once more after the first reply using prompt and reply, and **Regenerate title**, which the user asked for.
+- **Records.** `titleRecords` (in `session-state.json`) holds only sessions whose name is not final: `pending` (a request is running, the row shows the placeholder), `provisional` (the fallback is showing), `named` (named from a thin first message, waiting for the reply). A session without a record is settled and is never touched. A request in flight is persisted as the fallback it would become, with `retryWhenOnline` set.
+- **Fallback (`fallbackTitle`).** The first line of the prompt, cleaned and cut at a word boundary at 48 characters, used only when the model request failed, timed out or is not available. It is marked provisional. One more model attempt is made when the first turn ends, now with the reply. Only if that also fails is the fallback stored on the gateway, and only when the gateway holds no title of its own.
+- **Display (`describeSessionTitle`).** The sidebar row and the chat header show the session's own title, `Naming…` while a request runs, or the fallback. `sessionsWithLiveStatus` applies this as an overlay; code that writes a session back must start from the gateway's row (`rawSession`), not from the overlaid one.
+- **Naming model (`pickNamingModel`, `resolveNamingModel`).** `ui.newSessionDefaults.namingModel`, or a small model picked from the agent's `GET /api/model/options` answer: signed-in providers only, the provider in use first, then the smallest family by name (`haiku`, `flash-lite`, `nano`, `flash`, `mini`, ...). When nothing fits, no model is sent and the gateway uses its own. The same happens for 10 minutes after a request with an automatic pick failed or timed out (`AUTO_MODEL_BACKOFF_MS`), so a model the account cannot use, or one that is slow to start, costs one attempt and not every one. A model the user chose is always sent.
+- **Catching up old sessions (`createTitleBackfillQueue`).** A session that has messages but no title is queued only when its row scrolls into view (`IntersectionObserver` in `SidebarSessionRow.svelte`) or it is opened. The queue runs one request at a time, starts at most one every 4 seconds and at most 12 in 5 minutes, and takes each session once per run of the app. Nothing is queued at launch.
+- **Empty-session cleanup is unaffected.** Naming starts only after a run is accepted, never for a pending session. `selectLeftoverCandidates` additionally requires `titleOrigin` to be `none`, and a session with a naming record counts as in use.
+- **Resilience.** A request that fails because the gateway is unreachable leaves a provisional record with `retryWhenOnline`; the next successful session list (`reconcileTitleRecords`, also the path after a reconnect) queues it again and asks each gateway for its capabilities anew. Naming failures are never shown.
+
+### Tests
+
+`sessionTitles.test.ts` covers cleaning and validation, precedence, thin prompts, records, the mechanism choice, the naming model pick, the history excerpt and the queue's rate limits with a hand-driven clock. `session_titles.rs` tests the request body, answer parsing and outcome mapping. `tests/test_session_titles.py` covers the plugin's cleaning, request bounds, the model call, both routes, failure and timeout.
 
 ---
 
@@ -490,57 +542,6 @@ A session key is `<agentId>:<sessionId>`, and drafts, attachments and the select
 | Project folder, agent default, another folder | Folder control beside the composer |
 | Starting model, **Agent default** | The composer's model picker; the **Agent default** row is offered while the session is new |
 | Title (optional) | `/title <name>` or rename in the sidebar; both work on a pending session |
-
----
-
-## 6c. Session Names
-
-**Rule: a session that has a message never shows "Untitled session".** Iris names it from the first message the moment that message is sent, and the gateway's own title takes over when it arrives.
-
-### What the gateway does (Hermes 0.23)
-
-- `POST /api/sessions` stores no title. The session gets one when its first turn *starts work*, which can be many seconds after `POST /v1/runs` was accepted: first a placeholder cut from the message (48 characters and an ellipsis), then, from a background thread a second or two later, a title written by a model. A title set with `PATCH /api/sessions/{id}` has the user's authority and is never replaced by either.
-- No title at all is written for a first message that starts with a machine prefix such as `[System note:`, for cron sessions, or when title generation is switched off in the gateway's configuration. A first message that is only an attachment gets no placeholder, only the generated title.
-- Titles are unique across an agent's sessions and at most 100 characters long; a `PATCH` with a title another session holds is refused with HTTP 400.
-- The run event stream announces neither title. `message_count` and the title change only in the stored summary, and `last_active` does not move during a turn. `GET /api/sessions/{id}` answers without `preview` and `last_active`; only list rows carry them.
-
-So a client that reads the summary only when a turn ends shows no title and "0 msgs" for the whole first turn. That was the cause of the bug this section replaces.
-
-### Where the shown title comes from
-
-- **Rust (`normalize_session`)** adds `titleSource` to every summary: `gateway` (a stored title), `preview` (no stored title; `title` repeats the start of the conversation, as before) or `none` (neither; `title` is the placeholder text). Code must test `titleSource`, never compare `title` with the placeholder text.
-- **`src/lib/sessionTitle.ts`** (plain TypeScript, tests in `sessionTitle.test.ts`) holds the rules:
-  - `deriveProvisionalTitle(text, attachments)`: first non-blank line, slash-command prefix and Markdown markers removed, whitespace collapsed, cut at a word boundary at 60 characters (`PROVISIONAL_TITLE_MAX`) with an ellipsis. Cutting counts grapheme clusters (`Intl.Segmenter`), so an emoji or a combined character is never split, and text without spaces is cut at the limit. A message without usable text takes the name of its first attachment.
-  - `resolveSessionTitle(summary, local)`: the order is **user rename, then gateway title, then provisional title, then preview, then the placeholder**.
-  - `reconcileLocalTitle(local, summary, settled)`: decides whether a local title is still needed after a new summary. A provisional title is dropped when the gateway stores a real one. The gateway's placeholder, recognised by `isEchoOfMessage` as a repeat of the start of the same message, does not replace it, so the title changes on screen once (to the generated one) rather than twice. A user title is dropped only once no turn or follow-up is pending and the gateway answers with that same title.
-  - `mergeSessionSummary(existing, fresh, live)`: takes over an answer without losing what it lacks (`preview`, a preview-derived title) and without letting `updatedAt` or, during a turn, `messageCount` go backwards.
-- **`App.svelte`** keeps `localTitles`, a map from session key to `{ title, source: 'user' | 'provisional', basis? }`, in memory only. `sessions` stays exactly what the gateway sent; the shown title is applied in `sessionsWithLiveStatus` (`withShownTitle`), which is the list the sidebar and the chat header render. Nothing else may write a provisional title into `sessions`.
-
-### When the summary is read again (`src/lib/sessionTitleSync.ts`)
-
-There is no polling. `createSessionTitleSync` reads `GET /api/sessions/{id}` only at these moments of a turn Iris follows (tests in `sessionTitleSync.test.ts`, under fake timers):
-
-| Moment | Read | Condition |
-|---|---|---|
-| First event of the turn | at once, and again after 3 s (`TITLE_EARLY_CHECK_MS`) | only while the session's name is still open |
-| A tool finished | at once | at most every 5 s for the session in view, 15 s for others |
-| The turn ended | at once | always |
-| After the turn ended | once, 4 s later (`TITLE_FOLLOW_UP_MS`) | only while the session's name is still open |
-
-Reads of one session run one after another, and an answer requested before a rename does not bring the old title back (`noteRename` / `renamedSince`). `refreshAll` applies the same guards when it merges a full list.
-
-### Saving the provisional title
-
-A provisional title is **not** sent to the gateway when the message is sent: a `PATCH` would mark it as the user's choice and stop the gateway from ever writing its better, generated title. Instead the follow-up read after the first turn decides. If the gateway then still stores no title and the session has messages (`shouldPersistProvisionalTitle`), Iris saves the provisional title through the rename path, so it survives a restart and other clients show it. A refused save (for example a title another session already holds) is silent and leaves the title local to Iris. A failed read decides nothing.
-
-### Other paths
-
-- **First message of a pending session (`sendFirstTurn`):** the provisional title is set on the pending key before any request, and the sent message is counted at once (`firstTurnSentAt`), so the row reads "1 msgs" during creation. A title given to a new session before its first message (**Rename** or `/title`) is a user title: it is sent with `POST /api/sessions` and kept as a `user` entry. If the send fails, the provisional title and the count are taken back, so the session is empty again for the rules of §6a.
-- **Rename (`handleRename`):** sets a `user` entry and records the time before the request; a failed request restores the previous entry.
-- **Message count and last activity:** `withSentMessage` adds one message and the current time when a run is accepted; later reads carry the gateway's count.
-- **Sessions already stored without a title (`backfillMissingTitles`):** after each session list, sessions with `titleSource: 'none'` and at least one message get a title from their first stored user message (`GET …/messages?order=oldest&limit=20`, `titleFromStoredMessages`), at most 20 sessions per load and once per session per launch. Sessions with a preview need no request. These titles are shown only; they are not written to the gateway.
-- **A session list that is older than a session (`createdHereAtMs`):** `refreshAll` keeps a session Iris created after the list was requested, so a list that was on its way while the first message was sent cannot remove the new session from the sidebar and the chat.
-- **Empty-session cleanup (§6a)** tests `titleSource` and the gateway's message count, never the shown title, so a provisional title cannot keep an empty session or remove one with content.
 
 ---
 
@@ -746,10 +747,26 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 ### Components
 
 - `ChatWorkspace.svelte` derives `turns` and renders them. It owns the fold choices and the set of expanded lines (reset when the session changes), and the transcript's `role="status"` live region, which announces `describeTurnAnnouncement` (working, waiting for approval, finished with the summary). Lines and the timer are not announced.
-- `ActivityStream.svelte` renders one activity block. Running: the lines in a window capped at `ACTIVITY_WINDOW_HEIGHT_PX` (380) that follows its newest line until the user scrolls back inside it, with older lines fading out at the top (`mask-image`), and `LiveStatusLine` underneath. Finished: the summary line as a toggle, the lines when open, and `foldedVisibleItems` when folded.
-- `ActivityLine.svelte` is one line: state glyph, tool name, one-line summary, duration. Clicking it shows arguments and result in a plain `<pre>` with its own scroll. `formatToolArgs` and `formatToolResult` run only while the line is expanded.
+- `ActivityStream.svelte` renders one activity block. Open (running, or finished and listed): the lines in the activity window described below. Running: `LiveStatusLine` underneath. Finished: the summary line as a toggle, and `foldedVisibleItems` when folded.
+- `ActivityLine.svelte` is one line: state glyph, tool name, one-line summary, duration. Clicking it shows arguments and result in a plain `<pre>`. `formatToolArgs` and `formatToolResult` run only while the line is expanded.
 - `LiveStatusLine.svelte` holds the only timer of the transcript (one `setInterval` per running turn). Lines have no timers.
 - Styles are the `iris-activity-*` rules in `app.css`.
+
+### The activity window (`ActivityStream.svelte`, `src/lib/activityScroll.ts`)
+
+**Rule: every open list of lines is the same capped window, whatever the state of the turn.** There is one element (`.iris-activity-window`, `data-activity-window`) and one cap; do not add a second list variant for finished turns or for a detail mode. (The cap was once applied to running streams only, which left reopened turns and Expanded mode growing without limit.)
+
+- **Cap:** `ACTIVITY_WINDOW_ROWS` (10, in `transcript.ts`). The component passes it as `--iris-activity-rows` and `app.css` sets `max-height: calc(rows * (1.55em + 2px))`. One row is one line: `.iris-activity-line` has that same `min-height`. Because the unit is `em` of the stream's scaled font size, the cap follows the chat text size (§8e) with no code.
+- **Below the cap** the window is a plain group: `data-scrollable="false"`, no `tabindex`, no mask, no scrollbar, no reserved space, no wheel listener.
+- **Past the cap** (`scrollEdges`): `data-scrollable="true"` and `tabindex="0"`, so arrow keys, PageUp and PageDown scroll it natively; `role="group"` with the label `Agent activity, N lines`. The scrollbar is the app's slim one with a transparent thumb until the region is hovered or holds focus, and it sits in the chat gutter (negative right margin of `--iris-chat-scrollbar`), so lines keep their width when scrolling starts.
+- **Fades:** `data-fade-top` and `data-fade-bottom` set the two lengths of one `mask-image` gradient, each only while lines are hidden on that side.
+- **Following (`nextFollowing`):** a running window is put at its end after every new line and every height change (a `ResizeObserver` on the window and its lines covers expanded details, text size and chat width). On a scroll event it follows when within `ACTIVITY_FOLLOW_GAP_PX` of the end, stops only when the position moved up, and otherwise keeps its state; growth underneath never counts as scrolling away. The end test is `isNearScrollEnd` from `textZoom.ts`, the same function the transcript's own stick-to-end uses, with a smaller gap. Opening a line's details also stops following. A finished window is never moved and starts at its first line.
+- **Wheel (`handleWindowWheel`):** the webview scrolls the window, and a wheel gesture that starts at an end scrolls the transcript by itself. A gesture that started inside the window stays attached to it, so once the window reaches its end the remaining events of that gesture (within `WHEEL_GESTURE_MS`) are applied to the `[data-transcript-scroll]` element by hand. The listener is non-passive, attached only while the window scrolls, and ignores Ctrl/Cmd+wheel (text size).
+- **Failed lines out of view (`hiddenLines`):** counted per side from the positions of the failed lines in the DOM and shown as a small text button at that edge of `.iris-activity-region` (`data-activity-jump`), outside the masked window. A click centres the nearest one and focuses it.
+- **Details:** inside the window a `<pre>` has no height limit and no scroll of its own; it uses the window's scroll. Only details of failed lines under a folded summary (outside any window) keep `max-height` and their own scroll.
+- **Text size:** the window carries `data-zoom-scroll` (`follow` while it follows, otherwise `keep`) and its lines `data-zoom-anchors`, so a text size change keeps its reading position like the transcript's (§8e).
+- **Transcript stick-to-end:** a capped window does not change height while it streams, so the transcript only moves for what is added outside it. `ChatWorkspace` still scrolls to its end on every turn update while pinned.
+- **Tests:** `activityScroll.test.ts` (rules and the stylesheet contract) and `components/activityStream.svelte.test.ts` (jsdom, with supplied geometry: below the cap, past it, finished and Expanded, follow and unfollow, wheel hand-over, error count and jump). jsdom does no layout, so real heights are checked on the dev check page.
 
 ### Layout stability
 
@@ -766,7 +783,7 @@ When a completed run is replaced by its stored turn, `carryFoldChoices` moves th
 
 ### Dev check
 
-`pnpm run dev`, then open `/dev-checks/activity-stream.html`. It mounts the real `ChatWorkspace` over an invented transcript and a stand-in gateway (`src/dev/activityStreamBackend.ts`) that plays scripted runs with the real reducer and stores messages the way a gateway does: a short run, a run with 70 tool calls, one that asks for approval and one that fails. The chat's own Stop, Steer, Refresh and approval buttons work on the scripted run. **Run check** verifies the structure on screen (no empty reply bubble, nothing boxed inside a stream, no stream inside a bubble, the running window within its cap, no user message twice in a row) and sets `document.body.dataset.activityStreamCheck` to `pass` or `fail`. It is not part of the production bundle.
+`pnpm run dev`, then open `/dev-checks/activity-stream.html`. It mounts the real `ChatWorkspace` over an invented transcript and a stand-in gateway (`src/dev/activityStreamBackend.ts`) that plays scripted runs with the real reducer and stores messages the way a gateway does: a short run, a run with 70 tool calls, one that asks for approval and one that fails. The stored transcript includes a turn with 24 tool calls, for the window of a reloaded turn. The header also sets the chat width and the chat text size, because the window is capped in rows of text. The chat's own Stop, Steer, Refresh and approval buttons work on the scripted run. **Run check** verifies the structure on screen (no empty reply bubble, nothing boxed inside a stream, no stream inside a bubble, every open list inside a window no taller than its cap in rows and marked as scrolling exactly when it overflows, no details scrolling by themselves inside a window, no user message twice in a row) and sets `document.body.dataset.activityStreamCheck` to `pass` or `fail`. It is not part of the production bundle.
 
 ---
 
@@ -935,7 +952,7 @@ Start a test window as described in §9 and, for an agent on this computer and o
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, session names (deriving a title from a message, which title wins, when the summary is read again), the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, the activity window's scroll rules, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, a jsdom component test of the activity window (cap, following, wheel, hidden errors), and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests, including the session model choice (§5b).
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.

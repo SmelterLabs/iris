@@ -19,7 +19,7 @@ export const CHECK_SESSION: SessionSummary = {
   archived: false,
   createdAt: 1_767_225_600,
   updatedAt: 1_767_225_600,
-  messageCount: 16,
+  messageCount: 67,
   source: 'api_server',
 };
 
@@ -28,6 +28,14 @@ function call(id: string, name: string, args: Record<string, unknown>) {
 }
 
 const T0 = 1_767_225_600;
+
+/** Files read by the long stored turn; one line each, so the turn is taller than the cap. */
+const STORED_LONG_PATHS = Array.from(
+  { length: 24 },
+  (_, i) => `/workspace/demo-app/src/module-${String(i + 1).padStart(2, '0')}.ts`,
+);
+/** Ids of the messages after the long stored turn (ids rise through the transcript). */
+const STORED_ID_SHIFT = 60;
 
 /** Stored messages the check starts with: every shape the transcript has to handle. */
 export function initialMessages(): PersistedMessage[] {
@@ -134,9 +142,40 @@ export function initialMessages(): PersistedMessage[] {
       timestamp: T0 + 103,
     },
 
-    { id: 15, role: 'user', content: 'Publish the package.', timestamp: T0 + 300 },
+    // A stored turn with more lines than the activity window shows at once.
+    { id: 20, role: 'user', content: 'Check every module for unused exports.', timestamp: T0 + 150 },
+    ...STORED_LONG_PATHS.flatMap((path, i): PersistedMessage[] => [
+      {
+        id: 21 + i * 2,
+        role: 'assistant',
+        content: '',
+        tool_calls: [call(`hl-${i}`, i === 6 ? 'terminal' : 'read_file', i === 6 ? { command: `npx ts-prune ${path}` } : { path })],
+        finish_reason: 'tool_calls',
+        timestamp: T0 + 152 + i * 2,
+      },
+      {
+        id: 22 + i * 2,
+        role: 'tool',
+        tool_call_id: `hl-${i}`,
+        tool_name: i === 6 ? 'terminal' : 'read_file',
+        content:
+          i === 6
+            ? JSON.stringify({ output: '', error: 'ts-prune: command not found', exit_code: 127 })
+            : JSON.stringify({ content: `1|export const part${i + 1} = ${i + 1};` }),
+        timestamp: T0 + 153 + i * 2,
+      },
+    ]),
     {
-      id: 16,
+      id: 21 + STORED_LONG_PATHS.length * 2,
+      role: 'assistant',
+      content: 'No unused exports in the 24 modules. The pruning tool is not installed, so I read each file.',
+      finish_reason: 'stop',
+      timestamp: T0 + 152 + STORED_LONG_PATHS.length * 2,
+    },
+
+    { id: 15 + STORED_ID_SHIFT, role: 'user', content: 'Publish the package.', timestamp: T0 + 300 },
+    {
+      id: 16 + STORED_ID_SHIFT,
       role: 'assistant',
       content: '',
       tool_calls: [call('h-6', 'terminal', { command: 'cd /workspace/demo-app && npm publish --dry-run' })],
@@ -144,7 +183,7 @@ export function initialMessages(): PersistedMessage[] {
       timestamp: T0 + 303,
     },
     {
-      id: 17,
+      id: 17 + STORED_ID_SHIFT,
       role: 'tool',
       tool_call_id: 'h-6',
       tool_name: 'terminal',
@@ -152,7 +191,7 @@ export function initialMessages(): PersistedMessage[] {
       timestamp: T0 + 309,
     },
     {
-      id: 18,
+      id: 18 + STORED_ID_SHIFT,
       role: 'assistant',
       content: 'Your request was not processed. Send it again if you still want me to carry it out.',
       display_kind: 'failed_turn',

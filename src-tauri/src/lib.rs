@@ -13,6 +13,7 @@ pub mod secrets;
 pub mod session_models;
 pub mod session_seen;
 pub mod session_metrics;
+pub mod session_titles;
 pub mod switcher;
 pub mod switcher_settings;
 pub mod workspace_settings;
@@ -377,19 +378,11 @@ async fn get_session_messages(
     session_id: String,
     limit: Option<u32>,
     offset: Option<u32>,
-    oldest_first: Option<bool>,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
     state
         .gateway
-        .get_session_messages(
-            &cfg,
-            &agent_id,
-            &session_id,
-            limit,
-            offset,
-            oldest_first.unwrap_or(false),
-        )
+        .get_session_messages(&cfg, &agent_id, &session_id, limit, offset)
         .await
         .map_err(|e| e.to_string())
 }
@@ -837,6 +830,8 @@ pub fn run() {
             provider_auth::set_provider_api_key,
             provider_auth::open_external_url,
             session_metrics::get_session_metrics,
+            session_titles::get_title_capabilities,
+            session_titles::generate_session_title,
             switcher_settings::get_account_switcher_config,
             switcher_settings::validate_account_switcher_config,
             switcher_settings::save_account_switcher_config,

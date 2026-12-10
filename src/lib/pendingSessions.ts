@@ -8,7 +8,7 @@
 import { chipsToStore, parseStoredChips } from './attachments';
 import { parseReasoningEffort, parseSessionEfforts } from './reasoningEffort';
 import { deriveSessionProject, isWritableApiSession } from './sessions';
-import { UNTITLED_SESSION_TITLE, gatewayTitleSource } from './sessionTitle';
+import { parseTitleRecords } from './sessionTitles';
 import type {
   AgentConfig,
   ChatAttachment,
@@ -20,7 +20,8 @@ import type {
   SessionSummary,
 } from './types';
 
-export { UNTITLED_SESSION_TITLE };
+/** Title the backend gives a session that has neither a title nor a first message. */
+export const UNTITLED_SESSION_TITLE = 'Untitled session';
 
 export const PENDING_ID_PREFIX = 'pending-';
 
@@ -29,6 +30,7 @@ export const EMPTY_LOCAL_SESSION_STATE: LocalSessionState = {
   pendingSessions: [],
   orphanedSessions: [],
   leftoverCleanupAgents: [],
+  titleRecords: {},
   sessionEfforts: {},
 };
 
@@ -90,11 +92,9 @@ export function buildPendingSummary(
     { cwd, agentDefaultProject: agent.defaultProject },
     projects,
   );
-  const title = pending.request.title?.trim();
   return {
     id: pending.id,
-    title: title || UNTITLED_SESSION_TITLE,
-    titleSource: title ? 'gateway' : 'none',
+    title: pending.request.title?.trim() || UNTITLED_SESSION_TITLE,
     preview: '',
     hostId: agent.hostId,
     agentId: agent.id,
@@ -286,6 +286,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
     leftoverCleanupAgents: Array.isArray(obj.leftoverCleanupAgents)
       ? obj.leftoverCleanupAgents.filter((a): a is string => typeof a === 'string' && a !== '')
       : [],
+    titleRecords: parseTitleRecords(obj.titleRecords),
     sessionEfforts: parseSessionEfforts(obj.sessionEfforts),
   };
 }
@@ -357,10 +358,6 @@ export interface LeftoverContext {
  * Sessions that look like abandoned empty new sessions: created through the gateway API,
  * no title, no preview, no messages, not pinned, not archived, nothing running. This is only
  * a shortlist; `cleanupEmptySessions` still confirms each one against its message history.
- *
- * "No title" is what the gateway stores, never what Iris shows: pass the summaries as they
- * came from the gateway. A provisional title Iris shows for a session exists only in Iris
- * and is not part of this decision.
  */
 export function selectLeftoverCandidates(
   sessions: readonly SessionSummary[],
@@ -374,7 +371,10 @@ export function selectLeftoverCandidates(
     if (s.status !== 'idle') return false;
     if (s.messageCount !== 0) return false;
     if (s.preview.trim() !== '') return false;
-    if (gatewayTitleSource(s) !== 'none') return false;
+    // A session that was given a name, by anyone, is not an abandoned empty one. The title
+    // text is compared as well for gateways whose answer does not say where it came from.
+    if ((s.titleOrigin ?? 'none') !== 'none') return false;
+    if (s.title.trim() !== UNTITLED_SESSION_TITLE) return false;
     const source = (s.source ?? '').trim().toLowerCase();
     return source !== 'bot_room' && isWritableApiSession(s);
   });
