@@ -2066,6 +2066,7 @@ mod tests {
             }],
             ui: Default::default(),
             account_switcher: None,
+            agent_settings: Default::default(),
         }
     }
 

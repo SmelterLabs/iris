@@ -1,12 +1,15 @@
 <script lang="ts">
+  import { EMPTY_AGENT_SETTINGS, findAgentOverride } from '../lib/agentModels';
   import { saveNewSessionDefaults } from '../lib/ipc';
   import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from '../lib/sessionDefaults';
+  import AgentsSection from '../lib/settings/sections/AgentsSection.svelte';
   import KeyboardShortcutsSection from '../lib/settings/sections/KeyboardShortcutsSection.svelte';
   import NewSessionDefaultsSection from '../lib/settings/sections/NewSessionDefaultsSection.svelte';
   import { startPendingSession } from '../lib/sessionSetup';
-  import type { FavoriteModel, NewSessionDefaults } from '../lib/types';
+  import type { AgentSettings, FavoriteModel, NewSessionDefaults } from '../lib/types';
   import {
     CHECK_AGENTS,
+    CHECK_AGENT_SETTINGS,
     CHECK_FAVORITES,
     CHECK_HOSTS,
     CHECK_MISSING_DEFAULTS,
@@ -20,6 +23,12 @@
   let newSessionDefaults = $state<NewSessionDefaults>(
     startMissing ? CHECK_MISSING_DEFAULTS : { ...EMPTY_NEW_SESSION_DEFAULTS },
   );
+  // `?agents` starts with saved model settings, among them ones a host no longer offers.
+  let agentSettings = $state<AgentSettings>(
+    new URLSearchParams(window.location.search).has('agents')
+      ? CHECK_AGENT_SETTINGS
+      : EMPTY_AGENT_SETTINGS,
+  );
   let lastRequest = $state('');
 
   const prefill = $derived(
@@ -29,8 +38,10 @@
   async function handleUiChange(patch: {
     favoriteModels?: FavoriteModel[];
     newSessionDefaults?: NewSessionDefaults;
+    agentSettings?: AgentSettings;
   }) {
     if (patch.favoriteModels) favoriteModels = patch.favoriteModels;
+    if (patch.agentSettings) agentSettings = patch.agentSettings;
     if (patch.newSessionDefaults) {
       newSessionDefaults = await saveNewSessionDefaults(patch.newSessionDefaults);
     }
@@ -39,8 +50,13 @@
   /** What a new session would start with under the defaults chosen above. */
   function showBlankSession() {
     const pending = startPendingSession(prefill, CHECK_AGENTS, { id: 'pending-check', createdAt: 0 });
+    const agent = pending ? CHECK_AGENTS.find((a) => a.id === pending.agentId) : undefined;
+    // The saved default that applies to the agent, before its host's model list is checked.
+    const model =
+      (agent ? findAgentOverride(agentSettings, agent)?.defaultModel : null) ??
+      agentSettings.global.defaultModel;
     lastRequest = pending
-      ? JSON.stringify({ agentId: pending.agentId, ...pending.request, model: newSessionDefaults.model })
+      ? JSON.stringify({ agentId: pending.agentId, ...pending.request, model })
       : 'No agent is configured.';
   }
 </script>
@@ -62,6 +78,12 @@
           {lastRequest || 'No session requested yet.'}
         </code>
       </div>
+      <h1 class="pt-4 text-sm font-semibold iris-ink">Agents</h1>
+      <AgentsSection
+        ui={{ agentSettings, favoriteModels }}
+        config={{ hosts: CHECK_HOSTS, agents: CHECK_AGENTS }}
+        onUiChange={handleUiChange}
+      />
       <h1 class="pt-4 text-sm font-semibold iris-ink">Keyboard shortcuts</h1>
       <KeyboardShortcutsSection />
     </div>

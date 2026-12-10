@@ -8,13 +8,12 @@
  */
 import { folderName } from './projectFolder';
 import type { PendingSession } from './pendingSessions';
-import { resolveDefaultModel, type NewSessionPrefill } from './sessionDefaults';
+import type { NewSessionPrefill } from './sessionDefaults';
 import { normalizePathKey } from './sessions';
 import type {
   AgentConfig,
   FavoriteModel,
   HostConfig,
-  ModelOptionsResponse,
   ProjectConfig,
   SessionSummary,
 } from './types';
@@ -73,7 +72,7 @@ export function withPendingFolder(
 /**
  * Move the session to another agent. A folder that was not chosen follows the new agent's
  * default; a chosen one stays. A model that was applied from the saved default is withdrawn,
- * because another gateway may not offer it (`withDefaultModel` applies it again if it does);
+ * because another agent may have another default or not offer it (`withDefaultModel` applies it again if it does);
  * a model picked by hand is left alone.
  */
 export function withPendingAgent(pending: PendingSession, agent: AgentConfig): PendingSession {
@@ -112,17 +111,16 @@ export function withChosenModel(
 }
 
 /**
- * Apply the saved default model to a session whose model the user has not decided. `options`
- * is the model list of the session's agent, null until it is known; the default is used only
- * when that gateway offers it. Returns the same object when nothing changes.
+ * Apply the default model to a session whose model the user has not decided. `wanted` is
+ * what the Agents settings give for the session's agent (`resolveSessionStartModel` in
+ * `agentModels.ts`): null while that agent's model list is unknown, and when the agent
+ * starts on its host's own default. Returns the same object when nothing changes.
  */
 export function withDefaultModel(
   pending: PendingSession,
-  defaultModel: FavoriteModel | null,
-  options: ModelOptionsResponse | null,
+  wanted: FavoriteModel | null,
 ): PendingSession {
   if (pending.modelChosen) return pending;
-  const wanted = resolveDefaultModel({ model: defaultModel }, options);
   const sameModel =
     (pending.request.model ?? null) === (wanted?.model ?? null) &&
     (pending.request.provider ?? null) === (wanted?.provider ?? null);

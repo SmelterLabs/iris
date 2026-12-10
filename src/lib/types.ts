@@ -84,12 +84,37 @@ export interface NewSessionDefaults {
   agentId: string | null;
   /** `projects[].id`; null means automatic (see `resolveNewSessionPrefill`). */
   projectId: string | null;
-  /** null means the agent's own default model. */
-  model: FavoriteModel | null;
   /** Name a new session from its first message. Missing in older config files, which means on. */
   autoName: boolean;
   /** The model that writes session names; null means automatic (see `sessionTitles.ts`). */
   namingModel: FavoriteModel | null;
+}
+
+/** Model settings that apply to every agent unless the agent overrides them. */
+export interface GlobalAgentSettings {
+  /** null means each agent's own default model. */
+  defaultModel: FavoriteModel | null;
+  /** Tried in this order when the current model is unavailable; empty means no fallback. */
+  fallbackModels: FavoriteModel[];
+}
+
+/** One agent's own settings, keyed by host id plus agent id. */
+export interface AgentOverride {
+  hostId: string;
+  agentId: string;
+  /** null means the global default model is used. */
+  defaultModel: FavoriteModel | null;
+  /**
+   * null means the global chain is used. An empty list means this agent has no fallback.
+   * A list replaces the global chain; the two are never merged.
+   */
+  fallbackModels: FavoriteModel[] | null;
+}
+
+/** Settings → Agents (see `agentModels.ts`). Stored as `agentSettings` in the config file. */
+export interface AgentSettings {
+  global: GlobalAgentSettings;
+  agents: AgentOverride[];
 }
 
 export interface AccountSwitcherConfig {
@@ -106,6 +131,8 @@ export interface IrisConfig {
   projects: ProjectConfig[];
   ui: UiPreferences;
   accountSwitcher?: AccountSwitcherConfig | null;
+  /** Missing in config files written before the setting existed. */
+  agentSettings?: AgentSettings | null;
 }
 
 export interface AppBootstrap {
@@ -228,6 +255,53 @@ export interface LocalSessionState {
    * levels other than the default are listed.
    */
   sessionEfforts: Record<string, string>;
+}
+
+/** The fallback chain a gateway profile uses now (optional `iris-gateway-bridge` route). */
+export interface GatewayFallbackChain {
+  /** False when the gateway does not have the bridge plugin's chain route. */
+  bridgeAvailable: boolean;
+  /** False when the chain can be read but not stored. */
+  writable: boolean;
+  chain: FavoriteModel[];
+}
+
+/** One switch from a model that could not answer to the next model of the chain. */
+export interface ModelSwitchEvent {
+  seq: number;
+  /** Epoch seconds on the gateway's clock. */
+  at: number;
+  from: FavoriteModel;
+  to: FavoriteModel;
+  reason: string | null;
+}
+
+export interface SessionModelEvents {
+  bridgeAvailable: boolean;
+  gatewayNow: number | null;
+  events: ModelSwitchEvent[];
+}
+
+/** A model named in a chat notice; the provider is unknown when only the id was reported. */
+export interface NoticeModel {
+  model: string;
+  provider: string | null;
+}
+
+/**
+ * A quiet line in the chat saying that a turn did not run on the model it started on.
+ * Kept in memory only.
+ */
+export interface ModelNotice {
+  runId: string;
+  /** The transcript turn the line belongs to once the run's turn comes from stored messages. */
+  turnId: string | null;
+  /** `switched`: the last model of `tried` answered. `exhausted`: none of them did. */
+  kind: 'switched' | 'exhausted';
+  /** Every model that was tried, in order. */
+  tried: NoticeModel[];
+  /** Why the first model could not answer, when the gateway said. */
+  reason: string | null;
 }
 
 /** What a gateway can do about session names (`GET /api/iris/titles`). */
@@ -642,6 +716,9 @@ export interface ActiveRunState {
   usage: RunUsage | null;
   servedModel: string | null;
   servedProvider: string | null;
+  /** The model Iris asked for, as the gateway echoes it back; null when none was sent. */
+  requestedModel?: string | null;
+  requestedProvider?: string | null;
   error: string | null;
   lastSeq: number | null;
   reconnectAttempts: number;
