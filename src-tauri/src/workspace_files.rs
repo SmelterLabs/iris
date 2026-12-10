@@ -10,6 +10,10 @@
 //!
 //! Every outcome is a `FilePreview` with a `status`; a refused or failed read is not an `Err`, so
 //! the viewer can show the matching state.
+//!
+//! The second half of the file serves the Changes tab: the changed files of a session's git
+//! repository with the diff of each (read-only, local git or the bridge plugin), and the
+//! Markdown note Iris keeps for each project in its own config folder.
 
 use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
@@ -526,6 +530,800 @@ pub async fn preview_file(
     Ok(finish_preview(&name, &shown, false, class, body, limit))
 }
 
+// --- Changed files of a session (Changes tab) ---------------------------------------------
+//
+// `session_changes` lists what differs from the last commit in the repository a session works
+// in, and `session_change_diff` returns the unified diff of one of those files. Both only read:
+// nothing is staged, committed, checked out or written.
+//
+// - On a local host Iris runs `git` itself, in the session's folder.
+// - On a remote host the optional `iris-gateway-bridge` routes (`GET /api/iris/git/changes`,
+//   `GET /api/iris/git/diff`) run the same commands on that computer and return git's output,
+//   which is parsed here, so there is one parser for both.
+//
+// As with previews, every outcome is an answer with a `status`.
+
+const CHANGES_ROUTE: &str = "/api/iris/git/changes";
+const DIFF_ROUTE: &str = "/api/iris/git/diff";
+/// Most output of `git status` or of the diff stat that is read.
+const MAX_GIT_LIST_BYTES: usize = 4 * 1024 * 1024;
+/// Most changed files that are listed.
+pub const MAX_CHANGED_FILES: usize = 2000;
+/// Most untracked files whose lines are counted, and the largest one that is read for it.
+const MAX_UNTRACKED_COUNTED: usize = 300;
+const MAX_UNTRACKED_COUNT_BYTES: u64 = 1024 * 1024;
+/// Largest answer of a remote route: the lists above plus the JSON around them.
+const MAX_REMOTE_CHANGES_BYTES: usize = 2 * MAX_GIT_LIST_BYTES + 1024 * 1024;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// One entry of `git status --porcelain=v1 -z`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PorcelainEntry {
+    /// State of the staged copy (`X`).
+    pub index: char,
+    /// State of the working copy (`Y`).
+    pub worktree: char,
+    pub path: String,
+    /// The earlier path of a renamed or copied file.
+    pub old_path: Option<String>,
+}
+
+/// Parse `git status --porcelain=v1 -z`: `XY <path>\0`, with `<old path>\0` after a renamed or
+/// copied entry. Anything that is not an entry is skipped.
+pub fn parse_porcelain(text: &str) -> Vec<PorcelainEntry> {
+    let mut entries = Vec::new();
+    let mut tokens = text.split('\0');
+    while let Some(token) = tokens.next() {
+        let mut chars = token.chars();
+        let (Some(index), Some(worktree), Some(' ')) = (chars.next(), chars.next(), chars.next())
+        else {
+            continue;
+        };
+        let path = chars.as_str();
+        if path.is_empty() {
+            continue;
+        }
+        let moved = matches!(index, 'R' | 'C') || matches!(worktree, 'R' | 'C');
+        let old_path = if moved {
+            tokens.next().filter(|t| !t.is_empty()).map(str::to_string)
+        } else {
+            None
+        };
+        entries.push(PorcelainEntry { index, worktree, path: path.to_string(), old_path });
+    }
+    entries
+}
+
+/// Lines added and deleted in one file. Both are `None` for a binary file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiffStat {
+    pub added: Option<u32>,
+    pub deleted: Option<u32>,
+}
+
+/// Parse the diff stat in its machine-readable form, `git diff --numstat -z`:
+/// `<added>\t<deleted>\t<path>\0`, or `<added>\t<deleted>\t\0<old path>\0<new path>\0` for a
+/// renamed file (kept under its new path). A binary file has `-` for both counts.
+pub fn parse_numstat(text: &str) -> std::collections::HashMap<String, DiffStat> {
+    let count = |field: &str| -> Option<Option<u32>> {
+        if field == "-" {
+            Some(None)
+        } else {
+            field.parse::<u32>().ok().map(Some)
+        }
+    };
+    let mut stats = std::collections::HashMap::new();
+    let mut tokens = text.split('\0');
+    while let Some(token) = tokens.next() {
+        let mut fields = token.splitn(3, '\t');
+        let (Some(added), Some(deleted), Some(path)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (Some(added), Some(deleted)) = (count(added), count(deleted)) else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            let _old = tokens.next();
+            match tokens.next() {
+                Some(new) if !new.is_empty() => new,
+                _ => continue,
+            }
+        } else {
+            path
+        };
+        stats.insert(path.to_string(), DiffStat { added, deleted });
+    }
+    stats
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFile {
+    /// Path below the repository root, with forward slashes.
+    pub path: String,
+    pub old_path: Option<String>,
+    /// `modified`, `added`, `deleted`, `renamed`, `copied`, `untracked` or `conflicted`.
+    pub kind: String,
+    /// Whether any part of the change is staged.
+    pub staged: bool,
+    /// Lines added and deleted since the last commit; `None` when not counted.
+    pub added: Option<u32>,
+    pub deleted: Option<u32>,
+    pub binary: bool,
+}
+
+fn change_kind(index: char, worktree: char) -> &'static str {
+    let either = |c: char| index == c || worktree == c;
+    if index == '?' {
+        "untracked"
+    } else if either('U') || (index == 'A' && worktree == 'A') || (index == 'D' && worktree == 'D') {
+        "conflicted"
+    } else if either('R') {
+        "renamed"
+    } else if either('C') {
+        "copied"
+    } else if either('A') {
+        "added"
+    } else if either('D') {
+        "deleted"
+    } else {
+        "modified"
+    }
+}
+
+/// Join the status entries with their line counts, sorted by path. Ignored files are left out.
+/// Returns the list and whether it was cut at `limit`.
+pub fn build_changed_files(
+    entries: Vec<PorcelainEntry>,
+    stats: &std::collections::HashMap<String, DiffStat>,
+    untracked_lines: &std::collections::HashMap<String, u32>,
+    limit: usize,
+) -> (Vec<ChangedFile>, bool) {
+    let mut files: Vec<ChangedFile> = entries
+        .into_iter()
+        .filter(|entry| entry.index != '!')
+        .map(|entry| {
+            let kind = change_kind(entry.index, entry.worktree);
+            let (added, deleted, binary) = if kind == "untracked" {
+                let lines = untracked_lines.get(&entry.path).copied();
+                (lines, lines.map(|_| 0), false)
+            } else {
+                match stats.get(&entry.path) {
+                    Some(stat) => (stat.added, stat.deleted, stat.added.is_none()),
+                    None => (None, None, false),
+                }
+            };
+            ChangedFile {
+                staged: !matches!(entry.index, ' ' | '?'),
+                path: entry.path,
+                old_path: entry.old_path,
+                kind: kind.to_string(),
+                added,
+                deleted,
+                binary,
+            }
+        })
+        .collect();
+    files.sort_by(|a, b| {
+        a.path.to_lowercase().cmp(&b.path.to_lowercase()).then_with(|| a.path.cmp(&b.path))
+    });
+    let truncated = files.len() > limit;
+    files.truncate(limit);
+    (files, truncated)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionChanges {
+    /// `ok`, `no_folder`, `not_repo`, `no_git`, `no_bridge`, `unreachable` or `error`.
+    pub status: String,
+    /// The repository root, which a diff is asked for with.
+    pub root: Option<String>,
+    /// The checked-out branch; `None` when no branch is (a detached head).
+    pub branch: Option<String>,
+    pub files: Vec<ChangedFile>,
+    /// True when there are more changed files than are listed.
+    pub truncated: bool,
+    /// True when the repository is on this computer.
+    pub local: bool,
+    pub reason: Option<String>,
+}
+
+impl SessionChanges {
+    fn failed(status: &str, local: bool, reason: Option<String>) -> Self {
+        Self {
+            status: status.to_string(),
+            root: None,
+            branch: None,
+            files: Vec::new(),
+            truncated: false,
+            local,
+            reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeDiff {
+    /// `ok`, `empty` (nothing textual differs), `too_large`, `denied`, `invalid`, `missing`,
+    /// `not_repo`, `no_git`, `no_bridge`, `unreachable` or `error`.
+    pub status: String,
+    pub path: String,
+    pub diff: Option<String>,
+    pub reason: Option<String>,
+}
+
+impl ChangeDiff {
+    fn failed(status: &str, path: &str, reason: impl Into<String>) -> Self {
+        Self {
+            status: status.to_string(),
+            path: path.to_string(),
+            diff: None,
+            reason: Some(reason.into()),
+        }
+    }
+
+    fn from_text(path: &str, diff: String) -> Self {
+        if diff.trim().is_empty() {
+            return Self::failed("empty", path, "This file has no differences that can be shown as text.");
+        }
+        Self { status: "ok".to_string(), path: path.to_string(), diff: Some(diff), reason: None }
+    }
+}
+
+/// Whether a path names a file below a repository root: relative, with no `..`, drive or root
+/// part, so that it cannot lead out of the repository.
+pub fn is_safe_repo_path(rel: &str) -> bool {
+    use std::path::Component;
+    is_plain_text_path(rel)
+        && !is_network_path(rel)
+        && !rel.starts_with(['/', '\\'])
+        && Path::new(rel).components().all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// A session folder that can be handed to git: absolute, not on a network share, and a folder.
+fn usable_folder(raw: Option<&str>) -> Option<PathBuf> {
+    let text = raw.map(str::trim).filter(|t| !t.is_empty())?;
+    if !is_plain_text_path(text) || is_network_path(text) {
+        return None;
+    }
+    let path = PathBuf::from(text);
+    (path.is_absolute() && path.is_dir()).then_some(path)
+}
+
+enum GitFailure {
+    /// The `git` program is not installed, or not on the search path.
+    NotInstalled,
+    Failed,
+}
+
+/// `git` in `dir`, set up to read only: no prompts, no index refresh written back, no programs
+/// named by the repository's own configuration, and paths taken literally.
+fn git_command(dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(dir)
+        .args(["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "color.ui=false"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn spawn_failure(err: &std::io::Error) -> GitFailure {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        GitFailure::NotInstalled
+    } else {
+        GitFailure::Failed
+    }
+}
+
+/// Run a git command with a short answer. Returns whether it succeeded, its output and its
+/// error text.
+fn git_probe(dir: &Path, args: &[&str]) -> Result<(bool, String, String), GitFailure> {
+    let output = git_command(dir).args(args).output().map_err(|e| spawn_failure(&e))?;
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    ))
+}
+
+struct GitText {
+    text: String,
+    exit_code: Option<i32>,
+    /// The output was longer than the limit and was cut there.
+    truncated: bool,
+}
+
+/// Run a git command whose output can be long, reading at most `limit` bytes of it. Error text
+/// is discarded so that a flood of warnings cannot block the command.
+fn git_read(dir: &Path, args: &[&str], limit: usize) -> Result<GitText, GitFailure> {
+    let mut child = git_command(dir)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| spawn_failure(&e))?;
+    let mut bytes = Vec::new();
+    let read = match child.stdout.take() {
+        Some(stdout) => stdout.take(limit as u64 + 1).read_to_end(&mut bytes).is_ok(),
+        None => false,
+    };
+    let truncated = bytes.len() > limit;
+    if truncated || !read {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|_| GitFailure::Failed)?;
+    if !read {
+        return Err(GitFailure::Failed);
+    }
+    bytes.truncate(limit);
+    Ok(GitText {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        exit_code: status.code(),
+        truncated,
+    })
+}
+
+/// A list that was cut mid-entry, without its last, incomplete entry.
+fn complete_entries(output: &GitText) -> &str {
+    if !output.truncated {
+        return &output.text;
+    }
+    match output.text.rfind('\0') {
+        Some(end) => &output.text[..=end],
+        None => "",
+    }
+}
+
+/// What a diff is taken against: the last commit, or the empty tree in a repository that has no
+/// commit yet.
+fn diff_base(root: &Path) -> Result<String, GitFailure> {
+    let (has_head, ..) = git_probe(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if has_head {
+        return Ok("HEAD".to_string());
+    }
+    // With nothing on its input, this prints the id of the empty tree.
+    let (ok, empty_tree, _) = git_probe(root, &["hash-object", "-t", "tree", "--stdin"])?;
+    if ok && !empty_tree.is_empty() {
+        Ok(empty_tree)
+    } else {
+        Err(GitFailure::Failed)
+    }
+}
+
+/// Lines of an untracked text file, which all count as added. `None` for anything that is not a
+/// regular text file of a modest size.
+fn count_untracked_lines(root: &Path, rel: &str) -> Option<u32> {
+    if !is_safe_repo_path(rel) {
+        return None;
+    }
+    let path = root.join(rel);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_UNTRACKED_COUNT_BYTES {
+        return None;
+    }
+    let bytes = fs::read(&path).ok()?;
+    if bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
+        return None;
+    }
+    let newlines = bytes.iter().filter(|b| **b == b'\n').count();
+    let unfinished = usize::from(bytes.last().is_some_and(|b| *b != b'\n'));
+    u32::try_from(newlines + unfinished).ok()
+}
+
+fn git_failure_changes(failure: GitFailure) -> SessionChanges {
+    match failure {
+        GitFailure::NotInstalled => SessionChanges::failed("no_git", true, None),
+        GitFailure::Failed => {
+            SessionChanges::failed("error", true, Some("Git could not be run in this folder.".to_string()))
+        }
+    }
+}
+
+/// The changed files of the repository that holds `cwd`, on this computer.
+pub fn collect_local_changes(cwd: Option<&str>) -> SessionChanges {
+    let Some(folder) = usable_folder(cwd) else {
+        return SessionChanges::failed("no_folder", true, None);
+    };
+    let (in_repo, top_level, stderr) = match git_probe(&folder, &["rev-parse", "--show-toplevel"]) {
+        Ok(answer) => answer,
+        Err(failure) => return git_failure_changes(failure),
+    };
+    if !in_repo || top_level.is_empty() {
+        if stderr.contains("dubious ownership") {
+            return SessionChanges::failed(
+                "error",
+                true,
+                Some(
+                    "Git refuses to read this repository because its folder belongs to another \
+                     user. Add the folder to git's safe.directory setting to allow it."
+                        .to_string(),
+                ),
+            );
+        }
+        return SessionChanges::failed("not_repo", true, None);
+    }
+    let root = PathBuf::from(&top_level);
+
+    let listed = (|| -> Result<SessionChanges, GitFailure> {
+        let branch = git_probe(&root, &["symbolic-ref", "--short", "--quiet", "HEAD"])
+            .ok()
+            .filter(|(ok, name, _)| *ok && !name.is_empty())
+            .map(|(_, name, _)| name);
+        let base = diff_base(&root)?;
+        let status = git_read(
+            &root,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            MAX_GIT_LIST_BYTES,
+        )?;
+        if status.exit_code != Some(0) && !status.truncated {
+            return Err(GitFailure::Failed);
+        }
+        let numstat = git_read(
+            &root,
+            &["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", &base, "--"],
+            MAX_GIT_LIST_BYTES,
+        )?;
+        let entries = parse_porcelain(complete_entries(&status));
+        let stats = parse_numstat(complete_entries(&numstat));
+        let untracked_lines = entries
+            .iter()
+            .filter(|entry| entry.index == '?')
+            .take(MAX_UNTRACKED_COUNTED)
+            .filter_map(|entry| Some((entry.path.clone(), count_untracked_lines(&root, &entry.path)?)))
+            .collect();
+        let (files, cut) = build_changed_files(entries, &stats, &untracked_lines, MAX_CHANGED_FILES);
+        Ok(SessionChanges {
+            status: "ok".to_string(),
+            root: Some(display_path(&root)),
+            branch,
+            files,
+            truncated: cut || status.truncated,
+            local: true,
+            reason: None,
+        })
+    })();
+    listed.unwrap_or_else(git_failure_changes)
+}
+
+const DIFF_DENIED_REASON: &str = "Iris does not show files that usually hold passwords or keys.";
+
+/// The unified diff of one changed file against the last commit, on this computer. `root` is the
+/// repository root a `SessionChanges` answer named; `path` (and `old_path`, for a renamed file)
+/// are paths below it.
+pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked: bool) -> ChangeDiff {
+    let fail = |status: &str, reason: &str| ChangeDiff::failed(status, path, reason);
+    let old_path = old_path.map(str::trim).filter(|p| !p.is_empty());
+    if !is_safe_repo_path(path) || old_path.is_some_and(|p| !is_safe_repo_path(p)) {
+        return fail("invalid", "This is not a path inside the repository.");
+    }
+    let Some(root) = usable_folder(Some(root)) else {
+        return fail("not_repo", "The repository folder was not found.");
+    };
+    let target = root.join(path);
+    // Judged by the name in the repository and by where a link leads.
+    let leads_to = fs::canonicalize(&target).ok();
+    let refused = |p: &Path| is_denied_path(p) || is_secret_file(p);
+    if refused(&target) || leads_to.as_deref().is_some_and(refused) {
+        return fail("denied", DIFF_DENIED_REASON);
+    }
+
+    let common = ["--no-ext-diff", "--no-textconv", "--no-color"];
+    let result = if untracked {
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_dir() => return fail("invalid", "This path is a folder, not a file."),
+            Ok(meta) if meta.len() > MAX_TEXT_PREVIEW_BYTES as u64 => {
+                return fail("too_large", "This file is too large to show as a diff.");
+            }
+            Ok(_) => {}
+            Err(_) => return fail("missing", "This file was not found. It may have been moved or deleted."),
+        }
+        let mut args = vec!["diff", "--no-index"];
+        args.extend(common);
+        // git reads `/dev/null` as "no file" on every platform.
+        args.extend(["--", "/dev/null", path]);
+        git_read(&root, &args, MAX_TEXT_PREVIEW_BYTES)
+    } else {
+        diff_base(&root).and_then(|base| {
+            let mut args = vec!["diff"];
+            args.extend(common);
+            args.extend([base.as_str(), "--"]);
+            args.extend(old_path);
+            args.push(path);
+            git_read(&root, &args, MAX_TEXT_PREVIEW_BYTES)
+        })
+    };
+    match result {
+        Err(GitFailure::NotInstalled) => fail("no_git", "Git is not installed on this computer."),
+        Err(GitFailure::Failed) => fail("error", "Git could not produce this diff."),
+        Ok(output) if output.truncated => fail("too_large", "This diff is too large to show."),
+        // A comparison outside the index ends with 1 when the files differ.
+        Ok(output) if output.exit_code == Some(0) || (untracked && output.exit_code == Some(1)) => {
+            ChangeDiff::from_text(path, output.text)
+        }
+        Ok(_) => fail("error", "Git could not produce this diff."),
+    }
+}
+
+/// What a failed call of a remote git route means, and the words for it.
+fn classify_remote_git_failure(status: u16, body: &Value) -> (&'static str, String) {
+    let from_bridge =
+        body.pointer("/error/type").and_then(Value::as_str) == Some("iris_bridge_error");
+    let bridge_message = body
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .map(|m| m.chars().take(200).collect::<String>());
+    match status {
+        404 | 405 | 501 if !from_bridge => (
+            "no_bridge",
+            "This session runs on another computer, and its gateway does not report changed \
+             files. Install or update the optional iris-gateway-bridge plugin on that host to \
+             see them here."
+                .to_string(),
+        ),
+        401 => ("error", "The host rejected the access token.".to_string()),
+        403 => ("denied", bridge_message.unwrap_or_else(|| DIFF_DENIED_REASON.to_string())),
+        413 => ("too_large", "This diff is too large to show.".to_string()),
+        400 => (
+            "invalid",
+            bridge_message.unwrap_or_else(|| "The host refused this request.".to_string()),
+        ),
+        _ => (
+            "error",
+            bridge_message.unwrap_or_else(|| format!("The host answered with HTTP {status}.")),
+        ),
+    }
+}
+
+const UNREACHABLE_REASON: &str =
+    "The host could not be reached. Check that its gateway is running, then try again.";
+
+/// Call a remote git route and return its JSON answer, or the status and reason of a failure.
+async fn remote_git_json(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    route: &str,
+    query: &[(&str, &str)],
+    limit: usize,
+) -> Result<Value, (&'static str, String)> {
+    let (status, _content_type, body) = match gateway
+        .agent_get_bytes(cfg, agent_id, route, query, limit)
+        .await
+    {
+        Ok(answer) => answer,
+        Err(GatewayError::Api { status: 413, .. }) => {
+            return Err(("too_large", "The host's answer is too large to show.".to_string()));
+        }
+        Err(_) => return Err(("unreachable", UNREACHABLE_REASON.to_string())),
+    };
+    let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        return Err(classify_remote_git_failure(status, &json));
+    }
+    if !json.is_object() {
+        return Err(("error", "The host sent an answer Iris could not read.".to_string()));
+    }
+    Ok(json)
+}
+
+/// Turn the answer of the remote changes route into the same list a local repository gives.
+pub fn changes_from_remote(json: &Value) -> SessionChanges {
+    let text = |key: &str| json.get(key).and_then(Value::as_str);
+    let reason = text("message").map(|m| m.chars().take(200).collect::<String>());
+    match text("status") {
+        Some("ok") => {}
+        Some(status @ ("no_folder" | "not_repo" | "no_git")) => {
+            return SessionChanges::failed(status, false, None);
+        }
+        _ => return SessionChanges::failed("error", false, reason),
+    }
+    let untracked_lines = json
+        .get("untracked_lines")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(path, lines)| Some((path.clone(), u32::try_from(lines.as_u64()?).ok()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let (files, cut) = build_changed_files(
+        parse_porcelain(text("porcelain").unwrap_or_default()),
+        &parse_numstat(text("numstat").unwrap_or_default()),
+        &untracked_lines,
+        MAX_CHANGED_FILES,
+    );
+    SessionChanges {
+        status: "ok".to_string(),
+        root: text("root").map(str::to_string),
+        branch: text("branch").filter(|b| !b.is_empty()).map(str::to_string),
+        files,
+        truncated: cut || json.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+        local: false,
+        reason: None,
+    }
+}
+
+/// The changed files of the repository a session works in: from git on this computer for a
+/// local agent, through the bridge plugin for an agent on another one.
+pub async fn session_changes(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    cwd: Option<&str>,
+) -> Result<SessionChanges, String> {
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if is_local_base_url(&host.base_url) {
+        let cwd = cwd.map(ToString::to_string);
+        return tokio::task::spawn_blocking(move || collect_local_changes(cwd.as_deref()))
+            .await
+            .map_err(|e| e.to_string());
+    }
+    let Some(cwd) = cwd.map(str::trim).filter(|c| is_plain_text_path(c) && !is_network_path(c)) else {
+        return Ok(SessionChanges::failed("no_folder", false, None));
+    };
+    Ok(
+        match remote_git_json(gateway, cfg, agent_id, CHANGES_ROUTE, &[("cwd", cwd)], MAX_REMOTE_CHANGES_BYTES)
+            .await
+        {
+            Ok(json) => changes_from_remote(&json),
+            // Only a diff can be refused or too large; for the list both mean it failed.
+            Err((status @ ("no_bridge" | "unreachable"), reason)) => {
+                SessionChanges::failed(status, false, Some(reason))
+            }
+            Err((_, reason)) => SessionChanges::failed("error", false, Some(reason)),
+        },
+    )
+}
+
+/// The unified diff of one changed file of a session's repository.
+pub async fn session_change_diff(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    root: &str,
+    path: &str,
+    old_path: Option<&str>,
+    untracked: bool,
+) -> Result<ChangeDiff, String> {
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if is_local_base_url(&host.base_url) {
+        let (root, path) = (root.to_string(), path.to_string());
+        let old_path = old_path.map(ToString::to_string);
+        return tokio::task::spawn_blocking(move || {
+            read_local_diff(&root, &path, old_path.as_deref(), untracked)
+        })
+        .await
+        .map_err(|e| e.to_string());
+    }
+    let old_path = old_path.map(str::trim).filter(|p| !p.is_empty());
+    if !is_safe_repo_path(path) || old_path.is_some_and(|p| !is_safe_repo_path(p)) {
+        return Ok(ChangeDiff::failed("invalid", path, "This is not a path inside the repository."));
+    }
+    let mut query = vec![("root", root), ("path", path), ("untracked", if untracked { "1" } else { "0" })];
+    if let Some(old_path) = old_path {
+        query.push(("old_path", old_path));
+    }
+    // The diff travels as a JSON string, which can be longer than the text it holds.
+    let limit = 2 * MAX_TEXT_PREVIEW_BYTES + 64 * 1024;
+    Ok(match remote_git_json(gateway, cfg, agent_id, DIFF_ROUTE, &query, limit).await {
+        Err((status, reason)) => ChangeDiff::failed(status, path, reason),
+        Ok(json) => {
+            let text = |key: &str| json.get(key).and_then(Value::as_str);
+            match text("status") {
+                Some("ok") => {
+                    let diff = text("diff").unwrap_or_default();
+                    if diff.len() > MAX_TEXT_PREVIEW_BYTES {
+                        ChangeDiff::failed("too_large", path, "This diff is too large to show.")
+                    } else {
+                        ChangeDiff::from_text(path, diff.to_string())
+                    }
+                }
+                Some(status @ ("too_large" | "denied" | "invalid" | "missing" | "not_repo" | "no_git")) => {
+                    ChangeDiff::failed(
+                        status,
+                        path,
+                        text("message").unwrap_or("The host could not produce this diff."),
+                    )
+                }
+                _ => ChangeDiff::failed(
+                    "error",
+                    path,
+                    text("message").unwrap_or("The host could not produce this diff."),
+                ),
+            }
+        }
+    })
+}
+
+// --- Project scratchpad (Changes tab) -----------------------------------------------------
+//
+// One Markdown note per project, kept in `notes/<project id>.md` beside `config.json`, on the
+// computer Iris runs on. A note is never written into the project's own folder, and is never
+// sent to a gateway.
+
+pub const NOTES_DIR: &str = "notes";
+/// Largest note that is stored: 1 MB.
+pub const MAX_NOTE_BYTES: usize = 1024 * 1024;
+const MAX_PROJECT_ID_CHARS: usize = 80;
+/// File names Windows reserves, whatever their extension.
+const RESERVED_FILE_STEMS: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+// One writer at a time: two saves of one note share a temp file name.
+static NOTE_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Whether a project id can be used as a file name as it is: lower-case letters, digits, `-`,
+/// `_` and `.`, not starting or ending with a dot, and not a name Windows reserves. Everything
+/// that could name another folder (a separator, `..`, a drive) is thereby refused.
+pub fn is_safe_project_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_PROJECT_ID_CHARS
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
+        && !id.starts_with('.')
+        && !id.ends_with('.')
+        && !id.contains("..")
+        && !RESERVED_FILE_STEMS.contains(&id.split('.').next().unwrap_or(id))
+}
+
+/// Where the note of a project is stored, given the path of `config.json`.
+pub fn project_note_path(config_path: &Path, project_id: &str) -> Result<PathBuf, String> {
+    if !is_safe_project_id(project_id) {
+        return Err("This project has no usable id for a note.".to_string());
+    }
+    let dir = config_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    Ok(dir.join(NOTES_DIR).join(format!("{project_id}.md")))
+}
+
+/// The text of a note. A note that was never written is empty.
+pub fn read_project_note(path: &Path) -> Result<String, String> {
+    match fs::read(path) {
+        Ok(bytes) if bytes.len() > MAX_NOTE_BYTES => {
+            Err("This note is larger than Iris reads.".to_string())
+        }
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("The note could not be read: {e}")),
+    }
+}
+
+/// Store a note through a temp file and a rename. An empty note removes its file.
+pub fn write_project_note(path: &Path, text: &str) -> Result<(), String> {
+    if text.len() > MAX_NOTE_BYTES {
+        return Err("This note is too long to save. Notes can hold up to 1 MB.".to_string());
+    }
+    let failed = |e: std::io::Error| format!("The note could not be saved: {e}");
+    let _guard = NOTE_SAVE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if text.is_empty() {
+        return match fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e)),
+            _ => Ok(()),
+        };
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(failed)?;
+    }
+    let tmp = path.with_extension("md.tmp");
+    fs::write(&tmp, text).map_err(failed)?;
+    fs::rename(&tmp, path).map_err(failed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,5 +1565,298 @@ mod tests {
             "/workspace/demo-app/a.md"
         );
         assert_eq!(remote_display_path("a.md", None), "a.md");
+    }
+
+    // --- Changed files ---
+
+    #[test]
+    fn parses_porcelain_entries_with_renames_spaces_and_untracked_files() {
+        let text = " M src/app.ts\0M  README.md\0R  docs/new name.md\0docs/old.md\0?? notes/todo.md\0\
+                    UU src/merge.rs\0!! target/out.bin\0";
+        let entries = parse_porcelain(text);
+        assert_eq!(entries.len(), 6);
+        assert_eq!(
+            entries[0],
+            PorcelainEntry { index: ' ', worktree: 'M', path: "src/app.ts".into(), old_path: None }
+        );
+        assert_eq!(entries[1].index, 'M');
+        assert_eq!(entries[2].path, "docs/new name.md");
+        assert_eq!(entries[2].old_path.as_deref(), Some("docs/old.md"));
+        assert_eq!((entries[3].index, entries[3].worktree), ('?', '?'));
+        assert_eq!(entries[4].path, "src/merge.rs");
+        assert_eq!(entries[5].index, '!');
+    }
+
+    #[test]
+    fn porcelain_parsing_skips_what_is_not_an_entry() {
+        assert!(parse_porcelain("").is_empty());
+        assert!(parse_porcelain("\0\0").is_empty());
+        assert!(parse_porcelain("M\0MM\0 M \0nonsense\0").is_empty());
+        // A renamed entry whose old path was cut off is still listed.
+        let cut = parse_porcelain("R  new.md\0");
+        assert_eq!(cut.len(), 1);
+        assert_eq!(cut[0].old_path, None);
+    }
+
+    #[test]
+    fn parses_the_diff_stat_with_binary_and_renamed_files() {
+        let text = "12\t3\tsrc/app.ts\0-\t-\tlogo.png\x000\t0\t\0docs/old.md\0docs/new name.md\0\
+                    7\t0\tpath with\ttab.txt\0bad\t1\tskipped.txt\0";
+        let stats = parse_numstat(text);
+        assert_eq!(stats.len(), 4);
+        assert_eq!(stats["src/app.ts"], DiffStat { added: Some(12), deleted: Some(3) });
+        assert_eq!(stats["logo.png"], DiffStat { added: None, deleted: None });
+        assert_eq!(stats["docs/new name.md"], DiffStat { added: Some(0), deleted: Some(0) });
+        assert_eq!(stats["path with\ttab.txt"].added, Some(7));
+        assert!(!stats.contains_key("docs/old.md"));
+        assert!(parse_numstat("").is_empty());
+    }
+
+    #[test]
+    fn joins_status_and_counts_into_a_sorted_list() {
+        let entries = parse_porcelain(
+            "?? notes/todo.md\0 M src/app.ts\0A  src/new.rs\0 D old.txt\0R  b.md\0a.md\0\
+             UU src/merge.rs\0 M logo.png\0?? data.bin\0!! target/out.bin\0",
+        );
+        let stats = parse_numstat(
+            "12\t3\tsrc/app.ts\x0040\t0\tsrc/new.rs\x000\t9\told.txt\x001\t1\t\0a.md\0b.md\0-\t-\tlogo.png\0",
+        );
+        let untracked = [("notes/todo.md".to_string(), 5u32)].into_iter().collect();
+        let (files, truncated) = build_changed_files(entries, &stats, &untracked, 100);
+        assert!(!truncated);
+        let summary: Vec<(&str, &str)> =
+            files.iter().map(|f| (f.path.as_str(), f.kind.as_str())).collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("b.md", "renamed"),
+                ("data.bin", "untracked"),
+                ("logo.png", "modified"),
+                ("notes/todo.md", "untracked"),
+                ("old.txt", "deleted"),
+                ("src/app.ts", "modified"),
+                ("src/merge.rs", "conflicted"),
+                ("src/new.rs", "added"),
+            ]
+        );
+        let by_path = |path: &str| files.iter().find(|f| f.path == path).unwrap();
+        assert_eq!((by_path("src/app.ts").added, by_path("src/app.ts").deleted), (Some(12), Some(3)));
+        assert!(!by_path("src/app.ts").staged);
+        assert!(by_path("src/new.rs").staged);
+        assert_eq!(by_path("b.md").old_path.as_deref(), Some("a.md"));
+        assert!(by_path("logo.png").binary);
+        assert_eq!((by_path("notes/todo.md").added, by_path("notes/todo.md").deleted), (Some(5), Some(0)));
+        assert_eq!(by_path("data.bin").added, None);
+        assert_eq!(by_path("src/merge.rs").added, None);
+
+        let many = parse_porcelain(" M a\0 M b\0 M c\0");
+        let (cut, truncated) = build_changed_files(many, &stats, &untracked, 2);
+        assert_eq!(cut.len(), 2);
+        assert!(truncated);
+    }
+
+    #[test]
+    fn repository_paths_cannot_lead_out_of_the_repository() {
+        for good in ["README.md", "src/lib/app.ts", "docs/new name.md", "-dash.txt", ":colon"] {
+            assert!(is_safe_repo_path(good), "{good:?}");
+        }
+        for bad in ["", "../outside.md", "src/../../outside.md", "/etc/hosts", "\\share", "./a.md", "a\0b"] {
+            assert!(!is_safe_repo_path(bad), "{bad:?}");
+        }
+        #[cfg(windows)]
+        for bad in [r"C:\demo\a.md", "C:a.md", r"..\outside.md", r"\\fileserver\share\a.md"] {
+            assert!(!is_safe_repo_path(bad), "{bad:?}");
+        }
+        let refused = read_local_diff("/workspace/demo-app", "../outside.md", None, false);
+        assert_eq!(refused.status, "invalid");
+        let refused_old = read_local_diff("/workspace/demo-app", "a.md", Some("/etc/hosts"), false);
+        assert_eq!(refused_old.status, "invalid");
+    }
+
+    #[test]
+    fn a_missing_folder_or_none_at_all_is_reported_as_no_folder() {
+        let dir = tempdir().unwrap();
+        assert_eq!(collect_local_changes(None).status, "no_folder");
+        assert_eq!(collect_local_changes(Some("  ")).status, "no_folder");
+        assert_eq!(collect_local_changes(Some("demo-app")).status, "no_folder");
+        assert_eq!(collect_local_changes(Some(r"\\fileserver\share")).status, "no_folder");
+        let gone = dir.path().join("gone");
+        assert_eq!(collect_local_changes(Some(&path_text(&gone))).status, "no_folder");
+    }
+
+    fn git_available() -> bool {
+        std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=Demo", "-c", "user.email=demo@example.com", "-c", "core.autocrlf=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn lists_and_diffs_the_changes_of_a_real_repository() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("demo-app");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let repo_text = path_text(&repo);
+
+        // A folder that is not a repository. (A temp folder is not expected to be inside one.)
+        assert_eq!(collect_local_changes(Some(&repo_text)).status, "not_repo");
+
+        git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+        // No commit yet: an untracked file is still listed and can be shown.
+        fs::write(repo.join("README.md"), "# Demo\n").unwrap();
+        let unborn = collect_local_changes(Some(&repo_text));
+        assert_eq!(unborn.status, "ok");
+        assert_eq!(unborn.files.len(), 1);
+        assert_eq!(unborn.files[0].kind, "untracked");
+
+        fs::write(repo.join("src").join("app.ts"), "one\ntwo\nthree\n").unwrap();
+        fs::write(repo.join("old.txt"), "bye\n").unwrap();
+        git_in(&repo, &["add", "."]);
+        git_in(&repo, &["commit", "--quiet", "-m", "first"]);
+
+        let clean = collect_local_changes(Some(&repo_text));
+        assert_eq!(clean.status, "ok");
+        assert!(clean.files.is_empty());
+        assert_eq!(clean.branch.as_deref(), Some("main"));
+        assert!(clean.local);
+
+        fs::write(repo.join("src").join("app.ts"), "one\n2\nthree\nfour\n").unwrap();
+        fs::remove_file(repo.join("old.txt")).unwrap();
+        fs::write(repo.join("notes.md"), "a\nb").unwrap();
+        fs::write(repo.join(".env"), "TOKEN=demo\n").unwrap();
+
+        // Asked from a sub-folder, the whole repository is listed.
+        let changes = collect_local_changes(Some(&path_text(&repo.join("src"))));
+        assert_eq!(changes.status, "ok");
+        let root = changes.root.clone().unwrap();
+        let by_path = |path: &str| changes.files.iter().find(|f| f.path == path).unwrap();
+        assert_eq!(changes.files.len(), 4);
+        assert_eq!(by_path("src/app.ts").kind, "modified");
+        assert_eq!((by_path("src/app.ts").added, by_path("src/app.ts").deleted), (Some(2), Some(1)));
+        assert_eq!(by_path("old.txt").kind, "deleted");
+        assert_eq!(by_path("old.txt").deleted, Some(1));
+        assert_eq!(by_path("notes.md").kind, "untracked");
+        assert_eq!(by_path("notes.md").added, Some(2));
+
+        let modified = read_local_diff(&root, "src/app.ts", None, false);
+        assert_eq!(modified.status, "ok", "{:?}", modified.reason);
+        let text = modified.diff.unwrap();
+        assert!(text.contains("-two") && text.contains("+2") && text.contains("+four"), "{text}");
+
+        let untracked = read_local_diff(&root, "notes.md", None, true);
+        assert_eq!(untracked.status, "ok", "{:?}", untracked.reason);
+        let text = untracked.diff.unwrap();
+        assert!(text.contains("new file") && text.contains("+a") && text.contains("+b"), "{text}");
+
+        let deleted = read_local_diff(&root, "old.txt", None, false);
+        assert_eq!(deleted.status, "ok");
+        assert!(deleted.diff.unwrap().contains("-bye"));
+
+        // A file that usually holds secrets is listed by name but never shown.
+        let secret = read_local_diff(&root, ".env", None, true);
+        assert_eq!(secret.status, "denied");
+        assert!(secret.diff.is_none());
+
+        assert_eq!(read_local_diff(&root, "README.md", None, false).status, "empty");
+        assert_eq!(read_local_diff(&root, "gone.md", None, true).status, "missing");
+    }
+
+    #[test]
+    fn remote_answers_become_the_same_list() {
+        let ok = changes_from_remote(&json!({
+            "status": "ok",
+            "root": "/workspace/demo-app",
+            "branch": "main",
+            "porcelain": " M src/app.ts\0?? notes.md\0",
+            "numstat": "2\t1\tsrc/app.ts\0",
+            "untracked_lines": { "notes.md": 4 },
+            "truncated": false,
+        }));
+        assert_eq!(ok.status, "ok");
+        assert!(!ok.local);
+        assert_eq!(ok.root.as_deref(), Some("/workspace/demo-app"));
+        assert_eq!(ok.branch.as_deref(), Some("main"));
+        assert_eq!(ok.files.len(), 2);
+        assert_eq!(ok.files[0].path, "notes.md");
+        assert_eq!(ok.files[0].added, Some(4));
+        assert_eq!(ok.files[1].deleted, Some(1));
+
+        for status in ["no_folder", "not_repo", "no_git"] {
+            assert_eq!(changes_from_remote(&json!({ "status": status })).status, status);
+        }
+        assert_eq!(changes_from_remote(&json!({ "status": "surprise" })).status, "error");
+        assert_eq!(changes_from_remote(&json!({})).status, "error");
+
+        let bridge = json!({ "error": { "type": "iris_bridge_error", "code": "x", "message": "no" } });
+        let (kind, reason) = classify_remote_git_failure(404, &Value::Null);
+        assert_eq!(kind, "no_bridge");
+        assert!(reason.contains("iris-gateway-bridge"));
+        assert_eq!(classify_remote_git_failure(404, &bridge).0, "error");
+        assert_eq!(classify_remote_git_failure(403, &bridge).0, "denied");
+        assert_eq!(classify_remote_git_failure(400, &bridge).0, "invalid");
+        assert_eq!(classify_remote_git_failure(413, &Value::Null).0, "too_large");
+        assert_eq!(classify_remote_git_failure(401, &Value::Null).0, "error");
+    }
+
+    // --- Project scratchpad ---
+
+    #[test]
+    fn project_ids_that_could_name_another_file_are_refused() {
+        for good in ["demo-app", "docs_site", "app.v2", "a", "p-9f3k2"] {
+            assert!(is_safe_project_id(good), "{good:?}");
+        }
+        let long = "a".repeat(MAX_PROJECT_ID_CHARS + 1);
+        for bad in [
+            "", ".", "..", "../config", "..\\config", "notes/demo", "notes\\demo", "/demo", "c:demo",
+            ".hidden", "demo.", "a..b", "Demo", "demo app", "demo\0", "démo", "con", "nul", "com1",
+            "aux.v2", long.as_str(),
+        ] {
+            assert!(!is_safe_project_id(bad), "{bad:?}");
+            assert!(project_note_path(Path::new("/workspace/config/config.json"), bad).is_err());
+        }
+    }
+
+    #[test]
+    fn notes_are_stored_in_a_notes_folder_beside_the_config_file() {
+        let path = project_note_path(Path::new("/workspace/config/config.json"), "demo-app").unwrap();
+        assert_eq!(path, Path::new("/workspace/config").join("notes").join("demo-app.md"));
+    }
+
+    #[test]
+    fn a_note_round_trips_and_an_empty_one_leaves_no_file() {
+        let dir = tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let path = project_note_path(&config, "demo-app").unwrap();
+
+        assert_eq!(read_project_note(&path).unwrap(), "");
+        assert!(!dir.path().join(NOTES_DIR).exists());
+
+        write_project_note(&path, "# Todo\n\n- ship it ✓\n").unwrap();
+        assert_eq!(read_project_note(&path).unwrap(), "# Todo\n\n- ship it ✓\n");
+        write_project_note(&path, "second").unwrap();
+        assert_eq!(read_project_note(&path).unwrap(), "second");
+        assert_eq!(fs::read_dir(dir.path().join(NOTES_DIR)).unwrap().count(), 1);
+
+        // Another project has its own note.
+        let other = project_note_path(&config, "docs-site").unwrap();
+        assert_eq!(read_project_note(&other).unwrap(), "");
+
+        write_project_note(&path, "").unwrap();
+        assert!(!path.exists());
+        write_project_note(&path, "").unwrap();
+
+        let too_long = "x".repeat(MAX_NOTE_BYTES + 1);
+        assert!(write_project_note(&path, &too_long).is_err());
+        assert!(!path.exists());
     }
 }

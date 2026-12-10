@@ -289,7 +289,7 @@ Naming is done by the agent's Hermes gateway, with the providers that gateway is
 
 ## Workspace Rail
 
-The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below), the **Terminal** tab works (see [Terminal](#terminal) below), and the **Browser** tab shows your own browser sandbox (see [Browser Tab: Your Own Browser Sandbox](#browser-tab-your-own-browser-sandbox)). The other two tabs are placeholders in this version: each one says what it will show and does nothing yet.
+The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below), the **Terminal** tab works (see [Terminal](#terminal) below), the **Browser** tab shows your own browser sandbox (see [Browser Tab: Your Own Browser Sandbox](#browser-tab-your-own-browser-sandbox)), and **Changes** lists what a session changed and keeps your notes for the project (see [Changes](#changes) below). The **Files** tab is a placeholder in this version: it says what it will show and does nothing yet.
 
 - **Opening and closing:** click the panel button next to the Settings gear at the right of the top bar, or press `Ctrl+Shift+R`. The **×** at the top right of the rail closes it too. The chat makes room and takes the space back; nothing in the chat or the status bar moves otherwise.
 - **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than its default width of 420 pixels the tabs show their icons only; point at one to see its name.
@@ -333,6 +333,44 @@ The file opens in the Artifacts tab, and the rail opens if it was closed. A path
 - **This file is not opened here:** Iris does not open files that usually hold passwords or keys: `.env` files, anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, saved sign-in files such as `.netrc` and `.npmrc`, and private key files such as `id_rsa` or `*.pem`. Files on a network share (`\\server\share\…`) are not opened either.
 
 **Agents on another computer.** The file is read on the computer the agent runs on. That needs the optional `iris-gateway-bridge` plugin on that host's gateway, version 0.6.0 or later. Without it the tab shows **This host cannot show files yet** and says so; nothing else in Iris is affected. After installing or updating the plugin and restarting that gateway, click **Try again**.
+
+### Changes
+
+The **Changes** tab shows two things for the session open in the chat: the files that changed in its git repository, and a scratchpad for your own notes about the project.
+
+**Changed files.** The upper part lists every file that differs from the last commit in the repository the session works in, whether or not the change is staged. A session that works in a sub-folder still lists the whole repository. The header shows the branch, the number of changed files and the lines added and removed in total.
+
+Each row shows:
+
+- a letter for the kind of change: **M** modified, **A** added, **D** deleted, **R** renamed, **C** copied, **?** new and not yet added to git (untracked), **!** in conflict;
+- the file's path, with its folder dimmed;
+- **+N −M**: the lines added and removed since the last commit. An image or other binary file says **binary** instead, and a very large new file has no count.
+
+**Seeing a diff.** Click a row. The file's diff (what was removed and what was added, line by line) opens in the **Artifacts** tab, with removed lines and added lines in different colours. Click the row again later to see the current diff. Go back to the **Changes** tab to pick another file.
+
+**When the list is updated.** When you open the tab, when a turn of the session finishes, and when you click **Refresh**. Iris does not check in the background, so after you change files yourself, or commit in a terminal, click **Refresh**.
+
+**The tab only looks.** It never stages, commits, discards or changes anything in the repository.
+
+**When there is no list,** the tab says why:
+
+- **No changes:** nothing differs from the last commit.
+- **Not a git repository:** the session's folder is not inside a git repository.
+- **No project folder:** the session has no folder, or the folder no longer exists.
+- **Git is not installed:** Iris asks the `git` program for the changes and could not find it. Install git, then click **Refresh**.
+- **Changes are not available for this host:** see **Agents on another computer** below.
+- **Host not reachable:** the computer the session runs on did not answer.
+
+A diff is not shown for a file that usually holds passwords or keys (`.env` files, key files, anything in `.ssh` and similar), nor for a diff larger than 2 MB. Such a file is still listed by name.
+
+**Agents on another computer.** The repository is on the computer the agent runs on, so the list comes from that host's gateway. That needs the optional `iris-gateway-bridge` plugin on that gateway, version 0.7.0 or later, and git installed on that host. Without the plugin the tab says **Changes are not available for this host**; nothing else in Iris is affected. After installing or updating the plugin and restarting that gateway, click **Refresh**.
+
+**Scratchpad.** The lower part is a note for the project the session belongs to: to-dos, prompts you reuse, commands, anything you want beside the chat. Write in plain text or Markdown.
+
+- **One note per project.** Every session of the same project shows the same note; switching to a session of another project shows that project's note. A session that belongs to no project (**Unassigned**) has no scratchpad.
+- **Saved automatically.** A moment after you stop typing, the header shows **Saving…** and then **Saved**. Closing the rail or quitting Iris saves what you typed last. The note is there again at the next launch.
+- **Kept outside your project.** Notes are stored with your Iris settings, in a `notes` folder next to `config.json` (on Windows under `%APPDATA%\Iris`), one `.md` file per project. Nothing is written into the project folder, so a note never shows up in git, and notes are never sent to an agent or a gateway. This is also true for a session on another computer: its note is kept on the computer Iris runs on.
+- **If a note cannot be saved,** the tab says so and keeps your text in the box with a **Try again** button. A note can hold up to 1 MB of text.
 
 ### Terminal
 

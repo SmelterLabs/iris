@@ -597,6 +597,57 @@ async fn preview_workspace_file(
     workspace_files::preview_file(&state.gateway, &cfg, &agent_id, &path, base.as_deref()).await
 }
 
+/// The changed files of the git repository a session works in (Changes tab).
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn get_session_changes(
+    state: State<'_, AppState>,
+    agent_id: String,
+    cwd: Option<String>,
+) -> Result<workspace_files::SessionChanges, String> {
+    let cfg = state.snapshot_config()?;
+    workspace_files::session_changes(&state.gateway, &cfg, &agent_id, cwd.as_deref()).await
+}
+
+/// The unified diff of one changed file, against the last commit.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn get_session_change_diff(
+    state: State<'_, AppState>,
+    agent_id: String,
+    root: String,
+    path: String,
+    old_path: Option<String>,
+    untracked: Option<bool>,
+) -> Result<workspace_files::ChangeDiff, String> {
+    let cfg = state.snapshot_config()?;
+    workspace_files::session_change_diff(
+        &state.gateway,
+        &cfg,
+        &agent_id,
+        &root,
+        &path,
+        old_path.as_deref(),
+        untracked.unwrap_or(false),
+    )
+    .await
+}
+
+/// The scratchpad note of a project, from the `notes` folder beside the config file.
+#[cfg_attr(feature = "desktop", tauri::command)]
+fn get_project_note(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
+    let path = workspace_files::project_note_path(&state.config_path, &project_id)?;
+    workspace_files::read_project_note(&path)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+fn save_project_note(
+    state: State<'_, AppState>,
+    project_id: String,
+    text: String,
+) -> Result<(), String> {
+    let path = workspace_files::project_note_path(&state.config_path, &project_id)?;
+    workspace_files::write_project_note(&path, &text)
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 fn open_local_media(
     state: State<'_, AppState>,
@@ -1155,6 +1206,10 @@ pub fn run() {
             attachment_commands::sent_image_preview,
             resolve_inline_media,
             preview_workspace_file,
+            get_session_changes,
+            get_session_change_diff,
+            get_project_note,
+            save_project_note,
             open_local_media,
             terminal::terminal_spawn,
             terminal::terminal_write,
