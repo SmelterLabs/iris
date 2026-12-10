@@ -356,6 +356,70 @@ select optgroup {
   white-space: nowrap;
 }
 
+/* Changes tab: one row per changed file, and the project scratchpad. */
+.iris-change-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: var(--g-radius-row);
+  text-align: left;
+  outline: none;
+  transition: background var(--g-ease);
+}
+
+.iris-change-row:hover:not(:disabled) {
+  background: var(--glass-wash-hover);
+}
+
+.iris-change-row:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
+.iris-change-row:disabled {
+  cursor: default;
+}
+
+.iris-change-mark {
+  flex: none;
+  width: 1rem;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.iris-change-mark-ok,
+.iris-change-added {
+  color: var(--ok);
+}
+
+.iris-change-mark-warn {
+  color: var(--warn);
+}
+
+.iris-change-mark-err,
+.iris-change-deleted {
+  color: var(--err);
+}
+
+.iris-change-mark-info {
+  color: var(--info);
+}
+
+.iris-change-mark-accent {
+  color: var(--accent-ink);
+}
+
+.iris-scratchpad {
+  padding: 8px 10px;
+  resize: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
 /* Source view: a column of line numbers that stays put beside code that scrolls sideways. */
 .iris-artifact-code {
   display: flex;

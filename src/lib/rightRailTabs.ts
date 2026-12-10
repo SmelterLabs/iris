@@ -11,6 +11,7 @@
  * stay out of memory until then. Nothing in the frame has to change.
  */
 import type { Component } from 'svelte';
+import type { ScratchpadProject } from './changes';
 import type { RightRailTabId } from './rightRail';
 import type { SessionSummary } from './types';
 
@@ -28,6 +29,11 @@ export interface RightRailContext {
    * the cursor there. Missing while no chat is on screen.
    */
   insertIntoComposer?: (text: string) => void;
+  /**
+   * The project of that session, for what Iris keeps per project (the scratchpad note). Null
+   * or missing when the session belongs to no project.
+   */
+  project?: ScratchpadProject | null;
   /** Open the Settings view on the section with this id. Absent where there is no Settings. */
   openSettings?: (sectionId: string) => void;
   /**
@@ -82,4 +88,5 @@ export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
   files: () => import('./components/FileExplorerTab.svelte'),
   terminal: () => import('./components/TerminalTab.svelte'),
   browser: () => import('./components/SandboxBrowserTab.svelte'),
+  changes: () => import('./components/ChangesTab.svelte'),
 };

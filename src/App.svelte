@@ -13,6 +13,7 @@
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
   import type { RailAttachment } from './lib/rightRailTabs';
+  import { scratchpadProject } from './lib/changes';
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
   import RightRailIcon from './lib/components/RightRailIcon.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
@@ -815,6 +816,7 @@
   // What the right rail's tabs are told about the chat: the session on screen, and whether
   // its agent runs on this computer (so that the session's folder exists here).
   const railSession = $derived(activeView === 'sessions' ? selectedSession : null);
+  const railProject = $derived(scratchpadProject(railSession, bootstrap?.config.projects ?? []));
   const railSessionIsLocal = $derived(
     isLocalBaseUrl(bootstrap?.config.hosts.find((h) => h.id === railSession?.hostId)?.baseUrl),
   );
@@ -3250,6 +3252,7 @@
       context={{
         session: railSession,
         sessionIsLocal: railSessionIsLocal,
+        project: railProject,
         insertIntoComposer: railSession ? insertIntoComposer : undefined,
         projectRoot: railProjectRoot,
         attachToChat: railSession ? attachFromRail : undefined,

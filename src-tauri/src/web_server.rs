@@ -813,6 +813,29 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             super::workspace_git_status(state, req_arg(&args, "agentId")?, req_arg(&args, "path")?)
                 .await,
         ),
+        "get_session_changes" => map_cmd(
+            super::get_session_changes(state, req_arg(&args, "agentId")?, opt_arg(&args, "cwd")?)
+                .await,
+        ),
+        "get_session_change_diff" => map_cmd(
+            super::get_session_change_diff(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "root")?,
+                req_arg(&args, "path")?,
+                opt_arg(&args, "oldPath")?,
+                opt_arg(&args, "untracked")?,
+            )
+            .await,
+        ),
+        "get_project_note" => {
+            map_cmd(super::get_project_note(state, req_arg(&args, "projectId")?))
+        }
+        "save_project_note" => map_cmd(super::save_project_note(
+            state,
+            req_arg(&args, "projectId")?,
+            req_arg(&args, "text")?,
+        )),
 
         // --- Deploy & update checks ---
         "get_deploy_status" => map_cmd(super::get_deploy_status(state).await),
@@ -843,6 +866,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         // Desktop-only commands return a clear message when invoked from a browser.
         "open_config_folder"
         | "open_local_media"
+        | "open_workspace_folder"
         | "open_external_url"
         | "attachments_capture"
         | "reload_or_restart_app" => Err((
