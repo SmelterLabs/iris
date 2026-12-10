@@ -3,6 +3,8 @@ import type { SeenMarkers, SessionStatus, SessionSummary } from './types';
 import {
   forgetSeenMarker,
   isSessionUnread,
+  markSessionRead,
+  markSessionUnread,
   parseSeenMarkers,
   pruneSeenMarkers,
   reconcileSeenMarkers,
@@ -208,5 +210,112 @@ describe('stored markers', () => {
     });
     expect(parseSeenMarkers(null)).toEqual({});
     expect(parseSeenMarkers(['x'])).toEqual({});
+  });
+});
+
+describe('marking by hand', () => {
+  const OTHER = 'agent-alpha:session-2';
+
+  /** Reconcile with a separate selected session, then ask whether the row shows as unread. */
+  function view(markers: SeenMarkers, session: Row, onScreenKey: string | null, selectedKey: string | null) {
+    const next = reconcileSeenMarkers(markers, [session], onScreenKey, selectedKey);
+    return {
+      markers: next,
+      unread: isSessionUnread(session, next[seenKey(session)], onScreenKey === seenKey(session)),
+    };
+  }
+
+  it('toggles: mark as unread, then mark as read', () => {
+    const seen = step({}, row(), false).markers;
+    const marked = markSessionUnread(seen, row(), false);
+    expect(step(marked, row(), false).unread).toBe(true);
+    expect(marked[KEY]).toEqual({ updatedAt: 1_700_000_000, messageCount: 4, manualUnread: true });
+
+    const cleared = markSessionRead(marked, row());
+    expect(step(cleared, row(), false).unread).toBe(false);
+    expect(cleared[KEY]).toEqual({ updatedAt: 1_700_000_000, messageCount: 4 });
+  });
+
+  it('marks a session with new activity as read without opening it', () => {
+    const seen = step({}, row(), false).markers;
+    const active = row({ messageCount: 9, updatedAt: 1_700_000_900 });
+    expect(step(seen, active, false).unread).toBe(true);
+    const cleared = markSessionRead(seen, active);
+    expect(step(cleared, active, false).unread).toBe(false);
+    expect(cleared[KEY]).toEqual({ updatedAt: 1_700_000_900, messageCount: 9 });
+  });
+
+  it('returns the same object when a read session is marked as read', () => {
+    const seen = step({}, row(), false).markers;
+    expect(markSessionRead(seen, row())).toBe(seen);
+  });
+
+  it('shows a marked session as unread even while it is working', () => {
+    const marked = markSessionUnread(step({}, row(), false).markers, row(), false);
+    expect(step(marked, row({ status: 'running' }), false).unread).toBe(true);
+  });
+
+  it('is read again once the session is opened', () => {
+    const marked = markSessionUnread(step({}, row(), false).markers, row(), false);
+    const opened = step(marked, row(), true);
+    expect(opened.unread).toBe(false);
+    expect(opened.markers[KEY]).toEqual({ updatedAt: 1_700_000_000, messageCount: 4 });
+    expect(step(opened.markers, row(), false).unread).toBe(false);
+  });
+
+  it('keeps a mark made on the session in view until the user leaves and comes back', () => {
+    const seen = step({}, row(), true).markers;
+    const marked = markSessionUnread(seen, row(), true);
+
+    // Still in view: the mark is not undone, and nothing is rewritten.
+    let state = view(marked, row(), KEY, KEY);
+    expect(state.unread).toBe(true);
+    expect(state.markers).toBe(marked);
+
+    // Looking away without leaving (window unfocused, Settings open) changes nothing.
+    state = view(state.markers, row(), null, KEY);
+    expect(state.unread).toBe(true);
+    state = view(state.markers, row(), KEY, KEY);
+    expect(state.unread).toBe(true);
+
+    // Another session is selected: still unread, but the hold is over.
+    state = view(state.markers, row(), OTHER, OTHER);
+    expect(state.unread).toBe(true);
+    expect(state.markers[KEY]).toEqual({ updatedAt: 1_700_000_000, messageCount: 4, manualUnread: true });
+
+    // Coming back reads it.
+    state = view(state.markers, row(), KEY, KEY);
+    expect(state.unread).toBe(false);
+    expect(state.markers[KEY].manualUnread).toBeUndefined();
+  });
+
+  it('survives being stored and loaded again', () => {
+    const seen = step({}, row(), false).markers;
+    const marked = markSessionUnread(seen, row(), false);
+    const restored = parseSeenMarkers(JSON.parse(JSON.stringify(marked)));
+    expect(restored).toEqual(marked);
+    // After a restart no session is selected: the session is still unread.
+    expect(view(restored, row(), null, null).unread).toBe(true);
+  });
+
+  it('keeps the mark of the session in view across a restart, without the hold', () => {
+    const marked = markSessionUnread(step({}, row(), true).markers, row(), true);
+    const restored = parseSeenMarkers(JSON.parse(JSON.stringify(marked)));
+    expect(restored[KEY].heldInView).toBe(true);
+    const started = view(restored, row(), null, null);
+    expect(started.unread).toBe(true);
+    expect(started.markers[KEY].heldInView).toBeUndefined();
+    expect(view(started.markers, row(), KEY, KEY).unread).toBe(false);
+  });
+
+  it('drops malformed flags when loading', () => {
+    const parsed = parseSeenMarkers({
+      a: { messageCount: 1, updatedAt: 2, manualUnread: 'yes', heldInView: true },
+      b: { messageCount: 1, updatedAt: 2, manualUnread: true, heldInView: 1 },
+    });
+    expect(parsed).toEqual({
+      a: { messageCount: 1, updatedAt: 2 },
+      b: { messageCount: 1, updatedAt: 2, manualUnread: true },
+    });
   });
 });

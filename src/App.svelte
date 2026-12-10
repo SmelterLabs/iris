@@ -175,6 +175,8 @@
   import {
     forgetSeenMarker,
     isSessionUnread,
+    markSessionRead,
+    markSessionUnread,
     parseSeenMarkers,
     pruneSeenMarkers,
     reconcileSeenMarkers,
@@ -742,8 +744,25 @@
     if (!seenReady) return;
     const list = sessions;
     const onScreen = onScreenSessionKey;
-    untrack(() => setSeenMarkers(reconcileSeenMarkers(seenMarkers, list, onScreen)));
+    const selected = selectedSessionKey;
+    untrack(() => setSeenMarkers(reconcileSeenMarkers(seenMarkers, list, onScreen, selected)));
   });
+
+  /**
+   * "Mark as unread" / "Mark as read" from the session menu. Marking the session in view
+   * as unread holds until the user leaves it and opens it again.
+   */
+  function handleUnreadToggle(s: SessionSummary) {
+    if (!seenReady || s.localOnly) return;
+    const key = sessionKey(s);
+    const raw = sessions.find((candidate) => sessionKey(candidate) === key);
+    if (!raw) return;
+    setSeenMarkers(
+      s.unread
+        ? markSessionRead(seenMarkers, raw)
+        : markSessionUnread(seenMarkers, raw, key === selectedSessionKey),
+    );
+  }
 
   // Overlay live run state and the unread flag onto sidebar session summaries, so working,
   // waiting and unread sessions surface at once across all hosts.
@@ -2083,7 +2102,15 @@
     void persistUiQuietly();
   }
 
+  let viewportWidth = $state(0);
+  const isMobileViewport = $derived(viewportWidth > 0 && viewportWidth < 768);
+  let mobileDrawerOpen = $state(false);
+
   function toggleSidebar() {
+    if (isMobileViewport) {
+      mobileDrawerOpen = !mobileDrawerOpen;
+      return;
+    }
     sidebarCollapsed = !sidebarCollapsed;
     void persistUiQuietly();
   }
@@ -2807,24 +2834,25 @@
 </script>
 
 <svelte:window
+  bind:innerWidth={viewportWidth}
   onkeydown={handleKeydown}
   onfocus={() => (windowFocused = true)}
   onblur={() => (windowFocused = false)}
 />
 
-<div class="flex h-screen w-screen flex-col bg-transparent iris-text">
+<div class="flex h-[100dvh] w-screen flex-col bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
   <!-- Top Header Bar -->
-  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between px-3">
-    <div class="flex items-center gap-3">
+  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 sm:px-3">
+    <div class="flex min-w-0 shrink-0 items-center gap-2 sm:gap-3">
       <div class="flex items-center gap-2">
         <button
           type="button"
-          class="iris-wash-hover -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim"
+          class="iris-wash-hover -ml-1 flex h-8 w-8 items-center justify-center rounded-md iris-dim sm:h-7 sm:w-7"
           onclick={toggleSidebar}
-          aria-label={sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
-          aria-expanded={!sidebarCollapsed}
+          aria-label={(isMobileViewport ? !mobileDrawerOpen : sidebarCollapsed) ? 'Show sidebar' : 'Hide sidebar'}
+          aria-expanded={isMobileViewport ? mobileDrawerOpen : !sidebarCollapsed}
           aria-keyshortcuts="Control+B"
-          title="{sidebarCollapsed ? 'Show' : 'Hide'} sidebar (Ctrl+B)"
+          title="{(isMobileViewport ? !mobileDrawerOpen : sidebarCollapsed) ? 'Show' : 'Hide'} sidebar (Ctrl+B)"
         >
           <svg
             viewBox="0 0 16 16"
@@ -2836,7 +2864,7 @@
           >
             <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
             <path d="M6 2.75v10.5" />
-            {#if !sidebarCollapsed}
+            {#if isMobileViewport ? mobileDrawerOpen : !sidebarCollapsed}
               <path d="M3.4 5.5h1M3.4 7.5h1" stroke-linecap="round" />
             {/if}
           </svg>
@@ -2846,15 +2874,15 @@
           alt="Iris"
           class="h-5 w-5 rounded-[5px] object-cover"
         />
-        <span class="text-sm font-semibold tracking-tight iris-ink">Iris</span>
+        <span class="hidden text-sm font-semibold tracking-tight iris-ink sm:inline">Iris</span>
         {#if bootstrap}
-          <span class="iris-pill px-1.5 py-0.5 text-[10.5px] iris-dim">
+          <span class="iris-pill hidden px-1.5 py-0.5 text-[10.5px] iris-dim md:inline-flex">
             v{bootstrap.appVersion}
           </span>
         {/if}
       </div>
 
-      <nav class="ml-2 flex items-center gap-1 text-xs">
+      <nav class="flex items-center gap-1 text-xs sm:ml-2">
         <button
           class="iris-tab rounded-md px-2.5 py-1 {activeView === 'sessions' ? 'iris-tab-active' : ''}"
           onclick={() => {
@@ -2888,10 +2916,10 @@
     </div>
 
     <!-- Live Host Health Strip -->
-    <div class="flex items-center gap-1.5 text-[11px]">
+    <div class="flex min-w-0 items-center gap-1.5 overflow-x-auto text-[11px]">
       {#each hostHealth as h (h.hostId)}
         <button
-          class="inline-flex items-center gap-1.5 px-2.5 py-0.5 {hostFilter === h.hostId
+          class="inline-flex shrink-0 items-center gap-1.5 px-2 py-0.5 sm:px-2.5 {hostFilter === h.hostId
             ? 'iris-pill-active'
             : 'iris-pill'}"
           onclick={() => (hostFilter = hostFilter === h.hostId ? null : h.hostId)}
@@ -2900,7 +2928,7 @@
           <span class="h-1.5 w-1.5 rounded-full {hostDotClass(h)}"></span>
           <span>{h.name}</span>
           {#if h.online}
-            <span class="font-mono text-[10px] iris-dim">{h.latencyMs}ms</span>
+            <span class="hidden font-mono text-[10px] iris-dim md:inline">{h.latencyMs}ms</span>
           {:else}
             <span class="text-[10px]" style="color: var(--err-ink);">offline</span>
           {/if}
@@ -2988,6 +3016,8 @@
     <SidebarFrame
       width={sidebarWidth}
       collapsed={sidebarCollapsed}
+      {mobileDrawerOpen}
+      onCloseMobileDrawer={() => (mobileDrawerOpen = false)}
       onWidthChange={handleSidebarWidthChange}
     >
     {#if bootstrap}
@@ -3012,8 +3042,12 @@
         onSelectSession={(s) => {
           selectedSessionKey = sessionKey(s);
           activeView = 'sessions';
+          if (isMobileViewport) mobileDrawerOpen = false;
         }}
-        onNewSession={(preset) => startNewSession(preset ?? null)}
+        onNewSession={(preset) => {
+          startNewSession(preset ?? null);
+          if (isMobileViewport) mobileDrawerOpen = false;
+        }}
         onAddProject={() => (showAddProject = true)}
         revealProject={projectReveal}
         folderDropHover={folderDropZone === 'projects'}
@@ -3022,6 +3056,7 @@
         onDialsChange={handleDialsChange}
         onProjectOrderChange={handleProjectOrderChange}
         onPinToggle={handlePinToggle}
+        onUnreadToggle={handleUnreadToggle}
         onRename={handleRename}
         onRegenerateTitle={handleRegenerateTitle}
         canRegenerateTitle={(s) => {

@@ -49,18 +49,18 @@
 
 <div
   bind:this={rootEl}
-  class="iris-settings-surface absolute inset-0 z-30 flex min-h-0"
+  class="iris-settings-surface absolute inset-0 z-30 flex min-h-0 flex-col md:flex-row"
   role="dialog"
   aria-modal="true"
   aria-label="Settings"
 >
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <nav
-    class="iris-sidebar flex w-[220px] shrink-0 flex-col gap-0.5 p-2.5"
+    class="iris-sidebar flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-white/10 p-2 md:w-[220px] md:flex-col md:gap-0.5 md:overflow-x-visible md:border-b-0 md:p-2.5"
     aria-label="Settings sections"
     onkeydown={handleNavKeydown}
   >
-    <div class="px-2 pb-2 pt-1 text-[11px] font-semibold uppercase tracking-wider iris-dim">
+    <div class="hidden px-2 pb-2 pt-1 text-[11px] font-semibold uppercase tracking-wider iris-dim md:block">
       Settings
     </div>
     {#each SETTINGS_SECTIONS as section (section.id)}
@@ -69,7 +69,7 @@
         data-settings-nav={section.id}
         aria-current={section.id === active.id ? 'page' : undefined}
         tabindex={section.id === active.id ? 0 : -1}
-        class="iris-row px-2.5 py-1.5 text-left text-[13px] outline-none {section.id === active.id
+        class="iris-row shrink-0 whitespace-nowrap px-2.5 py-1.5 text-left text-[13px] outline-none {section.id === active.id
           ? 'iris-row-selected'
           : 'iris-wash-hover'}"
         onclick={() => onSectionChange(section.id)}
@@ -77,13 +77,13 @@
         {section.label}
       </button>
     {/each}
-    <div class="mt-auto px-2 pb-1 text-[11px] leading-relaxed iris-dim">
+    <div class="mt-auto hidden px-2 pb-1 text-[11px] leading-relaxed iris-dim md:block">
       Changes are saved as you make them.
     </div>
   </nav>
 
-  <div class="flex min-w-0 flex-1 flex-col">
-    <header class="iris-chat-header flex shrink-0 items-center justify-between gap-3 px-6 py-2.5">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+    <header class="iris-chat-header flex shrink-0 items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
       <div class="min-w-0">
         <h1 class="truncate text-sm font-semibold iris-ink">{active.label}</h1>
         <p class="truncate text-[11px] iris-muted">{active.summary}</p>
@@ -95,11 +95,11 @@
         title="Close settings (Esc or {shortcutLabel})"
       >
         Close
-        <kbd class="font-mono text-[10px] iris-dim">Esc</kbd>
+        <kbd class="hidden font-mono text-[10px] iris-dim sm:inline">Esc</kbd>
       </button>
     </header>
 
-    <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+    <div class="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
       <div class="mx-auto w-full max-w-2xl space-y-3">
         <ActiveSection {ui} {app} {config} {onUiChange} />
       </div>

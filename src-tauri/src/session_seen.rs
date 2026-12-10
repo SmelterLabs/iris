@@ -17,13 +17,23 @@ pub const SESSION_SEEN_FILE: &str = "session-seen.json";
 /// Upper bound on stored markers, so a faulty caller cannot grow the file without limit.
 const MAX_MARKERS: usize = 20_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeenMarker {
     #[serde(default)]
     pub updated_at: i64,
     #[serde(default)]
     pub message_count: u64,
+    /// The user marked the session as unread.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub manual_unread: bool,
+    /// Marked as unread while in view: kept until the user leaves the session and returns.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub held_in_view: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Markers keyed by `<agent id>:<session id>`.
@@ -95,7 +105,7 @@ mod tests {
         let mut markers = SeenMarkers::new();
         markers.insert(
             "agent-alpha:session-1".to_string(),
-            SeenMarker { updated_at: 1_700_000_500, message_count: 4 },
+            SeenMarker { updated_at: 1_700_000_500, message_count: 4, ..Default::default() },
         );
 
         save_session_seen_file(&path, &markers).unwrap();
@@ -104,6 +114,29 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"messageCount\":4"));
         assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn keeps_a_manual_unread_mark_and_omits_it_when_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_SEEN_FILE);
+        let mut markers = SeenMarkers::new();
+        markers.insert(
+            "agent-alpha:session-1".to_string(),
+            SeenMarker { updated_at: 10, message_count: 2, manual_unread: true, held_in_view: true },
+        );
+        markers.insert(
+            "agent-alpha:session-2".to_string(),
+            SeenMarker { updated_at: 20, message_count: 3, ..Default::default() },
+        );
+
+        save_session_seen_file(&path, &markers).unwrap();
+
+        assert_eq!(load_session_seen(&path), markers);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("\"manualUnread\":true").count(), 1);
+        assert_eq!(text.matches("\"heldInView\":true").count(), 1);
+        assert!(!text.contains("false"));
     }
 
     #[test]
@@ -121,7 +154,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SESSION_SEEN_FILE);
         let markers: SeenMarkers = (0..=MAX_MARKERS)
-            .map(|i| (format!("agent-alpha:{i}"), SeenMarker { updated_at: 0, message_count: 0 }))
+            .map(|i| (format!("agent-alpha:{i}"), SeenMarker::default()))
             .collect();
         assert!(save_session_seen_file(&path, &markers).is_err());
         assert!(!path.exists());
