@@ -12,6 +12,7 @@ import {
   describeBehind,
   describeCache,
   describeContext,
+  describeHermesVersion,
   describeRate,
   describeUpdate,
   describeVersion,
@@ -463,13 +464,22 @@ describe('version, commits behind and update marker', () => {
 
   it('shows the version and short build commit', () => {
     const segment = describeVersion({ ...input, status: deploy() });
-    expect(segment.text).toBe('v0.4.1 · aaaa111');
-    expect(segment.compactText).toBe('v0.4.1');
+    expect(segment.text).toBe('Iris v0.4.1 · aaaa111');
+    expect(segment.compactText).toBe('Iris v0.4.1');
     expect(segment.tooltip).toContain('Last updated:');
     expect(segment.tooltip).toContain('(built)');
     expect(segment.tooltip).toContain('Latest available: v0.4.2 · aaaa111 (up to date)');
     expect(segment.tooltip).toContain('Last checked:');
     expect(segment.tone).toBe('normal');
+  });
+
+  it('keeps Hermes gateway version clearly separated from the Iris app version', () => {
+    expect(describeHermesVersion(null)).toBeNull();
+    expect(describeHermesVersion('  ')).toBeNull();
+    const hermes = describeHermesVersion('2026.12.1', 'Local Workstation');
+    expect(hermes?.text).toBe('Hermes v2026.12.1');
+    expect(hermes?.tooltip).toContain('Hermes gateway v2026.12.1');
+    expect(hermes?.tooltip).toContain('Local Workstation');
   });
 
   it('keeps every tooltip line short enough to stay on screen beside the window edge', () => {
@@ -493,7 +503,7 @@ describe('version, commits behind and update marker', () => {
       buildDate: 'unstamped',
       status: deploy({ runningBuildSha: 'unstamped' }),
     });
-    expect(segment.text).toBe('v0.4.1');
+    expect(segment.text).toBe('Iris v0.4.1');
     expect(segment.tooltip).toContain('(installed)');
   });
 
@@ -529,10 +539,10 @@ describe('version, commits behind and update marker', () => {
     expect(describeBehind(deploy({ commitsBehind: null }))).toBeNull();
     expect(describeBehind(null)).toBeNull();
     const behind = describeBehind(deploy({ commitsBehind: 3 }));
-    expect(behind?.text).toBe('3 behind');
-    expect(behind?.tooltip).toBe('3 newer changes (commits) are available that this build does not include.');
+    expect(behind?.text).toBe('Iris 3 behind');
+    expect(behind?.tooltip).toBe('3 newer Iris commits available on main.');
     expect(describeBehind(deploy({ commitsBehind: 1 }))?.tooltip).toBe(
-      '1 newer change (commit) is available that this build does not include.',
+      '1 newer Iris commit available on main.',
     );
   });
 
@@ -560,6 +570,7 @@ describe('narrow windows', () => {
     describeRate({ live: null, last: rate, streaming: false }),
     describeUpdate(status) as StatusSegment,
     describeBehind(status) as StatusSegment,
+    describeHermesVersion('2026.12.1', 'Local') as StatusSegment,
     describeVersion({ appVersion: '0.4.1', buildSha: 'aaaa1111bbbb', buildDate: '', status, checkedAtMs: NOW }),
   ];
 
@@ -621,7 +632,7 @@ describe('narrow windows', () => {
   });
 
   it('skips steps for segments that are not on the bar', () => {
-    const versionOnly = [all[5]];
+    const versionOnly = [all[6]];
     expect(resolveSegmentModes(versionOnly, 400)).toEqual({ version: 'full' });
     expect(resolveSegmentModes(versionOnly, 60)).toEqual({ version: 'compact' });
   });

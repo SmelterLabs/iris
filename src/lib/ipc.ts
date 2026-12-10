@@ -39,6 +39,9 @@ import type {
   TitleRequest,
   TitleResult,
   UiPreferences,
+  UpdateApplyResult,
+  UpdateChannel,
+  UpdateCheckResult,
 } from './types';
 
 function isTauriRuntime(): boolean {
@@ -548,4 +551,39 @@ export async function saveAccountSwitcherConfig(
 
 export async function removeAccountSwitcherConfig(): Promise<void> {
   return invoke<void>('remove_account_switcher_config');
+}
+
+// --- In-app updater (Stable / Main channels) ---
+
+export async function checkAppUpdates(channel?: UpdateChannel): Promise<UpdateCheckResult> {
+  if (!isTauriRuntime()) {
+    return {
+      channel: channel ?? 'stable',
+      currentVersion: '0.1.0-preview',
+      currentSha: 'preview',
+      latestVersion: 'v0.1.0',
+      latestSha: null,
+      latestDate: null,
+      commitsBehind: null,
+      updateAvailable: false,
+      canApplyInApp: false,
+      mode: 'up_to_date',
+      releaseUrl: null,
+      assetName: null,
+      assetUrl: null,
+      repoAvailable: false,
+      gatewayRestartNeeded: false,
+      pluginChanged: false,
+      summary: 'Update checks require the native Iris desktop app.',
+      checkedAtSecs: Math.floor(Date.now() / 1000),
+    };
+  }
+  return invoke<UpdateCheckResult>('check_app_updates', { channel: channel ?? null });
+}
+
+export async function applyAppUpdate(channel?: UpdateChannel): Promise<UpdateApplyResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('Applying updates requires the native Iris desktop app.');
+  }
+  return invoke<UpdateApplyResult>('apply_app_update', { channel: channel ?? null });
 }

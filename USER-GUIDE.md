@@ -57,7 +57,7 @@ Every change applies at once and is saved to your config file. There is no Save 
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
 - **Keyboard shortcuts:** every shortcut, grouped by area, with a search box.
-- **About:** the Iris version, the commit and date of the build you are running, and the location of your config file with **Open containing folder**.
+- **About:** the Iris app version, build commit and date, **Updates** (choose between the **Stable** release channel by default or the **Main** branch, check for updates, and update on demand), and the location of your config file with **Open containing folder**. When an update is available for your chosen channel, an **Update available** button appears in the bottom-right status bar; clicking it shows what version is available, whether your local Hermes gateway will also need a restart, and what happens next before applying the update. The status bar also keeps the **Iris** app version and connected **Hermes** gateway version clearly separated.
 - **Hosts & gateways** and **Agents & projects:** add, edit and remove hosts, access tokens, agents and projects. Both are described below. These are records rather than single switches, so each form has its own **Add** or **Save** button; the change is written and applied the moment you press it.
 
 ### Hosts & Gateways
