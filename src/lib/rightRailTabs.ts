@@ -18,6 +18,16 @@ import type { SessionSummary } from './types';
 export interface RightRailContext {
   /** The session open in the chat, or null when none is. */
   session: SessionSummary | null;
+  /**
+   * Whether that session's agent runs on this computer, so that its folder exists here.
+   * Missing means it does.
+   */
+  sessionIsLocal?: boolean;
+  /**
+   * Adds text to the end of the message being written in the open session's chat and puts
+   * the cursor there. Missing while no chat is on screen.
+   */
+  insertIntoComposer?: (text: string) => void;
   /** Open the Settings view on the section with this id. Absent where there is no Settings. */
   openSettings?: (sectionId: string) => void;
 }
@@ -46,5 +56,6 @@ export type RightRailTabLoader = () => Promise<{ default: Component<RightRailTab
 export type RightRailTabBodies = Partial<Record<RightRailTabId, RightRailTabLoader>>;
 
 export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
+  terminal: () => import('./components/TerminalTab.svelte'),
   browser: () => import('./components/SandboxBrowserTab.svelte'),
 };

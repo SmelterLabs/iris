@@ -195,6 +195,7 @@
     parseRightRailTab,
     parseRightRailWidth,
   } from './lib/rightRail';
+  import { appendBlockToDraft, isLocalBaseUrl } from './lib/terminal';
   import {
     TEXT_ZOOM_DEFAULT,
     captureReadingPosition,
@@ -807,6 +808,13 @@
 
   const selectedSession = $derived(
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
+  );
+
+  // What the right rail's tabs are told about the chat: the session on screen, and whether
+  // its agent runs on this computer (so that the session's folder exists here).
+  const railSession = $derived(activeView === 'sessions' ? selectedSession : null);
+  const railSessionIsLocal = $derived(
+    isLocalBaseUrl(bootstrap?.config.hosts.find((h) => h.id === railSession?.hostId)?.baseUrl),
   );
 
   // What the chat's agent and folder controls need to know about the session in view.
@@ -2140,6 +2148,17 @@
     void persistUiQuietly();
   }
 
+  /** Add text from a rail tab to the message being written in the open session. */
+  function insertIntoComposer(text: string) {
+    if (!railSession) return;
+    const key = sessionKey(railSession);
+    draftsBySession = {
+      ...draftsBySession,
+      [key]: appendBlockToDraft(draftsBySession[key] ?? '', text),
+    };
+    composerFocusKey = key;
+  }
+
   function handleRightRailWidthChange(next: number) {
     rightRailWidth = next;
     void persistUiQuietly();
@@ -3189,7 +3208,9 @@
       tab={rightRailTab}
       reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
       context={{
-        session: activeView === 'sessions' ? selectedSession : null,
+        session: railSession,
+        sessionIsLocal: railSessionIsLocal,
+        insertIntoComposer: railSession ? insertIntoComposer : undefined,
         openSettings: openSettingsSection,
       }}
       onWidthChange={handleRightRailWidthChange}
