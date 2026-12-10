@@ -130,6 +130,17 @@
   const SESSIONS_SECTION_ID = 'section:sessions';
 
   let agentFilter = $state<string | null>(null);
+  let prevHostFilter: string | null = null;
+  $effect(() => {
+    if (hostFilter === prevHostFilter) return;
+    prevHostFilter = hostFilter;
+    if (hostFilter) {
+      const firstOnHost = agents.find((a) => a.hostId === hostFilter);
+      agentFilter = firstOnHost ? firstOnHost.id : null;
+    } else {
+      agentFilter = null;
+    }
+  });
   let search = $state('');
   let showArchived = $state(false);
   let hideAutomated = $state(true);
