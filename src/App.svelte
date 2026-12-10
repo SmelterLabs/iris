@@ -173,6 +173,8 @@
   import {
     forgetSeenMarker,
     isSessionUnread,
+    markSessionRead,
+    markSessionUnread,
     parseSeenMarkers,
     pruneSeenMarkers,
     reconcileSeenMarkers,
@@ -723,8 +725,25 @@
     if (!seenReady) return;
     const list = sessions;
     const onScreen = onScreenSessionKey;
-    untrack(() => setSeenMarkers(reconcileSeenMarkers(seenMarkers, list, onScreen)));
+    const selected = selectedSessionKey;
+    untrack(() => setSeenMarkers(reconcileSeenMarkers(seenMarkers, list, onScreen, selected)));
   });
+
+  /**
+   * "Mark as unread" / "Mark as read" from the session menu. Marking the session in view
+   * as unread holds until the user leaves it and opens it again.
+   */
+  function handleUnreadToggle(s: SessionSummary) {
+    if (!seenReady || s.localOnly) return;
+    const key = sessionKey(s);
+    const raw = sessions.find((candidate) => sessionKey(candidate) === key);
+    if (!raw) return;
+    setSeenMarkers(
+      s.unread
+        ? markSessionRead(seenMarkers, raw)
+        : markSessionUnread(seenMarkers, raw, key === selectedSessionKey),
+    );
+  }
 
   // Overlay live run state and the unread flag onto sidebar session summaries, so working,
   // waiting and unread sessions surface at once across all hosts.
@@ -2956,6 +2975,7 @@
         onDialsChange={handleDialsChange}
         onProjectOrderChange={handleProjectOrderChange}
         onPinToggle={handlePinToggle}
+        onUnreadToggle={handleUnreadToggle}
         onRename={handleRename}
         onRegenerateTitle={handleRegenerateTitle}
         canRegenerateTitle={(s) => {
