@@ -165,6 +165,10 @@ pub struct UiPreferences {
     /// Whether the status bar along the bottom of the window is shown.
     #[serde(default = "default_true")]
     pub status_bar_visible: bool,
+    /// How see-through menus, popovers and dialogs are: `glass`, `more-solid` or
+    /// `solid`. The UI treats any other value as `glass`.
+    #[serde(default = "default_menu_transparency")]
+    pub menu_transparency: String,
     /// What a new session starts with. `None` in a `save_ui_preferences` payload
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -215,6 +219,10 @@ fn default_activity_detail() -> String {
     "compact".to_string()
 }
 
+fn default_menu_transparency() -> String {
+    "glass".to_string()
+}
+
 impl Default for UiPreferences {
     fn default() -> Self {
         Self {
@@ -232,6 +240,7 @@ impl Default for UiPreferences {
             chat_text_size: default_text_size(),
             sidebar_text_size: default_text_size(),
             status_bar_visible: true,
+            menu_transparency: default_menu_transparency(),
             new_session_defaults: None,
             folder_start_dirs: None,
             extra: serde_json::Map::new(),
@@ -749,6 +758,29 @@ mod tests {
         let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui.chat_text_size, 130);
         assert_eq!(loaded.ui.sidebar_text_size, 80);
+        assert_eq!(loaded.ui, cfg.ui);
+    }
+
+    #[test]
+    fn menu_transparency_defaults_to_glass_and_round_trips() {
+        assert_eq!(UiPreferences::default().menu_transparency, "glass");
+
+        // A config file written before the setting existed loads with the default.
+        let older: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact"}"#,
+        )
+        .expect("parse ui section");
+        assert_eq!(older.menu_transparency, "glass");
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.menu_transparency = "solid".to_string();
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"menuTransparency\": \"solid\""));
+        let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui, cfg.ui);
     }
 

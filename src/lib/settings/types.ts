@@ -5,6 +5,7 @@ import type {
   FavoriteModel,
   GroupByDial,
   HostConfig,
+  MenuTransparency,
   NewSessionDefaults,
   OrderByDial,
   OrderDirection,
@@ -31,6 +32,8 @@ export interface SettingsUiState {
   favoriteModels: FavoriteModel[];
   newSessionDefaults: NewSessionDefaults;
   statusBarVisible: boolean;
+  /** How see-through menus, popovers and dialogs are. */
+  menuTransparency: MenuTransparency;
 }
 
 /** The configured roster, for sections that offer hosts, agents or projects to choose from. */

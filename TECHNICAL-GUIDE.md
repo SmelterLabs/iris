@@ -181,6 +181,7 @@ User configuration is stored outside the repository at the OS app-config directo
     "chatTextSize": 100,
     "sidebarTextSize": 100,
     "statusBarVisible": true,
+    "menuTransparency": "glass",
     "newSessionDefaults": {
       "hostId": "local",
       "agentId": "local-root",
@@ -206,6 +207,8 @@ User configuration is stored outside the repository at the OS app-config directo
 `ui.chatTextSize` and `ui.sidebarTextSize` are the text sizes of the chat area and the session sidebar in percent (see §8e). Both are optional and default to 100, so older config files load unchanged. Rust stores the numbers as given; `parseTextZoom` in `src/lib/textZoom.ts` clamps a stored value to 70–200 and snaps it to a multiple of 10 when it is read.
 `ui.statusBarVisible` shows or hides the bottom status bar (§8b). It is optional and defaults to `true`, so older config files load unchanged.
 
+`ui.menuTransparency` is how see-through menus, popovers and dialogs are: `glass` (default), `more-solid` or `solid` (see §8g). It is optional with a serde default and stored as a string; the frontend reads it through `parseMenuTransparency`, which turns an unknown value into `glass`.
+
 `ui.folderStartDirs` maps a host id to the folder the folder chooser last picked from on that host (key `this-computer` when no host is involved), so the chooser opens there next time (see §8d). It is optional, absent until a folder was picked, and written only by its own command; like `newSessionDefaults`, a `save_ui_preferences` payload without it keeps the stored value.
 
 `ui.newSessionDefaults` holds what a new session starts with (see §6). The object and each of its four fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
@@ -222,7 +225,7 @@ User configuration is stored outside the repository at the OS app-config directo
 - **Pinned and search:** pinned sessions are removed from the groups and listed in the Pinned section in the current ordering. A search replaces both sections with one flat list in the current ordering.
 - **New project and reveal:** the `+` of the Projects header calls `onAddProject`, and `App.svelte` opens `AddProjectDialog.svelte` (§8d). After a project is added or jumped to, `App.svelte` passes `revealProject` (`{ key, seq }`); the sidebar clears the search text and agent filter, uncollapses the section and the group, marks the group header as selected until a session is picked, focuses it and scrolls it into view. While grouped by project the list is a drop target for folders (`data-folder-drop="projects"`).
 - **Offline banner (`OfflineBanner.svelte`, tests in `offlineBanner.svelte.test.ts`):** shown while `errors` (the agents whose session list failed to load) is not empty. Its Retry button calls `onRetry` (the sidebar's `onRefresh`, `refreshAll` in `App.svelte`) and stays disabled, with a spinner and `Retrying…`, until the returned promise settles and at least `MIN_RETRYING_MS` has passed, so an attempt that is refused at once is still visible. A rejected promise also returns the button to `Retry`. Under `prefers-reduced-motion` the spinner is a still dot.
-- **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. `moveMenuFocus` provides arrow-key navigation.
+- **Menus:** the view menu is rendered under `<body>` (`portal` in `src/lib/menuKeys.ts`) and both menus are placed with `clampPopupPosition`, because the sidebar pane has a backdrop filter that would re-base `position: fixed` and clip them at narrow widths. The view menu opens below its button, or above it (bottom edge pinned, so an opened section grows upward) when it would not fit below and there is more room above, as for the button of a header near the bottom of the window. `moveMenuFocus` provides arrow-key navigation.
 
 ### Session Status Symbols & Unread
 
@@ -587,7 +590,7 @@ A session key is `<agentId>:<sessionId>`, and drafts, attachments and the select
   `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
-- **Appearance** holds chat width, the two text sizes (§8e), activity detail (§8c), session list density and the status bar switch (`statusBarVisible`, §8b).
+- **Appearance** holds chat width, the two text sizes (§8e), activity detail (§8c), session list density, menu transparency (`menuTransparency`, §8g) and the status bar switch (`statusBarVisible`, §8b).
 - **Sections today:** Appearance, Sidebar, New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
@@ -947,11 +950,79 @@ Start a test window as described in §9 and, for an agent on this computer and o
 
 ---
 
+## 8g. Floating Glass Surfaces (`src/theme/`, `src/lib/menuGlass.ts`)
+
+**Rule: everything that floats above the app carries the class `iris-float`, and nothing else gives a floating surface a background, a blur or a shadow.** A new menu, popover or dialog gets the class and inherits the look, the fallbacks and the setting. The look is tuned in one place: the `--float-*` tokens in `src/theme/dusk.css`.
+
+### Surfaces
+
+| Surface | File | Kind |
+|---|---|---|
+| Model picker popover (composer, Settings) | `components/ModelPickerPopover.svelte` | popover |
+| Agent and folder popovers beside the composer | `components/SetupPopover.svelte` | popover |
+| Session actions menu (right-click, row actions button) | `components/SessionSidebar.svelte` | menu |
+| Sidebar view menu (grouping, ordering, filters) | `components/SidebarViewMenu.svelte` | menu |
+| Slash palette of the message box | `components/SlashPalette.svelte` | popover |
+| Mention palette of the message box | `components/MentionPalette.svelte` | popover |
+| Attach menu of the message box | `components/AttachMenu.svelte` | menu |
+| Text size note | `components/TextZoomIndicator.svelte` | note |
+| Confirmation dialog | `components/ConfirmDialogHost.svelte` | modal dialog |
+| New project dialog | `components/AddProjectDialog.svelte` | modal dialog |
+| Account switcher dialog | `components/AccountSwitcherPill.svelte` | modal dialog |
+| Scheduled job dialog | `components/CronsWorkspace.svelte` | modal dialog |
+| Attach from a web address dialog | `components/AttachUrlDialog.svelte` | modal dialog |
+| Attachment preview dialog | `components/AttachmentPreviewDialog.svelte` | modal dialog |
+| Project file picker | `components/ProjectFilePicker.svelte` | modal dialog |
+| Screenshot picker | `components/ScreenshotPicker.svelte` | modal dialog |
+
+Not floating surfaces: the Settings view (an opaque page over the workspace) and the drop-target overlays (`iris-drag-overlay`). Drawn by the webview or the system and therefore opaque by nature: the option lists of native `<select>` and `<datalist>` controls (filled with `--glass-option-bg`, the same colour as the surface) and `title` tooltips. Iris draws no tooltip of its own.
+
+### The recipe (`.iris-float` in `glass.css`)
+
+- **Fill:** `color-mix` of `--float-surface` at `--float-alpha` with transparent, under `--float-sheen` (a faint light gradient from the top edge).
+- **Backdrop:** `--float-backdrop`, which is `blur() saturate() brightness()`. The blur turns text behind the surface into soft colour, the saturation keeps that colour alive, and the brightness below 1 darkens it so a white page behind the surface cannot wash out the text on it.
+- **Edge and lift:** an inset 1px `--float-border`, an inset top `--float-highlight`, and the three outer shadows of `--float-shadow`.
+- **Quiet text:** inside a surface `--text-dim` is redefined to `--float-text-dim`, and to `--text-muted` on hovered and selected rows, where the fill is lighter.
+
+### Levels, system preferences and the fallback
+
+The theme defines the levels (`--float-alpha-glass`, `--float-alpha-more-solid`, `--float-backdrop-glass`, `--float-scrim-blur`); `glass.css` picks the active one into `--float-alpha`, `--float-backdrop` and `--float-scrim-filter`:
+
+| Condition | Surface |
+|---|---|
+| default, or `data-menu-glass="glass"` on the root element | glass level, blurred |
+| `data-menu-glass="more-solid"` | more-solid level, blurred |
+| `data-menu-glass="solid"` | opaque, no blur anywhere |
+| `prefers-reduced-transparency: reduce`, `prefers-contrast: more` or `forced-colors: active` | opaque, no blur, whatever the setting (`prefers-contrast` also strengthens the border; forced colours draw the edge as an outline) |
+| the webview has no `backdrop-filter` (`@supports not`) | opaque |
+
+`src/lib/menuGlass.ts` names the levels of the **Menu transparency** setting (`ui.menuTransparency`) and `applyMenuTransparency` writes the attribute; an effect in `App.svelte` calls it whenever the value changes. Nothing else is done in script.
+
+### Modal dialogs
+
+A modal dialog is an `iris-float` panel inside an `iris-modal-backdrop`. The backdrop dims the app (`--float-scrim`) and blurs it lightly (`--float-scrim-filter`). The panel inside it has no backdrop filter of its own: the backdrop has already blurred the app, and a filter on a child of a filtered element only sees that element's own fill.
+
+### Cost
+
+- A backdrop filter exists only while its surface is in the DOM. Every surface above is rendered inside an `{#if}` and is removed when it closes; do not hide a floating surface with CSS.
+- One blurred layer per surface: `glass.css` removes the backdrop filter of pills, controls, inputs and cards inside an `iris-float`, and of a dialog panel on its backdrop.
+- A popover that must blur what is behind it cannot be a descendant of another element with a backdrop filter (the sidebar pane, the top bar, the composer, a modal backdrop), because it would then see only that element's fill. Render it under `<body>` with `portal`, or as a sibling of the filtered element.
+
+### Readability contract
+
+`src/theme/theme.test.ts` reads the tokens and computes the WCAG contrast of every text colour used on a surface against the lightest point of the surface (its top edge under the sheen) with a white page behind it: for a popup (white darkened by the backdrop brightness) and for a dialog (white under the modal backdrop), at both translucent levels, on plain, hovered and selected rows. Any ratio below 4.5 fails. The same file fails when the opaque fallbacks are removed, when a blur narrower than 20px is configured, and when a component reads a `--float-*` token directly instead of using the class.
+
+### Dev check
+
+`pnpm run dev`, then open `/dev-checks/glass-surfaces.html`. It mounts the real sidebar and chat workspace over an invented, text-heavy transcript, so the model picker, the slash palette (type `/`), the session actions menu and the view menu can be opened over a busy background, with buttons for the confirmation dialog and the text size note, the three levels, both densities, and **Bright backdrop**, which lays a white sheet with dark text under the popups. Emulate `prefers-reduced-transparency` or `prefers-contrast` in the browser's dev tools to see the opaque fallback. It is not part of the production build.
+
+---
+
 ## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, the activity window's scroll rules, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, a jsdom component test of the activity window (cap, following, wheel, hidden errors), and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, the activity window's scroll rules, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing, menu transparency levels, and the theme contract including the contrast of text on floating surfaces, §8g), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, a jsdom component test of the activity window (cap, following, wheel, hidden errors), and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests, including the session model choice (§5b).
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
