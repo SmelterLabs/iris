@@ -1,6 +1,6 @@
 /**
  * Browser sandboxes: the remote browsers a user runs themselves (noVNC, Kasm, a browser in
- * Docker, any self-hosted remote browser) and opens in the Browser tab of the right rail.
+ * Docker, any self-hosted remote browser) and opens in the Sandbox tab of the right rail.
  *
  * Plain TypeScript with no Svelte or DOM dependency so it can be unit tested. The address
  * rules repeat the ones in `src-tauri/src/sandboxes.rs` so an error shows next to its field
@@ -277,7 +277,7 @@ export function displayModeLabel(mode: SandboxDisplayMode): string {
   return mode === 'window' ? 'Opens in its own window' : 'Shows inside the rail';
 }
 
-// --- Browser tab ----------------------------------------------------------------------------
+// --- Sandbox tab ----------------------------------------------------------------------------
 
 /** The sandbox the tab shows: the selected one if it still exists, else the first. */
 export function pickSandbox(
@@ -308,7 +308,7 @@ export function describeReachability(state: Reachability): { tone: SandboxTone; 
 }
 
 /**
- * What the Browser tab shows for a sandbox.
+ * What the Sandbox tab shows for a sandbox.
  *
  * - `frame`: the embedded frame.
  * - `window`: the sandbox opens in its own window; the tab explains why and offers the button.
@@ -340,5 +340,5 @@ export function sandboxView(
   return probe.displayMode === 'window' ? 'blocked' : 'frame';
 }
 
-/** Seconds between reachability checks while the Browser tab is on screen. */
+/** Seconds between reachability checks while the Sandbox tab is on screen. */
 export const REACHABILITY_POLL_MS = 30_000;

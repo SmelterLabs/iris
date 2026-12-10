@@ -24,11 +24,11 @@
   import { parseCommandError } from './workspace';
 
   /**
-   * "Sandboxes": the remote browsers shown in the Browser tab of the workspace rail. Add
+   * "Sandboxes": the remote browsers shown in the Sandbox tab of the workspace rail. Add
    * (through the guided setup), edit, rename, remove and test them.
    *
    * It does not use the shared section props: it reads and writes through its own commands,
-   * and the Browser tab follows through the `iris://sandboxes-changed` event.
+   * and the Sandbox tab follows through the `iris://sandboxes-changed` event.
    */
   const TINT: Record<SandboxTone, string> = {
     ok: 'iris-tint-ok',
@@ -195,7 +195,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3">
     <p class="min-w-[14rem] flex-1 text-xs leading-relaxed iris-muted">
       A sandbox is a browser you run yourself, on this computer or on a server. Iris shows it in
-      the Browser tab of the workspace rail. Iris stores only its name and address; you sign in
+      the Sandbox tab of the workspace rail. Iris stores only its name and address; you sign in
       inside the sandbox.
     </p>
     {#if list.length > 0}
