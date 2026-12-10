@@ -780,14 +780,31 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "check_app_updates" => {
             map_cmd(super::check_app_updates(state, opt_arg(&args, "channel")?).await)
         }
+        "apply_app_update" => {
+            let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let active = state.active_stream_count();
+            let channel: Option<String> = opt_arg(&args, "channel")?;
+            let resolved = crate::updater::UpdateChannel::parse(
+                channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
+            );
+            map_cmd(
+                crate::updater::apply_web_update(
+                    resolved,
+                    &state.deploy,
+                    &cfg,
+                    &state.gateway,
+                    active,
+                )
+                .await,
+            )
+        }
 
         // Desktop-only commands return a clear message when invoked from a browser.
         "open_config_folder"
         | "open_local_media"
         | "open_external_url"
         | "attachments_capture"
-        | "reload_or_restart_app"
-        | "apply_app_update" => Err((
+        | "reload_or_restart_app" => Err((
             StatusCode::NOT_IMPLEMENTED,
             format!("'{name}' is only available in the native Iris desktop app."),
         )),
