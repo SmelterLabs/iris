@@ -7,6 +7,7 @@ import type {
   AllSessionsResponse,
   AppBootstrap,
   CreateSessionRequest,
+  DeepLinkTarget,
   DeployActionResult,
   DeployStatus,
   DeviceLoginStart,
@@ -341,6 +342,20 @@ export async function respondPendingApproval(
   body: RespondPendingApprovalRequest,
 ): Promise<unknown> {
   return invoke<unknown>('respond_pending_approval', { agentId, body });
+}
+
+export async function takePendingDeepLink(): Promise<DeepLinkTarget | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<DeepLinkTarget | null>('take_pending_deep_link');
+}
+
+export async function listenDeepLink(
+  handler: (target: DeepLinkTarget) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<DeepLinkTarget>('iris://deep-link', (event) => {
+    handler(event.payload);
+  });
 }
 
 export async function steerRun(

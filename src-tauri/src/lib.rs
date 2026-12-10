@@ -4,6 +4,7 @@ pub mod attachment_host;
 pub mod attachment_send;
 pub mod attachments;
 pub mod config;
+pub mod deep_link;
 pub mod deploy;
 pub mod folders;
 pub mod gateway;
@@ -781,6 +782,13 @@ async fn respond_pending_approval(
 }
 
 #[tauri::command]
+fn take_pending_deep_link(
+    pending: State<'_, deep_link::PendingDeepLink>,
+) -> Option<deep_link::DeepLinkTarget> {
+    pending.take()
+}
+
+#[tauri::command]
 async fn get_deploy_status(state: State<'_, AppState>) -> Result<DeployStatus, String> {
     let cfg = state.snapshot_config()?;
     let active = state.active_stream_count();
@@ -824,6 +832,12 @@ pub fn run() {
     deploy::wait_for_relaunch_parent_if_requested();
 
     let state = AppState::load().expect("failed to initialize Iris state");
+    let pending_deep_link = deep_link::PendingDeepLink::default();
+    if let Some(target) = deep_link::extract_from_args(std::env::args().skip(1)) {
+        pending_deep_link.set(target);
+    }
+    deep_link::register_windows_protocol_best_effort();
+
     let allow_multi = std::env::var("IRIS_ALLOW_MULTI_INSTANCE")
         .ok()
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
@@ -833,8 +847,14 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default();
     if !allow_multi {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             use tauri::Manager;
+            if let Some(target) = deep_link::extract_from_args(args.iter().skip(1)) {
+                if let Some(pending) = app.try_state::<deep_link::PendingDeepLink>() {
+                    pending.set(target.clone());
+                }
+                let _ = app.emit("iris://deep-link", target);
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
@@ -846,6 +866,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .manage(pending_deep_link)
         .manage(attachment_state)
         .invoke_handler(tauri::generate_handler![
             get_app_bootstrap,
@@ -883,6 +904,7 @@ pub fn run() {
             approve_run,
             list_pending_approvals,
             respond_pending_approval,
+            take_pending_deep_link,
             steer_run,
             stop_run,
             subscribe_run_events,
