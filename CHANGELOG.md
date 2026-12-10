@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to Iris are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Iris adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-09
+
+Initial public release of **Iris**, a fast, low-memory native desktop workspace for headless **Hermes Agent** gateways (`:8642`) built with **Tauri 2 (Rust)** and **Svelte 5**.
+
+### Highlights
+
+#### Multi-Host, Multi-Agent Workspace
+- **Instant switching over HTTP/SSE:** Connect one window to local and remote headless Hermes gateways (`:8642` and `/p/<profile>`) without Electron overhead or per-profile backend processes.
+- **Resilient to gateway restarts:** Stateless HTTP/SSE transport reconnects automatically when `/health` returns `200`, with a live status banner and retry controls when a host or agent is offline.
+- **Rust-only credential storage:** Gateway bearer tokens are stored in your OS credential manager (Windows Credential Manager, macOS Keychain, or Linux Secret Service) and injected exclusively in Rust — never exposed to the frontend webview or saved in plain text.
+- **Single-instance desktop app & deep links:** Enforces a single running instance by default and supports `iris://` deep links to jump directly to a specific session.
+
+#### Session Sidebar & Organization
+- **Two-dial sidebar:** Group sessions by **Updated**, **Project**, **Status**, **Agent**, or **None**, and order by **Updated**, **Created**, **Status**, **Name**, **Project**, or **Agent** (with reverse order and comfortable/compact density).
+- **Live session status & unread tracking:** Distinct animated status symbols for waiting-for-approval, failed/connection-lost, queued, thinking, using a tool, writing, unread, and archived states (respecting system reduced-motion preferences).
+- **Project management:** Add projects via native OS folder picker (local hosts), in-app remote folder browser (remote hosts), drag-and-drop, or manual path entry; drag or keyboard-reorder project groups in the sidebar.
+- **Resizable, hideable pane:** Drag-resize the sidebar (`Ctrl+B` to toggle), collapse groups per grouping mode, search across sessions (`Ctrl+K`), pin favorites, and filter archived or bot/cron sessions.
+
+#### Chat Workspace, Streaming & Approvals
+- **Durable `/v1/runs` streaming:** Live token streaming, mid-turn steering, stop controls, and full state recovery across session switches and reloads.
+- **Readable turn layout:** Content-sized user and assistant bubbles with a quiet gray inline activity stream (tool calls, results, and reasoning) that scrolls inside a bounded 10-row window and folds into a single turn summary when complete, while keeping errors visible.
+- **Gateway-wide inline approvals:** Surface and resolve pending tool approvals directly in Iris with full execution-generation payload handling and an inline approval card.
+- **Inline media rendering:** Render images, audio, video, and file pills inline for `MEDIA:` directives and local or remote Markdown images, with a full-resolution image preview dialog.
+- **Composer attachments & `@` references:** Attach local or remote project files, paste screenshots or long clipboard text as attachments, drag-and-drop files, reference web URLs, and stream large uploads to remote hosts.
+- **Instant new sessions:** `Ctrl+N` or **+ New** opens a blank chat immediately with inline Agent, Project Folder, and Model controls, smart project-agent selection, deferred gateway creation until the first message, and automatic cleanup of empty sessions.
+- **Automatic session naming:** Generates concise session titles in the background from the first message (with secret-redaction safeguards), configurable naming model, and on-demand **Regenerate title**.
+- **Native `/skill` palette & reasoning effort:** Type `/` for per-agent installed skills and quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`), and adjust reasoning effort per session (defaulting to Medium).
+
+#### Models, Fallback Chains & Settings
+- **Unified model picker & lab logos:** Full-colour provider/lab logos, readable model names, favorite models with custom ordering, and persistent per-session model selection.
+- **Global & per-agent model defaults and fallback chains:** Configure default models and ordered fallback lists globally or per agent in **Settings → Agents**, with transparent in-chat notices whenever a host falls back to another model.
+- **Comprehensive in-app Settings (`Ctrl+,`):** Live-applied configuration for Appearance (Dusk to Morning Glass theme, frosted-glass transparency levels, 4 chat widths via `Ctrl+Shift+W`, independent chat and sidebar text zoom via `Ctrl`+wheel, activity detail, status bar), Sidebar, Agents, New Session Defaults, Models & Providers (in-app device-code login and API key entry), optional Account Switcher, Keyboard Shortcuts, Hosts & Gateways (with live connection testing), Agents & Projects, and About.
+- **Unified Crons & live status bar:** Manage scheduled jobs across all connected hosts (pause, resume, run, edit) and inspect live context usage, prompt-cache expiry, and tokens/sec in the status bar.
+
+#### Optional Companion Plugin (`plugins/iris-gateway-bridge`)
+- Ships as a standalone, zero-fork Hermes gateway plugin providing session `cwd`/git metadata persistence, remote folder and project file browsing, streamed remote attachment uploads, inline remote media delivery, live session metrics, fallback chain sync, session title generation, provider sign-in helpers, and gateway-wide approval listing — with graceful degradation whenever the plugin is absent.

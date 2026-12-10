@@ -39,7 +39,7 @@ flowchart LR
 ## 2. Repository Layout
 
 ```text
-C:\Dev\Iris\
+Iris/
 ├── AGENTS.md                       # Canonical agent instructions
 ├── CLAUDE.md                       # Loader pointer to AGENTS.md
 ├── TECHNICAL-GUIDE.md              # This file
