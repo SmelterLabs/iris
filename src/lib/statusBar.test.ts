@@ -473,6 +473,18 @@ describe('version, commits behind and update marker', () => {
     expect(segment.tone).toBe('normal');
   });
 
+  it('shows commits ahead of the latest release tag when running ahead on main', () => {
+    const segment = describeVersion({
+      ...input,
+      latestTag: 'v0.4.1',
+      commitsAheadOfTag: 3,
+      status: deploy(),
+    });
+    expect(segment.text).toBe('Iris v0.4.1+3 · aaaa111');
+    expect(segment.compactText).toBe('Iris v0.4.1+3');
+    expect(segment.tooltip).toContain('3 commits ahead of v0.4.1');
+  });
+
   it('keeps Hermes gateway version clearly separated from the Iris app version', () => {
     expect(describeHermesVersion(null)).toBeNull();
     expect(describeHermesVersion('  ')).toBeNull();
