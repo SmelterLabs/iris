@@ -62,6 +62,24 @@ The answer names the folder, its parent, the path separator, the home folder, th
 - Read-only: nothing is created, changed or deleted.
 - Only absolute paths are accepted. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
 
+## File Preview Route
+
+`GET /api/iris/fs/read` (and `/p/<profile>/api/iris/fs/read`) lets the Artifacts tab of Iris show a file that lives on a gateway on another computer.
+
+| Query parameter | Meaning |
+|---|---|
+| `path` | The file to read: absolute, or relative to `base`. |
+| `base` | Absolute folder a relative `path` is looked up in (the session's project folder). |
+| `max` | Optional lower byte limit. It can lower the limit of the file's kind, never raise it. |
+
+The answer is the file's raw bytes with its media type (`text/plain` for anything that is not an image or a PDF) and `X-Iris-File-Name` / `X-Iris-File-Size` headers.
+
+- The route requires the gateway's API key, checked by the gateway's own code.
+- Read-only, one file per request: nothing is listed, created, changed, deleted or run.
+- Limits: 2 MB for text, 25 MB for images and PDF files, checked on the opened file and again while reading. A larger file answers 413.
+- Every check is made on the resolved path, so a link cannot lead to a refused file. Refused with 403: anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, `.env` files, saved sign-in files (`.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`), and private key and key store files (`id_rsa`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx` and similar). Network (UNC) paths and a relative path without an absolute `base` answer 400. Archives, executables, office documents, audio, video and fonts answer 415.
+- A missing file answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
+
 ## Session Titles Route
 
 `/api/iris/titles` (and `/p/<profile>/api/iris/titles`) lets Iris name a session with a model without holding any provider credential.
