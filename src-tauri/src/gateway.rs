@@ -74,6 +74,57 @@ fn format_reqwest_error(err: &reqwest::Error) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GatewayPendingApproval {
+    pub agent_id: String,
+    pub host_id: String,
+    pub session_id: String,
+    pub run_id: Option<String>,
+    pub request_id: String,
+    pub execution_generation: Option<i64>,
+    pub tool: Option<String>,
+    pub command: Option<String>,
+    pub description: Option<String>,
+    pub reason: Option<String>,
+    pub choices: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RespondPendingApprovalRequest {
+    pub session_id: String,
+    pub request_id: String,
+    pub execution_generation: i64,
+    pub choice: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawApprovalItem {
+    session_id: String,
+    #[serde(default)]
+    run_id: Option<String>,
+    request_id: String,
+    #[serde(default)]
+    execution_generation: Option<i64>,
+    #[serde(default)]
+    tool: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    choices: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawApprovalsEnvelope {
+    #[serde(default)]
+    approvals: Vec<RawApprovalItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostHealthStatus {
     pub host_id: String,
     pub name: String,
@@ -1412,6 +1463,73 @@ impl GatewayClient {
             .timeout(Duration::from_secs(45))
             .header(CONTENT_TYPE, "application/json")
             .json(body);
+        Self::send_json(req).await
+    }
+
+    pub async fn list_pending_approvals(&self, cfg: &IrisConfig) -> Vec<GatewayPendingApproval> {
+        let futs = cfg.agents.iter().map(|agent| {
+            let agent_id = agent.id.clone();
+            let host_id = agent.host_id.clone();
+            async move {
+                let Ok((_a, host, base_url)) = self.resolve_agent(cfg, &agent_id) else {
+                    return Vec::new();
+                };
+                let url = format!("{base_url}/api/iris/approvals");
+                let Ok(req) = self.authed_request(&self.http, Method::GET, &url, host) else {
+                    return Vec::new();
+                };
+                let Ok(env) = Self::send_json::<RawApprovalsEnvelope>(
+                    req.timeout(Duration::from_secs(4)),
+                )
+                .await
+                else {
+                    return Vec::new();
+                };
+                env.approvals
+                    .into_iter()
+                    .map(|item| GatewayPendingApproval {
+                        agent_id: agent_id.clone(),
+                        host_id: host_id.clone(),
+                        session_id: item.session_id,
+                        run_id: item.run_id,
+                        request_id: item.request_id,
+                        execution_generation: item.execution_generation,
+                        tool: item.tool,
+                        command: item.command,
+                        description: item.description,
+                        reason: item.reason,
+                        choices: if item.choices.is_empty() {
+                            vec!["once".to_string(), "session".to_string(), "deny".to_string()]
+                        } else {
+                            item.choices
+                        },
+                    })
+                    .collect()
+            }
+        });
+
+        join_all(futs).await.into_iter().flatten().collect()
+    }
+
+    pub async fn respond_pending_approval(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        body: &RespondPendingApprovalRequest,
+    ) -> Result<Value, GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}/api/iris/approvals/respond");
+        let payload = serde_json::json!({
+            "session_id": body.session_id,
+            "request_id": body.request_id,
+            "execution_generation": body.execution_generation,
+            "choice": body.choice,
+        });
+        let req = self
+            .authed_request(&self.stream_http, Method::POST, &url, host)?
+            .timeout(Duration::from_secs(45))
+            .header(CONTENT_TYPE, "application/json")
+            .json(&payload);
         Self::send_json(req).await
     }
 
