@@ -665,6 +665,7 @@ export interface RunToolCall {
 export interface RunApprovalRequest {
   runId: string;
   requestId: string | null;
+  executionGeneration?: number | null;
   tool: string | null;
   command: string | null;
   description: string | null;

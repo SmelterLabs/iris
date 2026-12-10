@@ -49,6 +49,7 @@
     appendRunSteer,
     applyPolledRunStatus,
     applyRunStreamPayload,
+    buildApprovalResponseBody,
     createInitialRunState,
     isRunTerminal,
   } from './lib/runs';
@@ -2521,10 +2522,15 @@
     const run = activeRuns[key];
     if (!run?.pendingApproval) return;
 
-    const body: Record<string, unknown> = { choice };
-    if (run.pendingApproval.requestId) {
-      body.request_id = run.pendingApproval.requestId;
+    let polled: Record<string, unknown> | null = null;
+    if (run.pendingApproval.executionGeneration == null || !run.pendingApproval.requestId) {
+      try {
+        polled = await getRun(s.agentId, run.runId);
+      } catch {
+        // Fall back to the fields already present on the SSE approval event
+      }
     }
+    const body = buildApprovalResponseBody(choice, run.pendingApproval, polled);
     await approveRun(s.agentId, run.runId, body);
   }
 
