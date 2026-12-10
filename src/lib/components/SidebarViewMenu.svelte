@@ -1,7 +1,14 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { clampPopupPosition, moveMenuFocus, portal } from '../menuKeys';
-  import type { GroupByDial, OrderByDial, OrderDirection, SessionDensity } from '../types';
+  import { groupsOrderedByName } from '../sessions';
+  import type {
+    GroupByDial,
+    OrderByDial,
+    OrderDirection,
+    ProjectOrderMode,
+    SessionDensity,
+  } from '../types';
   import SidebarIcon from './SidebarIcon.svelte';
 
   interface Props {
@@ -16,7 +23,7 @@
     /** The list has collapsible groups right now. */
     canFold: boolean;
     allCollapsed: boolean;
-    hasProjectOrder: boolean;
+    projectOrderMode: ProjectOrderMode;
     onViewChange: (
       next: Partial<{
         groupBy: GroupByDial;
@@ -29,7 +36,7 @@
     onShowAutomatedChange: (show: boolean) => void;
     onResetView: () => void;
     onFoldAll: (collapse: boolean) => void;
-    onResetProjectOrder: () => void;
+    onProjectOrderModeChange: (mode: ProjectOrderMode) => void;
     onRefresh: () => void;
   }
 
@@ -43,13 +50,13 @@
     customized,
     canFold,
     allCollapsed,
-    hasProjectOrder,
+    projectOrderMode,
     onViewChange,
     onShowArchivedChange,
     onShowAutomatedChange,
     onResetView,
     onFoldAll,
-    onResetProjectOrder,
+    onProjectOrderModeChange,
     onRefresh,
   }: Props = $props();
 
@@ -70,12 +77,14 @@
     { id: 'agent', label: 'Agent' },
   ];
 
+  type Section = 'grouping' | 'ordering' | 'projectOrder';
+
   const MENU_WIDTH = 224;
   /** Height an opened Grouping or Ordering section adds, at most. */
   const EXPANDED_SECTION_HEIGHT = 200;
 
   let open = $state(false);
-  let section = $state<'grouping' | 'ordering' | null>(null);
+  let section = $state<Section | null>(null);
   let position = $state({ x: 0, y: 0 });
   let maxHeight = $state(480);
   /** Set when the menu opens upward: its bottom edge is pinned, so it grows upward. */
@@ -85,6 +94,14 @@
 
   const groupingLabel = $derived(GROUPINGS.find((g) => g.id === groupBy)?.label ?? '');
   const orderingLabel = $derived(ORDERINGS.find((o) => o.id === orderBy)?.label ?? '');
+  // The automatic project order lists projects by name while the ordering names the groups.
+  const automaticOrderLabel = $derived(
+    groupsOrderedByName('project', orderBy) ? 'By name' : 'Most recent first',
+  );
+  // Short form for the section header, which has to fit on one line beside its name.
+  const projectOrderLabel = $derived(
+    projectOrderMode === 'manual' ? 'Manual' : automaticOrderLabel === 'By name' ? 'By name' : 'Recent',
+  );
   // Showing extra rows reads as "this control is engaged", like the open menu does.
   const filtersActive = $derived(showArchived || showAutomated);
 
@@ -133,7 +150,7 @@
     if (returnFocus) triggerEl?.focus();
   }
 
-  async function toggleSection(next: 'grouping' | 'ordering', focusFirstOption = false) {
+  async function toggleSection(next: Section, focusFirstOption = false) {
     section = section === next ? null : next;
     if (section && focusFirstOption) {
       await tick();
@@ -156,7 +173,7 @@
     if (moveMenuFocus(menuEl, e)) return;
 
     const target = e.target as HTMLElement;
-    const header = target.dataset.sectionToggle as 'grouping' | 'ordering' | undefined;
+    const header = target.dataset.sectionToggle as Section | undefined;
     if (e.key === 'ArrowRight' && header) {
       e.preventDefault();
       if (section !== header) void toggleSection(header, true);
@@ -308,6 +325,55 @@
       </div>
     {/if}
 
+    {#if groupBy === 'project'}
+      <button
+        type="button"
+        role="menuitem"
+        class="iris-menu-item"
+        data-section-toggle="projectOrder"
+        aria-expanded={section === 'projectOrder'}
+        onclick={() => toggleSection('projectOrder')}
+      >
+        <span class="whitespace-nowrap">Project order</span>
+        <span class="ml-auto flex items-center gap-1 whitespace-nowrap pl-4 iris-dim">
+          {projectOrderLabel}
+          <SidebarIcon
+            name="chevron"
+            size={11}
+            class="transition-transform {section === 'projectOrder' ? 'rotate-90' : ''}"
+          />
+        </span>
+      </button>
+      {#if section === 'projectOrder'}
+        <div role="group" aria-label="Project order" data-section="projectOrder" class="pb-1 pl-2">
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={projectOrderMode === 'manual'}
+            class="iris-menu-item"
+            title="The order you arranged by dragging. It stays put."
+            onclick={() => onProjectOrderModeChange('manual')}
+          >
+            {@render check(projectOrderMode === 'manual')}
+            Manual
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={projectOrderMode === 'recent'}
+            class="iris-menu-item"
+            title={automaticOrderLabel === 'By name'
+              ? 'Projects are listed by name because Ordering is Name or Project. With any other ordering, the project with the most recent session comes first.'
+              : 'The project with the most recently updated session comes first. Your manual order is kept.'}
+            onclick={() => onProjectOrderModeChange('recent')}
+          >
+            {@render check(projectOrderMode === 'recent')}
+            {automaticOrderLabel}
+          </button>
+        </div>
+      {/if}
+    {/if}
+
     <button
       type="button"
       role="menuitemcheckbox"
@@ -360,17 +426,6 @@
       >
         <span class="size-3.5 shrink-0"></span>
         {allCollapsed ? 'Expand all' : 'Collapse all'}
-      </button>
-    {/if}
-    {#if hasProjectOrder}
-      <button
-        type="button"
-        role="menuitem"
-        class="iris-menu-item"
-        onclick={() => runAndClose(onResetProjectOrder)}
-      >
-        <span class="size-3.5 shrink-0"></span>
-        Reset project order
       </button>
     {/if}
     <button type="button" role="menuitem" class="iris-menu-item" onclick={() => runAndClose(onRefresh)}>

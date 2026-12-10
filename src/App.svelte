@@ -176,7 +176,11 @@
     type SessionMetricsView,
   } from './lib/statusBar';
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
-  import { isWritableApiSession, resolveProjectPathForSession } from './lib/sessions';
+  import {
+    isWritableApiSession,
+    parseProjectOrderMode,
+    resolveProjectPathForSession,
+  } from './lib/sessions';
   import {
     forgetSeenMarker,
     isSessionUnread,
@@ -238,6 +242,7 @@
     RunStreamPayload,
     RunUsage,
     SeenMarkers,
+    ProjectOrderMode,
     SessionDensity,
     SessionRef,
     SessionSummary,
@@ -278,6 +283,7 @@
   let orderDirection = $state<OrderDirection>('desc');
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
+  let projectOrderMode = $state<ProjectOrderMode>('recent');
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
   let activityDetail = $state<ActivityDetailMode>('compact');
@@ -337,6 +343,7 @@
       orderDirection,
       density,
       projectOrder,
+      projectOrderMode,
       favoriteModels,
       chatWidth,
       activityDetail,
@@ -1938,6 +1945,7 @@
       orderDirection = data.config.ui.orderDirection;
       density = data.config.ui.density;
       projectOrder = data.config.ui.projectOrder ?? [];
+      projectOrderMode = parseProjectOrderMode(data.config.ui.projectOrderMode, projectOrder);
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
       activityDetail = parseActivityDetail(data.config.ui.activityDetail);
@@ -2071,6 +2079,7 @@
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
     if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
+    if (patch.projectOrderMode !== undefined) projectOrderMode = patch.projectOrderMode;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
@@ -2113,8 +2122,9 @@
     await persistUiQuietly();
   }
 
-  async function handleProjectOrderChange(next: string[]) {
+  async function handleProjectOrderChange(next: string[], mode?: ProjectOrderMode) {
     projectOrder = next;
+    if (mode) projectOrderMode = mode;
     await persistUiQuietly();
   }
 
@@ -3111,6 +3121,7 @@
         {density}
         textSize={sidebarTextSize}
         {projectOrder}
+        {projectOrderMode}
         {collapsedGroups}
         onCollapsedGroupsChange={handleCollapsedGroupsChange}
         bind:searchInput
@@ -3299,6 +3310,7 @@
             orderBy,
             orderDirection,
             projectOrder,
+            projectOrderMode,
             favoriteModels,
             newSessionDefaults,
             agentSettings,

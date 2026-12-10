@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SESSION_VIEW,
   applyProjectOrder,
+  arrangeGroups,
   buildCreateSessionRequest,
   calendarBucket,
   isSessionViewCustomized,
@@ -12,9 +13,14 @@ import {
   filterSessions,
   formatRelativeTime,
   getProjectBadgeInfo,
+  groupsOrderedByName,
+  holdGroupOrder,
+  insertionSlot,
   isWritableApiSession,
   moveItem,
   organizeSessions,
+  parseProjectOrderMode,
+  projectOrderAfterMove,
   reorderProjectKeys,
   resolveProjectPathForGroup,
   resolveProjectPathForSession,
@@ -616,5 +622,117 @@ describe('custom project order', () => {
 
   it('leaves the saved order alone when the moved key is not visible', () => {
     expect(reorderProjectKeys(['a', 'b'], ['a', 'b'], 'missing', 0)).toEqual(['a', 'b']);
+  });
+});
+
+describe('project order mode', () => {
+  it('starts a config without the setting in the mode that keeps its list as it was', () => {
+    // An arranged list stays arranged; a list in automatic order stays automatic.
+    expect(parseProjectOrderMode(undefined, ['docs-site', 'demo-app'])).toBe('manual');
+    expect(parseProjectOrderMode(undefined, [])).toBe('recent');
+    expect(parseProjectOrderMode(null, [])).toBe('recent');
+  });
+
+  it('keeps a stored choice whatever the saved order holds', () => {
+    expect(parseProjectOrderMode('recent', ['docs-site', 'demo-app'])).toBe('recent');
+    expect(parseProjectOrderMode('manual', [])).toBe('manual');
+  });
+
+  it('treats an unknown stored value like a missing one', () => {
+    expect(parseProjectOrderMode('newest', ['demo-app'])).toBe('manual');
+    expect(parseProjectOrderMode(7, [])).toBe('recent');
+  });
+
+  it('edits the saved order on a move in manual mode', () => {
+    // 'billing' is saved but not on screen; it keeps its place beside 'demo-app'.
+    expect(
+      projectOrderAfterMove(
+        'manual',
+        ['demo-app', 'billing', 'docs-site'],
+        ['demo-app', 'docs-site', 'api-server'],
+        'api-server',
+        0,
+      ),
+    ).toEqual(['api-server', 'demo-app', 'billing', 'docs-site']);
+  });
+
+  it('starts the manual order from what is on screen on a move in most-recent-first mode', () => {
+    // The older saved order is replaced by the order on screen plus the move.
+    expect(
+      projectOrderAfterMove(
+        'recent',
+        ['docs-site', 'demo-app', 'billing'],
+        ['api-server', 'demo-app', 'docs-site'],
+        'docs-site',
+        0,
+      ),
+    ).toEqual(['docs-site', 'api-server', 'demo-app']);
+    expect(projectOrderAfterMove('recent', [], ['a', 'b', 'c'], 'a', 2)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('names when project groups follow the ordering instead of recent activity', () => {
+    expect(groupsOrderedByName('project', 'updated')).toBe(false);
+    expect(groupsOrderedByName('project', 'agent')).toBe(false);
+    expect(groupsOrderedByName('project', 'project')).toBe(true);
+    expect(groupsOrderedByName('project', 'title')).toBe(true);
+    expect(groupsOrderedByName('agent', 'agent')).toBe(true);
+  });
+});
+
+describe('insertionSlot', () => {
+  // Three groups of different heights, stacked.
+  const blocks = [
+    { top: 100, height: 40 },
+    { top: 140, height: 120 },
+    { top: 260, height: 40 },
+  ];
+
+  it('counts the groups whose middle is above the pointer', () => {
+    expect(insertionSlot(90, blocks)).toBe(0);
+    expect(insertionSlot(119, blocks)).toBe(0);
+    expect(insertionSlot(121, blocks)).toBe(1);
+    expect(insertionSlot(199, blocks)).toBe(1);
+    // Past the middle of the tall group, on its session rows: the drop lands after it.
+    expect(insertionSlot(201, blocks)).toBe(2);
+    expect(insertionSlot(400, blocks)).toBe(3);
+  });
+
+  it('is zero for an empty list', () => {
+    expect(insertionSlot(50, [])).toBe(0);
+  });
+});
+
+describe('holding the group order', () => {
+  it('keeps the order on screen when the wanted order changes', () => {
+    expect(holdGroupOrder(['a', 'b', 'c'], ['c', 'a', 'b'])).toEqual(['a', 'b', 'c']);
+  });
+
+  it('drops groups that are gone', () => {
+    expect(holdGroupOrder(['a', 'b', 'c'], ['c', 'a'])).toEqual(['a', 'c']);
+  });
+
+  it('puts a new group after the nearest group that precedes it in the wanted order', () => {
+    expect(holdGroupOrder(['a', 'b', 'c'], ['c', 'new', 'a', 'b'])).toEqual(['a', 'b', 'c', 'new']);
+    expect(holdGroupOrder(['a', 'b', 'unassigned'], ['b', 'a', 'new', 'unassigned'])).toEqual([
+      'a',
+      'new',
+      'b',
+      'unassigned',
+    ]);
+  });
+
+  it('puts a new group first when nothing precedes it', () => {
+    expect(holdGroupOrder(['a', 'b'], ['new', 'b', 'a'])).toEqual(['new', 'a', 'b']);
+  });
+
+  it('gives a new group a place that does not change on a second pass', () => {
+    const once = holdGroupOrder(['a', 'b'], ['b', 'new', 'a']);
+    expect(holdGroupOrder(once, ['new', 'b', 'a'])).toEqual(once);
+  });
+
+  it('arranges groups by the held keys', () => {
+    const groups = [{ key: 'c' }, { key: 'a' }, { key: 'b' }];
+    expect(arrangeGroups(groups, ['a', 'b', 'c']).map((g) => g.key)).toEqual(['a', 'b', 'c']);
+    expect(groups.map((g) => g.key)).toEqual(['c', 'a', 'b']);
   });
 });

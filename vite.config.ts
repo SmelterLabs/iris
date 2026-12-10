@@ -8,6 +8,7 @@ export default defineConfig({
   plugins: [tailwindcss(), svelte()],
   // Component tests mount Svelte in jsdom, which needs Svelte's browser build.
   resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
+  test: { setupFiles: ['./src/testSetup.ts'] },
   clearScreen: false,
   server: {
     port: 1420,
