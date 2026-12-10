@@ -190,6 +190,11 @@ pub struct UiPreferences {
     /// `changes`. The UI treats any other value as `artifacts`.
     #[serde(default = "default_right_rail_tab")]
     pub right_rail_tab: String,
+    /// Host selected in the header; `None` is the All hosts view. Always written, also as
+    /// `null`, so choosing All hosts replaces a saved host. The UI treats the id of a host
+    /// that is no longer configured as All hosts.
+    #[serde(default)]
+    pub host_filter: Option<String>,
     /// What a new session starts with. `None` in a `save_ui_preferences` payload
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,6 +381,7 @@ impl Default for UiPreferences {
             right_rail_open: false,
             right_rail_width: default_right_rail_width(),
             right_rail_tab: default_right_rail_tab(),
+            host_filter: None,
             new_session_defaults: None,
             folder_start_dirs: None,
             extra: serde_json::Map::new(),
@@ -1203,6 +1209,38 @@ mod tests {
         assert!(raw.contains("\"menuTransparency\": \"solid\""));
         let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui, cfg.ui);
+    }
+
+    #[test]
+    fn host_filter_defaults_to_all_hosts_and_round_trips() {
+        assert_eq!(UiPreferences::default().host_filter, None);
+
+        // A config file written before the setting existed loads as All hosts.
+        let older: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact"}"#,
+        )
+        .expect("parse ui section");
+        assert_eq!(older.host_filter, None);
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.host_filter = Some("host-remote".to_string());
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"hostFilter\": \"host-remote\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui, cfg.ui);
+
+        // Going back to All hosts must survive the merge that keeps unknown fields of the
+        // file on disk: the saved host is replaced, not carried over.
+        cfg.ui.host_filter = None;
+        save_config(&path, &cfg).expect("save config");
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"hostFilter\": null"));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui.host_filter, None);
     }
 
     #[test]

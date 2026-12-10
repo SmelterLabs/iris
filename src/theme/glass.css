@@ -343,6 +343,134 @@ select optgroup {
   color: var(--ink);
 }
 
+/* A single row of pills that scrolls sideways when they do not fit (OverflowRow.svelte).
+   The scrollbar's strip is always reserved, so the row is the same height whether or not
+   anything is hidden; its thumb shows only while the pointer or the focus is on the row. */
+.iris-overflow-row {
+  --iris-overflow-bar: 4px;
+  --iris-overflow-fade: 1.75rem;
+  position: relative;
+  min-width: 0;
+}
+
+.iris-overflow-scroller {
+  overflow-x: scroll;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
+/* In a vertically centred bar the reserved strip below is matched above. */
+.iris-overflow-row[data-centered='true'] > .iris-overflow-scroller {
+  padding-top: var(--iris-overflow-bar);
+}
+
+.iris-overflow-content {
+  display: flex;
+  width: max-content;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.iris-overflow-scroller::-webkit-scrollbar {
+  height: var(--iris-overflow-bar);
+}
+
+.iris-overflow-scroller::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.iris-overflow-row:hover > .iris-overflow-scroller::-webkit-scrollbar-thumb,
+.iris-overflow-row:focus-within > .iris-overflow-scroller::-webkit-scrollbar-thumb {
+  background: var(--glass-scrollbar);
+}
+
+.iris-overflow-row:hover > .iris-overflow-scroller::-webkit-scrollbar-thumb:hover {
+  background: var(--glass-scrollbar-hover);
+}
+
+/* Engines without the scrollbar pseudo-elements get the same behaviour from the standard
+   properties. */
+@supports not selector(::-webkit-scrollbar) {
+  .iris-overflow-scroller {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  .iris-overflow-row:hover > .iris-overflow-scroller,
+  .iris-overflow-row:focus-within > .iris-overflow-scroller {
+    scrollbar-color: var(--glass-scrollbar) transparent;
+  }
+}
+
+/* Pills fade out at an edge that has more pills beyond it. */
+.iris-overflow-row[data-overflow-left='true'] {
+  --iris-overflow-fade-left: var(--iris-overflow-fade);
+}
+
+.iris-overflow-row[data-overflow-right='true'] {
+  --iris-overflow-fade-right: var(--iris-overflow-fade);
+}
+
+.iris-overflow-row[data-overflow-left='true'] > .iris-overflow-scroller,
+.iris-overflow-row[data-overflow-right='true'] > .iris-overflow-scroller {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black var(--iris-overflow-fade-left, 0px),
+    black calc(100% - var(--iris-overflow-fade-right, 0px)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black var(--iris-overflow-fade-left, 0px),
+    black calc(100% - var(--iris-overflow-fade-right, 0px)),
+    transparent 100%
+  );
+}
+
+/* Arrow over the faded edge. It is laid over the row, so showing it moves nothing. */
+.iris-overflow-arrow {
+  position: absolute;
+  top: 0;
+  bottom: var(--iris-overflow-bar);
+  z-index: 1;
+  display: grid;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-block: auto;
+  place-items: center;
+  border-radius: var(--g-radius-pill);
+  background: var(--glass-pill);
+  -webkit-backdrop-filter: var(--g-blur-pill);
+  backdrop-filter: var(--g-blur-pill);
+  box-shadow: var(--g-pill-shadow);
+  color: var(--text);
+  transition: background var(--g-ease), color var(--g-ease);
+}
+
+.iris-overflow-row[data-centered='true'] > .iris-overflow-arrow {
+  top: var(--iris-overflow-bar);
+}
+
+.iris-overflow-arrow[data-side='left'] {
+  left: 0;
+}
+
+.iris-overflow-arrow[data-side='right'] {
+  right: 0;
+}
+
+.iris-overflow-arrow:hover {
+  background: var(--glass-pill-hover);
+  color: var(--ink);
+}
+
+.iris-overflow-arrow > svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
 .iris-control {
   background: var(--glass-pill);
   -webkit-backdrop-filter: var(--g-blur-pill);

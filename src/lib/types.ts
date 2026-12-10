@@ -85,6 +85,8 @@ export interface UiPreferences {
   rightRailWidth?: number;
   /** The right rail tab last shown; missing or unknown means `artifacts`. */
   rightRailTab?: RightRailTabId;
+  /** The host selected in the header; null or missing means All hosts (see `hostFilter.ts`). */
+  hostFilter?: string | null;
   /**
    * What a new session starts with. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
