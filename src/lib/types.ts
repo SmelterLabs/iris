@@ -694,6 +694,13 @@ export interface RespondPendingApprovalRequest {
   choice: string;
 }
 
+export interface DeepLinkTarget {
+  sessionId: string;
+  agentId: string | null;
+  host: string | null;
+  profile: string | null;
+}
+
 /**
  * One entry of a live run's ordered timeline. Text, reasoning and tool activity are
  * recorded in arrival order so a turn can be rendered as one continuous flow.
