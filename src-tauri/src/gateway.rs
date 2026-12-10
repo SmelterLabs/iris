@@ -882,6 +882,9 @@ impl GatewayClient {
         let mut env: RawSessionEnvelope = Self::send_json(req).await?;
         let mut from_fallback = false;
         if let Some(cwd) = effective_cwd {
+            // Always remember the requested folder locally until a subsequent list/get confirms
+            // the gateway actually persisted it (apply_cached_cwd prunes the cache once confirmed).
+            self.remember_session_cwd(&agent.id, &env.session.id, &cwd);
             if env
                 .session
                 .cwd
@@ -890,7 +893,6 @@ impl GatewayClient {
                 .unwrap_or("")
                 .is_empty()
             {
-                self.remember_session_cwd(&agent.id, &env.session.id, &cwd);
                 env.session.cwd = Some(cwd);
                 from_fallback = true;
             }
