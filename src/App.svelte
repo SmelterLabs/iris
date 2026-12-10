@@ -3116,6 +3116,8 @@
             appVersion: about.appVersion,
             buildSha: about.buildSha,
             buildDate: about.buildDate,
+            latestTag: about.latestTag ?? null,
+            commitsAheadOfTag: about.commitsAheadOfTag ?? null,
             configPath: about.configPath,
           }}
           shortcutLabel={settingsShortcut}
@@ -3144,6 +3146,8 @@
       appVersion={bootstrap.appVersion}
       buildSha={bootstrap.buildSha}
       buildDate={bootstrap.buildDate}
+      latestTag={bootstrap.latestTag ?? null}
+      commitsAheadOfTag={bootstrap.commitsAheadOfTag ?? null}
       {deployStatus}
       {deployCheckedAtMs}
       {updateCheck}

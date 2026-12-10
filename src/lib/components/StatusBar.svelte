@@ -46,6 +46,8 @@
     appVersion: string;
     buildSha: string;
     buildDate: string;
+    latestTag?: string | null;
+    commitsAheadOfTag?: number | null;
     deployStatus: DeployStatus | null;
     deployCheckedAtMs: number | null;
     updateCheck?: UpdateCheckResult | null;
@@ -66,6 +68,8 @@
     appVersion,
     buildSha,
     buildDate,
+    latestTag = null,
+    commitsAheadOfTag = null,
     deployStatus,
     deployCheckedAtMs,
     updateCheck = null,
@@ -126,6 +130,8 @@
         appVersion,
         buildSha,
         buildDate,
+        latestTag,
+        commitsAheadOfTag,
         status: deployStatus,
         checkedAtMs: deployCheckedAtMs,
         updateCheck,

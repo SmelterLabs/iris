@@ -98,6 +98,10 @@ pub struct AppBootstrap {
     pub build_sha: String,
     /// Build date stamped into the running binary (`unstamped` when unavailable).
     pub build_date: String,
+    /// Latest release tag reachable from this build (e.g. `v0.1.1`), when stamped.
+    pub latest_tag: Option<String>,
+    /// Number of commits this build is ahead of `latest_tag` (`0` on an exact tag).
+    pub commits_ahead_of_tag: Option<u32>,
     pub config_path: String,
     pub config: IrisConfig,
 }
@@ -119,10 +123,18 @@ fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String>
         *guard = cfg.clone();
     }
     let stamps = BuildStamps::compiled();
+    let latest_tag = option_env!("IRIS_LATEST_TAG")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let commits_ahead_of_tag = option_env!("IRIS_COMMITS_AHEAD_OF_TAG")
+        .and_then(|s| s.trim().parse::<u32>().ok());
     Ok(AppBootstrap {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         build_sha: stamps.build_sha,
         build_date: stamps.build_date,
+        latest_tag,
+        commits_ahead_of_tag,
         config_path: state.config_path.display().to_string(),
         config: cfg,
     })
@@ -1038,6 +1050,8 @@ mod tests {
             app_version: "0.1.0".to_string(),
             build_sha: "aaaa1111bbbb".to_string(),
             build_date: "2026-01-01T00:00:00Z".to_string(),
+            latest_tag: Some("v0.1.0".to_string()),
+            commits_ahead_of_tag: Some(2),
             config_path: "/workspace/iris-config/config.json".to_string(),
             config: IrisConfig::default(),
         };
