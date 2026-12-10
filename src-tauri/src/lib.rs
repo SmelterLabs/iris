@@ -27,9 +27,10 @@ use config::{
 };
 use deploy::{BuildStamps, DeployActionResult, DeployManager, DeployStatus};
 use gateway::{
-    AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient, HostHealthStatus,
-    ModelOptionsResponse, NormalizedSession, PatchSessionRequest, SessionListPage,
-    SessionListQuery, SkillInfo, SseFrame,
+    AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient,
+    GatewayPendingApproval, HostHealthStatus, ModelOptionsResponse, NormalizedSession,
+    PatchSessionRequest, RespondPendingApprovalRequest, SessionListPage, SessionListQuery,
+    SkillInfo, SseFrame,
 };
 use reqwest::Method;
 use secrets::OsSecretStore;
@@ -758,6 +759,28 @@ async fn start_account_switch(
 }
 
 #[tauri::command]
+async fn list_pending_approvals(
+    state: State<'_, AppState>,
+) -> Result<Vec<GatewayPendingApproval>, String> {
+    let cfg = state.snapshot_config()?;
+    Ok(state.gateway.list_pending_approvals(&cfg).await)
+}
+
+#[tauri::command]
+async fn respond_pending_approval(
+    state: State<'_, AppState>,
+    agent_id: String,
+    body: RespondPendingApprovalRequest,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .respond_pending_approval(&cfg, &agent_id, &body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_deploy_status(state: State<'_, AppState>) -> Result<DeployStatus, String> {
     let cfg = state.snapshot_config()?;
     let active = state.active_stream_count();
@@ -858,6 +881,8 @@ pub fn run() {
             start_run,
             get_run,
             approve_run,
+            list_pending_approvals,
+            respond_pending_approval,
             steer_run,
             stop_run,
             subscribe_run_events,
