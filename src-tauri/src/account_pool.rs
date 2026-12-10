@@ -264,6 +264,39 @@ pub async fn reset_account_pool_cooldowns(
     parse_provider(&raw).ok_or_else(|| "Unexpected response from gateway account pool.".to_string())
 }
 
+#[tauri::command]
+pub async fn rename_account_pool_credential(
+    state: State<'_, AppState>,
+    agent_id: Option<String>,
+    provider: String,
+    credential_id: String,
+    label: String,
+) -> Result<ProviderAccountPool, String> {
+    let cfg = state.snapshot_config()?;
+    let (resolved_id, _) = resolve_target_agent(&cfg, agent_id.as_deref())?;
+    let prov = validate_provider_id(&provider)?;
+    let cred = credential_id.trim();
+    let cleaned_label = label.trim();
+    if cred.is_empty() {
+        return Err("Missing credential id.".to_string());
+    }
+    if cleaned_label.is_empty() {
+        return Err("Account name cannot be empty.".to_string());
+    }
+    let raw = state
+        .gateway
+        .agent_json(
+            &cfg,
+            &resolved_id,
+            Method::POST,
+            &format!("{ROUTE_PREFIX}/{prov}/label"),
+            Some(&json!({ "id": cred, "label": cleaned_label })),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_provider(&raw).ok_or_else(|| "Unexpected response from gateway account pool.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
