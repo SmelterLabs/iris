@@ -4,6 +4,22 @@ All notable changes to Iris are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Iris adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-09
+
+### Added
+- **Native Stock Hermes Account Pool Switcher:** Replaces the legacy external account-switcher form with direct support for Hermes's built-in `hermes auth` credential pool via `iris-gateway-bridge` (`/api/iris/auth/pool`, `/priority`, `/reset`, `/label`, `/order`):
+  - **Top-bar Accounts menu:** One-click switching across providers with multiple pooled accounts on the active host — zero gateway restart required.
+  - **Settings → Accounts:** Drag-to-reorder priority ordering (`⋮⋮`), inline **Rename** (with automatic OAuth JWT email hints for generic labels), **`Use now`** promotion, **Reset cooldowns**, collapsed-by-default **Single-account providers**, and a graceful connected-providers fallback when a host's bridge plugin is older.
+- **Commits-ahead-of-release indicator (`+N`):** Main-branch builds now stamp and display `Iris vX.Y.Z+N` in the status bar, version tooltip, and **Settings → About** so you always know both how far ahead of the latest release tag and how far behind `main` you are.
+- **Synthetic hero screenshot:** Added a full-window 1440×900 demo screenshot (`docs/images/iris-hero.png`) to `README.md` and release notes.
+
+### Fixed
+- **Unified per-host model catalogs:** Connected provider model lists now merge across profiles on the same host (with a quiet auto-refresh if a favorite is missing from a cold fallback catalog), eliminating mismatched model availability between projects on the same gateway.
+- **Agent default folder on `+ New`:** Clicking `+ New` while filtered to a specific agent chip now opens in that agent's configured `defaultProject` instead of borrowing the project folder from a different agent's open session.
+- **Host switching selects first agent:** Clicking a host pill in the header now defaults to that host's first available agent pill instead of `All`.
+- **In-app updater polish:** Automatically syncs `iris-gateway-bridge` and restarts the local gateway whenever an update changes the plugin; keeps the **Update** button in a disabled **`Updating…`** spinner state during background builds; highlights the active **Stable** / **Main** toggle; and hides `unknown` Hermes gateway versions in the status bar.
+- **Portaled floating popups:** Portaled the Accounts dropdown and Update dialog to `document.body` (`use:portal`) and strengthened `.iris-float` surface tokens.
+
 ## [0.1.1] - 2026-12-09
 
 ### Added
