@@ -23,8 +23,14 @@
   let copiedHostId = $state<string | null>(null);
   let editingKey = $state<string | null>(null);
   let editingLabel = $state('');
-  let dragging = $state<{ agentId: string; provider: string; id: string } | null>(null);
-  let dragOverId = $state<string | null>(null);
+  let dragState = $state<{
+    agentId: string;
+    provider: string;
+    draggedId: string;
+    previewIds: string[];
+    initialIds: string[];
+    listEl: HTMLElement;
+  } | null>(null);
 
   /** One representative agent per configured host so we query each host's pool once. */
   const hostRepresentatives = $derived.by(() => {
@@ -160,44 +166,88 @@
     }
   }
 
-  async function handleDrop(
+  function startPointerDrag(
+    e: PointerEvent,
     agentId: string,
     provider: string,
     accounts: ProviderAccountPool['accounts'],
-    targetId: string,
+    accountId: string,
   ) {
-    const src = dragging;
-    dragging = null;
-    dragOverId = null;
-    if (!src || src.agentId !== agentId || src.provider !== provider || src.id === targetId) return;
+    if (e.button !== 0 || busyKey || editingKey) return;
+    const handle = e.currentTarget as HTMLElement | null;
+    const listEl = handle?.closest('[data-account-pool-list]') as HTMLElement | null;
+    if (!listEl) return;
+    e.preventDefault();
     const ids = accounts.map((a) => a.id);
-    const fromIdx = ids.indexOf(src.id);
-    const toIdx = ids.indexOf(targetId);
-    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
-    ids.splice(fromIdx, 1);
-    ids.splice(toIdx, 0, src.id);
-    await applyOrder(agentId, provider, ids);
+    dragState = {
+      agentId,
+      provider,
+      draggedId: accountId,
+      previewIds: [...ids],
+      initialIds: ids,
+      listEl,
+    };
   }
 
-  async function moveAccount(
+  function handleWindowPointerMove(e: PointerEvent) {
+    if (!dragState) return;
+    const rows = Array.from(
+      dragState.listEl.querySelectorAll<HTMLElement>('[data-account-row-id]'),
+    );
+    if (rows.length < 2) return;
+    const current = [...dragState.previewIds];
+    const fromIdx = current.indexOf(dragState.draggedId);
+    if (fromIdx < 0) return;
+
+    let targetIdx = rows.length - 1;
+    for (let i = 0; i < rows.length; i++) {
+      const rect = rows[i].getBoundingClientRect();
+      if (e.clientY < rect.top + rect.height / 2) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx !== fromIdx) {
+      current.splice(fromIdx, 1);
+      current.splice(targetIdx, 0, dragState.draggedId);
+      dragState = { ...dragState, previewIds: current };
+    }
+  }
+
+  function handleWindowPointerUp() {
+    if (!dragState) return;
+    const { agentId, provider, previewIds, initialIds } = dragState;
+    dragState = null;
+    const changed = previewIds.some((id, idx) => id !== initialIds[idx]);
+    if (changed) {
+      void applyOrder(agentId, provider, previewIds);
+    }
+  }
+
+  function orderedAccountsFor(
     agentId: string,
     provider: string,
     accounts: ProviderAccountPool['accounts'],
-    index: number,
-    delta: -1 | 1,
-  ) {
-    const nextIdx = index + delta;
-    if (nextIdx < 0 || nextIdx >= accounts.length) return;
-    const ids = accounts.map((a) => a.id);
-    const [moved] = ids.splice(index, 1);
-    ids.splice(nextIdx, 0, moved);
-    await applyOrder(agentId, provider, ids);
+  ): ProviderAccountPool['accounts'] {
+    if (!dragState || dragState.agentId !== agentId || dragState.provider !== provider) {
+      return accounts;
+    }
+    const byId = new Map(accounts.map((a) => [a.id, a]));
+    return dragState.previewIds
+      .map((id) => byId.get(id))
+      .filter((a): a is ProviderAccountPool['accounts'][number] => Boolean(a));
   }
 
   onMount(() => {
     void loadAll();
   });
 </script>
+
+<svelte:window
+  onpointermove={handleWindowPointerMove}
+  onpointerup={handleWindowPointerUp}
+  onpointercancel={handleWindowPointerUp}
+/>
 
 <div class="flex items-start justify-between gap-3 px-1">
   <p class="text-xs leading-relaxed iris-muted">
@@ -292,61 +342,36 @@
                   {/if}
                 </div>
 
-                <div class="space-y-1">
-                  {#each group.accounts as account, idx (account.id)}
+                <div class="space-y-1" data-account-pool-list>
+                  {#each orderedAccountsFor(rep.agentId, group.provider, group.accounts) as account (account.id)}
                     {@const rowKey = `${rep.agentId}:${group.provider}:${account.id}`}
                     {@const isBusy =
                       busyKey === rowKey ||
                       busyKey === `${rowKey}:rename` ||
                       busyKey === `${rep.agentId}:${group.provider}:order`}
                     {@const isEditing = editingKey === rowKey}
-                    {@const isDragOver =
-                      dragOverId === account.id &&
-                      dragging?.agentId === rep.agentId &&
-                      dragging?.provider === group.provider &&
-                      dragging?.id !== account.id}
+                    {@const isDraggingThis =
+                      dragState?.agentId === rep.agentId &&
+                      dragState?.provider === group.provider &&
+                      dragState?.draggedId === account.id}
                     <div
-                      draggable={!isEditing && !busyKey}
+                      data-account-row-id={account.id}
                       role="listitem"
-                      ondragstart={(e) => {
-                        dragging = { agentId: rep.agentId, provider: group.provider, id: account.id };
-                        if (e.dataTransfer) {
-                          e.dataTransfer.effectAllowed = 'move';
-                          e.dataTransfer.setData('text/plain', account.id);
-                        }
-                      }}
-                      ondragover={(e) => {
-                        if (
-                          dragging &&
-                          dragging.agentId === rep.agentId &&
-                          dragging.provider === group.provider
-                        ) {
-                          e.preventDefault();
-                          dragOverId = account.id;
-                        }
-                      }}
-                      ondragleave={() => {
-                        if (dragOverId === account.id) dragOverId = null;
-                      }}
-                      ondrop={(e) => {
-                        e.preventDefault();
-                        void handleDrop(rep.agentId, group.provider, group.accounts, account.id);
-                      }}
-                      ondragend={() => {
-                        dragging = null;
-                        dragOverId = null;
-                      }}
-                      class="iris-card-subtle flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-colors {isDragOver
-                        ? 'ring-1 ring-indigo-400/70'
+                      class="iris-card-subtle flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-all {isDraggingThis
+                        ? 'opacity-80 ring-1 ring-indigo-400/80 shadow-md'
                         : ''}"
                     >
-                      <span
-                        class="cursor-grab select-none px-0.5 text-sm leading-none iris-muted active:cursor-grabbing"
+                      <button
+                        type="button"
+                        class="cursor-grab touch-none select-none rounded px-1 py-1 text-sm leading-none iris-muted hover:iris-text active:cursor-grabbing disabled:opacity-40"
                         title="Drag to reorder priority"
-                        aria-hidden="true"
+                        aria-label="Drag to reorder priority"
+                        disabled={isEditing || Boolean(busyKey)}
+                        onpointerdown={(e) =>
+                          startPointerDrag(e, rep.agentId, group.provider, group.accounts, account.id)}
                       >
                         ⋮⋮
-                      </span>
+                      </button>
                       <div class="min-w-0 flex-1">
                         {#if isEditing}
                           <input
@@ -394,26 +419,6 @@
                             Cancel
                           </button>
                         {:else}
-                          <button
-                            type="button"
-                            class="iris-control px-1.5 py-1 text-[11px] disabled:opacity-35"
-                            disabled={Boolean(busyKey) || idx === 0}
-                            title="Move up"
-                            aria-label="Move up"
-                            onclick={() => moveAccount(rep.agentId, group.provider, group.accounts, idx, -1)}
-                          >
-                            ↑
-                          </button>
-                          <button
-                            type="button"
-                            class="iris-control px-1.5 py-1 text-[11px] disabled:opacity-35"
-                            disabled={Boolean(busyKey) || idx === group.accounts.length - 1}
-                            title="Move down"
-                            aria-label="Move down"
-                            onclick={() => moveAccount(rep.agentId, group.provider, group.accounts, idx, 1)}
-                          >
-                            ↓
-                          </button>
                           <button
                             type="button"
                             class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
