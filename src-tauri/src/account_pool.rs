@@ -297,6 +297,33 @@ pub async fn rename_account_pool_credential(
     parse_provider(&raw).ok_or_else(|| "Unexpected response from gateway account pool.".to_string())
 }
 
+#[tauri::command]
+pub async fn reorder_account_pool_credentials(
+    state: State<'_, AppState>,
+    agent_id: Option<String>,
+    provider: String,
+    order: Vec<String>,
+) -> Result<ProviderAccountPool, String> {
+    let cfg = state.snapshot_config()?;
+    let (resolved_id, _) = resolve_target_agent(&cfg, agent_id.as_deref())?;
+    let prov = validate_provider_id(&provider)?;
+    if order.is_empty() {
+        return Err("Order list cannot be empty.".to_string());
+    }
+    let raw = state
+        .gateway
+        .agent_json(
+            &cfg,
+            &resolved_id,
+            Method::POST,
+            &format!("{ROUTE_PREFIX}/{prov}/order"),
+            Some(&json!({ "order": order })),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_provider(&raw).ok_or_else(|| "Unexpected response from gateway account pool.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

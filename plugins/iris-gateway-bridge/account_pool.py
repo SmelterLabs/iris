@@ -323,6 +323,46 @@ def rename_credential(
     }
 
 
+def reorder_credentials(
+    provider_id: str,
+    ordered_ids: list[str],
+    read_pool: Optional[Callable[..., Any]] = None,
+    write_pool: Optional[Callable[..., Any]] = None,
+) -> dict[str, Any]:
+    if not ordered_ids:
+        raise ValueError("Order list cannot be empty.")
+    if read_pool is None or write_pool is None:
+        r_fn, w_fn = _load_hermes_auth()
+        read_pool = read_pool or r_fn
+        write_pool = write_pool or w_fn
+
+    raw_entries = read_pool(provider_id)
+    if not isinstance(raw_entries, list) or not raw_entries:
+        raise KeyError(f"No credential pool found for provider '{provider_id}'.")
+
+    entries = [dict(e) for e in raw_entries if isinstance(e, dict)]
+    rank = {cid.strip(): idx for idx, cid in enumerate(ordered_ids) if isinstance(cid, str) and cid.strip()}
+    ordered = sorted(
+        enumerate(entries),
+        key=lambda pair: (
+            rank.get(str(pair[1].get("id") or "").strip(), len(rank) + pair[0]),
+            pair[0],
+        ),
+    )
+    updated: list[dict[str, Any]] = []
+    for new_prio, (_, entry) in enumerate(ordered):
+        entry["priority"] = new_prio
+        updated.append(entry)
+
+    persisted = write_pool(provider_id, updated)
+    return {
+        "bridge_api_version": BRIDGE_API_VERSION,
+        "provider": provider_id,
+        "name": _provider_display_name(provider_id),
+        "accounts": _sorted_sanitized_entries(persisted),
+    }
+
+
 async def handle_list_pool(adapter: Any, request: Any) -> Any:
     denied = _denied(adapter, request)
     if denied is not None:
@@ -397,11 +437,36 @@ async def handle_rename_credential(adapter: Any, request: Any) -> Any:
         return _error(f"Failed to rename credential: {exc}", 500, "pool_write_failed")
 
 
+async def handle_reorder_credentials(adapter: Any, request: Any) -> Any:
+    denied = _denied(adapter, request)
+    if denied is not None:
+        return denied
+    provider_id = (request.match_info.get("provider") or "").strip()
+    if not provider_id:
+        return _error("Missing provider id.", 400, "invalid_provider")
+    try:
+        body = await request.json()
+    except Exception:
+        return _error("Invalid JSON body.", 400, "invalid_json")
+    order = body.get("order") if isinstance(body, dict) else None
+    if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
+        return _error("Missing or invalid order list.", 400, "invalid_order")
+    try:
+        return _json(reorder_credentials(provider_id, order))
+    except ValueError as exc:
+        return _error(str(exc), 400, "invalid_order")
+    except KeyError as exc:
+        return _error(str(exc), 404, "not_found")
+    except Exception as exc:
+        return _error(f"Failed to reorder credentials: {exc}", 500, "pool_write_failed")
+
+
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (
     ("GET", ROUTE_PREFIX, handle_list_pool),
     ("POST", f"{ROUTE_PREFIX}/{{provider}}/priority", handle_set_priority),
     ("POST", f"{ROUTE_PREFIX}/{{provider}}/reset", handle_reset_cooldowns),
     ("POST", f"{ROUTE_PREFIX}/{{provider}}/label", handle_rename_credential),
+    ("POST", f"{ROUTE_PREFIX}/{{provider}}/order", handle_reorder_credentials),
 )
 
 
