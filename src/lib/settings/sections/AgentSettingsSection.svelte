@@ -12,7 +12,6 @@
     choiceModel,
     describeAgentModelRow,
     describeChoice,
-    findAgentOverride,
     groupAgentsByHost,
     orphanedOverrides,
     resolveAgentFallback,
@@ -368,7 +367,6 @@
       <div class="mt-3 space-y-3">
         {#each ['default', 'fallback'] as const as kind (kind)}
           {@const view = rowView(agent, kind)}
-          {@const own = kind === 'fallback' ? (findAgentOverride(settings, agent)?.fallbackModel ?? null) : null}
           <div
             class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2"
             data-model-row={kind}

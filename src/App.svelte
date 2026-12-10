@@ -399,21 +399,23 @@
 
   /**
    * Make sure the agent's gateway holds the fallback model Iris resolved for it, since Hermes
-   * switches to its fallback by itself during a turn. Asked once per agent and settings
-   * change; an agent without a fallback set in Iris costs no request at all.
+   * switches to its fallback by itself during a turn. Asked once per agent and resolved
+   * fallback, so a change in Settings or in the host's models (a provider signed in, a model
+   * withdrawn) asks again; an agent without a fallback set in Iris costs no request at all.
    */
   async function ensureFallbackSynced(agentId: string, options: ModelOptionsResponse | null) {
     const agent = bootstrap?.config.agents.find((a) => a.id === agentId);
     if (!agent) return;
+    const local = resolveAgentFallback(agentSettings, agent, options, null);
     const signature = JSON.stringify([
-      agentSettings.global.fallbackModel,
-      agentSettings.agents.find((a) => a.hostId === agent.hostId && a.agentId === agent.id)
-        ?.fallbackModel ?? null,
-      Boolean(options),
+      local.source,
+      local.explicitNone,
+      local.model?.provider ?? null,
+      local.model?.model ?? null,
+      local.unverified,
     ]);
     const known = fallbackSyncByAgent.get(agentId);
     if (known?.signature === signature && known.status !== 'failed') return;
-    const local = resolveAgentFallback(agentSettings, agent, options, null);
     if (local.source !== 'agent' && local.source !== 'global') {
       fallbackSyncByAgent.set(agentId, { signature, status: 'unmanaged' });
       return;
@@ -466,19 +468,20 @@
       modelOptionsByAgent[run.agentId] ?? null,
       null,
     );
-    if (run.status === 'completed') {
-      setModelNotice(key, describeServedSwitch(requested, served, fallback.model));
-    } else if (run.status === 'failed') {
-      setModelNotice(
-        key,
-        describeFailedTurn({
-          error: run.error,
-          requested,
-          fallback,
-          gatewayHasFallback: gatewayHoldsFallback(fallbackSyncByAgent.get(run.agentId)?.status),
-        }),
-      );
-    }
+    const notice =
+      run.status === 'completed'
+        ? describeServedSwitch(requested, served, fallback.model)
+        : run.status === 'failed'
+          ? describeFailedTurn({
+              error: run.error,
+              requested,
+              fallback,
+              gatewayHasFallback: gatewayHoldsFallback(fallbackSyncByAgent.get(run.agentId)?.status),
+            })
+          : null;
+    // A turn with nothing to report leaves a notice already shown in place, such as the one
+    // about a skipped default: sending the next turn or dismissing it is what clears it.
+    if (notice) setModelNotice(key, notice);
   }
 
   function findPending(key: string): PendingSession | undefined {
