@@ -19,6 +19,7 @@
     parseProjectOrderMode,
     projectOrderAfterMove,
     resolveProjectPathForGroup,
+    seedProjectOrder,
   } from '../sessions';
   import { agentFilterForHost, layoutAgentChips, validAgentFilter } from '../hostFilter';
   import { labelModelIds } from '../modelDisplay';
@@ -378,7 +379,14 @@
     const keys = reorderableKeys;
     const from = keys.indexOf(key);
     if (from < 0 || toIndex < 0 || toIndex >= keys.length || toIndex === from) return false;
-    const next = projectOrderAfterMove(projectOrderMode, projectOrder, keys, key, toIndex);
+    const next = projectOrderAfterMove(
+      projectOrderMode,
+      projectOrder,
+      keys,
+      key,
+      toIndex,
+      allProjectKeys,
+    );
     const moved = `${label} moved to position ${toIndex + 1} of ${keys.length}.`;
     if (projectOrderMode === 'manual') {
       onProjectOrderChange(next);
@@ -392,22 +400,50 @@
     return true;
   }
 
-  // Manual chosen elsewhere (Settings) with nothing saved yet: save the order on screen,
-  // so the list is as static as the mode says. Runs once; the saved order ends it.
+  // Every project that can be placed, in automatic order, whatever host, agent or search
+  // narrows the list to. A first manual order is built from it, so a project that is
+  // hidden at that moment still gets a place and does not drift once it is shown again.
+  const allProjectKeys = $derived.by(() => {
+    if (groupBy !== 'project') return [];
+    const everything = filterSessions(sessions, { showArchived, hideAutomated }).filter(
+      (s) => !s.pinned,
+    );
+    const keys = organizeSessions(everything, {
+      groupBy: 'project',
+      orderBy,
+      direction: orderDirection,
+    }).map((g) => g.key);
+    const known = new Set(keys);
+    for (const p of projects) {
+      const key = p.name.trim().toLowerCase();
+      if (!known.has(key)) keys.push(key);
+    }
+    return keys.filter(isReorderableProjectKey);
+  });
+
+  /** The order on screen, completed with the projects the current view hides. */
+  function firstManualOrder(): string[] {
+    return seedProjectOrder(
+      allProjectKeys,
+      searching ? [] : groups.map((g) => g.key).filter(isReorderableProjectKey),
+    );
+  }
+
+  // Manual with nothing saved yet (chosen in Settings, or before the session list had
+  // loaded): save the first manual order, so the list is as static as the mode says.
+  // Runs once; the saved order ends it.
   $effect(() => {
     if (groupBy !== 'project' || projectOrderMode !== 'manual' || projectOrder.length > 0) return;
-    if (loading || searching || agentFilter) return;
-    const keys = orderedGroups.map((g) => g.key).filter(isReorderableProjectKey);
-    if (keys.length > 0) untrack(() => onProjectOrderChange(keys, 'manual'));
+    if (loading || allProjectKeys.length === 0) return;
+    untrack(() => onProjectOrderChange(firstManualOrder(), 'manual'));
   });
 
   function chooseProjectOrderMode(mode: ProjectOrderMode) {
     if (mode === projectOrderMode) return;
-    // Manual with nothing saved yet starts from the order on screen, so the list stays as it is.
+    // Manual with nothing saved yet starts from the order on screen, so the list stays as
+    // it is. While the session list is still loading it is left to the effect above.
     const order =
-      mode === 'manual' && projectOrder.length === 0
-        ? groups.map((g) => g.key).filter(isReorderableProjectKey)
-        : projectOrder;
+      mode === 'manual' && projectOrder.length === 0 && !loading ? firstManualOrder() : projectOrder;
     onProjectOrderChange(order, mode);
   }
 
@@ -433,7 +469,9 @@
   }
 
   function handleHeaderPointerDown(e: PointerEvent, key: string, label: string) {
-    if (!reorderEnabled || e.button !== 0 || !isReorderableProjectKey(key)) return;
+    // Only a group of the main list can be moved: a row of the "other projects" drawer
+    // has no place among the groups on screen.
+    if (!reorderEnabled || e.button !== 0 || !reorderableKeys.includes(key)) return;
     if ((e.target as HTMLElement).closest('[data-no-drag]')) return;
 
     endActiveDrag?.();
@@ -543,7 +581,7 @@
   async function handleHeaderKeydown(e: KeyboardEvent, key: string, label: string) {
     const up = matchesShortcut(e, 'sidebar.moveProjectUp');
     if (!reorderEnabled || (!up && !matchesShortcut(e, 'sidebar.moveProjectDown'))) return;
-    if (!isReorderableProjectKey(key)) return;
+    if (!reorderableKeys.includes(key)) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -925,8 +963,8 @@
       data-reorder-toggle={group.key}
       class="iris-focus-ring flex min-w-0 items-center gap-1.5 rounded-[inherit] py-0.5 pl-2 pr-1.5 text-left"
       onclick={() => hasSessions && toggleGroup(group.key)}
-      onpointerdown={(e) => handleHeaderPointerDown(e, group.key, group.label)}
-      onkeydown={(e) => handleHeaderKeydown(e, group.key, group.label)}
+      onpointerdown={movable ? (e) => handleHeaderPointerDown(e, group.key, group.label) : undefined}
+      onkeydown={movable ? (e) => handleHeaderKeydown(e, group.key, group.label) : undefined}
       aria-expanded={hasSessions ? !collapsed : undefined}
       aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       aria-label={movable

@@ -759,9 +759,25 @@ export function parseProjectOrderMode(
 }
 
 /**
+ * A first manual order: the projects on screen (`visibleKeys`) in the order shown, with
+ * the projects a filter hides (the rest of `allKeys`, every project in automatic order)
+ * kept next to their neighbour, so no project is left without a place.
+ */
+export function seedProjectOrder(
+  allKeys: readonly string[],
+  visibleKeys: readonly string[],
+): string[] {
+  if (visibleKeys.length === 0) return [...new Set(allKeys)];
+  // A move of the first key to the first place changes nothing and merges the two lists.
+  return reorderProjectKeys(allKeys, visibleKeys, visibleKeys[0], 0);
+}
+
+/**
  * The order to save after moving `key` to `toIndex` among the project groups on screen.
- * In `manual` mode the saved order is edited (`reorderProjectKeys`). In `recent` mode the
- * move starts a new manual order from what is on screen, replacing any older saved one.
+ * In `manual` mode the saved order is edited (`reorderProjectKeys`). In `recent` mode,
+ * or with nothing saved yet, the move starts a new manual order from what is on screen,
+ * replacing any older saved one; `allKeys` (every project, in automatic order) gives the
+ * projects a filter hides their place in it.
  */
 export function projectOrderAfterMove(
   mode: ProjectOrderMode,
@@ -769,8 +785,10 @@ export function projectOrderAfterMove(
   visibleKeys: readonly string[],
   key: string,
   toIndex: number,
+  allKeys: readonly string[] = [],
 ): string[] {
-  return reorderProjectKeys(mode === 'manual' ? savedOrder : [], visibleKeys, key, toIndex);
+  const base = mode === 'manual' && savedOrder.length > 0 ? savedOrder : allKeys;
+  return reorderProjectKeys(base, visibleKeys, key, toIndex);
 }
 
 /**

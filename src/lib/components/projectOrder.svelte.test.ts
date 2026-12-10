@@ -95,6 +95,8 @@ const order = (root: ParentNode) =>
 const header = (root: ParentNode, key: string) =>
   root.querySelector<HTMLElement>(`[data-reorder-toggle="${key}"]`)!;
 const sidebar = (root: ParentNode) => root.querySelector<HTMLElement>('aside')!;
+const agentChip = (root: ParentNode, name: string) =>
+  [...root.querySelectorAll<HTMLElement>('button[aria-pressed]')].find((b) => b.textContent?.trim() === name)!;
 const notice = (root: ParentNode) => root.querySelector<HTMLElement>('[data-order-notice]');
 
 function click(el: Element) {
@@ -191,6 +193,34 @@ describe('Project order choice in the view menu', () => {
     );
   });
 
+  it('starts Manual with every project when an agent is selected, not only the ones listed', () => {
+    const { root, onProjectOrderChange } = renderSidebar();
+    click(agentChip(root, 'Alpha'));
+    // Docs Site belongs to the other agent and is not listed.
+    expect(order(root)).toEqual(['demo app', 'api server']);
+
+    click(openProjectOrder(root).options[0]);
+    expect(onProjectOrderChange).toHaveBeenLastCalledWith(
+      ['demo app', 'docs site', 'api server'],
+      'manual',
+    );
+  });
+
+  it('starts Manual with every project while a search is typed', () => {
+    // Manual chosen in Settings while the sidebar shows search results.
+    const { root, props, onProjectOrderChange } = renderSidebar();
+    const search = root.querySelector<HTMLInputElement>('input[aria-label="Search sessions"]')!;
+    search.value = 'Docs';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    props.projectOrderMode = 'manual';
+    flushSync();
+    expect(onProjectOrderChange).toHaveBeenCalledExactlyOnceWith(
+      ['demo app', 'docs site', 'api server'],
+      'manual',
+    );
+  });
+
   it('names the automatic order By name while the ordering lists projects by name', () => {
     const { root } = renderSidebar({ orderBy: 'title' });
     expect(openProjectOrder(root).options.map((o) => o.textContent?.trim())).toEqual(['Manual', 'By name']);
@@ -245,13 +275,68 @@ describe('moving a project', () => {
       projectOrderMode: 'manual',
       projectOrder: ['demo app', 'docs site', 'api server'],
     });
-    click([...root.querySelectorAll<HTMLElement>('button[aria-pressed]')].find((b) => b.textContent?.trim() === 'Alpha')!);
+    click(agentChip(root, 'Alpha'));
     // Docs Site belongs to the other agent and is not listed.
     expect(order(root)).toEqual(['demo app', 'api server']);
     expect(header(root, 'api server').closest('[data-reorder-group]')).not.toBeNull();
 
     press(header(root, 'api server'), 'ArrowUp', { altKey: true });
     expect(onProjectOrderChange).toHaveBeenCalledExactlyOnceWith(['api server', 'demo app', 'docs site']);
+  });
+});
+
+describe('projects in the "other projects" drawer', () => {
+  const CONFIGURED: ProjectConfig[] = [{ id: 'cli-tool', name: 'CLI Tool', path: '/workspace/cli-tool' }];
+
+  function openDrawer() {
+    const view = renderSidebar({ projects: CONFIGURED });
+    click(agentChip(view.root, 'Alpha'));
+    click(view.root.querySelector('[data-other-projects-toggle]')!);
+    return view;
+  }
+
+  it('cannot be moved from the keyboard and announce nothing', () => {
+    const { root, onProjectOrderChange } = openDrawer();
+    const row = header(root, 'cli tool');
+    expect(row.closest('[data-reorder-group]')).toBeNull();
+    expect(row.getAttribute('aria-keyshortcuts')).toBeNull();
+
+    press(row, 'ArrowUp', { altKey: true });
+    press(row, 'ArrowDown', { altKey: true });
+    expect(onProjectOrderChange).not.toHaveBeenCalled();
+    expect(root.querySelector('[aria-live="polite"]')!.textContent).toBe('');
+  });
+
+  it('do not start a drag', () => {
+    const { root, onProjectOrderChange } = openDrawer();
+    const row = header(root, 'cli tool');
+    const at = (type: string, y: number) =>
+      Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+        button: 0,
+        pointerId: 1,
+        clientX: 10,
+        clientY: y,
+      });
+    row.dispatchEvent(at('pointerdown', 10));
+    window.dispatchEvent(at('pointermove', 60));
+    flushSync();
+    expect(root.querySelector('.iris-drop-line')).toBeNull();
+    expect(document.body.style.cursor).toBe('');
+    window.dispatchEvent(at('pointerup', 60));
+    flushSync();
+    expect(onProjectOrderChange).not.toHaveBeenCalled();
+  });
+
+  it('keep their place when a listed project is moved in Most recent first', () => {
+    const { root, onProjectOrderChange } = openDrawer();
+    // Listed for Alpha: demo app, api server. Hidden: docs site (other agent), cli tool (no sessions).
+    // Each hidden project stays behind the neighbour it had: docs site after demo app,
+    // cli tool after api server.
+    press(header(root, 'api server'), 'ArrowUp', { altKey: true });
+    expect(onProjectOrderChange).toHaveBeenCalledExactlyOnceWith(
+      ['api server', 'cli tool', 'demo app', 'docs site'],
+      'manual',
+    );
   });
 });
 

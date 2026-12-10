@@ -22,6 +22,7 @@ import {
   parseProjectOrderMode,
   projectOrderAfterMove,
   reorderProjectKeys,
+  seedProjectOrder,
   resolveProjectPathForGroup,
   resolveProjectPathForSession,
 } from './sessions';
@@ -668,6 +669,42 @@ describe('project order mode', () => {
       ),
     ).toEqual(['docs-site', 'api-server', 'demo-app']);
     expect(projectOrderAfterMove('recent', [], ['a', 'b', 'c'], 'a', 2)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('gives the projects a filter hides a place in a manual order started by a move', () => {
+    // On screen under a filter: api-server, demo-app. Hidden: docs-site, billing.
+    const all = ['docs-site', 'api-server', 'billing', 'demo-app'];
+    expect(
+      projectOrderAfterMove('recent', [], ['api-server', 'demo-app'], 'demo-app', 0, all),
+    ).toEqual(['docs-site', 'demo-app', 'api-server', 'billing']);
+    // Manual with nothing saved yet starts the same way.
+    expect(
+      projectOrderAfterMove('manual', [], ['api-server', 'demo-app'], 'demo-app', 0, all),
+    ).toEqual(['docs-site', 'demo-app', 'api-server', 'billing']);
+    // A saved manual order is edited, not replaced.
+    expect(
+      projectOrderAfterMove('manual', ['demo-app', 'api-server'], ['demo-app', 'api-server'], 'api-server', 0, all),
+    ).toEqual(['api-server', 'demo-app']);
+  });
+
+  it('starts a manual order from the order on screen plus the hidden projects', () => {
+    const all = ['docs-site', 'api-server', 'billing', 'demo-app'];
+    // Nothing hidden: the order on screen.
+    expect(seedProjectOrder(all, ['demo-app', 'billing', 'api-server', 'docs-site'])).toEqual([
+      'demo-app',
+      'billing',
+      'api-server',
+      'docs-site',
+    ]);
+    // A filter shows two projects, in an order of its own; the hidden ones keep their neighbour.
+    expect(seedProjectOrder(all, ['demo-app', 'api-server'])).toEqual([
+      'docs-site',
+      'demo-app',
+      'api-server',
+      'billing',
+    ]);
+    // Nothing on screen (a search): every project in automatic order.
+    expect(seedProjectOrder(all, [])).toEqual(all);
   });
 
   it('names when project groups follow the ordering instead of recent activity', () => {
