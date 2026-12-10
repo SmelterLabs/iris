@@ -30,6 +30,38 @@ export function switchesOfRun(
   return answer.events.filter((event) => event.at >= since);
 }
 
+/** Which run each recorded switch of a session was counted for, by switch identity. */
+export type SwitchOwners = Map<string, string>;
+
+/** Most switches of one session whose run is remembered; the oldest is dropped first. */
+const MAX_SWITCH_OWNERS = 200;
+
+/** A switch is named by its number and its time, so a restarted gateway's numbers do not collide. */
+function switchKey(event: ModelSwitchEvent): string {
+  return `${event.seq}@${event.at}`;
+}
+
+/**
+ * Of the switches that fall in a run's time window, those not already counted for another
+ * run of the session; they are then recorded as this run's. The time window is loose, so a
+ * turn sent right after one that fell back would otherwise show that turn's switch again.
+ * Asking twice for the same run gives the same answer.
+ */
+export function claimSwitches(
+  owners: SwitchOwners,
+  runId: string,
+  events: readonly ModelSwitchEvent[],
+): ModelSwitchEvent[] {
+  const mine = events.filter((event) => (owners.get(switchKey(event)) ?? runId) === runId);
+  for (const event of mine) owners.set(switchKey(event), runId);
+  while (owners.size > MAX_SWITCH_OWNERS) {
+    const oldest = owners.keys().next().value;
+    if (oldest === undefined) break;
+    owners.delete(oldest);
+  }
+  return mine;
+}
+
 function sameId(a: string | null | undefined, b: string | null | undefined): boolean {
   return Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
 }

@@ -63,6 +63,8 @@
     anchorModelNotice,
     deriveModelNotice,
     switchesOfRun,
+    claimSwitches,
+    type SwitchOwners,
     rememberNoticeAnchor,
     upsertModelNotice,
   } from './lib/modelNotices';
@@ -868,6 +870,9 @@
    * switches (bridge plugin) is used when there is one; otherwise the finished run's own
    * report of the model that answered. Never reports an error.
    */
+  /** For each session, the run every recorded model switch was counted for. */
+  const switchOwnersBySession = new Map<string, SwitchOwners>();
+
   /** The number of the newest `refreshModelNotice` question of each run. */
   const noticeRequestSeq = new Map<string, number>();
 
@@ -889,6 +894,10 @@
       // Unreachable or without the plugin: the run's own report is used.
     }
     if (noticeRequestSeq.get(run.runId) !== seq) return;
+    // A switch counted for an earlier run of the session is not shown again under this one.
+    let owners = switchOwnersBySession.get(key);
+    if (!owners) switchOwnersBySession.set(key, (owners = new Map()));
+    switches = claimSwitches(owners, run.runId, switches);
     const latest = activeRuns[key]?.runId === run.runId ? activeRuns[key] : run;
     const notice = deriveModelNotice(latest, switches);
     if (!notice) return;

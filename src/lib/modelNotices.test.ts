@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   anchorModelNotice,
+  claimSwitches,
   deriveModelNotice,
   noticesForTurn,
   switchesOfRun,
@@ -84,6 +85,29 @@ describe('model notices', () => {
     expect(switchesOfRun(answer, nowMs - 20_000, nowMs).map((e) => e.seq)).toEqual([2, 3]);
     expect(switchesOfRun({ ...answer, bridgeAvailable: false }, nowMs - 20_000, nowMs)).toEqual([]);
     expect(switchesOfRun({ ...answer, gatewayNow: null }, nowMs - 20_000, nowMs)).toEqual([]);
+  });
+
+  it('does not show the switch of one turn again under a turn sent right after it', () => {
+    // Run 1 fell back at 101 s and ended; run 2 is sent 1.5 s later and stays on its model.
+    const first = hop(1, 101, LARGE, BETA);
+    const answer: SessionModelEvents = { bridgeAvailable: true, gatewayNow: 104, events: [first] };
+    const owners = new Map<string, string>();
+    const nowMs = 1_000_000;
+    expect(claimSwitches(owners, 'run-1', [first])).toEqual([first]);
+    // The loose time window alone still takes run 1's switch for run 2.
+    const inWindow = switchesOfRun(answer, nowMs - 500, nowMs);
+    expect(inWindow).toEqual([first]);
+    expect(claimSwitches(owners, 'run-2', inWindow)).toEqual([]);
+    expect(deriveModelNotice({ ...run, runId: 'run-2' }, claimSwitches(owners, 'run-2', inWindow))).toBeNull();
+
+    // Run 2's own switch is counted, and asking again for either run gives the same answer.
+    const second = hop(2, 103.8, LARGE, GAMMA);
+    expect(claimSwitches(owners, 'run-2', [first, second])).toEqual([second]);
+    expect(claimSwitches(owners, 'run-2', [first, second])).toEqual([second]);
+    expect(claimSwitches(owners, 'run-1', [first, second])).toEqual([first]);
+    // After a gateway restart the numbers start over; a new switch with an old number is new.
+    const restarted = hop(1, 900, LARGE, BETA);
+    expect(claimSwitches(owners, 'run-3', [restarted])).toEqual([restarted]);
   });
 
   it('keeps one notice per run and follows the turn from live to stored', () => {
