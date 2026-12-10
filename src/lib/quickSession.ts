@@ -216,7 +216,8 @@ export function planNewSession(input: NewSessionPlanInput): NewSessionPlan {
     !projectPath &&
     !trigger?.noProject &&
     inView?.projectPath?.trim() &&
-    (!explicitAgent || explicitAgent.id === inView.agentId)
+    (!explicitAgent || explicitAgent.id === inView.agentId) &&
+    (!preferredAgent || preferredAgent.id === inView.agentId)
   ) {
     // The project, not the exact folder: a session in a subfolder starts the new one where
     // the project's own "+" would.

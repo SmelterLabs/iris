@@ -2,13 +2,14 @@
   import { onMount } from 'svelte';
   import {
     getAccountPool,
+    getModelOptions,
     renameAccountPoolCredential,
     reorderAccountPoolCredentials,
     resetAccountPoolCooldowns,
     setAccountPoolPriority,
   } from '../../ipc';
   import { describeProvider } from '../../modelDisplay';
-  import type { AccountPoolSnapshot, ProviderAccountPool } from '../../types';
+  import type { AccountPoolSnapshot, ModelOptionsResponse, ProviderAccountPool } from '../../types';
   import LabIcon from '../../components/LabIcon.svelte';
   import type { SettingsSectionProps } from '../types';
 
@@ -16,8 +17,10 @@
 
   let loading = $state(false);
   let snapshots = $state<AccountPoolSnapshot[]>([]);
+  let fallbackModels = $state<Record<string, ModelOptionsResponse>>({});
   let errors = $state<Record<string, string>>({});
   let busyKey = $state<string | null>(null);
+  let copiedHostId = $state<string | null>(null);
   let editingKey = $state<string | null>(null);
   let editingLabel = $state('');
   let dragging = $state<{ agentId: string; provider: string; id: string } | null>(null);
@@ -43,20 +46,40 @@
   async function loadAll() {
     loading = true;
     const nextSnapshots: AccountPoolSnapshot[] = [];
+    const nextFallback: Record<string, ModelOptionsResponse> = {};
     const nextErrors: Record<string, string> = {};
     await Promise.all(
       hostRepresentatives.map(async (rep) => {
         try {
           const snap = await getAccountPool(rep.agentId);
           nextSnapshots.push(snap);
+          if (!snap.bridgeAvailable) {
+            const opts = await getModelOptions(rep.agentId).catch(() => null);
+            if (opts) nextFallback[rep.agentId] = opts;
+          }
         } catch (err) {
           nextErrors[rep.agentId] = err instanceof Error ? err.message : String(err);
         }
       }),
     );
     snapshots = nextSnapshots;
+    fallbackModels = nextFallback;
     errors = nextErrors;
     loading = false;
+  }
+
+  async function copyBridgeHint(hostId: string) {
+    try {
+      await navigator.clipboard.writeText(
+        'Copy plugins/iris-gateway-bridge/ into ~/.hermes/plugins/iris-gateway-bridge/ on this host and run: hermes gateway restart',
+      );
+      copiedHostId = hostId;
+      setTimeout(() => {
+        if (copiedHostId === hostId) copiedHostId = null;
+      }, 2000);
+    } catch {
+      // Non-fatal clipboard refusal
+    }
   }
 
   function updateHostProvider(agentId: string, updated: ProviderAccountPool) {
@@ -206,11 +229,38 @@
       {:else if !snap && loading}
         <p class="text-xs iris-muted">Loading pooled accounts…</p>
       {:else if snap && !snap.bridgeAvailable}
-        <p class="text-xs iris-muted">
-          Install or update <code class="font-mono">iris-gateway-bridge</code> on this host to view and switch pooled accounts from Iris.
-        </p>
+        {@const connected = (fallbackModels[rep.agentId]?.providers ?? []).filter(
+          (p) => p.authenticated === true || p.isUserDefined,
+        )}
+        <div class="space-y-2.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="iris-muted">
+              Update <code class="font-mono">iris-gateway-bridge</code> on this host to switch, rename, or reorder pooled accounts here.
+            </p>
+            <button
+              type="button"
+              class="iris-control shrink-0 px-2.5 py-1 text-[11px]"
+              onclick={() => copyBridgeHint(rep.hostId)}
+            >
+              {copiedHostId === rep.hostId ? 'Copied' : 'Copy setup note'}
+            </button>
+          </div>
+          {#if connected.length > 0}
+            <details class="iris-card-subtle rounded-lg px-3 py-2">
+              <summary class="cursor-pointer select-none text-[11px] font-medium iris-muted">
+                Connected providers on {rep.hostName} ({connected.length})
+              </summary>
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                {#each connected as p (p.slug)}
+                  <span class="iris-badge text-[11px]">{p.name}</span>
+                {/each}
+              </div>
+            </details>
+          {/if}
+        </div>
       {:else if snap}
         {@const multi = snap.providers.filter((p) => p.accounts.length > 1)}
+        {@const single = snap.providers.filter((p) => p.accounts.length === 1)}
         {#if multi.length === 0}
           <p class="text-xs iris-muted">
             No providers with multiple pooled accounts on this host yet. Add another login with
@@ -395,6 +445,34 @@
               </div>
             {/each}
           </div>
+        {/if}
+
+        {#if single.length > 0}
+          <details class="iris-card-subtle rounded-lg px-3 py-2 text-xs">
+            <summary class="cursor-pointer select-none text-[11px] font-medium iris-muted">
+              Single-account providers ({single.length})
+            </summary>
+            <div class="mt-2 space-y-1">
+              {#each single as group (group.provider)}
+                {@const lab = describeProvider(group.provider).icon}
+                {@const account = group.accounts[0]}
+                <div class="flex items-center justify-between gap-3 py-1">
+                  <div class="flex min-w-0 items-center gap-2">
+                    {#if lab}
+                      <LabIcon icon={lab} />
+                    {/if}
+                    <span class="font-medium iris-text">{group.name}</span>
+                  </div>
+                  <div class="flex min-w-0 items-center gap-2 text-[11px] iris-muted">
+                    <span class="truncate font-mono">{account.label}</span>
+                    {#if account.status !== 'ready'}
+                      <span class="text-amber-300">· {account.statusDetail ?? account.status}</span>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </details>
         {/if}
       {/if}
     </div>
