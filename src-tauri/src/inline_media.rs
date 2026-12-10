@@ -1,0 +1,927 @@
+//! Inline media resolution for assistant replies (`MEDIA:<path>` and local Markdown images).
+//!
+//! - On a local host (loopback gateway address), Iris canonicalizes the path, classifies it from
+//!   the canonical target (never the raw symlink name), opens the file once with a strict read
+//!   cap, resizes large raster images for inline display, and returns original full-resolution
+//!   bytes on demand for the preview dialog.
+//! - On a remote host, Iris fetches validated media bytes or file metadata through the optional
+//!   `iris-gateway-bridge` endpoint (`GET /api/iris/media?path=...`) using the host's bearer token
+//!   (which never leaves Rust). When the remote host lacks the plugin, Iris reports an honest
+//!   unavailable status.
+//! - Only recognized image, audio, and video extensions are read as bytes; non-media files only
+//!   return metadata. Opening local files enforces an explicit safe-document allowlist so
+//!   executables and scripts can never be launched from a chat pill.
+
+use crate::config::IrisConfig;
+use crate::deploy::is_local_base_url;
+use crate::gateway::{GatewayClient, GatewayError};
+use base64::Engine;
+use directories::BaseDirs;
+use image::{imageops::FilterType, ImageFormat, ImageReader};
+use reqwest::Method;
+use serde::Serialize;
+use serde_json::Value;
+use std::fs::{self, File};
+use std::io::{Cursor, Read};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+const MEDIA_ROUTE: &str = "/api/iris/media";
+const MAX_PATH_CHARS: usize = 4096;
+/// Maximum file size read into memory for inline media (25 MB).
+pub const MAX_MEDIA_BYTES: usize = 25 * 1024 * 1024;
+/// Longest side (px) for inline raster image previews.
+const INLINE_MAX_EDGE: u32 = 1280;
+/// Inline raster images larger than this byte threshold are re-encoded to stay lean.
+const INLINE_REENCODE_BYTES: usize = 600 * 1024;
+const JPEG_QUALITY: u8 = 86;
+
+const DENIED_DIR_COMPONENTS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker"];
+
+/// Explicit allowlist of non-executable document and media extensions that `open_local_file` may
+/// hand to the OS default viewer. Executables, scripts, shortcuts, and HTML are intentionally excluded.
+const SAFE_OPENABLE_DOC_EXTS: &[&str] = &[
+    "pdf", "txt", "md", "csv", "tsv", "json", "yaml", "yml", "xml", "doc", "docx", "xls", "xlsx",
+    "ppt", "pptx", "rtf", "epub", "log",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Audio,
+    Video,
+    File,
+}
+
+impl MediaKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MediaKind::Image => "image",
+            MediaKind::Audio => "audio",
+            MediaKind::Video => "video",
+            MediaKind::File => "file",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaMode {
+    Inline,
+    Full,
+}
+
+impl MediaMode {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).unwrap_or("inline") {
+            "full" => MediaMode::Full,
+            _ => MediaMode::Inline,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineMediaResult {
+    /// `"ok"` when displayable, `"unavailable"` when missing, denied, or unsupported.
+    pub status: String,
+    /// `"image"`, `"audio"`, `"video"`, or `"file"`.
+    pub kind: String,
+    pub name: String,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub data_url: Option<String>,
+    /// True when the file lives on this computer.
+    pub local: bool,
+    /// True when the file is local AND its canonical extension is on the safe-to-open allowlist.
+    pub openable: bool,
+    pub reason: Option<String>,
+}
+
+impl InlineMediaResult {
+    fn unavailable(kind: MediaKind, name: String, local: bool, reason: impl Into<String>) -> Self {
+        Self {
+            status: "unavailable".to_string(),
+            kind: kind.as_str().to_string(),
+            name,
+            mime: None,
+            size: None,
+            width: None,
+            height: None,
+            data_url: None,
+            local,
+            openable: false,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
+/// Classify a file path's extension into `(MediaKind, Option<mime>)`.
+pub fn classify_extension(path: &Path) -> (MediaKind, Option<&'static str>) {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => (MediaKind::Image, Some("image/png")),
+        "jpg" | "jpeg" => (MediaKind::Image, Some("image/jpeg")),
+        "gif" => (MediaKind::Image, Some("image/gif")),
+        "webp" => (MediaKind::Image, Some("image/webp")),
+        "bmp" => (MediaKind::Image, Some("image/bmp")),
+        "avif" => (MediaKind::Image, Some("image/avif")),
+        "ico" => (MediaKind::Image, Some("image/x-icon")),
+        "svg" => (MediaKind::Image, Some("image/svg+xml")),
+        "mp3" => (MediaKind::Audio, Some("audio/mpeg")),
+        "wav" => (MediaKind::Audio, Some("audio/wav")),
+        "ogg" | "oga" => (MediaKind::Audio, Some("audio/ogg")),
+        "opus" => (MediaKind::Audio, Some("audio/opus")),
+        "m4a" => (MediaKind::Audio, Some("audio/mp4")),
+        "aac" => (MediaKind::Audio, Some("audio/aac")),
+        "flac" => (MediaKind::Audio, Some("audio/flac")),
+        "mp4" | "m4v" => (MediaKind::Video, Some("video/mp4")),
+        "mov" => (MediaKind::Video, Some("video/quicktime")),
+        "webm" => (MediaKind::Video, Some("video/webm")),
+        "mkv" => (MediaKind::Video, Some("video/x-matroska")),
+        "ogv" => (MediaKind::Video, Some("video/ogg")),
+        _ => (MediaKind::File, None),
+    }
+}
+
+/// True when `path`'s extension is a safe media or document format that can be opened via the OS.
+pub fn is_safe_openable_path(path: &Path) -> bool {
+    let (kind, _) = classify_extension(path);
+    if kind != MediaKind::File {
+        // SVG can carry scripts in browsers; do not launch SVG externally.
+        return path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| !e.eq_ignore_ascii_case("svg"))
+            .unwrap_or(false);
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    SAFE_OPENABLE_DOC_EXTS.contains(&ext.as_str())
+}
+
+fn filename_of(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .find(|seg| !seg.is_empty())
+        .unwrap_or("media")
+        .to_string()
+}
+
+/// Decode a `file://` URL (if given) into a plain OS path string. Rejects remote authority / UNC
+/// URLs (`file://server/share/...`) so auto-hydration never triggers Windows SMB authentication.
+pub fn strip_file_scheme(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("file://") {
+        return trimmed.to_string();
+    }
+    let after = &trimmed[7..];
+    let local_part = if after.starts_with('/') {
+        after.to_string()
+    } else if let Some(rest) = after.strip_prefix("localhost/") {
+        format!("/{rest}")
+    } else {
+        // Non-localhost authority (`file://server/share/...`) is refused.
+        return String::new();
+    };
+    let decoded = percent_decode(&local_part);
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        decoded[1..].to_string()
+    } else {
+        decoded
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn expand_local_path(raw: &str) -> Option<PathBuf> {
+    let cleaned = strip_file_scheme(raw);
+    if cleaned.is_empty() || cleaned.len() > MAX_PATH_CHARS || cleaned.contains('\0') {
+        return None;
+    }
+    // Reject UNC network paths (`\\server\share` or `//server/share`) to avoid implicit SMB auth.
+    if cleaned.starts_with("\\\\") || cleaned.starts_with("//") {
+        return None;
+    }
+    if cleaned == "~" || cleaned.starts_with("~/") || cleaned.starts_with("~\\") {
+        let home = BaseDirs::new()?.home_dir().to_path_buf();
+        let rest = cleaned.get(2..).unwrap_or("");
+        return Some(if rest.is_empty() { home } else { home.join(rest) });
+    }
+    let pb = PathBuf::from(&cleaned);
+    if pb.is_absolute() {
+        Some(pb)
+    } else {
+        None
+    }
+}
+
+fn is_denied_path(path: &Path) -> bool {
+    for comp in path.components() {
+        if let Component::Normal(os) = comp {
+            let lowered = os.to_string_lossy().to_ascii_lowercase();
+            if DENIED_DIR_COMPONENTS.contains(&lowered.as_str()) {
+                return true;
+            }
+        }
+    }
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if lower == ".env" || lower.starts_with(".env.") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Encode raster image bytes.
+///
+/// - `MediaMode::Full`: validates the raster image and returns the original bytes untouched so the
+///   preview dialog always shows true full resolution.
+/// - `MediaMode::Inline`: downscales raster images exceeding `INLINE_MAX_EDGE` or
+///   `INLINE_REENCODE_BYTES` to keep transcript RAM lean.
+/// - Rejects corrupt/unreadable raster images with `Err(...)` instead of forwarding broken bytes.
+fn prepare_image_payload(
+    raw: &[u8],
+    mime: &str,
+    mode: MediaMode,
+) -> Result<(String, Option<u32>, Option<u32>, String), String> {
+    let raster = matches!(mime, "image/png" | "image/jpeg" | "image/webp" | "image/bmp");
+    if !raster {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
+        return Ok((
+            format!("data:{mime};base64,{encoded}"),
+            None,
+            None,
+            mime.to_string(),
+        ));
+    }
+
+    let img = ImageReader::new(Cursor::new(raw))
+        .with_guessed_format()
+        .map_err(|_| "Image file is damaged or unreadable.".to_string())?
+        .decode()
+        .map_err(|_| "Image file is damaged or unreadable.".to_string())?;
+
+    let (w, h) = (img.width(), img.height());
+
+    if mode == MediaMode::Full {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
+        return Ok((
+            format!("data:{mime};base64,{encoded}"),
+            Some(w),
+            Some(h),
+            mime.to_string(),
+        ));
+    }
+
+    let needs_resize = w > INLINE_MAX_EDGE || h > INLINE_MAX_EDGE;
+    let needs_reencode = needs_resize || raw.len() > INLINE_REENCODE_BYTES;
+    if !needs_reencode {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
+        return Ok((
+            format!("data:{mime};base64,{encoded}"),
+            Some(w),
+            Some(h),
+            mime.to_string(),
+        ));
+    }
+
+    let target = if needs_resize {
+        img.resize(INLINE_MAX_EDGE, INLINE_MAX_EDGE, FilterType::Triangle)
+    } else {
+        img
+    };
+
+    let has_alpha = target.color().has_alpha();
+    let mut buf = Vec::new();
+    let out_mime = if has_alpha {
+        target
+            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+            .map_err(|_| "Could not encode image preview.".to_string())?;
+        "image/png"
+    } else {
+        let rgb = target.to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, JPEG_QUALITY)
+            .encode_image(&rgb)
+            .map_err(|_| "Could not encode image preview.".to_string())?;
+        "image/jpeg"
+    };
+
+    let (final_bytes, final_mime) = if !needs_resize && buf.len() >= raw.len() {
+        (raw, mime)
+    } else {
+        (buf.as_slice(), out_mime)
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(final_bytes);
+    Ok((
+        format!("data:{final_mime};base64,{encoded}"),
+        Some(w),
+        Some(h),
+        final_mime.to_string(),
+    ))
+}
+
+/// Resolve a media file from the local filesystem.
+pub fn resolve_local_media(raw_path: &str, mode: MediaMode) -> InlineMediaResult {
+    let cleaned = strip_file_scheme(raw_path);
+    let fallback_name = filename_of(&cleaned);
+    let (raw_kind, _) = classify_extension(Path::new(&cleaned));
+
+    let Some(expanded) = expand_local_path(&cleaned) else {
+        return InlineMediaResult::unavailable(raw_kind, fallback_name, true, "Invalid file path.");
+    };
+    let canonical = match fs::canonicalize(&expanded) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return InlineMediaResult::unavailable(raw_kind, fallback_name, true, "File not found.");
+        }
+        Err(_) => {
+            return InlineMediaResult::unavailable(
+                raw_kind,
+                fallback_name,
+                true,
+                "File could not be accessed.",
+            );
+        }
+    };
+
+    // Always classify from the canonicalized target, never the requested symlink name.
+    let (kind, mime_opt) = classify_extension(&canonical);
+    let file_name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(ToString::to_string)
+        .unwrap_or(fallback_name);
+
+    if is_denied_path(&canonical) {
+        return InlineMediaResult::unavailable(
+            kind,
+            file_name,
+            true,
+            "Access to this path is restricted.",
+        );
+    }
+
+    let file = match File::open(&canonical) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return InlineMediaResult::unavailable(kind, file_name, true, "File not found.");
+        }
+        Err(_) => {
+            return InlineMediaResult::unavailable(
+                kind,
+                file_name,
+                true,
+                "File could not be read.",
+            );
+        }
+    };
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(_) => {
+            return InlineMediaResult::unavailable(
+                kind,
+                file_name,
+                true,
+                "File could not be read.",
+            );
+        }
+    };
+    if !meta.is_file() {
+        return InlineMediaResult::unavailable(kind, file_name, true, "Path is not a file.");
+    }
+    let size = meta.len();
+    let openable = is_safe_openable_path(&canonical);
+
+    // Non-media files only return metadata (never read bytes into the webview).
+    if kind == MediaKind::File {
+        return InlineMediaResult {
+            status: "ok".to_string(),
+            kind: kind.as_str().to_string(),
+            name: file_name,
+            mime: None,
+            size: Some(size),
+            width: None,
+            height: None,
+            data_url: None,
+            local: true,
+            openable,
+            reason: None,
+        };
+    }
+
+    if size as usize > MAX_MEDIA_BYTES {
+        return InlineMediaResult::unavailable(
+            kind,
+            file_name,
+            true,
+            format!(
+                "File is larger than the {} MB inline limit.",
+                MAX_MEDIA_BYTES / (1024 * 1024)
+            ),
+        );
+    }
+
+    // Bounded read from the already-opened handle so a growing file cannot exceed MAX_MEDIA_BYTES.
+    let mut raw = Vec::with_capacity((size as usize).min(MAX_MEDIA_BYTES));
+    if file
+        .take((MAX_MEDIA_BYTES + 1) as u64)
+        .read_to_end(&mut raw)
+        .is_err()
+    {
+        return InlineMediaResult::unavailable(kind, file_name, true, "File could not be read.");
+    }
+    if raw.len() > MAX_MEDIA_BYTES {
+        return InlineMediaResult::unavailable(
+            kind,
+            file_name,
+            true,
+            format!(
+                "File is larger than the {} MB inline limit.",
+                MAX_MEDIA_BYTES / (1024 * 1024)
+            ),
+        );
+    }
+
+    let mime = mime_opt.unwrap_or("application/octet-stream");
+    if kind == MediaKind::Image {
+        return match prepare_image_payload(&raw, mime, mode) {
+            Ok((data_url, width, height, out_mime)) => InlineMediaResult {
+                status: "ok".to_string(),
+                kind: kind.as_str().to_string(),
+                name: file_name,
+                mime: Some(out_mime),
+                size: Some(raw.len() as u64),
+                width,
+                height,
+                data_url: Some(data_url),
+                local: true,
+                openable,
+                reason: None,
+            },
+            Err(reason) => InlineMediaResult::unavailable(kind, file_name, true, reason),
+        };
+    }
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&raw);
+    InlineMediaResult {
+        status: "ok".to_string(),
+        kind: kind.as_str().to_string(),
+        name: file_name,
+        mime: Some(mime.to_string()),
+        size: Some(raw.len() as u64),
+        width: None,
+        height: None,
+        data_url: Some(format!("data:{mime};base64,{encoded}")),
+        local: true,
+        openable,
+        reason: None,
+    }
+}
+
+fn classify_remote_error(status: u16, body: &Value, fallback_bridge_msg: &str) -> String {
+    let from_bridge =
+        body.pointer("/error/type").and_then(Value::as_str) == Some("iris_bridge_error");
+    match status {
+        404 | 405 | 501 if !from_bridge => fallback_bridge_msg.to_string(),
+        404 => "File not found on host.".to_string(),
+        403 => "Access to this path is restricted.".to_string(),
+        413 => format!(
+            "File is larger than the {} MB inline limit.",
+            MAX_MEDIA_BYTES / (1024 * 1024)
+        ),
+        401 => "Host rejected the access token.".to_string(),
+        _ => body
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .map(|m| m.chars().take(200).collect())
+            .unwrap_or_else(|| format!("Host answered with HTTP {status}.")),
+    }
+}
+
+/// Resolve a media file for an agent (local disk for loopback hosts, bridge plugin for remote hosts).
+pub async fn resolve_media(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    raw_path: &str,
+    mode: MediaMode,
+) -> Result<InlineMediaResult, String> {
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if is_local_base_url(&host.base_url) {
+        let owned = raw_path.to_string();
+        return tokio::task::spawn_blocking(move || resolve_local_media(&owned, mode))
+            .await
+            .map_err(|e| e.to_string());
+    }
+
+    let cleaned = strip_file_scheme(raw_path);
+    let name = filename_of(&cleaned);
+    let (kind, mime_opt) = classify_extension(Path::new(&cleaned));
+    if cleaned.is_empty() || cleaned.len() > MAX_PATH_CHARS || cleaned.contains('\0') {
+        return Ok(InlineMediaResult::unavailable(kind, name, false, "Invalid file path."));
+    }
+
+    // Remote general files validate existence & size through the bridge metadata endpoint.
+    if kind == MediaKind::File {
+        return match gateway
+            .agent_call_raw(
+                cfg,
+                agent_id,
+                Method::GET,
+                MEDIA_ROUTE,
+                &[("path", cleaned.as_str()), ("meta", "1")],
+            )
+            .await
+        {
+            Ok((status, body)) if (200..300).contains(&status) => {
+                let remote_name = body
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .unwrap_or(name);
+                let remote_size = body.get("size").and_then(Value::as_u64);
+                Ok(InlineMediaResult {
+                    status: "ok".to_string(),
+                    kind: MediaKind::File.as_str().to_string(),
+                    name: remote_name,
+                    mime: None,
+                    size: remote_size,
+                    width: None,
+                    height: None,
+                    data_url: None,
+                    local: false,
+                    openable: false,
+                    reason: None,
+                })
+            }
+            Ok((status, body)) => Ok(InlineMediaResult::unavailable(
+                kind,
+                name,
+                false,
+                classify_remote_error(
+                    status,
+                    &body,
+                    "Remote host needs the Iris bridge plugin to verify files.",
+                ),
+            )),
+            Err(_) => Ok(InlineMediaResult::unavailable(
+                kind,
+                name,
+                false,
+                "Could not reach the remote host.",
+            )),
+        };
+    }
+
+    let fetched = gateway
+        .agent_get_bytes(cfg, agent_id, MEDIA_ROUTE, &[("path", cleaned.as_str())], MAX_MEDIA_BYTES)
+        .await;
+    let (status, content_type, body) = match fetched {
+        Ok(tuple) => tuple,
+        Err(GatewayError::Api { status: 413, .. }) => {
+            return Ok(InlineMediaResult::unavailable(
+                kind,
+                name,
+                false,
+                format!(
+                    "File is larger than the {} MB inline limit.",
+                    MAX_MEDIA_BYTES / (1024 * 1024)
+                ),
+            ));
+        }
+        Err(_) => {
+            return Ok(InlineMediaResult::unavailable(
+                kind,
+                name,
+                false,
+                "Could not reach the remote host.",
+            ));
+        }
+    };
+
+    if !(200..300).contains(&status) {
+        let json_body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let reason = classify_remote_error(
+            status,
+            &json_body,
+            "Remote host needs the Iris bridge plugin to display media inline.",
+        );
+        return Ok(InlineMediaResult::unavailable(kind, name, false, reason));
+    }
+
+    let size = body.len() as u64;
+    let mime = content_type
+        .as_deref()
+        .filter(|ct| ct.contains('/'))
+        .or(mime_opt)
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    // Trust the bridge's canonical Content-Type over the requested filename extension.
+    let effective_kind = if mime.starts_with("image/") {
+        MediaKind::Image
+    } else if mime.starts_with("audio/") {
+        MediaKind::Audio
+    } else if mime.starts_with("video/") {
+        MediaKind::Video
+    } else {
+        kind
+    };
+
+    if effective_kind == MediaKind::Image {
+        let mime_clone = mime.clone();
+        let processed =
+            tokio::task::spawn_blocking(move || prepare_image_payload(&body, &mime_clone, mode))
+                .await
+                .map_err(|e| e.to_string())?;
+        return match processed {
+            Ok((data_url, width, height, out_mime)) => Ok(InlineMediaResult {
+                status: "ok".to_string(),
+                kind: effective_kind.as_str().to_string(),
+                name,
+                mime: Some(out_mime),
+                size: Some(size),
+                width,
+                height,
+                data_url: Some(data_url),
+                local: false,
+                openable: false,
+                reason: None,
+            }),
+            Err(reason) => Ok(InlineMediaResult::unavailable(effective_kind, name, false, reason)),
+        };
+    }
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&body);
+    Ok(InlineMediaResult {
+        status: "ok".to_string(),
+        kind: effective_kind.as_str().to_string(),
+        name,
+        mime: Some(mime.clone()),
+        size: Some(size),
+        width: None,
+        height: None,
+        data_url: Some(format!("data:{mime};base64,{encoded}")),
+        local: false,
+        openable: false,
+        reason: None,
+    })
+}
+
+/// Open a local file with the OS default application (local hosts + safe allowlisted extensions only).
+pub fn open_local_file(cfg: &IrisConfig, agent_id: &str, raw_path: &str) -> Result<(), String> {
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if !is_local_base_url(&host.base_url) {
+        return Err("Only files on this computer can be opened directly.".to_string());
+    }
+    let expanded = expand_local_path(raw_path).ok_or_else(|| "Invalid file path.".to_string())?;
+    let canonical = fs::canonicalize(&expanded).map_err(|_| "File not found.".to_string())?;
+    if is_denied_path(&canonical) {
+        return Err("Access to this path is restricted.".to_string());
+    }
+    if !canonical.is_file() {
+        return Err("Path is not a file.".to_string());
+    }
+    if !is_safe_openable_path(&canonical) {
+        return Err("This file type cannot be opened directly from chat.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let path_str = canonical.to_string_lossy();
+        let clean = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
+        Command::new("explorer")
+            .arg(clean)
+            .spawn()
+            .map_err(|e| format!("Could not open file: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&canonical)
+            .spawn()
+            .map_err(|e| format!("Could not open file: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&canonical)
+            .spawn()
+            .map_err(|e| format!("Could not open file: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AgentConfig, HostConfig};
+    use image::{DynamicImage, Rgba, RgbaImage};
+    use tempfile::tempdir;
+
+    fn sample_png(width: u32, height: u32, alpha: u8) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(width, height, Rgba([40, 120, 210, alpha]));
+        let mut out = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    fn decode_data_url_dimensions(data_url: &str) -> (u32, u32) {
+        let (_, b64) = data_url.split_once(";base64,").expect("base64 data url");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .expect("decode base64");
+        let img = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .unwrap()
+            .decode()
+            .unwrap();
+        (img.width(), img.height())
+    }
+
+    #[test]
+    fn classifies_media_extensions() {
+        assert_eq!(
+            classify_extension(Path::new("/tmp/shot.PNG")),
+            (MediaKind::Image, Some("image/png"))
+        );
+        assert_eq!(
+            classify_extension(Path::new("C:\\media\\clip.mp3")),
+            (MediaKind::Audio, Some("audio/mpeg"))
+        );
+        assert_eq!(
+            classify_extension(Path::new("/tmp/demo.mp4")),
+            (MediaKind::Video, Some("video/mp4"))
+        );
+        assert_eq!(
+            classify_extension(Path::new("/tmp/report.pdf")),
+            (MediaKind::File, None)
+        );
+    }
+
+    #[test]
+    fn strips_file_urls_and_rejects_unc_network_paths() {
+        assert_eq!(
+            strip_file_scheme("file:///C:/demo/my%20pic.png"),
+            "C:/demo/my pic.png"
+        );
+        assert_eq!(
+            strip_file_scheme("file:///home/demo/pic.jpg"),
+            "/home/demo/pic.jpg"
+        );
+        assert_eq!(strip_file_scheme("file://fileserver/share/plot.png"), "");
+        assert!(expand_local_path(r"\\fileserver\share\plot.png").is_none());
+        assert!(expand_local_path("//fileserver/share/plot.png").is_none());
+    }
+
+    #[test]
+    fn inline_mode_resizes_large_images_while_full_mode_preserves_full_resolution() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("wide.png");
+        fs::write(&path, sample_png(2000, 1000, 255)).unwrap();
+
+        let inline = resolve_local_media(path.to_str().unwrap(), MediaMode::Inline);
+        assert_eq!(inline.status, "ok");
+        assert_eq!(inline.width, Some(2000));
+        assert_eq!(inline.height, Some(1000));
+        assert_eq!(
+            decode_data_url_dimensions(inline.data_url.as_deref().unwrap()),
+            (1280, 640)
+        );
+
+        let full = resolve_local_media(path.to_str().unwrap(), MediaMode::Full);
+        assert_eq!(full.status, "ok");
+        assert_eq!(
+            decode_data_url_dimensions(full.data_url.as_deref().unwrap()),
+            (2000, 1000)
+        );
+    }
+
+    #[test]
+    fn corrupt_raster_image_is_reported_unavailable() {
+        let dir = tempdir().unwrap();
+        let bad = dir.path().join("broken.png");
+        fs::write(&bad, b"not actually a png").unwrap();
+
+        let res = resolve_local_media(bad.to_str().unwrap(), MediaMode::Inline);
+        assert_eq!(res.status, "unavailable");
+        assert!(res.data_url.is_none());
+    }
+
+    #[test]
+    fn non_media_file_returns_metadata_and_blocks_executables_from_opening() {
+        let dir = tempdir().unwrap();
+        let pdf = dir.path().join("notes.pdf");
+        fs::write(&pdf, b"%PDF-1.4 demo").unwrap();
+        let exe = dir.path().join("runner.exe");
+        fs::write(&exe, b"MZ").unwrap();
+
+        let pdf_res = resolve_local_media(pdf.to_str().unwrap(), MediaMode::Inline);
+        assert_eq!(pdf_res.status, "ok");
+        assert_eq!(pdf_res.kind, "file");
+        assert_eq!(pdf_res.size, Some(13));
+        assert!(pdf_res.data_url.is_none());
+        assert!(pdf_res.openable);
+
+        let exe_res = resolve_local_media(exe.to_str().unwrap(), MediaMode::Inline);
+        assert_eq!(exe_res.status, "ok");
+        assert_eq!(exe_res.kind, "file");
+        assert!(!exe_res.openable);
+
+        let mut cfg = IrisConfig::default();
+        cfg.hosts = vec![HostConfig {
+            id: "local".to_string(),
+            name: "Local".to_string(),
+            base_url: "http://127.0.0.1:8642".to_string(),
+            secret_ref: "iris:host:local".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+        }];
+        cfg.agents = vec![AgentConfig {
+            id: "agent-alpha".to_string(),
+            host_id: "local".to_string(),
+            profile: None,
+            name: "Alpha".to_string(),
+            color: "#6366f1".to_string(),
+            default_project: None,
+        }];
+        let err = open_local_file(&cfg, "agent-alpha", exe.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("cannot be opened"));
+    }
+
+    #[test]
+    fn rejects_missing_env_and_denied_local_paths() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("nope.png");
+        assert_eq!(
+            resolve_local_media(missing.to_str().unwrap(), MediaMode::Inline).status,
+            "unavailable"
+        );
+
+        let env_file = dir.path().join(".env");
+        fs::write(&env_file, b"SECRET=1").unwrap();
+        let env_res = resolve_local_media(env_file.to_str().unwrap(), MediaMode::Inline);
+        assert_eq!(env_res.status, "unavailable");
+        assert_eq!(
+            env_res.reason.as_deref(),
+            Some("Access to this path is restricted.")
+        );
+
+        let ssh = dir.path().join(".ssh");
+        fs::create_dir(&ssh).unwrap();
+        let sneaky = ssh.join("key.png");
+        fs::write(&sneaky, sample_png(10, 10, 255)).unwrap();
+        let denied = resolve_local_media(sneaky.to_str().unwrap(), MediaMode::Inline);
+        assert_eq!(denied.status, "unavailable");
+        assert_eq!(
+            denied.reason.as_deref(),
+            Some("Access to this path is restricted.")
+        );
+    }
+}
