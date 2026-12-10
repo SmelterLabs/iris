@@ -65,6 +65,11 @@ pub struct ProjectConfig {
     pub id: String,
     pub name: String,
     pub path: String,
+    /// `agents[].id` of the agent a new session in this project starts on. Unset means Iris
+    /// works it out (the agent whose default project this is, then the agent last used here).
+    /// Always written, as `null` when unset, so clearing it is not undone by `save_config`.
+    #[serde(default)]
+    pub default_agent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -722,6 +727,34 @@ mod tests {
         assert_eq!(defaults.agent_id.as_deref(), Some("agent-alpha"));
         assert_eq!(defaults.host_id, None);
         assert_eq!(defaults.model, None);
+    }
+
+    #[test]
+    fn a_project_default_agent_round_trips_and_can_be_cleared() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.projects.push(ProjectConfig {
+            id: "demo-app".to_string(),
+            name: "Demo App".to_string(),
+            path: "/workspace/demo-app".to_string(),
+            default_agent_id: Some("agent-alpha".to_string()),
+        });
+        save_config(&path, &cfg).expect("save config");
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.projects[0].default_agent_id.as_deref(), Some("agent-alpha"));
+
+        // Clearing it must survive the merge that keeps unknown fields of the file on disk.
+        cfg.projects[0].default_agent_id = None;
+        save_config(&path, &cfg).expect("save config");
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.projects[0].default_agent_id, None);
+
+        // A project written before the field existed loads without it.
+        let old: ProjectConfig =
+            serde_json::from_str(r#"{"id":"docs-site","name":"Docs Site","path":"/workspace/docs-site"}"#)
+                .expect("parse old project");
+        assert_eq!(old.default_agent_id, None);
     }
 
     #[test]

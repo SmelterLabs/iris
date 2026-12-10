@@ -359,7 +359,11 @@ describe('project form', () => {
     expect(toProjectInput({ name: ' Typed ', path: ' /workspace/x ' })).toEqual({
       name: 'Typed',
       path: '/workspace/x',
+      defaultAgentId: null,
     });
+    expect(
+      toProjectInput({ name: 'Typed', path: '/workspace/x', defaultAgentId: ' agent-alpha ' }).defaultAgentId,
+    ).toBe('agent-alpha');
   });
 
   it('reports an empty path and duplicate folders or names', () => {

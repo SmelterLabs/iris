@@ -18,6 +18,7 @@
   import { labelModelIds } from '../modelDisplay';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import { textScaleStyle } from '../textZoom';
+  import type { NewSessionTrigger } from '../quickSession';
   import OfflineBanner from './OfflineBanner.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
   import SidebarSessionRow from './SidebarSessionRow.svelte';
@@ -56,7 +57,8 @@
     onCollapsedGroupsChange: (next: string[]) => void;
     searchInput?: HTMLInputElement | null;
     onSelectSession: (session: SessionSummary) => void;
-    onNewSession: (preset?: { agentId?: string; projectPath?: string }) => void;
+    /** Start a new session for what the action was taken on (`quickSession.ts`). */
+    onNewSession: (trigger?: NewSessionTrigger) => void;
     /** Open the "New project" dialog. */
     onAddProject: () => void;
     /** Show this project group: uncollapsed, in view and marked. `seq` changes per request. */
@@ -549,6 +551,8 @@
 
   function quickNewForGroup(group: { key: string; label: string; sessions: SessionSummary[] }) {
     const sample = group.sessions[0];
+    // The agent filter is passed as a preference only: it never decides the agent of a project.
+    const preferredAgentId = agentFilter ?? undefined;
     if (groupBy === 'agent' && sample) {
       onNewSession({ agentId: sample.agentId });
     } else if (groupBy === 'project') {
@@ -559,9 +563,14 @@
         projects,
         agents,
       );
-      onNewSession({ projectPath: path, agentId: agentFilter ?? undefined });
+      // Sessions without a project: the new one must not borrow the project of the session in view.
+      onNewSession(
+        path
+          ? { preferredAgentId, projectPath: path, projectName: group.label }
+          : { preferredAgentId, noProject: true },
+      );
     } else {
-      onNewSession({ agentId: agentFilter ?? undefined });
+      onNewSession({ preferredAgentId });
     }
   }
 
@@ -674,7 +683,7 @@
       if (groupBy === 'project') {
         onAddProject();
       } else {
-        onNewSession({ agentId: agentFilter ?? undefined });
+        onNewSession({ preferredAgentId: agentFilter ?? undefined });
       }
     }}
   >
@@ -801,7 +810,7 @@
         class="iris-focus-ring iris-wash-hover grid size-5 shrink-0 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100"
         aria-label="New session"
         title="New session"
-        onclick={() => onNewSession({ agentId: agentFilter ?? undefined })}
+        onclick={() => onNewSession({ preferredAgentId: agentFilter ?? undefined })}
       >
         <SidebarIcon name="plus" size={12} />
       </button>
@@ -876,7 +885,7 @@
       <button
         type="button"
         class="iris-btn-primary shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs"
-        onclick={() => onNewSession({ agentId: agentFilter ?? undefined })}
+        onclick={() => onNewSession({ preferredAgentId: agentFilter ?? undefined })}
         title="New session (Ctrl+N)"
       >
         + New

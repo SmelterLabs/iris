@@ -81,6 +81,7 @@
     buildPendingSummary,
     cleanupEmptySessions,
     hasComposerContent,
+    isEmptyPendingSession,
     leaveSession,
     newPendingSessionId,
     parseLocalSessionState,
@@ -102,8 +103,12 @@
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
     parseNewSessionDefaults,
-    resolveNewSessionPrefill,
   } from './lib/sessionDefaults';
+  import {
+    planNewSession,
+    sessionProjectPath,
+    type NewSessionTrigger,
+  } from './lib/quickSession';
   import {
     recentSessionFolders,
     startPendingSession,
@@ -2171,32 +2176,49 @@
   }
 
   /**
-   * Open a blank new session, with the cursor in its composer. It starts with what
-   * `resolveNewSessionPrefill` decides: the context of the click (`preset`: a project or
-   * agent group, an agent filter, `/new` in a chat), then the saved defaults, then the
-   * session in view. Agent, folder and model can be changed beside the composer until the
-   * first message is sent.
+   * Open a blank new session, with the cursor in its composer. `planNewSession` decides what
+   * it starts with: the project the action was taken on (`trigger`), else the project of the
+   * session on screen, else the saved default project; and that project's agent. Agent,
+   * folder and model can be changed beside the composer until the first message is sent.
+   * Asking again while sitting in an untouched new session for the same project goes back
+   * to that one.
    *
    * Nothing is sent to the gateway here: the session is created there when its first message
    * goes out (`sendFirstTurn`), so one that never gets content leaves nothing behind.
    */
-  function startNewSession(
-    preset: { agentId?: string; projectPath?: string; projectInferred?: boolean } | null,
-  ) {
+  function startNewSession(trigger: NewSessionTrigger | null) {
     if (!bootstrap) return;
     const { hosts, agents, projects } = bootstrap.config;
-    const prefill = resolveNewSessionPrefill({
-      preset,
-      defaults: newSessionDefaults,
-      roster: { hosts, agents, projects },
-      inView: selectedSession
+    // Only a session on screen lends its project: one left open behind Crons or Settings does not.
+    const shown = sessionInView ? selectedSession : null;
+    const plan = planNewSession({
+      trigger,
+      inView: shown
         ? {
-            agentId: selectedSession.agentId,
-            projectPath: resolveProjectPathForSession(selectedSession, projects, agents) ?? null,
-            projectInferred: Boolean(selectedSession.projectInferred),
+            agentId: shown.agentId,
+            projectPath: sessionProjectPath(shown, projects, agents),
+            projectName: shown.projectName,
+            projectInferred: Boolean(shown.projectInferred),
+            emptyNew: isEmptyPendingSession(
+              {
+                pending: pendingSessions,
+                drafts: draftsBySession,
+                attachments: attachmentsBySession,
+                sending: sendingPendingKeys,
+              },
+              sessionKey(shown),
+            ),
           }
         : null,
+      defaults: newSessionDefaults,
+      roster: { hosts, agents, projects },
+      sessions,
     });
+    if (plan.kind === 'reuse') {
+      if (shown) composerFocusKey = sessionKey(shown);
+      return;
+    }
+    const prefill = plan.prefill;
     const pending = startPendingSession(prefill, agents, {
       id: newPendingSessionId(),
       createdAt: Math.floor(Date.now() / 1000),
@@ -2838,6 +2860,7 @@
                 bootstrap?.config.projects ?? [],
                 bootstrap?.config.agents ?? [],
               ),
+              projectName: selectedSession.projectName,
               projectInferred: Boolean(selectedSession.projectInferred),
             })}
           onForkSession={() => handleFork(selectedSession)}
