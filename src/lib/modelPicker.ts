@@ -31,6 +31,46 @@ export function providerModels(provider: ModelProviderOption): string[] {
   return [...new Set(pool)];
 }
 
+/**
+ * Unify connected provider model lists across profiles on the same host so a profile
+ * returning a cold static fallback catalog never hides models another profile on the
+ * same gateway already warmed.
+ */
+export function mergeSameHostModelOptions(
+  target: ModelOptionsResponse,
+  peers: ModelOptionsResponse[],
+): ModelOptionsResponse {
+  if (peers.length === 0) return target;
+  const supersetBySlug = new Map<string, string[]>();
+  for (const peer of peers) {
+    for (const p of peer.providers) {
+      if (!isProviderConnected(p)) continue;
+      const existing = supersetBySlug.get(p.slug) ?? [];
+      const seen = new Set(existing);
+      for (const m of providerModels(p)) {
+        if (!seen.has(m)) {
+          seen.add(m);
+          existing.push(m);
+        }
+      }
+      supersetBySlug.set(p.slug, existing);
+    }
+  }
+  let changed = false;
+  const mergedProviders = target.providers.map((p) => {
+    if (!isProviderConnected(p)) return p;
+    const peerModels = supersetBySlug.get(p.slug);
+    if (!peerModels || peerModels.length === 0) return p;
+    const current = providerModels(p);
+    const seen = new Set(current);
+    const additions = peerModels.filter((m) => !seen.has(m));
+    if (additions.length === 0) return p;
+    changed = true;
+    return { ...p, models: [...current, ...additions] };
+  });
+  return changed ? { ...target, providers: mergedProviders } : target;
+}
+
 export function isProviderConnected(provider: ModelProviderOption): boolean {
   return provider.authenticated === true || provider.isUserDefined;
 }

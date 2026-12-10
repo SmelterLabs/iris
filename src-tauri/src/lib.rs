@@ -1,3 +1,4 @@
+pub mod account_pool;
 pub mod agent_models;
 pub mod attachment_commands;
 pub mod attachment_host;
@@ -946,6 +947,9 @@ pub fn run() {
             dismiss_deploy_error,
             check_app_updates,
             apply_app_update,
+            account_pool::get_account_pool,
+            account_pool::set_account_pool_priority,
+            account_pool::reset_account_pool_cooldowns,
             session_seen::get_session_seen,
             session_seen::save_session_seen,
             provider_auth::get_provider_auth,

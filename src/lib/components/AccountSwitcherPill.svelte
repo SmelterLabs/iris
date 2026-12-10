@@ -1,124 +1,239 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { accountLabel, hasSwitcherWarnings } from '../accountSwitcher';
-  import { accountSwitcher as sw } from '../accountSwitcherStore.svelte';
-  import AccountSwitchPanel from './AccountSwitchPanel.svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import {
+    getAccountPool,
+    resetAccountPoolCooldowns,
+    setAccountPoolPriority,
+  } from '../ipc';
+  import { describeProvider } from '../modelDisplay';
+  import type { AccountPoolSnapshot, ProviderAccountPool } from '../types';
+  import LabIcon from './LabIcon.svelte';
 
-  /**
-   * Header quick switcher. State lives in the shared account-switcher store, which the
-   * Accounts settings section also uses, so both always agree.
-   */
   interface Props {
-    onReconnected: () => Promise<void>;
+    agentId?: string | null;
+    onReconnected?: () => void;
   }
 
-  let { onReconnected }: Props = $props();
+  let { agentId = null, onReconnected }: Props = $props();
 
   let open = $state(false);
+  let loading = $state(false);
+  let switchingId = $state<string | null>(null);
+  let resettingProvider = $state<string | null>(null);
+  let snapshot = $state<AccountPoolSnapshot | null>(null);
+  let error = $state<string | null>(null);
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let rootEl = $state<HTMLDivElement | null>(null);
 
-  const configured = $derived(sw.status?.configured === true);
-  const codexLabel = $derived(
-    sw.status?.configured ? accountLabel(sw.status.codex.accounts, sw.status.codex.selected) : null,
+  const multiAccountProviders = $derived(
+    (snapshot?.providers ?? []).filter((p) => p.accounts.length > 1),
   );
-  const claudeLabel = $derived(
-    sw.status?.configured
-      ? accountLabel(sw.status.claude.accounts, sw.status.claude.selected)
-      : null,
-  );
-  const hasWarnings = $derived(hasSwitcherWarnings(sw.status));
 
-  /**
-   * Move the dialog to the document body. The header it is declared in has a backdrop filter,
-   * which would otherwise confine a fixed-position dialog to the header's own layer and let
-   * the workspace paint over it.
-   */
-  function portal(node: HTMLElement) {
-    document.body.appendChild(node);
-    return {
-      destroy() {
-        node.remove();
-      },
+  const pillSummary = $derived.by(() => {
+    if (multiAccountProviders.length === 0) return null;
+    const primary = multiAccountProviders[0];
+    const active = primary.accounts.find((a) => a.active) ?? primary.accounts[0];
+    return active?.label ?? null;
+  });
+
+  async function refresh(silent = false) {
+    if (!silent) loading = true;
+    error = null;
+    try {
+      snapshot = await getAccountPool(agentId);
+    } catch (err) {
+      if (!silent) {
+        error = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      loading = false;
+    }
+  }
+
+  function applyUpdatedProvider(updated: ProviderAccountPool) {
+    if (!snapshot) return;
+    snapshot = {
+      ...snapshot,
+      providers: snapshot.providers.map((p) =>
+        p.provider === updated.provider ? updated : p,
+      ),
     };
   }
 
-  function openDialog() {
-    open = true;
-    void sw.refresh();
+  async function handleSelectAccount(provider: string, credentialId: string) {
+    if (switchingId) return;
+    switchingId = `${provider}:${credentialId}`;
+    error = null;
+    try {
+      const updated = await setAccountPoolPriority(provider, credentialId, snapshot?.agentId ?? agentId);
+      applyUpdatedProvider(updated);
+      onReconnected?.();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      switchingId = null;
+    }
   }
 
+  async function handleResetCooldowns(provider: string) {
+    if (resettingProvider) return;
+    resettingProvider = provider;
+    error = null;
+    try {
+      const updated = await resetAccountPoolCooldowns(provider, snapshot?.agentId ?? agentId);
+      applyUpdatedProvider(updated);
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      resettingProvider = null;
+    }
+  }
+
+  function toggleMenu() {
+    open = !open;
+    if (open) {
+      void refresh(false);
+    }
+  }
+
+  function handleWindowClick(e: MouseEvent) {
+    if (!open || !rootEl) return;
+    if (e.target instanceof Node && !rootEl.contains(e.target)) {
+      open = false;
+    }
+  }
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (open && e.key === 'Escape') {
+      open = false;
+    }
+  }
+
+  $effect(() => {
+    void agentId;
+    void refresh(true);
+  });
+
   onMount(() => {
-    void sw.loadStatus();
-    return sw.onReconnected(() => onReconnected());
+    pollTimer = setInterval(() => void refresh(true), 60_000);
+  });
+
+  onDestroy(() => {
+    if (pollTimer) clearInterval(pollTimer);
   });
 </script>
 
-<button
-  type="button"
-  class="ml-1 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] {hasWarnings || sw.busy
-    ? 'iris-tint-warn transition hover:opacity-90'
-    : configured
-      ? 'iris-pill'
-      : 'iris-pill iris-dim'}"
-  onclick={openDialog}
-  title={configured
-    ? `Active accounts (${sw.status?.scope ?? ''}) — click to preflight or switch`
-    : 'Account switcher is off. Set it up in Settings, under Accounts.'}
->
-  {#if sw.busy || sw.status?.inProgress}
-    <span class="iris-dot-warn-glow h-1.5 w-1.5 animate-pulse rounded-full"></span>
-    <span>Switching…</span>
-  {:else if configured}
-    <span class="h-1.5 w-1.5 rounded-full {hasWarnings ? 'iris-dot-warn' : 'iris-dot-accent'}"></span>
-    <span>
-      Claude: <strong class="font-medium iris-ink">{claudeLabel}</strong>
-      · Codex: <strong class="font-medium iris-ink">{codexLabel}</strong>
-    </span>
-  {:else}
-    <span>Accounts</span>
-  {/if}
-</button>
+<svelte:window onclick={handleWindowClick} onkeydown={handleKeydown} />
 
-{#if open}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    use:portal
-    class="iris-modal-backdrop fixed inset-0 z-50 flex items-start justify-center pt-16"
-    onclick={() => (open = false)}
-  >
-    <div class="iris-float w-full max-w-md p-5" onclick={(e) => e.stopPropagation()}>
-      <div class="mb-4 flex items-center justify-between">
-        <div>
-          <h2 class="text-sm font-semibold iris-ink">Account Switcher</h2>
-          <p class="text-[11px] iris-dim">
-            {sw.status?.scope || 'Local Hermes gateway accounts'}
-          </p>
+{#if multiAccountProviders.length > 0 || open}
+  <div class="relative" bind:this={rootEl}>
+    <button
+      type="button"
+      class="iris-pill inline-flex h-6 max-w-[210px] items-center gap-1.5 px-2.5 text-[11px]"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      title={pillSummary ? `Active account: ${pillSummary} (click to switch)` : 'Switch accounts'}
+      onclick={toggleMenu}
+    >
+      <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"></span>
+      <span class="truncate">{pillSummary ?? 'Accounts'}</span>
+      <span class="iris-muted text-[9px]">▾</span>
+    </button>
+
+    {#if open}
+      <div
+        class="iris-popover absolute right-0 top-8 z-50 w-80 rounded-xl p-3"
+        role="menu"
+        aria-label="Switch accounts"
+      >
+        <div class="flex items-center justify-between gap-2 pb-2">
+          <div>
+            <div class="text-xs font-semibold iris-ink">Accounts</div>
+            <div class="text-[11px] iris-muted">
+              {snapshot?.hostName ? `${snapshot.hostName} · ` : ''}Click an account to use it first
+            </div>
+          </div>
+          <button
+            type="button"
+            class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
+            disabled={loading}
+            onclick={() => refresh(false)}
+          >
+            {loading ? '…' : 'Refresh'}
+          </button>
         </div>
-        <button
-          type="button"
-          class="iris-wash-hover rounded px-1.5 py-0.5 text-sm iris-dim"
-          aria-label="Close"
-          onclick={() => (open = false)}
-        >
-          ×
-        </button>
+
+        {#if error}
+          <p class="iris-tint-err mb-2 rounded-lg px-2.5 py-1.5 text-[11px]" role="alert">{error}</p>
+        {/if}
+
+        {#if snapshot && !snapshot.bridgeAvailable}
+          <p class="iris-card-subtle rounded-lg px-2.5 py-2 text-[11px] iris-muted">
+            Update <code class="font-mono">iris-gateway-bridge</code> on this host to switch Hermes pooled accounts here.
+          </p>
+        {:else if multiAccountProviders.length === 0}
+          <p class="iris-card-subtle rounded-lg px-2.5 py-2 text-[11px] iris-muted">
+            No providers with multiple accounts on this host. Add accounts with <code class="font-mono">hermes auth add</code>.
+          </p>
+        {:else}
+          <div class="space-y-3">
+            {#each multiAccountProviders as group (group.provider)}
+              {@const lab = describeProvider(group.provider).icon}
+              {@const hasIssues = group.accounts.some((a) => a.status !== 'ready')}
+              <div class="space-y-1">
+                <div class="flex items-center justify-between gap-2 px-1">
+                  <div class="flex items-center gap-1.5 text-[11px] font-medium iris-muted">
+                    {#if lab}
+                      <LabIcon icon={lab} />
+                    {/if}
+                    <span>{group.name}</span>
+                  </div>
+                  {#if hasIssues}
+                    <button
+                      type="button"
+                      class="text-[10px] iris-muted underline-offset-2 hover:underline disabled:opacity-50"
+                      disabled={resettingProvider === group.provider}
+                      onclick={() => handleResetCooldowns(group.provider)}
+                    >
+                      {resettingProvider === group.provider ? 'Resetting…' : 'Reset cooldowns'}
+                    </button>
+                  {/if}
+                </div>
+
+                <div class="space-y-1">
+                  {#each group.accounts as account (account.id)}
+                    {@const busy = switchingId === `${group.provider}:${account.id}`}
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={account.active}
+                      class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors {account.active
+                        ? 'iris-tint-accent font-medium iris-ink'
+                        : 'iris-menu-item iris-text'}"
+                      disabled={Boolean(switchingId)}
+                      onclick={() => handleSelectAccount(group.provider, account.id)}
+                    >
+                      <span class="min-w-0 flex-1 truncate">{account.label}</span>
+                      <span class="flex shrink-0 items-center gap-1.5 text-[10px]">
+                        {#if account.status !== 'ready'}
+                          <span class="iris-tint-warn rounded px-1.5 py-0.5">
+                            {account.statusDetail ?? account.status}
+                          </span>
+                        {/if}
+                        {#if busy}
+                          <span class="iris-muted">Switching…</span>
+                        {:else if account.active}
+                          <span class="rounded bg-emerald-500/20 px-1.5 py-0.5 text-emerald-300">Active</span>
+                        {/if}
+                      </span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
       </div>
-
-      {#if !configured}
-        <div class="iris-card-subtle space-y-2 p-3 text-xs iris-muted">
-          <p class="font-medium iris-ink">Account switcher is off</p>
-          <p class="leading-relaxed">
-            Open <span class="iris-ink">Settings</span> and choose
-            <span class="iris-ink">Accounts</span> to point Iris at your account switcher and
-            turn it on.
-          </p>
-          {#if sw.error}
-            <p class="iris-tint-err rounded-lg px-3 py-2 text-[11px]" role="alert">{sw.error}</p>
-          {/if}
-        </div>
-      {:else}
-        <AccountSwitchPanel idPrefix="pill-switch" />
-      {/if}
-    </div>
+    {/if}
   </div>
 {/if}

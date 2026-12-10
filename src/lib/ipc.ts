@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  AccountPoolSnapshot,
   AccountSwitcherConfig,
   AgentSettings,
   AllJobsResponse,
@@ -21,6 +22,7 @@ import type {
   NewSessionDefaults,
   PatchSessionRequest,
   ProjectConfig,
+  ProviderAccountPool,
   ProviderAuthSnapshot,
   RespondPendingApprovalRequest,
   RunStreamPayload,
@@ -586,4 +588,40 @@ export async function applyAppUpdate(channel?: UpdateChannel): Promise<UpdateApp
     throw new Error('Applying updates requires the native Iris desktop app.');
   }
   return invoke<UpdateApplyResult>('apply_app_update', { channel: channel ?? null });
+}
+
+// --- Stock Hermes account pool (iris-gateway-bridge) ---
+
+export async function getAccountPool(agentId?: string | null): Promise<AccountPoolSnapshot> {
+  if (!isTauriRuntime()) {
+    return {
+      bridgeAvailable: false,
+      agentId: agentId ?? 'local-root',
+      hostName: 'Local',
+      providers: [],
+    };
+  }
+  return invoke<AccountPoolSnapshot>('get_account_pool', { agentId: agentId ?? null });
+}
+
+export async function setAccountPoolPriority(
+  provider: string,
+  credentialId: string,
+  agentId?: string | null,
+): Promise<ProviderAccountPool> {
+  return invoke<ProviderAccountPool>('set_account_pool_priority', {
+    agentId: agentId ?? null,
+    provider,
+    credentialId,
+  });
+}
+
+export async function resetAccountPoolCooldowns(
+  provider: string,
+  agentId?: string | null,
+): Promise<ProviderAccountPool> {
+  return invoke<ProviderAccountPool>('reset_account_pool_cooldowns', {
+    agentId: agentId ?? null,
+    provider,
+  });
 }
