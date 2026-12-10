@@ -232,6 +232,15 @@ Each bubble is only as wide as its content, so a short message is a small bubble
 
 Mid-turn steering messages appear as your own bubbles, labelled **You · steer**, at the point in the turn where you sent them.
 
+### Inline media in replies
+
+When an agent includes media in a reply — using Hermes `MEDIA:<path>` tags, Markdown images pointing to local/host paths or `https://` URLs, or structured image parts — Iris renders it directly inside the message:
+
+- **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.avif`, `.svg`, `.ico`) display inline right where they appear in the reply. Large raster images are scaled cleanly for fast, low-memory display; click any image to open the full-resolution preview dialog (with dimensions, file size, and path).
+- **Audio** (`.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.flac`) and **video** (`.mp4`, `.mov`, `.webm`, `.mkv`, `.m4v`, `.ogv`) render with native inline playback controls.
+- **Other files** (e.g. `.pdf`, `.docx`, `.xlsx`, `.csv`) appear as compact file pills showing the filename and size; clicking a file on a local host opens it with your default application.
+- **Local and remote hosts:** For agents on this computer, Iris reads validated media files directly from disk. For agents on another computer, Iris fetches media through the optional `iris-gateway-bridge` plugin (`GET /api/iris/media`); if a remote host does not have the plugin installed, or a file has moved or been removed, Iris shows a clear unavailable badge instead of a broken image.
+
 ### Controls
 
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.

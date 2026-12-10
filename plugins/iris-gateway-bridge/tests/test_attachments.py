@@ -130,6 +130,7 @@ def test_capabilities_describe_what_the_gateway_offers(uploads, monkeypatch):
         "uploads": {"enabled": True, "max_bytes": 256 * 1024 * 1024},
         "files": True,
         "vision": False,
+        "media": True,
         "separator": os.sep,
     }
 
@@ -604,6 +605,7 @@ def _requests(project, uploads_path):
         at.handle_delete_upload: lambda: FakeRequest(path=uploads_path),
         at.handle_search_files: lambda: FakeRequest(root=str(project)),
         at.handle_vision: lambda: FakeRequest(provider="provider-alpha", model="alpha-large"),
+        at.handle_media: lambda: FakeRequest(path=str(project / "preview.png")),
     }
 
 
@@ -636,6 +638,7 @@ EXPECTED_ROUTES = [
     ("DELETE", "/api/iris/attachments/uploads"),
     ("GET", "/api/iris/fs/files"),
     ("GET", "/api/iris/models/vision"),
+    ("GET", "/api/iris/media"),
 ]
 
 
@@ -687,3 +690,61 @@ def test_install_routes_skips_when_the_adapter_layout_changed():
 
     assert at.install_routes(NoTable) is False
     assert at.install_routes(None) is False
+
+
+def test_media_serves_valid_image_with_headers(tmp_path):
+    img = tmp_path / "preview.png"
+    payload = b"\x89PNG\r\n\x1a\nfake-png-bytes"
+    img.write_bytes(payload)
+
+    resp = _call(at.handle_media, FakeRequest(path=str(img)))
+    assert resp.status == 200
+    assert resp.body == payload
+    assert resp.content_type == "image/png"
+    assert resp.headers["X-Iris-Media-Name"] == "preview.png"
+    assert resp.headers["X-Iris-Media-Size"] == str(len(payload))
+
+
+def test_media_requires_auth(tmp_path):
+    img = tmp_path / "preview.png"
+    img.write_bytes(b"png")
+
+    resp = _call(at.handle_media, FakeRequest(path=str(img)), adapter=ClosedAdapter())
+    assert resp.status == 401
+
+
+def test_media_rejects_non_media_extensions_and_denied_dirs(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("SECRET=1", encoding="utf-8")
+    resp = _call(at.handle_media, FakeRequest(path=str(env_file)))
+    assert resp.status == 415
+    assert _body(resp)["error"]["code"] == "unsupported_media_type"
+
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir()
+    sneaky = ssh_dir / "diagram.png"
+    sneaky.write_bytes(b"png")
+    resp_denied = _call(at.handle_media, FakeRequest(path=str(sneaky)))
+    assert resp_denied.status == 403
+    assert _body(resp_denied)["error"]["code"] == "path_denied"
+
+
+def test_media_returns_404_for_missing_file_and_400_for_relative(tmp_path):
+    missing = tmp_path / "missing.jpg"
+    resp = _call(at.handle_media, FakeRequest(path=str(missing)))
+    assert resp.status == 404
+    assert _body(resp)["error"]["code"] == "not_found"
+
+    resp_rel = _call(at.handle_media, FakeRequest(path="relative/image.png"))
+    assert resp_rel.status == 400
+    assert _body(resp_rel)["error"]["code"] == "path_not_absolute"
+
+
+def test_media_enforces_size_limit(tmp_path, monkeypatch):
+    big = tmp_path / "huge.jpg"
+    big.write_bytes(b"x" * 64)
+    monkeypatch.setattr(at, "MAX_MEDIA_BYTES", 32)
+    with pytest.raises(at.AttachmentError) as exc:
+        at.read_media_file(str(big), max_bytes=32)
+    assert exc.value.status == 413
+    assert exc.value.code == "too_large"

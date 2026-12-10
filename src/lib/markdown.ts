@@ -14,7 +14,14 @@ import sql from 'highlight.js/lib/languages/sql';
 import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
-import { Marked, type Tokens } from 'marked';
+import { Marked, type Token, type Tokens } from 'marked';
+import {
+  isLocalMediaTarget,
+  isRemoteHttpUrl,
+  mediaBasename,
+  parseMediaDirectiveAt,
+  type InlineMediaKind,
+} from './inlineMedia';
 
 hljs.registerLanguage('bash', bash);
 hljs.registerLanguage('sh', bash);
@@ -50,6 +57,27 @@ function escapeHtml(raw: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+interface IrisMediaToken extends Tokens.Generic {
+  type: 'irisMedia';
+  raw: string;
+  path: string;
+  kind: InlineMediaKind;
+}
+
+function renderMediaSlot(path: string, kind: InlineMediaKind, alt = ''): string {
+  const name = mediaBasename(path);
+  const encodedPath = encodeURIComponent(path);
+  const altAttr = alt ? ` data-media-alt="${escapeHtml(alt)}"` : '';
+  return `<span class="iris-media-slot" data-media-kind="${kind}" data-media-path="${encodedPath}" data-media-name="${escapeHtml(name)}"${altAttr}><span class="iris-media-loading">${escapeHtml(alt || name)}</span></span>`;
+}
+
+function renderClickableImage(src: string, alt: string, title?: string | null): string {
+  const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+  const safeAlt = escapeHtml(alt || 'Image');
+  const safeSrc = escapeHtml(src);
+  return `<button type="button" class="iris-media-img-btn" data-media-preview-url="${safeSrc}" data-media-alt="${safeAlt}" aria-label="Preview ${safeAlt}"><img src="${safeSrc}" alt="${safeAlt}" loading="lazy"${titleAttr} /></button>`;
 }
 
 const markedInstance = new Marked({
@@ -94,7 +122,52 @@ const markedInstance = new Marked({
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
       return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${label}</a>`;
     },
+    image(token: Tokens.Image): string {
+      const href = (token.href ?? '').trim();
+      const alt = token.text ?? '';
+      if (isLocalMediaTarget(href)) {
+        return renderMediaSlot(href, 'image', alt);
+      }
+      return renderClickableImage(href, alt, token.title);
+    },
   },
+  extensions: [
+    {
+      name: 'irisMedia',
+      level: 'inline',
+      start(src: string) {
+        const match = /[`"'*_]{0,2}MEDIA:/i.exec(src);
+        return match ? match.index : undefined;
+      },
+      tokenizer(src: string): IrisMediaToken | undefined {
+        const parsed = parseMediaDirectiveAt(src);
+        if (!parsed) return undefined;
+        return {
+          type: 'irisMedia',
+          raw: parsed.raw,
+          path: parsed.path,
+          kind: parsed.kind,
+        };
+      },
+      renderer(token: Token): string {
+        const media = token as IrisMediaToken;
+        if (isRemoteHttpUrl(media.path)) {
+          const name = mediaBasename(media.path);
+          if (media.kind === 'image') {
+            return `<span class="iris-media-block">${renderClickableImage(media.path, name)}</span>`;
+          }
+          if (media.kind === 'audio') {
+            return `<span class="iris-media-block iris-media-audio-card"><span class="iris-media-caption">${escapeHtml(name)}</span><audio controls preload="metadata" src="${escapeHtml(media.path)}"></audio></span>`;
+          }
+          if (media.kind === 'video') {
+            return `<span class="iris-media-block iris-media-video-card"><video controls preload="metadata" src="${escapeHtml(media.path)}"></video><span class="iris-media-caption">${escapeHtml(name)}</span></span>`;
+          }
+          return `<a href="${escapeHtml(media.path)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a>`;
+        }
+        return renderMediaSlot(media.path, media.kind);
+      },
+    },
+  ],
 });
 
 const ALLOWED_URI_REGEXP = /^(?:(?:https?|mailto|file):|data:image\/(?:png|jpeg|jpg|gif|webp);base64,)/i;
@@ -108,7 +181,20 @@ function renderUncached(source: string): string {
     return rawHtml;
   }
   return DOMPurify.sanitize(rawHtml, {
-    ADD_ATTR: ['target', 'rel', 'data-copy-code'],
+    ADD_TAGS: ['audio', 'video'],
+    ADD_ATTR: [
+      'target',
+      'rel',
+      'data-copy-code',
+      'data-media-kind',
+      'data-media-path',
+      'data-media-name',
+      'data-media-alt',
+      'data-media-preview-url',
+      'loading',
+      'controls',
+      'preload',
+    ],
     ALLOWED_URI_REGEXP,
   });
 }

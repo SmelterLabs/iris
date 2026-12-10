@@ -6,6 +6,7 @@ pub mod config;
 pub mod deploy;
 pub mod folders;
 pub mod gateway;
+pub mod inline_media;
 pub mod local_state;
 pub mod project_files;
 pub mod provider_auth;
@@ -425,6 +426,34 @@ async fn set_session_model(
         .set_session_model(&cfg, &agent_id, &session_id, &body)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn resolve_inline_media(
+    state: State<'_, AppState>,
+    agent_id: String,
+    path: String,
+    mode: Option<String>,
+) -> Result<inline_media::InlineMediaResult, String> {
+    let cfg = state.snapshot_config()?;
+    inline_media::resolve_media(
+        &state.gateway,
+        &cfg,
+        &agent_id,
+        &path,
+        inline_media::MediaMode::parse(mode.as_deref()),
+    )
+    .await
+}
+
+#[tauri::command]
+fn open_local_media(
+    state: State<'_, AppState>,
+    agent_id: String,
+    path: String,
+) -> Result<(), String> {
+    let cfg = state.snapshot_config()?;
+    inline_media::open_local_file(&cfg, &agent_id, &path)
 }
 
 #[tauri::command]
@@ -868,6 +897,8 @@ pub fn run() {
             attachment_commands::send_turn,
             attachment_commands::sent_image_thumbnails,
             attachment_commands::sent_image_preview,
+            resolve_inline_media,
+            open_local_media,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Iris application");

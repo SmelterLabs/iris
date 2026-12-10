@@ -55,7 +55,6 @@
   } from '../attachmentsIpc';
   import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
   import { getSessionMessages } from '../ipc';
-  import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import { modelAccessibleName } from '../modelDisplay';
@@ -115,6 +114,7 @@
   import SidebarIcon from './SidebarIcon.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
   import ModelPicker from './ModelPicker.svelte';
+  import ReplyMarkdown from './ReplyMarkdown.svelte';
   import SessionAgentControl from './SessionAgentControl.svelte';
   import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
@@ -1534,19 +1534,36 @@
                     </div>
                   {/if}
                   {#if block.text}
-                    <div class="iris-md">
-                      {@html renderMarkdown(block.text)}
-                    </div>
+                    <ReplyMarkdown
+                      text={block.text}
+                      agentId={session.agentId}
+                      streaming={turn.live && turn.outcome === 'running'}
+                      onPreview={(subject) => {
+                        previewSubject = subject;
+                      }}
+                    />
                   {/if}
                   {#if block.images.length > 0}
                     <div class="mt-2 flex flex-wrap gap-2">
                       {#each block.images as imgUrl}
-                        <img
-                          src={imgUrl}
-                          alt="Assistant attachment"
-                          class="max-h-72 rounded-lg object-contain"
-                          style="border: 1px solid var(--glass-hairline-strong);"
-                        />
+                        <button
+                          type="button"
+                          class="iris-focus-ring rounded-lg"
+                          aria-label="Open picture"
+                          onclick={() =>
+                            (previewSubject = {
+                              title: 'Assistant image',
+                              details: imgUrl.startsWith('data:') ? [] : [imgUrl],
+                              load: async () => ({ kind: 'image', url: imgUrl }),
+                            })}
+                        >
+                          <img
+                            src={imgUrl}
+                            alt="Assistant attachment"
+                            class="max-h-72 rounded-lg object-contain"
+                            style="border: 1px solid var(--glass-hairline-strong);"
+                          />
+                        </button>
                       {/each}
                     </div>
                   {/if}

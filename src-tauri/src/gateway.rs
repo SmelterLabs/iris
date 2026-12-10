@@ -1171,6 +1171,50 @@ impl GatewayClient {
         Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
     }
 
+    /// Download raw bytes from an agent's base URL, enforcing a strict maximum byte cap so a
+    /// large response cannot exhaust memory. Returns `(status, content_type, body_bytes)`.
+    pub(crate) async fn agent_get_bytes(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<(u16, Option<String>, Vec<u8>), GatewayError> {
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base_url}{path}");
+        let mut resp = self
+            .authed_request(&self.http, Method::GET, &url, host)?
+            .query(query)
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(';').next().unwrap_or(s).trim().to_string());
+        if let Some(len) = resp.content_length() {
+            if len as usize > max_bytes {
+                return Err(GatewayError::Api {
+                    status: 413,
+                    message: format!("Response exceeds {max_bytes} byte limit"),
+                });
+            }
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(GatewayError::Api {
+                    status: 413,
+                    message: format!("Response exceeds {max_bytes} byte limit"),
+                });
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok((status, content_type, out))
+    }
+
     /// Send a streamed body to an agent's base URL with `PUT`. The body goes out with chunked
     /// transfer encoding, so a large file is never held in memory, and there is no overall
     /// timeout: the caller reports progress and may drop the future to cancel.
