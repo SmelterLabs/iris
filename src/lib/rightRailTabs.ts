@@ -56,6 +56,7 @@ export type RightRailTabLoader = () => Promise<{ default: Component<RightRailTab
 export type RightRailTabBodies = Partial<Record<RightRailTabId, RightRailTabLoader>>;
 
 export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
+  artifacts: () => import('./components/ArtifactViewerTab.svelte'),
   terminal: () => import('./components/TerminalTab.svelte'),
   browser: () => import('./components/SandboxBrowserTab.svelte'),
 };

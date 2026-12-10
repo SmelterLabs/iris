@@ -1,0 +1,202 @@
+/**
+ * Rendering helpers of the Artifacts viewer: source highlighting with the extra languages a
+ * file viewer needs, object URLs for images and PDF files, and Mermaid diagrams.
+ *
+ * This module is imported only by `ArtifactViewerTab.svelte`, which is itself imported on
+ * demand, so nothing here is loaded until the Artifacts tab is first shown. Mermaid is larger
+ * than the rest of Iris put together and is imported one step later still: the first time a
+ * document that contains a diagram is shown.
+ */
+import hljs from 'highlight.js/lib/core';
+import c from 'highlight.js/lib/languages/c';
+import cpp from 'highlight.js/lib/languages/cpp';
+import csharp from 'highlight.js/lib/languages/csharp';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
+import ini from 'highlight.js/lib/languages/ini';
+import java from 'highlight.js/lib/languages/java';
+import kotlin from 'highlight.js/lib/languages/kotlin';
+import lua from 'highlight.js/lib/languages/lua';
+import makefile from 'highlight.js/lib/languages/makefile';
+import php from 'highlight.js/lib/languages/php';
+import ruby from 'highlight.js/lib/languages/ruby';
+import scss from 'highlight.js/lib/languages/scss';
+import swift from 'highlight.js/lib/languages/swift';
+
+// The languages of chat code blocks are registered by `markdown.ts` on the same instance.
+const EXTRA_LANGUAGES = {
+  c,
+  cpp,
+  csharp,
+  dockerfile,
+  ini,
+  java,
+  kotlin,
+  lua,
+  makefile,
+  php,
+  ruby,
+  scss,
+  swift,
+};
+for (const [name, language] of Object.entries(EXTRA_LANGUAGES)) {
+  if (!hljs.getLanguage(name)) hljs.registerLanguage(name, language);
+}
+
+/** Above this many characters a file is shown without colours, to keep the viewer responsive. */
+export const MAX_HIGHLIGHT_CHARS = 400_000;
+
+function escapeHtml(raw: string): string {
+  return raw.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+export interface HighlightedSource {
+  /** Escaped HTML of the source, with highlight.js spans when it was highlighted. */
+  html: string;
+  /** `1\n2\n3…`, one number per line of the source. */
+  gutter: string;
+  lineCount: number;
+  highlighted: boolean;
+}
+
+/** Number of lines a source has; a final line break does not start another line. */
+export function countLines(source: string): number {
+  if (!source) return 1;
+  let count = 1;
+  for (let i = 0; i < source.length; i += 1) {
+    if (source.charCodeAt(i) === 10) count += 1;
+  }
+  return source.endsWith('\n') ? count - 1 : count;
+}
+
+export function highlightSource(source: string, language: string): HighlightedSource {
+  const text = source.replace(/\r\n?/g, '\n');
+  const lineCount = countLines(text);
+  const gutter = Array.from({ length: lineCount }, (_, index) => index + 1).join('\n');
+  const canHighlight =
+    language !== 'text' && text.length <= MAX_HIGHLIGHT_CHARS && Boolean(hljs.getLanguage(language));
+  if (!canHighlight) {
+    return { html: escapeHtml(text), gutter, lineCount, highlighted: false };
+  }
+  try {
+    const html = hljs.highlight(text, { language, ignoreIllegals: true }).value;
+    return { html, gutter, lineCount, highlighted: true };
+  } catch {
+    return { html: escapeHtml(text), gutter, lineCount, highlighted: false };
+  }
+}
+
+/** An object URL for bytes sent as base64. The caller revokes it when the view goes away. */
+export function base64ToObjectUrl(base64: string, mime: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return URL.createObjectURL(new Blob([bytes], { type: mime }));
+}
+
+// --- Mermaid ------------------------------------------------------------------------------
+
+type Mermaid = (typeof import('mermaid'))['default'];
+
+let mermaidLoad: Promise<Mermaid> | null = null;
+let diagramCount = 0;
+
+/** A theme token as Mermaid can use it: a six-digit hex colour, or undefined. */
+function hexToken(styles: CSSStyleDeclaration, name: string): string | undefined {
+  const value = styles.getPropertyValue(name).trim();
+  return /^#[0-9a-f]{6}$/i.test(value) ? value : undefined;
+}
+
+/**
+ * Mermaid's colours, read from the theme tokens of the running app so diagrams follow the
+ * theme without a colour being written here. Mermaid derives the rest from these.
+ */
+function mermaidThemeVariables(): Record<string, string> {
+  const styles = getComputedStyle(document.documentElement);
+  const picked: Record<string, string | undefined> = {
+    background: hexToken(styles, '--bg'),
+    primaryColor: hexToken(styles, '--glass-option-bg'),
+    primaryTextColor: hexToken(styles, '--text'),
+    primaryBorderColor: hexToken(styles, '--accent'),
+    lineColor: hexToken(styles, '--text-dim'),
+    textColor: hexToken(styles, '--text'),
+    secondaryColor: hexToken(styles, '--bg'),
+    tertiaryColor: hexToken(styles, '--glass-option-bg'),
+  };
+  return Object.fromEntries(
+    Object.entries(picked).filter((entry): entry is [string, string] => Boolean(entry[1])),
+  );
+}
+
+function loadMermaid(): Promise<Mermaid> {
+  mermaidLoad ??= import('mermaid')
+    .then((module) => {
+      const variables = mermaidThemeVariables();
+      module.default.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        suppressErrorRendering: true,
+        // With every token found, Mermaid builds its palette from them; otherwise its own
+        // dark theme is the closest match.
+        theme: variables.background && variables.primaryColor ? 'base' : 'dark',
+        themeVariables: variables,
+        fontFamily: 'inherit',
+      });
+      return module.default;
+    })
+    .catch((err) => {
+      mermaidLoad = null;
+      throw err;
+    });
+  return mermaidLoad;
+}
+
+/** The Mermaid code blocks of a rendered Markdown document. */
+export function findMermaidBlocks(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>('.iris-code-block')).filter((block) =>
+    Boolean(block.querySelector('code.language-mermaid')),
+  );
+}
+
+/**
+ * Draw the Mermaid code blocks of a rendered document in place. A document without one
+ * never loads Mermaid. A diagram that cannot be drawn keeps its source, with a note.
+ * `isCurrent` says whether the document is still the one on screen.
+ */
+export async function renderMermaidBlocks(
+  root: HTMLElement,
+  isCurrent: () => boolean = () => true,
+  load: () => Promise<Pick<Mermaid, 'render'>> = loadMermaid,
+): Promise<number> {
+  const blocks = findMermaidBlocks(root);
+  if (blocks.length === 0) return 0;
+  let mermaid: Pick<Mermaid, 'render'>;
+  try {
+    mermaid = await load();
+  } catch {
+    return 0;
+  }
+  let drawn = 0;
+  for (const block of blocks) {
+    if (!isCurrent() || !block.isConnected) break;
+    const source = block.querySelector('code.language-mermaid')?.textContent ?? '';
+    diagramCount += 1;
+    try {
+      const { svg } = await mermaid.render(`iris-diagram-${diagramCount}`, source);
+      if (!isCurrent() || !block.isConnected) break;
+      const figure = document.createElement('div');
+      figure.className = 'iris-artifact-diagram';
+      figure.dataset.diagram = 'mermaid';
+      // Mermaid sanitizes the SVG itself at the strict security level.
+      figure.innerHTML = svg;
+      block.replaceWith(figure);
+      drawn += 1;
+    } catch {
+      if (!block.isConnected || block.querySelector('.iris-artifact-diagram-note')) continue;
+      const note = document.createElement('div');
+      note.className = 'iris-artifact-diagram-note';
+      note.textContent = 'This diagram could not be drawn. Its source is shown instead.';
+      block.append(note);
+    }
+  }
+  return drawn;
+}

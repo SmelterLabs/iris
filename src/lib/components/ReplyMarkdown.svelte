@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isArtifactPreviewable, openInArtifacts } from '../artifacts';
   import {
     formatMediaSize,
     inlineMediaCache,
@@ -17,6 +18,8 @@
     loadMedia?: (agentId: string, path: string, mode: 'inline' | 'full') => Promise<InlineMediaResult>;
     /** Optional override for tests. */
     openFile?: (agentId: string, path: string) => Promise<void>;
+    /** Shows a file in the Artifacts tab. Optional override for tests. */
+    openArtifact?: (agentId: string, path: string) => void;
   }
 
   let {
@@ -26,6 +29,9 @@
     onPreview,
     loadMedia = resolveInlineMedia,
     openFile = openLocalMedia,
+    openArtifact = (artifactAgentId, path) => {
+      openInArtifacts({ agentId: artifactAgentId, path });
+    },
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
@@ -179,15 +185,18 @@
       return;
     }
 
-    // General file (`MEDIA:/path/to/doc.pdf`, etc.) — only clickable when Rust marks it openable.
-    const canOpen = result.local && result.openable;
+    // General file (`MEDIA:/path/to/doc.pdf`, etc.). A file the Artifacts tab can show opens
+    // there, on any host; another kind opens in its own app when Rust marks it openable.
+    const inArtifacts = isArtifactPreviewable(path);
+    const canOpen = inArtifacts || (result.local && result.openable);
     const fileEl = document.createElement(canOpen ? 'button' : 'span');
     fileEl.className = canOpen ? 'iris-media-file-btn' : 'iris-media-file-chip';
-    fileEl.title = canOpen ? `Open ${path}` : path;
+    fileEl.title = inArtifacts ? `Open ${path} in Artifacts` : canOpen ? `Open ${path}` : path;
     if (canOpen && fileEl instanceof HTMLButtonElement) {
       fileEl.type = 'button';
       fileEl.addEventListener('click', () => {
-        void openFile(currentAgentId, path);
+        if (inArtifacts) openArtifact(currentAgentId, path);
+        else void openFile(currentAgentId, path);
       });
     }
     const nameEl = document.createElement('span');
@@ -297,6 +306,16 @@
 
   function handleClick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
+    const artifactLink = target?.closest<HTMLElement>('[data-artifact-path]');
+    if (artifactLink) {
+      e.preventDefault();
+      try {
+        openArtifact(agentId, decodeURIComponent(artifactLink.dataset.artifactPath ?? ''));
+      } catch {
+        // A path that cannot be decoded opens nothing.
+      }
+      return;
+    }
     const img = target?.closest<HTMLImageElement>('img[data-media-preview-url]');
     if (!img) return;
     // Linked images (e.g. `[![badge](img)](https://...)`) should follow their link.

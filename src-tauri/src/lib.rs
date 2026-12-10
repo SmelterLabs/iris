@@ -26,6 +26,7 @@ pub mod terminal;
 pub mod updater;
 #[cfg(feature = "web")]
 pub mod web_server;
+pub mod workspace_files;
 pub mod workspace_settings;
 
 use config::{
@@ -586,6 +587,17 @@ async fn resolve_inline_media(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+async fn preview_workspace_file(
+    state: State<'_, AppState>,
+    agent_id: String,
+    path: String,
+    base: Option<String>,
+) -> Result<workspace_files::FilePreview, String> {
+    let cfg = state.snapshot_config()?;
+    workspace_files::preview_file(&state.gateway, &cfg, &agent_id, &path, base.as_deref()).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn open_local_media(
     state: State<'_, AppState>,
     agent_id: String,
@@ -1142,6 +1154,7 @@ pub fn run() {
             attachment_commands::sent_image_thumbnails,
             attachment_commands::sent_image_preview,
             resolve_inline_media,
+            preview_workspace_file,
             open_local_media,
             terminal::terminal_spawn,
             terminal::terminal_write,

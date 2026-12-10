@@ -212,6 +212,312 @@ select optgroup {
   box-shadow: var(--g-selected-shadow);
 }
 
+/* ----------------------------------------------------------------------------
+ * Artifacts tab of the right rail (ArtifactViewerTab.svelte)
+ * ---------------------------------------------------------------------------- */
+
+/* The shelf: one row of pills that scrolls sideways when they do not fit. */
+.iris-artifact-shelf {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--glass-hairline);
+  scrollbar-width: thin;
+  scrollbar-color: var(--glass-scrollbar) transparent;
+}
+
+.iris-artifact-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  max-width: 13rem;
+  height: 1.375rem;
+  border-radius: var(--g-radius-pill);
+  background: var(--glass-pill);
+  box-shadow: inset 0 0 0 1px var(--glass-edge);
+  color: var(--text-muted);
+  transition: background var(--g-ease), color var(--g-ease), box-shadow var(--g-ease);
+}
+
+.iris-artifact-pill:hover {
+  background: var(--glass-pill-hover);
+  color: var(--ink);
+}
+
+.iris-artifact-pill-active,
+.iris-artifact-pill-active:hover {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+}
+
+.iris-artifact-pill-name {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 2px 0 9px;
+  font-size: 11px;
+  line-height: 1.375rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  outline: none;
+  border-radius: var(--g-radius-pill) 0 0 var(--g-radius-pill);
+}
+
+.iris-artifact-pill-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-right: 2px;
+  border-radius: var(--g-radius-pill);
+  color: var(--text-dim);
+  outline: none;
+  transition: background var(--g-ease), color var(--g-ease);
+}
+
+.iris-artifact-pill-close:hover {
+  background: var(--glass-wash-active);
+  color: var(--ink);
+}
+
+.iris-artifact-pill-name:focus-visible,
+.iris-artifact-pill-close:focus-visible,
+.iris-artifact-action:focus-visible,
+.iris-artifact-segmented > button:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
+/* Two-way switches in the viewer's header: Preview / Source, Fit / 100%. */
+.iris-artifact-segmented {
+  display: inline-flex;
+  padding: 1px;
+  border-radius: var(--g-radius-row);
+  background: var(--glass-input);
+  box-shadow: inset 0 0 0 1px var(--glass-hairline);
+}
+
+.iris-artifact-segmented > button {
+  padding: 0 7px;
+  height: 1.25rem;
+  border-radius: calc(var(--g-radius-row) - 2px);
+  font-size: 10.5px;
+  color: var(--text-dim);
+  outline: none;
+  transition: background var(--g-ease), color var(--g-ease);
+}
+
+.iris-artifact-segmented > button:hover {
+  color: var(--text);
+}
+
+.iris-artifact-segmented > .iris-artifact-segment-on,
+.iris-artifact-segmented > .iris-artifact-segment-on:hover {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+}
+
+.iris-artifact-action {
+  height: 1.375rem;
+  padding: 0 7px;
+  border-radius: var(--g-radius-row);
+  background: var(--glass-pill);
+  box-shadow: inset 0 0 0 1px var(--glass-edge);
+  font-size: 10.5px;
+  color: var(--text);
+  outline: none;
+  transition: background var(--g-ease), color var(--g-ease);
+}
+
+.iris-artifact-action:hover:not(:disabled) {
+  background: var(--glass-pill-hover);
+  color: var(--ink);
+}
+
+.iris-artifact-action:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.iris-artifact-badge {
+  padding: 1px 6px;
+  border-radius: var(--g-radius-pill);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--glass-selected-edge);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent-ink);
+  white-space: nowrap;
+}
+
+/* Source view: a column of line numbers that stays put beside code that scrolls sideways. */
+.iris-artifact-code {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: flex-start;
+  overflow: auto;
+  background: var(--glass-code-bg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  scrollbar-color: var(--glass-scrollbar) transparent;
+}
+
+.iris-artifact-gutter,
+.iris-artifact-source {
+  margin: 0;
+  padding: 10px 0;
+  font: inherit;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.iris-artifact-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: none;
+  min-width: 2.75rem;
+  padding-left: 10px;
+  padding-right: 10px;
+  border-right: 1px solid var(--glass-hairline);
+  background: var(--glass-option-bg);
+  color: var(--text-dim);
+  text-align: right;
+  user-select: none;
+}
+
+.iris-artifact-source {
+  flex: 1;
+  min-width: max-content;
+  padding-left: 12px;
+  padding-right: 16px;
+  color: var(--text);
+}
+
+.iris-artifact-source > code {
+  font: inherit;
+}
+
+/* A web page or a PDF. A page that sets no background of its own gets the system's light
+   page colour, as it would in a browser, instead of the dark pane showing through. */
+.iris-artifact-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  color-scheme: light;
+  background: Canvas;
+}
+
+/* An image on a checkered backdrop, so transparent areas read as transparent. */
+.iris-artifact-stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  background-color: var(--glass-code-bg);
+  background-image:
+    linear-gradient(45deg, var(--glass-wash) 25%, transparent 25%, transparent 75%, var(--glass-wash) 75%),
+    linear-gradient(45deg, var(--glass-wash) 25%, transparent 25%, transparent 75%, var(--glass-wash) 75%);
+  background-position: 0 0, 8px 8px;
+  background-size: 16px 16px;
+  scrollbar-color: var(--glass-scrollbar) transparent;
+}
+
+.iris-artifact-stage > img {
+  margin: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.iris-artifact-stage-actual > img {
+  flex: none;
+  max-width: none;
+  max-height: none;
+}
+
+/* Inside a rendered Markdown document. */
+.iris-artifact-doc-img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--g-radius-row);
+}
+
+.iris-artifact-diagram {
+  margin: 0.7em 0;
+  padding: 12px;
+  overflow-x: auto;
+  border: 1px solid var(--glass-hairline-strong);
+  border-radius: var(--g-radius-row);
+  background: var(--glass-code-bg);
+  text-align: center;
+}
+
+.iris-artifact-diagram > svg {
+  display: block;
+  margin: 0 auto;
+  height: auto;
+}
+
+.iris-artifact-diagram-note {
+  padding: 0.35em 0.7em;
+  border-top: 1px solid var(--glass-hairline);
+  font-size: 11px;
+  color: var(--warn-ink);
+}
+
+/* A file path or file link in a chat reply or a document that opens in the Artifacts tab. */
+.iris-artifact-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: inherit;
+  color: var(--accent-ink);
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  outline: none;
+  border-radius: 3px;
+}
+
+.iris-artifact-link:hover {
+  color: var(--ink);
+  text-decoration-style: solid;
+}
+
+.iris-artifact-link:focus-visible {
+  box-shadow: 0 0 0 2px var(--glass-input-focus);
+}
+
+/* A path written as code keeps its chip and takes the link's colour and underline. */
+.iris-md button.iris-artifact-link {
+  text-decoration: none;
+}
+
+.iris-md button.iris-artifact-link > code {
+  color: var(--accent-ink);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.iris-md button.iris-artifact-link:hover > code {
+  color: var(--ink);
+  text-decoration-style: solid;
+}
+
 .iris-chat-header {
   background: var(--glass-panel);
   -webkit-backdrop-filter: var(--g-blur-pane);

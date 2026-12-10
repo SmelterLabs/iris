@@ -88,6 +88,7 @@ Iris/
 │       ├── sandboxes.rs            # Browser sandboxes: address rules, list edits, connection test, sandbox windows
 │       ├── switcher.rs             # Optional local account-switcher bridge
 │       ├── switcher_settings.rs    # Account-switcher configuration: validation and save
+│       ├── workspace_files.rs      # Read-only file previews for the Artifacts tab (local read, remote plugin client)
 │       ├── terminal.rs             # Shells of the workspace rail's Terminal tab (desktop app only)
 │       └── workspace_settings.rs   # Settings commands for hosts, access tokens, agents, projects
 └── plugins/
@@ -100,6 +101,7 @@ Iris/
         ├── model_chain.py          # Fallback model chain of a profile, and the switches it causes
         ├── session_titles.py       # One-shot model call that names a session
         ├── attachments.py          # File upload, project file search and model vision routes
+        ├── file_preview.py         # Read-only single-file route for the Artifacts tab
         ├── README.md
         └── tests/
 ```
@@ -132,6 +134,7 @@ Endpoints Iris consumes:
 | Session names (optional plugin) | `GET /api/iris/titles`, `POST /api/iris/titles` | Served by `iris-gateway-bridge`; one stateless model call that names a conversation excerpt and writes nothing. A gateway without it answers 404 and Iris relies on the gateway's own naming, then on a cut of the first message (see §6b) |
 | Attachment uploads (optional plugin) | `GET /api/iris/attachments/capabilities`, `PUT /api/iris/attachments/uploads?name=`, `DELETE /api/iris/attachments/uploads?path=` | Served by `iris-gateway-bridge`; receives a file for an agent on another computer as a streamed request body. A gateway without it answers 404; pictures and small text files still travel inside the message (§8f) |
 | Inline media delivery (optional plugin) | `GET /api/iris/media?path=` | Served by `iris-gateway-bridge`; streams validated image, audio, or video files (up to 25 MB, extension-allowlisted, sensitive dirs denied) from a remote host for inline rendering in assistant replies (`MEDIA:<path>` and local Markdown images). Local hosts read directly from disk in Rust (`src-tauri/src/inline_media.rs`). A remote gateway without it answers 404 and Iris shows an honest unavailable pill |
+| File preview (optional plugin) | `GET /api/iris/fs/read?path=&base=&max=` | Served by `iris-gateway-bridge`; the raw bytes of one file on a remote host for the Artifacts tab of the right rail (2 MB for text, 25 MB for images and PDF files, credential files and network paths refused). A gateway without it answers 404 and the tab shows an explanatory note (see §8j) |
 | Project file search (optional plugin) | `GET /api/iris/fs/files?root=&q=&limit=&hidden=` | Served by `iris-gateway-bridge`; names and sizes of files and folders below a project folder on another computer, for the project file picker and `@` references |
 | Model vision (optional plugin) | `GET /api/iris/models/vision?provider=&model=` | Served by `iris-gateway-bridge`; `supports_vision` is `true`, `false` or `null` (unknown) |
 | Provider sign-in (optional plugin) | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET/DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | Served by `iris-gateway-bridge`; a gateway without it answers 404 and Iris falls back to `GET /api/model/options` (see §6a) |
@@ -1146,12 +1149,12 @@ A modal dialog is an `iris-float` panel inside an `iris-modal-backdrop`. The bac
 
 ## 8h. Right Rail (`src/lib/rightRail.ts`, `rightRailTabs.ts`, `RightRailFrame.svelte`)
 
-The right rail is a resizable pane on the right of the main pane with a tab strip on top: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes** (ids `artifacts`, `files`, `terminal`, `browser`, `changes`). The **Terminal** tab has a body (see **Terminal tab** below) and so does the **Browser** tab (§8i); a tab without a registered body shows an empty state.
+The right rail is a resizable pane on the right of the main pane with a tab strip on top: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes** (ids `artifacts`, `files`, `terminal`, `browser`, `changes`). The **Artifacts** tab (§8j), the **Terminal** tab (see **Terminal tab** below) and the **Browser** tab (§8i) have bodies; a tab without a registered body shows an empty state.
 
 **Rule: while the rail is closed it costs nothing.** `RightRailFrame` renders nothing and imports nothing while `open` is false, and a tab body is imported only the first time its tab is on screen. A tab body must not be imported statically from anywhere.
 
 - **Placement:** `App.svelte` mounts `RightRailFrame` as a flex sibling of `<main>` inside the workspace row, above the status bar and inside the wrapper that goes inert while Settings is open. The frame is `shrink-0` with a pixel width; the main pane keeps `min-w-0 flex-1`, so the chat area re-measures its column from its own box (§8, chat width) with no chat code involved.
-- **State:** `App.svelte` owns `rightRailOpen`, `rightRailWidth` and `rightRailTab`, writes them with the rest of `ui` (`currentUi()`), and changes them only through `setRightRailOpen(open, tab?)` and `handleRightRailWidthChange`. Code that needs a tab on screen (a link in the chat, a row of another tab) calls `setRightRailOpen(true, '<tab id>')`.
+- **State:** `App.svelte` owns `rightRailOpen`, `rightRailWidth` and `rightRailTab`, writes them with the rest of `ui` (`currentUi()`), and changes them only through `setRightRailOpen(open, tab?)` and `handleRightRailWidthChange`. Code that needs a tab on screen (a link in the chat, a row of another tab) calls `setRightRailOpen(true, '<tab id>')`; for the Artifacts tab that call is made for you by `openInArtifacts` (§8j).
 - **Logic (`rightRail.ts`, plain TypeScript, tests in `rightRail.test.ts`):** the tab list, the limits (default 420, 320–900), `clampRightRailWidth(width, viewportWidth, reservedWidth)`, the presets and the parsers of the saved values. The width shown is the saved width clamped to the window: the rail leaves the sidebar's width (`reservedWidth`) and `MAIN_PANE_MIN_WIDTH` free, never goes below its own minimum, and the saved value is not rewritten by a small window.
 - **Frame (`RightRailFrame.svelte`, tests in `rightRailFrame.svelte.test.ts`):** the pane (`iris-right-rail`, the sidebar's material with the hairline on the left), a 7px handle on the left edge (`iris-resize-handle-left`: pointer capture, at most one width change per animation frame, one save on release, double-click and `Enter` reset, arrow keys, `Home`, `End`; `←` widens because the handle is on the left), the tab strip (`role="tablist"`, arrow keys, `Home`, `End`), the width preset button and the close button. Below `RIGHT_RAIL_LABELS_MIN_WIDTH` (the default width, 420px) the strip shows icons only, each with its name as tooltip and `aria-label`. A tab never shrinks or truncates; the threshold is what keeps the labels inside the strip, so widen it if a label is added or renamed.
 - **Width presets:** one button switches between **Normal** (the default width) and **Wide** (half the window, clamped like any other width). `nextRightRailPreset` offers Wide unless the rail is already as wide as Wide gets in this window. A preset is a width like any other and is saved as `rightRailWidth`.
@@ -1189,8 +1192,6 @@ The Terminal tab runs interactive shells on the computer Iris runs on, one per s
 - **Keys:** key presses inside a terminal do not reach the app's shortcuts (the panel stops them), except `Ctrl+Shift+R`, which still closes the rail. `Ctrl+C` copies when text is selected and interrupts otherwise; `Ctrl+Shift+C` always copies; `Ctrl+V` pastes through the webview's paste event.
 - **Send selection to chat:** `fencedCodeBlock` trims the padding a terminal adds to selected lines and picks a fence longer than any run of backticks in the text; `RightRailContext.insertIntoComposer` (set by `App.svelte` while a session is on screen) appends it to that session's draft with `appendBlockToDraft` and moves the cursor to the composer. Nothing is sent.
 - **Tests:** `cargo test terminal::` starts real shells (`cmd.exe` on Windows, `/bin/sh` elsewhere) and covers spawn in a folder, write, resize, kill, exit code, `kill_all`, dropping the manager, the limit and the text chunker. `terminal.test.ts` covers the plain logic; `terminalTab.svelte.test.ts` mounts the tab over stand-ins for the terminal library and the backend.
-
----
 
 ## 8i. Browser Sandboxes (`sandboxes.rs`, `src/lib/sandboxes.ts`, `SandboxBrowserTab.svelte`)
 
@@ -1251,13 +1252,80 @@ The command shown in the setup and in `USER-GUIDE.md` uses the documented option
 
 ---
 
+## 8j. Artifacts Tab (`src/lib/artifacts.ts`, `ArtifactViewerTab.svelte`, `workspace_files.rs`)
+
+The Artifacts tab of the right rail is a read-only reader for files on an agent's host: Markdown, web pages, images, PDF files, code and diffs.
+
+**Rule: any code that wants a file on screen calls `openInArtifacts`.** It is the one way in, for the chat today and for the other rail tabs. Do not mount the viewer or switch the rail's tab yourself.
+
+```ts
+import { openInArtifacts } from './artifacts';
+
+// A file on an agent's host. `agentId`, `base` and `sessionKey` default to the session on screen.
+openInArtifacts({ path: 'docs/guide.md' });
+openInArtifacts({ path: '/workspace/demo-app/report.pdf', agentId: 'agent-alpha' });
+// Text the caller already has (a diff): nothing is read from disk. Opening the same `id`
+// (default: the title) again replaces the text.
+openInArtifacts({ title: 'src/app.ts', text: unifiedDiff, formatHint: 'diff' });
+```
+
+It returns `false` when there is nothing to show (an empty path, a web address, or a file with no agent to read it through). Otherwise it puts the item on the session's shelf and opens the rail on the Artifacts tab.
+
+### State (`artifacts.ts`, plain TypeScript, tests in `artifacts.test.ts`)
+
+- **Small and always loaded.** `App.svelte` and `markdown.ts` import it, so it holds no viewer code: the format table, path helpers, the shelf functions and a store. The viewer is imported on demand (below).
+- **Format (`detectArtifactFormat`)** is decided from the file name: `kind` (`markdown`, `html`, `image`, `pdf`, `code`, `unsupported`), the highlight.js `language` and a `label`. An extension Iris does not know is tried as plain text (`known: false`); a known binary format (archives, programs, office documents, audio, video, fonts) is `unsupported` and is never asked of the backend.
+- **Shelf.** `shelfOpen`, `shelfSelect` and `shelfClose` are pure functions over `{ items, activeId }`. Opening an item that is already on the shelf shows it in place; past `ARTIFACT_SHELF_LIMIT` (12) the oldest item is dropped; closing the shown item shows the one after it, else the one before. An item is identified by agent and path, so the same path on two hosts is two items. The identity (`artifactIdentityPath`) is the path joined to its base folder with `.` and `..` resolved and one kind of separator, so a relative link, an absolute path and a `../` path to the same file share one pill.
+- **One shelf per session,** keyed by `artifactSessionKey(session)` (`<agentId>:<sessionId>`), in memory only, for at most `ARTIFACT_SESSION_LIMIT` (24) sessions. The shelf holds names and paths, never content.
+- **Store.** `artifacts` follows the Svelte store contract (`subscribe`), so a component reads `$artifacts` and plain code can subscribe. `App.svelte` calls `registerArtifactRail` once (how the rail is opened) and `setArtifactSession` whenever the session on screen changes (the defaults for agent, base folder and shelf).
+- **Error wording (`describePreviewProblem`)** turns a backend status into a title, a detail line and whether **Try again** is offered.
+
+### Links in the chat (`markdown.ts`, `ReplyMarkdown.svelte`)
+
+- The Markdown renderer emits `<button class="iris-artifact-link" data-artifact-path="…">` in place of a link or an inline code span that names a file. A button, because there is no address to navigate to, and because the sanitizer removes `href` values that are not `http`, `https`, `mailto` or `file`.
+- **A link** (`artifactLinkTarget`) qualifies when its target is a path, absolute or relative, in a format the tab is known to show. **Inline code** (`artifactPathFromCode`) must also contain no spaces and be absolute or have a folder in front, so `config.json` in a sentence stays text. A trailing line reference (`:12`, `:12:3`, `#L10`) is dropped. Text inside fenced code blocks is never linked. Inline code inside a link is never linked either (`linkDepth` in `markdown.ts`): the link around it decides what a click opens, and a button inside a link or another button is invalid HTML.
+- `ReplyMarkdown.svelte` handles the click with `openInArtifacts({ agentId, path })`; a relative path is resolved against the session's `cwd`. A `MEDIA:` file chip opens in Artifacts when its format is previewable (on any host) and falls back to the operating system's app otherwise.
+- Inside a Markdown artifact the same buttons work, with the document's own folder as the base, so a document's relative links open as further artifacts.
+
+### Viewer (`ArtifactViewerTab.svelte`, `artifactRender.ts`, tests in `artifactViewerTab.svelte.test.ts`, `artifactRender.test.ts`)
+
+- **Loading order.** The tab body is registered in `rightRailTabs.ts` and imported the first time the Artifacts tab is on screen. `artifactRender.ts` (the extra highlight.js languages, object URLs, Mermaid glue) is imported only by the viewer. Mermaid itself is a further dynamic import, made the first time a Markdown document that contains a `mermaid` code block is shown. With the rail closed none of this is loaded.
+- **Only the shown file's content is held.** It is read when its pill is shown (and the tab is `active`) and dropped, with its object URL, when another pill is shown or the rail closes. Switching tabs does not read the file again; **Reload**, or opening the same file again from the chat, does.
+- **Markdown** goes through `renderMarkdown` (GFM, highlight.js, DOMPurify). After it is in the page, `renderMermaidBlocks` replaces each `mermaid` block with its drawing (Mermaid's `strict` security level; a block that cannot be drawn keeps its source and gets a note), and up to 24 pictures referenced by a local path are read through the preview command. Mermaid needs literal colours, so `mermaidThemeVariables` reads them from the theme tokens of the running app.
+- **HTML** is shown in `<iframe sandbox="allow-scripts" srcdoc>`. Without `allow-same-origin` the page has an origin of its own: it cannot reach the app's DOM, storage or IPC, and cannot open windows or navigate the top window. Never add `allow-same-origin`, `allow-top-navigation` or `allow-popups` to this frame: any one of them gives an agent-written page a way out. To recheck after a WebView or Tauri upgrade, open a page whose script calls `window.parent.__TAURI_INTERNALS__`, `fetch('ipc://localhost/…')`, `window.top.location = …`, `window.open(…)` and `localStorage`, and confirm each one fails and no command runs. Because the page is passed as `srcdoc`, addresses relative to the file do not resolve. **Source** shows the same text in the code view.
+- **Images and PDF files** arrive as base64, become a `Blob` and are shown through an object URL: an `<img>` (so an SVG's scripts never run) with **Fit** / **100%**, and an `<iframe>` that the WebView's own PDF viewer takes over.
+- **Code** is highlighted as one block, with the line numbers in a separate sticky column, so long lines scroll sideways under fixed numbers. Above `MAX_HIGHLIGHT_CHARS` (400 000 characters) the file is shown without colours.
+- **Styling** is in `glass.css` (`iris-artifact-*`) and uses tokens only. The checkered image backdrop is two gradients of `--glass-wash`; the page frame uses the system colour `Canvas` under `color-scheme: light`, so a page without a background of its own is not drawn on the dark pane.
+
+### Reading a file (`workspace_files.rs`, `preview_workspace_file`)
+
+`preview_workspace_file(agentId, path, base?)` returns a `FilePreview`: `status`, `name`, `path`, `size`, `limit`, `encoding` (`text` or `base64`), `content`, `mime`, `local`, `reason`. A refused or failed read is an answer with a status (`missing`, `too_large`, `unsupported`, `denied`, `invalid`, `no_bridge`, `unreachable`, `error`), not an `Err`, so the viewer can show the matching state. The command is also served by the web server (`web_server.rs`).
+
+- **Local host** (loopback gateway address): `read_local_preview`.
+  1. `file://` is stripped; the path must be non-empty, at most 4096 characters and free of NUL. Network (UNC) paths are refused, so a link in a reply cannot make the computer authenticate to a file server.
+  2. A relative path is joined to `base`, which must be absolute; without a base it is refused. `~` is the home folder.
+  3. The path is canonicalized, and **every later check uses the canonical path**, so neither `..` nor a link can lead to a refused file.
+  4. Refused: anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, `.env` and `.env.*` (`is_denied_path`, shared with inline media), saved sign-in files (`.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`) and private key and key store files (`id_rsa`…, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx`, `*.keystore`, `*.jks`).
+  5. The class comes from the canonical extension (`classify_preview`): images and PDF are bytes, known binary formats are refused, everything else is tried as text.
+  6. The file is opened once; the size is checked on that handle and the read is capped at the limit plus one byte, so a file that grows cannot pass it. Limits: `MAX_TEXT_PREVIEW_BYTES` (2 MB) and `MAX_BINARY_PREVIEW_BYTES` (25 MB).
+  7. Text must be UTF-8 with no NUL in its first 8 KB, otherwise it is `unsupported`. A byte order mark is removed.
+- **There is no containment to the project folder.** The reader opens any file the user's account can read, apart from the refusals above, because agents work outside the project folder too and the content is only ever shown to the user. Do not reuse this command for anything that sends content elsewhere.
+- **Remote host:** `GET /api/iris/fs/read` on the agent's base URL (so under `/p/<profile>` too) with the host's bearer token attached in Rust. The plugin (`plugins/iris-gateway-bridge/file_preview.py`) applies the same rules on that computer and answers with the raw bytes; Rust caps the download at the class limit and applies the same text checks. A 404, 405 or 501 without the plugin's error marker (`error.type == "iris_bridge_error"`) is `no_bridge`; with the marker a 404 is `missing`.
+- **Tests:** `workspace_files.rs` (classification, relative paths, network and malformed paths, refused files reached directly, by `..` and by a link, missing files and folders, both limits, binary content, remote answer classification) and `plugins/iris-gateway-bridge/tests/test_file_preview.py` (the route, including limits, refusals and unauthenticated calls).
+
+### Checking by hand
+
+Start a test window as described in §9 against a gateway whose session replies contain file links and paths, and open one file of each format, a missing file, a file over the limit, an archive and a `.env` file, for an agent on this computer and for one on another computer with and without the plugin.
+
+---
+
 ## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
 - `pnpm run check` — TypeScript + Svelte compilation checks.
-- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, the activity window's scroll rules, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, status bar formatting, cache countdown, narrow-width collapsing and generation timing, menu transparency levels, browser sandbox address rules, starter cards and what the Browser tab shows (§8i), and the theme contract including the contrast of text on floating surfaces, §8g), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, a jsdom component test of the activity window (cap, following, wheel, hidden errors), and a source scan that fails on any native popup call (§7a).
+- `pnpm run test` — Vitest tests: unit tests for frontend logic and jsdom component tests for the shared model picker and the surfaces that use it (session grouping/sorting, session status symbols and unread state, SSE reducer, transcript grouping, fold summaries and live/stored parity, the activity window's scroll rules, skill filtering, model naming rules and logos, the check that no component prints a raw model id, model picker filtering, placement and favorites, new-session defaults, pending sessions and empty-session cleanup, the blank new session and its agent, folder and model choices, the shortcut registry, chat width modes, text size steps, wheel accumulation and region targeting, chat bubble alignment and width, settings section registry, provider sign-in status, account switching, hosts/agents/projects settings validation, the folder chooser and new-project dialog, artifact format detection, file links in replies and the artifact shelf, status bar formatting, cache countdown, narrow-width collapsing and generation timing, menu transparency levels, browser sandbox address rules, starter cards and what the Browser tab shows (§8i), and the theme contract including the contrast of text on floating surfaces, §8g), jsdom component tests for the agent and folder controls beside the composer (editable and fixed), jsdom component tests for the confirmation dialog and the two delete confirmations, a jsdom component test of the session row in every status, a jsdom component test of the activity window (cap, following, wheel, hidden errors), a jsdom component test of the Artifacts tab (empty state, shelf, each format, every error state, §8j), and a source scan that fails on any native popup call (§7a).
 - `pnpm run build` — Production Vite bundle into `dist/`.
-- `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests, including the session model choice (§5b) and the rail's terminal, whose tests start real shells (§8h).
+- `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests, including the session model choice (§5b), the rail's terminal, whose tests start real shells (§8h), and the path-safety rules and read limits of file previews (§8j).
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
 - `pnpm run tauri dev` — Launches native desktop window for interactive verification.
 - **Inspecting a test window without touching the mouse (Windows):** start it with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and attach any Chrome DevTools Protocol client to that port to read the DOM, click and take screenshots. When another Iris is already running, also set `WEBVIEW2_USER_DATA_FOLDER` to an empty scratch folder (with `IRIS_ALLOW_MULTI_INSTANCE=1` and, to leave your real settings alone, `IRIS_CONFIG_PATH`): two WebView2 processes cannot share a data folder with different arguments, and the second one fails to create its webview.
