@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Browser sandboxes, mounted for real over an invented list: the guided setup of the empty
- * Browser tab, the frame's lifecycle (no frame before a passed test, Disconnect, leaving the
+ * Sandbox tab, the frame's lifecycle (no frame before a passed test, Disconnect, leaving the
  * tab), the screens shown instead of a blank frame, and Settings → Sandboxes (add, edit,
  * rename, remove, test).
  */
@@ -188,7 +188,7 @@ function type(input: HTMLInputElement | null, value: string) {
 
 const field = (prefix: string, name: string) => q<HTMLInputElement>(`#${prefix}-${name}`);
 
-describe('Browser tab with no sandbox configured', () => {
+describe('Sandbox tab with no sandbox configured', () => {
   it('shows the three-step guided setup and loads no frame', async () => {
     await renderTab();
     expect(view()).toBe('setup');
@@ -311,7 +311,7 @@ describe('Browser tab with no sandbox configured', () => {
   });
 });
 
-describe('Browser tab with a sandbox', () => {
+describe('Sandbox tab with a sandbox', () => {
   it('tests the address before it mounts the frame', async () => {
     store = [MAIN];
     let release: (result: SandboxProbeResult) => void = () => {};

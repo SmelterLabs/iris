@@ -37,7 +37,7 @@
   import SandboxSetupGuide from './SandboxSetupGuide.svelte';
 
   /**
-   * The Browser tab of the right rail: the user's own browser sandbox in a frame.
+   * The Sandbox tab of the right rail: the user's own browser sandbox in a frame.
    *
    * A frame is mounted only after a connection test of the address has passed, so a sandbox
    * that is down, or one that refuses to be framed, gets a sentence and a button instead of

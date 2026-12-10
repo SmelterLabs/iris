@@ -94,7 +94,7 @@ impl<'de> Deserialize<'de> for SandboxDisplayMode {
 }
 
 /// A remote browser the user runs themselves (noVNC, Kasm, a browser in Docker, ...) and
-/// opens in the Browser tab of the right rail. Holds no credentials: signing in happens
+/// opens in the Sandbox tab of the right rail. Holds no credentials: signing in happens
 /// inside the sandbox.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -447,7 +447,7 @@ pub struct IrisConfig {
     pub hosts: Vec<HostConfig>,
     pub agents: Vec<AgentConfig>,
     pub projects: Vec<ProjectConfig>,
-    /// Browser sandboxes of the right rail's Browser tab. Missing in older config files.
+    /// Browser sandboxes of the right rail's Sandbox tab. Missing in older config files.
     #[serde(default)]
     pub sandboxes: Vec<SandboxConfig>,
     #[serde(default)]
