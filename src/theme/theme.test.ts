@@ -145,7 +145,9 @@ describe('Dusk to Morning Glass theme', () => {
     );
 
     // No blurred layer inside another: controls in a surface, and a dialog on its backdrop.
-    expect(glassCss).toMatch(/\.iris-modal-backdrop \.iris-float \{\s*backdrop-filter: none;/);
+    expect(glassCss).toMatch(
+      /\.iris-modal-backdrop \.iris-float \{\s*(?:-webkit-backdrop-filter: none;\s*)?backdrop-filter: none;/,
+    );
 
     // Nothing but .iris-float and the modal backdrop reads the floating tokens.
     const components = await readComponentSources();
@@ -204,6 +206,12 @@ describe('Dusk to Morning Glass theme', () => {
     const glassCss = await readThemeFile('./glass.css');
     expect(glassCss).toContain('background: var(--glass-ambient), var(--bg);');
     expect(glassCss).toContain('background-attachment: fixed;');
+  });
+
+  it('declares -webkit-backdrop-filter before backdrop-filter so production CSS keeps standard blur', async () => {
+    const glassCss = await readThemeFile('./glass.css');
+    const reversed = /(?<!-webkit-)backdrop-filter\s*:[^;]+;\s*-webkit-backdrop-filter\s*:/g;
+    expect(glassCss.match(reversed) ?? []).toEqual([]);
   });
 
   it('imports dusk.css and glass.css from app.css', async () => {
