@@ -15,6 +15,7 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { Marked, type Token, type Tokens } from 'marked';
+import { artifactLinkTarget, artifactPathFromCode } from './artifacts';
 import {
   isLocalMediaTarget,
   isRemoteHttpUrl,
@@ -80,6 +81,14 @@ function renderClickableImage(src: string, alt: string, title?: string | null): 
   return `<img src="${safeSrc}" alt="${safeAlt}" loading="lazy" class="iris-md-img" data-media-preview-url="${safeSrc}"${titleAttr} />`;
 }
 
+/**
+ * A file the Artifacts tab can show, as a button the transcript and the viewer handle
+ * (`data-artifact-path`). A button, not a link: there is no address to navigate to.
+ */
+function renderArtifactLink(target: string, labelHtml: string): string {
+  return `<button type="button" class="iris-artifact-link" data-artifact-path="${encodeURIComponent(target)}" title="Open ${escapeHtml(target)} in Artifacts">${labelHtml}</button>`;
+}
+
 function decodeMarkdownLocalHref(href: string): string {
   if (/^file:\/\//i.test(href)) return href;
   try {
@@ -128,8 +137,15 @@ const markedInstance = new Marked({
     link(token: Tokens.Link): string {
       const href = token.href ?? '';
       const label = this.parser.parseInline(token.tokens);
+      const artifact = artifactLinkTarget(href);
+      if (artifact) return renderArtifactLink(artifact, label);
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
       return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${label}</a>`;
+    },
+    codespan(token: Tokens.Codespan): string {
+      const code = `<code>${escapeHtml(token.text)}</code>`;
+      const artifact = artifactPathFromCode(token.text);
+      return artifact ? renderArtifactLink(artifact, code) : code;
     },
     image(token: Tokens.Image): string {
       const href = (token.href ?? '').trim();
@@ -195,6 +211,7 @@ function renderUncached(source: string): string {
       'target',
       'rel',
       'data-copy-code',
+      'data-artifact-path',
       'data-media-kind',
       'data-media-path',
       'data-media-name',

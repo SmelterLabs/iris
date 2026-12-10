@@ -68,6 +68,7 @@ describe('ReplyMarkdown', () => {
 
   it('hydrates audio, video, openable vs non-openable files, and unavailable media slots', async () => {
     const openFile = vi.fn(async () => {});
+    const openArtifact = vi.fn<(agentId: string, path: string) => void>();
     const loadMedia = vi.fn(async (_agentId: string, path: string): Promise<InlineMediaResult> => {
       if (path.endsWith('.mp3')) {
         return {
@@ -158,6 +159,7 @@ describe('ReplyMarkdown', () => {
         onPreview: vi.fn(),
         loadMedia,
         openFile,
+        openArtifact,
       },
     });
     flushSync();
@@ -169,7 +171,9 @@ describe('ReplyMarkdown', () => {
     const fileBtn = document.querySelector<HTMLButtonElement>('button.iris-media-file-btn');
     expect(fileBtn?.textContent).toContain('report.pdf');
     fileBtn?.click();
-    expect(openFile).toHaveBeenCalledWith('agent-alpha', '/tmp/report.pdf');
+    // A PDF is a format the Artifacts tab shows, so it opens there and not in another app.
+    expect(openArtifact).toHaveBeenCalledWith('agent-alpha', '/tmp/report.pdf');
+    expect(openFile).not.toHaveBeenCalled();
 
     // Non-openable executables must render as a non-interactive chip, never a launch button.
     const nonOpenable = document.querySelector('span.iris-media-file-chip');
@@ -237,5 +241,76 @@ describe('ReplyMarkdown', () => {
 
     imgs[1].click();
     expect(onPreview).toHaveBeenCalledTimes(1);
+  });
+  it('opens a clicked file link or file path in the Artifacts tab', () => {
+    const openArtifact = vi.fn<(agentId: string, path: string) => void>();
+    mounted = mount(ReplyMarkdown, {
+      target: document.body,
+      props: {
+        text: 'Wrote [the plan](docs/plan.md) and `src/main.rs:12`. See [the site](https://example.com).',
+        agentId: 'agent-alpha',
+        onPreview: vi.fn(),
+        openArtifact,
+      },
+    });
+    flushSync();
+
+    const links = document.querySelectorAll<HTMLButtonElement>('button[data-artifact-path]');
+    expect(links).toHaveLength(2);
+    links[0].click();
+    // The click lands on the <code> inside the button.
+    links[1].querySelector('code')?.click();
+    expect(openArtifact.mock.calls).toEqual([
+      ['agent-alpha', 'docs/plan.md'],
+      ['agent-alpha', 'src/main.rs'],
+    ]);
+
+    document.querySelector<HTMLAnchorElement>('a[href="https://example.com"]')?.addEventListener(
+      'click',
+      (e) => e.preventDefault(),
+    );
+    document.querySelector<HTMLAnchorElement>('a[href="https://example.com"]')?.click();
+    expect(openArtifact).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens a MEDIA: file the Artifacts tab can show there, and another kind in its own app', async () => {
+    const openArtifact = vi.fn<(agentId: string, path: string) => void>();
+    const openFile = vi.fn(async () => {});
+    const loadMedia = vi.fn(
+      async (_agentId: string, path: string): Promise<InlineMediaResult> => ({
+        status: 'ok',
+        kind: 'file',
+        name: path.split('/').pop() ?? path,
+        mime: null,
+        size: 2048,
+        width: null,
+        height: null,
+        dataUrl: null,
+        local: true,
+        openable: true,
+        reason: null,
+      }),
+    );
+    mounted = mount(ReplyMarkdown, {
+      target: document.body,
+      props: {
+        text: 'MEDIA:/workspace/demo-app/report.pdf\n\nMEDIA:/workspace/demo-app/budget.xlsx',
+        agentId: 'agent-alpha',
+        onPreview: vi.fn(),
+        loadMedia,
+        openFile,
+        openArtifact,
+      },
+    });
+    flushSync();
+    await flushMicrotasks();
+
+    const chips = document.querySelectorAll<HTMLButtonElement>('button.iris-media-file-btn');
+    expect(chips).toHaveLength(2);
+    expect(chips[0].title).toBe('Open /workspace/demo-app/report.pdf in Artifacts');
+    chips[0].click();
+    chips[1].click();
+    expect(openArtifact.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/report.pdf']]);
+    expect(openFile.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/budget.xlsx']]);
   });
 });

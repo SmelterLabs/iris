@@ -254,7 +254,7 @@ fn expand_local_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
-fn is_denied_path(path: &Path) -> bool {
+pub(crate) fn is_denied_path(path: &Path) -> bool {
     for comp in path.components() {
         if let Component::Normal(os) = comp {
             let lowered = os.to_string_lossy().to_ascii_lowercase();

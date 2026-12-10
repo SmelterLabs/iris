@@ -6,7 +6,7 @@ Iris is a fast, lightweight native desktop app for working with your **Hermes Ag
 
 - **One instant window for all your agents and servers:** Switch between agents on your local computer and remote servers in milliseconds over Hermes's `:8642` gateway API.
 - **A session sidebar you can organize your way:** Group and order conversations across all your projects and agents, pin the ones you return to, and resize or hide the pane. See [Session Sidebar](#session-sidebar).
-- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The tabs are placeholders in this version. See [Workspace Rail](#workspace-rail).
+- **A workspace rail beside the chat:** A resizable panel on the right with tabs for documents, files, a terminal, a browser and session changes. The **Artifacts** tab reads Markdown, web pages, images, PDF files, code and diffs beside the chat; the other tabs are placeholders in this version. See [Workspace Rail](#workspace-rail).
 - **Full `/skill` autocomplete:** Type `/` in any chat to see and run that agent's installed skills, plus quick session actions (`/new`, `/model`, `/fork`, `/stop`, `/title`).
 - **Every model & subscription:** Pick any model from any provider your Hermes gateway reports (subscription providers and local models) per session, and star the ones you use most.
 - **Approvals, steering, and crons:** Approve tool calls inline, steer or stop a running turn mid-stream, and pause/resume/run scheduled jobs across all connected hosts.
@@ -288,7 +288,7 @@ Naming is done by the agent's Hermes gateway, with the providers that gateway is
 
 ## Workspace Rail
 
-The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. In this version the tabs are placeholders: each one says what it will show, and none of them does anything yet.
+The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Browser** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below). The other four tabs are placeholders in this version: each one says what it will show, and none of them does anything yet.
 
 - **Opening and closing:** click the panel button next to the Settings gear at the right of the top bar, or press `Ctrl+Shift+R`. The **×** at the top right of the rail closes it too. The chat makes room and takes the space back; nothing in the chat or the status bar moves otherwise.
 - **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than its default width of 420 pixels the tabs show their icons only; point at one to see its name.
@@ -297,6 +297,41 @@ The workspace rail is a panel on the right of the chat for the things you work o
 - **Narrow windows:** in a window narrower than 768 pixels the rail covers the chat instead of sitting beside it, and cannot be resized there. Close it to get back to the chat. Your saved width applies again in a wider window.
 - **Remembered:** whether the rail is open, its width and the tab you were on are saved with your other preferences and restored at the next launch.
 - **Closed means off:** while the rail is closed nothing in it is loaded or running.
+
+### Artifacts
+
+The **Artifacts** tab is a reader for the files a session produces or mentions, shown beside the conversation.
+
+**Opening a file.** Click a file in a reply. Iris recognises:
+
+- a link to a file, such as `[the guide](docs/guide.md)` or a link to a full path;
+- a file path written as code, such as `src/app.ts`, `src/app.ts:12` (the line number is ignored) or a full path. A bare name with no folder, such as `config.json`, is left as text;
+- a file chip (a reply's `MEDIA:` line) for a format listed below. Other chips still open in the file's own app.
+
+The file opens in the Artifacts tab, and the rail opens if it was closed. A path that is not a full path is looked up in the session's project folder. Links to web addresses are unaffected.
+
+**What each format looks like.**
+
+| Format | How it is shown |
+|---|---|
+| Markdown (`.md`, `.markdown`) | Rendered, with tables, highlighted code blocks and Mermaid diagrams. Pictures and links to other files next to the document work: a linked file opens as another artifact. |
+| Web page (`.html`, `.htm`) | The page itself, with a **Preview / Source** switch. The page may run its own scripts but is isolated from Iris: it cannot read anything in the app, open windows or navigate away. Files the page refers to by a relative address (its own images, style sheets or scripts next to it) are not loaded. |
+| Images (`.svg`, `.png`, `.jpg`, `.webp`, `.gif`, also `.bmp`, `.avif`, `.ico`) | On a checkered backdrop, so transparent areas show. **Fit** scales the picture to the pane; **100%** shows it at its real size, with scrolling. |
+| PDF (`.pdf`) | In the built-in PDF viewer, with its own page, zoom and search controls. |
+| Code, data and diffs (`.ts`, `.js`, `.rs`, `.py`, `.go`, `.json`, `.toml`, `.yaml`, `.css`, `.sql`, `.sh`, `.diff`, `.patch` and many more) | Read-only, with line numbers, colours for the language, a language badge and a **Copy** button. A file with an extension Iris does not know is shown as plain text if it is text. |
+
+**The shelf.** Every file you open in a session gets a pill on the strip at the top of the tab. Click a pill to switch to it, **×** to close it. Each session has its own shelf, so switching sessions switches the pills; a shelf holds up to 12 files (the oldest makes room) and is kept until you quit Iris.
+
+**Reload** reads the file again, which is how you see what an agent changed since you opened it. Clicking the file in the chat again does the same. **Copy** copies the text of the file.
+
+**When a file cannot be shown,** the tab says why:
+
+- **File not found:** it was moved, renamed or deleted, or the path was relative and the session has no project folder.
+- **File too large to preview:** text files are read up to 2 MB, images and PDF files up to 25 MB. The message gives the file's size.
+- **No preview for this kind of file:** archives, programs, office documents, audio, video and other binary files.
+- **This file is not opened here:** Iris does not open files that usually hold passwords or keys: `.env` files, anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, saved sign-in files such as `.netrc` and `.npmrc`, and private key files such as `id_rsa` or `*.pem`. Files on a network share (`\\server\share\…`) are not opened either.
+
+**Agents on another computer.** The file is read on the computer the agent runs on. That needs the optional `iris-gateway-bridge` plugin on that host's gateway, version 0.6.0 or later. Without it the tab shows **This host cannot show files yet** and says so; nothing else in Iris is affected. After installing or updating the plugin and restarting that gateway, click **Try again**.
 
 ## Chat Workspace & Slash Commands
 
@@ -321,6 +356,10 @@ Each bubble is only as wide as its content, so a short message is a small bubble
 - **Your choice wins.** Open or fold a summary line and it stays that way. **Settings → Appearance → Activity detail** sets what happens when you have not chosen: Compact, Expanded or Hidden.
 
 Mid-turn steering messages appear as your own bubbles, labelled **You · steer**, at the point in the turn where you sent them.
+
+### Files in replies
+
+A file path or a link to a file in a reply is clickable and opens the file in the workspace rail's Artifacts tab. See [Artifacts](#artifacts).
 
 ### Inline media in replies
 

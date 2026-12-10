@@ -12,6 +12,7 @@
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
+  import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
   import RightRailIcon from './lib/components/RightRailIcon.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
@@ -2144,6 +2145,22 @@
     rightRailWidth = next;
     void persistUiQuietly();
   }
+
+  // Artifacts: `openInArtifacts` (the chat, other rail tabs) shows the rail on its tab, and
+  // reads a relative path in the project folder of the session on screen.
+  $effect(() => registerArtifactRail(() => setRightRailOpen(true, 'artifacts')));
+  $effect(() => {
+    const session = activeView === 'sessions' ? selectedSession : null;
+    setArtifactSession(
+      session
+        ? {
+            sessionKey: artifactSessionKey(session),
+            agentId: session.agentId,
+            cwd: session.cwd?.trim() || null,
+          }
+        : null,
+    );
+  });
 
   /** Close from inside the rail: its button is gone, so focus goes to the topbar toggle. */
   function closeRightRail() {
