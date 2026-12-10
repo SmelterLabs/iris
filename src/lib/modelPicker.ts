@@ -184,6 +184,28 @@ export interface PickerDefaultOption {
   model?: string | null;
   /** Provider slug of `model`. */
   provider?: string | null;
+  /**
+   * How the trigger reads while this choice is in effect. `label-first` (the default)
+   * shows the label and then the model; `model-first` shows the model, muted, followed by
+   * the label, for a value that is inherited rather than chosen ("Model · inherited").
+   */
+  triggerOrder?: 'label-first' | 'model-first';
+}
+
+/** A model a picker lists but does not let the user choose, with the reason shown on its row. */
+export interface PickerDisabledModel {
+  provider: string;
+  model: string;
+  /** Short and visible, for example "already the default". */
+  reason: string;
+}
+
+export function findDisabledModel(
+  disabled: readonly PickerDisabledModel[],
+  provider: string,
+  model: string,
+): PickerDisabledModel | null {
+  return disabled.find((d) => d.provider === provider && d.model === model) ?? null;
 }
 
 /**

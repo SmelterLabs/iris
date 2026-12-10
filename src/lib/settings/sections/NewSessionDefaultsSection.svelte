@@ -42,7 +42,6 @@
 
   let modelOptions = $state<ModelOptionsResponse | null>(null);
   let loadingModels = $state(false);
-  let modelsFailed = $state(false);
   let modelsError = $state<string | null>(null);
   let reloadTick = $state(0);
   let saveError = $state<string | null>(null);
@@ -52,10 +51,10 @@
   const probeAgentId = $derived(probeAgent?.id ?? null);
 
   // One request per visit (and per agent change or manual refresh); nothing repeats on a timer.
+  // Without an answer, favorites are listed without the "no longer available" check.
   $effect(() => {
     void reloadTick;
     modelOptions = null;
-    modelsFailed = false;
     modelsError = null;
     if (!probeAgentId) return;
     let cancelled = false;
@@ -66,7 +65,6 @@
       })
       .catch((err) => {
         if (cancelled) return;
-        modelsFailed = true;
         modelsError = `Models could not be loaded: ${err instanceof Error ? err.message : String(err)}`;
       })
       .finally(() => {
@@ -77,7 +75,7 @@
     };
   });
 
-  const status = $derived(describeNewSessionDefaults(defaults, config, modelOptions));
+  const status = $derived(describeNewSessionDefaults(defaults, config));
   const defaultHost = $derived(config.hosts.find((h) => h.id === defaults.hostId) ?? null);
   const agentChoices = $derived(
     defaultHost ? config.agents.filter((a) => a.hostId === defaultHost.id) : config.agents,
@@ -239,64 +237,13 @@
   {/if}
 </div>
 
-<!-- Default model -->
-<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
-  <div class="min-w-[12rem] flex-1">
-    <label for="settings-default-model" class="text-[13px] font-medium iris-ink">Default model</label>
-    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The model a new session starts on. When the session's agent does not offer it, the
-      session starts on the agent's own default.
-    </p>
-  </div>
-  <!-- The shared picker, listing the models of the agent new sessions would start on -->
-  <div class="min-w-0 max-w-full">
-    <ModelPicker
-      triggerId="settings-default-model"
-      title="Default Model"
-      sourceNote={probeAgent
-        ? `Models offered by ${probeAgent.name} on ${hostName(probeAgent.hostId)}`
-        : null}
-      defaultOption={{
-        label: "The agent's own default",
-        hint: 'New sessions start on the model each agent is configured to use.',
-      }}
-      currentModel={defaults.model?.model ?? null}
-      currentProvider={defaults.model?.provider ?? null}
-      options={modelOptions}
-      loading={loadingModels}
-      loadError={probeAgent ? modelsError : 'Add an agent to list its models.'}
-      {favorites}
-      triggerClass="iris-control flex min-w-0 max-w-[22rem] items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
-      triggerAriaLabel={defaults.model
-        ? `Default model: ${modelAccessibleName(defaults.model.model, { provider: defaults.model.provider })}. Change model`
-        : "Default model: the agent's own default. Change model"}
-      onRefresh={probeAgentId ? () => (reloadTick += 1) : null}
-      onToggleFavorite={(fav) => void apply({ favoriteModels: toggleFavorite(favorites, fav) })}
-      onSelect={(selection) =>
-        setDefaults({
-          ...defaults,
-          model: selection ? { provider: selection.provider, model: selection.model } : null,
-        })}
-    />
-  </div>
-  <p class="w-full text-[11px] iris-dim" aria-live="polite">
-    {#if !probeAgent}
-      Add an agent to list its models.
-    {:else if loadingModels}
-      Loading models from {probeAgent.name} on {hostName(probeAgent.hostId)}…
-    {:else if modelsFailed}
-      Could not reach {probeAgent.name} on {hostName(probeAgent.hostId)}, so its models are not
-      listed{defaults.model ? ' and the default model could not be checked' : ''}. Your setting is kept.
-    {:else}
-      Models offered by {probeAgent.name} on {hostName(probeAgent.hostId)}.
-    {/if}
+<!-- The default model lives with the other per-agent model settings -->
+<div class="iris-card px-4 py-3.5" data-default-model-moved>
+  <div class="text-[13px] font-medium iris-ink">Default model</div>
+  <p class="mt-0.5 text-xs leading-relaxed iris-muted">
+    The model a new session starts on is set under <span class="iris-text">Agents</span>, for
+    all agents or for one agent, together with the fallback models.
   </p>
-  {#if status.model === 'missing' && defaults.model && probeAgent}
-    {@render missingNote(
-      `${probeAgent.name} no longer offers ${modelDisplayName(defaults.model.model, { provider: defaults.model.provider })} (${defaults.model.provider}).`,
-      () => setDefaults({ ...defaults, model: null }),
-    )}
-  {/if}
 </div>
 
 <!-- Auto-name sessions -->

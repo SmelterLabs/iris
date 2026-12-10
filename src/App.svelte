@@ -28,12 +28,14 @@
     getSessionMessages,
     getSessionSeen,
     getSessionMetrics,
+    getSessionModelEvents,
     getTitleCapabilities,
     listAllSessions,
     listSkills,
     listenRunEvents,
     loadLocalSessionState,
     patchSession,
+    saveAgentSettings,
     saveLocalSessionState,
     saveNewSessionDefaults,
     saveSessionSeen,
@@ -59,6 +61,21 @@
     type MenuTransparency,
   } from './lib/menuGlass';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
+  import {
+    EMPTY_AGENT_SETTINGS,
+    findAgentOverride,
+    parseAgentSettings,
+    resolveSessionStartModel,
+  } from './lib/agentModels';
+  import {
+    anchorModelNotice,
+    deriveModelNotice,
+    switchesOfRun,
+    claimSwitches,
+    type SwitchOwners,
+    rememberNoticeAnchor,
+    upsertModelNotice,
+  } from './lib/modelNotices';
   import {
     agentsDoneAfterCleanup,
     buildPendingSummary,
@@ -166,6 +183,7 @@
     ActiveRunState,
     ActivityDetailMode,
     AgentFetchError,
+    AgentSettings,
     AppBootstrap,
     ChatAttachment,
     SentImage,
@@ -177,7 +195,9 @@
     IrisConfig,
     LocalSessionState,
     ProjectConfig,
+    ModelNotice,
     ModelOptionsResponse,
+    ModelSwitchEvent,
     NewSessionDefaults,
     OrderByDial,
     OrderDirection,
@@ -307,6 +327,10 @@
     }
   }
   let newSessionDefaults = $state<NewSessionDefaults>({ ...EMPTY_NEW_SESSION_DEFAULTS });
+  /** Default and fallback models, for all agents and per agent (Settings, Agents). */
+  let agentSettings = $state<AgentSettings>(EMPTY_AGENT_SETTINGS);
+  /** Notices that a turn ran on another model than it started on, by session. In memory only. */
+  let modelNoticesBySession = $state<Record<string, readonly ModelNotice[]>>({});
 
   // The Settings view is mounted only while open; the last section is remembered.
   let settingsOpen = $state(false);
@@ -697,15 +721,15 @@
       : [],
   );
 
-  // A new session whose model the user has not decided starts on the saved default model,
-  // once its agent's gateway is known to offer it. This runs again when the agent changes.
+  // A new session whose model the user has not decided starts on the default model of the
+  // Agents settings, once its agent's gateway is known to offer it. This runs again when
+  // the agent or the settings change.
   $effect(() => {
     const pending = selectedPending;
     if (!pending) return;
     const next = withDefaultModel(
       pending,
-      newSessionDefaults.model,
-      modelOptionsByAgent[pending.agentId] ?? null,
+      startModelFor(pending.agentId, modelOptionsByAgent[pending.agentId] ?? null),
     );
     if (next !== pending) untrack(() => updatePending(sessionKey(pending), () => next));
   });
@@ -1520,6 +1544,7 @@
       lastRateBySession = { ...lastRateBySession, [key]: rate };
     }
     void refreshSessionMetrics(run.agentId, run.sessionId);
+    void refreshModelNotice(key, run);
     historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
 
     // Refresh session metadata (updated title, message count, updatedAt)
@@ -1540,6 +1565,63 @@
     });
     // Note: completed activeRun overlay is cleared only after ChatWorkspace finishes
     // reloading persisted messages (handleHistoryLoaded), so a turn can never vanish.
+  }
+
+  /**
+   * Find out whether a run moved to another model and, if so, put a quiet line under its
+   * turn. Asked once output starts and again when the run ends. The gateway's record of
+   * switches (bridge plugin) is used when there is one; otherwise the finished run's own
+   * report of the model that answered. Never reports an error.
+   */
+  /** For each session, the run every recorded model switch was counted for. */
+  const switchOwnersBySession = new Map<string, SwitchOwners>();
+
+  /** The number of the newest `refreshModelNotice` question of each run. */
+  const noticeRequestSeq = new Map<string, number>();
+
+  async function refreshModelNotice(key: string, run: ActiveRunState) {
+    // A run is asked about twice; only the newest question may answer, so a slow answer
+    // to the first one cannot replace the notice of the finished run.
+    const seq = (noticeRequestSeq.get(run.runId) ?? 0) + 1;
+    noticeRequestSeq.delete(run.runId);
+    noticeRequestSeq.set(run.runId, seq);
+    if (noticeRequestSeq.size > 200) {
+      const oldest = noticeRequestSeq.keys().next().value;
+      if (oldest !== undefined) noticeRequestSeq.delete(oldest);
+    }
+    let switches: ModelSwitchEvent[] = [];
+    try {
+      const answer = await getSessionModelEvents(run.agentId, run.sessionId);
+      switches = switchesOfRun(answer, run.timing.sentAt ?? run.startedAt, Date.now());
+    } catch {
+      // Unreachable or without the plugin: the run's own report is used.
+    }
+    if (noticeRequestSeq.get(run.runId) !== seq) return;
+    // A switch counted for an earlier run of the session is not shown again under this one.
+    let owners = switchOwnersBySession.get(key);
+    if (!owners) switchOwnersBySession.set(key, (owners = new Map()));
+    switches = claimSwitches(owners, run.runId, switches);
+    const latest = activeRuns[key]?.runId === run.runId ? activeRuns[key] : run;
+    const notice = deriveModelNotice(latest, switches);
+    if (!notice) return;
+    modelNoticesBySession = {
+      ...modelNoticesBySession,
+      [key]: upsertModelNotice(modelNoticesBySession[key] ?? [], notice, noticeAnchors),
+    };
+  }
+
+  /**
+   * Stored turn of each finished run. The stored history can load before the run's notice
+   * is known, so the anchor is kept and applied when the notice arrives.
+   */
+  const noticeAnchors = new Map<string, string>();
+
+  function handleNoticeAnchored(key: string, runId: string, turnId: string) {
+    rememberNoticeAnchor(noticeAnchors, runId, turnId);
+    const list = modelNoticesBySession[key];
+    if (!list) return;
+    const next = anchorModelNotice(list, runId, turnId);
+    if (next !== list) modelNoticesBySession = { ...modelNoticesBySession, [key]: next };
   }
 
   function handleHistoryLoaded(key: string) {
@@ -1640,6 +1722,11 @@
       return;
     }
 
+    // Output has started, so a switch to a fallback model has happened by now if at all.
+    if (prev.timing.firstTokenSeenAt === null && next.timing.firstTokenSeenAt !== null) {
+      void refreshModelNotice(key, next);
+    }
+
     if ((payload.kind === 'error' || payload.kind === 'closed') && !isRunTerminal(next.status)) {
       void recoverStreamDisconnect(key, next);
     }
@@ -1654,6 +1741,7 @@
     if (!bootstrap) return;
     bootstrap = { ...bootstrap, config };
     projectOrder = config.ui.projectOrder ?? [];
+    agentSettings = parseAgentSettings(config.agentSettings);
 
     const agentIds = new Set(config.agents.map((a) => a.id));
     if (hostFilter && !config.hosts.some((h) => h.id === hostFilter)) hostFilter = null;
@@ -1697,6 +1785,7 @@
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
+      agentSettings = parseAgentSettings(data.config.agentSettings);
       await restoreLocalSessionState(data.config);
       window.addEventListener('beforeunload', flushLocalSessionState);
       try {
@@ -1802,11 +1891,13 @@
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     try {
-      // Favorites and new-session defaults have their own save paths, which roll back and
-      // rethrow on failure so the section that asked can show the error.
+      // Favorites, new-session defaults and the agent settings have their own save paths,
+      // which roll back and rethrow on failure so the section that asked can show the error.
       if (patch.favoriteModels !== undefined) {
         await handleFavoriteModelsChange(patch.favoriteModels);
-      } else if (Object.keys(patch).some((key) => key !== 'newSessionDefaults')) {
+      } else if (
+        Object.keys(patch).some((key) => key !== 'newSessionDefaults' && key !== 'agentSettings')
+      ) {
         await saveUiPreferences(currentUi());
       }
     } catch (err) {
@@ -1816,6 +1907,9 @@
     }
     if (patch.newSessionDefaults !== undefined) {
       await handleNewSessionDefaultsChange(patch.newSessionDefaults);
+    }
+    if (patch.agentSettings !== undefined) {
+      await handleAgentSettingsChange(patch.agentSettings);
     }
   }
 
@@ -1893,6 +1987,22 @@
       newSessionDefaults = parseNewSessionDefaults(await saveNewSessionDefaults(next));
     } catch (err) {
       newSessionDefaults = previous;
+      throw err;
+    }
+  }
+
+  /**
+   * Apply the Agents settings at once and save them. New sessions read `agentSettings` when
+   * they are started, so a change takes effect without a restart.
+   */
+  async function handleAgentSettingsChange(next: AgentSettings) {
+    const previous = agentSettings;
+    agentSettings = next;
+    try {
+      agentSettings = parseAgentSettings(await saveAgentSettings(next));
+      if (bootstrap) bootstrap = { ...bootstrap, config: { ...bootstrap.config, agentSettings } };
+    } catch (err) {
+      agentSettings = previous;
       throw err;
     }
   }
@@ -2127,30 +2237,6 @@
     composerFocusKey = sessionKey(pending);
   }
 
-  /**
-   * A new session about to send its first message, with the saved default model applied when
-   * its agent's model list had not loaded yet. The model cannot be changed in a request
-   * already sent, so the list is fetched first. A model chosen by hand meanwhile wins, and
-   * when the list cannot be loaded the session starts on the agent's own default. Never rejects.
-   */
-  async function withLoadedDefaultModel(pending: PendingSession): Promise<PendingSession> {
-    const key = sessionKey(pending);
-    const agentId = pending.agentId;
-    if (!newSessionDefaults.model || pending.modelChosen || modelOptionsByAgent[agentId]) {
-      return pending;
-    }
-    try {
-      const options = await getModelOptions(agentId);
-      modelOptionsByAgent = { ...modelOptionsByAgent, [agentId]: options };
-    } catch {
-      return findPending(key) ?? pending;
-    }
-    const current = findPending(key) ?? pending;
-    const next = withDefaultModel(current, newSessionDefaults.model, modelOptionsByAgent[agentId] ?? null);
-    if (next !== current) updatePending(key, () => next);
-    return next;
-  }
-
   /** Move a session that has not sent its first message to another agent. */
   function handleSelectAgent(s: SessionSummary, agentId: string) {
     const oldKey = sessionKey(s);
@@ -2184,6 +2270,20 @@
     updatePending(key, (p) => withPendingFolder(p, path, agent));
   }
 
+  /** Whether the Agents settings name a default model that could apply to this agent. */
+  function hasSavedDefaultModel(agentId: string): boolean {
+    const agent = bootstrap?.config.agents.find((a) => a.id === agentId);
+    if (!agent) return false;
+    return Boolean(agentSettings.global.defaultModel || findAgentOverride(agentSettings, agent)?.defaultModel);
+  }
+
+  /** The default model of the Agents settings for one agent, given its model list. */
+  function startModelFor(agentId: string, options: ModelOptionsResponse | null): FavoriteModel | null {
+    const agent = bootstrap?.config.agents.find((a) => a.id === agentId);
+    return agent ? resolveSessionStartModel(agentSettings, agent, options) : null;
+  }
+
+  /** Ask the gateway to run a turn in an existing session; resolves with the run id. */
   /** What the gateway accepted: the run, and the message exactly as it went out. */
   interface AcceptedRun {
     runId: string;
@@ -2247,24 +2347,40 @@
    */
   async function sendFirstTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
     const oldKey = sessionKey(s);
-    const opened = findPending(oldKey);
-    if (!opened) throw new Error('This session is no longer open. Start a new one.');
-
+    let pending = findPending(oldKey);
+    if (!pending) throw new Error('This session is no longer open. Start a new one.');
+    // Locked from here on: while the message is on its way the session is neither discarded
+    // on leave nor given another agent, folder or model. Every way out below unlocks it.
     sendingPendingKeys.add(oldKey);
     firstTurnSentAt = { ...firstTurnSentAt, [oldKey]: Math.floor(Date.now() / 1000) };
-    const pending = await withLoadedDefaultModel(opened);
     const endFirstTurnSend = () => {
       sendingPendingKeys.delete(oldKey);
       const next = { ...firstTurnSentAt };
       delete next[oldKey];
       firstTurnSentAt = next;
     };
-    const effort = resolveReasoningEffort(pending.reasoningEffort);
+    let effort = resolveReasoningEffort(pending.reasoningEffort);
     // Taken before the session is created, so the wait for the first token includes it.
     const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
     let accepted: AcceptedRun;
     try {
+      if (!pending.modelChosen && !pending.request.model) {
+        // Sent before the agent's models were known: apply the default model now, so the
+        // first message does not go out on another model than the Agents settings name.
+        let options: ModelOptionsResponse | null = modelOptionsByAgent[pending.agentId] ?? null;
+        if (!options && hasSavedDefaultModel(pending.agentId)) {
+          options = await getModelOptions(pending.agentId).catch((): ModelOptionsResponse | null => null);
+          // A model or effort picked during the wait is the user's decision and is kept.
+          pending = findPending(oldKey) ?? pending;
+          effort = resolveReasoningEffort(pending.reasoningEffort);
+        }
+        const settled = withDefaultModel(pending, startModelFor(pending.agentId, options));
+        if (settled !== pending) {
+          pending = settled;
+          updatePending(oldKey, () => settled);
+        }
+      }
       created = await createSession(pending.agentId, pending.request);
       // A new session with a chosen model starts on an explicit reasoning effort: the level
       // picked for it, else the default level. The effort can only be sent together with a
@@ -2696,6 +2812,8 @@
           activeRun={activeRuns[selKey] ?? null}
           historyVersion={historyVersions[selKey] ?? 0}
           lastUsage={lastUsageBySession[selKey] ?? null}
+          modelNotices={modelNoticesBySession[selKey] ?? []}
+          onNoticeAnchored={(runId, turnId) => handleNoticeAnchored(selKey, runId, turnId)}
           {activityDetail}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
@@ -2787,6 +2905,7 @@
             projectOrder,
             favoriteModels,
             newSessionDefaults,
+            agentSettings,
             statusBarVisible,
             menuTransparency,
           }}

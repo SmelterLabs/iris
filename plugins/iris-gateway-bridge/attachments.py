@@ -50,6 +50,35 @@ CAPABILITIES_PATH = "/api/iris/attachments/capabilities"
 UPLOADS_PATH = "/api/iris/attachments/uploads"
 FILES_PATH = "/api/iris/fs/files"
 VISION_PATH = "/api/iris/models/vision"
+MEDIA_PATH = "/api/iris/media"
+
+MAX_MEDIA_BYTES = 25 * 1024 * 1024
+MEDIA_MIME_BY_EXT: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
+    ".svg": "image/svg+xml",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/opus",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".m4v": "video/mp4",
+    ".ogv": "video/ogg",
+}
+_DENIED_MEDIA_PATH_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 65536
@@ -513,6 +542,122 @@ def _too_large() -> AttachmentError:
     )
 
 
+def _is_env_basename(name: str) -> bool:
+    lower = name.lower()
+    return lower == ".env" or lower.startswith(".env.")
+
+
+def _validate_media_path(raw_path: Any) -> tuple[str, str]:
+    """Validate and canonicalize a requested path. Returns ``(real_path, basename)``."""
+    if not isinstance(raw_path, str):
+        raise AttachmentError("A media path is required.", 400, "invalid_path")
+    text = raw_path.strip()
+    if not text or len(text) > MAX_PATH_LENGTH or "\x00" in text:
+        raise AttachmentError("The media path is not valid.", 400, "invalid_path")
+    expanded = os.path.expanduser(text)
+    if not os.path.isabs(expanded):
+        raise AttachmentError("The media path must be absolute.", 400, "path_not_absolute")
+    try:
+        real = os.path.realpath(expanded)
+    except (OSError, ValueError):
+        raise AttachmentError("The media path could not be resolved.", 400, "invalid_path") from None
+
+    parts = {part.lower() for part in real.replace("\\", "/").split("/") if part}
+    if parts & _DENIED_MEDIA_PATH_PARTS:
+        raise AttachmentError("This path is not allowed for media delivery.", 403, "path_denied")
+
+    name = os.path.basename(real)
+    if _is_env_basename(name):
+        raise AttachmentError("This path is not allowed for media delivery.", 403, "path_denied")
+    return real, name
+
+
+def stat_media_file(raw_path: Any) -> dict[str, Any]:
+    """Return validated metadata for a regular file on the host without reading its bytes."""
+    real, name = _validate_media_path(raw_path)
+    try:
+        st = os.stat(real)
+    except FileNotFoundError:
+        raise AttachmentError("The file was not found.", 404, "not_found") from None
+    except PermissionError:
+        raise AttachmentError("The gateway cannot access this file.", 403, "permission_denied") from None
+    except OSError:
+        raise AttachmentError("The file could not be accessed.", 500, "read_failed") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise AttachmentError("The path is not a regular file.", 400, "not_a_file")
+    _, ext = os.path.splitext(name)
+    mime = MEDIA_MIME_BY_EXT.get(ext.lower())
+    kind = (
+        "image"
+        if mime and mime.startswith("image/")
+        else "audio"
+        if mime and mime.startswith("audio/")
+        else "video"
+        if mime and mime.startswith("video/")
+        else "file"
+    )
+    return {"kind": kind, "name": name, "size": st.st_size, "mime": mime}
+
+
+def open_media_file(raw_path: Any, max_bytes: Optional[int] = None) -> tuple[Any, str, str, int]:
+    """Validate and open a media file once, returning ``(handle, mime_type, filename, size)``.
+
+    Checks are performed against the canonicalized path and the opened file descriptor so a
+    symlink target or size change cannot bypass the extension allowlist or byte cap.
+    """
+    limit = MAX_MEDIA_BYTES if max_bytes is None else max_bytes
+    real, name = _validate_media_path(raw_path)
+    _, ext = os.path.splitext(name)
+    mime = MEDIA_MIME_BY_EXT.get(ext.lower())
+    if not mime:
+        raise AttachmentError("This file type cannot be served as inline media.", 415, "unsupported_media_type")
+
+    try:
+        fh = open(real, "rb")
+    except FileNotFoundError:
+        raise AttachmentError("The media file was not found.", 404, "not_found") from None
+    except PermissionError:
+        raise AttachmentError("The gateway cannot read this media file.", 403, "permission_denied") from None
+    except IsADirectoryError:
+        raise AttachmentError("The media path is not a regular file.", 400, "not_a_file") from None
+    except OSError:
+        raise AttachmentError("The media file could not be read.", 500, "read_failed") from None
+
+    try:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise AttachmentError("The media path is not a regular file.", 400, "not_a_file")
+        if st.st_size > limit:
+            raise AttachmentError(
+                f"This media file is larger than the {limit // (1024 * 1024)} MB inline display limit.",
+                413,
+                "too_large",
+            )
+    except Exception:
+        fh.close()
+        raise
+    return fh, mime, name, st.st_size
+
+
+def read_media_file(raw_path: Any, max_bytes: Optional[int] = None) -> tuple[bytes, str, str]:
+    """Read a validated media file up to ``max_bytes``. Used by helpers and tests."""
+    limit = MAX_MEDIA_BYTES if max_bytes is None else max_bytes
+    fh, mime, name, _ = open_media_file(raw_path, max_bytes=limit)
+    try:
+        data = fh.read(limit + 1)
+    except OSError:
+        raise AttachmentError("The media file could not be read.", 500, "read_failed") from None
+    finally:
+        fh.close()
+    if len(data) > limit:
+        raise AttachmentError(
+            f"This media file is larger than the {limit // (1024 * 1024)} MB inline display limit.",
+            413,
+            "too_large",
+        )
+    return data, mime, name
+
+
 async def handle_capabilities(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
@@ -522,6 +667,7 @@ async def handle_capabilities(adapter: Any, request: Any) -> Any:
             "uploads": {"enabled": uploads_dir() is not None, "max_bytes": MAX_UPLOAD_BYTES},
             "files": True,
             "vision": _vision_lookup() is not None,
+            "media": True,
             "separator": os.sep,
         }
     )
@@ -622,12 +768,83 @@ async def handle_vision(adapter: Any, request: Any) -> Any:
     return _json({"supports_vision": verdict})
 
 
+async def handle_media(adapter: Any, request: Any) -> Any:
+    if (denied := _denied(adapter, request)) is not None:
+        return denied
+    query = _query(request)
+    raw_path = query.get("path")
+    if _flag(query.get("meta"), False):
+        try:
+            info = await asyncio.to_thread(stat_media_file, raw_path)
+        except AttachmentError as exc:
+            return _error(exc.message, exc.status, exc.code)
+        except Exception as exc:
+            logger.warning("iris-gateway-bridge: media stat failed: %s", type(exc).__name__)
+            return _error("The file could not be accessed.", 500, "read_failed")
+        return _json(info)
+
+    limit = MAX_MEDIA_BYTES
+    try:
+        fh, mime, name, size = await asyncio.to_thread(open_media_file, raw_path, limit)
+    except AttachmentError as exc:
+        return _error(exc.message, exc.status, exc.code)
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: media open failed: %s", type(exc).__name__)
+        return _error("The media file could not be read.", 500, "read_failed")
+
+    safe_header_name = "".join(ch for ch in name if 32 <= ord(ch) < 127 and ch not in '"\r\n\\') or "media"
+    headers = {
+        "X-Iris-Media-Name": safe_header_name,
+        "X-Iris-Media-Size": str(size),
+        "Cache-Control": "private, max-age=300",
+    }
+    try:
+        from aiohttp import web
+
+        if hasattr(request, "transport"):
+            resp = web.StreamResponse(status=200, headers={**headers, "Content-Type": mime})
+            await resp.prepare(request)
+            sent = 0
+            while True:
+                remaining = limit - sent
+                if remaining <= 0:
+                    break
+                chunk = await asyncio.to_thread(fh.read, min(UPLOAD_CHUNK_BYTES, remaining))
+                if not chunk:
+                    break
+                sent += len(chunk)
+                await resp.write(chunk)
+            await resp.write_eof()
+            return resp
+        # Fallback for unit tests using FakeRequest without a real aiohttp transport.
+        data = await asyncio.to_thread(fh.read, limit + 1)
+        if len(data) > limit:
+            return _error(
+                f"This media file is larger than the {limit // (1024 * 1024)} MB inline display limit.",
+                413,
+                "too_large",
+            )
+        return web.Response(body=data, status=200, content_type=mime, headers=headers)
+    except ImportError:
+        data = await asyncio.to_thread(fh.read, limit + 1)
+        if len(data) > limit:
+            return _error(
+                f"This media file is larger than the {limit // (1024 * 1024)} MB inline display limit.",
+                413,
+                "too_large",
+            )
+        return SimpleNamespace(status=200, body=data, content_type=mime, headers=headers)
+    finally:
+        await asyncio.to_thread(fh.close)
+
+
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (
     ("GET", CAPABILITIES_PATH, handle_capabilities),
     ("PUT", UPLOADS_PATH, handle_upload),
     ("DELETE", UPLOADS_PATH, handle_delete_upload),
     ("GET", FILES_PATH, handle_search_files),
     ("GET", VISION_PATH, handle_vision),
+    ("GET", MEDIA_PATH, handle_media),
 )
 
 

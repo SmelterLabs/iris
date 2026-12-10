@@ -1,0 +1,319 @@
+<script lang="ts">
+  import {
+    formatMediaSize,
+    inlineMediaCache,
+    type InlineMediaResult,
+  } from '../inlineMedia';
+  import { openLocalMedia, resolveInlineMedia } from '../inlineMediaIpc';
+  import { renderMarkdown } from '../markdown';
+  import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
+
+  interface Props {
+    text: string;
+    agentId: string;
+    streaming?: boolean;
+    onPreview: (subject: PreviewSubject) => void;
+    /** Optional override for tests. */
+    loadMedia?: (agentId: string, path: string, mode: 'inline' | 'full') => Promise<InlineMediaResult>;
+    /** Optional override for tests. */
+    openFile?: (agentId: string, path: string) => Promise<void>;
+  }
+
+  let {
+    text,
+    agentId,
+    streaming = false,
+    onPreview,
+    loadMedia = resolveInlineMedia,
+    openFile = openLocalMedia,
+  }: Props = $props();
+
+  let containerEl = $state<HTMLDivElement | null>(null);
+  const renderedHtml = $derived(renderMarkdown(text, { cache: !streaming }));
+
+  /**
+   * True when `slot` has no non-whitespace content after it inside `root`. While a reply is
+   * still streaming, a trailing `MEDIA:` directive may still be receiving more characters of its
+   * filename, so we wait until either more text follows or streaming ends before fetching it.
+   */
+  function isTrailingInContainer(root: HTMLElement, slot: HTMLElement): boolean {
+    let cur: Node | null = slot;
+    while (cur && cur !== root) {
+      let sibling = cur.nextSibling;
+      while (sibling) {
+        if ((sibling.textContent ?? '').trim().length > 0) return false;
+        if (sibling instanceof HTMLElement && sibling.querySelector('img, audio, video, .iris-media-slot')) {
+          return false;
+        }
+        sibling = sibling.nextSibling;
+      }
+      cur = cur.parentNode;
+    }
+    return true;
+  }
+
+  function buildPreviewSubject(
+    currentAgentId: string,
+    path: string,
+    alt: string,
+    initial: InlineMediaResult,
+  ): PreviewSubject {
+    const dims =
+      initial.width && initial.height ? `${initial.width} × ${initial.height}` : null;
+    const sizeLabel = formatMediaSize(initial.size);
+    const metaLine = [initial.mime, dims, sizeLabel].filter(Boolean).join(' · ');
+    const details = [metaLine, path].filter(Boolean);
+    return {
+      title: alt || initial.name,
+      details,
+      load: async () => {
+        const full = await inlineMediaCache.getOrLoad(currentAgentId, path, 'full', () =>
+          loadMedia(currentAgentId, path, 'full'),
+        );
+        if (full.status === 'ok' && full.dataUrl) {
+          return { kind: 'image', url: full.dataUrl };
+        }
+        throw new Error(full.reason ?? 'Could not load full-resolution image.');
+      },
+    };
+  }
+
+  function renderUnavailablePill(slot: HTMLElement, name: string, path: string, reason: string | null): void {
+    slot.replaceChildren();
+    slot.dataset.mediaState = 'unavailable';
+    const pill = document.createElement('span');
+    pill.className = 'iris-media-unavailable';
+    pill.title = path;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'iris-media-name';
+    nameEl.textContent = name;
+    pill.appendChild(nameEl);
+    if (reason) {
+      const reasonEl = document.createElement('span');
+      reasonEl.className = 'iris-media-reason';
+      reasonEl.textContent = `· ${reason}`;
+      pill.appendChild(reasonEl);
+    }
+    slot.appendChild(pill);
+  }
+
+  function renderSlotResult(
+    slot: HTMLElement,
+    currentAgentId: string,
+    path: string,
+    alt: string,
+    result: InlineMediaResult,
+  ): void {
+    if (result.status === 'unavailable') {
+      renderUnavailablePill(slot, result.name, path, result.reason);
+      return;
+    }
+
+    slot.replaceChildren();
+    slot.dataset.mediaState = result.status;
+
+    if (result.kind === 'image' && result.dataUrl) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'iris-media-img-btn';
+      btn.title = `${alt || result.name}\n${path}`;
+      btn.setAttribute('aria-label', `Preview ${alt || result.name}`);
+      btn.addEventListener('click', () => {
+        onPreview(buildPreviewSubject(currentAgentId, path, alt, result));
+      });
+
+      const img = document.createElement('img');
+      img.src = result.dataUrl;
+      img.alt = alt || result.name;
+      img.loading = 'lazy';
+      img.addEventListener('error', () => {
+        inlineMediaCache.delete(currentAgentId, path, 'inline');
+        if (slot.isConnected) {
+          renderUnavailablePill(slot, result.name, path, 'Image could not be displayed.');
+        }
+      });
+      btn.appendChild(img);
+      slot.appendChild(btn);
+      return;
+    }
+
+    if (result.kind === 'audio' && result.dataUrl) {
+      const card = document.createElement('span');
+      card.className = 'iris-media-audio-card';
+      card.title = path;
+
+      const caption = document.createElement('span');
+      caption.className = 'iris-media-caption';
+      const size = formatMediaSize(result.size);
+      caption.textContent = size ? `${result.name} · ${size}` : result.name;
+      card.appendChild(caption);
+
+      const audio = document.createElement('audio');
+      audio.controls = true;
+      audio.preload = 'metadata';
+      audio.src = result.dataUrl;
+      card.appendChild(audio);
+
+      slot.appendChild(card);
+      return;
+    }
+
+    if (result.kind === 'video' && result.dataUrl) {
+      const card = document.createElement('span');
+      card.className = 'iris-media-video-card';
+      card.title = path;
+
+      const video = document.createElement('video');
+      video.controls = true;
+      video.preload = 'metadata';
+      video.src = result.dataUrl;
+      card.appendChild(video);
+
+      const caption = document.createElement('span');
+      caption.className = 'iris-media-caption';
+      const size = formatMediaSize(result.size);
+      caption.textContent = size ? `${result.name} · ${size}` : result.name;
+      card.appendChild(caption);
+
+      slot.appendChild(card);
+      return;
+    }
+
+    // General file (`MEDIA:/path/to/doc.pdf`, etc.) — only clickable when Rust marks it openable.
+    const canOpen = result.local && result.openable;
+    const fileEl = document.createElement(canOpen ? 'button' : 'span');
+    fileEl.className = canOpen ? 'iris-media-file-btn' : 'iris-media-file-chip';
+    fileEl.title = canOpen ? `Open ${path}` : path;
+    if (canOpen && fileEl instanceof HTMLButtonElement) {
+      fileEl.type = 'button';
+      fileEl.addEventListener('click', () => {
+        void openFile(currentAgentId, path);
+      });
+    }
+    const nameEl = document.createElement('span');
+    nameEl.className = 'iris-media-name';
+    nameEl.textContent = result.name;
+    fileEl.appendChild(nameEl);
+
+    const size = formatMediaSize(result.size);
+    if (size) {
+      const meta = document.createElement('span');
+      meta.className = 'iris-media-reason';
+      meta.textContent = `· ${size}`;
+      fileEl.appendChild(meta);
+    }
+    slot.appendChild(fileEl);
+  }
+
+  $effect(() => {
+    const root = containerEl;
+    const _html = renderedHtml;
+    const currentAgentId = agentId;
+    const isStreaming = streaming;
+    if (!root) return;
+
+    let cancelled = false;
+    const slots = root.querySelectorAll<HTMLElement>('.iris-media-slot[data-media-path]');
+    const hydrateSlot = (slot: HTMLElement, path: string, alt: string) => {
+      const cached = inlineMediaCache.get(currentAgentId, path, 'inline');
+      if (cached) {
+        renderSlotResult(slot, currentAgentId, path, alt, cached);
+        return;
+      }
+      void inlineMediaCache
+        .getOrLoad(currentAgentId, path, 'inline', () => loadMedia(currentAgentId, path, 'inline'))
+        .then((result) => {
+          if (!cancelled && slot.isConnected) {
+            renderSlotResult(slot, currentAgentId, path, alt, result);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled && slot.isConnected) {
+            renderUnavailablePill(
+              slot,
+              slot.dataset.mediaName ?? 'media',
+              path,
+              err instanceof Error ? err.message : 'Could not load media.',
+            );
+          }
+        });
+    };
+
+    const pendingObserve: Array<{ slot: HTMLElement; path: string; alt: string }> = [];
+    for (const slot of slots) {
+      const encoded = slot.dataset.mediaPath;
+      if (!encoded) continue;
+      let path: string;
+      try {
+        path = decodeURIComponent(encoded);
+      } catch {
+        continue;
+      }
+      if (isStreaming && isTrailingInContainer(root, slot)) {
+        continue;
+      }
+      const alt = slot.dataset.mediaAlt ?? '';
+      const cached = inlineMediaCache.get(currentAgentId, path, 'inline');
+      if (cached) {
+        renderSlotResult(slot, currentAgentId, path, alt, cached);
+        continue;
+      }
+      pendingObserve.push({ slot, path, alt });
+    }
+
+    let observer: IntersectionObserver | null = null;
+    if (pendingObserve.length > 0) {
+      if (typeof IntersectionObserver === 'function') {
+        const metaBySlot = new Map<Element, { slot: HTMLElement; path: string; alt: string }>();
+        observer = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              const info = metaBySlot.get(entry.target);
+              if (!info) continue;
+              observer?.unobserve(entry.target);
+              metaBySlot.delete(entry.target);
+              hydrateSlot(info.slot, info.path, info.alt);
+            }
+          },
+          { rootMargin: '400px 0px' },
+        );
+        for (const item of pendingObserve) {
+          metaBySlot.set(item.slot, item);
+          observer.observe(item.slot);
+        }
+      } else {
+        for (const item of pendingObserve) {
+          hydrateSlot(item.slot, item.path, item.alt);
+        }
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+    };
+  });
+
+  function handleClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    const img = target?.closest<HTMLImageElement>('img[data-media-preview-url]');
+    if (!img) return;
+    // Linked images (e.g. `[![badge](img)](https://...)`) should follow their link.
+    if (img.closest('a')) return;
+    const url = img.dataset.mediaPreviewUrl;
+    if (!url) return;
+    const alt = img.alt || 'Image';
+    onPreview({
+      title: alt,
+      details: url.startsWith('data:') ? [] : [url],
+      load: async () => ({ kind: 'image', url }),
+    });
+  }
+</script>
+
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div bind:this={containerEl} class="iris-md" onclick={handleClick}>
+  {@html renderedHtml}
+</div>

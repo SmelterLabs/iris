@@ -55,7 +55,6 @@
   } from '../attachmentsIpc';
   import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
   import { getSessionMessages } from '../ipc';
-  import { renderMarkdown } from '../markdown';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import { modelAccessibleName } from '../modelDisplay';
@@ -95,6 +94,7 @@
     ChatAttachment,
     FavoriteModel,
     HostCapabilities,
+    ModelNotice,
     HostConfig,
     ModelOptionsResponse,
     ProjectConfig,
@@ -115,7 +115,10 @@
   import ScreenshotPicker from './ScreenshotPicker.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
+  import ModelNoticeLine from './ModelNoticeLine.svelte';
   import ModelPicker from './ModelPicker.svelte';
+  import ReplyMarkdown from './ReplyMarkdown.svelte';
+  import { noticesForTurn } from '../modelNotices';
   import SessionAgentControl from './SessionAgentControl.svelte';
   import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
@@ -126,6 +129,10 @@
     activeRun: ActiveRunState | null;
     historyVersion: number;
     lastUsage: RunUsage | null;
+    /** Turns of this session that ran on another model than they started on. */
+    modelNotices?: readonly ModelNotice[];
+    /** A run's live turn was replaced by its stored turn; the notice moves with it. */
+    onNoticeAnchored?: (runId: string, turnId: string) => void;
     /** How much agent activity the transcript lists (Settings, Appearance). */
     activityDetail?: ActivityDetailMode;
     draft: string;
@@ -189,6 +196,8 @@
     activeRun,
     historyVersion,
     lastUsage,
+    modelNotices = [],
+    onNoticeAnchored,
     activityDetail = 'compact',
     draft,
     attachments,
@@ -943,20 +952,23 @@
 
   // Once a run has ended and its turn comes from stored messages, the user's fold choices
   // for the live turn move over to the stored turn, so nothing folds or unfolds by itself.
-  let lastLive: { turnId: string; context: LiveMatchContext } | null = null;
+  let lastLive: { runId: string; turnId: string; context: LiveMatchContext } | null = null;
   $effect(() => {
     const context = liveContext;
     const stored = historyTurns;
     if (activeRun && context) {
-      lastLive = { turnId: liveTurnId(activeRun.runId), context };
+      lastLive = { runId: activeRun.runId, turnId: liveTurnId(activeRun.runId), context };
       return;
     }
     if (!lastLive) return;
     const index = findLiveTurnInHistory(stored, lastLive.context);
     if (index === -1) return;
     const from = lastLive.turnId;
+    const runId = lastLive.runId;
     lastLive = null;
     foldChoices = carryFoldChoices(untrack(() => foldChoices), from, stored[index].id);
+    const storedTurnId = stored[index].id;
+    untrack(() => onNoticeAnchored?.(runId, storedTurnId));
   });
 
   /** Whether a block is the place for the running turn's status line. */
@@ -1553,19 +1565,36 @@
                     </div>
                   {/if}
                   {#if block.text}
-                    <div class="iris-md">
-                      {@html renderMarkdown(block.text)}
-                    </div>
+                    <ReplyMarkdown
+                      text={block.text}
+                      agentId={session.agentId}
+                      streaming={turn.live && turn.outcome === 'running'}
+                      onPreview={(subject) => {
+                        previewSubject = subject;
+                      }}
+                    />
                   {/if}
                   {#if block.images.length > 0}
                     <div class="mt-2 flex flex-wrap gap-2">
                       {#each block.images as imgUrl}
-                        <img
-                          src={imgUrl}
-                          alt="Assistant attachment"
-                          class="max-h-72 rounded-lg object-contain"
-                          style="border: 1px solid var(--glass-hairline-strong);"
-                        />
+                        <button
+                          type="button"
+                          class="iris-focus-ring rounded-lg"
+                          aria-label="Open picture"
+                          onclick={() =>
+                            (previewSubject = {
+                              title: 'Assistant image',
+                              details: imgUrl.startsWith('data:') ? [] : [imgUrl],
+                              load: async () => ({ kind: 'image', url: imgUrl }),
+                            })}
+                        >
+                          <img
+                            src={imgUrl}
+                            alt="Assistant attachment"
+                            class="max-h-72 rounded-lg object-contain"
+                            style="border: 1px solid var(--glass-hairline-strong);"
+                          />
+                        </button>
                       {/each}
                     </div>
                   {/if}
@@ -1596,6 +1625,10 @@
                 onToggleItem={toggleItem}
               />
             {/if}
+
+            {#each noticesForTurn(modelNotices, turn.id, liveTurnId) as notice (notice.runId)}
+              <ModelNoticeLine {notice} />
+            {/each}
 
             {#if activeRun && turn === liveTurn}
               {#if activeRun.pendingSteer}

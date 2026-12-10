@@ -453,6 +453,9 @@ export function applyRunStreamPayload(
       if (runtime) {
         next.servedModel = asString(runtime.model) ?? prev.servedModel;
         next.servedProvider = asString(runtime.provider) ?? prev.servedProvider;
+        const requested = asRecord(runtime.requested);
+        next.requestedModel = asString(requested?.model) ?? prev.requestedModel ?? null;
+        next.requestedProvider = asString(requested?.provider) ?? prev.requestedProvider ?? null;
       }
       next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
       next.error = null;
@@ -536,6 +539,9 @@ export function applyPolledRunStatus(
   if (runtime) {
     next.servedModel = asString(runtime.model) ?? prev.servedModel;
     next.servedProvider = asString(runtime.provider) ?? prev.servedProvider;
+    const requested = asRecord(runtime.requested);
+    next.requestedModel = asString(requested?.model) ?? prev.requestedModel ?? null;
+    next.requestedProvider = asString(requested?.provider) ?? prev.requestedProvider ?? null;
   }
 
   if (status === 'waiting_for_approval') {
