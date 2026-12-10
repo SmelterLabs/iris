@@ -8,6 +8,7 @@
     adjacentRightRailTab,
     clampRightRailWidth,
     nextRightRailPreset,
+    rightRailIsOverlay,
     rightRailMaxWidthFor,
     rightRailPresetWidth,
     rightRailShowsLabels,
@@ -27,7 +28,9 @@
    * It owns the pane width, the drag handle on its left edge, the tab strip, the width
    * preset and the close button. It knows nothing about what a tab shows: a body comes from
    * `bodies` (see `rightRailTabs.ts`) and is imported the first time its tab is on screen.
-   * While `open` is false nothing is rendered and nothing is imported.
+   * While `open` is false nothing is rendered and nothing is imported. In a narrow window
+   * (`rightRailIsOverlay`) it covers the workspace row instead of sitting beside the chat,
+   * and has no handle and no width preset.
    */
   interface Props {
     open: boolean;
@@ -64,7 +67,9 @@
   const shownWidth = $derived(
     dragWidth ?? clampRightRailWidth(width, viewportWidth, reservedWidth),
   );
-  const showLabels = $derived(rightRailShowsLabels(shownWidth));
+  // In a narrow window the rail covers the workspace and has no width of its own.
+  const overlay = $derived(rightRailIsOverlay(viewportWidth));
+  const showLabels = $derived(rightRailShowsLabels(overlay ? viewportWidth : shownWidth));
   const nextPreset = $derived(nextRightRailPreset(shownWidth, viewportWidth, reservedWidth));
 
   // --- Tab bodies ---------------------------------------------------------------------
@@ -91,10 +96,9 @@
 
   $effect(() => {
     const current = tab;
+    if (!open || overlay) untrack(() => endDrag(false));
     if (!open) {
       untrack(() => {
-        // The handle is gone with the rail; a drag in progress ends without saving.
-        endDrag(false);
         if (visited.length > 0) visited = [];
       });
       return;
@@ -226,9 +230,11 @@
 
 {#if open}
   <div
-    class="relative flex min-h-0 shrink-0"
-    style:width="{shownWidth}px"
-    data-right-rail
+    class={overlay
+      ? 'iris-float absolute inset-0 z-20 flex min-h-0 rounded-none'
+      : 'relative flex min-h-0 shrink-0'}
+    style:width={overlay ? undefined : `${shownWidth}px`}
+    data-right-rail={overlay ? 'overlay' : 'docked'}
     data-labels={showLabels ? 'shown' : 'icons'}
   >
     <aside class="iris-right-rail flex w-full min-w-0 flex-col" aria-label="Workspace rail">
@@ -266,6 +272,7 @@
         </div>
 
         <div class="flex shrink-0 items-center gap-0.5">
+          {#if !overlay}
           <button
             type="button"
             class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
@@ -278,6 +285,7 @@
           >
             <RightRailIcon name={nextPreset} />
           </button>
+          {/if}
           <button
             type="button"
             class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
@@ -334,6 +342,7 @@
       {/each}
     </aside>
 
+    {#if !overlay}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
@@ -354,5 +363,6 @@
       ondblclick={() => commit(RIGHT_RAIL_DEFAULT_WIDTH)}
       onkeydown={handleHandleKeydown}
     ></div>
+    {/if}
   </div>
 {/if}

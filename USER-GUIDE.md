@@ -287,6 +287,7 @@ The workspace rail is a panel on the right of the chat for the things you work o
 - **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than its default width of 420 pixels the tabs show their icons only; point at one to see its name.
 - **Resizing:** drag the left edge of the rail to any width between 320 and 900 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width of 420 pixels. With the edge focused, `←` widens and `→` narrows the rail in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default.
 - **Normal and Wide:** the button left of the **×** switches the rail to **Wide**, half the window, which suits reading a document beside the chat. Click it again for **Normal**, the default width.
+- **Narrow windows:** in a window narrower than 768 pixels the rail covers the chat instead of sitting beside it, and cannot be resized there. Close it to get back to the chat. Your saved width applies again in a wider window.
 - **Remembered:** whether the rail is open, its width and the tab you were on are saved with your other preferences and restored at the next launch.
 - **Closed means off:** while the rail is closed nothing in it is loaded or running.
 

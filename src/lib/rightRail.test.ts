@@ -12,6 +12,7 @@ import {
   parseRightRailOpen,
   parseRightRailTab,
   parseRightRailWidth,
+  rightRailIsOverlay,
   rightRailMaxWidthFor,
   rightRailPresetWidth,
   rightRailShowsLabels,
@@ -154,6 +155,21 @@ describe('right rail width presets', () => {
     // Half of 1200 is 600, but only 520 are free: Wide is 520 here.
     expect(nextRightRailPreset(520, 1200, 320)).toBe('normal');
     expect(nextRightRailPreset(420, 1200, 320)).toBe('wide');
+  });
+});
+
+describe('right rail in a narrow window', () => {
+  it('covers the workspace below 768 pixels and docks from there up', () => {
+    expect(rightRailIsOverlay(390)).toBe(true);
+    expect(rightRailIsOverlay(767)).toBe(true);
+    expect(rightRailIsOverlay(768)).toBe(false);
+    expect(rightRailIsOverlay(1600)).toBe(false);
+  });
+
+  it('docks while the window size is unknown', () => {
+    for (const unknown of [undefined, null, 0, Number.NaN]) {
+      expect(rightRailIsOverlay(unknown)).toBe(false);
+    }
   });
 });
 

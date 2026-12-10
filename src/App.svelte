@@ -3191,7 +3191,7 @@
       open={rightRailOpen}
       width={rightRailWidth}
       tab={rightRailTab}
-      reservedWidth={sidebarCollapsed ? 0 : sidebarWidth}
+      reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
       context={{ session: activeView === 'sessions' ? selectedSession : null }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}

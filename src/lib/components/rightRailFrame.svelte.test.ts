@@ -300,6 +300,38 @@ describe('width', () => {
   });
 });
 
+describe('narrow window', () => {
+  it('covers the workspace instead of taking a width, with no handle and no preset', () => {
+    setWindowWidth(600);
+    render();
+    expect(rail()?.dataset.rightRail).toBe('overlay');
+    expect(rail()?.classList.contains('absolute')).toBe(true);
+    expect(rail()?.style.width).toBe('');
+    expect(document.querySelector('[role="separator"]')).toBeNull();
+    expect(document.querySelector('[data-preset]')).toBeNull();
+    expect(document.querySelector('[data-close]')).not.toBeNull();
+    expect(tabs().length).toBe(RIGHT_RAIL_TABS.length);
+    // Wide enough for the labels, which follow the window here.
+    expect(rail()?.dataset.labels).toBe('shown');
+  });
+
+  it('shows icons only when the window itself is too narrow for the labels', () => {
+    setWindowWidth(390);
+    render();
+    expect(rail()?.dataset.labels).toBe('icons');
+  });
+
+  it('docks again, at the saved width, when the window grows', () => {
+    setWindowWidth(600);
+    const { calls } = render({ width: 520 });
+    setWindowWidth(WINDOW_WIDTH);
+    expect(rail()?.dataset.rightRail).toBe('docked');
+    expect(rail()?.style.width).toBe('520px');
+    expect(handle()).not.toBeNull();
+    expect(calls.widths).toEqual([]);
+  });
+});
+
 describe('width presets', () => {
   it('switches to Wide, half the window, and back to Normal', () => {
     const { calls } = render();
