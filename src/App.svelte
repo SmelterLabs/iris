@@ -1636,8 +1636,8 @@
   });
 
   /**
-   * Ask the gateways which sessions are working, so a turn started by another client, a
-   * scheduled job or another agent shows in the sidebar. Skipped while the window is hidden.
+   * Ask the gateways which sessions are working, so a turn started by another client or
+   * another agent's message shows in the sidebar. Skipped while the window is hidden.
    */
   async function pollRemoteRunning() {
     remoteRunningTimer = null;

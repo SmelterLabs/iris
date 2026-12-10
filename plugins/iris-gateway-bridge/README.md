@@ -29,11 +29,11 @@ The plugin also adds routes under `/api/iris/providers` (and `/p/<profile>/api/i
 
 ## Running Sessions Route
 
-`GET /api/iris/sessions/running` (and `/p/<profile>/api/iris/sessions/running`) answers `{"bridge": {"version": 1}, "session_ids": [...]}`: the ids of the sessions the API server is running a turn in right now, oldest turn first. The stock session list has no "running" flag, so Iris can only tell that a session is working while it streams the turn itself; this route lets its sidebar show a turn that another client, a scheduled job or another agent started.
+`GET /api/iris/sessions/running` (and `/p/<profile>/api/iris/sessions/running`) answers `{"bridge": {"version": 1}, "session_ids": [...]}`: the ids of the sessions the API server is running a turn in right now, oldest turn first. The stock session list has no "running" flag, so Iris can only tell that a session is working while it streams the turn itself; this route lets its sidebar show a turn that another client or another agent's message started.
 
 - Only ids are served, never titles or message text, behind the gateway's own bearer check.
 - A turn is counted from the moment the API server starts it until it returns, fails or is cancelled. A turn that never reports its end stops counting after six hours.
-- Turns that do not run through the API server (a terminal chat on the same machine, for example) are not listed.
+- Turns that do not run through the API server are not listed: a terminal or desktop chat on the same machine, a scheduled job, a messaging platform.
 
 ## Session Metrics Route
 
