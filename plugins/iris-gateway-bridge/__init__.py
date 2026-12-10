@@ -113,6 +113,25 @@ def _resolve_session_store(adapter: Any, request: Any = None) -> Any:
     return None
 
 
+def _resolve_holder_write(adapter: Any) -> Any:
+    """Find a modern Hermes ``SessionStore`` holder ``_execute_write`` callable when available."""
+    ensure = getattr(adapter, "_ensure_store", None)
+    if not callable(ensure):
+        return None
+    try:
+        base_store = ensure()
+    except Exception:
+        return None
+    store_beside = getattr(adapter, "_store_beside", None)
+    store = store_beside(base_store) if callable(store_beside) else base_store
+    if store is None:
+        return None
+    sessions_repo = getattr(store, "sessions", None)
+    holder = getattr(sessions_repo, "_holder", None) or getattr(store, "_holder", None)
+    exec_write = getattr(holder, "_execute_write", None)
+    return exec_write if callable(exec_write) else None
+
+
 def persist_session_cwd(adapter: Any, session_id: str, cwd: str, request: Any = None) -> bool:
     """Persist ``cwd`` for ``session_id`` on the adapter's session store without forking Hermes."""
     cleaned = cwd.strip()
@@ -120,35 +139,68 @@ def persist_session_cwd(adapter: Any, session_id: str, cwd: str, request: Any = 
         return False
 
     store = _resolve_session_store(adapter, request=request)
-    if store is None:
-        return False
+    if store is not None:
+        for method_name in ("update_session_cwd", "set_session_cwd"):
+            fn = getattr(store, method_name, None)
+            if callable(fn):
+                fn(session_id, cleaned)
+                return True
 
-    for method_name in ("update_session_cwd", "set_session_cwd"):
-        fn = getattr(store, method_name, None)
-        if callable(fn):
-            fn(session_id, cleaned)
+        update_fn = getattr(store, "update_session", None)
+        if callable(update_fn):
+            try:
+                update_fn(session_id, cwd=cleaned)
+                return True
+            except TypeError:
+                pass
+
+        conn = getattr(store, "_conn", None) or getattr(store, "conn", None)
+        if conn is not None and callable(getattr(conn, "execute", None)):
+            conn.execute(
+                "UPDATE sessions SET cwd = ? WHERE id = ? AND (cwd IS NULL OR TRIM(cwd) = '')",
+                (cleaned, session_id),
+            )
+            commit = getattr(conn, "commit", None)
+            if callable(commit):
+                commit()
             return True
 
-    update_fn = getattr(store, "update_session", None)
-    if callable(update_fn):
-        try:
-            update_fn(session_id, cwd=cleaned)
-            return True
-        except TypeError:
-            pass
-
-    conn = getattr(store, "_conn", None) or getattr(store, "conn", None)
-    if conn is not None and callable(getattr(conn, "execute", None)):
-        conn.execute(
-            "UPDATE sessions SET cwd = ? WHERE id = ? AND (cwd IS NULL OR TRIM(cwd) = '')",
-            (cleaned, session_id),
-        )
-        commit = getattr(conn, "commit", None)
-        if callable(commit):
-            commit()
+    exec_write = _resolve_holder_write(adapter)
+    if exec_write is not None:
+        def _write(conn: Any) -> None:
+            conn.execute(
+                "UPDATE sessions SET cwd = ? WHERE id = ? AND (cwd IS NULL OR TRIM(cwd) = '')",
+                (cleaned, session_id),
+            )
+        exec_write(_write)
         return True
 
     return False
+
+
+def _extract_session_id_from_response(response: Any) -> str | None:
+    """Extract the created ``session.id`` from a JSON response without mutating it."""
+    body_bytes = getattr(response, "body", None)
+    text_body = getattr(response, "text", None)
+    raw_text: str | None = None
+    if isinstance(body_bytes, (bytes, bytearray)):
+        try:
+            raw_text = body_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    elif isinstance(text_body, str):
+        raw_text = text_body
+    if not raw_text:
+        return None
+    try:
+        data = json.loads(raw_text)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    session_obj = data.get("session") if isinstance(data.get("session"), dict) else data
+    session_id = session_obj.get("id")
+    return session_id if isinstance(session_id, str) and session_id.strip() else None
 
 
 def _inject_cwd_into_response(response: Any, cwd: str) -> str | None:
@@ -214,16 +266,19 @@ async def _run_with_cwd_persistence(
     response = await call_orig()
     status = getattr(response, "status", 200)
     if requested_cwd and isinstance(status, int) and 200 <= status < 300:
-        session_id = _inject_cwd_into_response(response, requested_cwd)
+        session_id = _extract_session_id_from_response(response)
         if session_id:
+            persisted = False
             try:
-                persist_session_cwd(adapter, session_id, requested_cwd, request=request)
+                persisted = persist_session_cwd(adapter, session_id, requested_cwd, request=request)
             except Exception as exc:
                 logger.warning(
                     "iris-gateway-bridge: failed persisting cwd for session %s: %s",
                     session_id,
                     exc,
                 )
+            if persisted:
+                _inject_cwd_into_response(response, requested_cwd)
     return response
 
 
