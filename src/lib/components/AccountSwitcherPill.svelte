@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import {
     getAccountPool,
     resetAccountPoolCooldowns,
     setAccountPoolPriority,
   } from '../ipc';
+  import { clampPopupPosition, portal } from '../menuKeys';
   import { describeProvider } from '../modelDisplay';
   import type { AccountPoolSnapshot, ProviderAccountPool } from '../types';
   import LabIcon from './LabIcon.svelte';
@@ -24,6 +25,8 @@
   let error = $state<string | null>(null);
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let rootEl = $state<HTMLDivElement | null>(null);
+  let menuEl = $state<HTMLDivElement | null>(null);
+  let menuPos = $state<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const multiAccountProviders = $derived(
     (snapshot?.providers ?? []).filter((p) => p.accounts.length > 1),
@@ -89,16 +92,35 @@
     }
   }
 
+  async function positionMenu() {
+    await tick();
+    const anchor = rootEl?.getBoundingClientRect();
+    if (!anchor) return;
+    const width = menuEl?.offsetWidth || 320;
+    const height = menuEl?.offsetHeight || 260;
+    menuPos = clampPopupPosition(
+      { x: anchor.right - width, y: anchor.bottom + 6 },
+      { width, height },
+      { width: window.innerWidth, height: window.innerHeight },
+      8,
+    );
+  }
+
   function toggleMenu() {
     open = !open;
     if (open) {
-      void refresh(false);
+      void positionMenu();
+      void refresh(false).then(() => positionMenu());
     }
   }
 
   function handleWindowClick(e: MouseEvent) {
-    if (!open || !rootEl) return;
-    if (e.target instanceof Node && !rootEl.contains(e.target)) {
+    if (!open) return;
+    if (
+      e.target instanceof Node &&
+      !rootEl?.contains(e.target) &&
+      !menuEl?.contains(e.target)
+    ) {
       open = false;
     }
   }
@@ -142,7 +164,10 @@
 
     {#if open}
       <div
-        class="iris-float absolute right-0 top-8 z-50 w-80 rounded-xl p-3"
+        use:portal
+        bind:this={menuEl}
+        class="iris-float fixed z-[60] w-80 p-3"
+        style="left: {menuPos.x}px; top: {menuPos.y}px;"
         role="menu"
         aria-label="Switch accounts"
       >

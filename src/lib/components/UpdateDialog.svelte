@@ -1,5 +1,6 @@
 <script lang="ts">
   import { applyAppUpdate, openExternalUrl } from '../ipc';
+  import { portal } from '../menuKeys';
   import type { DeployStatus, UpdateChannel, UpdateCheckResult } from '../types';
   import { channelLabel, describeUpdatePlan } from '../updater';
 
@@ -86,6 +87,7 @@
 
 {#if open}
   <div
+    use:portal
     class="iris-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
     role="presentation"
     onclick={(e) => {
