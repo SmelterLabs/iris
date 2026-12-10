@@ -95,16 +95,16 @@ select optgroup {
 
 .iris-topbar {
   background: var(--glass-panel);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border-bottom: 1px solid var(--glass-hairline);
   box-shadow: inset 0 1px 0 var(--glass-sheen);
 }
 
 .iris-sidebar {
   background: var(--glass-panel);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border-right: 1px solid var(--glass-hairline);
   box-shadow: inset 0 1px 0 var(--glass-sheen);
 }
@@ -141,8 +141,8 @@ select optgroup {
 
 .iris-chat-header {
   background: var(--glass-panel);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border-bottom: 1px solid var(--glass-hairline);
   box-shadow: inset 0 1px 0 var(--glass-sheen);
 }
@@ -181,8 +181,8 @@ select optgroup {
 
 .iris-card {
   background: var(--glass-card);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border-radius: var(--g-radius-card);
   box-shadow: var(--g-pane);
   transition: background var(--g-ease), box-shadow var(--g-ease);
@@ -194,8 +194,8 @@ select optgroup {
 
 .iris-card-user {
   background: var(--glass-card-user);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border-radius: var(--g-radius-card);
   box-shadow:
     var(--g-selected-shadow),
@@ -204,8 +204,8 @@ select optgroup {
 
 .iris-card-streaming {
   background: var(--glass-panel-strong);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border-radius: var(--g-radius-card);
   box-shadow:
     var(--g-selected-shadow),
@@ -222,8 +222,8 @@ select optgroup {
 
 .iris-composer {
   background: var(--glass-card);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border-radius: var(--g-radius-card);
   box-shadow: var(--g-pane);
   transition: background var(--g-ease), box-shadow var(--g-ease);
@@ -243,8 +243,8 @@ select optgroup {
 
 .iris-pill {
   background: var(--glass-pill);
-  backdrop-filter: var(--g-blur-pill);
   -webkit-backdrop-filter: var(--g-blur-pill);
+  backdrop-filter: var(--g-blur-pill);
   border-radius: var(--g-radius-pill);
   box-shadow: var(--g-pill-shadow);
   color: var(--text);
@@ -258,8 +258,8 @@ select optgroup {
 
 .iris-pill-active {
   background: var(--glass-selected);
-  backdrop-filter: var(--g-blur-pill);
   -webkit-backdrop-filter: var(--g-blur-pill);
+  backdrop-filter: var(--g-blur-pill);
   border-radius: var(--g-radius-pill);
   box-shadow: var(--g-selected-shadow);
   color: var(--ink);
@@ -272,8 +272,8 @@ select optgroup {
 
 .iris-control {
   background: var(--glass-pill);
-  backdrop-filter: var(--g-blur-pill);
   -webkit-backdrop-filter: var(--g-blur-pill);
+  backdrop-filter: var(--g-blur-pill);
   border-radius: var(--g-radius-row);
   box-shadow: var(--g-pill-shadow);
   color: var(--text);
@@ -294,8 +294,8 @@ select optgroup {
 
 .iris-control-active {
   background: var(--glass-selected);
-  backdrop-filter: var(--g-blur-pill);
   -webkit-backdrop-filter: var(--g-blur-pill);
+  backdrop-filter: var(--g-blur-pill);
   border-radius: var(--g-radius-row);
   box-shadow: var(--g-selected-shadow);
   color: var(--ink);
@@ -303,8 +303,8 @@ select optgroup {
 
 .iris-input {
   background: var(--glass-input);
-  backdrop-filter: var(--g-blur-pill);
   -webkit-backdrop-filter: var(--g-blur-pill);
+  backdrop-filter: var(--g-blur-pill);
   border-radius: var(--g-radius-row);
   box-shadow:
     inset 0 0 0 1px var(--glass-hairline-strong),
@@ -422,35 +422,16 @@ select optgroup {
 .iris-float {
   /* The quietest text is a step lighter on a floating surface (worst-case contrast). */
   --text-dim: var(--float-text-dim);
-  isolation: isolate;
-  transform: translateZ(0);
   background:
     var(--float-sheen),
     color-mix(in srgb, var(--float-surface) var(--float-alpha), transparent);
-  backdrop-filter: var(--float-backdrop);
   -webkit-backdrop-filter: var(--float-backdrop);
+  backdrop-filter: var(--float-backdrop);
   border-radius: var(--g-radius-pane);
   box-shadow:
     inset 0 0 0 1px var(--float-border),
     inset 0 1px 0 var(--float-highlight),
     var(--float-shadow);
-}
-
-/* Dedicated non-clipped blur backing for WebView2 compositors where overflow-hidden drops blur. */
-.iris-float::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  pointer-events: none;
-  backdrop-filter: var(--float-backdrop);
-  -webkit-backdrop-filter: var(--float-backdrop);
-}
-
-.iris-modal-backdrop .iris-float::before {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 
 /* On a hovered or selected row the fill is lighter, so the quietest text steps up again. */
@@ -466,8 +447,8 @@ select optgroup {
  */
 .iris-float :where(.iris-pill, .iris-pill-active, .iris-control, .iris-control-active, .iris-input, .iris-card),
 .iris-modal-backdrop .iris-float {
-  backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* Forced colours drop shadows, so the edge is drawn as an outline in the system's ink. */
@@ -504,8 +485,8 @@ select optgroup {
 /* Behind a modal dialog: the app is dimmed and lightly blurred. */
 .iris-modal-backdrop {
   background: var(--float-scrim);
-  backdrop-filter: var(--float-scrim-filter);
   -webkit-backdrop-filter: var(--float-scrim-filter);
+  backdrop-filter: var(--float-scrim-filter);
 }
 
 /* Confirmation dialog (ConfirmDialogHost.svelte). */
@@ -550,8 +531,8 @@ select optgroup {
 
 .iris-drag-overlay {
   background: var(--glass-drag-overlay);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border: 2px dashed var(--accent);
   color: var(--ink);
 }
@@ -679,8 +660,8 @@ select optgroup {
 
 .iris-approval-card {
   background: var(--glass-card);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border-radius: var(--g-radius-card);
   border-left: 3px solid var(--warn);
   box-shadow:
@@ -741,8 +722,8 @@ select optgroup {
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   background: var(--glass-panel-strong);
-  backdrop-filter: var(--g-blur-pane);
   -webkit-backdrop-filter: var(--g-blur-pane);
+  backdrop-filter: var(--g-blur-pane);
   border-top: 1px solid var(--glass-hairline);
 }
 
