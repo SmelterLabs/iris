@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { isReferenceChip, reconcileStoredChips, sendItems, stagedIdsInUse } from './lib/attachments';
+  import { discardAttachment, lookupStaged, pruneAttachments, sendTurn } from './lib/attachmentsIpc';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
@@ -35,7 +37,6 @@
     saveSessionSeen,
     saveUiPreferences,
     setSessionModel,
-    startRun,
     steerRun,
     stopRun,
     subscribeRunEvents,
@@ -44,7 +45,6 @@
     appendRunSteer,
     applyPolledRunStatus,
     applyRunStreamPayload,
-    buildRunInputPayload,
     createInitialRunState,
     isRunTerminal,
   } from './lib/runs';
@@ -66,6 +66,13 @@
     selectLeftoverCandidates,
     type PendingSession,
   } from './lib/pendingSessions';
+  import {
+    forgetSessionEffort,
+    parseSessionEfforts,
+    rememberSessionEffort,
+    resolveReasoningEffort,
+    type SessionEfforts,
+  } from './lib/reasoningEffort';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
@@ -120,6 +127,7 @@
     AgentFetchError,
     AppBootstrap,
     ChatAttachment,
+    SentImage,
     ChatWidthMode,
     DeployStatus,
     FavoriteModel,
@@ -319,6 +327,11 @@
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   let leftoverCleanupAgents = $state<string[]>([]);
   let localStateLoaded = $state(false);
+  /**
+   * Reasoning effort chosen per gateway session, so its picker reopens on that level. A
+   * session without an entry is on the default level (see reasoningEffort.ts).
+   */
+  let sessionEfforts = $state<SessionEfforts>({});
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
 
@@ -338,7 +351,19 @@
     pendingSessions = pendingSessions.map((p) => (sessionKey(p) === key ? change(p) : p));
   }
 
+  /** Change the chips of one session's draft. */
+  function patchAttachments(key: string, patch: (items: ChatAttachment[]) => ChatAttachment[]) {
+    const current = attachmentsBySession[key] ?? [];
+    const next = patch(current);
+    if (next === current) return;
+    attachmentsBySession = { ...attachmentsBySession, [key]: next };
+  }
+
   function forgetPending(key: string) {
+    // The staged files of a discarded draft are of no use to anyone.
+    for (const chip of attachmentsBySession[key] ?? []) {
+      if (!isReferenceChip(chip)) void discardAttachment(chip.id);
+    }
     const next = removePendingSession(
       { pending: pendingSessions, drafts: draftsBySession, attachments: attachmentsBySession },
       key,
@@ -381,9 +406,10 @@
   // what makes it disappear when the app closes.
   const localSessionState = $derived<LocalSessionState>({
     version: 1,
-    pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession),
+    pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession, attachmentsBySession),
     orphanedSessions,
     leftoverCleanupAgents,
+    sessionEfforts,
   });
   let savedLocalSessionState = '';
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -422,9 +448,33 @@
     const restored = restorePendingSessions(stored.pendingSessions, config.agents);
     pendingSessions = restored.pending;
     draftsBySession = { ...draftsBySession, ...restored.drafts };
+    attachmentsBySession = { ...attachmentsBySession, ...(await restoreDraftAttachments(restored.attachments)) };
     orphanedSessions = stored.orphanedSessions.filter((r) => agentIds.has(r.agentId));
     leftoverCleanupAgents = stored.leftoverCleanupAgents.filter((id) => agentIds.has(id));
+    sessionEfforts = parseSessionEfforts(stored.sessionEfforts);
     localStateLoaded = true;
+    // Staged files no draft refers to any more (a crash, a discarded draft) are cleared.
+    void pruneAttachments(stagedIdsInUse(attachmentsBySession)).catch(() => {});
+  }
+
+  /** Bring back the chips of saved drafts, without those whose staged file has gone. */
+  async function restoreDraftAttachments(
+    stored: Record<string, ChatAttachment[]>,
+  ): Promise<Record<string, ChatAttachment[]>> {
+    const ids = stagedIdsInUse(stored);
+    if (ids.length === 0) return stored;
+    let staged: Awaited<ReturnType<typeof lookupStaged>> = [];
+    try {
+      staged = await lookupStaged(ids);
+    } catch {
+      // Without an answer every staged chip is dropped; the draft text is kept.
+    }
+    const kept: Record<string, ChatAttachment[]> = {};
+    for (const [key, chips] of Object.entries(stored)) {
+      const { chips: alive } = reconcileStoredChips(chips, staged);
+      if (alive.length > 0) kept[key] = alive;
+    }
+    return kept;
   }
 
   /**
@@ -1209,6 +1259,7 @@
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+      sessionEfforts = forgetSessionEffort(sessionEfforts, key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -1223,16 +1274,18 @@
   /** A folder dropped from the file manager, handed to the dialog. */
   let droppedFolder = $state<{ path: string; seq: number } | null>(null);
   /** The drop target a dragged folder is over right now. */
-  let folderDropZone = $state<'projects' | 'dialog' | null>(null);
+  let folderDropZone = $state<'projects' | 'dialog' | 'chat' | null>(null);
+  /** Files dropped on the chat, handed to the composer of the session in view. */
+  let chatDrop = $state<{ paths: string[]; seq: number } | null>(null);
   /** The project group the sidebar should bring into view. */
   let projectReveal = $state<{ key: string; seq: number } | null>(null);
   let folderSeq = 0;
 
-  function folderDropZoneAt(x: number, y: number): 'projects' | 'dialog' | null {
+  function folderDropZoneAt(x: number, y: number): 'projects' | 'dialog' | 'chat' | null {
     const zone = document
       .elementFromPoint(x, y)
       ?.closest<HTMLElement>('[data-folder-drop]')?.dataset.folderDrop;
-    return zone === 'projects' || zone === 'dialog' ? zone : null;
+    return zone === 'projects' || zone === 'dialog' || zone === 'chat' ? zone : null;
   }
 
   /** A folder dragged in from the file manager: dropped on the Projects section or the dialog. */
@@ -1247,6 +1300,14 @@
       return;
     }
     folderDropZone = null;
+    if (zone === 'chat') {
+      // Anything dropped on the chat becomes an attachment of the message being written.
+      if (event.paths.length > 0) {
+        folderSeq += 1;
+        chatDrop = { paths: event.paths, seq: folderSeq };
+      }
+      return;
+    }
     const folder = zone ? pickDroppedFolder(event.paths) : null;
     if (!folder) return;
     folderSeq += 1;
@@ -1352,37 +1413,55 @@
     updatePending(key, (p) => withPendingFolder(p, path, agent));
   }
 
-  /** Ask the gateway to run a turn in an existing session; resolves with the run id. */
+  /** What the gateway accepted: the run, and the message exactly as it went out. */
+  interface AcceptedRun {
+    runId: string;
+    sentText: string;
+    sentImages: SentImage[];
+  }
+
+  /**
+   * Ask the gateway to run a turn in an existing session. The message is put together in Rust
+   * from the typed text and the chips, so no file content passes through the webview.
+   */
   async function requestRun(
-    target: Pick<SessionSummary, 'agentId' | 'id'>,
+    target: Pick<SessionSummary, 'agentId' | 'id' | 'cwd'>,
     text: string,
     attachments: ChatAttachment[],
-  ): Promise<string> {
-    const input = buildRunInputPayload(text, attachments);
+  ): Promise<AcceptedRun> {
     const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const res = await startRun(target.agentId, { session_id: target.id, input }, idempotencyKey);
-    if (!res.run_id) {
+    const res = await sendTurn(target.agentId, {
+      body: { session_id: target.id },
+      text,
+      items: sendItems(attachments),
+      cwd: target.cwd?.trim() || null,
+      idempotencyKey,
+    });
+    if (!res.runId) {
       throw new Error('Gateway did not return a run_id.');
     }
-    return res.run_id;
+    return { runId: res.runId, sentText: res.inputText, sentImages: res.images };
   }
 
   /** Show an accepted run as the session's live turn and follow its event stream. */
   async function trackRun(
     target: Pick<SessionSummary, 'agentId' | 'id'>,
-    runId: string,
+    accepted: AcceptedRun,
     text: string,
     attachments: ChatAttachment[],
     /** When the message was sent, so the wait for the first token includes the request. */
     sentAtMs: number,
   ) {
     const key = sessionKey(target);
+    const { runId } = accepted;
     const initial = createInitialRunState({
       runId,
       agentId: target.agentId,
       sessionId: target.id,
       userText: text,
       attachments,
+      sentText: accepted.sentText,
+      sentImages: accepted.sentImages,
       nowMs: sentAtMs,
     });
     runIdToSessionKey.set(runId, key);
@@ -1401,20 +1480,30 @@
     if (!pending) throw new Error('This session is no longer open. Start a new one.');
 
     sendingPendingKeys.add(oldKey);
+    const effort = resolveReasoningEffort(pending.reasoningEffort);
     // Taken before the session is created, so the wait for the first token includes it.
     const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
-    let runId: string;
+    let accepted: AcceptedRun;
     try {
       created = await createSession(pending.agentId, pending.request);
-      if (pending.reasoningEffort && pending.request.provider && pending.request.model) {
-        await setSessionModel(created.agentId, created.id, {
-          provider: pending.request.provider,
-          model: pending.request.model,
-          model_options: { reasoning_effort: pending.reasoningEffort },
+      // A new session with a chosen model starts on an explicit reasoning effort: the level
+      // picked for it, else the default level. The effort can only be sent together with a
+      // model, and sending one pins the session to it, so a session left on the agent's
+      // own default model is not touched.
+      const { provider, model } = pending.request;
+      if (provider && model) {
+        const applied = setSessionModel(created.agentId, created.id, {
+          provider,
+          model,
+          model_options: { reasoning_effort: effort },
         });
+        // A level the user picked must take effect before the message goes out. The default
+        // level nobody asked for must never be the reason a first message fails.
+        if (pending.reasoningEffort) await applied;
+        else await applied.catch(() => {});
       }
-      runId = await requestRun(created, text, attachments);
+      accepted = await requestRun(created, text, attachments);
     } catch (err) {
       sendingPendingKeys.delete(oldKey);
       if (created) void removeUnusedGatewaySession(created.agentId, created.id);
@@ -1442,6 +1531,7 @@
     if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
     sessions = [real, ...sessions];
+    sessionEfforts = rememberSessionEffort(sessionEfforts, newKey, effort);
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
@@ -1451,7 +1541,7 @@
           // The pin can be set again from the sidebar.
         });
     }
-    await trackRun(real, runId, text, attachments, sentAtMs);
+    await trackRun(real, accepted, text, attachments, sentAtMs);
   }
 
   async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
@@ -1471,6 +1561,11 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      // The continuation stands in for the session it replaces, chosen effort included.
+      sessionEfforts = forgetSessionEffort(
+        rememberSessionEffort(sessionEfforts, sessionKey(mergedFork), sessionEfforts[oldKey]),
+        oldKey,
+      );
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
     } else {
@@ -1479,8 +1574,8 @@
 
     // Taken before the request, so the wait for the first token includes it.
     const sentAtMs = Date.now();
-    const runId = await requestRun(target, text, attachments);
-    await trackRun(target, runId, text, attachments, sentAtMs);
+    const accepted = await requestRun(target, text, attachments);
+    await trackRun(target, accepted, text, attachments, sentAtMs);
   }
 
   async function handleSteerTurn(s: SessionSummary, text: string) {
@@ -1529,10 +1624,14 @@
       provider: selection.provider,
       model: selection.model,
     };
+    // The session picker always reports a level; a caller without the control reports none.
     if (selection.reasoningEffort) {
       body.model_options = { reasoning_effort: selection.reasoningEffort };
     }
     await setSessionModel(s.agentId, s.id, body);
+    if (selection.reasoningEffort) {
+      sessionEfforts = rememberSessionEffort(sessionEfforts, sessionKey(s), selection.reasoningEffort);
+    }
     replaceSession({
       ...s,
       model: selection.model,
@@ -1795,6 +1894,9 @@
           loadingSkills={Boolean(loadingSkillsByAgent[selectedSession.agentId])}
           modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
+          reasoningEffort={selectedSession.localOnly
+            ? (findPending(selKey)?.reasoningEffort ?? null)
+            : (sessionEfforts[selKey] ?? null)}
           hosts={bootstrap?.config.hosts ?? []}
           agents={bootstrap?.config.agents ?? []}
           projects={bootstrap?.config.projects ?? []}
@@ -1807,9 +1909,9 @@
           onDraftChange={(text) => {
             draftsBySession = { ...draftsBySession, [selKey]: text };
           }}
-          onAttachmentsChange={(items) => {
-            attachmentsBySession = { ...attachmentsBySession, [selKey]: items };
-          }}
+          onAttachmentsPatch={patchAttachments}
+          dropActive={folderDropZone === 'chat'}
+          droppedFiles={chatDrop}
           onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
           onSteer={(text) => handleSteerTurn(selectedSession, text)}
           onStop={() => handleStopTurn(selectedSession)}

@@ -171,7 +171,7 @@ export function resolveFavorites(
 export interface ModelPickerSelection {
   provider: string;
   model: string;
-  /** Only sent by pickers that show the reasoning effort control. */
+  /** Always a level, and only sent by pickers that show the reasoning effort control. */
   reasoningEffort?: string;
 }
 
