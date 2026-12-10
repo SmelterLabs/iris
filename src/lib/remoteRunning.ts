@@ -1,5 +1,5 @@
 /**
- * Turns Iris did not start: a session another client, a scheduled job or another agent is
+ * Turns Iris did not start: a session another client or another agent's message is
  * working in. The gateway's session list has no "running" flag, so Iris asks the optional
  * gateway bridge which sessions have a turn in progress (`listRunningSessions`) and lays that
  * over the sidebar list. Plain TypeScript; tests in `remoteRunning.test.ts`.
