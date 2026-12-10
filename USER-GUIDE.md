@@ -133,7 +133,10 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 - **Default project:** the project folder new sessions start in. **Automatic** keeps the usual behavior: the project of the session you have open when it belongs to the same agent, otherwise the agent's `defaultProject`.
 - **Default model:** this setting has moved to **Settings → Agents**, where it can be set for all agents and for each agent (see **Agents: Default Model and Fallback Models** below). A default model you had saved here is carried over as the default for all agents.
 
-The defaults only decide what a new session starts with; you can still change agent, folder and model beside the composer before sending the first message. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
+- **Auto-name sessions:** on by default. Iris gives each new session a short name written by a model from your first message (see [Session Names](#session-names)). When it is off, a session shows the start of its first message until you rename it or the gateway names it.
+- **Naming model:** the model that writes those names, chosen with the same model picker. **Automatic**, the first row, lets Iris pick a small, fast model from what each agent's gateway offers; the line under the button says which one that currently is. Naming uses a small number of tokens per session, so a small model is the best fit. A chosen model is used on every gateway that offers it; the others use the automatic choice.
+
+The first four defaults only decide what a new session starts with; you can still change agent, folder and model beside the composer before sending the first message. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
 
 If a default points at a host, agent or project that has since been removed, the setting is marked **No longer available** with a **Clear** button. Until you clear or change it, a new session simply starts as if that default were not set.
 
@@ -213,7 +216,9 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 **Offline agents.** When an agent's sessions could not be loaded, a banner above the list names it, for example **1 offline (Alpha)**; the sessions of the other agents stay usable. Click **Retry** to try again: the button shows a spinner and **Retrying…** and cannot be clicked again until the attempt is over. The banner disappears when every agent answers; otherwise the button returns to **Retry**. With the system setting for reduced motion switched on, the spinner is a still dot.
 
-**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Regenerate title, Fork, Archive, Delete).
+
+**Names.** Sessions are named automatically from your first message; see [Session Names](#session-names) below.
 
 **Status symbols.** The symbol in front of a title says what the session is doing. Its color belongs to the state, never to the agent; the agent keeps its own color on the second line. Hover a row to read the state in words.
 
@@ -244,6 +249,20 @@ When more than one applies, the one higher in the table is shown. While a sessio
 
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
 
+### Session Names
+
+Iris names each session for you. A few seconds after you send the first message, a model reads that message (and the names of any attached files) and writes a short title that says what the session is about, for example **Upgrade the app server to the latest release**. The title is in the language you wrote in.
+
+- **While the name is being written** the row and the chat header show **Naming…**, dimmed. Your message is not held up: naming runs beside the turn and is never part of the conversation.
+- **A first message that says very little**, such as a single word or a greeting, is named once more after the first reply, when there is more to go on.
+- **Your own name always wins.** Rename a session at any time, also while it is being named, and Iris never changes it again.
+- **A name is written once.** It does not change as the conversation goes on. To get a new one, right-click the session and choose **Regenerate title**; it is written from the conversation so far. If that fails, the old name stays.
+- **If no name can be written** (the gateway is unreachable, the request takes longer than about 20 seconds, or the gateway cannot name sessions), the session shows the start of your first message instead. Iris tries once more when the first reply is complete, and again after a lost connection returns. No error is shown.
+- **Older sessions without a name** are named one at a time as you scroll to them or open them, slowly, so starting Iris never triggers a burst of requests.
+- **The message count and the time of last activity** in the header and the sidebar now follow a running turn instead of waiting for it to end.
+
+Naming is done by the agent's Hermes gateway, with the providers that gateway is signed in to; Iris never contacts a model provider itself. Each name costs a small number of tokens: usually under 1,000 in and about 15 out, more for a very long first message. Choosing the model and switching naming off are under **Settings → New session defaults**. **Regenerate title** and the naming model need the `iris-gateway-bridge` plugin on the gateway; without it, Iris shows the name Hermes writes on its own.
+
 ## Chat Workspace & Slash Commands
 
 ### Reading a turn
@@ -253,10 +272,15 @@ Only what was written to be read sits in a bubble: your message on the right, th
 Each bubble is only as wide as its content, so a short message is a small bubble at its own edge. A bubble grows to at most about four fifths of the chat width; long messages from both sides therefore overlap in the middle, and the strip at the far edge stays free for the other side. Text inside your bubbles still reads left to right from the bubble's left edge, and attached pictures line up with the right edge. Replies with code, tables or pictures always take the full allowed width, and so does a reply while the agent is still working, so it does not change width as the text arrives (a short plain reply settles to its own size once the turn ends). When the chat area is very small, bubbles on both sides use the whole width. This works the same at every **Chat width** setting.
 
 - **One line per event.** A tool line shows a state mark (a spinner while it runs, `✓` when done, `✕` in red when it failed), the tool's name, a short summary of what it was called with, and how long it took. A tool call and its result are one line. Reasoning is in italics. If the agent writes some text, uses tools and writes again, you see bubble, gray lines, bubble, in that order.
-- **While the agent is working,** lines appear as they happen. The list grows to about 380 pixels (roughly four inches) and then becomes a rolling window that keeps the newest lines in view, with older ones fading out at its top. Scroll back inside the window to read earlier lines; it stops following until you scroll back to its end. One status line at the bottom says what the agent is doing right now and how long the turn has been going. Click it to hide or show the lines.
+- **While the agent is working,** lines appear as they happen, and the list follows the newest one. One status line at the bottom says what the agent is doing right now and how long the turn has been going. Click it to hide or show the lines.
+- **A long list scrolls in its own window.** The lines of one stretch of work grow to ten rows. From there the list keeps that height and scrolls by itself, so a turn with many tool calls does not push the conversation down the page. This is the same while the agent works, in a finished turn you have opened, after a reload, and with **Activity detail** set to Expanded. The height is counted in rows of text, so it follows the chat text size (`Ctrl` + mouse wheel). A list of ten lines or fewer looks as before: no scroll bar and no empty space.
+  - *Following:* while the agent works, the window stays on the newest line. Scroll up inside it to read earlier lines and it stops following; scroll back to its end and it follows again. A finished turn opens at its first line.
+  - *What is out of view:* lines fade out at the top edge when there are more above, and at the bottom edge when there are more below. A thin scroll bar appears beside the list while the pointer is over it.
+  - *Mouse wheel:* over the list, the wheel scrolls the list. Once the list is at its top or bottom, the wheel carries on scrolling the chat, so the pointer never gets stuck on a list.
+  - *Keyboard:* `Tab` to the list, then the arrow keys, `Page Up` and `Page Down` scroll it.
 - **When the turn ends,** the lines fold into one summary line, for example **Worked for 2m 13s · 5 tool calls**. A stopped turn reads **Stopped after …**, a failed one **Failed after …**. Click the summary line to list the lines again, and click it once more to fold them.
-- **Errors stay visible.** A failed tool call, or the reason a turn failed, stays on screen in red under the summary line even when everything else is folded.
-- **Details on demand.** Click a tool line to see its arguments and its result underneath, in plain monospace text with its own scroll bar; click again to close. Long reasoning opens the same way.
+- **Errors stay visible.** A failed tool call, or the reason a turn failed, stays on screen in red under the summary line even when everything else is folded. In an open list that scrolls, a failed line that is out of view is counted at that edge in red (**↑ 1 error above**, **↓ 2 errors below**); click the count to scroll to it.
+- **Details on demand.** Click a tool line to see its arguments and its result underneath, in plain monospace text; click again to close. Long reasoning opens the same way. Inside a list the details are part of the list and scroll with it, so there is never a second scroll bar inside the window; a long result is read by scrolling the list. While the agent works, opening details stops the list from following until you scroll back to its end. Details of a failed line shown under a folded summary keep their own scroll bar.
 - **Anything that needs your answer is a card,** never a gray line: an approval request appears as the amber card above the message box.
 - **The same after a reload.** A turn looks the same while it streams, after it has finished, after **Refresh**, and after restarting Iris. Durations of a reloaded turn come from the times the gateway stored, so they can differ from the live figure by a second or so. While a tool is running Iris shows the gateway's short preview of it; the full arguments and result are available once the turn has been stored.
 - **Your choice wins.** Open or fold a summary line and it stays that way. **Settings → Appearance → Activity detail** sets what happens when you have not chosen: Compact, Expanded or Hidden.

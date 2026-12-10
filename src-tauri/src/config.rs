@@ -90,6 +90,12 @@ pub struct NewSessionDefaults {
     /// `IrisConfig::migrate`, which moves it to `agentSettings.global.defaultModel`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<FavoriteModel>,
+    /// Whether a new session is named from its first message. Unset means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_name: Option<bool>,
+    /// The model that writes session names. Unset means automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naming_model: Option<FavoriteModel>,
 }
 
 impl NewSessionDefaults {
@@ -100,12 +106,23 @@ impl NewSessionDefaults {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         }
+        fn clean_model(value: Option<FavoriteModel>) -> Option<FavoriteModel> {
+            value.and_then(|m| {
+                let provider = m.provider.trim().to_string();
+                let model = m.model.trim().to_string();
+                (!provider.is_empty() && !model.is_empty())
+                    .then_some(FavoriteModel { provider, model })
+            })
+        }
         Self {
             host_id: clean(self.host_id),
             agent_id: clean(self.agent_id),
             project_id: clean(self.project_id),
             // Moved to `agentSettings.global.defaultModel`; never written here again.
             model: None,
+            // Only the non-default choice is stored.
+            auto_name: self.auto_name.filter(|on| !*on),
+            naming_model: clean_model(self.naming_model),
         }
     }
 }
@@ -674,9 +691,16 @@ mod tests {
             agent_id: Some("agent-alpha".to_string()),
             project_id: Some("demo-app".to_string()),
             model: None,
+            auto_name: Some(false),
+            naming_model: Some(FavoriteModel {
+                provider: "provider-alpha".to_string(),
+                model: "alpha-small".to_string(),
+            }),
         });
         save_config(&path, &cfg).expect("save config");
-        assert!(!fs::read_to_string(&path).expect("read").contains("\"model\""));
+        let raw: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        assert!(raw["ui"]["newSessionDefaults"].get("model").is_none());
         let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui.new_session_defaults, cfg.ui.new_session_defaults);
 
@@ -701,11 +725,22 @@ mod tests {
                 provider: "provider-alpha".to_string(),
                 model: " ".to_string(),
             }),
+            // Naming is on unless switched off, so "on" is not written to the file.
+            auto_name: Some(true),
+            naming_model: Some(FavoriteModel {
+                provider: " ".to_string(),
+                model: "alpha-small".to_string(),
+            }),
         }
         .normalized();
         assert_eq!(cleaned.host_id, None);
         assert_eq!(cleaned.agent_id.as_deref(), Some("agent-alpha"));
         assert_eq!(cleaned.model, None);
+        assert_eq!(cleaned.auto_name, None);
+        assert_eq!(cleaned.naming_model, None);
+        let off = NewSessionDefaults { auto_name: Some(false), ..NewSessionDefaults::default() }
+            .normalized();
+        assert_eq!(off.auto_name, Some(false));
     }
 
     fn model(provider: &str, model: &str) -> FavoriteModel {

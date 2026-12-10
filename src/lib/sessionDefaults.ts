@@ -20,6 +20,8 @@ export const EMPTY_NEW_SESSION_DEFAULTS: NewSessionDefaults = {
   hostId: null,
   agentId: null,
   projectId: null,
+  autoName: true,
+  namingModel: null,
 };
 
 function cleanId(value: unknown): string | null {
@@ -30,10 +32,19 @@ function cleanId(value: unknown): string | null {
 export function parseNewSessionDefaults(raw: unknown): NewSessionDefaults {
   if (!raw || typeof raw !== 'object') return { ...EMPTY_NEW_SESSION_DEFAULTS };
   const src = raw as Record<string, unknown>;
+  const readModel = (value: unknown): FavoriteModel | null => {
+    if (!value || typeof value !== 'object') return null;
+    const provider = cleanId((value as Record<string, unknown>).provider);
+    const id = cleanId((value as Record<string, unknown>).model);
+    return provider && id ? { provider, model: id } : null;
+  };
   return {
     hostId: cleanId(src.hostId),
     agentId: cleanId(src.agentId),
     projectId: cleanId(src.projectId),
+    // On unless switched off: a config file written before the setting existed has no key.
+    autoName: src.autoName !== false,
+    namingModel: readModel(src.namingModel),
   };
 }
 

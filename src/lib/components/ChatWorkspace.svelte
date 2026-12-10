@@ -105,6 +105,7 @@
     SkillInfo,
   } from '../types';
   import ActivityStream from './ActivityStream.svelte';
+  import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
   import AttachMenu from './AttachMenu.svelte';
   import AttachmentChips from './AttachmentChips.svelte';
@@ -824,14 +825,21 @@
     lastSessionKey = key;
   });
 
+  // The history depends on which session is shown, not on the summary object: that object is
+  // replaced on every stream event of a running turn (status, counts, title), and reading it
+  // directly here would fetch the whole history again each time.
+  const historyAgentId = $derived(session.agentId);
+  const historySessionId = $derived(session.id);
+  const historyLocalOnly = $derived(Boolean(session.localOnly));
+
   // Load persisted messages whenever session or historyVersion changes
   $effect(() => {
-    const aid = session.agentId;
-    const sid = session.id;
+    const aid = historyAgentId;
+    const sid = historySessionId;
     const _ver = historyVersion;
     const _manual = manualRefreshTick;
     // A new session that has not been created on the gateway yet has no history to load.
-    if (session.localOnly) {
+    if (historyLocalOnly) {
       messages = [];
       loadingHistory = false;
       historyError = null;
@@ -1016,8 +1024,11 @@
 
   function handleTranscriptScroll() {
     if (!transcriptEl) return;
-    const gap = transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight;
-    pinnedToBottom = gap < 96;
+    pinnedToBottom = isNearScrollEnd(
+      transcriptEl.scrollHeight,
+      transcriptEl.scrollTop,
+      transcriptEl.clientHeight,
+    );
   }
 
   async function handleTranscriptClick(e: MouseEvent) {
@@ -1328,7 +1339,15 @@
   <div class="iris-chat-header flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2">
     <div class="min-w-0 flex-1">
       <div class="flex items-center gap-2">
-        <h1 class="truncate text-sm font-semibold iris-ink">{session.title}</h1>
+        {#if session.titlePending}
+          <!-- The name is being written: a quiet placeholder, never a truncated prompt. -->
+          <h1 class="iris-title-naming truncate text-sm italic iris-dim" data-title-state="naming">
+            <span class="sr-only">Naming this session</span>
+            <span aria-hidden="true">{session.title}</span>
+          </h1>
+        {:else}
+          <h1 class="truncate text-sm font-semibold iris-ink">{session.title}</h1>
+        {/if}
         {#if session.pinned}
           <span class="text-xs" style="color: var(--warn);" title="Pinned">★</span>
         {/if}
