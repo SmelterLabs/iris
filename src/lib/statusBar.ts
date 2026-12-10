@@ -494,7 +494,7 @@ export function describeHermesVersion(
   hostName?: string | null,
 ): StatusSegment | null {
   const cleaned = hermesVersion?.trim();
-  if (!cleaned) return null;
+  if (!cleaned || cleaned.toLowerCase() === 'unknown') return null;
   const formatted = cleaned.startsWith('v') || cleaned.startsWith('V') ? cleaned : `v${cleaned}`;
   return {
     id: 'hermes-version',

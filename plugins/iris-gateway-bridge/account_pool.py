@@ -15,6 +15,7 @@ Security rules:
 
 from __future__ import annotations
 
+import base64
 import functools
 import json
 import logging
@@ -73,13 +74,40 @@ def _provider_display_name(provider_id: str) -> str:
     return provider_id.replace("-", " ").replace("_", " ").title()
 
 
+def _jwt_email_hint(token: Any) -> Optional[str]:
+    """Extract only the non-secret email claim from an OAuth JWT payload, if present."""
+    if not isinstance(token, str) or token.count(".") < 2:
+        return None
+    try:
+        payload_b64 = token.split(".")[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        profile = payload.get("https://api.openai.com/profile")
+        email = (
+            (profile.get("email") if isinstance(profile, dict) else None)
+            or payload.get("email")
+        )
+        if isinstance(email, str) and "@" in email and len(email.strip()) <= 160:
+            return email.strip()
+    except Exception:
+        return None
+    return None
+
+
 def _sanitize_entry(raw: Any, index: int) -> Optional[dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
     entry_id = str(raw.get("id") or "").strip()
     if not entry_id:
         return None
-    label = str(raw.get("label") or raw.get("email") or raw.get("account_email") or entry_id).strip()
+    raw_label = str(raw.get("label") or raw.get("email") or raw.get("account_email") or entry_id).strip()
+    if raw_label.lower() in ("device_code", "oauth", "default", entry_id.lower()):
+        hint = _jwt_email_hint(raw.get("access_token"))
+        label = hint or raw_label
+    else:
+        label = raw_label
     auth_type = str(raw.get("auth_type") or raw.get("kind") or "other").strip().lower()
     raw_prio = raw.get("priority")
     priority = raw_prio if isinstance(raw_prio, int) and not isinstance(raw_prio, bool) else index
@@ -252,6 +280,49 @@ def reset_provider_cooldowns(
     }
 
 
+def rename_credential(
+    provider_id: str,
+    credential_id: str,
+    new_label: str,
+    read_pool: Optional[Callable[..., Any]] = None,
+    write_pool: Optional[Callable[..., Any]] = None,
+) -> dict[str, Any]:
+    cleaned = new_label.strip()
+    if not cleaned:
+        raise ValueError("Account label cannot be empty.")
+    if len(cleaned) > 120:
+        cleaned = cleaned[:120]
+    if read_pool is None or write_pool is None:
+        r_fn, w_fn = _load_hermes_auth()
+        read_pool = read_pool or r_fn
+        write_pool = write_pool or w_fn
+
+    raw_entries = read_pool(provider_id)
+    if not isinstance(raw_entries, list) or not raw_entries:
+        raise KeyError(f"No credential pool found for provider '{provider_id}'.")
+
+    found = False
+    updated: list[dict[str, Any]] = []
+    for raw in raw_entries:
+        if not isinstance(raw, dict):
+            continue
+        entry = dict(raw)
+        if str(entry.get("id") or "").strip() == credential_id:
+            entry["label"] = cleaned
+            found = True
+        updated.append(entry)
+    if not found:
+        raise KeyError(f"Credential '{credential_id}' not found in provider '{provider_id}'.")
+
+    persisted = write_pool(provider_id, updated)
+    return {
+        "bridge_api_version": BRIDGE_API_VERSION,
+        "provider": provider_id,
+        "name": _provider_display_name(provider_id),
+        "accounts": _sorted_sanitized_entries(persisted),
+    }
+
+
 async def handle_list_pool(adapter: Any, request: Any) -> Any:
     denied = _denied(adapter, request)
     if denied is not None:
@@ -299,10 +370,38 @@ async def handle_reset_cooldowns(adapter: Any, request: Any) -> Any:
         return _error(f"Failed to reset cooldowns: {exc}", 500, "pool_reset_failed")
 
 
+async def handle_rename_credential(adapter: Any, request: Any) -> Any:
+    denied = _denied(adapter, request)
+    if denied is not None:
+        return denied
+    provider_id = (request.match_info.get("provider") or "").strip()
+    if not provider_id:
+        return _error("Missing provider id.", 400, "invalid_provider")
+    try:
+        body = await request.json()
+    except Exception:
+        return _error("Invalid JSON body.", 400, "invalid_json")
+    cred_id = str(body.get("id") or "").strip() if isinstance(body, dict) else ""
+    label = str(body.get("label") or "").strip() if isinstance(body, dict) else ""
+    if not cred_id:
+        return _error("Missing credential id.", 400, "invalid_credential_id")
+    if not label:
+        return _error("Account name cannot be empty.", 400, "invalid_label")
+    try:
+        return _json(rename_credential(provider_id, cred_id, label))
+    except ValueError as exc:
+        return _error(str(exc), 400, "invalid_label")
+    except KeyError as exc:
+        return _error(str(exc), 404, "not_found")
+    except Exception as exc:
+        return _error(f"Failed to rename credential: {exc}", 500, "pool_write_failed")
+
+
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (
     ("GET", ROUTE_PREFIX, handle_list_pool),
     ("POST", f"{ROUTE_PREFIX}/{{provider}}/priority", handle_set_priority),
     ("POST", f"{ROUTE_PREFIX}/{{provider}}/reset", handle_reset_cooldowns),
+    ("POST", f"{ROUTE_PREFIX}/{{provider}}/label", handle_rename_credential),
 )
 
 

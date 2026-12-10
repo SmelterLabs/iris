@@ -625,3 +625,17 @@ export async function resetAccountPoolCooldowns(
     provider,
   });
 }
+
+export async function renameAccountPoolCredential(
+  provider: string,
+  credentialId: string,
+  label: string,
+  agentId?: string | null,
+): Promise<ProviderAccountPool> {
+  return invoke<ProviderAccountPool>('rename_account_pool_credential', {
+    agentId: agentId ?? null,
+    provider,
+    credentialId,
+    label,
+  });
+}
