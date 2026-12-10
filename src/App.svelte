@@ -327,7 +327,16 @@
   /** The model each run was sent to, to notice when another one answered. */
   const requestedModelByRun = new Map<string, NoticeModel | null>();
   /** Per agent: the fallback settings last brought to its gateway, and how that went. */
-  const fallbackSyncByAgent = new Map<string, { signature: string; status: FallbackSyncStatus }>();
+  const fallbackSyncByAgent = new Map<
+    string,
+    { signature: string; status: FallbackSyncStatus; atMs: number }
+  >();
+  /**
+   * How long an answer that depends on what the gateway can do (no bridge plugin, a
+   * configuration that cannot be written) is trusted. A plugin installed meanwhile is then
+   * found on the next turn, without a restart of Iris or a visit to Settings.
+   */
+  const FALLBACK_CAPABILITY_TTL_MS = 60_000;
 
   // The Settings view is mounted only while open; the last section is remembered.
   let settingsOpen = $state(false);
@@ -422,8 +431,9 @@
     return pendingSessions
       .map((p) => {
         const summary = buildPendingSummary(p, agents, projects);
-        if (!summary || summary.model) return summary;
-        // No model picked by hand: show the default model the session will start on.
+        // An explicit pick of the agent default stays on the gateway's own default.
+        if (!summary || summary.model || p.modelChosen) return summary;
+        // No model decided by the user: show the default model the session will start on.
         const start = resolveDefaultModelFor(p.agentId)?.model;
         return start ? { ...summary, model: start.model, provider: start.provider } : summary;
       })
@@ -477,18 +487,27 @@
       local.unverified,
     ]);
     const known = fallbackSyncByAgent.get(agentId);
-    if (known?.signature === signature && known.status !== 'failed') return;
+    const atMs = Date.now();
+    const settled =
+      known?.signature === signature &&
+      known.status !== 'failed' &&
+      // What the gateway could not do a while ago it may be able to do now.
+      !(
+        (known.status === 'no-bridge' || known.status === 'read-only') &&
+        atMs - known.atMs > FALLBACK_CAPABILITY_TTL_MS
+      );
+    if (settled) return;
     if (local.source !== 'agent' && local.source !== 'global') {
-      fallbackSyncByAgent.set(agentId, { signature, status: 'unmanaged' });
+      fallbackSyncByAgent.set(agentId, { signature, status: 'unmanaged', atMs });
       return;
     }
     // Not checked against the host's models yet: nothing would be written, so nothing is asked.
     if (local.unverified) {
-      fallbackSyncByAgent.set(agentId, { signature, status: 'unverified' });
+      fallbackSyncByAgent.set(agentId, { signature, status: 'unverified', atMs });
       return;
     }
     const result = await syncAgentFallback({ settings: agentSettings, agent, options });
-    fallbackSyncByAgent.set(agentId, { signature, status: result.status });
+    fallbackSyncByAgent.set(agentId, { signature, status: result.status, atMs: Date.now() });
   }
 
   /** How long a turn waits for the gateway to take the fallback model before it is sent anyway. */
@@ -841,7 +860,9 @@
     if (modelNotices[key]) return modelNotices[key];
     if (!selectedSession.localOnly) return null;
     const pending = pendingSessions.find((p) => sessionKey(p) === key);
-    if (!pending || (pending.request.model && pending.request.provider)) return null;
+    if (!pending || pending.modelChosen || (pending.request.model && pending.request.provider)) {
+      return null;
+    }
     const resolved = resolveDefaultModelFor(pending.agentId);
     return resolved ? describeSkippedDefault(resolved) : null;
   });
@@ -2399,12 +2420,15 @@
     const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
     let accepted: AcceptedRun;
-    const pickedByHand = Boolean(pending.request.model && pending.request.provider);
+    // Decided by the user: a model, or the agent default (which sends no model at all).
+    const decided = Boolean(
+      pending.modelChosen || (pending.request.model && pending.request.provider),
+    );
     let resolvedDefault: ResolvedAgentModel | null = null;
     let request = pending.request;
     let options = modelOptionsByAgent[pending.agentId] ?? null;
     try {
-      if (!pickedByHand) {
+      if (!decided) {
         // The default model is decided now, so a change in Settings applies to this session.
         // A saved model can only be checked against the host's models, so they are read first.
         if (!options) {
@@ -2885,9 +2909,6 @@
           skills={skillsByAgent[selectedSession.agentId] ?? []}
           loadingSkills={Boolean(loadingSkillsByAgent[selectedSession.agentId])}
           modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
-          agentDefaultModel={selectedSession.localOnly
-            ? (resolveDefaultModelFor(selectedSession.agentId)?.model ?? null)
-            : null}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
           reasoningEffort={selectedSession.localOnly
             ? (findPending(selKey)?.reasoningEffort ?? null)

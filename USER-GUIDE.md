@@ -154,7 +154,7 @@ If a default points at a host, agent or project that has since been removed, the
   - Pick a model to set it for that agent only. **Use global** removes the agent's own choice again. Default and fallback are set separately.
   - The first row of an agent's picker, **The agent's own default** or **No fallback**, opts that agent out of the value for all agents.
 
-**Which model a new session starts on:** the agent's own choice, otherwise the choice for all agents, otherwise whatever the agent's gateway uses by default. The same order applies to the fallback. A new session shows the result on the model button beside its composer, and you can still pick another model there for that one session before or after the first message. A change applies to the next new session; sessions that already exist keep their model.
+**Which model a new session starts on:** the agent's own choice, otherwise the choice for all agents, otherwise whatever the agent's gateway uses by default. The same order applies to the fallback. A new session shows the result on the model button beside its composer, and you can still pick another model there for that one session before or after the first message. Picking **Agent default** there starts that session on the gateway's own default model instead, whatever is set here. A change applies to the next new session; sessions that already exist keep their model.
 
 **When a saved model is not offered:**
 

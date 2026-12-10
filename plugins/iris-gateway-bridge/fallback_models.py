@@ -84,18 +84,31 @@ def _same_model(entry: dict[str, Any], choice: dict[str, str]) -> bool:
     )
 
 
+def _route(entry: dict[str, Any]) -> tuple[str, str, str]:
+    """What makes two chain entries the same route, as Hermes itself tells them apart."""
+    return (
+        str(entry.get("provider") or "").strip().lower(),
+        str(entry.get("model") or "").strip(),
+        str(entry.get("base_url") or "").strip().rstrip("/"),
+    )
+
+
 def plan_chain(existing: Any, choice: Optional[dict[str, str]]) -> list[dict[str, Any]]:
     """The chain to store: ``choice`` first, then the entries that were already there.
 
-    An existing entry for the same provider and model is moved to the front as it is, so its own
-    address or key settings stay with it. ``None`` empties the chain.
+    The first existing entry for the same provider and model is moved to the front as it is, so
+    its own address or key settings stay with it. Every other entry keeps its place, including
+    another route to the same model (the same provider and model at a different address); only
+    an exact repeat of the moved route is left out. ``None`` empties the chain.
     """
     if choice is None:
         return []
     entries = [dict(e) for e in existing if isinstance(e, dict)] if isinstance(existing, list) else []
     first = next((e for e in entries if _same_model(e, choice)), None)
-    rest = [e for e in entries if e is not first and not _same_model(e, choice)]
-    return [first if first is not None else dict(choice), *rest]
+    if first is None:
+        return [dict(choice), *entries]
+    rest = [e for e in entries if e is not first and _route(e) != _route(first)]
+    return [first, *rest]
 
 
 def chain_view(chain: Any) -> list[dict[str, Any]]:

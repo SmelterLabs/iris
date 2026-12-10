@@ -443,22 +443,62 @@ describe('agent settings: the fallback model', () => {
     expect(alphaFallback.querySelector('[data-fallback-sync="stored"]')).not.toBeNull();
   });
 
-  it('keeps the result of the latest change when an older write answers late', async () => {
+  it('sends a second change only after the first write has answered, and then the newest', async () => {
     renderSection({ agents: [ALPHA], hosts: [HOSTS[0]] });
     await settle();
     const alphaFallback = row(card('agent-alpha'), 'fallback');
-    let releaseFirst: (value: AgentFallbackState) => void = () => {};
+    let releaseFirst: () => void = () => {};
     backend.setAgentFallback.mockImplementationOnce(
-      () => new Promise<AgentFallbackState>((resolve) => (releaseFirst = resolve)),
+      (agentId: string, choice: ModelChoice) =>
+        new Promise<AgentFallbackState>((resolve) => {
+          releaseFirst = () => {
+            chains[agentId] = 'none' in choice ? bridge() : bridge([choice]);
+            resolve(chains[agentId]);
+          };
+        }),
     );
     await pick(alphaFallback, 'Provider Beta', 'Beta Two');
     await pick(alphaFallback, 'Provider Beta', 'Beta One');
-    expect(alphaFallback.querySelector('[data-fallback-sync="stored"]')).not.toBeNull();
+    // The first write is still on its way: nothing else has been sent.
+    expect(backend.setAgentFallback).toHaveBeenCalledTimes(1);
 
-    releaseFirst(NO_BRIDGE);
+    releaseFirst();
     await settle();
+    expect(backend.setAgentFallback).toHaveBeenCalledTimes(2);
+    expect(backend.setAgentFallback).toHaveBeenLastCalledWith('agent-alpha', BETA_ONE);
+    expect(chains['agent-alpha'].chain[0]).toMatchObject(BETA_ONE);
     expect(alphaFallback.querySelector('[data-fallback-sync="stored"]')).not.toBeNull();
-    expect(alphaFallback.querySelector('[data-fallback-sync="no-bridge"]')).toBeNull();
+  });
+
+  it('writes the first choice again after a quick change away from it and back', async () => {
+    chains['agent-alpha'] = bridge([BETA_ONE]);
+    renderSection({
+      agents: [ALPHA],
+      hosts: [HOSTS[0]],
+      settings: withAgentChoice(EMPTY_AGENT_SETTINGS, ALPHA, 'fallback', BETA_ONE),
+    });
+    await settle();
+    expect(backend.setAgentFallback).not.toHaveBeenCalled();
+    const alphaFallback = row(card('agent-alpha'), 'fallback');
+    let releaseFirst: () => void = () => {};
+    backend.setAgentFallback.mockImplementationOnce(
+      (agentId: string, choice: ModelChoice) =>
+        new Promise<AgentFallbackState>((resolve) => {
+          releaseFirst = () => {
+            chains[agentId] = 'none' in choice ? bridge() : bridge([choice]);
+            resolve(chains[agentId]);
+          };
+        }),
+    );
+    await pick(alphaFallback, 'Provider Beta', 'Beta Two');
+    await pick(alphaFallback, 'Provider Beta', 'Beta One');
+
+    releaseFirst();
+    await settle();
+    // The gateway took Beta Two meanwhile, so Beta One is written again instead of assumed.
+    expect(backend.setAgentFallback).toHaveBeenLastCalledWith('agent-alpha', BETA_ONE);
+    expect(chains['agent-alpha'].chain[0]).toMatchObject(BETA_ONE);
+    expect(alphaFallback.querySelector('[data-fallback-sync="stored"]')).not.toBeNull();
   });
 
   it('hints that a fallback equal to the default model has no effect', async () => {

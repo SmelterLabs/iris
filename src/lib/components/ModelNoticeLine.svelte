@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ModelNotice } from '../agentSettings';
+  import { sameModelId, type ModelNotice } from '../agentSettings';
   import ModelLabel from './ModelLabel.svelte';
 
   /**
@@ -16,6 +16,12 @@
   }
 
   let { notice, switching = false, onSwitch = null, onDismiss = null }: Props = $props();
+
+  // The same model through two providers reads the same, so the provider is added to both.
+  const other = $derived(notice.kind === 'fallback-answered' ? notice.served : notice.kind === 'turn-failed' ? notice.fallback : null);
+  const requested = $derived(notice.kind === 'default-skipped' ? null : notice.requested);
+  const byProvider = $derived(Boolean(requested && other && sameModelId(requested.model, other.model)));
+  const tagOf = (m: { provider?: string | null }) => (byProvider ? (m.provider ?? null) : null);
 </script>
 
 <div
@@ -33,18 +39,18 @@
     {/if}
     <span>instead.</span>
   {:else if notice.kind === 'fallback-answered'}
-    <ModelLabel model={notice.requested.model} provider={notice.requested.provider} size="dense" class="iris-ink" />
+    <ModelLabel model={notice.requested.model} provider={notice.requested.provider} tag={tagOf(notice.requested)} size="dense" class="iris-ink" />
     <span>could not answer the last turn.</span>
-    <ModelLabel model={notice.served.model} provider={notice.served.provider} size="dense" class="iris-ink" />
+    <ModelLabel model={notice.served.model} provider={notice.served.provider} tag={tagOf(notice.served)} size="dense" class="iris-ink" />
     <span>{notice.isFallback ? '(the fallback model) answered instead.' : 'answered instead.'}</span>
   {:else}
     {#if notice.requested}
-      <ModelLabel model={notice.requested.model} provider={notice.requested.provider} size="dense" class="iris-ink" />
+      <ModelLabel model={notice.requested.model} provider={notice.requested.provider} tag={tagOf(notice.requested)} size="dense" class="iris-ink" />
       <span>could not answer the last turn. Nothing was sent again. The fallback model is</span>
     {:else}
       <span>The session's model could not answer the last turn. Nothing was sent again. The fallback model is</span>
     {/if}
-    <ModelLabel model={notice.fallback.model} provider={notice.fallback.provider} size="dense" class="iris-ink" />
+    <ModelLabel model={notice.fallback.model} provider={notice.fallback.provider} tag={tagOf(notice.fallback)} size="dense" class="iris-ink" />
     {#if onSwitch}
       <button
         type="button"

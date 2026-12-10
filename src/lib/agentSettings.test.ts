@@ -6,6 +6,7 @@ import {
   describeChoice,
   describeFailedTurn,
   describeServedSwitch,
+  sameModelRoute,
   describeSkippedDefault,
   findAgentOverride,
   groupAgentsByHost,
@@ -492,6 +493,41 @@ describe('model notices', () => {
     expect(describeServedSwitch(requested, { model: 'provider-alpha/alpha-large', provider: null }, BETA_ONE)).toBeNull();
     expect(describeServedSwitch(null, { model: 'beta-one', provider: null }, BETA_ONE)).toBeNull();
     expect(describeServedSwitch(requested, null, BETA_ONE)).toBeNull();
+  });
+
+  it('treats the same model through another provider as a different choice', () => {
+    const viaAlpha = { model: 'shared-large', provider: 'provider-alpha' };
+    const viaBeta = { model: 'shared-large', provider: 'provider-beta' };
+    expect(sameModelRoute(viaAlpha, viaBeta)).toBe(false);
+    expect(sameModelRoute(viaAlpha, { model: 'shared-large', provider: 'Provider-Alpha' })).toBe(true);
+    // An unknown provider is not held against the match.
+    expect(sameModelRoute(viaAlpha, { model: 'shared-large', provider: null })).toBe(true);
+    expect(sameModelRoute(viaAlpha, null)).toBe(false);
+
+    // The fallback's provider answered: that is a switch, although the model id is the same.
+    expect(describeServedSwitch(viaAlpha, viaBeta, viaBeta)).toEqual({
+      kind: 'fallback-answered',
+      requested: viaAlpha,
+      served: viaBeta,
+      isFallback: true,
+    });
+    // A provider named differently that is not the fallback's is not reported as a switch.
+    expect(describeServedSwitch(viaAlpha, { model: 'shared-large', provider: 'provider-gamma' }, viaBeta)).toBeNull();
+    expect(describeServedSwitch(viaAlpha, { model: 'shared-large', provider: null }, viaBeta)).toBeNull();
+    // Another model answered, but not through the fallback's provider.
+    expect(
+      describeServedSwitch(viaAlpha, { model: 'beta-one', provider: 'provider-gamma' }, BETA_ONE),
+    ).toMatchObject({ isFallback: false });
+  });
+
+  it('offers a fallback that is the same model through another provider', () => {
+    const viaBeta = { provider: 'provider-beta', model: 'beta-one' };
+    const s = settings({ global: { defaultModel: null, fallbackModel: viaBeta } });
+    const fallback = resolveAgentFallback(s, alpha, localOptions, null);
+    const base = { error: 'HTTP 429: quota exceeded', fallback, gatewayHasFallback: false };
+    const requested = { model: 'beta-one', provider: 'provider-alpha' };
+    expect(describeFailedTurn({ ...base, requested })).toEqual({ kind: 'turn-failed', requested, fallback: viaBeta });
+    expect(describeFailedTurn({ ...base, requested: { model: 'beta-one', provider: 'provider-beta' } })).toBeNull();
   });
 
   it('recognises failures that are about the model, and only those', () => {

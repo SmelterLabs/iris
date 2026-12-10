@@ -127,7 +127,7 @@ Every route requires the gateway's API key, checked by the gateway's own code, a
 | `PUT /api/iris/fallback` | Body `{ "provider": "...", "model": "..." }` makes that model the first fallback. Body `{ "none": true }` removes all fallbacks. |
 
 - Both require the gateway's API key, checked by the gateway's own code.
-- Setting a model keeps the other entries of the chain behind it. An entry that already names that model is moved to the front as it is.
+- Setting a model keeps the other entries of the chain behind it. The first entry that already names that model is moved to the front as it is. A second route to the same model (the same provider and model at another address) keeps its place.
 - Answers list provider and model ids only. An entry's endpoint or key is never returned; `custom_route` says that it has one.
 - Reading and writing use Hermes's own configuration helpers. When the configuration is managed externally the write is refused (`config_managed`); when a helper is missing in your Hermes version the route answers 501 and Iris treats the feature as unavailable.
 - The change applies from the next turn, without a gateway restart.

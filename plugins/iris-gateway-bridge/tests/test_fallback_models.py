@@ -141,9 +141,18 @@ def test_plan_chain_moves_an_existing_entry_to_the_front_unchanged():
     planned = fb.plan_chain([BETA, SECRET_ENTRY, ALPHA], chosen)
     assert planned == [SECRET_ENTRY, BETA, ALPHA]
     assert planned[0]["base_url"] == "https://gamma.example/v1", "its own route stays with it"
-    # The provider id is compared without regard to case; duplicates of the choice are dropped.
+    # The provider id is compared without regard to case; an exact repeat of the route is dropped.
     doubled = fb.plan_chain([{"provider": "Provider-Alpha", "model": "alpha-large"}, BETA, ALPHA], ALPHA)
     assert [e["model"] for e in doubled] == ["alpha-large", "beta-one"]
+
+
+def test_plan_chain_keeps_other_routes_to_the_chosen_model():
+    here = {"provider": "provider-beta", "model": "beta-one", "base_url": "https://one.example/v1"}
+    there = {"provider": "provider-beta", "model": "beta-one", "base_url": "https://two.example/v1", "key_env": "TWO_KEY"}
+    planned = fb.plan_chain([ALPHA, here, there], BETA)
+    # Only the first matching entry moves; the second route to the same model stays in the chain.
+    assert planned == [here, ALPHA, there]
+    assert fb.plan_chain([ALPHA, there, here, dict(there)], BETA) == [there, ALPHA, here]
 
 
 def test_plan_chain_does_not_change_its_input():

@@ -15,7 +15,7 @@
     groupAgentsByHost,
     orphanedOverrides,
     resolveAgentFallback,
-    sameModelId,
+    sameModelRoute,
     unionModelOptions,
     withAgentChoice,
     withGlobalChoice,
@@ -84,23 +84,41 @@
     return `${agent.name}${agent.profile ? ` (/p/${agent.profile})` : ' (root)'}`;
   }
 
-  /** Counts syncs per agent, so the answer to an older change never replaces a newer one. */
-  const syncSerial = new Map<string, number>();
+  /**
+   * Syncs run one at a time per agent. A write that is on its way changes what the gateway
+   * holds, so the next change must be compared with the answer to that write, never with
+   * what was known before it. `syncWanted` is the latest settings still to be brought to the
+   * gateway; changes made while a sync runs collapse into one sync of the newest.
+   */
+  const syncQueue = new Map<string, Promise<void>>();
+  const syncWanted = new Map<string, AgentSettings>();
 
-  async function syncAgent(agent: AgentConfig, next: AgentSettings = settings) {
-    if (loadByAgent[agent.id] !== 'ok') return;
-    const serial = (syncSerial.get(agent.id) ?? 0) + 1;
-    syncSerial.set(agent.id, serial);
-    const result = await syncAgentFallback({
-      settings: next,
-      agent,
-      options: optionsByAgent[agent.id] ?? null,
-      // Read by the sync itself when the first read of it failed.
-      gateway: fallbackByAgent[agent.id] ?? null,
+  function syncAgent(agent: AgentConfig, next: AgentSettings = settings): Promise<void> {
+    if (loadByAgent[agent.id] !== 'ok') return Promise.resolve();
+    syncWanted.set(agent.id, next);
+    const run = (syncQueue.get(agent.id) ?? Promise.resolve()).then(async () => {
+      const wanted = syncWanted.get(agent.id);
+      // A sync queued before this one already took the newest settings.
+      if (!wanted) return;
+      syncWanted.delete(agent.id);
+      const result = await syncAgentFallback({
+        settings: wanted,
+        agent,
+        options: optionsByAgent[agent.id] ?? null,
+        // Read by the sync itself when it is not known, or no longer certain.
+        gateway: fallbackByAgent[agent.id] ?? null,
+      });
+      syncByAgent = { ...syncByAgent, [agent.id]: result };
+      if (result.status === 'failed') {
+        // A failed write may or may not have reached the gateway: read it again next time.
+        const { [agent.id]: _uncertain, ...known } = fallbackByAgent;
+        fallbackByAgent = known;
+      } else if (result.gateway) {
+        fallbackByAgent = { ...fallbackByAgent, [agent.id]: result.gateway };
+      }
     });
-    if (syncSerial.get(agent.id) !== serial) return;
-    syncByAgent = { ...syncByAgent, [agent.id]: result };
-    if (result.gateway) fallbackByAgent = { ...fallbackByAgent, [agent.id]: result.gateway };
+    syncQueue.set(agent.id, run);
+    return run;
   }
 
   /** Read one agent's models and its gateway's own fallback, then bring the gateway in line. */
@@ -128,7 +146,6 @@
       // The models were read but the gateway's fallback was not: say so, with a way to retry.
       const reason =
         fallback.reason instanceof Error ? fallback.reason.message : String(fallback.reason);
-      syncSerial.set(agent.id, (syncSerial.get(agent.id) ?? 0) + 1);
       syncByAgent = {
         ...syncByAgent,
         [agent.id]: { status: 'failed', gateway: null, error: reason },
@@ -216,7 +233,7 @@
     const options = optionsByAgent[agent.id] ?? null;
     const fallback = resolveAgentFallback(settings, agent, options, fallbackByAgent[agent.id] ?? null);
     const start = rowView(agent, 'default').resolved.model;
-    return Boolean(fallback.model && start && sameModelId(fallback.model.model, start.model));
+    return sameModelRoute(fallback.model, start);
   }
 
   const triggerClass =
@@ -318,7 +335,7 @@
         {/if}
       </div>
     {/each}
-    {#if globalDefault && globalFallback && sameModelId(globalDefault.model, globalFallback.model)}
+    {#if sameModelRoute(globalDefault, globalFallback)}
       <p class="text-[11px] iris-dim" data-agent-hint="same-model">
         The fallback model is the same as the default model, so it has no effect.
       </p>

@@ -382,6 +382,21 @@ export function sameModelId(a: string | null | undefined, b: string | null | und
   return left.lab === right.lab && left.name === right.name;
 }
 
+/**
+ * True when two choices are the same model through the same provider. The same model id
+ * through another provider is a different choice: it has its own account and limits. A
+ * provider that is not known on either side is not held against the match.
+ */
+export function sameModelRoute(
+  a: { model: string; provider?: string | null } | null | undefined,
+  b: { model: string; provider?: string | null } | null | undefined,
+): boolean {
+  if (!a || !b || !sameModelId(a.model, b.model)) return false;
+  const left = a.provider?.trim().toLowerCase();
+  const right = b.provider?.trim().toLowerCase();
+  return !left || !right || left === right;
+}
+
 function sameChoiceModel(a: FavoriteModel, b: { provider: string; model: string }): boolean {
   return a.provider.toLowerCase() === b.provider.toLowerCase() && a.model === b.model;
 }
@@ -483,13 +498,16 @@ export function describeServedSwitch(
   fallback: FavoriteModel | null,
 ): ModelNotice | null {
   if (!requested?.model || !served?.model) return null;
-  if (sameModelId(requested.model, served.model)) return null;
-  return {
-    kind: 'fallback-answered',
-    requested,
-    served,
-    isFallback: Boolean(fallback && sameModelId(fallback.model, served.model)),
-  };
+  const isFallback = sameModelRoute(fallback, served);
+  if (sameModelId(requested.model, served.model)) {
+    // The same model id: only a notice when it demonstrably came through the fallback's
+    // provider. Gateways name providers in more than one way, so a bare difference in the
+    // provider's name is not taken as a switch.
+    const throughFallback =
+      Boolean(served.provider && fallback) && isFallback && !sameModelRoute(requested, served);
+    if (!throughFallback) return null;
+  }
+  return { kind: 'fallback-answered', requested, served, isFallback };
 }
 
 /**
@@ -506,7 +524,7 @@ export function describeFailedTurn(input: {
   const { error, requested, fallback, gatewayHasFallback } = input;
   if (gatewayHasFallback || !isModelAvailabilityError(error)) return null;
   if (!fallback.model || fallback.source === 'host' || fallback.source === 'none') return null;
-  if (requested && sameModelId(requested.model, fallback.model.model)) return null;
+  if (requested && sameModelRoute(requested, fallback.model)) return null;
   return { kind: 'turn-failed', requested, fallback: fallback.model };
 }
 

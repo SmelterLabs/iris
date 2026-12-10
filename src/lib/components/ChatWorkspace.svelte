@@ -138,8 +138,6 @@
     loadingModelOptions: boolean;
     /** The reasoning effort chosen for this session; none reads as the default level. */
     reasoningEffort?: string | null;
-    /** The model a new session starts on when none is picked; else the gateway's default. */
-    agentDefaultModel?: { provider: string; model: string } | null;
     /** The roster the agent and folder controls beside the composer choose from. */
     hosts: HostConfig[];
     agents: AgentConfig[];
@@ -227,7 +225,6 @@
     onSelectModel,
     onRefreshModels,
     modelNotice = null,
-    agentDefaultModel = null,
     onSwitchToFallback = null,
     onDismissModelNotice = null,
     favoriteModels,
@@ -1835,8 +1832,8 @@
                 ? {
                     label: 'Agent default',
                     hint: 'Start on the model the agent is configured to use.',
-                    model: agentDefaultModel?.model ?? modelOptions?.model ?? null,
-                    provider: agentDefaultModel?.provider ?? modelOptions?.provider ?? null,
+                    model: modelOptions?.model ?? null,
+                    provider: modelOptions?.provider ?? null,
                   }
                 : null}
               currentModel={activeRun?.servedModel ?? session.model}
