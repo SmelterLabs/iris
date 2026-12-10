@@ -50,7 +50,7 @@
 
     <div class="block space-y-1">
       <label for="{idPrefix}-claude" class="flex items-center gap-1.5 text-[11px] font-medium iris-muted">
-        <LabIcon icon="anthropic" />
+        <LabIcon icon="claude" />
         Claude subscription
       </label>
       <select
