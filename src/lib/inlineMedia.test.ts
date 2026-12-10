@@ -86,6 +86,9 @@ describe('parseMediaDirectiveAt', () => {
     const glued = parseMediaDirectiveAt('MEDIA:/a.pngMEDIA:/b.png');
     expect(glued?.path).toBe('/a.png');
 
+    const spacedGlued = parseMediaDirectiveAt('MEDIA:/tmp/build notes.pyMEDIA:/tmp/chart.png');
+    expect(spacedGlued?.path ?? '').not.toContain('MEDIA:');
+
     const logThenPng = parseMediaDirectiveAt('MEDIA:/tmp/run.log MEDIA:/tmp/chart.png');
     expect(logThenPng).toEqual({
       raw: 'MEDIA:/tmp/run.log',

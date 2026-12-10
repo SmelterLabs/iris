@@ -154,7 +154,7 @@ const MEDIA_DIRECTIVE_START_RE = new RegExp(
     `\`[^\`\\n]+?\`` +
     `|"[^"\\n]+?"` +
     `|'[^'\\n]+?'` +
-    `|${PATH_ANCHOR}(?:(?!MEDIA:)\\S)+?(?:[^\\S\\n]+(?!MEDIA:)\\S+?)*?\\.(?:${ALL_DELIVERABLE_EXTS})` +
+    `|${PATH_ANCHOR}(?:(?!MEDIA:)\\S)+?(?:[^\\S\\n]+(?:(?!MEDIA:)\\S)+?)*?\\.(?:${ALL_DELIVERABLE_EXTS})` +
     `|${PATH_ANCHOR}(?:(?!MEDIA:)[^\\s\`"'*_,;:)\\]}\\[]|${CJK_CLASS})+?\\.[A-Za-z0-9]{1,10}` +
     `)${BOUNDARY_LOOKAHEAD}([\`"'*_]{0,2})`,
   'i',
@@ -320,6 +320,15 @@ export class InlineMediaCache {
 
     this.inflight.set(k, promise);
     return promise;
+  }
+
+  delete(agentId: string, path: string, mode: InlineMediaMode = 'inline'): void {
+    const k = this.key(agentId, path, mode);
+    const prev = this.entries.get(k);
+    if (prev) {
+      this.totalBytes -= prev.bytes;
+      this.entries.delete(k);
+    }
   }
 
   clear(): void {

@@ -175,7 +175,8 @@ fn filename_of(path: &str) -> String {
         .to_string()
 }
 
-/// Decode a `file://` URL (if given) into a plain OS path string, preserving Windows UNC shares.
+/// Decode a `file://` URL (if given) into a plain OS path string. Rejects remote authority / UNC
+/// URLs (`file://server/share/...`) so auto-hydration never triggers Windows SMB authentication.
 pub fn strip_file_scheme(raw: &str) -> String {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -183,40 +184,24 @@ pub fn strip_file_scheme(raw: &str) -> String {
         return trimmed.to_string();
     }
     let after = &trimmed[7..];
-    if after.starts_with('/') {
-        let decoded = percent_decode(after);
-        let bytes = decoded.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0] == b'/'
-            && bytes[1].is_ascii_alphabetic()
-            && bytes[2] == b':'
-        {
-            return decoded[1..].to_string();
-        }
-        return decoded;
-    }
-    if let Some(rest) = after.strip_prefix("localhost/") {
-        let decoded = percent_decode(&format!("/{rest}"));
-        let bytes = decoded.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0] == b'/'
-            && bytes[1].is_ascii_alphabetic()
-            && bytes[2] == b':'
-        {
-            return decoded[1..].to_string();
-        }
-        return decoded;
-    }
-    // Remote authority (`file://server/share/path`) -> UNC path (`\\server\share\path` on Windows,
-    // `//server/share/path` on POSIX).
-    let decoded = percent_decode(after);
-    #[cfg(target_os = "windows")]
+    let local_part = if after.starts_with('/') {
+        after.to_string()
+    } else if let Some(rest) = after.strip_prefix("localhost/") {
+        format!("/{rest}")
+    } else {
+        // Non-localhost authority (`file://server/share/...`) is refused.
+        return String::new();
+    };
+    let decoded = percent_decode(&local_part);
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
     {
-        format!("\\\\{}", decoded.replace('/', "\\"))
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        format!("//{decoded}")
+        decoded[1..].to_string()
+    } else {
+        decoded
     }
 }
 
@@ -250,6 +235,10 @@ fn hex_val(b: u8) -> Option<u8> {
 fn expand_local_path(raw: &str) -> Option<PathBuf> {
     let cleaned = strip_file_scheme(raw);
     if cleaned.is_empty() || cleaned.len() > MAX_PATH_CHARS || cleaned.contains('\0') {
+        return None;
+    }
+    // Reject UNC network paths (`\\server\share` or `//server/share`) to avoid implicit SMB auth.
+    if cleaned.starts_with("\\\\") || cleaned.starts_with("//") {
         return None;
     }
     if cleaned == "~" || cleaned.starts_with("~/") || cleaned.starts_with("~\\") {
@@ -669,8 +658,18 @@ pub async fn resolve_media(
         .or(mime_opt)
         .unwrap_or("application/octet-stream")
         .to_string();
+    // Trust the bridge's canonical Content-Type over the requested filename extension.
+    let effective_kind = if mime.starts_with("image/") {
+        MediaKind::Image
+    } else if mime.starts_with("audio/") {
+        MediaKind::Audio
+    } else if mime.starts_with("video/") {
+        MediaKind::Video
+    } else {
+        kind
+    };
 
-    if kind == MediaKind::Image {
+    if effective_kind == MediaKind::Image {
         let mime_clone = mime.clone();
         let processed =
             tokio::task::spawn_blocking(move || prepare_image_payload(&body, &mime_clone, mode))
@@ -679,7 +678,7 @@ pub async fn resolve_media(
         return match processed {
             Ok((data_url, width, height, out_mime)) => Ok(InlineMediaResult {
                 status: "ok".to_string(),
-                kind: kind.as_str().to_string(),
+                kind: effective_kind.as_str().to_string(),
                 name,
                 mime: Some(out_mime),
                 size: Some(size),
@@ -690,14 +689,14 @@ pub async fn resolve_media(
                 openable: false,
                 reason: None,
             }),
-            Err(reason) => Ok(InlineMediaResult::unavailable(kind, name, false, reason)),
+            Err(reason) => Ok(InlineMediaResult::unavailable(effective_kind, name, false, reason)),
         };
     }
 
     let encoded = base64::engine::general_purpose::STANDARD.encode(&body);
     Ok(InlineMediaResult {
         status: "ok".to_string(),
-        kind: kind.as_str().to_string(),
+        kind: effective_kind.as_str().to_string(),
         name,
         mime: Some(mime.clone()),
         size: Some(size),
@@ -806,7 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn strips_file_urls_including_windows_drives_and_unc_shares() {
+    fn strips_file_urls_and_rejects_unc_network_paths() {
         assert_eq!(
             strip_file_scheme("file:///C:/demo/my%20pic.png"),
             "C:/demo/my pic.png"
@@ -815,11 +814,9 @@ mod tests {
             strip_file_scheme("file:///home/demo/pic.jpg"),
             "/home/demo/pic.jpg"
         );
-        let unc = strip_file_scheme("file://fileserver/share/my%20plot.png");
-        assert!(
-            unc == r"\\fileserver\share\my plot.png" || unc == "//fileserver/share/my plot.png",
-            "unexpected UNC decode: {unc}"
-        );
+        assert_eq!(strip_file_scheme("file://fileserver/share/plot.png"), "");
+        assert!(expand_local_path(r"\\fileserver\share\plot.png").is_none());
+        assert!(expand_local_path("//fileserver/share/plot.png").is_none());
     }
 
     #[test]

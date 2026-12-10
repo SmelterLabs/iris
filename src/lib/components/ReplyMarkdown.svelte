@@ -127,6 +127,7 @@
       img.alt = alt || result.name;
       img.loading = 'lazy';
       img.addEventListener('error', () => {
+        inlineMediaCache.delete(currentAgentId, path, 'inline');
         if (slot.isConnected) {
           renderUnavailablePill(slot, result.name, path, 'Image could not be displayed.');
         }
@@ -213,23 +214,11 @@
 
     let cancelled = false;
     const slots = root.querySelectorAll<HTMLElement>('.iris-media-slot[data-media-path]');
-    for (const slot of slots) {
-      const encoded = slot.dataset.mediaPath;
-      if (!encoded) continue;
-      let path: string;
-      try {
-        path = decodeURIComponent(encoded);
-      } catch {
-        continue;
-      }
-      const alt = slot.dataset.mediaAlt ?? '';
+    const hydrateSlot = (slot: HTMLElement, path: string, alt: string) => {
       const cached = inlineMediaCache.get(currentAgentId, path, 'inline');
       if (cached) {
         renderSlotResult(slot, currentAgentId, path, alt, cached);
-        continue;
-      }
-      if (isStreaming && isTrailingInContainer(root, slot)) {
-        continue;
+        return;
       }
       void inlineMediaCache
         .getOrLoad(currentAgentId, path, 'inline', () => loadMedia(currentAgentId, path, 'inline'))
@@ -248,10 +237,61 @@
             );
           }
         });
+    };
+
+    const pendingObserve: Array<{ slot: HTMLElement; path: string; alt: string }> = [];
+    for (const slot of slots) {
+      const encoded = slot.dataset.mediaPath;
+      if (!encoded) continue;
+      let path: string;
+      try {
+        path = decodeURIComponent(encoded);
+      } catch {
+        continue;
+      }
+      if (isStreaming && isTrailingInContainer(root, slot)) {
+        continue;
+      }
+      const alt = slot.dataset.mediaAlt ?? '';
+      const cached = inlineMediaCache.get(currentAgentId, path, 'inline');
+      if (cached) {
+        renderSlotResult(slot, currentAgentId, path, alt, cached);
+        continue;
+      }
+      pendingObserve.push({ slot, path, alt });
+    }
+
+    let observer: IntersectionObserver | null = null;
+    if (pendingObserve.length > 0) {
+      if (typeof IntersectionObserver === 'function') {
+        const metaBySlot = new Map<Element, { slot: HTMLElement; path: string; alt: string }>();
+        observer = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              const info = metaBySlot.get(entry.target);
+              if (!info) continue;
+              observer?.unobserve(entry.target);
+              metaBySlot.delete(entry.target);
+              hydrateSlot(info.slot, info.path, info.alt);
+            }
+          },
+          { rootMargin: '400px 0px' },
+        );
+        for (const item of pendingObserve) {
+          metaBySlot.set(item.slot, item);
+          observer.observe(item.slot);
+        }
+      } else {
+        for (const item of pendingObserve) {
+          hydrateSlot(item.slot, item.path, item.alt);
+        }
+      }
     }
 
     return () => {
       cancelled = true;
+      observer?.disconnect();
     };
   });
 
