@@ -8,6 +8,8 @@ export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
 export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
 /** How see-through menus, popovers and dialogs are (see `menuGlass.ts`). */
 export type MenuTransparency = 'glass' | 'more-solid' | 'solid';
+/** A tab of the right rail beside the chat (see `rightRail.ts`). */
+export type RightRailTabId = 'artifacts' | 'files' | 'terminal' | 'browser' | 'changes';
 /** Release channel for in-app updates: tagged releases (`stable`) or `main` branch (`main`). */
 export type UpdateChannel = 'stable' | 'main';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
@@ -77,6 +79,12 @@ export interface UiPreferences {
   menuTransparency?: MenuTransparency;
   /** Update channel (`stable` default, or `main`). */
   updateChannel?: UpdateChannel;
+  /** Whether the right rail is open; missing means closed (see `rightRail.ts`). */
+  rightRailOpen?: boolean;
+  /** Right rail width in pixels; clamped by the UI when read and when shown. */
+  rightRailWidth?: number;
+  /** The right rail tab last shown; missing or unknown means `artifacts`. */
+  rightRailTab?: RightRailTabId;
   /** The host selected in the header; null or missing means All hosts (see `hostFilter.ts`). */
   hostFilter?: string | null;
   /**

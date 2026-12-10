@@ -11,6 +11,8 @@
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
+  import RightRailFrame from './lib/components/RightRailFrame.svelte';
+  import RightRailIcon from './lib/components/RightRailIcon.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import TextZoomIndicator from './lib/components/TextZoomIndicator.svelte';
@@ -187,6 +189,13 @@
     parseSidebarWidth,
   } from './lib/sidebarLayout';
   import {
+    RIGHT_RAIL_DEFAULT_TAB,
+    RIGHT_RAIL_DEFAULT_WIDTH,
+    parseRightRailOpen,
+    parseRightRailTab,
+    parseRightRailWidth,
+  } from './lib/rightRail';
+  import {
     TEXT_ZOOM_DEFAULT,
     captureReadingPosition,
     installTextZoomInput,
@@ -220,6 +229,7 @@
     NewSessionDefaults,
     OrderByDial,
     OrderDirection,
+    RightRailTabId,
     RunApprovalRequest,
     RunStreamPayload,
     RunUsage,
@@ -268,6 +278,11 @@
   let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
+  // The right rail beside the chat. While it is closed nothing of it is mounted.
+  let rightRailOpen = $state(false);
+  let rightRailWidth = $state(RIGHT_RAIL_DEFAULT_WIDTH);
+  let rightRailTab = $state<RightRailTabId>(RIGHT_RAIL_DEFAULT_TAB);
+  let rightRailToggle = $state<HTMLButtonElement | null>(null);
   // Text size of the two regions that are sized independently, in percent.
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
   let sidebarTextSize = $state(TEXT_ZOOM_DEFAULT);
@@ -327,6 +342,9 @@
       statusBarVisible,
       menuTransparency,
       updateChannel,
+      rightRailOpen,
+      rightRailWidth,
+      rightRailTab,
       hostFilter,
     };
   }
@@ -396,6 +414,7 @@
   let settingsOpen = $state(false);
   let settingsSectionId = $state('appearance');
   const settingsShortcut = shortcutLabel('app.openSettings');
+  const rightRailShortcut = shortcutLabel('app.toggleRightRail');
   let focusBeforeSettings: HTMLElement | null = null;
 
   /** Open or close Settings. Closing hands focus back to where it was before opening. */
@@ -1911,6 +1930,9 @@
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
+      rightRailOpen = parseRightRailOpen(data.config.ui.rightRailOpen);
+      rightRailWidth = parseRightRailWidth(data.config.ui.rightRailWidth);
+      rightRailTab = parseRightRailTab(data.config.ui.rightRailTab);
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
@@ -1993,6 +2015,10 @@
     } else if (matchesShortcut(e, 'app.toggleSidebar')) {
       e.preventDefault();
       toggleSidebar();
+    } else if (matchesShortcut(e, 'app.toggleRightRail')) {
+      // Always cancelled, so the webview never reloads the window on this key.
+      e.preventDefault();
+      setRightRailOpen(!rightRailOpen);
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       startNewSession(null);
@@ -2099,6 +2125,30 @@
     }
     sidebarCollapsed = !sidebarCollapsed;
     void persistUiQuietly();
+  }
+
+  /**
+   * Open or close the right rail, optionally on a given tab. This is the one way in for the
+   * topbar button, the shortcut, the rail's own close button and anything that opens a tab.
+   */
+  function setRightRailOpen(open: boolean, tab: RightRailTabId | null = null) {
+    if (open && !bootstrap) return;
+    const nextTab = tab ?? rightRailTab;
+    if (open === rightRailOpen && nextTab === rightRailTab) return;
+    rightRailOpen = open;
+    rightRailTab = nextTab;
+    void persistUiQuietly();
+  }
+
+  function handleRightRailWidthChange(next: number) {
+    rightRailWidth = next;
+    void persistUiQuietly();
+  }
+
+  /** Close from inside the rail: its button is gone, so focus goes to the topbar toggle. */
+  function closeRightRail() {
+    setRightRailOpen(false);
+    rightRailToggle?.focus();
   }
 
   /** Focus the session search box, showing the sidebar first when it is hidden. */
@@ -2888,6 +2938,22 @@
 
       <button
         type="button"
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center {rightRailOpen
+          ? 'iris-pill-active'
+          : 'iris-pill'}"
+        disabled={!bootstrap}
+        aria-label="Toggle workspace rail"
+        aria-pressed={rightRailOpen}
+        aria-keyshortcuts="Control+Shift+R"
+        title="Toggle workspace rail ({rightRailShortcut})"
+        bind:this={rightRailToggle}
+        onclick={() => setRightRailOpen(!rightRailOpen)}
+      >
+        <RightRailIcon name="rail" />
+      </button>
+
+      <button
+        type="button"
         class="inline-flex h-6 w-6 shrink-0 items-center justify-center {settingsOpen
           ? 'iris-pill-active'
           : 'iris-pill'}"
@@ -3108,6 +3174,19 @@
         </div>
       {/if}
     </main>
+
+    <!-- Right rail: a sibling of the main pane, so the chat area re-measures itself when the
+         rail opens, resizes or closes. Closed, it renders nothing. -->
+    <RightRailFrame
+      open={rightRailOpen}
+      width={rightRailWidth}
+      tab={rightRailTab}
+      reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
+      context={{ session: activeView === 'sessions' ? selectedSession : null }}
+      onWidthChange={handleRightRailWidthChange}
+      onTabChange={(tab) => setRightRailOpen(true, tab)}
+      onClose={closeRightRail}
+    />
    </div>
 
     {#if settingsOpen && bootstrap}

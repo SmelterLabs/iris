@@ -1,0 +1,432 @@
+// @vitest-environment jsdom
+/**
+ * The right rail frame: nothing is mounted or imported while it is closed, the tab strip
+ * switches tabs, the width follows the handle, the presets and the window, and a tab body
+ * is imported the first time its tab is on screen.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  RIGHT_RAIL_DEFAULT_WIDTH,
+  RIGHT_RAIL_KEYBOARD_STEP,
+  RIGHT_RAIL_MIN_WIDTH,
+  RIGHT_RAIL_TABS,
+  type RightRailTabId,
+} from '../rightRail';
+import type { RightRailTabBodies } from '../rightRailTabs';
+import RightRailFrame from './RightRailFrame.svelte';
+
+const WINDOW_WIDTH = 1600;
+
+interface Calls {
+  widths: number[];
+  tabs: RightRailTabId[];
+  closes: number;
+}
+
+let mounted: Record<string, unknown> | null = null;
+
+function render(
+  initial: Partial<{
+    open: boolean;
+    width: number;
+    tab: RightRailTabId;
+    reservedWidth: number;
+    bodies: RightRailTabBodies;
+  }> = {},
+) {
+  const calls: Calls = { widths: [], tabs: [], closes: 0 };
+  const props = $state({
+    open: true,
+    width: RIGHT_RAIL_DEFAULT_WIDTH,
+    tab: 'artifacts' as RightRailTabId,
+    reservedWidth: 0,
+    bodies: {} as RightRailTabBodies,
+    ...initial,
+    // The owner applies what the frame reports, as the app does.
+    onWidthChange: (width: number) => {
+      calls.widths.push(width);
+      props.width = width;
+    },
+    onTabChange: (tab: RightRailTabId) => {
+      calls.tabs.push(tab);
+      props.tab = tab;
+    },
+    onClose: () => {
+      calls.closes += 1;
+      props.open = false;
+    },
+  });
+  mounted = mount(RightRailFrame, { target: document.body, props });
+  flushSync();
+  return { props, calls };
+}
+
+const rail = () => document.querySelector<HTMLElement>('[data-right-rail]');
+const tabs = () => [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+const tab = (id: RightRailTabId) => {
+  const el = document.getElementById(`right-rail-tab-${id}`);
+  if (!el) throw new Error(`No tab ${id}.`);
+  return el as HTMLButtonElement;
+};
+const handle = () => {
+  const el = document.querySelector<HTMLElement>('[role="separator"]');
+  if (!el) throw new Error('The rail has no resize handle.');
+  return el;
+};
+const presetButton = () => {
+  const el = document.querySelector<HTMLButtonElement>('[data-preset]');
+  if (!el) throw new Error('The rail has no preset button.');
+  return el;
+};
+const shownPanels = () =>
+  [...document.querySelectorAll<HTMLElement>('[role="tabpanel"]')].filter(
+    (panel) => !panel.classList.contains('hidden'),
+  );
+
+function press(target: HTMLElement, key: string) {
+  target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  flushSync();
+}
+
+function setWindowWidth(width: number) {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  window.dispatchEvent(new Event('resize'));
+  flushSync();
+}
+
+/** Let the pending imports settle and the frame render what they brought. */
+async function settle() {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  await vi.dynamicImportSettled();
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  flushSync();
+}
+
+const fixtureCounts = () =>
+  ((globalThis as Record<string, unknown>).__railFixture ?? { mounts: 0, unmounts: 0 }) as {
+    mounts: number;
+    unmounts: number;
+  };
+
+beforeEach(() => {
+  setWindowWidth(WINDOW_WIDTH);
+  delete (globalThis as Record<string, unknown>).__railFixture;
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  if (mounted) void unmount(mounted);
+  mounted = null;
+  document.body.innerHTML = '';
+});
+
+describe('closed rail', () => {
+  it('renders nothing and imports no tab body', () => {
+    const loader = vi.fn(() => import('../../dev/RightRailBodyFixture.svelte'));
+    render({ open: false, bodies: { artifacts: loader, files: loader } });
+    expect(rail()).toBeNull();
+    expect(document.body.textContent?.trim()).toBe('');
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it('appears when opened and is removed again when closed', () => {
+    const { props } = render({ open: false });
+    props.open = true;
+    flushSync();
+    expect(rail()).not.toBeNull();
+    props.open = false;
+    flushSync();
+    expect(rail()).toBeNull();
+  });
+
+  it('reports a click on the close button', () => {
+    const { calls } = render();
+    document.querySelector<HTMLButtonElement>('[data-close]')?.click();
+    flushSync();
+    expect(calls.closes).toBe(1);
+    expect(rail()).toBeNull();
+  });
+});
+
+describe('material', () => {
+  it('is the glass pane with a handle on its left edge', () => {
+    render();
+    expect(rail()?.querySelector('aside.iris-right-rail')).not.toBeNull();
+    expect(handle().classList.contains('iris-resize-handle-left')).toBe(true);
+    expect(rail()?.classList.contains('shrink-0')).toBe(true);
+  });
+});
+
+describe('tab strip', () => {
+  it('lists the five tabs with the saved one selected', () => {
+    render({ tab: 'terminal' });
+    expect(tabs().map((el) => el.getAttribute('aria-label'))).toEqual(
+      RIGHT_RAIL_TABS.map((item) => item.label),
+    );
+    expect(tabs().filter((el) => el.getAttribute('aria-selected') === 'true')).toEqual([
+      tab('terminal'),
+    ]);
+    expect(tab('terminal').tabIndex).toBe(0);
+    expect(tab('files').tabIndex).toBe(-1);
+  });
+
+  it('switches tab on click and shows that tab alone', () => {
+    const { calls } = render();
+    expect(shownPanels().map((panel) => panel.id)).toEqual(['right-rail-panel-artifacts']);
+    tab('browser').click();
+    flushSync();
+    expect(calls.tabs).toEqual(['browser']);
+    expect(tab('browser').getAttribute('aria-selected')).toBe('true');
+    expect(shownPanels().map((panel) => panel.id)).toEqual(['right-rail-panel-browser']);
+  });
+
+  it('does not report a click on the tab that is already shown', () => {
+    const { calls } = render({ tab: 'files' });
+    tab('files').click();
+    flushSync();
+    expect(calls.tabs).toEqual([]);
+  });
+
+  it('moves with the arrow keys, Home and End, wrapping at the ends', () => {
+    const { calls } = render();
+    press(tab('artifacts'), 'ArrowRight');
+    press(tab('files'), 'ArrowLeft');
+    press(tab('artifacts'), 'ArrowLeft');
+    press(tab('changes'), 'Home');
+    press(tab('artifacts'), 'End');
+    expect(calls.tabs).toEqual(['files', 'artifacts', 'changes', 'artifacts', 'changes']);
+    expect(document.activeElement).toBe(tab('changes'));
+  });
+
+  it('shows an empty state for a tab without a body', () => {
+    render({ tab: 'files' });
+    const empty = document.querySelector('[data-empty-state="files"]');
+    expect(empty?.textContent).toContain('Files');
+    expect(empty?.textContent).toContain('Not available in this version yet.');
+    expect(document.querySelectorAll('[data-empty-state]').length).toBe(1);
+  });
+
+  it('shows labels on a wide rail and icons only on a narrow one', () => {
+    const { props } = render();
+    expect(rail()?.dataset.labels).toBe('shown');
+    expect(tab('artifacts').textContent?.trim()).toBe('Artifacts');
+    expect(tab('artifacts').title).toBe('');
+    props.width = RIGHT_RAIL_MIN_WIDTH;
+    flushSync();
+    expect(rail()?.dataset.labels).toBe('icons');
+    expect(tab('artifacts').textContent?.trim()).toBe('');
+    // The name is still there for a tooltip and for assistive technology.
+    expect(tab('artifacts').title).toBe('Artifacts');
+    expect(tab('artifacts').getAttribute('aria-label')).toBe('Artifacts');
+  });
+});
+
+describe('width', () => {
+  it('shows the saved width', () => {
+    render({ width: 640 });
+    expect(rail()?.style.width).toBe('640px');
+    expect(handle().getAttribute('aria-valuenow')).toBe('640');
+  });
+
+  it('clamps the width shown to the window without rewriting the saved one', () => {
+    const { calls } = render({ width: 900, reservedWidth: 320 });
+    expect(rail()?.style.width).toBe('900px');
+    setWindowWidth(1200);
+    expect(rail()?.style.width).toBe('520px');
+    expect(handle().getAttribute('aria-valuemax')).toBe('520');
+    expect(calls.widths).toEqual([]);
+    setWindowWidth(WINDOW_WIDTH);
+    expect(rail()?.style.width).toBe('900px');
+  });
+
+  it('resizes from the keyboard: left is wider, because the handle is on the left edge', () => {
+    const { calls } = render();
+    press(handle(), 'ArrowLeft');
+    expect(calls.widths).toEqual([RIGHT_RAIL_DEFAULT_WIDTH + RIGHT_RAIL_KEYBOARD_STEP]);
+    press(handle(), 'ArrowRight');
+    press(handle(), 'Home');
+    press(handle(), 'End');
+    press(handle(), 'Enter');
+    expect(calls.widths).toEqual([
+      RIGHT_RAIL_DEFAULT_WIDTH + RIGHT_RAIL_KEYBOARD_STEP,
+      RIGHT_RAIL_DEFAULT_WIDTH,
+      RIGHT_RAIL_MIN_WIDTH,
+      900,
+      RIGHT_RAIL_DEFAULT_WIDTH,
+    ]);
+  });
+
+  it('does not go below the minimum or report a width that did not change', () => {
+    const { calls } = render({ width: RIGHT_RAIL_MIN_WIDTH });
+    press(handle(), 'ArrowRight');
+    press(handle(), 'Home');
+    expect(calls.widths).toEqual([]);
+  });
+
+  it('returns to the default width on a double-click of the handle', () => {
+    const { calls } = render({ width: 700 });
+    handle().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    flushSync();
+    expect(calls.widths).toEqual([RIGHT_RAIL_DEFAULT_WIDTH]);
+  });
+
+  it('drags from the left edge and saves once, on release', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const { calls } = render();
+    handle().setPointerCapture = vi.fn();
+    const pointer = (type: string, clientX: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      handle().dispatchEvent(event);
+      flushSync();
+    };
+    pointer('pointerdown', 1000);
+    pointer('pointermove', 900);
+    pointer('pointermove', 880);
+    // One frame applies the latest position; nothing is saved while the drag runs.
+    expect(frames.length).toBe(1);
+    frames[0](0);
+    flushSync();
+    expect(rail()?.style.width).toBe(`${RIGHT_RAIL_DEFAULT_WIDTH + 120}px`);
+    expect(handle().classList.contains('iris-resize-handle-active')).toBe(true);
+    expect(calls.widths).toEqual([]);
+    pointer('pointerup', 880);
+    expect(calls.widths).toEqual([RIGHT_RAIL_DEFAULT_WIDTH + 120]);
+    expect(handle().classList.contains('iris-resize-handle-active')).toBe(false);
+    expect(document.body.style.cursor).toBe('');
+  });
+});
+
+describe('narrow window', () => {
+  it('covers the workspace instead of taking a width, with no handle and no preset', () => {
+    setWindowWidth(600);
+    render();
+    expect(rail()?.dataset.rightRail).toBe('overlay');
+    expect(rail()?.classList.contains('absolute')).toBe(true);
+    expect(rail()?.style.width).toBe('');
+    expect(document.querySelector('[role="separator"]')).toBeNull();
+    expect(document.querySelector('[data-preset]')).toBeNull();
+    expect(document.querySelector('[data-close]')).not.toBeNull();
+    expect(tabs().length).toBe(RIGHT_RAIL_TABS.length);
+    // Wide enough for the labels, which follow the window here.
+    expect(rail()?.dataset.labels).toBe('shown');
+  });
+
+  it('shows icons only when the window itself is too narrow for the labels', () => {
+    setWindowWidth(390);
+    render();
+    expect(rail()?.dataset.labels).toBe('icons');
+  });
+
+  it('docks again, at the saved width, when the window grows', () => {
+    setWindowWidth(600);
+    const { calls } = render({ width: 520 });
+    setWindowWidth(WINDOW_WIDTH);
+    expect(rail()?.dataset.rightRail).toBe('docked');
+    expect(rail()?.style.width).toBe('520px');
+    expect(handle()).not.toBeNull();
+    expect(calls.widths).toEqual([]);
+  });
+});
+
+describe('width presets', () => {
+  it('switches to Wide, half the window, and back to Normal', () => {
+    const { calls } = render();
+    expect(presetButton().dataset.preset).toBe('wide');
+    presetButton().click();
+    flushSync();
+    expect(calls.widths).toEqual([WINDOW_WIDTH / 2]);
+    expect(rail()?.style.width).toBe('800px');
+    expect(presetButton().dataset.preset).toBe('normal');
+    presetButton().click();
+    flushSync();
+    expect(calls.widths).toEqual([WINDOW_WIDTH / 2, RIGHT_RAIL_DEFAULT_WIDTH]);
+    expect(presetButton().dataset.preset).toBe('wide');
+  });
+
+  it('keeps Wide inside what the window allows', () => {
+    setWindowWidth(1200);
+    const { calls } = render({ reservedWidth: 320 });
+    presetButton().click();
+    flushSync();
+    expect(calls.widths).toEqual([520]);
+    expect(presetButton().dataset.preset).toBe('normal');
+  });
+});
+
+describe('tab bodies', () => {
+  const fixture = () => import('../../dev/RightRailBodyFixture.svelte');
+
+  it('imports a body the first time its tab is shown, and not before', async () => {
+    const loader = vi.fn(fixture);
+    const { props } = render({ bodies: { files: loader } });
+    await settle();
+    expect(loader).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-fixture-body]')).toBeNull();
+
+    props.tab = 'files';
+    flushSync();
+    expect(loader).toHaveBeenCalledTimes(1);
+    await settle();
+    const body = document.querySelector<HTMLElement>('[data-fixture-body]');
+    expect(body?.dataset.active).toBe('true');
+    expect(document.querySelector('[data-empty-state]')).toBeNull();
+  });
+
+  it('keeps a body mounted while another tab is shown, and imports it once', async () => {
+    const loader = vi.fn(fixture);
+    const { props } = render({ tab: 'files', bodies: { files: loader } });
+    await settle();
+    props.tab = 'changes';
+    flushSync();
+    const body = document.querySelector<HTMLElement>('[data-fixture-body]');
+    expect(body?.dataset.active).toBe('false');
+    expect(body?.closest('[role="tabpanel"]')?.classList.contains('hidden')).toBe(true);
+    props.tab = 'files';
+    flushSync();
+    await settle();
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(fixtureCounts()).toEqual({ mounts: 1, unmounts: 0 });
+  });
+
+  it('unmounts every body when the rail closes and mounts only the shown one on reopening', async () => {
+    const loader = vi.fn(fixture);
+    const { props } = render({ tab: 'files', bodies: { files: loader, terminal: loader } });
+    await settle();
+    props.tab = 'terminal';
+    flushSync();
+    await settle();
+    expect(fixtureCounts().mounts).toBe(2);
+
+    props.open = false;
+    flushSync();
+    expect(document.querySelector('[data-fixture-body]')).toBeNull();
+    expect(fixtureCounts().unmounts).toBe(2);
+
+    props.open = true;
+    flushSync();
+    await settle();
+    expect(document.querySelectorAll('[data-fixture-body]').length).toBe(1);
+    expect(fixtureCounts().mounts).toBe(3);
+  });
+
+  it('offers another try when a body fails to load', async () => {
+    let attempts = 0;
+    const loader = vi.fn(() => {
+      attempts += 1;
+      return attempts === 1 ? Promise.reject(new Error('offline')) : fixture();
+    });
+    render({ tab: 'browser', bodies: { browser: loader } });
+    await settle();
+    const empty = document.querySelector('[data-empty-state="browser"]');
+    expect(empty?.textContent).toContain('This tab could not be loaded.');
+    empty?.querySelector('button')?.click();
+    flushSync();
+    await settle();
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[data-fixture-body]')).not.toBeNull();
+  });
+});
