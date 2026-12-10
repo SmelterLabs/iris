@@ -631,6 +631,7 @@ fn rgba_to_png(width: u32, height: u32, bytes: Vec<u8>) -> Result<Vec<u8>, Strin
 }
 
 /// Read the system clipboard: copied files first, then a picture, then text.
+#[cfg(feature = "desktop")]
 pub fn read_clipboard(store: &AttachmentStore, image_name: &str) -> Result<ClipboardContent, String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|e| format!("The clipboard could not be opened: {e}"))?;
@@ -700,6 +701,12 @@ pub struct CaptureTarget {
 }
 
 /// Screens and open windows, screens first. Windows of this process are left out.
+#[cfg(not(feature = "desktop"))]
+pub fn read_clipboard(_store: &AttachmentStore, _image_name: &str) -> Result<ClipboardContent, String> {
+    Err("System clipboard access is only available in the Iris desktop app.".to_string())
+}
+
+#[cfg(feature = "desktop")]
 pub fn list_capture_targets() -> Result<Vec<CaptureTarget>, String> {
     let mut targets = Vec::new();
     let monitors = xcap::Monitor::all().map_err(|e| format!("The screens could not be listed: {e}"))?;
@@ -752,7 +759,13 @@ pub fn list_capture_targets() -> Result<Vec<CaptureTarget>, String> {
     Ok(targets)
 }
 
+#[cfg(not(feature = "desktop"))]
+pub fn list_capture_targets() -> Result<Vec<CaptureTarget>, String> {
+    Ok(Vec::new())
+}
+
 /// Capture one screen or window as PNG bytes.
+#[cfg(feature = "desktop")]
 pub fn capture_target(kind: &str, id: u32) -> Result<Vec<u8>, String> {
     let image = match kind {
         "screen" => xcap::Monitor::all()
@@ -773,6 +786,11 @@ pub fn capture_target(kind: &str, id: u32) -> Result<Vec<u8>, String> {
     };
     let (width, height) = (image.width(), image.height());
     rgba_to_png(width, height, image.into_raw())
+}
+
+#[cfg(not(feature = "desktop"))]
+pub fn capture_target(_kind: &str, _id: u32) -> Result<Vec<u8>, String> {
+    Err("Screen capture is only available in the Iris desktop app.".to_string())
 }
 
 #[cfg(test)]

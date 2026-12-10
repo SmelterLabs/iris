@@ -9,26 +9,56 @@ edition = "2021"
 name = "iris_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "iris"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "iris-web"
+path = "src/bin/iris_web.rs"
+required-features = ["web"]
+
+[features]
+default = ["desktop", "web"]
+desktop = [
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-single-instance",
+    "dep:tauri-plugin-dialog",
+    "dep:keyring",
+    "dep:arboard",
+    "dep:xcap",
+]
+web = [
+    "dep:axum",
+    "dep:tower-http",
+    "dep:tokio-stream",
+]
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-single-instance = "2"
-tauri-plugin-dialog = "2"
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+axum = { version = "0.8", features = ["json"], optional = true }
+tower-http = { version = "0.6", features = ["fs", "cors"], optional = true }
+tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 tokio-util = { version = "0.7", features = ["io"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
-keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"], optional = true }
 rusqlite = { version = "0.43", features = ["bundled"] }
 directories = "6"
 thiserror = "2"
 # Attachments: clipboard, screen capture, picture decoding, transport encoding
-arboard = "3"
-xcap = "0.9"
+arboard = { version = "3", optional = true }
+xcap = { version = "0.9", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 base64 = "0.22"
 sha2 = "0.10"

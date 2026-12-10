@@ -7,8 +7,10 @@ use crate::attachment_host::{self, HostCapabilities};
 use crate::attachment_send::{
     compose, hash_from_stored_path, load_item, Composed, Item, Payload, SentImage, SentImageCache,
 };
+#[cfg(feature = "desktop")]
+use crate::attachments::capture_target;
 use crate::attachments::{
-    capture_target, list_capture_targets, read_clipboard, AttachmentKind, AttachmentPreview,
+    list_capture_targets, read_clipboard, AttachmentKind, AttachmentPreview,
     AttachmentStore, CaptureTarget, ClipboardContent, StageOutcome, StagedAttachment, UploadedCopy,
 };
 use crate::deploy::is_local_base_url;
@@ -19,13 +21,17 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "desktop")]
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use crate::IrisState as State;
+#[cfg(feature = "desktop")]
+use tauri::WebviewWindow;
 use tokio::task::AbortHandle;
 
 /// Largest pasted or dropped text accepted as an attachment.
 const MAX_STAGED_TEXT_BYTES: usize = 8 * 1024 * 1024;
 /// Time the desktop gets to repaint after Iris hides itself for a capture.
+#[cfg(feature = "desktop")]
 const HIDE_SETTLE: Duration = Duration::from_millis(350);
 const PROGRESS_EVENT: &str = "iris://attachment-progress";
 
@@ -65,7 +71,7 @@ where
 
 /// Stage files by path: files picked in the native dialog, dropped on the window, or chosen from
 /// the recent list. The user's files stay where they are.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_stage_paths(
     attachments: State<'_, AttachmentState>,
     paths: Vec<String>,
@@ -76,7 +82,7 @@ pub async fn attachments_stage_paths(
 }
 
 /// Stage text (a long paste) as a text attachment.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_stage_text(
     attachments: State<'_, AttachmentState>,
     name: String,
@@ -90,7 +96,7 @@ pub async fn attachments_stage_text(
     blocking(move || store.stage_bytes(&name, text.as_bytes(), &source).map_err(|e| e.message)).await?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_read_clipboard(
     attachments: State<'_, AttachmentState>,
     image_name: String,
@@ -99,13 +105,14 @@ pub async fn attachments_read_clipboard(
     blocking(move || read_clipboard(&store, &image_name)).await?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_capture_targets() -> Result<Vec<CaptureTarget>, String> {
     blocking(list_capture_targets).await?
 }
 
 /// Capture a screen or window. Iris hides itself first so it is not in the picture, and always
 /// comes back, also when the capture fails.
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn attachments_capture(
     window: WebviewWindow,
@@ -128,7 +135,7 @@ pub async fn attachments_capture(
     captured?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_preview(
     attachments: State<'_, AttachmentState>,
     id: String,
@@ -139,7 +146,7 @@ pub async fn attachments_preview(
 
 /// The staged attachments among `ids` that still exist, with their files. Used after a restart
 /// to drop chips whose file has gone.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_lookup(
     attachments: State<'_, AttachmentState>,
     ids: Vec<String>,
@@ -155,7 +162,7 @@ pub async fn attachments_lookup(
 }
 
 /// Remove a chip: stop its upload, remove an uploaded copy from the host and forget it.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_discard(
     state: State<'_, AppState>,
     attachments: State<'_, AttachmentState>,
@@ -171,7 +178,7 @@ pub async fn attachments_discard(
 }
 
 /// Clear staged attachments no saved draft refers to, and old copies of sent pictures.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_prune(
     attachments: State<'_, AttachmentState>,
     keep: Vec<String>,
@@ -196,9 +203,8 @@ struct UploadProgress {
 
 /// Copy a staged file to the agent's host. Progress arrives as `iris://attachment-progress`
 /// events. Resolves with the attachment, now carrying where its copy is.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_upload(
-    app: AppHandle,
     state: State<'_, AppState>,
     attachments: State<'_, AttachmentState>,
     agent_id: String,
@@ -219,11 +225,12 @@ pub async fn attachments_upload(
     attachments.cancel_upload(&id);
 
     let gateway = Arc::clone(&state.gateway);
+    let emitter = state.event_emitter();
     let (progress_id, total) = (id.clone(), staged.size);
     let (aid, file) = (agent_id.clone(), staged.clone());
     let task = tokio::spawn(async move {
         attachment_host::upload_file(&gateway, &cfg, &aid, &file, move |sent| {
-            let _ = app.emit(PROGRESS_EVENT, UploadProgress { id: progress_id.clone(), sent, total });
+            emitter.emit(PROGRESS_EVENT, &UploadProgress { id: progress_id.clone(), sent, total });
         })
         .await
     });
@@ -250,12 +257,12 @@ pub async fn attachments_upload(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn attachments_cancel_upload(attachments: State<'_, AttachmentState>, id: String) {
     attachments.cancel_upload(&id);
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_capabilities(
     state: State<'_, AppState>,
     agent_id: String,
@@ -265,7 +272,7 @@ pub async fn attachments_capabilities(
 }
 
 /// Whether the model accepts pictures: `true`, `false`, or `null` when the host cannot tell.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn attachments_model_vision(
     state: State<'_, AppState>,
     agent_id: String,
@@ -276,7 +283,7 @@ pub async fn attachments_model_vision(
     Ok(attachment_host::model_supports_vision(&state.gateway, &cfg, &agent_id, &provider, &model).await)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn search_project_files(
     state: State<'_, AppState>,
     agent_id: String,
@@ -381,7 +388,7 @@ pub fn prepare_turn(
 }
 
 /// Start a run whose message is built here from the typed text and the chips.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn send_turn(
     state: State<'_, AppState>,
     attachments: State<'_, AttachmentState>,
@@ -471,7 +478,7 @@ pub fn stored_images(cache: &SentImageCache, paths: &[String], on_this_computer:
 /// Thumbnails for the pictures of stored messages. A picture sent from this Iris is in its local
 /// copy; one recorded by a gateway on this computer is read from the recorded path; anything else
 /// has no thumbnail and the transcript shows a named placeholder.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn sent_image_thumbnails(
     state: State<'_, AppState>,
     attachments: State<'_, AttachmentState>,
@@ -488,7 +495,7 @@ pub async fn sent_image_thumbnails(
 }
 
 /// The larger view of a sent picture, as a `data:` URL.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn sent_image_preview(
     attachments: State<'_, AttachmentState>,
     hash: String,

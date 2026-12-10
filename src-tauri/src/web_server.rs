@@ -1,0 +1,871 @@
+//! Optional HTTP + SSE web server (`iris-web` and in-app Web & Mobile Access).
+//!
+//! Serves the built Iris frontend (`dist/`) and exposes the same Rust backend
+//! commands over `POST /api/cmd/{name}` plus real-time `GET /api/events` SSE
+//! streaming. All gateway bearer tokens remain strictly inside Rust.
+
+use crate::attachment_commands::{self, AttachmentState};
+use crate::{account_pool, agent_models, folders, provider_auth, session_metrics, session_seen, session_titles, switcher_settings, workspace_settings, AppState, IrisState};
+use axum::extract::{Path as AxumPath, State as AxumState};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::stream::Stream;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+#[cfg(not(feature = "desktop"))]
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+use tower_http::services::{ServeDir, ServeFile};
+
+#[cfg(feature = "desktop")]
+use tauri::Manager;
+
+/// Shared context passed to HTTP handlers. Works identically whether running
+/// standalone (`iris-web` headless binary) or embedded inside the desktop app.
+#[derive(Clone)]
+pub struct WebContext {
+    #[cfg(feature = "desktop")]
+    app: tauri::AppHandle,
+    #[cfg(not(feature = "desktop"))]
+    app_state: Arc<AppState>,
+    #[cfg(not(feature = "desktop"))]
+    attachment_state: Arc<AttachmentState>,
+}
+
+impl WebContext {
+    #[cfg(feature = "desktop")]
+    pub fn from_app(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    pub fn from_headless(app_state: Arc<AppState>, attachment_state: Arc<AttachmentState>) -> Self {
+        Self {
+            app_state,
+            attachment_state,
+        }
+    }
+
+    fn app_state(&self) -> IrisState<'_, AppState> {
+        #[cfg(feature = "desktop")]
+        {
+            self.app.state::<AppState>()
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            IrisState(&*self.app_state)
+        }
+    }
+
+    fn attachment_state(&self) -> IrisState<'_, AttachmentState> {
+        #[cfg(feature = "desktop")]
+        {
+            self.app.state::<AttachmentState>()
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            IrisState(&*self.attachment_state)
+        }
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<crate::WebEvent> {
+        self.app_state().web_events.subscribe()
+    }
+}
+
+/// Build the Axum router serving `/api/*` and (when provided) the static frontend `dist_dir`.
+pub fn build_router(ctx: WebContext, dist_dir: Option<PathBuf>) -> Router {
+    let mut router = Router::new()
+        .route("/api/health", get(handle_health))
+        .route("/api/events", get(handle_events))
+        .route("/api/cmd/{name}", post(handle_command))
+        .with_state(ctx);
+
+    if let Some(dir) = dist_dir {
+        let index = dir.join("index.html");
+        let service = ServeDir::new(&dir).fallback(ServeFile::new(index));
+        router = router.fallback_service(service);
+    }
+
+    router
+}
+
+/// Bind and serve Iris web/PWA until the listener is dropped or the process exits.
+pub async fn serve(
+    addr: SocketAddr,
+    ctx: WebContext,
+    dist_dir: Option<PathBuf>,
+) -> Result<(), String> {
+    let listener = TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("Could not bind Iris web server on {addr}: {e}"))?;
+    let router = build_router(ctx, dist_dir);
+    axum::serve(listener, router)
+        .await
+        .map_err(|e| format!("Iris web server stopped with an error: {e}"))
+}
+
+async fn handle_health() -> impl IntoResponse {
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "mode": "web",
+    }))
+}
+
+async fn handle_events(
+    AxumState(ctx): AxumState<WebContext>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = ctx.subscribe_events();
+    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+        Ok(ev) => {
+            let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "null".to_string());
+            Some(Ok(Event::default().event(ev.event).data(data)))
+        }
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("ping"),
+    )
+}
+
+async fn handle_command(
+    AxumState(ctx): AxumState<WebContext>,
+    AxumPath(name): AxumPath<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    match dispatch_command(&ctx, &name, args).await {
+        Ok(val) => {
+            let mut resp = Json(val).into_response();
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
+            resp
+        }
+        Err((status, message)) => (status, Json(json!({ "error": message }))).into_response(),
+    }
+}
+
+type CmdResult = Result<Value, (StatusCode, String)>;
+
+fn ok_json<T: Serialize>(value: T) -> CmdResult {
+    serde_json::to_value(value).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+fn map_cmd<T: Serialize, E: ToString>(res: Result<T, E>) -> CmdResult {
+    match res {
+        Ok(v) => ok_json(v),
+        Err(e) => Err((StatusCode::BAD_REQUEST, e.to_string())),
+    }
+}
+
+fn map_settings<T: Serialize>(
+    res: Result<T, workspace_settings::SettingsError>,
+) -> CmdResult {
+    match res {
+        Ok(v) => ok_json(v),
+        Err(e) => {
+            let msg = serde_json::to_string(&e).unwrap_or_else(|_| e.message);
+            Err((StatusCode::BAD_REQUEST, msg))
+        }
+    }
+}
+
+fn req_arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<T, (StatusCode, String)> {
+    let v = args
+        .get(key)
+        .cloned()
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("missing required argument '{key}'")))?;
+    serde_json::from_value(v)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid argument '{key}': {e}")))
+}
+
+fn opt_arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<Option<T>, (StatusCode, String)> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid argument '{key}': {e}"))),
+    }
+}
+
+async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResult {
+    let state = ctx.app_state();
+    match name {
+        // --- Bootstrap, config & local UI state ---
+        "get_app_bootstrap" => map_cmd(super::get_app_bootstrap(state)),
+        "save_ui_preferences" => map_cmd(super::save_ui_preferences(state, req_arg(&args, "ui")?)),
+        "save_new_session_defaults" => {
+            map_cmd(super::save_new_session_defaults(state, req_arg(&args, "defaults")?))
+        }
+        "save_agent_settings" => {
+            map_cmd(super::save_agent_settings(state, req_arg(&args, "settings")?))
+        }
+        "load_local_session_state" => ok_json(super::load_local_session_state(state)),
+        "save_local_session_state" => {
+            map_cmd(super::save_local_session_state(state, req_arg(&args, "state")?))
+        }
+        "get_session_seen" => ok_json(session_seen::get_session_seen(state)),
+        "save_session_seen" => {
+            map_cmd(session_seen::save_session_seen(state, req_arg(&args, "markers")?))
+        }
+        "remove_project" => {
+            map_cmd(super::remove_project(state, req_arg(&args, "projectId")?))
+        }
+        "set_host_secret" => map_cmd(super::set_host_secret(
+            state,
+            req_arg(&args, "hostId")?,
+            req_arg(&args, "secretValue")?,
+        )),
+        "delete_host_secret" => {
+            map_cmd(super::delete_host_secret(state, req_arg(&args, "hostId")?))
+        }
+        "check_host_secret" => {
+            map_cmd(super::check_host_secret(state, req_arg(&args, "hostId")?))
+        }
+
+        // --- Hosts, sessions, messages, models & skills ---
+        "get_hosts_health" => map_cmd(super::get_hosts_health(state).await),
+        "list_all_sessions" => {
+            map_cmd(super::list_all_sessions(state, opt_arg(&args, "query")?).await)
+        }
+        "list_agent_sessions" => map_cmd(
+            super::list_agent_sessions(
+                state,
+                req_arg(&args, "agentId")?,
+                opt_arg(&args, "query")?,
+            )
+            .await,
+        ),
+        "create_session" => map_cmd(
+            super::create_session(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "request")?,
+            )
+            .await,
+        ),
+        "get_session" => map_cmd(
+            super::get_session(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "patch_session" => map_cmd(
+            super::patch_session(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "patch")?,
+            )
+            .await,
+        ),
+        "delete_session" => map_cmd(
+            super::delete_session(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "fork_session" => map_cmd(
+            super::fork_session(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "get_session_messages" => map_cmd(
+            super::get_session_messages(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                opt_arg(&args, "limit")?,
+                opt_arg(&args, "offset")?,
+            )
+            .await,
+        ),
+        "list_skills" => map_cmd(super::list_skills(state, req_arg(&args, "agentId")?).await),
+        "get_model_options" => {
+            map_cmd(super::get_model_options(state, req_arg(&args, "agentId")?).await)
+        }
+        "set_session_model" => map_cmd(
+            super::set_session_model(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "body")?,
+            )
+            .await,
+        ),
+        "get_session_metrics" => map_cmd(
+            session_metrics::get_session_metrics(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "get_agent_fallback_chain" => map_cmd(
+            agent_models::get_agent_fallback_chain(state, req_arg(&args, "agentId")?).await,
+        ),
+        "set_agent_fallback_chain" => map_cmd(
+            agent_models::set_agent_fallback_chain(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "chain")?,
+            )
+            .await,
+        ),
+        "get_session_model_events" => map_cmd(
+            agent_models::get_session_model_events(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "get_title_capabilities" => {
+            map_cmd(session_titles::get_title_capabilities(state, req_arg(&args, "agentId")?).await)
+        }
+        "generate_session_title" => map_cmd(
+            session_titles::generate_session_title(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "request")?,
+            )
+            .await,
+        ),
+
+        // --- Runs, streaming & approvals ---
+        "start_run" => map_cmd(
+            super::start_run(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "body")?,
+                opt_arg(&args, "idempotencyKey")?,
+            )
+            .await,
+        ),
+        "get_run" => map_cmd(
+            super::get_run(state, req_arg(&args, "agentId")?, req_arg(&args, "runId")?).await,
+        ),
+        "approve_run" => map_cmd(
+            super::approve_run(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "runId")?,
+                req_arg(&args, "body")?,
+            )
+            .await,
+        ),
+        "steer_run" => map_cmd(
+            super::steer_run(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "runId")?,
+                req_arg(&args, "body")?,
+            )
+            .await,
+        ),
+        "stop_run" => map_cmd(
+            super::stop_run(state, req_arg(&args, "agentId")?, req_arg(&args, "runId")?).await,
+        ),
+        "subscribe_run_events" => map_cmd(
+            super::subscribe_run_events(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "runId")?,
+                opt_arg(&args, "lastEventId")?,
+            )
+            .await,
+        ),
+        "unsubscribe_run_events" => map_cmd(super::unsubscribe_run_events(
+            state,
+            req_arg(&args, "agentId")?,
+            req_arg(&args, "runId")?,
+        )),
+        "list_pending_approvals" => map_cmd(super::list_pending_approvals(state).await),
+        "respond_pending_approval" => map_cmd(
+            super::respond_pending_approval(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "body")?,
+            )
+            .await,
+        ),
+        "take_pending_deep_link" => ok_json(Value::Null),
+
+        // --- Crons / jobs ---
+        "list_all_jobs" => map_cmd(super::list_all_jobs(state).await),
+        "create_job" => map_cmd(
+            super::create_job(state, req_arg(&args, "agentId")?, req_arg(&args, "body")?).await,
+        ),
+        "patch_job" => map_cmd(
+            super::patch_job(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "jobId")?,
+                req_arg(&args, "body")?,
+            )
+            .await,
+        ),
+        "delete_job" => map_cmd(
+            super::delete_job(state, req_arg(&args, "agentId")?, req_arg(&args, "jobId")?).await,
+        ),
+        "pause_job" => map_cmd(
+            super::pause_job(state, req_arg(&args, "agentId")?, req_arg(&args, "jobId")?).await,
+        ),
+        "resume_job" => map_cmd(
+            super::resume_job(state, req_arg(&args, "agentId")?, req_arg(&args, "jobId")?).await,
+        ),
+        "run_job_now" => map_cmd(
+            super::run_job_now(state, req_arg(&args, "agentId")?, req_arg(&args, "jobId")?).await,
+        ),
+
+        // --- Account pool & provider auth ---
+        "get_account_pool" => {
+            map_cmd(account_pool::get_account_pool(state, opt_arg(&args, "agentId")?).await)
+        }
+        "set_account_pool_priority" => map_cmd(
+            account_pool::set_account_pool_priority(
+                state,
+                opt_arg(&args, "agentId")?,
+                req_arg(&args, "provider")?,
+                req_arg(&args, "credentialId")?,
+            )
+            .await,
+        ),
+        "reset_account_pool_cooldowns" => map_cmd(
+            account_pool::reset_account_pool_cooldowns(
+                state,
+                opt_arg(&args, "agentId")?,
+                req_arg(&args, "provider")?,
+            )
+            .await,
+        ),
+        "rename_account_pool_credential" => map_cmd(
+            account_pool::rename_account_pool_credential(
+                state,
+                opt_arg(&args, "agentId")?,
+                req_arg(&args, "provider")?,
+                req_arg(&args, "credentialId")?,
+                req_arg(&args, "label")?,
+            )
+            .await,
+        ),
+        "reorder_account_pool_credentials" => map_cmd(
+            account_pool::reorder_account_pool_credentials(
+                state,
+                opt_arg(&args, "agentId")?,
+                req_arg(&args, "provider")?,
+                req_arg(&args, "order")?,
+            )
+            .await,
+        ),
+        "get_provider_auth" => {
+            map_cmd(provider_auth::get_provider_auth(state, req_arg(&args, "agentId")?).await)
+        }
+        "refresh_model_options" => {
+            map_cmd(provider_auth::refresh_model_options(state, req_arg(&args, "agentId")?).await)
+        }
+        "start_provider_login" => map_cmd(
+            provider_auth::start_provider_login(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "providerId")?,
+            )
+            .await,
+        ),
+        "poll_provider_login" => map_cmd(
+            provider_auth::poll_provider_login(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "providerId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "cancel_provider_login" => map_cmd(
+            provider_auth::cancel_provider_login(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "providerId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "set_provider_api_key" => map_cmd(
+            provider_auth::set_provider_api_key(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "providerId")?,
+                req_arg(&args, "apiKey")?,
+            )
+            .await,
+        ),
+
+        // --- Legacy switcher settings ---
+        "get_account_switcher_status" => map_cmd(super::get_account_switcher_status(state).await),
+        "run_account_switcher_preflight" => {
+            map_cmd(super::run_account_switcher_preflight(state).await)
+        }
+        "start_account_switch" => {
+            map_cmd(super::start_account_switch(state, req_arg(&args, "request")?).await)
+        }
+        "get_account_switcher_config" => {
+            map_cmd(switcher_settings::get_account_switcher_config(state))
+        }
+        "validate_account_switcher_config" => map_cmd(
+            switcher_settings::validate_account_switcher_config(
+                state,
+                req_arg(&args, "config")?,
+            ),
+        ),
+        "save_account_switcher_config" => map_cmd(
+            switcher_settings::save_account_switcher_config(state, req_arg(&args, "config")?),
+        ),
+        "remove_account_switcher_config" => {
+            map_cmd(switcher_settings::remove_account_switcher_config(state))
+        }
+
+        // --- Workspace settings & folders ---
+        "settings_get_workspace" => map_settings(workspace_settings::settings_get_workspace(state)),
+        "settings_create_host" => map_settings(workspace_settings::settings_create_host(
+            state,
+            req_arg(&args, "input")?,
+            opt_arg(&args, "token")?,
+        )),
+        "settings_update_host" => map_settings(workspace_settings::settings_update_host(
+            state,
+            req_arg(&args, "hostId")?,
+            req_arg(&args, "input")?,
+        )),
+        "settings_remove_host" => map_settings(workspace_settings::settings_remove_host(
+            state,
+            req_arg(&args, "hostId")?,
+            opt_arg(&args, "agents")?,
+            opt_arg(&args, "reassignTo")?,
+        )),
+        "settings_set_host_token" => map_settings(workspace_settings::settings_set_host_token(
+            state,
+            req_arg(&args, "hostId")?,
+            req_arg(&args, "token")?,
+        )),
+        "settings_clear_host_token" => {
+            map_settings(workspace_settings::settings_clear_host_token(
+                state,
+                req_arg(&args, "hostId")?,
+            ))
+        }
+        "settings_test_host_connection" => map_settings(
+            workspace_settings::settings_test_host_connection(
+                state,
+                req_arg(&args, "baseUrl")?,
+                opt_arg(&args, "token")?,
+                opt_arg(&args, "hostId")?,
+            )
+            .await,
+        ),
+        "settings_list_host_profiles" => map_settings(
+            workspace_settings::settings_list_host_profiles(state, req_arg(&args, "hostId")?),
+        ),
+        "settings_create_agent" => map_settings(workspace_settings::settings_create_agent(
+            state,
+            req_arg(&args, "input")?,
+        )),
+        "settings_update_agent" => map_settings(workspace_settings::settings_update_agent(
+            state,
+            req_arg(&args, "agentId")?,
+            req_arg(&args, "input")?,
+        )),
+        "settings_remove_agent" => map_settings(workspace_settings::settings_remove_agent(
+            state,
+            req_arg(&args, "agentId")?,
+        )),
+        "settings_create_project" => map_settings(workspace_settings::settings_create_project(
+            state,
+            req_arg(&args, "input")?,
+        )),
+        "settings_update_project" => map_settings(workspace_settings::settings_update_project(
+            state,
+            req_arg(&args, "projectId")?,
+            req_arg(&args, "input")?,
+        )),
+        "settings_remove_project" => map_settings(workspace_settings::settings_remove_project(
+            state,
+            req_arg(&args, "projectId")?,
+            opt_arg(&args, "reassignTo")?,
+        )),
+        "inspect_folder" => map_cmd(
+            folders::inspect_folder(
+                state,
+                req_arg(&args, "hostId")?,
+                req_arg(&args, "path")?,
+            )
+            .await,
+        ),
+        "list_host_folders" => map_cmd(
+            folders::list_host_folders(
+                state,
+                req_arg(&args, "hostId")?,
+                opt_arg(&args, "path")?,
+                opt_arg(&args, "showHidden")?,
+            )
+            .await,
+        ),
+        "get_folder_start_dir" => map_cmd(folders::get_folder_start_dir(
+            state,
+            opt_arg(&args, "hostId")?,
+        )),
+        "remember_folder_start_dir" => map_cmd(folders::remember_folder_start_dir(
+            state,
+            opt_arg(&args, "hostId")?,
+            req_arg(&args, "folder")?,
+        )),
+
+        // --- Attachments, send_turn & inline media ---
+        "attachments_stage_paths" => map_cmd(
+            attachment_commands::attachments_stage_paths(
+                ctx.attachment_state(),
+                req_arg(&args, "paths")?,
+                req_arg(&args, "source")?,
+            )
+            .await,
+        ),
+        "attachments_stage_text" => map_cmd(
+            attachment_commands::attachments_stage_text(
+                ctx.attachment_state(),
+                req_arg(&args, "name")?,
+                req_arg(&args, "text")?,
+                req_arg(&args, "source")?,
+            )
+            .await,
+        ),
+        "attachments_read_clipboard" => map_cmd(
+            attachment_commands::attachments_read_clipboard(
+                ctx.attachment_state(),
+                req_arg(&args, "imageName")?,
+            )
+            .await,
+        ),
+        "attachments_capture_targets" => {
+            map_cmd(attachment_commands::attachments_capture_targets().await)
+        }
+        "attachments_preview" => map_cmd(
+            attachment_commands::attachments_preview(
+                ctx.attachment_state(),
+                req_arg(&args, "id")?,
+            )
+            .await,
+        ),
+        "attachments_lookup" => map_cmd(
+            attachment_commands::attachments_lookup(
+                ctx.attachment_state(),
+                req_arg(&args, "ids")?,
+            )
+            .await,
+        ),
+        "attachments_discard" => map_cmd(
+            attachment_commands::attachments_discard(
+                state,
+                ctx.attachment_state(),
+                req_arg(&args, "id")?,
+            )
+            .await,
+        ),
+        "attachments_prune" => map_cmd(
+            attachment_commands::attachments_prune(
+                ctx.attachment_state(),
+                req_arg(&args, "keep")?,
+            )
+            .await,
+        ),
+        "attachments_upload" => map_cmd(
+            attachment_commands::attachments_upload(
+                state,
+                ctx.attachment_state(),
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "id")?,
+            )
+            .await,
+        ),
+        "attachments_cancel_upload" => {
+            attachment_commands::attachments_cancel_upload(
+                ctx.attachment_state(),
+                req_arg(&args, "id")?,
+            );
+            ok_json(Value::Null)
+        }
+        "attachments_capabilities" => map_cmd(
+            attachment_commands::attachments_capabilities(state, req_arg(&args, "agentId")?).await,
+        ),
+        "attachments_model_vision" => map_cmd(
+            attachment_commands::attachments_model_vision(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "provider")?,
+                req_arg(&args, "model")?,
+            )
+            .await,
+        ),
+        "search_project_files" => map_cmd(
+            attachment_commands::search_project_files(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "root")?,
+                req_arg(&args, "query")?,
+                opt_arg(&args, "limit")?,
+                opt_arg(&args, "showHidden")?,
+            )
+            .await,
+        ),
+        "send_turn" => map_cmd(
+            attachment_commands::send_turn(
+                state,
+                ctx.attachment_state(),
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "request")?,
+            )
+            .await,
+        ),
+        "sent_image_thumbnails" => map_cmd(
+            attachment_commands::sent_image_thumbnails(
+                state,
+                ctx.attachment_state(),
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "paths")?,
+            )
+            .await,
+        ),
+        "sent_image_preview" => map_cmd(
+            attachment_commands::sent_image_preview(
+                ctx.attachment_state(),
+                req_arg(&args, "hash")?,
+            )
+            .await,
+        ),
+        "resolve_inline_media" => map_cmd(
+            super::resolve_inline_media(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "path")?,
+                opt_arg(&args, "mode")?,
+            )
+            .await,
+        ),
+
+        // --- Deploy & update checks ---
+        "get_deploy_status" => map_cmd(super::get_deploy_status(state).await),
+        "restart_local_gateway" => map_cmd(super::restart_local_gateway(state).await),
+        "dismiss_deploy_error" => map_cmd(super::dismiss_deploy_error(state)),
+        "check_app_updates" => {
+            map_cmd(super::check_app_updates(state, opt_arg(&args, "channel")?).await)
+        }
+
+        // Desktop-only commands return a clear message when invoked from a browser.
+        "open_config_folder"
+        | "open_local_media"
+        | "open_external_url"
+        | "attachments_capture"
+        | "reload_or_restart_app"
+        | "apply_app_update" => Err((
+            StatusCode::NOT_IMPLEMENTED,
+            format!("'{name}' is only available in the native Iris desktop app."),
+        )),
+
+        _ => Err((StatusCode::NOT_FOUND, format!("unknown command '{name}'"))),
+    }
+}
+
+/// Resolve the default static frontend directory next to the binary or repo root.
+pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(path) = explicit {
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join("dist");
+            if beside.is_dir() {
+                return Some(beside);
+            }
+        }
+    }
+    let cwd_dist = Path::new("dist");
+    if cwd_dist.is_dir() {
+        return Some(cwd_dist.to_path_buf());
+    }
+    if let Some(repo) = option_env!("IRIS_REPO_DIR") {
+        let repo_dist = Path::new(repo).join("dist");
+        if repo_dist.is_dir() {
+            return Some(repo_dist);
+        }
+    }
+    None
+}
+
+#[cfg(all(test, not(feature = "desktop")))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn health_and_bootstrap_work_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        let health = client.get(format!("{base}/api/health")).send().await.unwrap();
+        assert_eq!(health.status(), reqwest::StatusCode::OK);
+
+        let boot = client
+            .post(format!("{base}/api/cmd/get_app_bootstrap"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(boot.status(), reqwest::StatusCode::OK);
+        let boot_json: Value = boot.json().await.unwrap();
+        assert!(boot_json.get("appVersion").is_some());
+
+        let missing = client
+            .post(format!("{base}/api/cmd/not_a_real_command"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+        server.abort();
+    }
+}
