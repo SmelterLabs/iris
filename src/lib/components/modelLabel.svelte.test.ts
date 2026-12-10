@@ -64,7 +64,7 @@ const OPTIONS: ModelOptionsResponse = {
 const ALL_IDS = OPTIONS.providers.flatMap((p) => p.models);
 
 describe('ModelLabel', () => {
-  it('shows the lab logo and the readable name, with the raw id only as a tooltip', () => {
+  it('shows the product logo and the readable name, with the raw id only as a tooltip', () => {
     const root = render(ModelLabel, { model: 'claude-fable-5-2', providerName: 'Provider Alpha' });
     const label = root.querySelector<HTMLElement>('.iris-model-label')!;
     expect(visibleText(label)).toBe('Fable 5.2');
@@ -74,10 +74,11 @@ describe('ModelLabel', () => {
     const icon = label.querySelector('svg')!;
     expect(icon.getAttribute('role')).toBe('img');
     expect(icon.getAttribute('aria-label')).toBe('Anthropic');
-    expect(icon.getAttribute('data-lab-icon')).toBe('anthropic');
+    expect(icon.getAttribute('data-lab-icon')).toBe('claude');
     expect(icon.getAttribute('viewBox')).toBe('0 0 24 24');
     expect(icon.getAttribute('fill')).toBe('currentColor');
-    expect(icon.querySelector('path')).not.toBeNull();
+    // The Claude mark in its own colour, not a shape that follows the text colour.
+    expect(icon.querySelector('path')!.getAttribute('fill')).toBe('#D97757');
     // The lab is announced, never written out.
     expect(visibleText(label)).not.toContain('Anthropic');
   });
@@ -118,6 +119,36 @@ describe('LabIcon', () => {
     const icon = root.querySelector('svg')!;
     expect(icon.getAttribute('aria-hidden')).toBe('true');
     expect(icon.hasAttribute('role')).toBe(false);
+  });
+
+  it('draws the Antigravity mark for a Gemini model and the Grok mark for a Grok model', () => {
+    const gemini = render(ModelLabel, { model: 'google/gemini-4-neon', provider: 'openrouter' });
+    const grok = render(ModelLabel, { model: 'grok-4.7' });
+    expect(gemini.querySelector('svg')!.getAttribute('data-lab-icon')).toBe('antigravity');
+    expect(gemini.querySelector('svg')!.getAttribute('aria-label')).toBe('Google');
+    expect(grok.querySelector('svg')!.getAttribute('data-lab-icon')).toBe('grok');
+    expect(grok.querySelector('svg')!.getAttribute('aria-label')).toBe('xAI');
+  });
+
+  it('gives two copies of a logo with gradients or masks separate ids', () => {
+    const first = render(LabIcon, { icon: 'antigravity' });
+    const second = render(LabIcon, { icon: 'antigravity' });
+    const ids = (root: ParentNode) => [...root.querySelectorAll('[id]')].map((el) => el.id);
+    expect(ids(first).length).toBeGreaterThan(0);
+    expect(ids(first).length).toBe(ids(second).length);
+    expect(ids(first).filter((id) => ids(second).includes(id))).toEqual([]);
+    // Every reference inside a copy points at an id of the same copy.
+    const refs = [...first.querySelectorAll('[mask], [filter], [fill^="url("]')].flatMap((el) =>
+      ['mask', 'filter', 'fill'].map((name) => /url\(#([^)]+)\)/.exec(el.getAttribute(name) ?? '')?.[1]),
+    );
+    expect(refs.filter(Boolean).length).toBeGreaterThan(0);
+    for (const ref of refs.filter(Boolean)) expect(ids(first)).toContain(ref);
+  });
+
+  it('is drawn grey when muted', () => {
+    const root = render(LabIcon, { icon: 'claude', muted: true });
+    expect(root.querySelector('svg')!.classList.contains('iris-lab-icon-muted')).toBe(true);
+    expect(render(LabIcon, { icon: 'claude' }).querySelector('.iris-lab-icon-muted')).toBeNull();
   });
 });
 
@@ -175,7 +206,7 @@ describe('no raw model id as visible text', () => {
     const headerIcons = [...panel.querySelectorAll('button[aria-expanded] svg')].map((el) =>
       el.getAttribute('data-lab-icon'),
     );
-    expect(headerIcons).toEqual(['anthropic', 'qwen', 'openrouter']);
+    expect(headerIcons).toEqual(['claude', 'qwen', 'openrouter']);
 
     // Rows: readable names, a date only where two ids would read the same, raw id on hover.
     const rows = [...panel.querySelectorAll('button[data-nav]:not([aria-expanded]) .iris-model-label')];

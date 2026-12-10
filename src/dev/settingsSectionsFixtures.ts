@@ -40,6 +40,8 @@ export const CHECK_MISSING_DEFAULTS: NewSessionDefaults = {
   hostId: 'host-removed',
   agentId: 'agent-removed',
   projectId: 'project-removed',
+  autoName: true,
+  namingModel: null,
 };
 
 /**

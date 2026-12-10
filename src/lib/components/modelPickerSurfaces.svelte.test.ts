@@ -79,7 +79,7 @@ const AGENTS: AgentConfig[] = [
   { id: 'agent-gamma', hostId: 'host-remote', profile: 'gamma', name: 'Gamma', color: '#f59e0b', defaultProject: null },
 ];
 const PROJECTS: ProjectConfig[] = [{ id: 'demo-app', name: 'Demo App', path: '/workspace/demo-app' }];
-const NO_DEFAULTS: NewSessionDefaults = { hostId: null, agentId: null, projectId: null };
+const NO_DEFAULTS: NewSessionDefaults = { hostId: null, agentId: null, projectId: null, autoName: true, namingModel: null };
 
 const mounted: Array<Record<string, unknown>> = [];
 
@@ -420,7 +420,10 @@ describe('new session defaults settings section', () => {
       'settings-default-agent',
       'settings-default-project',
     ]);
-    expect(document.querySelector('[data-model-picker-trigger]')).toBeNull();
+    // The only picker left on the page chooses the model that names sessions.
+    expect([...document.querySelectorAll('[data-model-picker-trigger]')].map((b) => b.id)).toEqual([
+      'settings-naming-model',
+    ]);
     expect(document.querySelector('[data-default-model-pointer]')!.textContent).toContain('Agent settings');
   });
 

@@ -8,7 +8,7 @@
  *
  * Plain TypeScript with no Svelte or DOM dependency; tests in `modelDisplay.test.ts`.
  */
-import type { IconId } from './labIcons';
+import type { BrandIconId, IconId } from './labIcons';
 
 export type LabId =
   | 'anthropic'
@@ -31,7 +31,8 @@ export type LabId =
   | 'tencent'
   | 'stepfun'
   | 'upstage'
-  | 'sakana';
+  | 'sakana'
+  | 'nous';
 
 /** Lab id to the name read out by assistive technology. It is never shown as visible text. */
 export const LABS: Record<LabId, string> = {
@@ -56,6 +57,7 @@ export const LABS: Record<LabId, string> = {
   stepfun: 'StepFun',
   upstage: 'Upstage',
   sakana: 'Sakana AI',
+  nous: 'Nous Research',
 };
 
 /** Leading word of a model id (letters only) to the lab that publishes that family. */
@@ -98,6 +100,7 @@ const FAMILY_LAB: Record<string, LabId> = {
   step: 'stepfun',
   solar: 'upstage',
   fugu: 'sakana',
+  hermes: 'nous',
 };
 
 /** Vendor segment of an id (`vendor/model`, `vendor:model`, `region.vendor.model`) to its lab. */
@@ -135,6 +138,56 @@ const VENDOR_LAB: Record<string, LabId> = {
   'stepfun-ai': 'stepfun',
   upstage: 'upstage',
   sakana: 'sakana',
+  nousresearch: 'nous',
+};
+
+/**
+ * Which logo a model gets. This is the one table to change.
+ *
+ * `family` is looked up first, by the leading word of the model id, and holds the families
+ * that have a product logo of their own. `lab` is the logo of every other model of a lab.
+ * The provider a model is offered through is never consulted, so a model bought through a
+ * router or a cloud still shows its own logo.
+ */
+export const MODEL_ICONS: {
+  family: Record<string, BrandIconId>;
+  lab: Record<LabId, BrandIconId>;
+} = {
+  family: {
+    claude: 'claude',
+    gemini: 'antigravity',
+    gemma: 'gemma',
+    grok: 'grok',
+    kimi: 'kimi',
+    nova: 'nova',
+    hy: 'hunyuan',
+    hunyuan: 'hunyuan',
+  },
+  lab: {
+    // Claude is what Anthropic's models are known as; the lab's own mark is not used.
+    anthropic: 'claude',
+    openai: 'openai',
+    google: 'google',
+    xai: 'grok',
+    meta: 'meta',
+    mistral: 'mistral',
+    deepseek: 'deepseek',
+    qwen: 'qwen',
+    moonshot: 'moonshot',
+    zhipu: 'zai',
+    cohere: 'cohere',
+    amazon: 'aws',
+    microsoft: 'microsoft',
+    nvidia: 'nvidia',
+    perplexity: 'perplexity',
+    minimax: 'minimax',
+    xiaomi: 'xiaomimimo',
+    tencent: 'tencent',
+    stepfun: 'stepfun',
+    upstage: 'upstage',
+    sakana: 'sakana',
+    nous: 'nousresearch',
+  },
 };
 
 /** Words in front of `provider:model` that route a request and say nothing about the lab. */
@@ -237,7 +290,7 @@ export interface ModelDisplay {
   /** null when the maker is not known; the neutral icon is shown then. */
   lab: LabId | null;
   labName: string | null;
-  /** Icon to draw: the lab's logo, or `generic`. */
+  /** Icon to draw: the logo of the model's family, else of its lab, else `generic`. */
   icon: IconId;
   /** The readable name, without any disambiguator. */
   name: string;
@@ -376,11 +429,31 @@ function parseModelId(id: string): ParsedId {
   return { vendors, region, tokens, extras, stamp };
 }
 
+/** The leading word of a model id, letters only: the key of the family tables. */
+function familyWord(token: string | undefined): string | null {
+  return token ? (/^[a-z]+/.exec(token)?.[0] ?? null) : null;
+}
+
 function familyLab(token: string | undefined): LabId | null {
   if (!token) return null;
   if (/^o[1-9]\d?$/.test(token)) return 'openai';
-  const alpha = /^[a-z]+/.exec(token)?.[0];
-  return alpha ? (FAMILY_LAB[alpha] ?? null) : null;
+  const word = familyWord(token);
+  return word ? (FAMILY_LAB[word] ?? null) : null;
+}
+
+/**
+ * The logo of a model: its family's when the family has one, else its lab's. A family logo
+ * is only used for the lab that publishes the family, so another lab's model that merely
+ * starts with the same word keeps its own lab's logo.
+ */
+function modelIcon(token: string | undefined, lab: LabId | null): IconId {
+  if (!lab) return 'generic';
+  const word = familyWord(token);
+  if (word && FAMILY_LAB[word] === lab) {
+    const icon = MODEL_ICONS.family[word];
+    if (icon) return icon;
+  }
+  return MODEL_ICONS.lab[lab];
 }
 
 function capitalise(word: string): string {
@@ -554,7 +627,7 @@ export function describeModel(id: string, info: ModelDisplayInfo = {}): ModelDis
     id,
     lab,
     labName: lab ? LABS[lab] : null,
-    icon: lab ?? 'generic',
+    icon: modelIcon(parsed.tokens[0], lab),
     name,
     stamp: parsed.stamp,
     via: viaParts.length > 0 ? viaParts.join('/') : null,
@@ -679,36 +752,47 @@ export function modelMatchesSearch(id: string, query: string, info: ModelDisplay
 
 // --- Providers ---
 
-interface ProviderIconRule {
+interface ProviderRule {
   match: RegExp;
-  icon: IconId;
-  /** The provider serves only this lab's own models, so an unrecognised id is theirs too. */
+  /** The lab behind the provider. Its logo and name are used unless `icon` says otherwise. */
+  lab?: LabId;
+  /** A logo of the provider's own: a service that is not a lab, or a product of one. */
+  icon?: BrandIconId;
+  /** The provider serves only its lab's own models, so an unrecognised id is theirs too. */
   firstParty?: true;
 }
 
-/** Provider slug to its logo. The first matching rule wins. */
-const PROVIDER_ICONS: ProviderIconRule[] = [
-  { match: /^(anthropic|claude)([-_:].*)?$/, icon: 'anthropic', firstParty: true },
-  { match: /^openai([-_:].*)?$/, icon: 'openai', firstParty: true },
-  { match: /^(gemini|google)([-_:].*)?$/, icon: 'google', firstParty: true },
-  { match: /^(vertex|antigravity)([-_:].*)?$/, icon: 'google' },
-  { match: /^xai([-_:].*)?$/, icon: 'xai', firstParty: true },
-  { match: /^meta([-_:].*)?$/, icon: 'meta', firstParty: true },
-  { match: /^mistral([-_:].*)?$/, icon: 'mistral', firstParty: true },
-  { match: /^deepseek([-_:].*)?$/, icon: 'deepseek', firstParty: true },
-  { match: /^(alibaba|qwen|dashscope)([-_:].*)?$/, icon: 'qwen' },
-  { match: /^(kimi|moonshot)([-_:].*)?$/, icon: 'moonshot', firstParty: true },
-  { match: /^(zai|zhipu)([-_:].*)?$/, icon: 'zhipu', firstParty: true },
-  { match: /^cohere([-_:].*)?$/, icon: 'cohere', firstParty: true },
-  { match: /^(bedrock|aws|amazon)([-_:].*)?$/, icon: 'amazon' },
-  { match: /^(azure|microsoft)([-_:].*)?$/, icon: 'microsoft' },
-  { match: /^nvidia([-_:].*)?$/, icon: 'nvidia' },
-  { match: /^perplexity([-_:].*)?$/, icon: 'perplexity', firstParty: true },
-  { match: /^minimax([-_:].*)?$/, icon: 'minimax', firstParty: true },
-  { match: /^xiaomi([-_:].*)?$/, icon: 'xiaomi', firstParty: true },
-  { match: /^tencent([-_:].*)?$/, icon: 'tencent' },
-  { match: /^stepfun([-_:].*)?$/, icon: 'stepfun', firstParty: true },
-  { match: /^upstage([-_:].*)?$/, icon: 'upstage', firstParty: true },
+/**
+ * Provider slug to the lab or service behind it. The first matching rule wins. A rule with
+ * a lab shows the logo its models show (`MODEL_ICONS`), so a group header and its rows match.
+ */
+const PROVIDERS: ProviderRule[] = [
+  { match: /^(anthropic|claude)([-_:].*)?$/, lab: 'anthropic', firstParty: true },
+  { match: /^openai([-_:].*)?$/, lab: 'openai', firstParty: true },
+  // The Gemini logo of this set is the Antigravity one, as on the Gemini model rows.
+  { match: /^(gemini|google)([-_:].*)?$/, lab: 'google', icon: 'antigravity', firstParty: true },
+  { match: /^antigravity([-_:].*)?$/, icon: 'antigravity' },
+  { match: /^vertex([-_:].*)?$/, icon: 'vertexai' },
+  { match: /^xai([-_:].*)?$/, lab: 'xai', firstParty: true },
+  { match: /^meta([-_:].*)?$/, lab: 'meta', firstParty: true },
+  { match: /^mistral([-_:].*)?$/, lab: 'mistral', firstParty: true },
+  { match: /^deepseek([-_:].*)?$/, lab: 'deepseek', firstParty: true },
+  { match: /^(alibaba|qwen|dashscope)([-_:].*)?$/, lab: 'qwen' },
+  { match: /^(kimi|moonshot)([-_:].*)?$/, lab: 'moonshot', icon: 'kimi', firstParty: true },
+  { match: /^(zai|zhipu)([-_:].*)?$/, lab: 'zhipu', firstParty: true },
+  { match: /^cohere([-_:].*)?$/, lab: 'cohere', firstParty: true },
+  { match: /^bedrock([-_:].*)?$/, icon: 'bedrock' },
+  { match: /^(aws|amazon)([-_:].*)?$/, lab: 'amazon' },
+  { match: /^azure([-_:].*)?$/, icon: 'azure' },
+  { match: /^microsoft([-_:].*)?$/, lab: 'microsoft' },
+  { match: /^nvidia([-_:].*)?$/, lab: 'nvidia' },
+  { match: /^perplexity([-_:].*)?$/, lab: 'perplexity', firstParty: true },
+  { match: /^minimax([-_:].*)?$/, lab: 'minimax', firstParty: true },
+  { match: /^xiaomi([-_:].*)?$/, lab: 'xiaomi', firstParty: true },
+  { match: /^tencent([-_:].*)?$/, lab: 'tencent' },
+  { match: /^stepfun([-_:].*)?$/, lab: 'stepfun', firstParty: true },
+  { match: /^upstage([-_:].*)?$/, lab: 'upstage', firstParty: true },
+  { match: /^nous([-_:].*)?$/, lab: 'nous' },
   { match: /^openrouter([-_:].*)?$/, icon: 'openrouter' },
   { match: /^opencode([-_:].*)?$/, icon: 'opencode' },
   { match: /^huggingface([-_:].*)?$/, icon: 'huggingface' },
@@ -722,10 +806,19 @@ const PROVIDER_ICONS: ProviderIconRule[] = [
   { match: /^nebius([-_:].*)?$/, icon: 'nebius' },
   { match: /^gmi([-_:].*)?$/, icon: 'gmicloud' },
   { match: /^arcee([-_:].*)?$/, icon: 'arcee' },
+  { match: /^groq([-_:].*)?$/, icon: 'groq' },
+  { match: /^together([-_:].*)?$/, icon: 'together' },
+  { match: /^cerebras([-_:].*)?$/, icon: 'cerebras' },
+  { match: /^(copilot|github-copilot)([-_:].*)?$/, icon: 'githubcopilot' },
+  { match: /^commandcode([-_:].*)?$/, icon: 'commandcode' },
 ];
 
-/** Names of the provider logos that are not labs, for assistive technology. */
-const BRAND_NAMES: Partial<Record<IconId, string>> = {
+/** Names of the logos that belong to a service and not to a lab, for assistive technology. */
+const SERVICE_NAMES: Partial<Record<BrandIconId, string>> = {
+  antigravity: 'Google Antigravity',
+  vertexai: 'Google Vertex AI',
+  bedrock: 'Amazon Bedrock',
+  azure: 'Microsoft Azure',
   openrouter: 'OpenRouter',
   opencode: 'OpenCode',
   huggingface: 'Hugging Face',
@@ -739,16 +832,21 @@ const BRAND_NAMES: Partial<Record<IconId, string>> = {
   nebius: 'Nebius',
   gmicloud: 'GMI Cloud',
   arcee: 'Arcee AI',
+  groq: 'Groq',
+  together: 'Together AI',
+  cerebras: 'Cerebras',
+  githubcopilot: 'GitHub Copilot',
+  commandcode: 'Command Code',
 };
 
-function providerRule(slug: string): ProviderIconRule | null {
+function providerRule(slug: string): ProviderRule | null {
   const normalised = slug.trim().toLowerCase();
-  return PROVIDER_ICONS.find((rule) => rule.match.test(normalised)) ?? null;
+  return PROVIDERS.find((rule) => rule.match.test(normalised)) ?? null;
 }
 
 function firstPartyLab(slug: string): LabId | null {
   const rule = providerRule(slug);
-  return rule?.firstParty && rule.icon in LABS ? (rule.icon as LabId) : null;
+  return rule?.firstParty && rule.lab ? rule.lab : null;
 }
 
 export interface ProviderDisplay {
@@ -765,17 +863,18 @@ export interface ProviderDisplay {
 export function describeProvider(slug: string, models: readonly string[] = []): ProviderDisplay {
   const rule = providerRule(slug);
   if (rule) {
-    const label =
-      rule.icon in LABS ? LABS[rule.icon as LabId] : (BRAND_NAMES[rule.icon] ?? null);
-    return { icon: rule.icon, iconLabel: label };
+    const icon = rule.icon ?? (rule.lab ? MODEL_ICONS.lab[rule.lab] : 'generic');
+    const label = rule.lab ? LABS[rule.lab] : (SERVICE_NAMES[icon as BrandIconId] ?? null);
+    return { icon, iconLabel: label };
   }
-  let shared: LabId | null = null;
+  let lab: LabId | null = null;
+  let icon: IconId = 'generic';
   for (const model of models) {
-    const lab = describeModel(model).lab;
-    if (!lab || (shared && lab !== shared)) return { icon: 'generic', iconLabel: null };
-    shared = lab;
+    const display = describeModel(model);
+    if (!display.lab || (lab && display.lab !== lab)) return { icon: 'generic', iconLabel: null };
+    // Models of one lab with different logos (Gemini and Gemma) share the lab's logo.
+    icon = lab && display.icon !== icon ? MODEL_ICONS.lab[lab] : display.icon;
+    lab = display.lab;
   }
-  return shared
-    ? { icon: shared, iconLabel: LABS[shared] }
-    : { icon: 'generic', iconLabel: null };
+  return lab ? { icon, iconLabel: LABS[lab] } : { icon: 'generic', iconLabel: null };
 }

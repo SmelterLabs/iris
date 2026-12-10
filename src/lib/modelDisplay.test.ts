@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { hasBrandIcon, type IconId } from './labIcons';
 import {
   LABS,
+  MODEL_ICONS,
   describeModel,
   describeProvider,
   labelModelIds,
@@ -149,10 +151,112 @@ describe('describeModel: one row per lab family', () => {
       stepfun: 'step-3.7-flash',
       upstage: 'solar-pro4',
       sakana: 'fugu-ultra',
+      nous: 'hermes-4-405b',
     };
     for (const lab of Object.keys(LABS) as LabId[]) {
       const display = describeModel(samples[lab]);
-      expect([lab, display.lab, display.icon, display.labName]).toEqual([lab, lab, lab, LABS[lab]]);
+      expect([lab, display.lab, display.icon, display.labName]).toEqual([
+        lab,
+        lab,
+        MODEL_ICONS.family[/^[a-z]+/.exec(samples[lab])![0]] ?? MODEL_ICONS.lab[lab],
+        LABS[lab],
+      ]);
+    }
+  });
+});
+
+describe('describeModel: logos', () => {
+  it('shows the product logo of each family, else the logo of its lab', () => {
+    const rows: Array<[string, IconId, string]> = [
+      // Claude: the Claude mark, never the Anthropic one.
+      ['claude-opus-5-5', 'claude', 'Anthropic'],
+      ['claude-fable-5-2[1m]', 'claude', 'Anthropic'],
+      ['claude-3-5-haiku-20241022', 'claude', 'Anthropic'],
+      // Gemini: the Antigravity mark, not the Google G.
+      ['gemini-4-neon', 'antigravity', 'Google'],
+      ['gemini-3.5-flash-lite', 'antigravity', 'Google'],
+      ['gemma-4-27b-it', 'gemma', 'Google'],
+      // Grok: the Grok mark, not the xAI one.
+      ['grok-4.7', 'grok', 'xAI'],
+      ['grok-code-fast-2', 'grok', 'xAI'],
+      ['gpt-6.2-sol', 'openai', 'OpenAI'],
+      ['chatgpt-5-latest', 'openai', 'OpenAI'],
+      ['codex-mini-latest', 'openai', 'OpenAI'],
+      ['o4-mini', 'openai', 'OpenAI'],
+      ['llama-3.3-70b-instruct', 'meta', 'Meta'],
+      ['mistral-large-2512', 'mistral', 'Mistral AI'],
+      ['codestral-2508', 'mistral', 'Mistral AI'],
+      ['devstral-medium', 'mistral', 'Mistral AI'],
+      ['deepseek-v4-pro', 'deepseek', 'DeepSeek'],
+      ['qwen3.8-max', 'qwen', 'Alibaba Qwen'],
+      ['qwq-32b', 'qwen', 'Alibaba Qwen'],
+      ['kimi-k3.1', 'kimi', 'Moonshot AI'],
+      ['moonshot-v1-128k', 'moonshot', 'Moonshot AI'],
+      ['glm-5.3', 'zai', 'Z.ai'],
+      ['command-a', 'cohere', 'Cohere'],
+      ['aya-expanse-32b', 'cohere', 'Cohere'],
+      ['nova-pro', 'nova', 'Amazon'],
+      ['titan-text-premier', 'aws', 'Amazon'],
+      ['phi-4', 'microsoft', 'Microsoft'],
+      ['nemotron-3-super-120b-a12b', 'nvidia', 'NVIDIA'],
+      ['sonar-pro', 'perplexity', 'Perplexity'],
+      ['minimax-m3', 'minimax', 'MiniMax'],
+      ['mimo-v2.6-pro', 'xiaomimimo', 'Xiaomi'],
+      ['hy3', 'hunyuan', 'Tencent'],
+      ['hunyuan-turbos-latest', 'hunyuan', 'Tencent'],
+      ['step-3.7-flash', 'stepfun', 'StepFun'],
+      ['solar-pro4', 'upstage', 'Upstage'],
+      ['fugu-ultra', 'sakana', 'Sakana AI'],
+      ['hermes-4-405b', 'nousresearch', 'Nous Research'],
+    ];
+    for (const [id, icon, labName] of rows) {
+      const display = describeModel(id);
+      expect([id, display.icon, display.labName]).toEqual([id, icon, labName]);
+    }
+  });
+
+  it('keeps the model\'s own logo when a router, cloud or other reseller offers it', () => {
+    const rows: Array<[string, string | null, IconId]> = [
+      ['anthropic/claude-opus-5.5', 'openrouter', 'claude'],
+      ['openrouter/anthropic/claude-fable-5.2', 'openrouter', 'claude'],
+      ['us.anthropic.claude-sonnet-5-5-v1:0', 'bedrock', 'claude'],
+      ['claude-opus-5-5', 'vertex', 'claude'],
+      ['claude-sonnet-5-5', 'copilot', 'claude'],
+      ['google/gemini-4-neon', 'openrouter', 'antigravity'],
+      ['gemini-4-neon', 'vertex', 'antigravity'],
+      ['x-ai/grok-4.7', 'openrouter', 'grok'],
+      ['grok-4.7', 'azure-foundry', 'grok'],
+      ['gpt-6.2-sol', 'azure-foundry', 'openai'],
+      ['openai/gpt-6.2-sol', 'ai-gateway', 'openai'],
+      ['moonshotai/kimi-k3.1', 'fireworks', 'kimi'],
+      ['amazon.nova-pro-v1:0', 'bedrock', 'nova'],
+      ['meta-llama/llama-3.3-70b-instruct', 'deepinfra', 'meta'],
+      ['deepseek-v4-pro', 'provider-alpha', 'deepseek'],
+      ['qwen3.8-27b', 'ollama', 'qwen'],
+    ];
+    for (const [id, provider, icon] of rows) {
+      expect([id, provider, describeModel(id, { provider }).icon]).toEqual([id, provider, icon]);
+    }
+  });
+
+  it('uses the lab logo for a model another lab built on a known family', () => {
+    // The vendor segment names the maker; the family word alone does not.
+    const display = describeModel('nvidia/llama-3.1-nemotron-70b-instruct');
+    expect([display.lab, display.icon]).toEqual(['nvidia', 'nvidia']);
+  });
+
+  it('takes the lab logo for an unrecognised id from a provider that serves only its own lab', () => {
+    expect(describeModel('fable-preview', { provider: 'anthropic' }).icon).toBe('claude');
+    expect(describeModel('experimental-1206', { provider: 'gemini' }).icon).toBe('google');
+    expect(describeModel('experimental-1206', { provider: 'openrouter' }).icon).toBe('generic');
+  });
+
+  it('names a logo for every lab and only for families Iris knows', () => {
+    for (const lab of Object.keys(LABS) as LabId[]) {
+      expect([lab, hasBrandIcon(MODEL_ICONS.lab[lab])]).toEqual([lab, true]);
+    }
+    for (const [family, icon] of Object.entries(MODEL_ICONS.family)) {
+      expect([family, hasBrandIcon(icon), describeModel(`${family}-1`).icon]).toEqual([family, true, icon]);
     }
   });
 });
@@ -441,26 +545,30 @@ describe('modelMatchesSearch', () => {
 describe('describeProvider', () => {
   it('maps provider slugs to the logo of the lab or service behind them', () => {
     const rows: Array<[string, string, string | null]> = [
-      ['anthropic', 'anthropic', 'Anthropic'],
-      ['claude-subscription', 'anthropic', 'Anthropic'],
+      ['anthropic', 'claude', 'Anthropic'],
+      ['claude-subscription', 'claude', 'Anthropic'],
       ['openai-api', 'openai', 'OpenAI'],
       ['openai-codex', 'openai', 'OpenAI'],
-      ['gemini', 'google', 'Google'],
-      ['vertex', 'google', 'Google'],
-      ['xai-oauth', 'xai', 'xAI'],
+      ['gemini', 'antigravity', 'Google'],
+      ['google-ai-studio', 'antigravity', 'Google'],
+      ['antigravity', 'antigravity', 'Google Antigravity'],
+      ['vertex', 'vertexai', 'Google Vertex AI'],
+      ['xai-oauth', 'grok', 'xAI'],
       ['meta-ai', 'meta', 'Meta'],
       ['mistral', 'mistral', 'Mistral AI'],
       ['deepseek', 'deepseek', 'DeepSeek'],
       ['alibaba-coding-plan', 'qwen', 'Alibaba Qwen'],
-      ['kimi-coding', 'moonshot', 'Moonshot AI'],
-      ['zai', 'zhipu', 'Z.ai'],
+      ['kimi-coding', 'kimi', 'Moonshot AI'],
+      ['zai', 'zai', 'Z.ai'],
       ['cohere', 'cohere', 'Cohere'],
-      ['bedrock', 'amazon', 'Amazon'],
-      ['azure-foundry', 'microsoft', 'Microsoft'],
+      ['bedrock', 'bedrock', 'Amazon Bedrock'],
+      ['aws', 'aws', 'Amazon'],
+      ['azure-foundry', 'azure', 'Microsoft Azure'],
+      ['microsoft', 'microsoft', 'Microsoft'],
       ['nvidia', 'nvidia', 'NVIDIA'],
       ['perplexity', 'perplexity', 'Perplexity'],
       ['minimax-oauth', 'minimax', 'MiniMax'],
-      ['xiaomi', 'xiaomi', 'Xiaomi'],
+      ['xiaomi', 'xiaomimimo', 'Xiaomi'],
       ['tencent-tokenhub', 'tencent', 'Tencent'],
       ['stepfun', 'stepfun', 'StepFun'],
       ['upstage', 'upstage', 'Upstage'],
@@ -477,6 +585,14 @@ describe('describeProvider', () => {
       ['nebius-token-factory', 'nebius', 'Nebius'],
       ['gmi', 'gmicloud', 'GMI Cloud'],
       ['arcee', 'arcee', 'Arcee AI'],
+      ['nous', 'nousresearch', 'Nous Research'],
+      ['groq', 'groq', 'Groq'],
+      ['together', 'together', 'Together AI'],
+      ['cerebras', 'cerebras', 'Cerebras'],
+      ['copilot', 'githubcopilot', 'GitHub Copilot'],
+      ['github-copilot', 'githubcopilot', 'GitHub Copilot'],
+      ['commandcode', 'commandcode', 'Command Code'],
+      ['commandcode-anthropic', 'commandcode', 'Command Code'],
     ];
     for (const [slug, icon, label] of rows) {
       const brand = describeProvider(slug);
@@ -495,7 +611,15 @@ describe('describeProvider', () => {
       iconLabel: 'Alibaba Qwen',
     });
     expect(describeProvider('provider-alpha', ['claude-opus-5-5', 'claude-sonnet-5-5']).icon).toBe(
-      'anthropic',
+      'claude',
+    );
+    // One lab, two product logos: the group takes the lab's.
+    expect(describeProvider('provider-alpha', ['gemini-4-neon', 'gemma-4-27b-it'])).toEqual({
+      icon: 'google',
+      iconLabel: 'Google',
+    });
+    expect(describeProvider('provider-alpha', ['gemini-4-neon', 'gemini-3.5-flash-lite']).icon).toBe(
+      'antigravity',
     );
     expect(describeProvider('provider-alpha', ['claude-opus-5-5', 'gpt-6.2-sol'])).toEqual({
       icon: 'generic',
