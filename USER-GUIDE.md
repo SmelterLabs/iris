@@ -93,7 +93,7 @@ What Iris tells you under the folder:
 
 - **Folder found**, with **Git repository, branch …** when the folder is a git work tree (or **Inside a git repository** for a folder below one), or **Not a git repository**.
 - **This folder does not exist**, **This is a file, not a folder**, or that access is denied. The project cannot be added until you choose another folder.
-- **This folder is already the project "…"**, with a **Go to …** button that closes the dialog and shows that project instead of adding it twice.
+- **This folder is already the project "…"**, with a **Go to …** button that closes the dialog and shows that project instead of adding it twice. If the project is currently hidden by an active agent filter, the notice mentions which filter is hiding it.
 - **Not checked** when Iris could not ask the host about the folder. The path is then saved exactly as you typed it.
 
 **Dragging a folder in.** Drag a folder from your file manager onto the Projects list, or onto the open dialog, to choose it. This works for hosts on this computer only, because a dragged folder is on this computer.
@@ -220,7 +220,7 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 - **Grouping**
   - **Updated** (the default): one list by last activity. The most recent run of sessions comes first without a caption, then captions for **Earlier today**, **Yesterday**, **Earlier this week**, **Last week**, **Earlier this month**, and one per earlier month.
-  - **Project:** one row per project with its three most recent sessions underneath; **Show all N sessions** lists the rest. Configured projects appear even before they have a session. Sessions without a project are under **Unassigned**, always last.
+  - **Project:** one row per project with its three most recent sessions underneath; **Show all N sessions** lists the rest. Configured projects appear even before they have a session — when filtered to a single agent, configured projects with no matching sessions are tucked into a collapsed **N other projects** drawer at the bottom so you can expand them and start a new session there without leaving the filter. Sessions without a project are under **Unassigned**, always last.
   - **Status:** **Working** (running or waiting for approval), then **Failed**, **Unread** and **Done**. A group with no sessions is left out.
   - **Agent:** one row per agent, with the same three-session preview.
   - **None:** a plain list.
