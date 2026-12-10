@@ -33,6 +33,7 @@
     listAllSessions,
     listPendingApprovals,
     listSkills,
+    listenDeepLink,
     listenRunEvents,
     loadLocalSessionState,
     patchSession,
@@ -46,6 +47,7 @@
     steerRun,
     stopRun,
     subscribeRunEvents,
+    takePendingDeepLink,
   } from './lib/ipc';
   import {
     appendRunSteer,
@@ -191,6 +193,7 @@
     ChatAttachment,
     SentImage,
     ChatWidthMode,
+    DeepLinkTarget,
     DeployStatus,
     FavoriteModel,
     GatewayPendingApproval,
@@ -391,6 +394,7 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let unlistenRunEvents: UnlistenFn | null = null;
+  let unlistenDeepLink: UnlistenFn | null = null;
   let unlistenConfigChanged: UnlistenFn | null = null;
   let unlistenFolderDrops: UnlistenFn | null = null;
   const runIdToSessionKey = new Map<string, string>();
@@ -1785,6 +1789,9 @@
     });
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
+      unlistenDeepLink = await listenDeepLink((target) => {
+        void openDeepLinkTarget(target);
+      });
       unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
       unlistenFolderDrops = await listenFolderDrops(handleFolderDrop);
       const data = await getAppBootstrap();
@@ -1814,6 +1821,10 @@
       }
       seenReady = true;
       await refreshAll();
+      const initialLink = await takePendingDeepLink();
+      if (initialLink) {
+        void openDeepLinkTarget(initialLink);
+      }
       void cleanUpEmptyGatewaySessions().catch(() => {
         // Quiet by design; the next launch looks again.
       });
@@ -1826,6 +1837,7 @@
     window.removeEventListener('beforeunload', flushLocalSessionState);
     flushLocalSessionState();
     unlistenRunEvents?.();
+    unlistenDeepLink?.();
     unlistenConfigChanged?.();
     textZoomInput?.destroy();
     if (zoomIndicatorTimer) clearTimeout(zoomIndicatorTimer);
@@ -2597,6 +2609,43 @@
       model: selection.model,
       provider: selection.provider,
     });
+  }
+
+  async function openDeepLinkTarget(target: DeepLinkTarget) {
+    const matchIn = (list: SessionSummary[]): SessionSummary | null => {
+      const byId = list.filter((s) => s.id === target.sessionId);
+      if (byId.length === 0) return null;
+      if (byId.length === 1) return byId[0];
+      if (target.agentId) {
+        const hit = byId.find((s) => s.agentId === target.agentId);
+        if (hit) return hit;
+      }
+      if (target.host || target.profile) {
+        const agents = bootstrap?.config.agents ?? [];
+        const hit = byId.find((s) => {
+          const ag = agents.find((a) => a.id === s.agentId);
+          const hostOk = !target.host || s.hostId.toLowerCase() === target.host.toLowerCase();
+          const profOk =
+            !target.profile ||
+            (ag?.profile ?? 'default').toLowerCase() === target.profile.toLowerCase();
+          return hostOk && profOk;
+        });
+        if (hit) return hit;
+      }
+      return byId[0];
+    };
+
+    let found = matchIn(sessions);
+    if (!found) {
+      await refreshAll();
+      found = matchIn(sessions);
+    }
+    if (found) {
+      setSettingsOpen(false);
+      activeView = 'sessions';
+      selectedSessionKey = sessionKey(found);
+      hostFilter = null;
+    }
   }
 
   function jumpToNextApproval() {
