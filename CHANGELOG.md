@@ -4,6 +4,15 @@ All notable changes to Iris are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Iris adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-09
+
+### Added
+- **Automated private-terms guard & Git hooks:** Added `scripts/check_private_terms.py` (hashed local denylist in `.git/private_terms.sha256`, never committed) wired into `.githooks/` (`pre-commit`, `commit-msg`, `pre-push`) to mechanically enforce the product-only repository rule.
+
+### Changed
+- **Refreshed repository front door:** Updated `README.md`, GitHub repository description, and topics with a clear, product-forward overview of Iris and its advantages for headless Hermes Agent setups.
+- **Sanitized test fixtures:** Replaced placeholder vendor strings in model display unit tests with neutral sample names.
+
 ## [0.1.0] - 2026-12-09
 
 Initial public release of **Iris**, a fast, low-memory native desktop workspace for headless **Hermes Agent** gateways (`:8642`) built with **Tauri 2 (Rust)** and **Svelte 5**.

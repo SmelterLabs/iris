@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+[ -f scripts/check_private_terms.py ] || exit 0
+python scripts/check_private_terms.py
