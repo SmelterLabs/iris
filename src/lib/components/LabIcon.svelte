@@ -1,25 +1,34 @@
 <script lang="ts">
-  import { iconBody, type IconId } from '../labIcons';
+  import { iconDrawing, scopeSvgIds, type IconId } from '../labIcons';
 
   /**
-   * One logo from the bundled set, drawn in the surrounding text colour and sized from the
-   * surrounding font size. `label` names the lab or provider for assistive technology; the
-   * name is never shown as text. Without a label the icon is decorative.
+   * One logo from the bundled set, in its official colours and sized from the surrounding
+   * font size. Every logo sits in the same square box with no backing shape. A mark that is
+   * officially black or white takes the surrounding text colour, so it stays visible on a
+   * dark theme. `label` names the product, lab or provider for assistive technology; the
+   * name is never shown as text. Without a label the icon is decorative. `muted` draws the
+   * logo grey and faint, for something that is not available.
    */
   interface Props {
     icon: IconId;
     label?: string | null;
+    muted?: boolean;
     class?: string;
   }
 
-  let { icon, label = null, class: klass = '' }: Props = $props();
+  let { icon, label = null, muted = false, class: klass = '' }: Props = $props();
+
+  const uid = $props.id();
+  const drawing = $derived(iconDrawing(icon));
+  const body = $derived(drawing.hasIds ? scopeSvgIds(drawing.body, uid) : drawing.body);
 </script>
 
 <svg
   class="iris-lab-icon {klass}"
+  class:iris-lab-icon-muted={muted}
   viewBox="0 0 24 24"
   fill="currentColor"
-  fill-rule="evenodd"
+  fill-rule={drawing.fillRule ?? undefined}
   role={label ? 'img' : undefined}
   aria-label={label ?? undefined}
   aria-hidden={label ? undefined : 'true'}
@@ -27,7 +36,7 @@
   focusable="false"
 >
   <!-- Bundled static SVG from src/assets/lab-icons, never user data. -->
-  {@html iconBody(icon)}
+  {@html body}
 </svg>
 
 <style>
@@ -38,5 +47,9 @@
     width: max(1.15em, 12px);
     height: max(1.15em, 12px);
     vertical-align: -0.2em;
+  }
+  .iris-lab-icon-muted {
+    filter: grayscale(1);
+    opacity: 0.55;
   }
 </style>

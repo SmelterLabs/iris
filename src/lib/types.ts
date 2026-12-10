@@ -6,6 +6,8 @@ export type SessionDensity = 'compact' | 'comfortable';
 export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
 /** How much agent activity the chat transcript lists (see `transcript.ts`). */
 export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
+/** How see-through menus, popovers and dialogs are (see `menuGlass.ts`). */
+export type MenuTransparency = 'glass' | 'more-solid' | 'solid';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
 /** What a working session is doing right now (see `sessionStatus.ts`). */
 export type SessionActivity = 'queued' | 'thinking' | 'tool' | 'writing';
@@ -67,6 +69,8 @@ export interface UiPreferences {
   sidebarTextSize?: number;
   /** Whether the bottom status bar is shown; missing means shown. */
   statusBarVisible?: boolean;
+  /** How see-through menus and dialogs are; missing means `glass` (see `menuGlass.ts`). */
+  menuTransparency?: MenuTransparency;
   /**
    * What a new session starts with. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.

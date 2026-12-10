@@ -489,7 +489,8 @@
                   <LabIcon
                     icon={brand.icon}
                     label={brand.iconLabel}
-                    class="text-[11px] {group.connected ? 'iris-ink' : 'iris-muted'}"
+                    muted={!group.connected}
+                    class="text-[11px] iris-ink"
                   />
                   <span class="truncate text-[11px] font-semibold {group.connected ? 'iris-ink' : 'iris-muted'}">
                     {group.provider.name}

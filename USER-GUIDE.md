@@ -49,6 +49,7 @@ Every change applies at once and is saved to your config file. There is no Save 
 
     A summary line you open or close yourself stays the way you left it, whatever this setting says.
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
+  - **Menu transparency:** how see-through popup menus, the model picker, the command list of the message box and dialogs are. **Glass** (the default) is frosted glass: what is behind a menu shows only as soft, blurred colour, never as readable text. **More solid** lets just a hint through. **Solid** is fully opaque with no blur, which is also the lightest on the graphics card. If your system is set to reduce transparency effects or to increase contrast, menus and dialogs are always solid, whatever is chosen here. While a dialog is open, the rest of the window is dimmed and slightly blurred.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Reset project order**. These are the same preferences the sidebar's view menu changes; use whichever is closer.
 - **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
@@ -216,7 +217,7 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 **Offline agents.** When an agent's sessions could not be loaded, a banner above the list names it, for example **1 offline (Alpha)**; the sessions of the other agents stay usable. Click **Retry** to try again: the button shows a spinner and **Retrying…** and cannot be clicked again until the attempt is over. The banner disappears when every agent answers; otherwise the button returns to **Retry**. With the system setting for reduced motion switched on, the spinner is a still dot.
 
-**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as the lab's logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Regenerate title, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line names the agent, the project (with **inferred** when it was not recorded), the git branch and the model, shown as its logo and a readable name (see **How models are named** below); hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Regenerate title, Fork, Archive, Delete).
 
 **Names.** Sessions are named automatically from your first message; see [Session Names](#session-names) below.
 
@@ -306,11 +307,12 @@ Mid-turn steering messages appear as your own bubbles, labelled **You · steer**
   - **Loading and errors:** While the list is loading the picker says so. If the gateway cannot be reached it shows the reason and a **Try again** button; favorites and the first row stay usable.
   - **Esc:** Closes the picker only. A Settings page underneath stays open, and focus returns to the button (to the composer, for the composer's picker).
   - **Reasoning effort** is offered only in the composer picker, because it applies to a running session. There is no "default" level: Iris always tells the gateway which level to use, **Med** unless you picked another.
-- **How models are named:** Everywhere Iris shows a model (the sidebar, the composer bar, the model picker, Settings and Crons) you see the logo of the lab that made it followed by a readable name, for example the Anthropic logo and **Fable 5.2** instead of `claude-fable-5-2`.
+- **How models are named:** Everywhere Iris shows a model (the sidebar, the composer bar, the model picker, Settings and Crons) you see its logo in full colour followed by a readable name, for example the Claude logo and **Fable 5.2** instead of `claude-fable-5-2`.
+  - **Which logo:** the product's own where it has one (Claude for Claude models, Google Antigravity for Gemini models, Grok for Grok models), otherwise the logo of the lab that made it. A model keeps its own logo when you reach it through a router or a cloud provider. Logos that are officially black, such as OpenAI's and Grok's, are shown in white on the dark theme.
   - **The technical id is one hover away:** rest the pointer on a model name to see its exact id, and the provider it comes through where that is known. Iris still uses that id for everything it sends to your gateway; only what you read has changed.
   - **What the name keeps and drops:** routing prefixes (`anthropic/`, `openrouter/...`, cloud region prefixes) and date stamps are dropped. Versions are written with a dot (`5-2` becomes **5.2**). Variants stay as words: **Mini**, **Pro**, **Flash**, **Preview**, **Thinking**, and **1M** for a one-million-token context variant.
   - **Two models never share a name in one list:** when they would (a dated and an undated build, or the same model through two providers), the smaller detail that tells them apart is added in lighter text: the date, or the provider.
-  - **Provider rows** in the model picker and in **Settings → Models & providers** carry a logo as well: the lab's for a provider that serves one lab, the service's own for a reseller.
+  - **Provider rows** in the model picker and in **Settings → Models & providers** carry a logo as well: the same one as its models for a provider that serves one lab, the service's own for a reseller. The logo of a provider that is not connected is grey.
   - **Unknown makers:** a model whose lab Iris does not recognize gets a neutral stack icon and a tidied-up version of its id. Iris never guesses a logo.
   - **Screen readers** hear the lab's name before the model name; the lab's name is not shown as text.
 - **Attachments:** Click the **+** button in the composer bar, paste (`Ctrl+V`), or drop files on the chat. See [Attachments](#attachments) below.

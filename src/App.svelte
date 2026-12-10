@@ -54,6 +54,12 @@
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseActivityDetail } from './lib/transcript';
+  import {
+    DEFAULT_MENU_TRANSPARENCY,
+    applyMenuTransparency,
+    parseMenuTransparency,
+    type MenuTransparency,
+  } from './lib/menuGlass';
   import { parseFavorites, toggleFavorite } from './lib/modelPicker';
   import {
     EMPTY_AGENT_SETTINGS,
@@ -138,6 +144,7 @@
     titleRecordsToPersist,
     titleVariants,
   } from './lib/sessionTitles';
+  import { TITLE_FIELDS, mergeSessionList, withFields } from './lib/sessionList';
   import {
     mergeSessionMetrics,
     toSessionMetricsView,
@@ -241,6 +248,9 @@
   let zoomSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let textZoomInput: TextZoomInput | null = null;
   let statusBarVisible = $state(true);
+  let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
+  // The stylesheet reads the level from the root element (theme/glass.css).
+  $effect(() => applyMenuTransparency(menuTransparency));
 
   /** The complete `ui` section as it stands now; every save writes all of it. */
   function currentUi(): UiPreferences {
@@ -259,6 +269,7 @@
       chatTextSize,
       sidebarTextSize,
       statusBarVisible,
+      menuTransparency,
     };
   }
 
@@ -396,13 +407,26 @@
   let sessionEfforts = $state<SessionEfforts>({});
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
+  /** When the first message of a pending session went out (Unix seconds), while it is sent. */
+  let firstTurnSentAt = $state<Record<string, number>>({});
+  /** When Iris created a session, so a session list requested before that cannot drop it. */
+  const createdHereAtMs = new Map<string, number>();
+  /** When the user last renamed a session, so an older session list cannot take the name back. */
+  const renamedAtMs = new Map<string, number>();
 
   const pendingSummaries = $derived.by(() => {
     if (!bootstrap) return [] as SessionSummary[];
     const { agents, projects } = bootstrap.config;
     return pendingSessions
       .map((p) => buildPendingSummary(p, agents, projects))
-      .filter((s): s is SessionSummary => s !== null);
+      .filter((s): s is SessionSummary => s !== null)
+      .map((s) => {
+        // The message is on screen from the moment it is sent, so it is counted from then.
+        const sentAt = firstTurnSentAt[sessionKey(s)];
+        return sentAt === undefined
+          ? s
+          : { ...s, messageCount: s.messageCount + 1, updatedAt: Math.max(s.updatedAt, sentAt) };
+      });
   });
 
   function findPending(key: string): PendingSession | undefined {
@@ -1436,6 +1460,7 @@
   async function refreshAll() {
     loadingSessions = true;
     actionError = null;
+    const requestedAtMs = Date.now();
     try {
       const [health, sessRes] = await Promise.all([
         getHostsHealth(),
@@ -1444,12 +1469,26 @@
       const prevSelected = selectedSession;
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
-      sessions = sessRes.sessions;
+      // The list was read a moment ago: a session created since, a message counted for a
+      // running turn and a name given since are kept (see sessionList.ts).
+      const listed = mergeSessionList(sessions, sessRes.sessions, {
+        requestedAtMs,
+        isLive: hasLiveRun,
+        createdAtMs: createdHereAtMs,
+        renamedAtMs,
+      });
+      for (const [key, atMs] of createdHereAtMs) {
+        if (atMs < requestedAtMs) createdHereAtMs.delete(key);
+      }
+      for (const [key, atMs] of renamedAtMs) {
+        if (atMs < requestedAtMs) renamedAtMs.delete(key);
+      }
+      sessions = listed;
       fetchErrors = sessRes.errors;
-      pruneSeenFor(sessRes.sessions, sessRes.errors);
+      pruneSeenFor(listed, sessRes.errors);
       // Also the path taken after a gateway restart or reconnect.
       refreshSelectedSessionMetrics();
-      reconcileTitleRecords(sessRes.sessions, sessRes.errors);
+      reconcileTitleRecords(listed, sessRes.errors);
       if (prevSelected && prevKey && !activeRuns[prevKey]) {
         const nextSelected = sessRes.sessions.find((s) => sessionKey(s) === prevKey);
         if (
@@ -1739,6 +1778,7 @@
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
+      menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       agentSettings = parseAgentSettings(data.config.agentSettings);
       await restoreLocalSessionState(data.config);
@@ -1844,6 +1884,7 @@
     if (patch.orderDirection !== undefined) orderDirection = patch.orderDirection;
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
+    if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     try {
       // Favorites, new-session defaults and the agent settings have their own save paths,
       // which roll back and rethrow on failure so the section that asked can show the error.
@@ -1971,6 +2012,15 @@
     }
   }
 
+  /**
+   * Take the answer to a change of one session. Only the fields that were asked to change
+   * come from it, so it cannot take back a message counted or a name given meanwhile.
+   */
+  function applySessionChange(updated: SessionSummary, fields: readonly (keyof SessionSummary)[]) {
+    const current = rawSession(sessionKey(updated));
+    replaceSession(current ? withFields(current, updated, fields) : updated);
+  }
+
   async function handlePinToggle(s: SessionSummary) {
     actionError = null;
     if (s.localOnly) {
@@ -1980,7 +2030,7 @@
     }
     try {
       const updated = await patchSession(s.agentId, s.id, { pinned: !s.pinned });
-      replaceSession(updated);
+      applySessionChange(updated, ['pinned']);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     }
@@ -1999,7 +2049,8 @@
     settleTitle(sessionKey(s));
     try {
       const updated = await patchSession(s.agentId, s.id, { title });
-      replaceSession(updated);
+      renamedAtMs.set(sessionKey(s), Date.now());
+      applySessionChange(updated, TITLE_FIELDS);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     }
@@ -2023,7 +2074,7 @@
     if (s.localOnly) return;
     try {
       const updated = await patchSession(s.agentId, s.id, { archived: !s.archived });
-      replaceSession(updated);
+      applySessionChange(updated, ['archived']);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     }
@@ -2039,6 +2090,8 @@
       await deleteSession(s.agentId, s.id);
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
+      createdHereAtMs.delete(key);
+      renamedAtMs.delete(key);
       settleTitle(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       sessionEfforts = forgetSessionEffort(sessionEfforts, key);
@@ -2277,6 +2330,13 @@
     // Locked from here on: while the message is on its way the session is neither discarded
     // on leave nor given another agent, folder or model. Every way out below unlocks it.
     sendingPendingKeys.add(oldKey);
+    firstTurnSentAt = { ...firstTurnSentAt, [oldKey]: Math.floor(Date.now() / 1000) };
+    const endFirstTurnSend = () => {
+      sendingPendingKeys.delete(oldKey);
+      const next = { ...firstTurnSentAt };
+      delete next[oldKey];
+      firstTurnSentAt = next;
+    };
     let effort = resolveReasoningEffort(pending.reasoningEffort);
     // Taken before the session is created, so the wait for the first token includes it.
     const sentAtMs = Date.now();
@@ -2318,7 +2378,7 @@
       }
       accepted = await requestRun(created, text, attachments);
     } catch (err) {
-      sendingPendingKeys.delete(oldKey);
+      endFirstTurnSend();
       if (created) void removeUnusedGatewaySession(created.agentId, created.id);
       // The composer puts the text back itself while this session is in view. If the user
       // has moved on, keep it as the session's draft so nothing typed is lost.
@@ -2328,7 +2388,7 @@
       }
       throw err;
     }
-    sendingPendingKeys.delete(oldKey);
+    endFirstTurnSend();
 
     const real: SessionSummary = {
       ...created,
@@ -2345,13 +2405,14 @@
     forgetPending(oldKey);
     if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
+    createdHereAtMs.set(newKey, Date.now());
     sessions = [real, ...sessions];
     sessionEfforts = rememberSessionEffort(sessionEfforts, newKey, effort);
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
       void patchSession(real.agentId, real.id, { pinned: true })
-        .then(replaceSession)
+        .then((updated) => applySessionChange(updated, ['pinned']))
         .catch(() => {
           // The pin can be set again from the sidebar.
         });
@@ -2823,6 +2884,7 @@
             newSessionDefaults,
             agentSettings,
             statusBarVisible,
+            menuTransparency,
           }}
           config={{
             hosts: about.config.hosts,
