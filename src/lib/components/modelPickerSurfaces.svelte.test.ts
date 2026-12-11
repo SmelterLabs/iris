@@ -395,13 +395,25 @@ describe('shared model picker', () => {
 });
 
 describe('new session defaults settings section', () => {
-  function renderSection(overrides: { favorites?: FavoriteModel[]; agents?: AgentConfig[] } = {}) {
+  function renderSection(
+    overrides: { favorites?: FavoriteModel[]; agents?: AgentConfig[]; startupAgentId?: string } = {},
+  ) {
     const props = $state({
-      ui: { favoriteModels: overrides.favorites ?? [], newSessionDefaults: NO_DEFAULTS },
+      ui: {
+        favoriteModels: overrides.favorites ?? [],
+        newSessionDefaults: NO_DEFAULTS,
+        startupAgentId: (overrides.startupAgentId ?? null) as string | null,
+      },
       config: { hosts: HOSTS, agents: overrides.agents ?? AGENTS, projects: PROJECTS },
-      onUiChange: vi.fn(async (patch: { favoriteModels?: FavoriteModel[]; newSessionDefaults?: NewSessionDefaults }) => {
-        props.ui = { ...props.ui, ...patch };
-      }),
+      onUiChange: vi.fn(
+        async (patch: {
+          favoriteModels?: FavoriteModel[];
+          newSessionDefaults?: NewSessionDefaults;
+          startupAgentId?: string | null;
+        }) => {
+          props.ui = { ...props.ui, ...patch };
+        },
+      ),
     });
     return render(NewSessionDefaultsSection, props);
   }
@@ -413,12 +425,41 @@ describe('new session defaults settings section', () => {
       'settings-default-host',
       'settings-default-agent',
       'settings-default-project',
+      'settings-startup-agent',
     ]);
     // The one model picker left on this page chooses the model that names sessions.
     expect([...document.querySelectorAll('[data-model-picker-trigger]')].map((t) => t.id)).toEqual([
       'settings-naming-model',
     ]);
     expect(document.querySelector('[data-default-model-moved]')!.textContent).toContain('Agents');
+  });
+
+  it('offers the agent shown at startup and saves a choice at once', async () => {
+    const view = renderSection();
+    await settle();
+    const select = document.querySelector<HTMLSelectElement>('#settings-startup-agent')!;
+    expect(select.value).toBe('');
+    expect(select.options[0].textContent).toBe('All agents');
+    const choice = AGENTS[0].id;
+    select.value = choice;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(view.onUiChange).toHaveBeenLastCalledWith({ startupAgentId: choice });
+    expect(select.value).toBe(choice);
+  });
+
+  it('shows a removed startup agent as no longer available and can clear it', async () => {
+    const view = renderSection({ startupAgentId: 'agent-removed' });
+    await settle();
+    const select = document.querySelector<HTMLSelectElement>('#settings-startup-agent')!;
+    const card = select.closest('.iris-card')!;
+    expect(select.value).toBe('agent-removed');
+    expect(card.textContent).toContain('No longer available');
+    expect(card.textContent).toContain('The sidebar opens on All agents instead.');
+    card.querySelector<HTMLButtonElement>('button')!.click();
+    await settle();
+    expect(view.onUiChange).toHaveBeenLastCalledWith({ startupAgentId: null });
+    expect(card.textContent).not.toContain('No longer available');
   });
 
   it('marks a favorite the default agent no longer offers', async () => {
