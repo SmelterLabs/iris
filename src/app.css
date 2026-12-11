@@ -376,6 +376,89 @@
   width: 100%;
 }
 
+/* ----------------------------------------------------------------------------
+ * Message timestamps (components/MessageTime.svelte): one small muted line under
+ * the outer corner of a bubble, the right one for your messages and the left one
+ * for the agent's. It is positioned outside the bubble's box, in the gap that
+ * follows it, so a bubble has the same width and height, and its text the same
+ * place, with timestamps on or off. Whatever follows a timed bubble in the same
+ * turn moves down by a few pixels so the line does not touch it. The offsets and
+ * the text all follow the chat text size, so the line fits at every size.
+ * ---------------------------------------------------------------------------- */
+.iris-bubble-timed {
+  position: relative;
+}
+
+/* Sibling margins collapse to the larger one: the usual 10px gap becomes 15px. */
+.iris-bubble-timed + * {
+  margin-top: calc(15px * var(--iris-text-scale, 1));
+}
+
+.iris-msg-time {
+  position: absolute;
+  top: calc(100% + 2px * var(--iris-text-scale, 1));
+  /* Never below 8px, so it stays readable at the smallest chat text size. */
+  font-size: max(8px, calc(9.5px * var(--iris-text-scale, 1)));
+  line-height: 1.1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+  border-radius: 3px;
+  /* Selecting and copying a message never takes its timestamp along. */
+  -webkit-user-select: none;
+  user-select: none;
+  /* Reached with the keyboard near the top edge, the note above it stays in view. */
+  scroll-margin-block: 3rem;
+}
+
+.iris-msg-time-user {
+  right: calc(4px * var(--iris-text-scale, 1));
+}
+
+.iris-msg-time-assistant {
+  left: calc(4px * var(--iris-text-scale, 1));
+}
+
+.iris-msg-time:hover {
+  color: var(--text-muted);
+}
+
+.iris-msg-time:focus {
+  outline: none;
+}
+
+.iris-msg-time:focus-visible {
+  color: var(--text);
+  box-shadow: 0 0 0 2px var(--glass-input-focus);
+}
+
+/* The full date and time for keyboard users; the pointer gets it from `title`. */
+.iris-msg-time:focus-visible::after {
+  content: attr(data-full);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 5;
+  width: max-content;
+  max-width: 16rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--float-border);
+  background: var(--float-surface);
+  color: var(--text);
+  box-shadow: var(--float-shadow);
+  font-size: calc(11px * var(--iris-text-scale, 1));
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.iris-msg-time-user:focus-visible::after {
+  right: 0;
+}
+
+.iris-msg-time-assistant:focus-visible::after {
+  left: 0;
+}
+
 /* ============================================================================
  * Activity stream
  *

@@ -67,6 +67,8 @@ export interface UiPreferences {
   chatWidth?: ChatWidthMode;
   /** Activity detail in the transcript; missing in config files written before the setting existed. */
   activityDetail?: ActivityDetailMode;
+  /** Whether chat bubbles show their time; missing means shown (see `messageTime.ts`). */
+  showMessageTimestamps?: boolean;
   /** Sidebar width in pixels; clamped by the UI when read and when shown. */
   sidebarWidth?: number;
   /** Whether the sidebar is hidden. */
