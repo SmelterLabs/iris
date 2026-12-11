@@ -160,7 +160,7 @@ export function describeDeployBanner(
       visible: true,
       tone: 'amber',
       busy: false,
-      headline: 'Local gateway is still starting',
+      headline: `${capitalize(gatewayName(status))} is still starting`,
       detail:
         `${elapsed ? `Not healthy yet after ${elapsed}. ` : ''}` +
         'Iris will reconnect by itself when /health returns 200 — do not restart it again.',
@@ -198,10 +198,17 @@ export function describeDeployBanner(
     disabled: false,
   };
 
-  const headline = !status.localGatewayOnline
-    ? 'Local Hermes gateway is offline'
-    : `Local Hermes gateway is ${status.localGatewayStatus ?? 'unhealthy'}`;
-  const detail = 'Restart the local gateway to restore live session and run streaming.';
+  const hostName = status.localGatewayHostName?.trim() || null;
+  const headline = hostName
+    ? `Hermes gateway on ${hostName} is ${status.localGatewayOnline ? (status.localGatewayStatus ?? 'unhealthy') : 'offline'}`
+    : !status.localGatewayOnline
+      ? 'Local Hermes gateway is offline'
+      : `Local Hermes gateway is ${status.localGatewayStatus ?? 'unhealthy'}`;
+  // Say whose agents are affected: the gateway this copy of Iris can restart is one host of
+  // several, and a chat with an agent on another host keeps working.
+  const detail = hostName
+    ? `Agents on ${hostName} need it for sessions and live streaming. Agents on other hosts are not affected.`
+    : 'Restart the local gateway to restore live session and run streaming.';
 
   return {
     visible: true,
@@ -244,17 +251,17 @@ function describeGatewayRestartProgress(status: DeployStatus): {
   switch (status.gatewayRestartStage) {
     case 'stopping':
       return {
-        headline: 'Stopping local gateway…',
+        headline: `Stopping ${gatewayName(status)}…`,
         detail: `The running gateway still answers /health while it shuts down.${suffix}`,
       };
     case 'starting':
       return {
-        headline: 'Local gateway is starting…',
+        headline: `${capitalize(gatewayName(status))} is starting…`,
         detail: `Waiting for /health to return 200; a slow boot can take several minutes.${suffix}`,
       };
     default:
       return {
-        headline: 'Restarting local gateway…',
+        headline: `Restarting ${gatewayName(status)}…`,
         detail: `Launching the gateway restart command.${suffix}`,
       };
   }
@@ -268,6 +275,16 @@ function appActionLabel(status: DeployStatus): string {
     return 'Restart Iris';
   }
   return 'Rebuild & Restart';
+}
+
+/** How the banner names the gateway this copy of Iris can restart. */
+function gatewayName(status: DeployStatus): string {
+  const hostName = status.localGatewayHostName?.trim();
+  return hostName ? `gateway on ${hostName}` : 'local gateway';
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function gatewayActionLabel(status: DeployStatus): string {

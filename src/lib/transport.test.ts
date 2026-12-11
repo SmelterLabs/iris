@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   _resetWebEventSourceForTest,
+  onEventStreamReconnected,
   hasBackendRuntime,
   invokeCommand,
   isTauriRuntime,
@@ -97,5 +98,32 @@ describe('transport (web backend mode)', () => {
 
     unlisten();
     expect(FakeEventSource.instances[0].closed).toBe(true);
+  });
+
+  it('reports the event stream coming back after a drop, not its first connection', async () => {
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    let reconnects = 0;
+    const stop = onEventStreamReconnected(() => {
+      reconnects += 1;
+    });
+    const unlisten = await listenEvent('iris://run-event', () => {});
+    const es = FakeEventSource.instances[0];
+
+    es.emit('open', null);
+    expect(reconnects).toBe(0);
+
+    es.emit('error', null);
+    es.emit('error', null);
+    expect(reconnects).toBe(0);
+    es.emit('open', null);
+    expect(reconnects).toBe(1);
+    es.emit('open', null);
+    expect(reconnects).toBe(1);
+
+    stop();
+    es.emit('error', null);
+    es.emit('open', null);
+    expect(reconnects).toBe(1);
+    unlisten();
   });
 });
