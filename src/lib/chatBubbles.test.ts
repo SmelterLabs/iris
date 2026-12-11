@@ -82,6 +82,14 @@ describe('bubble width share', () => {
     expect(resolveBubbleMaxWidth(500, 20)).toBe(480);
     expect(resolveBubbleMaxWidth(-10)).toBe(0);
   });
+
+  it('keeps the timestamp lane free beside a timed bubble', () => {
+    // A wide column: the share already leaves more than the lane, so nothing changes.
+    expect(resolveBubbleMaxWidth(768, 16, 72)).toBeCloseTo(768 * BUBBLE_MAX_SHARE, 5);
+    // A narrow column, where a bubble could fill it: the lane is taken off.
+    expect(resolveBubbleMaxWidth(300, 16, 72)).toBe(228);
+    expect(resolveBubbleMaxWidth(50, 16, 72)).toBe(0);
+  });
 });
 
 describe('bubble classes', () => {

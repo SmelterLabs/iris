@@ -41,12 +41,22 @@ export function bubbleAreaStyle(): string {
 }
 
 /**
- * Widest a bubble may be, in pixels, in a chat column of `columnPx`. Mirrors the CSS
- * `max-width: min(100%, max(share, floor))`.
+ * Width of the lane a timed bubble keeps free beside it for its timestamp, in rem at
+ * chat text size 1. Mirrors `--iris-msg-time-lane` on `.iris-bubble-timed` in `app.css`.
  */
-export function resolveBubbleMaxWidth(columnPx: number, remPx = 16): number {
+export const MESSAGE_TIME_LANE_REM = 4.5;
+
+/**
+ * Widest a bubble may be, in pixels, in a chat column of `columnPx`. Mirrors the CSS
+ * `max-width: min(100%, max(share, floor))`; a timed bubble passes the width of its
+ * timestamp lane (`lanePx`), which is taken off the 100%.
+ */
+export function resolveBubbleMaxWidth(columnPx: number, remPx = 16, lanePx = 0): number {
   const column = Math.max(0, columnPx);
-  return Math.min(column, Math.max(column * BUBBLE_MAX_SHARE, BUBBLE_FULL_WIDTH_BELOW_REM * remPx));
+  return Math.min(
+    Math.max(0, column - lanePx),
+    Math.max(column * BUBBLE_MAX_SHARE, BUBBLE_FULL_WIDTH_BELOW_REM * remPx),
+  );
 }
 
 /** Class list that places a bubble on its side with the given width behaviour. */

@@ -7,7 +7,7 @@
     resolveChatColumnWidth,
     type ChatWidthMode,
   } from '../lib/chatWidth';
-  import { resolveBubbleMaxWidth } from '../lib/chatBubbles';
+  import { MESSAGE_TIME_LANE_REM, resolveBubbleMaxWidth } from '../lib/chatBubbles';
   import { createInitialRunState } from '../lib/runs';
   import type { ActiveRunState } from '../lib/types';
   import { CHECK_SESSION, STREAM_REPLY, STREAM_USER_TEXT } from './chatWidthFixtures';
@@ -118,13 +118,31 @@
     }
 
     // Bubbles: yours touch the right edge of the column, the agent's the left edge, none
-    // is wider than its share, and the ones marked wide use all of it.
+    // is wider than its share, and the ones marked wide use all of it. A timed bubble's
+    // share leaves the timestamp lane free, and its timestamp sits beside it, centred,
+    // on the side facing the middle and inside the column.
     const bubbles = Array.from(columns[0].querySelectorAll<HTMLElement>('.iris-bubble'));
-    const maxBubble = resolveBubbleMaxWidth(first.width, remPx);
     if (bubbles.length === 0) problems.push('no bubbles were found in the transcript');
     for (const bubble of bubbles) {
       const box = bubble.getBoundingClientRect();
       const mine = bubble.classList.contains('iris-bubble-user');
+      const time = bubble.querySelector<HTMLElement>(':scope > .iris-msg-time');
+      const scale = Number(getComputedStyle(bubble).getPropertyValue('--iris-text-scale')) || 1;
+      const lanePx = time ? MESSAGE_TIME_LANE_REM * remPx * scale : 0;
+      const maxBubble = resolveBubbleMaxWidth(first.width, remPx, lanePx);
+      if (time) {
+        const t = time.getBoundingClientRect();
+        if (mine ? t.right > box.left + TOLERANCE : t.left < box.right - TOLERANCE) {
+          problems.push('a timestamp overlaps its bubble');
+        }
+        if (t.left < first.left - TOLERANCE || t.right > first.right + TOLERANCE) {
+          problems.push('a timestamp leaves the chat column');
+        }
+        const middle = (box.top + box.bottom) / 2;
+        if (Math.abs((t.top + t.bottom) / 2 - middle) > TOLERANCE) {
+          problems.push('a timestamp is not centred on its bubble');
+        }
+      }
       if (box.width > maxBubble + TOLERANCE) {
         problems.push(`a bubble is ${box.width.toFixed(1)}px, more than its ${maxBubble.toFixed(1)}px share`);
       }

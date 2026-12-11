@@ -49,7 +49,7 @@ Every change applies at once and is saved to your config file. There is no Save 
     - **Hidden:** only the summary line and errors are shown, also while the agent is working.
 
     A summary line you open or close yourself stays the way you left it, whatever this setting says.
-  - **Show message timestamps:** Show or Hide the small time under each message in the chat (shown by default). See **Message times** under **Chat Workspace** below.
+  - **Show message timestamps:** Show or Hide the small time beside each message in the chat (shown by default). See **Message times** under **Chat Workspace** below.
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Menu transparency:** how see-through popup menus, the model picker, the command list of the message box and dialogs are. **Glass** (the default) is frosted glass: what is behind a menu shows only as soft, blurred colour, never as readable text. **More solid** lets just a hint through. **Solid** is fully opaque with no blur, which is also the lightest on the graphics card. If your system is set to reduce transparency effects or to increase contrast, menus and dialogs are always solid, whatever is chosen here. While a dialog is open, the rest of the window is dimmed and slightly blurred.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
@@ -585,7 +585,7 @@ Mid-turn steering messages appear as your own bubbles, labelled **You · steer**
 
 #### Message times
 
-Every bubble has a small, muted time under its outer corner: under the right corner of your messages, under the left corner of the agent's replies.
+Every bubble has a small, muted time beside it, centred on the bubble from top to bottom, on the side facing the middle of the chat: to the left of your messages, to the right of the agent's replies. Bubbles leave a narrow strip free for it, so even a full-width reply has its time beside it; a long time such as **Dec 3, 2025, 2:45 PM** wraps onto two lines.
 
 - **Your message** shows when it was sent. **A reply** shows when it was finished; while it is still being written it shows when it started, and settles on the finish time once the agent has moved on or the turn has ended. A turn with several replies has one time per reply. The gray activity lines between the bubbles have no times of their own; their durations are on the lines and the summary.
 - **How a time reads:** the time alone for today (**2:45 PM**), **Yesterday 2:45 PM**, the weekday for the rest of the last week (**Mon 2:45 PM**), and the date beyond that (**Jun 3, 2:45 PM**), with the year only when it is not this year (**Dec 3, 2025, 2:45 PM**). The wording, the date order and the 12 or 24 hour clock follow the language and region Iris runs in. Leave Iris open overnight and the labels change at midnight by themselves.
