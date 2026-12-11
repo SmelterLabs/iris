@@ -219,7 +219,7 @@ const SHORTCUT_LIST = [
   },
   {
     id: 'composer.newline',
-    description: 'Insert a new line',
+    description: 'Insert a new line (in a list item: start the next item)',
     area: 'Composer',
     scope: 'composer',
     keys: [{ key: 'Enter', shift: true }],

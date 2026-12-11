@@ -613,6 +613,16 @@ When an agent includes media in a reply — using Hermes `MEDIA:<path>` tags, Ma
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
 - **Inline approvals:** When an agent pauses for tool consent, an amber approval card appears above the composer (and a badge lights up in the header & sidebar) with one-click **Approve Once**, **Allow Session**, **Always Allow**, and **Deny** actions.
+- **Lists continue by themselves:** When you press `Shift+Enter` in a list item, the new line starts with the next marker, so you can keep typing the list.
+  - **Numbered lists:** a line starting with a number, `.` or `)` and a space (`1. ` or `3) `) is followed by the next number with the same punctuation.
+  - **Bulleted lists:** a line starting with `- `, `* ` or `+ ` is followed by the same bullet. A task item (`- [ ] ` or `- [x] `) is followed by an unchecked `- [ ] `.
+  - **Indentation** of the item is kept, so nested lists continue at their own level.
+  - **Ending a list:** press `Shift+Enter` on an item that is still empty. The marker is removed and you are on a plain empty line.
+  - **In the middle of an item:** the text after the cursor moves to the new item. Selected text is replaced, as it is by any new line.
+  - **In the middle of a numbered list:** the items below that carried on the numbering are renumbered. Renumbering stops at the first blank line, at other text, or at a number that was not next in the sequence.
+  - **Code blocks:** inside a fenced code block (between ` ``` ` lines) `Shift+Enter` inserts a plain new line.
+  - **Undo:** `Ctrl+Z` takes back the new item, including any renumbering, in one step.
+  - `Enter` still sends the message; it never adds a list marker.
 - **`/` palette:** Type `/` in the composer to fuzzy-search that agent's installed skills (`GET /v1/skills`) alongside built-in Iris commands (`/new`, `/model`, `/fork`, `/stop`, `/title <name>`).
 - **Per-session model picker:** The active model's name sits in the composer bar at the bottom of the chat, next to the **+** (Attach) button. Click it (or type `/model`) to open the picker just above the composer. Click a model to switch the session to it; optionally choose a reasoning effort (Off, Low, Med, High) first. **Med** is selected until you choose another level, and the level you chose is the one selected the next time you open the picker for that session, also after a restart. The level is sent together with the model you click, so click a level first and then a model (the current one to change only the level). A new session for which a model was chosen starts on **Med**; one left on **Agent default** gets the level when you first pick a model for it. The picker closes after a pick, on `Esc`, or when you click outside it.
   - **The choice sticks:** A model you pick for a session stays that session's model until you pick another. Iris remembers it and sends it with every message, so it holds across list refreshes, gateway restarts, account switches, restarts of Iris and forks of the session, and the sidebar, the composer bar and the status bar show the model your next message will use. A session you never picked a model for uses the agent's default. If the provider of your chosen model is no longer signed in, the message fails with the gateway's error instead of quietly going to another model. The choice is stored on this computer (`session-models.json` next to the config file), so another computer running Iris does not see it.
@@ -746,7 +756,7 @@ Confirmation dialogs (Iris asks before it deletes a session or a scheduled job):
 
 Composer:
 - `Enter` — Send the message, or steer the running turn
-- `Shift+Enter` — Insert a new line
+- `Shift+Enter` — Insert a new line; in a list item, start the next item (on an empty item, end the list)
 - `/` as the first character — Open the skill and command palette
 - `Up` / `Down`, `Tab` or `Enter`, `Esc` — In the palette: move the highlight, insert the highlighted item, or close the palette and clear what you typed
 - `Ctrl+U` — Open the attach menu (works anywhere while a session is open)
