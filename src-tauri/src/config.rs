@@ -241,6 +241,11 @@ pub struct UiPreferences {
     /// that is no longer configured as All hosts.
     #[serde(default)]
     pub host_filter: Option<String>,
+    /// The agent (`agents[].id`) whose chip the sidebar opens on; unset is All agents and
+    /// is left out of the file. In a `save_ui_preferences` payload `None` means "not sent"
+    /// and a blank string clears the setting (see `UiPreferences::carrying_over`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_agent_id: Option<String>,
     /// What a new session starts with. `None` in a `save_ui_preferences` payload
     /// means "not sent": the saved value is kept (see `UiPreferences::carrying_over`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -260,6 +265,10 @@ impl UiPreferences {
     /// Keep what the caller did not send when it replaces the `ui` section: settings
     /// that have their own save command, and keys this build does not know.
     pub fn carrying_over(mut self, previous: &UiPreferences) -> Self {
+        self.startup_agent_id = match self.startup_agent_id {
+            None => previous.startup_agent_id.clone(),
+            Some(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty()),
+        };
         if self.new_session_defaults.is_none() {
             self.new_session_defaults = previous.new_session_defaults.clone();
         }
@@ -430,6 +439,7 @@ impl Default for UiPreferences {
             right_rail_width: default_right_rail_width(),
             right_rail_tab: default_right_rail_tab(),
             host_filter: None,
+            startup_agent_id: None,
             new_session_defaults: None,
             folder_start_dirs: None,
             extra: serde_json::Map::new(),
@@ -599,6 +609,13 @@ pub fn save_config(path: &Path, cfg: &IrisConfig) -> Result<(), ConfigError> {
         .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
     {
         keep_unknown_fields(&mut value, &existing);
+    }
+    // A known key that is left out when unset: the copy from disk above must not bring a
+    // cleared value back.
+    if cfg.ui.startup_agent_id.is_none() {
+        if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut) {
+            ui.remove("startupAgentId");
+        }
     }
     let body = serde_json::to_string_pretty(&value).expect("config serializes");
     let tmp = path.with_extension("json.tmp");
@@ -1312,6 +1329,53 @@ mod tests {
         assert!(raw.contains("\"hostFilter\": null"));
         let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui.host_filter, None);
+    }
+
+    #[test]
+    fn startup_agent_round_trips_and_an_unset_one_is_not_written() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        save_config(&path, &cfg).expect("save config");
+        assert!(!fs::read_to_string(&path).expect("read").contains("startupAgentId"));
+        assert_eq!(load_or_init_config(&path).expect("load").ui.startup_agent_id, None);
+
+        cfg.ui.startup_agent_id = Some("agent-alpha".to_string());
+        save_config(&path, &cfg).expect("save config");
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"startupAgentId\": \"agent-alpha\""));
+        assert_eq!(load_or_init_config(&path).expect("load").ui, cfg.ui);
+
+        // Clearing it removes the key, also past the merge that keeps unknown fields of
+        // the file on disk.
+        cfg.ui.startup_agent_id = None;
+        save_config(&path, &cfg).expect("save config");
+        assert!(!fs::read_to_string(&path).expect("read").contains("startupAgentId"));
+        assert_eq!(load_or_init_config(&path).expect("load").ui.startup_agent_id, None);
+    }
+
+    #[test]
+    fn replacing_ui_preferences_keeps_trims_or_clears_the_startup_agent() {
+        let mut saved = UiPreferences::default();
+        saved.startup_agent_id = Some("agent-alpha".to_string());
+        let incoming = |id: Option<&str>| UiPreferences {
+            sidebar_width: 400,
+            host_filter: Some("host-remote".to_string()),
+            startup_agent_id: id.map(str::to_string),
+            ..UiPreferences::default()
+        };
+
+        // Not sent: a save of other preferences keeps it.
+        let merged = incoming(None).carrying_over(&saved);
+        assert_eq!(merged.sidebar_width, 400);
+        assert_eq!(merged.startup_agent_id.as_deref(), Some("agent-alpha"));
+
+        assert_eq!(
+            incoming(Some("  agent-beta ")).carrying_over(&saved).startup_agent_id.as_deref(),
+            Some("agent-beta")
+        );
+        // A blank value is the way to clear it.
+        assert_eq!(incoming(Some("  ")).carrying_over(&saved).startup_agent_id, None);
     }
 
     #[test]
