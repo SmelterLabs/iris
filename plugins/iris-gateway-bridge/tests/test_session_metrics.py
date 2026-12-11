@@ -4,6 +4,8 @@ import asyncio
 import gc
 import importlib.util
 import json
+import sys
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,11 +52,13 @@ def _stats(**overrides) -> dict:
 
 
 class FakeAgent:
-    """Stands in for the agent the adapter builds for one request."""
+    """Stands in for the agent that runs a turn. ``during`` runs inside the turn, where the real
+    agent would be calling the model."""
 
-    def __init__(self, session_id="sess-1", stats=None):
+    def __init__(self, session_id="sess-1", stats=None, during=None):
         self.session_id = session_id
         self.stats = stats if stats is not None else _stats()
+        self.during = during
         self.calls: list[tuple] = []
 
     @property
@@ -63,15 +67,18 @@ class FakeAgent:
 
     def run_conversation(self, *args, **kwargs):
         self.calls.append((args, kwargs))
+        if self.during is not None:
+            self.during(self)
         if kwargs.get("fail"):
             raise RuntimeError("turn failed")
         return {"final_response": "done"}
 
 
 class FakeAccess:
-    def __init__(self, window=None, stored=None):
+    def __init__(self, window=None, stored=None, lineage=None):
         self.window = window
         self.stored_result = stored
+        self.lineage_result = lineage
         self.stored_calls: list[str] = []
         self.fail_stats = False
 
@@ -82,6 +89,9 @@ class FakeAccess:
 
     def cache_window(self, agent):
         return self.window
+
+    async def lineage(self, adapter, session_id):
+        return self.lineage_result or (session_id,)
 
     async def stored(self, adapter, session_id):
         self.stored_calls.append(session_id)
@@ -110,10 +120,19 @@ def _registry(access=None, **kwargs):
 # --------------------------------------------------------------------------- views
 
 
-def test_context_is_the_last_prompt_clamped_to_the_context_length():
-    assert sm.context_view(_stats()) == {"used": 84000, "max": 200000, "estimated": False, "compressions": 1}
-    clamped = sm.context_view(_stats(last_prompt_tokens=250000))
-    assert clamped["used"] == 200000
+_CONTEXT = {"used": 84000, "max": 200000, "estimated": False, "max_defaulted": False, "compressions": 1}
+
+
+def test_context_is_the_last_prompt_against_the_context_length():
+    assert sm.context_view(_stats()) == _CONTEXT
+
+
+def test_a_prompt_the_provider_counted_above_the_window_is_reported_as_counted():
+    assert sm.context_view(_stats(last_prompt_tokens=250000))["used"] == 250000
+
+
+def test_a_window_hermes_defaulted_is_flagged():
+    assert sm.context_view(_stats(context_length_defaulted=True))["max_defaulted"] is True
 
 
 def test_context_is_absent_unless_both_figures_are_known():
@@ -175,17 +194,20 @@ def test_stored_answers_are_marked_as_session_totals():
 # --------------------------------------------------------------------------- registry
 
 
+def _turn(registry, agent, session_id="sess-1", **kwargs):
+    return registry.tracked(agent.run_conversation, agent, session_id, **kwargs)
+
+
 def test_a_finished_turn_leaves_a_snapshot():
     registry = _registry()
     agent = FakeAgent()
-    registry.attach(agent, "sess-1")
 
-    assert agent.run_conversation(user_message="hi") == {"final_response": "done"}
+    assert _turn(registry, agent, user_message="hi") == {"final_response": "done"}
     assert agent.calls == [((), {"user_message": "hi"})]
 
     del agent
     gc.collect()
-    snapshot = registry.lookup("sess-1")
+    snapshot = registry.lookup(("sess-1",))
     assert snapshot["source"] == sm.SOURCE_LAST_TURN
     assert snapshot["context"]["used"] == 84000
     assert snapshot["captured_at"] == 1_700_000_000.0
@@ -193,98 +215,142 @@ def test_a_finished_turn_leaves_a_snapshot():
 
 def test_a_failed_turn_still_leaves_a_snapshot_and_reraises():
     registry = _registry()
-    agent = FakeAgent()
-    registry.attach(agent, "sess-1")
     try:
-        agent.run_conversation(fail=True)
+        _turn(registry, FakeAgent(), fail=True)
     except RuntimeError as exc:
         assert str(exc) == "turn failed"
     else:
         raise AssertionError("the turn's own error must propagate")
-    assert registry.lookup("sess-1")["source"] == sm.SOURCE_LAST_TURN
+    assert registry.lookup(("sess-1",))["source"] == sm.SOURCE_LAST_TURN
 
 
-def test_a_running_turn_answers_live_once_it_has_called_the_model():
+def test_a_running_turn_follows_the_latest_model_request():
     registry = _registry()
-    agent = FakeAgent(stats=_stats(api_calls=0))
-    registry.attach(agent, "sess-1")
-    assert registry.lookup("sess-1") is None
+    seen: list = []
 
-    agent.stats = _stats(api_calls=1, last_prompt_tokens=90000)
-    live = registry.lookup("sess-1")
-    assert live["source"] == sm.SOURCE_LIVE
-    assert live["context"]["used"] == 90000
+    def during(agent):
+        seen.append(registry.lookup(("sess-1",)))  # the turn has not called the model yet
+        for prompt in (90000, 91000):
+            agent.stats = _stats(api_calls=agent.stats["api_calls"] + 1, last_prompt_tokens=prompt)
+            seen.append(registry.lookup(("sess-1",)))
+
+    _turn(registry, FakeAgent(stats=_stats(api_calls=0), during=during))
+    assert seen[0] is None
+    assert [(s["source"], s["context"]["used"]) for s in seen[1:]] == [(sm.SOURCE_LIVE, 90000), (sm.SOURCE_LIVE, 91000)]
+    after = registry.lookup(("sess-1",))
+    assert (after["source"], after["context"]["used"]) == (sm.SOURCE_LAST_TURN, 91000)
 
 
-def test_a_turn_that_has_not_called_the_model_is_never_read():
+def test_an_agent_that_has_not_called_the_model_is_never_read():
     access = FakeAccess()
     read: list[str] = []
     original = access.usage_stats
     access.usage_stats = lambda agent: (read.append("stats"), original(agent))[1]
     registry = _registry(access)
-    agent = FakeAgent(stats=_stats(api_calls=0))
-    registry.attach(agent, "sess-1")
-    assert registry.lookup("sess-1") is None
+    _turn(registry, FakeAgent(stats=_stats(api_calls=0), during=lambda agent: registry.lookup(("sess-1",))))
     assert read == []
+    assert registry.lookup(("sess-1",)) is None
 
 
 def test_the_previous_snapshot_serves_until_the_new_turn_calls_the_model():
     registry = _registry()
-    first = FakeAgent()
-    registry.attach(first, "sess-1")
-    first.run_conversation()
+    _turn(registry, FakeAgent())
+    seen: list = []
+    _turn(registry, FakeAgent(stats=_stats(api_calls=0), during=lambda agent: seen.append(registry.lookup(("sess-1",)))))
+    assert seen[0]["source"] == sm.SOURCE_LAST_TURN
 
-    second = FakeAgent(stats=_stats(api_calls=0))
-    registry.attach(second, "sess-1")
-    assert registry.lookup("sess-1")["source"] == sm.SOURCE_LAST_TURN
+
+def test_an_agent_kept_across_turns_reports_each_turn_s_own_tokens():
+    registry = _registry()
+    agent = FakeAgent(stats=_stats(api_calls=2, output_tokens=640))
+    agent.during = lambda a: setattr(a, "stats", _stats(api_calls=5, output_tokens=700, last_prompt_tokens=86000))
+    _turn(registry, agent)
+    snapshot = registry.lookup(("sess-1",))
+    assert snapshot["tokens"]["api_calls"] == 3
+    assert snapshot["tokens"]["output"] == 60
+    # The context figure is a size, not a counter: it is the last prompt, never a difference.
+    assert snapshot["context"]["used"] == 86000
 
 
 def test_a_compression_that_moves_the_session_files_the_snapshot_under_both_ids():
     registry = _registry()
-    agent = FakeAgent(session_id="sess-1")
-    registry.attach(agent, "sess-1")
-    agent.session_id = "sess-2"
-    agent.run_conversation()
-    assert registry.lookup("sess-1")["session_id"] == "sess-1"
-    assert registry.lookup("sess-2")["session_id"] == "sess-2"
+    agent = FakeAgent(session_id="sess-1", during=lambda a: setattr(a, "session_id", "sess-2"))
+    _turn(registry, agent)
+    assert registry.lookup(("sess-1",))["session_id"] == "sess-1"
+    assert registry.lookup(("sess-2",))["session_id"] == "sess-2"
+
+
+def test_a_conversation_answers_with_its_newest_turn_whichever_id_is_asked():
+    times = iter([100.0, 100.0, 200.0, 200.0, 300.0])
+    registry = sm.MetricsRegistry(FakeAccess(), clock=lambda: next(times))
+    _turn(registry, FakeAgent(stats=_stats(last_prompt_tokens=150000)), "sess-root")
+    _turn(registry, FakeAgent(stats=_stats(last_prompt_tokens=30000)), "sess-tip")
+    assert registry.lookup(("sess-root", "sess-tip"))["context"]["used"] == 30000
 
 
 def test_tracking_does_not_keep_an_agent_alive():
     registry = _registry()
     agent = FakeAgent(stats=_stats(api_calls=1))
-    registry.attach(agent, "sess-1")
+    assert registry.begin(agent, "sess-1") == "sess-1"
+    gone = weakref.ref(agent)
     del agent
     gc.collect()
-    assert registry.lookup("sess-1") is None
+    assert gone() is None
+    assert registry.lookup(("sess-1",)) is None
+
+
+def test_an_agent_that_cannot_be_weakly_referenced_is_not_tracked():
+    registry = _registry()
+    assert registry.begin(object.__new__(type("Slotted", (), {"__slots__": ("session_id",)})), "sess-1") is None
+    assert registry.begin(None, "sess-1") is None
 
 
 def test_snapshots_are_bounded():
     registry = _registry(max_snapshots=2)
     for index in range(3):
-        agent = FakeAgent(session_id=f"sess-{index}")
-        registry.attach(agent, f"sess-{index}")
-        agent.run_conversation()
-    assert registry.lookup("sess-0") is None
-    assert registry.lookup("sess-2") is not None
+        _turn(registry, FakeAgent(session_id=f"sess-{index}"), f"sess-{index}")
+    assert registry.lookup(("sess-0",)) is None
+    assert registry.lookup(("sess-2",)) is not None
 
 
 def test_a_missing_hermes_helper_leaves_no_snapshot_and_does_not_break_the_turn():
     access = FakeAccess()
     access.fail_stats = True
     registry = _registry(access)
-    agent = FakeAgent()
-    registry.attach(agent, "sess-1")
-    assert agent.run_conversation() == {"final_response": "done"}
-    assert registry.lookup("sess-1") is None
+    assert _turn(registry, FakeAgent()) == {"final_response": "done"}
+    assert registry.lookup(("sess-1",)) is None
 
 
-def test_attaching_twice_wraps_once():
-    registry = _registry()
-    agent = FakeAgent()
-    registry.attach(agent, "sess-1")
-    registry.attach(agent, "sess-1")
-    agent.run_conversation()
-    assert len(agent.calls) == 1
+# --------------------------------------------------------------------------- Hermes access
+
+
+def _hermes_usage_stats(monkeypatch, stats):
+    monkeypatch.setitem(sys.modules, "gateway", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "gateway.session_usage", SimpleNamespace(usage_stats=lambda agent: dict(stats)))
+
+
+def test_access_reports_the_answering_model_s_prompt_when_advisers_were_folded_in(monkeypatch):
+    _hermes_usage_stats(monkeypatch, _stats(last_prompt_tokens=120000))
+    agent = SimpleNamespace(
+        context_compressor=SimpleNamespace(last_prompt_tokens=120000),
+        _last_turn_usage={"prompt_tokens": 120000}, _last_prompt_size_tokens=84000)
+    assert sm.HermesAccess().usage_stats(agent)["last_prompt_tokens"] == 84000
+
+    # A record from an earlier response says nothing about the latest one.
+    agent._last_turn_usage = {"prompt_tokens": 99000}
+    assert sm.HermesAccess().usage_stats(agent)["last_prompt_tokens"] == 120000
+
+
+def test_access_flags_a_window_the_resolver_defaulted(monkeypatch):
+    _hermes_usage_stats(monkeypatch, _stats(context_length=256000))
+    access = sm.HermesAccess()
+
+    def agent(default):
+        return SimpleNamespace(context_compressor=SimpleNamespace(last_prompt_tokens=84000, _context_default=default))
+
+    assert access.usage_stats(agent(("alpha-large", "", 256000)))["context_length_defaulted"] is True
+    assert access.usage_stats(agent(("alpha-large", "", None)))["context_length_defaulted"] is False
+    assert access.usage_stats(agent(None))["context_length_defaulted"] is False
 
 
 # --------------------------------------------------------------------------- route
@@ -300,17 +366,37 @@ def test_route_requires_the_gateway_auth_check():
 
 def test_route_answers_from_the_last_turn():
     registry = _registry(FakeAccess(window={"tier": "5m", "confidence": "declared", "reason": "requested"}))
-    agent = FakeAgent()
-    registry.attach(agent, "sess-1")
-    agent.run_conversation()
+    _turn(registry, FakeAgent(stats=_stats(api_calls=0), during=lambda agent: setattr(agent, "stats", _stats())))
 
     body = _body(asyncio.run(sm.handle_metrics(OpenAdapter(), FakeRequest(), registry)))
     assert body["bridge"] == {"version": sm.METRICS_API_VERSION}
     assert body["now"] == 1_700_000_000.0
     assert body["source"] == sm.SOURCE_LAST_TURN
+    assert body["context"] == _CONTEXT
     assert body["cache"]["warm_until"] == 1_700_000_300.0
     assert body["cache"]["tier"] == "5m"
     assert body["tokens"]["cache_read"] == 80000
+
+
+def test_route_answers_the_asked_id_with_the_figures_of_the_compressed_continuation():
+    access = FakeAccess(lineage=("sess-root", "sess-tip"))
+    registry = _registry(access)
+    _turn(registry, FakeAgent(session_id="sess-tip", stats=_stats(last_prompt_tokens=30000)), "sess-tip")
+
+    body = _body(asyncio.run(sm.handle_metrics(OpenAdapter(), FakeRequest("sess-root"), registry)))
+    assert body["session_id"] == "sess-root"
+    assert body["context"]["used"] == 30000
+
+
+def test_route_survives_a_lineage_it_cannot_read():
+    class BrokenAccess(FakeAccess):
+        async def lineage(self, adapter, session_id):
+            raise AttributeError("store layout changed")
+
+    registry = _registry(BrokenAccess())
+    _turn(registry, FakeAgent())
+    body = _body(asyncio.run(sm.handle_metrics(OpenAdapter(), FakeRequest(), registry)))
+    assert body["source"] == sm.SOURCE_LAST_TURN
 
 
 def test_route_falls_back_to_the_session_store_after_a_restart():
@@ -366,6 +452,75 @@ def _adapter_class():
     return Adapter
 
 
+def _turn_runner_class():
+    class TurnRunner:
+        """The gateway's turn runner: handed an agent the gateway built elsewhere, it runs one turn."""
+
+        def __init__(self, session_id):
+            self._ctx = SimpleNamespace(session_id=session_id)
+
+        def _run_conversation_with_approval(self, agent, agent_history, *, on_event=None):
+            return agent.run_conversation(agent_history, on_event=on_event)
+
+    return TurnRunner
+
+
+_STORED_ROW = {"input_tokens": 900, "output_tokens": 70, "cache_read_tokens": 5000, "cache_write_tokens": 40,
+               "reasoning_tokens": 0, "prompt_tokens": 5940, "total_tokens": 970, "api_calls": 31,
+               "model": "alpha-large"}
+
+
+def test_a_gateway_whose_turn_runner_runs_every_turn_still_reports_the_context_size():
+    """The shape that left the status bar without a context figure: the gateway's session
+    authority runs each turn through its turn runner on an agent it builds itself, so the API
+    adapter's ``_create_agent`` is never called, and the agent is dropped when the turn ends."""
+    adapter_cls = _adapter_class()
+    runner_cls = _turn_runner_class()
+    created: list = []
+    original_create = adapter_cls._create_agent
+    adapter_cls._create_agent = lambda self, *a, **k: created.append(1) or original_create(self, *a, **k)
+    registry = _registry(FakeAccess(stored=(dict(_STORED_ROW), None)))
+    assert sm.install(adapter_cls, registry, turn_runner_cls=runner_cls) is True
+    handler = next(h for m, p, h in adapter_cls()._http_route_table() if p == sm.ROUTE_PATH)
+
+    during: list = []
+    agent = FakeAgent(stats=_stats(api_calls=0))
+
+    def model_request(a):
+        a.stats = _stats(api_calls=1, last_prompt_tokens=84000)
+        during.append(_body(asyncio.run(handler(FakeRequest()))))
+
+    agent.during = model_request
+    gone = weakref.ref(agent)
+    result = runner_cls("sess-1")._run_conversation_with_approval(agent, ["history"], on_event="cb")
+    assert result == {"final_response": "done"}
+    assert agent.calls == [((["history"],), {"on_event": "cb"})]
+    assert created == []
+    assert (during[0]["source"], during[0]["context"]["used"]) == (sm.SOURCE_LIVE, 84000)
+
+    del agent  # the gateway drops the agent at the end of the turn
+    gc.collect()
+    assert gone() is None
+    body = _body(asyncio.run(handler(FakeRequest())))
+    assert body["source"] == sm.SOURCE_LAST_TURN
+    assert body["context"] == _CONTEXT
+
+
+def test_install_wraps_the_turn_runner_once():
+    adapter_cls = _adapter_class()
+    runner_cls = _turn_runner_class()
+    registry = _registry()
+    assert sm.install(adapter_cls, registry, turn_runner_cls=runner_cls) is True
+    wrapped = runner_cls._run_conversation_with_approval
+    # A second adapter class (or a plugin reload) must not wrap the shared runner again.
+    assert sm.install(_adapter_class(), registry, turn_runner_cls=runner_cls) is True
+    assert runner_cls._run_conversation_with_approval is wrapped
+
+    agent = FakeAgent()
+    runner_cls("sess-1")._run_conversation_with_approval(agent, [])
+    assert len(agent.calls) == 1
+
+
 def test_install_adds_the_route_once_and_tracks_created_agents():
     adapter_cls = _adapter_class()
     registry = _registry()
@@ -379,16 +534,28 @@ def test_install_adds_the_route_once_and_tracks_created_agents():
     by_keyword = adapter._create_agent(session_id="sess-kw")
     by_keyword.run_conversation()
     by_position = adapter._create_agent(None, "sess-pos")
-    by_position.run_conversation()
-    assert registry.lookup("sess-kw") is not None
-    assert registry.lookup("sess-pos") is not None
+    by_position.run_conversation(user_message="hi")
+    assert by_position.calls == [((), {"user_message": "hi"})]
+    assert registry.lookup(("sess-kw",)) is not None
+    assert registry.lookup(("sess-pos",)) is not None
 
     handler = next(h for m, p, h in routes if p == sm.ROUTE_PATH)
     body = _body(asyncio.run(handler(FakeRequest("sess-kw"))))
     assert body["source"] == sm.SOURCE_LAST_TURN
 
 
-def test_install_without_create_agent_still_serves_stored_figures():
+def test_a_created_agent_is_not_kept_alive_by_its_tracking():
+    adapter_cls = _adapter_class()
+    assert sm.install(adapter_cls, _registry()) is True
+    agent = adapter_cls()._create_agent(session_id="sess-1")
+    agent.run_conversation()
+    gone = weakref.ref(agent)
+    del agent
+    gc.collect()
+    assert gone() is None
+
+
+def test_install_without_any_turn_hook_still_serves_stored_figures():
     class Adapter:
         def _check_auth(self, request):
             return None

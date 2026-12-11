@@ -23,7 +23,7 @@ export const DASH = '—';
 export const BRIDGE_PLUGIN = 'iris-gateway-bridge';
 
 export type SegmentTone = 'normal' | 'dim' | 'ok' | 'warn' | 'danger' | 'accent';
-export type SegmentIcon = 'context' | 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind';
+export type SegmentIcon = 'ring' | 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind';
 export type SegmentMode = 'full' | 'compact' | 'hidden';
 export type SegmentAction = 'open-update';
 
@@ -37,7 +37,7 @@ export interface StatusSegment {
   compactText: string | null;
   tone: SegmentTone;
   tooltip: string;
-  /** 0–100 for a thin meter after the text; null for none. */
+  /** 0–100: how much of a `ring` icon's outline is drawn. Null: an empty ring, or no ring. */
   meter: number | null;
   /** Makes the segment a button. */
   action: SegmentAction | null;
@@ -153,6 +153,11 @@ export function contextPercent(used: number, max: number): number | null {
   return Math.max(0, Math.min(100, Math.round((used / max) * 100)));
 }
 
+/** A figure space: as wide as a digit, so padded text keeps its width as the number changes. */
+const FIGURE_SPACE = ' ';
+/** `100%`: the widest percent, which every context text is padded to. */
+const PERCENT_WIDTH = 4;
+
 export function contextTone(percent: number): SegmentTone {
   if (percent >= CONTEXT_DANGER_PERCENT) return 'danger';
   if (percent >= CONTEXT_WARN_PERCENT) return 'warn';
@@ -205,7 +210,9 @@ export function describeContext(input: SessionSegmentInput): StatusSegment {
   const base = {
     id: 'context',
     side: 'left' as const,
-    icon: 'context' as const,
+    icon: 'ring' as const,
+    // The ring alone in a narrow window.
+    compactText: '',
     action: null,
     label: 'Context window',
   };
@@ -215,8 +222,7 @@ export function describeContext(input: SessionSegmentInput): StatusSegment {
 
   const unavailable = (reason: string): StatusSegment => ({
     ...base,
-    text: DASH,
-    compactText: DASH,
+    text: DASH.padEnd(PERCENT_WIDTH, FIGURE_SPACE),
     tone: 'dim',
     meter: null,
     tooltip: ['Context window', reason, modelLine, breakdown].filter(Boolean).join('\n'),
@@ -234,11 +240,17 @@ export function describeContext(input: SessionSegmentInput): StatusSegment {
     return unavailable('Known after the next turn in this session.');
   }
 
-  const approx = context.estimated ? '~' : '';
-  const figures = `${approx}${formatCompactTokens(context.used)} / ${formatCompactTokens(context.max)}`;
+  // The percent is approximate when either side of it is: an estimated size, or a window nobody declared.
+  const approx = context.estimated || context.maxDefaulted ? '~' : '';
   const tooltip = [
-    `Context window: ${approx}${formatExactTokens(context.used)} of ${formatExactTokens(context.max)} tokens (${percent}%)`,
-    context.estimated ? 'The size is the gateway’s estimate, not the provider’s count.' : null,
+    `Context window: ${context.estimated ? '~' : ''}${formatExactTokens(context.used)} of ${formatExactTokens(context.max)} tokens (${approx}${Math.round((context.used / context.max) * 100)}%)`,
+    context.estimated
+      ? 'The size is the gateway’s estimate: the provider reported no token count for this request.'
+      : 'The size is the provider’s token count for the latest model request.',
+    context.maxDefaulted
+      ? 'No context window is declared for this model, so the limit is the gateway’s default.'
+      : null,
+    context.used > context.max ? 'The provider counted more tokens than this limit.' : null,
     metrics.source === 'live' ? 'Updating during this turn.' : null,
     context.compressions > 0
       ? `Compressed ${context.compressions} time${context.compressions === 1 ? '' : 's'}.`
@@ -251,8 +263,7 @@ export function describeContext(input: SessionSegmentInput): StatusSegment {
 
   return {
     ...base,
-    text: `${figures} · ${percent}%`,
-    compactText: `${percent}%`,
+    text: `${approx}${`${percent}%`.padEnd(PERCENT_WIDTH, FIGURE_SPACE)}`,
     tone: contextTone(percent),
     meter: percent,
     tooltip,
@@ -654,7 +665,6 @@ export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<S
 
 const CHAR_WIDTH_PX = 6.3;
 const ICON_WIDTH_PX = 17;
-const METER_WIDTH_PX = 46;
 const SEGMENT_PADDING_PX = 14;
 const SEGMENT_GAP_PX = 4;
 /** Horizontal padding of the bar plus the minimum space kept between the two sides. */
@@ -664,9 +674,8 @@ const BAR_RESERVED_PX = 32;
 export function segmentWidth(segment: StatusSegment, mode: SegmentMode): number {
   if (mode === 'hidden') return 0;
   const text = mode === 'compact' ? (segment.compactText ?? segment.text) : segment.text;
-  const meter = segment.meter !== null ? METER_WIDTH_PX : 0;
   const icon = segment.icon ? ICON_WIDTH_PX : 0;
-  return Math.ceil(SEGMENT_PADDING_PX + icon + text.length * CHAR_WIDTH_PX + meter);
+  return Math.ceil(SEGMENT_PADDING_PX + icon + text.length * CHAR_WIDTH_PX);
 }
 
 function totalWidth(segments: StatusSegment[], modes: Record<string, SegmentMode>): number {

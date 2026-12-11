@@ -695,7 +695,16 @@ export interface SessionMetrics {
   /** `turn`: one turn's counters. `session`: the session's running totals. */
   tokenScope: 'turn' | 'session';
   tokens: SessionTokenCounts;
-  context: { used: number; max: number; estimated: boolean; compressions: number } | null;
+  context: {
+    /** The provider's token count for the session's most recent model request. */
+    used: number;
+    max: number;
+    /** `used` is the gateway's estimate: the provider reported no usage. */
+    estimated: boolean;
+    /** `max` is the gateway's default, not a window declared for the model. */
+    maxDefaulted: boolean;
+    compressions: number;
+  } | null;
   cache: {
     /** Epoch seconds on the gateway's clock; 0 means certainly cold; null means unknown. */
     warmUntil: number | null;
