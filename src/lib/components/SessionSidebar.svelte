@@ -25,6 +25,7 @@
   import { labelModelIds } from '../modelDisplay';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import { textScaleStyle } from '../textZoom';
+  import { pullToRefresh } from '../pullToRefresh';
   import type { NewSessionTrigger } from '../quickSession';
   import OfflineBanner from './OfflineBanner.svelte';
   import OverflowRow from './OverflowRow.svelte';
@@ -1210,6 +1211,7 @@
     class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2"
     data-zoom-scroll
     bind:this={scrollEl}
+    use:pullToRefresh={{ onRefresh, enabled: drag === null }}
     data-folder-drop={groupBy === 'project' ? 'projects' : undefined}
   >
     {#if loading && sessions.length === 0}

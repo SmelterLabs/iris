@@ -95,10 +95,39 @@ pub fn build_router(ctx: WebContext, dist_dir: Option<PathBuf>) -> Router {
     if let Some(dir) = dist_dir {
         let index = dir.join("index.html");
         let service = ServeDir::new(&dir).fallback(ServeFile::new(index));
-        router = router.fallback_service(service);
+        let frontend = Router::new()
+            .fallback_service(service)
+            .layer(axum::middleware::from_fn(static_cache_headers));
+        router = router.merge(frontend);
     }
 
     router
+}
+
+/// `Cache-Control` for a file of the frontend. Vite puts a content hash in every name under
+/// `/assets/`, so those never change and may be kept for good. Everything else (the page
+/// itself, the service worker, the manifest, icons) is checked with the server on each load:
+/// without this a browser guesses a lifetime from `Last-Modified` and an installed web app
+/// can keep showing an old build after the server was updated.
+pub fn static_cache_control(path: &str) -> &'static str {
+    if path.starts_with("/assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
+}
+
+async fn static_cache_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let value = static_cache_control(req.uri().path());
+    let mut resp = next.run(req).await;
+    if resp.status().is_success() || resp.status() == StatusCode::NOT_MODIFIED {
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    }
+    resp
 }
 
 /// Bind and serve Iris web/PWA until the listener is dropped or the process exits.
@@ -952,5 +981,21 @@ mod tests {
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
 
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod static_cache_tests {
+    use super::static_cache_control;
+
+    #[test]
+    fn hashed_assets_are_kept_and_everything_else_is_rechecked() {
+        assert_eq!(
+            static_cache_control("/assets/index-AbC123.js"),
+            "public, max-age=31536000, immutable"
+        );
+        for path in ["/", "/index.html", "/sw.js", "/manifest.webmanifest", "/sessions/any-route", "/assetsfoo.js"] {
+            assert_eq!(static_cache_control(path), "no-cache", "{path}");
+        }
     }
 }
