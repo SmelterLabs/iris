@@ -94,6 +94,11 @@ export interface UiPreferences {
   /** The host selected in the header; null or missing means All hosts (see `hostFilter.ts`). */
   hostFilter?: string | null;
   /**
+   * The agent whose chip the sidebar opens on (see `hostFilter.ts`). When saving,
+   * an empty string clears it; null or a missing key keeps the stored value.
+   */
+  startupAgentId?: string | null;
+  /**
    * What a new session starts with. Saved through its own command; omit it when
    * saving the rest of the preferences and the stored value is kept.
    */

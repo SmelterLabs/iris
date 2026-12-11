@@ -246,6 +246,36 @@ describe('agent chips by host', () => {
   });
 });
 
+describe('agent chip the sidebar opens on', () => {
+  it('starts on the given agent, with the list filtered to it', () => {
+    const onAgentFilterChange = vi.fn();
+    const { root } = renderSidebar({ initialAgentFilter: 'agent-beta', onAgentFilterChange });
+    expect(selectedChip(root)).toEqual(['Beta']);
+    expect(listedSessions(root)).toEqual(['Beta session']);
+    expect([...chipRow(root).querySelectorAll('[data-overflow-current]')].map(text)).toEqual(['Beta']);
+    expect(onAgentFilterChange).toHaveBeenLastCalledWith('agent-beta');
+  });
+
+  it('keeps that agent under a selected host that has it', () => {
+    const { root } = renderSidebar({ initialAgentFilter: 'agent-beta', hostFilter: 'host-local' });
+    expect(selectedChip(root)).toEqual(['Beta']);
+  });
+
+  it('lets another chip, or All, be chosen afterwards as usual', () => {
+    const { root } = renderSidebar({ initialAgentFilter: 'agent-beta' });
+    click(pill(chipRow(root), 'Gamma'));
+    expect(listedSessions(root)).toEqual(['Gamma session']);
+    click(pill(chipRow(root), 'All'));
+    expect(selectedChip(root)).toEqual(['All']);
+    expect(listedSessions(root)).toEqual(['Alpha session', 'Beta session', 'Gamma session']);
+  });
+
+  it('starts on All agents without one', () => {
+    const { root } = renderSidebar();
+    expect(selectedChip(root)).toEqual(['All']);
+  });
+});
+
 describe('agent filter after the host changes', () => {
   it('does not keep an agent the newly selected host does not have', () => {
     const { root, set } = renderSidebar();

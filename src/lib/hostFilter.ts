@@ -12,6 +12,30 @@ export function parseHostFilter(value: unknown, hosts: readonly Pick<HostConfig,
   return typeof value === 'string' && hosts.some((h) => h.id === value) ? value : null;
 }
 
+/** The saved startup agent as an id, or null when none is set (missing, blank, not a string). */
+export function parseStartupAgentId(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/**
+ * The host selection and agent chip Iris opens on. The startup agent is selected when it is
+ * still configured, and it wins over the saved host selection: a saved host that would hide
+ * its chip gives way to All hosts. Without a startup agent, or when it was removed, the
+ * saved host applies and no agent is selected.
+ */
+export function resolveStartupView(
+  startupAgentId: string | null,
+  hostFilter: string | null,
+  agents: readonly Pick<AgentConfig, 'id' | 'hostId'>[],
+): { hostFilter: string | null; agentFilter: string | null } {
+  const agent = agents.find((a) => a.id === startupAgentId);
+  if (!agent) return { hostFilter, agentFilter: null };
+  return {
+    hostFilter: hostFilter === null || hostFilter === agent.hostId ? hostFilter : null,
+    agentFilter: agent.id,
+  };
+}
+
 /** What clicking a host pill selects: that host, or All hosts when it is already selected. */
 export function toggleHostFilter(current: string | null, hostId: string): string | null {
   return current === hostId ? null : hostId;
