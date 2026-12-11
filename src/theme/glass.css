@@ -1365,27 +1365,17 @@ select optgroup {
   color: var(--accent-ink);
 }
 
-/* Thin meter after a segment's text; the fill takes the segment's tone. */
-.iris-status-meter {
-  display: inline-block;
-  width: 2.5rem;
-  height: 0.1875rem;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--glass-wash-active);
+/* Ring icon: a faint full circle, and over it an arc in the segment's tone. */
+.iris-status-ring-track {
+  opacity: 0.28;
 }
 
-.iris-status-meter-fill {
-  display: block;
-  height: 100%;
-  min-width: 1px;
-  border-radius: inherit;
-  background: currentColor;
-  transition: width 240ms ease;
+.iris-status-ring-arc {
+  transition: stroke-dasharray 240ms ease;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .iris-status-meter-fill,
+  .iris-status-ring-arc,
   .iris-status-action {
     transition: none;
   }

@@ -1,8 +1,17 @@
 <script lang="ts">
   import type { SegmentIcon } from '../statusBar';
 
-  /** Inline 12px icons for status bar segments; they take the segment's text color. */
-  let { name }: { name: SegmentIcon } = $props();
+  /**
+   * Inline 12px icons for status bar segments; they take the segment's text color.
+   *
+   * `ring` is a circle whose outline is drawn from 12 o'clock, clockwise, for `meter` percent of
+   * the way round, over a faint full circle. A null `meter` leaves the faint circle alone.
+   */
+  let { name, meter = null }: { name: SegmentIcon; meter?: number | null } = $props();
+
+  /** A share above zero is drawn at least this long, so 1% is told apart from an empty ring. */
+  const MIN_ARC = 4;
+  const arc = $derived(meter === null || meter <= 0 ? 0 : Math.min(100, Math.max(MIN_ARC, meter)));
 </script>
 
 <svg
@@ -15,10 +24,19 @@
   stroke-linejoin="round"
   aria-hidden="true"
 >
-  {#if name === 'context'}
-    <path d="M8 2 2.5 5 8 8l5.5-3L8 2Z" />
-    <path d="m2.5 8 5.5 3 5.5-3" />
-    <path d="m2.5 11 5.5 3 5.5-3" />
+  {#if name === 'ring'}
+    <circle class="iris-status-ring-track" cx="8" cy="8" r="6" stroke-width="2.4" />
+    <circle
+      class="iris-status-ring-arc"
+      cx="8"
+      cy="8"
+      r="6"
+      stroke-width="2.4"
+      stroke-linecap="butt"
+      pathLength="100"
+      stroke-dasharray="{arc} 100"
+      transform="rotate(-90 8 8)"
+    />
   {:else if name === 'flame'}
     <path d="M8 14c2.6 0 4.5-1.8 4.5-4.3 0-2-1.2-3.2-2.3-4.4-.3 1.3-1 2-1.9 2.3C8.6 5.5 8 3.5 6.3 2c.2 2.2-2.8 3.9-2.8 7.3C3.5 12 5.4 14 8 14Z" />
   {:else if name === 'snowflake'}
