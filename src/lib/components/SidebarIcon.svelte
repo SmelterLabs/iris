@@ -54,6 +54,7 @@
   width={size}
   height={size}
   class="shrink-0 {className}"
+  data-icon={name}
   style="width: calc({size}px * var(--iris-text-scale, 1)); height: calc({size}px * var(--iris-text-scale, 1));"
   fill="none"
   stroke="currentColor"
