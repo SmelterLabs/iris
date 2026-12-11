@@ -9,11 +9,28 @@ status bar needs beyond that already exist on the agent that ran the turn: the s
 prompt, the model's context length and Hermes's own prompt-cache clock. This module reads them
 without changing how a turn runs:
 
-- ``APIServerAdapter._create_agent`` is wrapped so each agent built for a request is tracked by
-  session id (weakly) and its ``run_conversation`` records one snapshot when the turn ends.
-- While a turn runs the route answers from the live agent (``source: "live"``); afterwards from the
-  snapshot (``"last_turn"``). After a gateway restart neither exists, so it answers from the session
-  store: cumulative token counters and the saved cache clock (``"stored"``), with no context size.
+- A gateway runs a session's turn on an agent, and the figures live on that agent. Two places hand
+  an agent a turn, depending on the gateway's build, and both are wrapped so the agent is tracked
+  by session id (weakly) for the length of the turn and one snapshot is recorded when it ends:
+  ``TurnRunner._run_conversation_with_approval`` (a gateway whose session authority runs every
+  turn, whatever route or platform started it) and ``APIServerAdapter._create_agent`` (a gateway
+  that builds an agent per API request).
+- While a turn runs the route answers from the agent (``source: "live"``); afterwards from the
+  snapshot (``"last_turn"``). The gateway may keep the agent for the next turn or drop it the
+  moment the turn ends, so nothing is read from an agent between turns.
+- After a gateway restart neither exists, so it answers from the session store: cumulative token
+  counters and the saved cache clock (``"stored"``), with no context size.
+- A compression continues a conversation under a new session id. The route answers any id of the
+  conversation with its newest figures.
+
+What the context figures are:
+
+- ``used`` is the prompt size the provider reported for the session's most recent model request
+  (uncached input, cache reads and cache writes together), as Hermes recorded it on the agent. It
+  is marked ``estimated`` only when Hermes holds its own estimate instead: the provider reported
+  no usage for that request.
+- ``max`` is the context window Hermes resolved for the model on the agent, which follows a model
+  switch. ``max_defaulted`` says Hermes found no declared window and fell back to its default.
 
 Design rules:
 
@@ -92,18 +109,20 @@ def _count(value: Any) -> Optional[int]:
 
 
 def context_view(stats: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Context occupancy as Hermes's own status bars compute it: the last prompt's size, clamped
-    to the context length. None unless both are known."""
+    """Context occupancy: the last prompt's size against the model's context window. None unless
+    both are known. ``used`` is not clamped: a prompt the provider counted above the window means
+    the window is wrong, and hiding that would make both figures look right."""
     used = _count(stats.get("last_prompt_tokens")) or 0
     maximum = _count(stats.get("context_length")) or 0
     if used <= 0 or maximum <= 0:
         return None
     source = _text(stats.get("context_source")) or "provider_usage"
     return {
-        "used": min(used, maximum),
+        "used": used,
         "max": maximum,
         # Anything but the provider's own usage report is an estimate of the prompt size.
         "estimated": source != "provider_usage",
+        "max_defaulted": stats.get("context_length_defaulted") is True,
         "compressions": _count(stats.get("compression_count")) or 0,
     }
 
@@ -148,7 +167,7 @@ def build_metrics(
         "captured_at": round(float(captured_at), 3),
         "model": _text(stats.get("model")),
         "provider": _text(stats.get("provider")),
-        # A turn's own counters while an agent answers; the session's running totals from the store.
+        # A per-request agent counts one turn; the store holds the session's running totals.
         "token_scope": "session" if source == SOURCE_STORED else "turn",
         "tokens": tokens_view(stats),
         "context": context_view(stats),
@@ -170,7 +189,25 @@ class HermesAccess:
         from gateway.session_usage import usage_stats
 
         stats = usage_stats(agent)
-        return stats if isinstance(stats, dict) else {}
+        if not isinstance(stats, dict):
+            return {}
+        compressor = getattr(agent, "context_compressor", None)
+        # With several models answering one turn, Hermes adds the advisers' prompts to the figure
+        # its compressor keeps. The size of the answering model's own prompt is recorded beside
+        # it; it is used only when both came from the same response.
+        last_usage = getattr(agent, "_last_turn_usage", None)
+        own_prompt = _count(getattr(agent, "_last_prompt_size_tokens", None)) or 0
+        recorded = _count(getattr(compressor, "last_prompt_tokens", None)) or 0
+        if (isinstance(last_usage, dict) and own_prompt > 0 and recorded > 0
+                and last_usage.get("prompt_tokens") == recorded
+                and stats.get("context_source") == "provider_usage"):
+            stats["last_prompt_tokens"] = min(own_prompt, recorded)
+        # The resolver records when a window is its own default and not one a source declared.
+        default = getattr(compressor, "_context_default", None)
+        stats["context_length_defaulted"] = (
+            isinstance(default, tuple) and len(default) == 3
+            and default[2] is not None and default[2] == stats.get("context_length"))
+        return stats
 
     def cache_window(self, agent: Any) -> Optional[dict[str, Any]]:
         try:
@@ -182,6 +219,15 @@ class HermesAccess:
         if window is None:
             return None
         return dataclasses.asdict(window) if dataclasses.is_dataclass(window) else None
+
+    async def lineage(self, adapter: Any, session_id: str) -> tuple[str, ...]:
+        """Every id the conversation has had across compressions, the asked one first."""
+        store = adapter._store_beside(await adapter._ensure_store_async())
+        ids = [session_id]
+        if store is not None:
+            for walk in (store.aio.lineage.lineage, store.aio.lineage.chain):
+                ids.extend(sid for sid in map(str, await walk(session_id)) if sid not in ids)
+        return tuple(ids)
 
     async def stored(self, adapter: Any, session_id: str) -> Optional[tuple[dict[str, Any], Optional[dict[str, Any]]]]:
         """``(stats, cache window)`` from the session store, or None when the session is unknown."""
@@ -230,7 +276,7 @@ class HermesAccess:
 
 
 class MetricsRegistry:
-    """Live agents by session id (weak) and the snapshot each finished turn left behind."""
+    """Agents by session id (weak) while they run a turn, and the snapshot each finished turn left."""
 
     def __init__(self, access: Any = None, *, max_snapshots: int = MAX_SNAPSHOTS,
                  clock: Callable[[], float] = time.time) -> None:
@@ -238,7 +284,8 @@ class MetricsRegistry:
         self._max = max(1, int(max_snapshots))
         self._clock = clock
         self._lock = threading.Lock()
-        self._live: dict[str, Any] = {}
+        # session id -> (weak agent, its token counters when the turn began)
+        self._live: dict[str, tuple[Callable[[], Any], dict[str, Optional[int]]]] = {}
         self._snapshots: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
     @property
@@ -248,7 +295,12 @@ class MetricsRegistry:
     def now(self) -> float:
         return float(self._clock())
 
-    def _read(self, agent: Any, session_id: str, source: str) -> Optional[dict[str, Any]]:
+    def _read(self, agent: Any, session_id: str, source: str,
+              base: dict[str, Optional[int]]) -> Optional[dict[str, Any]]:
+        # Only an agent that has finished a model call is read: by then it has set up its own
+        # counters and cache clock, so this read observes and initialises nothing.
+        if (_count(getattr(agent, "session_api_calls", 0)) or 0) <= 0:
+            return None
         try:
             stats = self._access.usage_stats(agent)
         except Exception:
@@ -260,54 +312,43 @@ class MetricsRegistry:
             window = self._access.cache_window(agent)
         except Exception:
             window = None
-        return build_metrics(session_id, stats, window, source=source, captured_at=self.now())
+        payload = build_metrics(session_id, stats, window, source=source, captured_at=self.now())
+        # An agent the gateway kept from an earlier turn counts from when it was built; the
+        # turn's own tokens are what it added since the turn began.
+        payload["tokens"] = {
+            key: value if value is None or base.get(key) is None else max(0, value - base[key])
+            for key, value in payload["tokens"].items()}
+        return payload
 
-    def attach(self, agent: Any, session_id: Any) -> None:
-        """Track ``agent`` for ``session_id`` and record a snapshot when its turn ends."""
+    def begin(self, agent: Any, session_id: Any) -> Optional[str]:
+        """Track ``agent`` for the turn it is about to run. Returns the id to pass to ``finish``,
+        or None when the agent cannot be tracked."""
         sid = _text(session_id) or _text(getattr(agent, "session_id", None))
-        if agent is None or not sid or getattr(agent, "_iris_metrics_attached", False):
-            return
+        if agent is None or not sid:
+            return None
         try:
             ref: Callable[[], Any] = weakref.ref(agent)
         except TypeError:
-            return  # not weak-referenceable: never hold an agent alive for a status bar
-        # The class function, not the bound method: a bound method stored on the agent would
-        # reference the agent from itself and delay its collection.
-        func = getattr(type(agent), "run_conversation", None)
-        if not callable(func):
-            return
-        registry = self
-
-        @functools.wraps(func)
-        def run_conversation(*args: Any, **kwargs: Any) -> Any:
-            target = ref()
-            try:
-                return func(target, *args, **kwargs)
-            finally:
-                if target is not None:
-                    registry.capture(target, sid)
-
-        try:
-            agent.run_conversation = run_conversation
-            agent._iris_metrics_attached = True
-        except Exception:
-            return
+            return None  # not weak-referenceable: never hold an agent alive for a status bar
+        before = self._read(agent, sid, SOURCE_LIVE, {})
         with self._lock:
-            self._live[sid] = ref
+            self._live[sid] = (ref, before["tokens"] if before is not None else {})
+        return sid
 
-    def capture(self, agent: Any, session_id: str) -> None:
-        """Snapshot a finished turn. A compression may have moved the turn to a new session id, so
-        the snapshot is filed under both."""
+    def finish(self, agent: Any, session_id: str) -> None:
+        """Snapshot the turn that just ended. A compression may have moved the turn to a new
+        session id, so the snapshot is filed under both."""
         ids = [session_id]
         final_id = _text(getattr(agent, "session_id", None))
         if final_id and final_id != session_id:
             ids.append(final_id)
         with self._lock:
+            _ref, base = self._live.get(session_id, (None, {}))
             for sid in ids:
-                ref = self._live.get(sid)
-                if ref is not None and ref() in (agent, None):
+                entry = self._live.get(sid)
+                if entry is not None and entry[0]() in (agent, None):
                     del self._live[sid]
-        snapshot = self._read(agent, session_id, SOURCE_LAST_TURN)
+        snapshot = self._read(agent, session_id, SOURCE_LAST_TURN, base)
         if snapshot is None:
             return
         with self._lock:
@@ -317,20 +358,36 @@ class MetricsRegistry:
             while len(self._snapshots) > self._max:
                 self._snapshots.popitem(last=False)
 
-    def lookup(self, session_id: str) -> Optional[dict[str, Any]]:
-        """The freshest in-memory answer: a running turn that has called the model, else the last
-        finished turn, else None."""
+    def lookup(self, session_ids: tuple[str, ...]) -> Optional[dict[str, Any]]:
+        """The freshest in-memory answer for a conversation known by ``session_ids``: a running
+        turn that has called the model, else the newest finished turn, else None."""
         with self._lock:
-            ref = self._live.get(session_id)
-            snapshot = self._snapshots.get(session_id)
-        agent = ref() if ref is not None else None
-        # Only an agent that has finished a model call is read while it runs: by then it has
-        # set up its own counters and cache clock, so this read observes and initialises nothing.
-        if agent is not None and (_count(getattr(agent, "session_api_calls", 0)) or 0) > 0:
-            live = self._read(agent, session_id, SOURCE_LIVE)
-            if live is not None:
-                return live
-        return dict(snapshot) if snapshot is not None else None
+            live = [(sid, *self._live[sid]) for sid in session_ids if sid in self._live]
+            snapshots = [self._snapshots[sid] for sid in session_ids if sid in self._snapshots]
+        for sid, ref, base in live:
+            agent = ref()
+            if agent is not None:
+                payload = self._read(agent, sid, SOURCE_LIVE, base)
+                if payload is not None:
+                    return payload
+        return dict(max(snapshots, key=lambda snapshot: snapshot["captured_at"])) if snapshots else None
+
+    def tracked(self, run: Callable[..., Any], agent: Any, session_id: Any, *args: Any, **kwargs: Any) -> Any:
+        """``run(*args, **kwargs)`` as one tracked turn of ``agent``. Tracking never changes the
+        turn: its result and its error pass through, and a tracking failure is only logged."""
+        sid = None
+        try:
+            sid = self.begin(agent, session_id)
+        except Exception:
+            logger.debug("iris-gateway-bridge: agent tracking failed", exc_info=True)
+        try:
+            return run(*args, **kwargs)
+        finally:
+            if sid is not None:
+                try:
+                    self.finish(agent, sid)
+                except Exception:
+                    logger.debug("iris-gateway-bridge: turn snapshot failed", exc_info=True)
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -360,8 +417,15 @@ async def handle_metrics(adapter: Any, request: Any, registry: MetricsRegistry) 
     if not session_id:
         return _error("Missing session id.", 400, "invalid_session_id")
 
-    payload = await asyncio.to_thread(registry.lookup, session_id)
-    if payload is None:
+    try:
+        session_ids = await registry.access.lineage(adapter, session_id)
+    except Exception:
+        logger.debug("iris-gateway-bridge: session lineage unavailable", exc_info=True)
+        session_ids = (session_id,)
+    payload = await asyncio.to_thread(registry.lookup, session_ids)
+    if payload is not None:
+        payload["session_id"] = session_id
+    else:
         try:
             stored = await registry.access.stored(adapter, session_id)
         except Exception:
@@ -384,8 +448,66 @@ def _session_id_argument(args: tuple, kwargs: dict[str, Any]) -> Any:
     return args[1] if len(args) > 1 else None
 
 
-def install(adapter_cls: Any, registry: Optional[MetricsRegistry] = None) -> bool:
-    """Track agents built by the adapter and add the metrics route, both idempotently."""
+def _track_created_agents(adapter_cls: Any, registry: MetricsRegistry) -> bool:
+    """A gateway that builds an agent per API request: track each one over its ``run_conversation``."""
+    create = adapter_cls.__dict__.get("_create_agent")
+    if not callable(create):
+        return False
+
+    @functools.wraps(create)
+    def _wrapped_create_agent(self: Any, *args: Any, **kwargs: Any) -> Any:
+        agent = create(self, *args, **kwargs)
+        # The class function, not the bound method: a bound method stored on the agent would
+        # reference the agent from itself and delay its collection.
+        func = getattr(type(agent), "run_conversation", None)
+        if callable(func) and not getattr(agent, "_iris_metrics_attached", False):
+            try:
+                ref = weakref.ref(agent)
+                session_id = _session_id_argument(args, kwargs)
+
+                @functools.wraps(func)
+                def run_conversation(*run_args: Any, **run_kwargs: Any) -> Any:
+                    target = ref()
+                    return registry.tracked(func, target, session_id, target, *run_args, **run_kwargs)
+
+                agent.run_conversation = run_conversation
+                agent._iris_metrics_attached = True
+            except Exception:
+                logger.debug("iris-gateway-bridge: agent tracking failed", exc_info=True)
+        return agent
+
+    adapter_cls._create_agent = _wrapped_create_agent
+    return True
+
+
+def _track_runner_turns(turn_runner_cls: Any, registry: MetricsRegistry) -> bool:
+    """A gateway whose turn runner runs every turn: track the agent it hands each turn to."""
+    run = getattr(turn_runner_cls, "__dict__", {}).get("_run_conversation_with_approval")
+    if not callable(run):
+        return False
+    if getattr(run, "_iris_session_metrics_patched", False):
+        return True
+
+    @functools.wraps(run)
+    def _wrapped_run(self: Any, agent: Any, *args: Any, **kwargs: Any) -> Any:
+        session_id = getattr(getattr(self, "_ctx", None), "session_id", None)
+        return registry.tracked(run, agent, session_id, self, agent, *args, **kwargs)
+
+    _wrapped_run._iris_session_metrics_patched = True  # type: ignore[attr-defined]
+    turn_runner_cls._run_conversation_with_approval = _wrapped_run
+    return True
+
+
+def _hermes_turn_runner() -> Any:
+    try:
+        from gateway.run_turn_runner import TurnRunner
+    except ImportError:
+        return None
+    return TurnRunner
+
+
+def install(adapter_cls: Any, registry: Optional[MetricsRegistry] = None, turn_runner_cls: Any = None) -> bool:
+    """Track the agents that run turns and add the metrics route, all idempotently."""
     if adapter_cls is None:
         return False
     table = adapter_cls.__dict__.get("_http_route_table")
@@ -396,21 +518,12 @@ def install(adapter_cls: Any, registry: Optional[MetricsRegistry] = None) -> boo
         return True
     shared = registry if registry is not None else MetricsRegistry()
 
-    create = adapter_cls.__dict__.get("_create_agent")
-    if callable(create):
-        @functools.wraps(create)
-        def _wrapped_create_agent(self: Any, *args: Any, **kwargs: Any) -> Any:
-            agent = create(self, *args, **kwargs)
-            try:
-                shared.attach(agent, _session_id_argument(args, kwargs))
-            except Exception:
-                logger.debug("iris-gateway-bridge: agent tracking failed", exc_info=True)
-            return agent
-
-        adapter_cls._create_agent = _wrapped_create_agent
-    else:
+    runner_cls = turn_runner_cls if turn_runner_cls is not None else _hermes_turn_runner()
+    # Both are wrapped when both exist: which one runs a turn is the gateway's choice at run time.
+    hooked = [_track_runner_turns(runner_cls, shared), _track_created_agents(adapter_cls, shared)]
+    if not any(hooked):
         # The route still answers from the session store.
-        logger.warning("iris-gateway-bridge: _create_agent not found; live session metrics unavailable")
+        logger.warning("iris-gateway-bridge: no turn hook found upstream; context size and live figures unavailable")
 
     @functools.wraps(table)
     def _wrapped_route_table(self: Any, *args: Any, **kwargs: Any) -> list[tuple]:

@@ -40,6 +40,8 @@ pub struct SessionContext {
     pub max: u64,
     /// The prompt size is an estimate, not the provider's own usage report.
     pub estimated: bool,
+    /// The limit is the gateway's default for a model whose window no source declares.
+    pub max_defaulted: bool,
     pub compressions: u64,
 }
 
@@ -122,15 +124,17 @@ fn parse_tokens(raw: Option<&Value>) -> SessionTokenCounts {
     }
 }
 
-/// Context occupancy only when both figures are present and the limit is positive.
+/// Context occupancy only when both figures are present and the limit is positive. `used` is kept as
+/// reported: a prompt counted above the limit means the limit is wrong, which the tooltip says.
 fn parse_context(raw: Option<&Value>) -> Option<SessionContext> {
     let raw = raw?;
     let used = count(raw.get("used"))?;
     let max = count(raw.get("max")).filter(|m| *m > 0)?;
     Some(SessionContext {
-        used: used.min(max),
+        used,
         max,
         estimated: raw.get("estimated").and_then(Value::as_bool).unwrap_or(false),
+        max_defaulted: raw.get("max_defaulted").and_then(Value::as_bool).unwrap_or(false),
         compressions: count(raw.get("compressions")).unwrap_or(0),
     })
 }
@@ -234,7 +238,13 @@ mod tests {
         assert_eq!(metrics.tokens.cache_read, Some(80000));
         assert_eq!(
             metrics.context,
-            Some(SessionContext { used: 84000, max: 200000, estimated: false, compressions: 1 })
+            Some(SessionContext {
+                used: 84000,
+                max: 200000,
+                estimated: false,
+                max_defaulted: false,
+                compressions: 1
+            })
         );
         assert_eq!(metrics.cache.warm_until, Some(1_700_000_300.0));
         assert_eq!(metrics.cache.tier.as_deref(), Some("5m"));
@@ -274,13 +284,13 @@ mod tests {
     }
 
     #[test]
-    fn context_needs_a_positive_limit_and_is_clamped_to_it() {
+    fn context_needs_a_positive_limit_and_keeps_the_reported_size() {
         assert_eq!(parse_metrics(&json!({ "context": { "used": 10, "max": 0 } })).context, None);
         assert_eq!(parse_metrics(&json!({ "context": { "used": 10 } })).context, None);
-        let clamped = parse_metrics(&json!({ "context": { "used": 500, "max": 200 } }))
+        let over = parse_metrics(&json!({ "context": { "used": 500, "max": 200, "max_defaulted": true } }))
             .context
             .expect("context");
-        assert_eq!((clamped.used, clamped.max), (200, 200));
+        assert_eq!((over.used, over.max, over.max_defaulted), (500, 200, true));
     }
 
     #[test]

@@ -41,7 +41,7 @@ The plugin also adds routes under `/api/iris/providers` (and `/p/<profile>/api/i
 
 | Field | Meaning |
 |---|---|
-| `context` | `used` (size of the last prompt), `max` (the model's context length), `estimated`, `compressions`. `null` until a turn has run since the gateway started. |
+| `context` | `used`: the prompt size the provider reported for the session's most recent model request (uncached input, cache reads and cache writes together); not a running total and not clamped to `max`. `max`: the context window Hermes resolved for the model that answered. `estimated`: `used` is Hermes's own estimate because the provider reported no usage. `max_defaulted`: no window is declared for the model and `max` is Hermes's default. `compressions`. `null` until a turn has run since the gateway started, and whenever either figure is unknown. |
 | `cache.warm_until` | When the session's prompt cache goes cold, from Hermes's own prompt-cache clock (epoch seconds). `0` means the next request certainly rewrites the prompt. `null` means unknown: no cache was used, or the route publishes no lifetime. |
 | `cache.tier`, `cache.confidence`, `cache.reason` | The lifetime the clock used and how sure it is. |
 | `tokens` | Input, prompt, output, cache read, cache write, reasoning and total tokens, and the number of model calls. |
@@ -49,7 +49,8 @@ The plugin also adds routes under `/api/iris/providers` (and `/p/<profile>/api/i
 | `now` | The gateway's clock, so a client on another machine can turn `warm_until` into time left. |
 
 - The route requires the gateway's API key, checked by the gateway's own code, and refuses to answer if that check is missing.
-- Reading never changes a session and never calls a model. The plugin wraps the adapter's agent factory to remember, per session, the agent that is running (by weak reference) and one small snapshot when its turn ends. At most 256 snapshots are kept in memory.
+- Reading never changes a session and never calls a model. The plugin wraps the place where the gateway hands an agent a turn (the gateway's turn runner, and the API adapter's agent factory on builds that create an agent per request) to remember, per session, the agent that is running (by weak reference) and one small snapshot when its turn ends. It never keeps an agent alive and reads nothing from an agent between turns. At most 256 snapshots are kept in memory.
+- Turns started from any route or platform of the gateway are covered, and any id a conversation has had across compressions answers with its newest figures.
 - Every figure comes from Hermes's own helpers. If one is missing in your Hermes version, that part of the answer is `null` and the rest keeps working. Nothing is estimated and nothing defaults to zero.
 - The answer contains numbers and short labels only: no prompt text, credential or endpoint address.
 
