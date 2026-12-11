@@ -133,6 +133,38 @@ function parseApproval(runId: string, data: Record<string, unknown>): RunApprova
 }
 
 /**
+ * True when the gateway refused an approval answer because nothing is waiting any more:
+ * the request was already answered (an earlier click, another window) or the run moved on.
+ * The prompt is settled either way, so the client clears its card instead of showing an error.
+ */
+export function isApprovalAlreadySettled(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return /approval_not_pending|approval_not_active/.test(message);
+}
+
+/**
+ * Clears an answered approval from the run once the gateway has accepted the answer, without
+ * waiting for the `approval.responded` stream event (which can arrive late or not at all).
+ * A different approval that arrived meanwhile is left in place.
+ */
+export function clearAnsweredApproval(
+  run: ActiveRunState,
+  answered: RunApprovalRequest,
+): ActiveRunState {
+  const current = run.pendingApproval;
+  if (!current) return run;
+  const same = answered.requestId
+    ? current.requestId === answered.requestId
+    : current === answered;
+  if (!same) return run;
+  return {
+    ...run,
+    pendingApproval: null,
+    status: run.status === 'waiting_for_approval' ? 'running' : run.status,
+  };
+}
+
+/**
  * Builds the exact JSON body for `POST /v1/runs/{run_id}/approval`.
  * Gateways with session authority require the exact 3-key shape
  * `{ request_id, execution_generation, choice }` (rejecting missing or extra keys

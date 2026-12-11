@@ -63,7 +63,9 @@
     applyPolledRunStatus,
     applyRunStreamPayload,
     buildApprovalResponseBody,
+    clearAnsweredApproval,
     createInitialRunState,
+    isApprovalAlreadySettled,
     isRunTerminal,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
@@ -2902,8 +2904,15 @@
           // Fall back to the fields already present on the SSE approval event
         }
       }
-      const body = buildApprovalResponseBody(choice, run.pendingApproval, polled);
-      await approveRun(s.agentId, run.runId, body);
+      const answered = run.pendingApproval;
+      const body = buildApprovalResponseBody(choice, answered, polled);
+      try {
+        await approveRun(s.agentId, run.runId, body);
+      } catch (err) {
+        if (!isApprovalAlreadySettled(err)) throw err;
+      }
+      const latest = activeRuns[key];
+      if (latest) activeRuns = { ...activeRuns, [key]: clearAnsweredApproval(latest, answered) };
       return;
     }
 
@@ -2912,12 +2921,16 @@
     if (ext.executionGeneration === null) {
       throw new Error('Pending approval is missing execution_generation; refresh and try again.');
     }
-    await respondPendingApproval(s.agentId, {
-      sessionId: ext.sessionId,
-      requestId: ext.requestId,
-      executionGeneration: ext.executionGeneration,
-      choice,
-    });
+    try {
+      await respondPendingApproval(s.agentId, {
+        sessionId: ext.sessionId,
+        requestId: ext.requestId,
+        executionGeneration: ext.executionGeneration,
+        choice,
+      });
+    } catch (err) {
+      if (!isApprovalAlreadySettled(err)) throw err;
+    }
     gatewayApprovals = gatewayApprovals.filter(
       (item) => !(item.agentId === ext.agentId && item.sessionId === ext.sessionId && item.requestId === ext.requestId),
     );
