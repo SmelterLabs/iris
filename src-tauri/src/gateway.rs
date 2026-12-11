@@ -137,6 +137,10 @@ pub struct HostHealthStatus {
     pub latency_ms: u64,
     pub has_secret: bool,
     pub error: Option<String>,
+    /// What the gateway itself reports as wrong while it is serving, one sentence each:
+    /// messaging platforms that failed to connect. Shown beside the host, never a restart prompt.
+    #[serde(default)]
+    pub issues: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -326,6 +330,43 @@ struct RawHealth {
     version: Option<String>,
     gateway_state: Option<String>,
     readiness: Option<Value>,
+    platforms: Option<Value>,
+}
+
+/// Platforms the gateway reports as failed, as `name: reason`, at most eight. Names and
+/// reasons come from the gateway, so both are cut to a short single line.
+pub fn platform_issues(platforms: Option<&Value>) -> Vec<String> {
+    fn short(text: &str, limit: usize) -> String {
+        let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one_line.chars().count() <= limit {
+            one_line
+        } else {
+            let cut: String = one_line.chars().take(limit).collect();
+            format!("{}…", cut.trim_end())
+        }
+    }
+    let Some(map) = platforms.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut issues = Vec::new();
+    for (name, entry) in map {
+        let state = entry.get("state").and_then(Value::as_str).unwrap_or("");
+        let failed = matches!(state.trim().to_ascii_lowercase().as_str(), "fatal" | "error" | "failed");
+        if !failed {
+            continue;
+        }
+        let reason = entry
+            .get("error_message")
+            .and_then(Value::as_str)
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| entry.get("error_code").and_then(Value::as_str))
+            .unwrap_or("not connected");
+        issues.push(format!("{}: {}", short(name, 40), short(reason, 140)));
+        if issues.len() == 8 {
+            break;
+        }
+    }
+    issues
 }
 
 #[derive(Debug, Deserialize)]
@@ -688,6 +729,7 @@ impl GatewayClient {
                 latency_ms: 0,
                 has_secret: false,
                 error: Some(format!("unknown host id '{host_id}'")),
+                issues: Vec::new(),
             };
         };
 
@@ -736,6 +778,7 @@ impl GatewayClient {
                                 latency_ms,
                                 has_secret,
                                 error: None,
+                                issues: platform_issues(h.platforms.as_ref()),
                             }
                         }
                         Err(err) => HostHealthStatus {
@@ -750,6 +793,7 @@ impl GatewayClient {
                             latency_ms,
                             has_secret,
                             error: Some(format!("malformed health payload: {err}")),
+                            issues: Vec::new(),
                         },
                     }
                 } else {
@@ -771,6 +815,7 @@ impl GatewayClient {
                         latency_ms,
                         has_secret,
                         error: Some(format!("HTTP {}: {msg}", status_code.as_u16())),
+                        issues: Vec::new(),
                     }
                 }
             }
@@ -786,6 +831,7 @@ impl GatewayClient {
                 latency_ms: started.elapsed().as_millis() as u64,
                 has_secret,
                 error: Some(err.to_string()),
+                issues: Vec::new(),
             },
         }
     }
@@ -3161,5 +3207,45 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_dir);
         handle.abort();
+    }
+}
+
+#[cfg(test)]
+mod platform_issue_tests {
+    use super::platform_issues;
+    use serde_json::json;
+
+    #[test]
+    fn lists_failed_platforms_with_their_reason() {
+        let platforms = json!({
+            "api_server": {"state": "connected"},
+            "sms": {"state": "fatal", "error_code": "sms_missing_phone_number",
+                    "error_message": "phone number\n not set"},
+            "chat": {"state": "FATAL", "error_code": "duplicate_credential", "error_message": ""},
+            "mail": {"state": "retrying"},
+            "odd": "not an object",
+        });
+        let issues = platform_issues(Some(&platforms));
+        assert_eq!(issues.len(), 2);
+        assert!(issues.contains(&"sms: phone number not set".to_string()));
+        assert!(issues.contains(&"chat: duplicate_credential".to_string()));
+    }
+
+    #[test]
+    fn nothing_to_report_without_failed_platforms() {
+        assert!(platform_issues(None).is_empty());
+        assert!(platform_issues(Some(&json!([]))).is_empty());
+        assert!(platform_issues(Some(&json!({"api_server": {"state": "connected"}}))).is_empty());
+    }
+
+    #[test]
+    fn long_reasons_and_long_lists_are_cut() {
+        let mut map = serde_json::Map::new();
+        for i in 0..12 {
+            map.insert(format!("p{i}"), json!({"state": "fatal", "error_message": "x".repeat(400)}));
+        }
+        let issues = platform_issues(Some(&serde_json::Value::Object(map)));
+        assert_eq!(issues.len(), 8);
+        assert!(issues.iter().all(|i| i.chars().count() < 160));
     }
 }

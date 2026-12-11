@@ -143,6 +143,7 @@
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
+  import { onEventStreamReconnected } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
     AUTO_MODEL_BACKOFF_MS,
@@ -480,6 +481,7 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let unlistenRunEvents: UnlistenFn | null = null;
+  let unlistenStreamReconnect: (() => void) | null = null;
   // Sessions with a turn in progress that this window is not streaming (see remoteRunning.ts).
   let remoteRunning = $state<ReadonlySet<string>>(new Set());
   let remoteRunningTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1837,6 +1839,22 @@
     }
   }
 
+  /**
+   * The web event stream came back after a drop. Whatever the runs on screen sent in the
+   * meantime was lost, and a restarted server no longer follows them at all, so each
+   * unfinished run is asked for its state and followed again from the last event seen.
+   * Without this a run stays frozen on screen until the window is reloaded.
+   */
+  function handleEventStreamReconnected() {
+    for (const [key, run] of Object.entries(activeRuns)) {
+      if (isRunTerminal(run.status)) continue;
+      const fresh = { ...run, reconnectAttempts: 0 };
+      activeRuns = { ...activeRuns, [key]: fresh };
+      void recoverStreamDisconnect(key, fresh);
+    }
+    void refreshAll();
+  }
+
   async function recoverStreamDisconnect(key: string, run: ActiveRunState) {
     if (isRunTerminal(run.status)) return;
     try {
@@ -1969,6 +1987,7 @@
     });
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
+      unlistenStreamReconnect = onEventStreamReconnected(handleEventStreamReconnected);
       unlistenDeepLink = await listenDeepLink((target) => {
         void openDeepLinkTarget(target);
       });
@@ -2029,6 +2048,7 @@
     window.removeEventListener('beforeunload', flushLocalSessionState);
     flushLocalSessionState();
     unlistenRunEvents?.();
+    unlistenStreamReconnect?.();
     remoteRunningStopped = true;
     if (remoteRunningTimer) clearTimeout(remoteRunningTimer);
     unlistenDeepLink?.();

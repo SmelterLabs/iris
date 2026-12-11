@@ -77,10 +77,39 @@ function ensureEventSource(): EventSource | null {
   if (sharedEventSource) return sharedEventSource;
   const es = new EventSource('/api/events');
   sharedEventSource = es;
+  // The browser reconnects an event stream by itself, but events sent while it was down are
+  // gone (the server keeps no replay). Tell the app, so it can ask for what it missed.
+  let dropped = false;
+  es.addEventListener('error', () => {
+    dropped = true;
+  });
+  es.addEventListener('open', () => {
+    if (!dropped) return;
+    dropped = false;
+    for (const fn of [...reconnectListeners]) {
+      try {
+        fn();
+      } catch {
+        // One listener failing must not stop the others.
+      }
+    }
+  });
   for (const eventName of eventListeners.keys()) {
     attachEventType(es, eventName);
   }
   return es;
+}
+
+const reconnectListeners = new Set<() => void>();
+
+/**
+ * Called each time the web event stream comes back after a drop (the server restarted, the
+ * network blinked, a tablet woke up). Never called in the desktop app, whose events do not
+ * travel over a connection that can drop.
+ */
+export function onEventStreamReconnected(handler: () => void): () => void {
+  reconnectListeners.add(handler);
+  return () => reconnectListeners.delete(handler);
 }
 
 function attachEventType(es: EventSource, eventName: string): void {
