@@ -205,6 +205,9 @@ pub struct DeployStatus {
     pub plugin_stale: bool,
     pub gateway_needs_restart: bool,
     pub local_gateway_host_id: Option<String>,
+    /// The name the user gave that host, for the banner's wording.
+    #[serde(default)]
+    pub local_gateway_host_name: Option<String>,
     pub local_gateway_online: bool,
     pub local_gateway_status: Option<String>,
     pub building_app: bool,
@@ -547,6 +550,7 @@ impl DeployManager {
             *cache = behind;
         }
 
+        let local_gateway_host_name = local_host.as_ref().map(|h| h.name.clone());
         let local_gateway_online = local_health.as_ref().map(|h| h.online).unwrap_or(true);
         let local_gateway_status = local_health.as_ref().map(|h| {
             h.gateway_state
@@ -587,6 +591,7 @@ impl DeployManager {
             plugin_stale: flags.plugin_stale,
             gateway_needs_restart: flags.gateway_needs_restart,
             local_gateway_host_id: local_host.map(|h| h.id),
+            local_gateway_host_name,
             local_gateway_online,
             local_gateway_status,
             building_app,
@@ -1095,13 +1100,15 @@ pub fn classify_gateway_health(h: &HostHealthStatus) -> GatewayProbe {
     } else if mentions(&["start", "drain", "stopping", "shutting", "booting", "initializ"]) {
         // "start" also matches "restarting": the gateway is already on its way down or up.
         GatewayProbe::Transitional
-    } else if status == "degraded" && state == "running" {
-        // Hermes reports top-level `status: "degraded"` for non-restartable sub-checks (such as
-        // disk space >85% or a secondary messaging platform) even while `gateway_state` is
-        // `running` and `:8642` is serving normally. Restarting the gateway cannot fix those.
-        GatewayProbe::Healthy
-    } else if mentions(&["degraded", "error", "unhealthy", "fail"]) {
+    } else if mentions(&["error", "unhealthy", "fail"]) {
         GatewayProbe::Unhealthy
+    } else if mentions(&["degraded"]) {
+        // "degraded" is what Hermes reports, as `status` and often as `gateway_state` too, while
+        // the API is serving and something beside it is wrong: a messaging platform that failed
+        // to connect, disk space. This answer itself came from the API, sessions and streaming
+        // work, and a restart cannot fix a missing credential. Never a restart prompt; the
+        // host's `issues` say what is wrong.
+        GatewayProbe::Healthy
     } else {
         GatewayProbe::Healthy
     }
@@ -2007,6 +2014,7 @@ mod tests {
             latency_ms: 1,
             has_secret: true,
             error: None,
+            issues: Vec::new(),
         }
     }
 
@@ -2023,7 +2031,12 @@ mod tests {
         assert_eq!(classify(false, "offline", None), GatewayProbe::Offline);
         assert_eq!(classify(false, "error", None), GatewayProbe::Offline);
 
-        assert_eq!(classify(true, "degraded", None), GatewayProbe::Unhealthy);
+        // Degraded means the API serves and something beside it is wrong: not a restart prompt,
+        // whichever field says it.
+        assert_eq!(classify(true, "degraded", None), GatewayProbe::Healthy);
+        assert_eq!(classify(true, "degraded", Some("degraded")), GatewayProbe::Healthy);
+        assert_eq!(classify(true, "ok", Some("degraded")), GatewayProbe::Healthy);
+        assert_eq!(classify(true, "degraded", Some("error")), GatewayProbe::Unhealthy);
         assert_eq!(
             classify(true, "degraded", Some("running")),
             GatewayProbe::Healthy

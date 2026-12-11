@@ -225,6 +225,30 @@ describe('describeDeployBanner', () => {
     expect(model.primaryAction?.label).toBe('Restart Gateway');
   });
 
+  it('names the host and says whose agents are affected', () => {
+    const offline = baseStatus({
+      gatewayNeedsRestart: true,
+      localGatewayOnline: false,
+      localGatewayStatus: 'offline',
+      localGatewayHostName: 'Server One',
+    });
+    const model = describeDeployBanner(offline);
+    expect(model.headline).toBe('Hermes gateway on Server One is offline');
+    expect(model.detail).toContain('Agents on Server One');
+    expect(model.detail).toContain('other hosts are not affected');
+
+    const waiting = describeDeployBanner(
+      baseStatus({ gatewayRestartStage: 'still_starting', localGatewayHostName: 'Server One' }),
+    );
+    expect(waiting.headline).toBe('Gateway on Server One is still starting');
+  });
+
+  it('shows nothing for a gateway the backend does not want restarted', () => {
+    // A degraded but serving gateway arrives with gatewayNeedsRestart false.
+    const degraded = baseStatus({ localGatewayStatus: 'degraded', localGatewayHostName: 'Server One' });
+    expect(describeDeployBanner(degraded).visible).toBe(false);
+  });
+
   it('formats elapsed time', () => {
     expect(formatElapsed(0)).toBe('0s');
     expect(formatElapsed(45)).toBe('45s');

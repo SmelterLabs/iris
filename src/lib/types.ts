@@ -196,6 +196,8 @@ export interface HostHealthStatus {
   latencyMs: number;
   hasSecret: boolean;
   error: string | null;
+  /** What the gateway reports as wrong while it is serving, one sentence each. */
+  issues?: string[];
 }
 
 export interface SessionListQuery {
@@ -880,6 +882,8 @@ export interface DeployStatus {
   pluginStale: boolean;
   gatewayNeedsRestart: boolean;
   localGatewayHostId: string | null;
+  /** The name the user gave that host. Absent from older backends. */
+  localGatewayHostName?: string | null;
   localGatewayOnline: boolean;
   localGatewayStatus: string | null;
   buildingApp: boolean;

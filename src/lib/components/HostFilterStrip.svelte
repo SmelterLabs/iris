@@ -25,6 +25,13 @@
     if (h.status === 'ok') return 'iris-dot-ok';
     return 'iris-dot-warn';
   }
+
+  /** What a serving gateway reports as wrong, for the tooltip of its amber dot. */
+  function hostIssuesText(h: HostHealthStatus): string {
+    const issues = h.issues ?? [];
+    if (!h.online || issues.length === 0) return '';
+    return ` · Serving, with ${issues.length === 1 ? 'one problem' : `${issues.length} problems`} a restart will not fix: ${issues.join('; ')}`;
+  }
 </script>
 
 <button
@@ -49,7 +56,7 @@
         aria-pressed={hostFilter === h.hostId}
         data-overflow-current={hostFilter === h.hostId ? '' : undefined}
         onclick={() => onHostFilterChange(toggleHostFilter(hostFilter, h.hostId))}
-        title="{h.name} ({h.baseUrl}) — {h.status}{h.version ? ` v${h.version}` : ''}{h.error ? ` · ${h.error}` : ''}"
+        title="{h.name} ({h.baseUrl}) — {h.status}{h.version ? ` v${h.version}` : ''}{h.error ? ` · ${h.error}` : ''}{hostIssuesText(h)}"
       >
         <span class="h-1.5 w-1.5 rounded-full {hostDotClass(h)}"></span>
         <span>{h.name}</span>
