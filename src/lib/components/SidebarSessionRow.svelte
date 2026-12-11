@@ -2,7 +2,7 @@
   import { matchesShortcut } from '../shortcuts';
   import { modelDisplayName } from '../modelDisplay';
   import { resolveSessionIndicator } from '../sessionStatus';
-  import { formatRelativeTime, getProjectBadgeInfo } from '../sessions';
+  import { UNASSIGNED_GROUP_KEY, formatRelativeTime, getProjectBadgeInfo } from '../sessions';
   import type { SessionDensity, SessionSummary } from '../types';
   import ModelLabel from './ModelLabel.svelte';
   import SessionStatusSymbol from './SessionStatusSymbol.svelte';
@@ -84,6 +84,13 @@
     session.model ? modelDisplayName(session.model, { provider: session.provider }) : null,
   );
   const projectBadge = $derived(getProjectBadgeInfo(session));
+  // A session without a project carries the name "Unassigned" (or none at all).
+  const hasProject = $derived.by(() => {
+    const key = (session.projectName ?? '').trim().toLowerCase();
+    return key !== '' && key !== UNASSIGNED_GROUP_KEY;
+  });
+  /** The detail line names the project: asked for, and the session has one. */
+  const projectShown = $derived(showProject && hasProject);
   const comfortable = $derived(density === 'comfortable');
 
   const indicator = $derived(resolveSessionIndicator(session));
@@ -135,35 +142,62 @@
   <SessionStatusSymbol symbol={indicator.symbol} label={indicator.label} />
 {/snippet}
 
-{#snippet details()}
-  {#if comfortable}
-    <span class="mt-0.5 flex min-w-0 items-center gap-1 text-scaled-[10px] leading-[1.35] iris-dim">
-      {#if showAgent}
-        <span
-          class="inline-flex min-w-0 max-w-[45%] shrink-0 items-center gap-1"
-          style="color: {session.agentColor};"
-        >
-          <span class="size-1 shrink-0 rounded-full" style="background-color: {session.agentColor};"></span>
-          <span class="truncate">{session.agentName}</span>
-        </span>
+{#snippet agentDetail()}
+  {#if showAgent}
+    <!-- Beside a project the two share the line and shrink together; alone, the agent keeps
+         its name up to a cap. -->
+    <span
+      class="inline-flex min-w-0 items-center gap-1 {projectShown ? 'shrink' : 'max-w-[45%] shrink-0'}"
+      style="color: {session.agentColor};"
+      data-detail="agent"
+    >
+      <span class="size-1 shrink-0 rounded-full" style="background-color: {session.agentColor};"></span>
+      <span class="truncate">{session.agentName}</span>
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet placeDetail()}
+  {#if projectShown || projectBadge.inferred || session.gitBranch}
+    <span
+      class="min-w-0 {projectShown ? 'inline-flex shrink items-center gap-1' : 'flex-1 truncate'}"
+      data-detail="project"
+    >
+      {#if projectShown}
+        <SidebarIcon name="folder" size={10} />
       {/if}
-      <span class="min-w-0 flex-1 truncate">
-        {#if showProject && session.projectName}
+      <span class={projectShown ? 'min-w-0 truncate' : 'contents'}>
+        {#if projectShown}
           <span title={projectBadge.tooltip}>{projectBadge.name}</span>
         {/if}
         {#if projectBadge.inferred}
           <span class="italic" title={projectBadge.tooltip}>
-            {showProject && session.projectName ? '(inferred)' : 'inferred'}
+            {projectShown ? '(inferred)' : 'inferred'}
           </span>
         {/if}
         {#if session.gitBranch}
           <span class="font-mono">
-            {(showProject && session.projectName) || projectBadge.inferred ? '· ' : ''}{session.gitBranch}
+            {projectShown || projectBadge.inferred ? '· ' : ''}{session.gitBranch}
           </span>
         {/if}
       </span>
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet details()}
+  {#if comfortable}
+    <span class="mt-0.5 flex min-w-0 items-center gap-1 text-scaled-[10px] leading-[1.35] iris-dim">
+      <!-- The project leads the line when it is shown; without one the agent starts it. -->
+      {#if projectShown}
+        {@render placeDetail()}
+        {@render agentDetail()}
+      {:else}
+        {@render agentDetail()}
+        {@render placeDetail()}
+      {/if}
       {#if session.model}
-        <span class="flex max-w-[50%] shrink-0">
+        <span class="ml-auto flex max-w-[50%] shrink-0">
           <ModelLabel
             model={session.model}
             provider={session.provider}

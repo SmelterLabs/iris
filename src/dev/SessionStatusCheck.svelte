@@ -74,13 +74,21 @@
     make('Research map providers', beta, 'research', 3600),
     make('Set up lint rules', alpha, 'demo-app', 10_800),
     make('Weekly metrics rollup', gamma, 'reports', 86_400),
+    // No project, and names too long for the pane: the detail line must still show every part.
+    make('Tidy the scratch notes', beta, 'Unassigned', 7200, { cwd: null }),
+    make('Compare vendor quotes', gamma, 'quarterly-vendor-comparison-workspace', 9000, {
+      agentName: 'agent-gamma-long-running-research',
+      gitBranch: 'feat/quotes',
+    }),
     make('Old migration notes', gamma, 'docs', 400_000, { archived: true, status: 'archived' }),
   ];
 
   const DENSITIES: SessionDensity[] = ['comfortable', 'compact'];
-  const GROUPINGS: GroupByDial[] = ['status', 'none', 'agent'];
+  const GROUPINGS: GroupByDial[] = ['status', 'none', 'agent', 'project'];
 
-  let groupBy = $state<GroupByDial>('status');
+  // `?group=project` opens the sheet in that grouping.
+  const asked = new URLSearchParams(location.search).get('group') as GroupByDial | null;
+  let groupBy = $state<GroupByDial>(asked && GROUPINGS.includes(asked) ? asked : 'status');
   // The thinking session starts out selected, to show the sweep on a selected row.
   let selectedKey = $state<string | null>(`${SESSIONS[4].agentId}:${SESSIONS[4].id}`);
   const noop = async () => {};
