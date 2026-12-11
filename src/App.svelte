@@ -15,8 +15,7 @@
   import type { RailAttachment } from './lib/rightRailTabs';
   import { scratchpadProject } from './lib/changes';
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
-  import { showSandbox } from './lib/components/SandboxBrowserTab.svelte';
-  import { sandboxForTool, type SandboxConfig } from './lib/sandboxes';
+  import { sandboxForTool, showSandbox, type SandboxConfig } from './lib/sandboxes';
   import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
   import RightRailIcon from './lib/components/RightRailIcon.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';

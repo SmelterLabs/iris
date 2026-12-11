@@ -345,6 +345,31 @@ export function sandboxForTool(
   return null;
 }
 
+let requestedSandboxId: string | null = null;
+let showRequested: ((id: string) => void) | null = null;
+
+/**
+ * Ask the Sandbox tab to show this sandbox, connected. A tab that is on screen switches at
+ * once; otherwise the request waits for the next time the tab opens.
+ */
+export function showSandbox(id: string): void {
+  if (showRequested) showRequested(id);
+  else requestedSandboxId = id;
+}
+
+/**
+ * Called by the Sandbox tab when it mounts. `handler` gets a request that was waiting, then
+ * every later one, until the returned function is called.
+ */
+export function onShowSandbox(handler: (id: string) => void): () => void {
+  showRequested = handler;
+  if (requestedSandboxId) handler(requestedSandboxId);
+  requestedSandboxId = null;
+  return () => {
+    if (showRequested === handler) showRequested = null;
+  };
+}
+
 // --- Sandbox tab ----------------------------------------------------------------------------
 
 /** The sandbox the tab shows: the selected one if it still exists, else the first. */

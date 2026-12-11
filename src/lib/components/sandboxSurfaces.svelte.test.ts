@@ -8,13 +8,15 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RightRailTabProps } from '../rightRailTabs';
-import type { SandboxConfig, SandboxInput, SandboxProbeResult } from '../sandboxes';
+import {
+  showSandbox,
+  type SandboxConfig,
+  type SandboxInput,
+  type SandboxProbeResult,
+} from '../sandboxes';
 import SandboxesSection from '../settings/SandboxesSection.svelte';
 import ConfirmDialogHost from './ConfirmDialogHost.svelte';
-import SandboxBrowserTab, {
-  _resetSandboxTabMemoryForTest,
-  showSandbox,
-} from './SandboxBrowserTab.svelte';
+import SandboxBrowserTab, { _resetSandboxTabMemoryForTest } from './SandboxBrowserTab.svelte';
 
 const ipc = vi.hoisted(() => ({
   listSandboxes: vi.fn(),
