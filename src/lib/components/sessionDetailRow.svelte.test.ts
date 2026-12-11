@@ -93,12 +93,22 @@ describe('session row detail line', () => {
     expect(folder?.closest('[data-detail="agent"]')).toBeNull();
   });
 
-  it('shows no folder for a session without a project, and starts with the agent', () => {
-    const { agent, line, folder } = render({ projectName: '', cwd: null, gitBranch: null });
+  // A session without a project is named "Unassigned" by the app; an empty name means the same.
+  for (const projectName of ['Unassigned', 'unassigned', '  ', '']) {
+    it(`shows no folder for a session without a project (${JSON.stringify(projectName)})`, () => {
+      const { agent, line, folder } = render({ projectName, cwd: null, gitBranch: null });
+      expect(folder).toBeNull();
+      expect(document.querySelector('[data-detail="project"]')).toBeNull();
+      expect(line?.firstElementChild).toBe(agent);
+      expect(line?.textContent).not.toContain('nassigned');
+    });
+  }
+
+  it('keeps the branch after the agent for a session without a project', () => {
+    const { project, agent, line, folder } = render({ projectName: 'Unassigned', cwd: null });
     expect(folder).toBeNull();
-    expect(document.querySelector('[data-detail="project"]')).toBeNull();
     expect(line?.firstElementChild).toBe(agent);
-    expect(line?.textContent).not.toContain('Unassigned');
+    expect(project?.textContent?.trim()).toBe('main');
   });
 
   it('shows no folder or project name under a project group header', () => {

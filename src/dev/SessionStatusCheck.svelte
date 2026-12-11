@@ -75,7 +75,7 @@
     make('Set up lint rules', alpha, 'demo-app', 10_800),
     make('Weekly metrics rollup', gamma, 'reports', 86_400),
     // No project, and names too long for the pane: the detail line must still show every part.
-    make('Tidy the scratch notes', beta, '', 7200, { cwd: null }),
+    make('Tidy the scratch notes', beta, 'Unassigned', 7200, { cwd: null }),
     make('Compare vendor quotes', gamma, 'quarterly-vendor-comparison-workspace', 9000, {
       agentName: 'agent-gamma-long-running-research',
       gitBranch: 'feat/quotes',

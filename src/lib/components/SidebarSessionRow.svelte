@@ -2,7 +2,7 @@
   import { matchesShortcut } from '../shortcuts';
   import { modelDisplayName } from '../modelDisplay';
   import { resolveSessionIndicator } from '../sessionStatus';
-  import { formatRelativeTime, getProjectBadgeInfo } from '../sessions';
+  import { UNASSIGNED_GROUP_KEY, formatRelativeTime, getProjectBadgeInfo } from '../sessions';
   import type { SessionDensity, SessionSummary } from '../types';
   import ModelLabel from './ModelLabel.svelte';
   import SessionStatusSymbol from './SessionStatusSymbol.svelte';
@@ -84,8 +84,13 @@
     session.model ? modelDisplayName(session.model, { provider: session.provider }) : null,
   );
   const projectBadge = $derived(getProjectBadgeInfo(session));
+  // A session without a project carries the name "Unassigned" (or none at all).
+  const hasProject = $derived.by(() => {
+    const key = (session.projectName ?? '').trim().toLowerCase();
+    return key !== '' && key !== UNASSIGNED_GROUP_KEY;
+  });
   /** The detail line names the project: asked for, and the session has one. */
-  const projectShown = $derived(showProject && Boolean(session.projectName));
+  const projectShown = $derived(showProject && hasProject);
   const comfortable = $derived(density === 'comfortable');
 
   const indicator = $derived(resolveSessionIndicator(session));
