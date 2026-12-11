@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  HEARTBEAT_EVENT,
+  HIDDEN_RECONNECT_MS,
+  STREAM_STALE_MS,
+  _resetWebEventSourceForTest,
+  listenEvent,
+  onEventStreamReconnected,
+} from './transport';
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  closed = false;
+  listeners = new Map<string, Array<(ev: Event) => void>>();
+
+  constructor(public url: string) {
+    FakeEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, fn: (ev: Event) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
+  }
+
+  emit(type: string, data: unknown = null) {
+    const ev = { data: JSON.stringify(data) } as unknown as Event;
+    for (const fn of this.listeners.get(type) ?? []) fn(ev);
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
+function setVisibility(state: 'hidden' | 'visible') {
+  Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+const latest = () => FakeEventSource.instances[FakeEventSource.instances.length - 1];
+
+describe('the web event stream on a device that freezes pages', () => {
+  const originalEventSource = globalThis.EventSource;
+  let reconnects = 0;
+  let received: unknown[] = [];
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    reconnects = 0;
+    received = [];
+    setVisibility('visible');
+    onEventStreamReconnected(() => {
+      reconnects += 1;
+    });
+    await listenEvent('iris://run-event', (ev) => received.push(ev.payload));
+    latest().emit('open');
+  });
+
+  afterEach(() => {
+    _resetWebEventSourceForTest();
+    FakeEventSource.instances = [];
+    globalThis.EventSource = originalEventSource;
+    setVisibility('visible');
+    vi.useRealTimers();
+  });
+
+  it('replaces the stream after the page was in the background, and says so once it is open', () => {
+    const first = latest();
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_RECONNECT_MS + 1000);
+    // The old stream raises nothing: it just never delivers again.
+    setVisibility('visible');
+
+    expect(first.closed).toBe(true);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(reconnects).toBe(0);
+    latest().emit('open');
+    expect(reconnects).toBe(1);
+
+    // Listeners moved to the new stream.
+    latest().emit('iris://run-event', { runId: 'r1' });
+    expect(received).toEqual([{ runId: 'r1' }]);
+  });
+
+  it('keeps the stream through a glance away', () => {
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + 1000);
+    setVisibility('visible');
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(reconnects).toBe(0);
+  });
+
+  it('replaces a stream that went silent while the page stayed on screen', () => {
+    // Heartbeats keep it alive.
+    for (let i = 0; i < 6; i += 1) {
+      vi.advanceTimersByTime(10_000);
+      latest().emit(HEARTBEAT_EVENT, {});
+    }
+    expect(FakeEventSource.instances).toHaveLength(1);
+
+    vi.advanceTimersByTime(STREAM_STALE_MS + 10_000);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    latest().emit('open');
+    expect(reconnects).toBe(1);
+  });
+
+  it('does not act for a hidden page', () => {
+    setVisibility('hidden');
+    vi.advanceTimersByTime(STREAM_STALE_MS * 3);
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it('replaces the stream when the network comes back', () => {
+    window.dispatchEvent(new Event('online'));
+    expect(FakeEventSource.instances).toHaveLength(2);
+    latest().emit('open');
+    expect(reconnects).toBe(1);
+  });
+
+  it('replaces the stream when a frozen page is resumed with a stale stream', () => {
+    vi.setSystemTime(Date.now() + STREAM_STALE_MS + 1000);
+    document.dispatchEvent(new Event('resume'));
+    expect(FakeEventSource.instances).toHaveLength(2);
+  });
+
+  it('stops watching once nothing listens', async () => {
+    _resetWebEventSourceForTest();
+    FakeEventSource.instances = [];
+    vi.advanceTimersByTime(STREAM_STALE_MS * 3);
+    window.dispatchEvent(new Event('online'));
+    expect(FakeEventSource.instances).toHaveLength(0);
+  });
+});
