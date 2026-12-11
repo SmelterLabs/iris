@@ -87,6 +87,7 @@ Iris/
 │       ├── local_state.rs          # session-state.json: unsent new sessions and cleanup bookkeeping
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
 │       ├── sandboxes.rs            # Browser sandboxes: address rules, list edits, connection test, sandbox windows
+│       ├── browser.rs              # Browser tab: the page's child webview, its data folder, and the API other modules use (desktop app only)
 │       ├── switcher.rs             # Optional local account-switcher bridge
 │       ├── switcher_settings.rs    # Account-switcher configuration: validation and save
 │       ├── workspace_files.rs      # Artifacts tab file previews; Files tab folder listing and git status; Changes tab git status, diffs and project notes
@@ -751,7 +752,7 @@ Hermes already has an ordered, unbounded fallback chain per profile (`fallback_p
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
 - **Appearance** holds chat width, the two text sizes (§8e), activity detail and message timestamps (`showMessageTimestamps`, §8c), session list density, menu transparency (`menuTransparency`, §8g) and the status bar switch (`statusBarVisible`, §8b).
-- **Sections today:** Appearance, Sidebar, Hosts & gateways and Agents & projects (§4), Agents (§6c), Sandboxes (§8i), New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
+- **Sections today:** Appearance, Sidebar, Hosts & gateways and Agents & projects (§4), Agents (§6c), Sandboxes (§8i), Browser (§8m), New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
 
@@ -1211,16 +1212,16 @@ A modal dialog is an `iris-float` panel inside an `iris-modal-backdrop`. The bac
 
 ## 8h. Right Rail (`src/lib/rightRail.ts`, `rightRailTabs.ts`, `RightRailFrame.svelte`)
 
-The right rail is a resizable pane on the right of the main pane with a tab strip on top: **Artifacts**, **Files**, **Terminal**, **Sandbox** and **Changes** (ids `artifacts`, `files`, `terminal`, `browser`, `changes`). Every tab has a body: **Artifacts** (§8j), **Files** (§8l), **Terminal** (see **Terminal tab** below), **Sandbox** (§8i) and **Changes** (§8k). A tab id without a registered body shows an empty state.
+The right rail is a resizable pane on the right of the main pane with a tab strip on top: **Artifacts**, **Files**, **Terminal**, **Browser**, **Sandbox** and **Changes** (ids `artifacts`, `files`, `terminal`, `web`, `browser`, `changes`; the Sandbox tab came first and keeps the id `browser`, so the built-in browser is `web`). Every tab has a body: **Artifacts** (§8j), **Files** (§8l), **Terminal** (see **Terminal tab** below), **Browser** (§8m), **Sandbox** (§8i) and **Changes** (§8k). A tab id without a registered body shows an empty state.
 
 **Rule: while the rail is closed it costs nothing.** `RightRailFrame` renders nothing and imports nothing while `open` is false, and a tab body is imported only the first time its tab is on screen. A tab body must not be imported statically from anywhere.
 
 - **Placement:** `App.svelte` mounts `RightRailFrame` as a flex sibling of `<main>` inside the workspace row, above the status bar and inside the wrapper that goes inert while Settings is open. The frame is `shrink-0` with a pixel width; the main pane keeps `min-w-0 flex-1`, so the chat area re-measures its column from its own box (§8, chat width) with no chat code involved.
 - **State:** `App.svelte` owns `rightRailOpen`, `rightRailWidth` and `rightRailTab`, writes them with the rest of `ui` (`currentUi()`), and changes them only through `setRightRailOpen(open, tab?)` and `handleRightRailWidthChange`. Code that needs a tab on screen (a link in the chat, a row of another tab) calls `setRightRailOpen(true, '<tab id>')`; for the Artifacts tab that call is made for you by `openInArtifacts` (§8j).
 - **Logic (`rightRail.ts`, plain TypeScript, tests in `rightRail.test.ts`):** the tab list, the limits (default 420, 320–900), `clampRightRailWidth(width, viewportWidth, reservedWidth)`, the presets and the parsers of the saved values. The width shown is the saved width clamped to the window: the rail leaves the sidebar's width (`reservedWidth`) and `MAIN_PANE_MIN_WIDTH` free, never goes below its own minimum, and the saved value is not rewritten by a small window.
-- **Frame (`RightRailFrame.svelte`, tests in `rightRailFrame.svelte.test.ts`):** the pane (`iris-right-rail`, the sidebar's material with the hairline on the left), a 7px handle on the left edge (`iris-resize-handle-left`: pointer capture, at most one width change per animation frame, one save on release, double-click and `Enter` reset, arrow keys, `Home`, `End`; `←` widens because the handle is on the left), the tab strip (`role="tablist"`, arrow keys, `Home`, `End`), the width preset button and the close button. Below `RIGHT_RAIL_LABELS_MIN_WIDTH` (the default width, 420px) the strip shows icons only, each with its name as tooltip and `aria-label`. A tab never shrinks or truncates; the threshold is what keeps the labels inside the strip, so widen it if a label is added or renamed.
+- **Frame (`RightRailFrame.svelte`, tests in `rightRailFrame.svelte.test.ts`):** the pane (`iris-right-rail`, the sidebar's material with the hairline on the left), a 7px handle on the left edge (`iris-resize-handle-left`: pointer capture, at most one width change per animation frame, one save on release, double-click and `Enter` reset, arrow keys, `Home`, `End`; `←` widens because the handle is on the left), the tab strip (`role="tablist"`, arrow keys, `Home`, `End`), the width preset button and the close button. Below `RIGHT_RAIL_LABELS_MIN_WIDTH` (496px: the six labels need 482px beside the rail's own buttons) the strip shows icons only, each with its name as tooltip and `aria-label`; that includes the default width. A tab never shrinks or truncates; the threshold is what keeps the labels inside the strip, so widen it if a label is added or renamed.
 - **Width presets:** one button switches between **Normal** (the default width) and **Wide** (half the window, clamped like any other width). `nextRightRailPreset` offers Wide unless the rail is already as wide as Wide gets in this window. A preset is a width like any other and is saved as `rightRailWidth`.
-- **Adding a tab body (`rightRailTabs.ts`):** add one entry to `RIGHT_RAIL_TAB_BODIES`, for example `files: () => import('./components/FileExplorerTab.svelte')`. The component receives `RightRailTabProps`: `active` (whether its tab is on screen), `context` (`RightRailContext`: the session open in the chat, whether its host is this computer, `project` (the id and name of the session's project, for what Iris keeps per project), `insertIntoComposer`, `projectRoot` and `attachToChat` (§8l), and `openSettings(sectionId)`, which opens the Settings view on a section; extend the interface and the `context` passed in `App.svelte` when a tab needs more) and `rail` (`{ wide, toggleWide }`, the frame's own width preset for a tab that offers it beside its other controls; `null` while the rail covers the window). The frame's markup does not change.
+- **Adding a tab body (`rightRailTabs.ts`):** add one entry to `RIGHT_RAIL_TAB_BODIES`, for example `files: () => import('./components/FileExplorerTab.svelte')`. The component receives `RightRailTabProps`: `active` (whether its tab is on screen), `context` (`RightRailContext`: the session open in the chat, whether its host is this computer, `project` (the id and name of the session's project, for what Iris keeps per project), `insertIntoComposer`, `projectRoot` and `attachToChat` (§8l), and `openSettings(sectionId)`, which opens the Settings view on a section; extend the interface and the `context` passed in `App.svelte` when a tab needs more) `rail` (`{ wide, toggleWide }`, the frame's own width preset for a tab that offers it beside its other controls; `null` while the rail covers the window) and `resizing` (true from the press on the resize handle until its release, for a body that shows something the interface cannot draw over, §8m). The frame's markup does not change.
 - **Body lifecycle:** a body is mounted when its tab is first shown and stays mounted, hidden, while another tab is shown, so a terminal or a browser frame survives a tab switch; it should stop background work while `active` is false. Closing the rail unmounts every body, and reopening mounts only the tab on screen. A failed import shows **This tab could not be loaded** with **Try again**.
 - **Shortcut:** `app.toggleRightRail`, `Ctrl+Shift+R`, always cancelled so the webview does not reload. `app.refresh` (`Ctrl+R`) requires Shift to be up, so one key press never does both.
 - **Narrow windows:** below `RIGHT_RAIL_OVERLAY_BELOW` (768px, where the sidebar becomes a drawer) the rail does not dock: it covers the workspace row (`iris-float absolute inset-0`, under the Settings view), has no handle and no preset button, and its labels follow the window width. The saved width is untouched and applies again when the window grows.
@@ -1280,7 +1281,7 @@ Plain functions over `IrisConfig`, unit-tested without a running app, with thin 
   3. Otherwise `X-Frame-Options`: `DENY` anywhere gives `window`; `SAMEORIGIN` gives `window` unless the origins are equal. `ALLOW-FROM` and unknown values are ignored, as current browsers ignore them.
   4. Otherwise `embedded`.
   `Content-Security-Policy-Report-Only` restricts nothing and is not read.
-- **Sandbox window (`sandboxes_open_window { sandboxId }`, desktop only):** an `async` command (creating a window from a synchronous command deadlocks on Windows) that reads the address from the config, never from the webview, and opens a `WebviewWindow` with the label `sandbox-<id>`, or focuses the one that is open. The window gets no access to Iris commands: `capabilities/default.json` grants the app's permissions to the `main` window only, and remote pages are not listed in any capability. Keep it that way.
+- **Sandbox window (`sandboxes_open_window { sandboxId }`, desktop only):** an `async` command (creating a window from a synchronous command deadlocks on Windows) that reads the address from the config, never from the webview, and opens a `WebviewWindow` with the label `sandbox-<id>`, or focuses the one that is open. The window gets no access to Iris commands: `capabilities/default.json` grants the app's permissions to the `main` webview only, remote pages are not listed in any capability, and the command handler refuses every webview but `main` (`main_webview_only`, §8m). Keep it that way.
 - **System browser (`sandboxes_open_external { sandboxId }`):** also reads the address from the config and hands it to the system URL handler as a single argument. It exists because `open_external_url` accepts `https://` only, and a local sandbox is usually `http://localhost`.
 - **Web server:** `web_server.rs` dispatches the list, edit and test commands. The two open commands are desktop only; in a browser the frontend opens a browser window instead (`sandboxesIpc.ts`).
 
@@ -1469,6 +1470,102 @@ The Files tab of the right rail is the file tree of the folder the session on sc
 
 ---
 
+## 8m. Browser Tab (`src-tauri/src/browser.rs`, `src/lib/browserPane.ts`, `browserPaneIpc.ts`, `BrowserTab.svelte`)
+
+The Browser tab of the right rail (tab id `web`) shows one web page in a real browser engine inside the Iris window, with sign-ins that persist. It is separate from the Sandbox tab (§8i, tab id `browser`), which frames a browser the user runs elsewhere. Windows only for now; the desktop app on macOS and Linux and the web app say so in the tab and in Settings instead of showing an empty pane.
+
+**Rules a change must keep:**
+
+- **The page gets no Iris commands.** Three layers, each sufficient for a remote page: the pane's webview (label `web-pane`) is listed in no capability, and `capabilities/default.json` grants only to the webview `main` (`"webviews": ["main"]`, not `"windows"`, because the pane is a second webview of the same window); `main_webview_only` in `lib.rs` wraps the command handler and rejects a call from any webview whose label is not `main` before a command runs (Tauri itself lets an app command through from a page it counts as local without consulting capabilities); and the pane refuses to navigate to the address the Iris interface is served from (`AppOrigins`: `tauri.localhost`, the `tauri:`/`ipc:`/`asset:` schemes and, in a development build, the dev server), so it can never become such a local page. Tauri injects its IPC bridge object into every webview, so `window.__TAURI_INTERNALS__` exists in the page; every call through it is refused.
+- **Its own data folder, never the Iris window's.** The engine's profile is `<browser root>/profile`. The browser root is `browser/` in the machine-local Iris data directory (`%LOCALAPPDATA%\iris\Iris\data\browser` on Windows), or `browser/` beside the config file when `IRIS_CONFIG_PATH` is set, so a test window keeps its own sign-ins. `WEBVIEW2_USER_DATA_FOLDER`, which would put every webview of the process into one folder, is lifted while the pane's engine is created.
+- **Nothing the interface draws is ever under the page.** The page is a native window above the Iris interface; CSS cannot put anything over it. It is therefore taken off screen whenever something has to appear there (see **Hiding** below). A new floating surface must carry `iris-float`, a modal `iris-modal-backdrop`, as every existing one does (§8g).
+- **Closed rail, no engine.** The webview exists only while the tab's body is mounted. Closing the rail closes it and waits for the engine's processes to exit.
+- **Extension support is off** unless a caller asks for it through `restart` (below): no extension process, no service worker target.
+- **Only `http://` and `https://` pages**, and never a silent download.
+
+### Architecture
+
+- **Child webview, not a second window.** The page is created with `Window::add_child` on the main window, which Tauri offers behind its `unstable` cargo feature (enabled by the `desktop` feature only, together with `webview2-com` and `windows-core`, the versions Tauri's runtime already builds with). A child webview is clipped to, moves with and is destroyed with the main window; an owned top-level window aligned to the rail would have to be re-positioned on every move and z-ordered by hand. With `unstable`, Tauri creates the main webview as a child that fills the window and resizes with it; nothing else changes for it.
+- **Engine access.** What Tauri's `Webview` does not offer (history state, document title, focus events, the password prompt, clearing data, extensions, the engine's exit) is done through WebView2's COM interfaces inside `Webview::with_webview` on the main thread, in `mod engine` (`#[cfg(windows)]`; a stub on other systems). Completion callbacks are bridged to `async` code with one-shot channels and a time limit.
+- **State.** `BrowserPane` (Tauri managed state) holds the webview handle, whether the tab is mounted (`attached`), the engine options, the last bounds and visibility, the address to open next and the last `PaneSnapshot`. A `tokio` mutex (`lifecycle`) serialises create, destroy, restart and the temporary engine below; a plain mutex guards the fields.
+- **Events to the interface.** `iris://browser-state` carries a `PaneSnapshot` (`open`, `url`, `title`, `loading`, `canGoBack`, `canGoForward`) whenever the engine reports a navigation, title or history change. `iris://browser-notice` carries a `PaneNotice` (`kind`: `download_blocked`, `scheme_blocked` or `own_address_blocked`, and the `url`).
+- **Not in `iris-web`.** The module is compiled with the `desktop` feature only and its commands are not in the web server's command table. `browserUnavailable` (`browserPane.ts`) gives the message for the web app without asking the backend, and for a desktop build on another system from `browser_support`'s `reason`.
+
+### Lifecycle
+
+1. The tab body is imported and mounted the first time the tab is shown (§8h). It asks `browser_support`, and when the placeholder has a size calls `browser_open(bounds, false)`: the webview is created hidden, on the address it was last on in this run of Iris or `about:blank`.
+2. The body's placement effect calls `browser_place(bounds | null, visible)` whenever the placeholder's rectangle or the hide reason changes, and never repeats an unchanged placement.
+3. Switching to another tab keeps the body mounted (§8h) and hides the page; the engine keeps running, so the page is where it was.
+4. Closing the rail unmounts the body, which calls `browser_close`: the webview is closed and `engine::destroy` waits (up to 5 seconds) for the engine's `BrowserProcessExited` event, so the profile folder is free before anything creates the next engine. Quitting Iris destroys the child webview with its window.
+5. The address is remembered while Iris runs, so reopening the rail returns to the same page. It is not saved across restarts.
+
+### Hiding (`paneHideReason` in `browserPane.ts`)
+
+`BrowserTab.svelte` measures a placeholder element (`getBoundingClientRect`, on a `ResizeObserver`, window resizes and a change of the device pixel ratio) and reports it as whole CSS pixels, edges rounded inwards (`paneBounds`); Rust places the webview with logical coordinates, so the scale factor is applied by Tauri. The placeholder keeps 4px clear of the rail's left edge, where the resize handle is. The page is on screen only when none of these holds:
+
+| Reason | When |
+|---|---|
+| `tab` | Another tab of the rail is showing (`active` is false). |
+| `window` | The document is hidden (minimised window). |
+| `inert` | An ancestor of the placeholder is `inert`: Settings is open. |
+| `resizing` | The rail's handle is held (`resizing` prop of the frame, from the press on, before any movement). |
+| `cover` | The tab shows its start screen or a message where the page would be. |
+| `size` | The placeholder is smaller than 40px in either direction, or not measured yet. |
+| `overlay` | An element with `iris-float`, `iris-modal-backdrop` or `iris-drag-overlay` that the placeholder is not inside of overlaps the placeholder or comes within 8px of it (shadows). |
+
+Floating surfaces are added to and removed from the document, never hidden with CSS, so a `MutationObserver` on `document.body` finds them; while at least one exists its rectangle is read once per animation frame, because a menu can move or grow after it opened. With none there is no frame loop, and all observers run only while the tab is on screen. A surface that does not reach the rail leaves the page visible. Hiding takes one IPC round trip (a few milliseconds); the interface never waits for it. When the hidden page had the keyboard focus, `place` gives it back to the main webview, so a menu that opened over it receives keys.
+
+### Navigation, new windows, downloads
+
+- **Address field:** `normalizeAddress` (`browserPane.ts`) turns the text into an address: `http(s)://` as typed, a site name gets `https://` (`http://` for `localhost` and private network addresses), any other scheme is refused with a sentence, anything else is a web search. `parse_address` in Rust is the gate behind it: `http`/`https` only, and never an address of Iris itself.
+- **Every navigation** passes `destination_for`: `http`, `https`, `about:blank` and (only with extension support on) extension pages stay in the pane; Iris's own addresses and other schemes are refused with a notice.
+- **New windows** (`window.open`, `target="_blank"`) are denied and their address is opened in the pane instead, under the same rules. The page never gets a second window.
+- **Downloads are cancelled** in the engine's download-starting event and reported as a `download_blocked` notice with **Open in system browser**. The Browser tab has no downloads list, and the embedded engine runs without the reputation check a full browser applies to downloads (a default of the webview library), so the file is left to the system browser, which has both.
+- **The engine's "save password" prompt is off** (`IsPasswordAutosaveEnabled`).
+- **Open in system browser** (`browser_open_external`) takes the page on screen, or the address of a notice; only `http`/`https` reach the system.
+
+### API for other modules (`browser.rs`)
+
+These are the functions the planned extensions and sign-in import modules call; they need nothing else from the file. All take the `AppHandle`.
+
+| Function | What it does |
+|---|---|
+| `browser_root(app) -> PathBuf` | The folder for everything Iris keeps for the Browser tab. A module stores its own files in a folder of its own here, beside `profile/`. |
+| `data_dir(app) -> PathBuf` | The engine's profile folder (`<browser root>/profile`). |
+| `engine_options(app) -> EngineOptions` | `{ extensions_enabled, extension_dirs }` the engine is, or will next be, started with. Default: off, no folders. |
+| `set_engine_options(app, options)` | Stores the options for the next engine start without touching a running page. For startup. |
+| `restart(app, options).await` | Closes the webview, waits for its engine to exit, and creates it again with `options` on the page it was showing. With no page open it only stores the options. With `extensions_enabled`, each folder in `extension_dirs` (an unpacked extension) is added to the profile, extensions the profile remembers that are not in the list are removed, and the first page loads after that. An `Err` after the page was recreated names the folders that did not load. |
+| `navigate(app, url) -> bool` | Sends the page to `url` (any address the engine can show; the caller is trusted). `false` when the tab is not mounted: the address is then where the page starts next time. |
+| `set_cookies(app, cookies).await -> usize` | Writes cookies into the page's cookie store through the engine's cookie API. |
+| `cookies(app).await` | Reads every cookie of the store. |
+| `clear_browsing_data(app).await` | Deletes cookies, site storage and cache of the profile and reloads a page that is on screen. Other folders in the browser root are not touched. |
+
+`set_cookies`, `cookies` and `clear_browsing_data` work whether or not the tab is mounted: without a page, `with_engine` starts a hidden webview on `about:blank`, runs the task and destroys it again.
+
+**Mount points in the interface**, each marked with a `MOUNT POINT` comment: in the toolbar of `BrowserTab.svelte`, between the address field and **Open in system browser**, for an extensions menu button; in `src/lib/settings/BrowserSection.svelte`, between the description card and **Clear browsing data** for an import entry, and below **Clear browsing data** for an extensions sub-section.
+
+### Commands
+
+`browser_support`, `browser_open { bounds, visible }`, `browser_close`, `browser_place { bounds, visible }`, `browser_navigate { url }`, `browser_back`, `browser_forward`, `browser_stop`, `browser_reload`, `browser_open_external { url? }`, `browser_clear_data`. Wrappers are in `browserPaneIpc.ts`; nothing else calls them.
+
+### Tests and checking by hand
+
+- `src/lib/browserPane.test.ts`: bounds rounding, every hide reason and their order, overlay detection, the address rules, the unavailable messages, the notice sentences.
+- `src/lib/components/browserTab.svelte.test.ts` (backend replaced by a stand-in): the unavailable states, creation off screen, placement, hiding for another tab, a resize, a menu, a dialog, a drop target and `inert`, the toolbar, notices, destruction on unmount.
+- `src/lib/settings/browserSection.svelte.test.ts`: the data folder, the confirmation before clearing, the result line, the unavailable states.
+- `src-tauri/src/browser.rs`: address and destination rules, Iris's own addresses, bounds, the data folder, the snapshot's field names, and that no capability file names the pane.
+- **By hand (Windows):** start a test window as described in §9 with `--remote-debugging-port=0`; the pane's engine writes its port to `browser/profile/EBWebView/DevToolsActivePort`. Its target list must show one `page` target and nothing else, and `msedgewebview2.exe` processes with the pane's `--user-data-dir` must be gone a moment after the rail closes. In the page, `window.__TAURI_INTERNALS__.invoke('load_config')` must reject.
+
+### Known limits
+
+- Windows only. On macOS and Linux the tab and the Settings section say so.
+- One page: no tabs, bookmarks, history list, find in page, zoom control or downloads.
+- While the page has the keyboard focus, keys go to the page, so Iris shortcuts do not fire until the interface is clicked.
+- The page disappears while a menu, a dialog or Settings is over the rail and while the rail is resized, and comes back unchanged. The tab shows a short note in its place.
+- Hiding follows the interface by one IPC round trip, so a menu's first frame can be drawn before the page is gone.
+
+---
+
 ## 9. Build, Test, and Verification
 
 - **Toolchain verified:** `rustc 1.96+`, `node 24+`, `pnpm 11+`, Python 3.11+ (for plugin tests).
@@ -1478,7 +1575,7 @@ The Files tab of the right rail is the file tree of the folder the session on sc
 - `cargo test --manifest-path src-tauri/Cargo.toml` — Rust config, IPC, and gateway client tests, including the session model choice (§5b), the rail's terminal, whose tests start real shells (§8h), the path-safety rules and read limits of file previews (§8j), and folder listing, its path safety and git status parsing (§8k; one test runs `git` in a temporary repository and is skipped when git is not installed).
 - `python -m pytest plugins/iris-gateway-bridge/tests` — Companion plugin unit tests.
 - `pnpm run tauri dev` — Launches native desktop window for interactive verification.
-- **Inspecting a test window without touching the mouse (Windows):** start it with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and attach any Chrome DevTools Protocol client to that port to read the DOM, click and take screenshots. When another Iris is already running, also set `WEBVIEW2_USER_DATA_FOLDER` to an empty scratch folder (with `IRIS_ALLOW_MULTI_INSTANCE=1` and, to leave your real settings alone, `IRIS_CONFIG_PATH`): two WebView2 processes cannot share a data folder with different arguments, and the second one fails to create its webview.
+- **Inspecting a test window without touching the mouse (Windows):** start it with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and attach any Chrome DevTools Protocol client to that port to read the DOM, click and take screenshots. When another Iris is already running, also set `WEBVIEW2_USER_DATA_FOLDER` to an empty scratch folder (with `IRIS_ALLOW_MULTI_INSTANCE=1` and, to leave your real settings alone, `IRIS_CONFIG_PATH`): two WebView2 processes cannot share a data folder with different arguments, and the second one fails to create its webview. The Browser tab's page ignores that variable and keeps its own folder (§8m); with `IRIS_CONFIG_PATH` set, that folder is `browser/profile` beside the config file, and its engine writes its own `DevToolsActivePort` file there when the debugging port is `0`.
 - **Status bar states:** `pnpm run dev`, then open `/dev-checks/status-bar.html`. It mounts the real `StatusBar` over invented figures with a button per state (warm, last minute, cold, unknown, no plugin, streaming, update available, no session) and a width slider.
 - `pnpm run tauri build --no-bundle` — Builds the standalone release `iris.exe` with `dist/` embedded (always use Tauri CLI rather than bare `cargo build --release` so `custom-protocol` is enabled).
 

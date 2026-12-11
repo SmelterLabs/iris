@@ -37,6 +37,12 @@ export const RIGHT_RAIL_TABS: readonly RightRailTab[] = [
     emptyText: "A terminal in the session's project folder will run here.",
   },
   {
+    // The built-in browser. `browser` is the id of the Sandbox tab, which came first.
+    id: 'web',
+    label: 'Browser',
+    emptyText: 'A web page you open will be shown here, with its own sign-ins.',
+  },
+  {
     id: 'browser',
     label: 'Sandbox',
     emptyText: 'A browser sandbox you connect will be shown here.',
@@ -58,10 +64,11 @@ export const RIGHT_RAIL_KEYBOARD_STEP = 16;
 /** Share of the window the Wide preset takes. */
 export const RIGHT_RAIL_WIDE_FRACTION = 0.5;
 /**
- * Below this rail width the tab strip shows icons only. It is the default width: the five
- * labels fit there with a little room to spare, and not much below it.
+ * Below this rail width the tab strip shows icons only. The six labels need 482 pixels
+ * beside the rail's own buttons; this leaves a little room to spare. At the default width
+ * the strip therefore shows icons.
  */
-export const RIGHT_RAIL_LABELS_MIN_WIDTH = RIGHT_RAIL_DEFAULT_WIDTH;
+export const RIGHT_RAIL_LABELS_MIN_WIDTH = 496;
 
 /**
  * Below this window width the rail does not sit beside the chat: it covers the workspace,
