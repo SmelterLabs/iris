@@ -13,6 +13,8 @@ export type { SandboxConfig, SandboxDisplayMode };
 export const MAX_SANDBOX_NAME_CHARS = 60;
 export const MAX_SANDBOX_DESCRIPTION_CHARS = 200;
 export const MAX_SANDBOX_URL_CHARS = 2048;
+export const MAX_SANDBOX_AGENT_TOOLS = 20;
+export const MAX_SANDBOX_AGENT_TOOL_CHARS = 100;
 
 /** What the create and update commands take. */
 export interface SandboxInput {
@@ -21,6 +23,8 @@ export interface SandboxInput {
   description: string | null;
   /** Null keeps the saved mode when editing. */
   displayMode: SandboxDisplayMode | null;
+  /** Left out or null keeps the saved list when editing. */
+  agentTools?: string[] | null;
 }
 
 export type SandboxProbeOutcome = 'reachable' | 'server_error' | 'unreachable' | 'invalid_url';
@@ -98,12 +102,26 @@ export interface SandboxForm {
   url: string;
   description: string;
   displayMode: SandboxDisplayMode;
+  /** The agent tools of this sandbox as typed: names separated by commas or new lines. */
+  agentTools: string;
 }
 
-export type SandboxFieldErrors = Partial<Record<'name' | 'url' | 'description', string>>;
+export type SandboxFieldErrors = Partial<
+  Record<'name' | 'url' | 'description' | 'agentTools', string>
+>;
 
 export function emptySandboxForm(): SandboxForm {
-  return { name: '', url: '', description: '', displayMode: 'embedded' };
+  return { name: '', url: '', description: '', displayMode: 'embedded', agentTools: '' };
+}
+
+/** The tool names typed into the form, trimmed, without blanks or repeats. */
+export function parseAgentTools(raw: string): string[] {
+  const tools: string[] = [];
+  for (const part of raw.split(/[,\n]/)) {
+    const tool = part.trim();
+    if (tool && !tools.some((seen) => seen.toLowerCase() === tool.toLowerCase())) tools.push(tool);
+  }
+  return tools;
 }
 
 export function sandboxFormFrom(sandbox: SandboxConfig): SandboxForm {
@@ -112,6 +130,7 @@ export function sandboxFormFrom(sandbox: SandboxConfig): SandboxForm {
     url: sandbox.url,
     description: sandbox.description ?? '',
     displayMode: sandbox.displayMode === 'window' ? 'window' : 'embedded',
+    agentTools: (sandbox.agentTools ?? []).join(', '),
   };
 }
 
@@ -144,6 +163,12 @@ export function validateSandboxForm(
   if (form.description.trim().length > MAX_SANDBOX_DESCRIPTION_CHARS) {
     errors.description = `Use a description of at most ${MAX_SANDBOX_DESCRIPTION_CHARS} characters.`;
   }
+  const tools = parseAgentTools(form.agentTools);
+  if (tools.length > MAX_SANDBOX_AGENT_TOOLS) {
+    errors.agentTools = `List at most ${MAX_SANDBOX_AGENT_TOOLS} tool names.`;
+  } else if (tools.some((tool) => tool.length > MAX_SANDBOX_AGENT_TOOL_CHARS)) {
+    errors.agentTools = `Use tool names of at most ${MAX_SANDBOX_AGENT_TOOL_CHARS} characters.`;
+  }
   return errors;
 }
 
@@ -153,6 +178,7 @@ export function toSandboxInput(form: SandboxForm): SandboxInput {
     url: form.url.trim(),
     description: form.description.trim() || null,
     displayMode: form.displayMode,
+    agentTools: parseAgentTools(form.agentTools),
   };
 }
 
@@ -228,7 +254,13 @@ export function formFromTemplate(
     const taken = new Set(sandboxes.map((sandbox) => sandbox.name.trim().toLowerCase()));
     for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${template.name} ${n}`;
   }
-  return { name, url: template.url, description: template.description, displayMode: 'embedded' };
+  return {
+    name,
+    url: template.url,
+    description: template.description,
+    displayMode: 'embedded',
+    agentTools: '',
+  };
 }
 
 /**
@@ -275,6 +307,42 @@ export function probeMatchesUrl(result: SandboxProbeResult | null, rawUrl: strin
 
 export function displayModeLabel(mode: SandboxDisplayMode): string {
   return mode === 'window' ? 'Opens in its own window' : 'Shows inside the rail';
+}
+
+// --- Opening for an agent -------------------------------------------------------------------
+
+/** Lower case, with every run of other characters turned into one space. */
+function toolWords(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * The sandbox an agent's tool call works in, or null.
+ *
+ * A sandbox lists tool names, or parts of them, in `agentTools`. Punctuation and case do not
+ * count, so `remote_browser` matches the tool `mcp__farm__remote_browser_click`. A gateway
+ * that runs on-demand tools through a wrapper tool reports the wrapper's name and puts the
+ * real tool in the preview ("Farm - remote browser click"), so for the wrappers the preview
+ * is read as well. The preview of any other tool is free text (a shell command, a search)
+ * and is never matched.
+ */
+export function sandboxForTool(
+  sandboxes: readonly SandboxConfig[],
+  tool: string,
+  preview: string,
+): SandboxConfig | null {
+  const name = toolWords(tool);
+  const label = name === 'tool call' ? toolWords(preview) : '';
+  for (const sandbox of sandboxes) {
+    for (const raw of sandbox.agentTools ?? []) {
+      const wanted = toolWords(raw);
+      if (wanted && (name.includes(wanted) || label.includes(wanted))) return sandbox;
+    }
+  }
+  return null;
 }
 
 // --- Sandbox tab ----------------------------------------------------------------------------

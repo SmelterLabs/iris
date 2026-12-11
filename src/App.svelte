@@ -15,6 +15,9 @@
   import type { RailAttachment } from './lib/rightRailTabs';
   import { scratchpadProject } from './lib/changes';
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
+  import { showSandbox } from './lib/components/SandboxBrowserTab.svelte';
+  import { sandboxForTool, type SandboxConfig } from './lib/sandboxes';
+  import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
   import RightRailIcon from './lib/components/RightRailIcon.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
@@ -491,6 +494,11 @@
 
   let unlistenRunEvents: UnlistenFn | null = null;
   let unlistenStreamReconnect: (() => void) | null = null;
+  // The configured sandboxes, to open the rail when an agent starts working in one.
+  let agentSandboxes: SandboxConfig[] = [];
+  let unlistenSandboxes: (() => void) | null = null;
+  /** The run the Sandbox tab was last opened for: once per reply, so closing the rail sticks. */
+  let sandboxShownForRun: string | null = null;
   // Sessions with a turn in progress that this window is not streaming (see remoteRunning.ts).
   let remoteRunning = $state<ReadonlySet<string>>(new Set());
   let remoteRunningTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1935,6 +1943,22 @@
       notifyApprovalNeeded(next);
     }
 
+    // The agent on screen started a tool that works in a sandbox: show that sandbox.
+    if (
+      next.toolCalls.length > prev.toolCalls.length &&
+      key === selectedSessionKey &&
+      activeView === 'sessions' &&
+      sandboxShownForRun !== next.runId
+    ) {
+      const call = next.toolCalls[next.toolCalls.length - 1];
+      const sandbox = sandboxForTool(agentSandboxes, call.tool, call.preview);
+      if (sandbox) {
+        sandboxShownForRun = next.runId;
+        showSandbox(sandbox.id);
+        setRightRailOpen(true, 'browser');
+      }
+    }
+
     // A finished tool means a model call has completed, so the context size has moved.
     if (key === selectedSessionKey && finishedToolCount(next) > finishedToolCount(prev)) {
       void refreshSessionMetrics(next.agentId, next.sessionId, METRICS_TOOL_INTERVAL_MS);
@@ -1997,6 +2021,8 @@
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
       unlistenStreamReconnect = onEventStreamReconnected(handleEventStreamReconnected);
+      unlistenSandboxes = await listenSandboxesChanged((list) => (agentSandboxes = list));
+      agentSandboxes = await listSandboxes();
       unlistenDeepLink = await listenDeepLink((target) => {
         void openDeepLinkTarget(target);
       });
@@ -2064,6 +2090,7 @@
     flushLocalSessionState();
     unlistenRunEvents?.();
     unlistenStreamReconnect?.();
+    unlistenSandboxes?.();
     remoteRunningStopped = true;
     if (remoteRunningTimer) clearTimeout(remoteRunningTimer);
     unlistenDeepLink?.();

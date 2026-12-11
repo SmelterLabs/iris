@@ -107,6 +107,10 @@ pub struct SandboxConfig {
     pub description: Option<String>,
     #[serde(default)]
     pub display_mode: SandboxDisplayMode,
+    /// Names (or parts of names) of the agent tools that work in this sandbox. When an agent
+    /// starts one, Iris shows this sandbox in the right rail. Empty: never opened that way.
+    #[serde(default)]
+    pub agent_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1501,6 +1505,7 @@ mod tests {
                 url: "https://sandbox.example.com/".to_string(),
                 description: Some("Persistent browser with saved logins".to_string()),
                 display_mode: SandboxDisplayMode::Embedded,
+                agent_tools: vec!["remote_browser".to_string()],
             },
             SandboxConfig {
                 id: "sandbox-local".to_string(),
@@ -1508,6 +1513,7 @@ mod tests {
                 url: "http://localhost:6901/".to_string(),
                 description: None,
                 display_mode: SandboxDisplayMode::Window,
+                agent_tools: Vec::new(),
             },
         ];
         save_config(&path, &cfg).expect("save config");
@@ -1517,6 +1523,7 @@ mod tests {
         assert_eq!(raw["sandboxes"][0]["url"], "https://sandbox.example.com/");
         assert_eq!(raw["sandboxes"][0]["displayMode"], "embedded");
         assert_eq!(raw["sandboxes"][1]["displayMode"], "window");
+        assert_eq!(raw["sandboxes"][0]["agentTools"][0], "remote_browser");
         assert_eq!(raw["sandboxes"][1]["description"], Value::Null);
         assert_eq!(load_or_init_config(&path).expect("reload"), cfg);
 
@@ -1547,6 +1554,7 @@ mod tests {
         )
         .expect("parse sandbox without a display mode");
         assert_eq!(minimal.display_mode, SandboxDisplayMode::Embedded);
+        assert!(minimal.agent_tools.is_empty());
     }
 
     #[test]

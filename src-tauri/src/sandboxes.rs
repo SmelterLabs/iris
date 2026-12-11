@@ -22,6 +22,8 @@ pub const SANDBOXES_CHANGED_EVENT: &str = "iris://sandboxes-changed";
 const MAX_NAME_CHARS: usize = 60;
 const MAX_DESCRIPTION_CHARS: usize = 200;
 const MAX_URL_CHARS: usize = 2048;
+const MAX_AGENT_TOOLS: usize = 20;
+const MAX_AGENT_TOOL_CHARS: usize = 100;
 pub const MAX_SANDBOXES: usize = 24;
 
 // --- Address rules --------------------------------------------------------------------------
@@ -80,6 +82,9 @@ pub struct SandboxInput {
     /// Unset keeps the saved mode when editing, and means `embedded` for a new sandbox.
     #[serde(default)]
     pub display_mode: Option<SandboxDisplayMode>,
+    /// Unset keeps the saved list when editing, and means none for a new sandbox.
+    #[serde(default)]
+    pub agent_tools: Option<Vec<String>>,
 }
 
 fn push_field(errors: &mut Vec<FieldError>, field: &str, message: impl Into<String>) {
@@ -129,6 +134,7 @@ struct CleanSandbox {
     name: String,
     url: String,
     description: Option<String>,
+    agent_tools: Option<Vec<String>>,
 }
 
 fn clean_input(
@@ -161,6 +167,30 @@ fn clean_input(
             format!("Use a description of at most {MAX_DESCRIPTION_CHARS} characters."),
         );
     }
+    let agent_tools = input.agent_tools.as_ref().map(|tools| {
+        let mut clean: Vec<String> = Vec::new();
+        for tool in tools.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            if !clean.iter().any(|seen| seen.eq_ignore_ascii_case(tool)) {
+                clean.push(tool.to_string());
+            }
+        }
+        clean
+    });
+    if let Some(tools) = &agent_tools {
+        if tools.len() > MAX_AGENT_TOOLS {
+            push_field(
+                &mut errors,
+                "agentTools",
+                format!("List at most {MAX_AGENT_TOOLS} tool names."),
+            );
+        } else if tools.iter().any(|t| t.chars().count() > MAX_AGENT_TOOL_CHARS) {
+            push_field(
+                &mut errors,
+                "agentTools",
+                format!("Use tool names of at most {MAX_AGENT_TOOL_CHARS} characters."),
+            );
+        }
+    }
     if !errors.is_empty() {
         return Err(fields_error(errors));
     }
@@ -168,6 +198,7 @@ fn clean_input(
         name,
         url,
         description,
+        agent_tools,
     })
 }
 
@@ -191,6 +222,7 @@ pub fn create_sandbox(cfg: &mut IrisConfig, input: &SandboxInput) -> Result<Stri
         url: clean.url,
         description: clean.description,
         display_mode: input.display_mode.unwrap_or_default(),
+        agent_tools: clean.agent_tools.unwrap_or_default(),
     });
     Ok(id)
 }
@@ -215,6 +247,9 @@ pub fn update_sandbox(
     sandbox.description = clean.description;
     if let Some(mode) = input.display_mode {
         sandbox.display_mode = mode;
+    }
+    if let Some(tools) = clean.agent_tools {
+        sandbox.agent_tools = tools;
     }
     Ok(())
 }
@@ -822,6 +857,7 @@ mod tests {
             url: url.to_string(),
             description: None,
             display_mode: None,
+            agent_tools: None,
         }
     }
 
@@ -885,9 +921,17 @@ mod tests {
                 url: "https://sandbox.example.com".to_string(),
                 description: Some("  Persistent browser with saved logins ".to_string()),
                 display_mode: Some(SandboxDisplayMode::Window),
+                agent_tools: Some(vec![
+                    " remote_browser ".to_string(),
+                    String::new(),
+                    "Remote_Browser".to_string(),
+                    "remote_computer".to_string(),
+                ]),
             },
         )
         .expect("create");
+        // Trimmed, without blanks or repeats.
+        assert_eq!(cfg.sandboxes[0].agent_tools, vec!["remote_browser", "remote_computer"]);
         assert_eq!(id, "workstation-sandbox");
         assert_eq!(cfg.sandboxes[0].name, "Workstation Sandbox");
         assert_eq!(cfg.sandboxes[0].url, "https://sandbox.example.com/");
@@ -903,6 +947,7 @@ mod tests {
         assert_eq!(second, "local-docker-browser");
         assert_eq!(cfg.sandboxes[1].display_mode, SandboxDisplayMode::Embedded);
         assert_eq!(cfg.sandboxes[1].description, None);
+        assert!(cfg.sandboxes[1].agent_tools.is_empty());
 
         // Editing keeps the id, and keeps the display mode when none is sent.
         update_sandbox(&mut cfg, &id, &input("Workstation", "https://sandbox.example.com/desk/"))
@@ -912,6 +957,14 @@ mod tests {
         assert_eq!(cfg.sandboxes[0].url, "https://sandbox.example.com/desk/");
         assert_eq!(cfg.sandboxes[0].description, None);
         assert_eq!(cfg.sandboxes[0].display_mode, SandboxDisplayMode::Window);
+        // The agent tools are kept when none are sent, and replaced (or emptied) when they are.
+        assert_eq!(cfg.sandboxes[0].agent_tools, vec!["remote_browser", "remote_computer"]);
+        let cleared = SandboxInput {
+            agent_tools: Some(Vec::new()),
+            ..input("Workstation", "https://sandbox.example.com/desk/")
+        };
+        update_sandbox(&mut cfg, &id, &cleared).expect("clear the agent tools");
+        assert!(cfg.sandboxes[0].agent_tools.is_empty());
 
         rename_sandbox(&mut cfg, &id, "  Main desk ").expect("rename");
         assert_eq!(cfg.sandboxes[0].name, "Main desk");
@@ -940,6 +993,17 @@ mod tests {
             ..input("Second", TARGET)
         };
         assert_eq!(create_sandbox(&mut cfg, &long).unwrap_err().fields[0].field, "description");
+
+        let too_many = SandboxInput {
+            agent_tools: Some((0..=MAX_AGENT_TOOLS).map(|n| format!("tool_{n}")).collect()),
+            ..input("Second", TARGET)
+        };
+        assert_eq!(create_sandbox(&mut cfg, &too_many).unwrap_err().fields[0].field, "agentTools");
+        let too_long = SandboxInput {
+            agent_tools: Some(vec!["t".repeat(MAX_AGENT_TOOL_CHARS + 1)]),
+            ..input("Second", TARGET)
+        };
+        assert_eq!(create_sandbox(&mut cfg, &too_long).unwrap_err().fields[0].field, "agentTools");
 
         // Its own name is not a duplicate when editing; a script address is refused in Rust
         // whatever the form let through.

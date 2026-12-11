@@ -2,6 +2,17 @@
   // Remembered while the app runs, so closing and reopening the rail keeps the choice.
   let rememberedSandboxId: string | null = null;
   let rememberedKeepAlive = true;
+  /** Set by the tab while it is mounted. */
+  let showInMountedTab: ((id: string) => void) | null = null;
+
+  /**
+   * Make the tab show this sandbox, connected: at once when the rail is open, otherwise the
+   * next time it opens. Called when an agent starts using a sandbox.
+   */
+  export function showSandbox(id: string): void {
+    rememberedSandboxId = id;
+    showInMountedTab?.(id);
+  }
 
   /** Test-only: forget what an earlier mount remembered. */
   export function _resetSandboxTabMemoryForTest(): void {
@@ -186,12 +197,18 @@
     rememberedSandboxId = id;
   }
 
+  function showForAgent(id: string) {
+    select(id);
+    if (!connected) void connect();
+  }
+
   function handleSaved(list: SandboxConfig[], savedId: string | null) {
     sandboxes = list;
     if (savedId) select(savedId);
   }
 
   onMount(() => {
+    showInMountedTab = showForAgent;
     void (async () => {
       try {
         const stop = await listenSandboxesChanged((list) => (sandboxes = list));
@@ -209,6 +226,7 @@
   onDestroy(() => {
     destroyed = true;
     unlisten?.();
+    if (showInMountedTab === showForAgent) showInMountedTab = null;
   });
 
   // A different sandbox, or a changed address or display: start over with a fresh test.
