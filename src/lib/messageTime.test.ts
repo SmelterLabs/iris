@@ -211,11 +211,16 @@ describe('stylesheet contract', () => {
     const time = await rule('.iris-msg-time');
     // Out of flow: the bubble and the transcript keep their size.
     expect(time).toMatch(/position:\s*absolute/);
-    expect(time).toMatch(/top:\s*calc\(100% \+/);
-    expect(time).toMatch(/white-space:\s*nowrap/);
+    // Vertically centred on the bubble, and never wider than the lane kept beside it.
+    expect(time).toMatch(/top:\s*50%/);
+    expect(time).toMatch(/transform:\s*translateY\(-50%\)/);
+    expect(time).toMatch(/max-width:\s*calc\(var\(--iris-msg-time-lane\) - var\(--iris-msg-time-gap\)\)/);
     // Selecting across messages and copying leaves the timestamps behind.
     expect(time).toMatch(/[^-]user-select:\s*none/);
-    expect(await rule('.iris-bubble-timed')).toMatch(/position:\s*relative/);
+    const bubble = await rule('.iris-bubble-timed');
+    expect(bubble).toMatch(/position:\s*relative/);
+    // A timed bubble leaves the lane free beside it, even at full width.
+    expect(bubble).toMatch(/max-width:\s*min\(\s*100% - var\(--iris-msg-time-lane\)/);
   });
 
   it('follows the chat text size and uses theme tokens only', async () => {
@@ -230,8 +235,9 @@ describe('stylesheet contract', () => {
     }
   });
 
-  it('anchors each side to its own edge', async () => {
-    expect(await rule('.iris-msg-time-user')).toMatch(/right:/);
-    expect(await rule('.iris-msg-time-assistant')).toMatch(/left:/);
+  it('sits beside the bubble, on the side facing the middle of the chat', async () => {
+    // Left of your messages, right of the agent's: outside the bubble's box.
+    expect(await rule('.iris-msg-time-user')).toMatch(/right:\s*calc\(100% \+ var\(--iris-msg-time-gap\)\)/);
+    expect(await rule('.iris-msg-time-assistant')).toMatch(/left:\s*calc\(100% \+ var\(--iris-msg-time-gap\)\)/);
   });
 });
