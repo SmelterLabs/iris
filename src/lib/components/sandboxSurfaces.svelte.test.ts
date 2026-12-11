@@ -8,7 +8,12 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RightRailTabProps } from '../rightRailTabs';
-import type { SandboxConfig, SandboxInput, SandboxProbeResult } from '../sandboxes';
+import {
+  showSandbox,
+  type SandboxConfig,
+  type SandboxInput,
+  type SandboxProbeResult,
+} from '../sandboxes';
 import SandboxesSection from '../settings/SandboxesSection.svelte';
 import ConfirmDialogHost from './ConfirmDialogHost.svelte';
 import SandboxBrowserTab, { _resetSandboxTabMemoryForTest } from './SandboxBrowserTab.svelte';
@@ -95,6 +100,7 @@ beforeEach(() => {
         url: new URL(input.url).toString(),
         description: input.description,
         displayMode: input.displayMode ?? 'embedded',
+        agentTools: input.agentTools ?? [],
       },
     ];
     return [...store];
@@ -108,6 +114,7 @@ beforeEach(() => {
             url: new URL(input.url).toString(),
             description: input.description,
             displayMode: input.displayMode ?? s.displayMode,
+            agentTools: input.agentTools ?? s.agentTools,
           }
         : s,
     );
@@ -248,6 +255,7 @@ describe('Sandbox tab with no sandbox configured', () => {
       url: 'https://sandbox.example.com/',
       description: 'Kasm browser workspace',
       displayMode: 'embedded',
+      agentTools: [],
     });
     // The setup is gone and the saved sandbox is on screen, tested again before its frame.
     expect(q('[data-sandbox-setup]')).toBeNull();
@@ -463,6 +471,31 @@ describe('Sandbox tab with a sandbox', () => {
     expect(frame()!.getAttribute('src')).toBe(SECOND.url);
   });
 
+  it('switches to the sandbox an agent started using, also while Disconnect is on', async () => {
+    store = [MAIN, SECOND];
+    await renderTab();
+    expect(frame()!.getAttribute('src')).toBe(MAIN.url);
+
+    showSandbox(SECOND.id);
+    await settle();
+    expect(q<HTMLSelectElement>('[data-sandbox-selector]')!.value).toBe(SECOND.id);
+    expect(frame()!.getAttribute('src')).toBe(SECOND.url);
+
+    action('disconnect')!.click();
+    flushSync();
+    expect(frame()).toBeNull();
+    showSandbox(SECOND.id);
+    await settle();
+    expect(frame()!.getAttribute('src')).toBe(SECOND.url);
+  });
+
+  it('opens on the sandbox an agent started using while the rail was closed', async () => {
+    store = [MAIN, SECOND];
+    showSandbox(SECOND.id);
+    await renderTab();
+    expect(frame()!.getAttribute('src')).toBe(SECOND.url);
+  });
+
   it('shows an action that failed', async () => {
     store = [MAIN];
     ipc.openSandboxWindow.mockRejectedValueOnce({ message: 'The sandbox window could not be opened.', fields: [] });
@@ -491,6 +524,7 @@ describe('Settings → Sandboxes', () => {
       url: 'http://localhost:6901',
       description: 'Browser in Docker on this computer',
       displayMode: 'embedded',
+      agentTools: [],
     });
     expect(q('[data-sandbox-setup]')).toBeNull();
     expect(text(q('[data-sandbox-name]', row('local-docker-browser')))).toBe('Local Docker Browser');
@@ -527,12 +561,29 @@ describe('Settings → Sandboxes', () => {
       url: 'https://sandbox.example.com/desk/',
       description: null,
       displayMode: 'window',
+      agentTools: [],
     });
     expect(q('[data-sandbox-form]')).toBeNull();
     expect(text(row(MAIN.id))).toContain('https://sandbox.example.com/desk/');
     expect(q('[data-sandbox-mode]', row(MAIN.id))!.getAttribute('data-sandbox-mode')).toBe('window');
     // The reason of the test the save followed stays on the row.
     expect(text(q('[data-sandbox-test-result]', row(MAIN.id)))).toContain('X-Frame-Options: DENY');
+  });
+
+  it('saves the agent tools typed into the form and shows them when editing again', async () => {
+    store = [{ ...MAIN, agentTools: ['remote_browser'] }];
+    await renderSection();
+    buttonByText('Edit').click();
+    flushSync();
+    const tools = field(`settings-sandbox-${MAIN.id}`, 'agent-tools');
+    expect(tools!.value).toBe('remote_browser');
+    type(tools, 'remote_browser, remote_computer');
+    q('[data-sandbox-save]')!.click();
+    await settle();
+    expect(ipc.updateSandbox).toHaveBeenCalledWith(
+      MAIN.id,
+      expect.objectContaining({ agentTools: ['remote_browser', 'remote_computer'] }),
+    );
   });
 
   it('shows what Rust refuses next to its field', async () => {

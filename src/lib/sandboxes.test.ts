@@ -10,10 +10,12 @@ import {
   describeReachability,
   emptySandboxForm,
   formFromTemplate,
+  parseAgentTools,
   pickSandbox,
   probeMatchesUrl,
   reachabilityOf,
   safeSandboxUrl,
+  sandboxForTool,
   sandboxFormFrom,
   sandboxTemplate,
   sandboxUrlError,
@@ -113,11 +115,15 @@ describe('sandbox form', () => {
         url: 'file:///workspace/demo-app',
         description: 'd'.repeat(MAX_SANDBOX_DESCRIPTION_CHARS + 1),
         displayMode: 'embedded',
+        agentTools: Array.from({ length: 21 }, (_, n) => `tool_${n}`).join(', '),
       },
       [],
       null,
     );
-    expect(Object.keys(errors).sort()).toEqual(['description', 'name', 'url']);
+    expect(Object.keys(errors).sort()).toEqual(['agentTools', 'description', 'name', 'url']);
+    expect(
+      validateSandboxForm({ ...sandboxFormFrom(MAIN), agentTools: 't'.repeat(101) }, [], null),
+    ).toEqual({ agentTools: 'Use tool names of at most 100 characters.' });
   });
 
   it('refuses a name another sandbox uses, but not its own', () => {
@@ -135,19 +141,50 @@ describe('sandbox form', () => {
         url: ' https://sandbox.example.com/ ',
         description: '   ',
         displayMode: 'window',
+        agentTools: ' remote_browser,\n remote_computer , ,Remote_Browser',
       }),
     ).toEqual({
       name: 'Workstation Sandbox',
       url: 'https://sandbox.example.com/',
       description: null,
       displayMode: 'window',
+      agentTools: ['remote_browser', 'remote_computer'],
     });
     expect(sandboxFormFrom(LOCAL)).toEqual({
       name: 'Local Docker Browser',
       url: 'http://localhost:6901/',
       description: '',
       displayMode: 'window',
+      agentTools: '',
     });
+    expect(
+      sandboxFormFrom({ ...MAIN, agentTools: ['remote_browser', 'remote_computer'] }).agentTools,
+    ).toBe('remote_browser, remote_computer');
+    expect(parseAgentTools('  ')).toEqual([]);
+  });
+});
+
+describe('the sandbox an agent tool works in', () => {
+  const FARM: SandboxConfig = { ...MAIN, agentTools: ['remote_browser', 'Remote-Computer'] };
+  const OTHER: SandboxConfig = { ...LOCAL, agentTools: ['kasm'] };
+
+  it('matches a listed name inside the tool name, whatever the case and punctuation', () => {
+    expect(sandboxForTool([OTHER, FARM], 'mcp__farm__remote_browser_click', '')).toBe(FARM);
+    expect(sandboxForTool([OTHER, FARM], 'mcp__farm__remote_computer_run_steps', '')).toBe(FARM);
+    expect(sandboxForTool([OTHER, FARM], 'kasm_open', '')).toBe(OTHER);
+    expect(sandboxForTool([OTHER, FARM], 'mcp__farm__list_desktops', '')).toBeNull();
+  });
+
+  it('reads the preview of the wrapper tool, where the gateway names the real one', () => {
+    expect(sandboxForTool([FARM], 'tool_call', 'Farm \u00b7 remote browser click')).toBe(FARM);
+    expect(sandboxForTool([FARM], 'tool_call', 'Mail \u00b7 fetch emails')).toBeNull();
+  });
+
+  it('never matches the free text of another tool, or a sandbox that lists nothing', () => {
+    expect(sandboxForTool([FARM], 'terminal', 'grep remote_browser notes.txt')).toBeNull();
+    expect(sandboxForTool([MAIN, LOCAL], 'mcp__farm__remote_browser_click', '')).toBeNull();
+    expect(sandboxForTool([{ ...MAIN, agentTools: ['', ' _ '] }], 'anything', '')).toBeNull();
+    expect(sandboxForTool([], 'mcp__farm__remote_browser_click', '')).toBeNull();
   });
 });
 

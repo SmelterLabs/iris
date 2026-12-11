@@ -529,6 +529,21 @@ Under the sandbox, the address is shown, with **Keep connected when I switch tab
 
 Closing the rail always unloads the sandbox. Nothing is loaded again until you open the rail on the Sandbox tab.
 
+#### Open the sandbox when an agent starts using it
+
+If your agents work in the sandbox (for example through tools that click and type in a remote browser), Iris can show it the moment they start, so you can watch.
+
+1. Open **Settings → Sandboxes** and click **Edit** on the sandbox.
+2. In **Open when an agent uses these tools**, enter the names of the tools that work in this sandbox, separated by commas. Part of a name is enough: `remote_browser` covers every tool with `remote_browser` in its name. The tool names are the ones the chat shows while the agent works.
+3. Click **Save changes**.
+
+From then on, when the agent in the chat you are looking at starts one of those tools, the workspace rail opens on the **Sandbox** tab with that sandbox selected and connected.
+
+- It happens once per reply. If you close the rail while the agent is still working, it stays closed until the agent's next reply uses the sandbox again.
+- Only the chat on screen counts. An agent working in a chat you are not looking at does not open anything.
+- A sandbox set to its own window opens the tab with its **Open in dedicated window** button; Iris does not open a window by itself.
+- Leave the field empty and the sandbox is only ever opened by you.
+
 #### Managing sandboxes (Settings → Sandboxes)
 
 - **Add sandbox** opens the same three-step setup.
