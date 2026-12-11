@@ -35,7 +35,7 @@
     title: option.description,
   }));
 
-  const statusBarChoices: { value: 'show' | 'hide'; label: string }[] = [
+  const showHideChoices: { value: 'show' | 'hide'; label: string }[] = [
     { value: 'show', label: 'Show' },
     { value: 'hide', label: 'Hide' },
   ];
@@ -88,6 +88,18 @@
 </SettingRow>
 
 <SettingRow
+  label="Show message timestamps"
+  description="A small time under each of your messages (when it was sent) and each reply (when it was finished). Hover a time, or reach it with the keyboard, for the full date and time."
+>
+  <ChoiceGroup
+    label="Show message timestamps"
+    value={ui.showMessageTimestamps ? 'show' : 'hide'}
+    choices={showHideChoices}
+    onChange={(choice) => onUiChange({ showMessageTimestamps: choice === 'show' })}
+  />
+</SettingRow>
+
+<SettingRow
   label="Session list density"
   description="Comfortable shows two lines for each session. Compact shows one."
 >
@@ -118,7 +130,7 @@
   <ChoiceGroup
     label="Status bar"
     value={ui.statusBarVisible ? 'show' : 'hide'}
-    choices={statusBarChoices}
+    choices={showHideChoices}
     onChange={(choice) => onUiChange({ statusBarVisible: choice === 'show' })}
   />
 </SettingRow>

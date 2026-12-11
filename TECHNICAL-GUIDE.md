@@ -196,6 +196,7 @@ User configuration is stored outside the repository at the OS app-config directo
     "density": "comfortable",
     "chatWidth": "comfortable",
     "activityDetail": "compact",
+    "showMessageTimestamps": true,
     "projectOrder": ["demo-app", "docs-site"],
     "projectOrderMode": "manual",
     "favoriteModels": [
@@ -242,6 +243,8 @@ User configuration is stored outside the repository at the OS app-config directo
 `ui.chatWidth` is the width of the chat column: `narrow`, `comfortable` (default), `wide` or `full` (see §8). It is optional with a serde default, so config files written before the setting existed load unchanged. It is stored as a string, like the other `ui` dials; the frontend reads it through `parseChatWidth`, which turns an unknown value into `comfortable` instead of failing the whole config load.
 
 `ui.activityDetail` is how much agent activity the chat transcript lists: `compact` (default), `expanded` or `hidden` (see §8c). It is optional with a serde default and stored as a string; the frontend reads it through `parseActivityDetail`, which turns an unknown value into `compact`.
+
+`ui.showMessageTimestamps` shows or hides the time under each chat bubble (§8c, **Message times**). It is optional with a serde default of `true`, so older config files load unchanged; the frontend reads it through `parseShowMessageTimestamps`, which treats anything but `false` as on.
 
 `ui.favoriteModels` holds the models starred in the model picker (see §5). It is optional and defaults to an empty list, so older config files load unchanged.
 
@@ -737,7 +740,7 @@ Hermes already has an ordered, unbounded fallback chain per profile (`fallback_p
   `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
 - **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
-- **Appearance** holds chat width, the two text sizes (§8e), activity detail (§8c), session list density, menu transparency (`menuTransparency`, §8g) and the status bar switch (`statusBarVisible`, §8b).
+- **Appearance** holds chat width, the two text sizes (§8e), activity detail and message timestamps (`showMessageTimestamps`, §8c), session list density, menu transparency (`menuTransparency`, §8g) and the status bar switch (`statusBarVisible`, §8b).
 - **Sections today:** Appearance, Sidebar, Hosts & gateways and Agents & projects (§4), Agents (§6c), Sandboxes (§8i), New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
@@ -884,6 +887,27 @@ A `Turn` is a list of blocks in the order things happened: `user` (a bubble; `st
 - **Summary line:** `activitySummary(block)` gives `Worked for 2m 13s · 5 tool calls`, `Stopped after …`, `Failed after …`, `Thought for …` (reasoning only), with `· N failed` when tool calls failed.
 - **Folding:** `isActivityOpen(block, mode, userChoice)` is the single rule. The user's choice for that block always wins; otherwise a running block is open unless the mode is `hidden`, and a finished block is open only in `expanded`. Every block of a running turn has state `running`, so nothing folds before the turn ends. `foldedVisibleItems` returns the items that stay on screen while folded: failed tools and error status items.
 - **Needs the user:** a pending approval is `Turn.needsInput` and is never an activity item, so no mode or fold can hide it. It is rendered as `ApprovalCard`.
+
+### Message times (`src/lib/messageTime.ts`, `MessageTime.svelte`)
+
+**Rule: a bubble shows the time of its own message, or nothing.** A time is never taken from the session or from a neighbouring message.
+
+- **Where a time comes from:** `UserBlock.atMs` and `ReplyBlock.atMs` (milliseconds since the epoch, or `null`), filled by the two builders. Activity blocks and their items carry none, so there is one time per bubble and none per tool call.
+
+  | Bubble | Stored turn | Live turn |
+  |---|---|---|
+  | User message | `timestamp` of its row | `run.timing.sentAt`, else `run.startedAt` (the pending turn: the moment of the send) |
+  | Steer | `timestamp` of its row | `at` of the `steer` part |
+  | Reply | `timestamp` of its assistant row, which the gateway writes once that model response is complete | the newest part of a run that has not ended: `at` (first text); any other text part: `endAt` (last text); a note: `at` |
+
+  The gateway returns `timestamp` (epoch seconds, the host's clock) on every row of `GET /api/sessions/{id}/messages`; no plugin route is involved. Live times are this computer's clock, so a time can shift slightly when the stored turn replaces the live one. A missing, zero, negative or unparseable value is `null` (`validTimeMs`), and a `null` renders no element.
+- **Label (`formatMessageTime(atMs, nowMs)`):** calendar days are compared in the local time zone, never elapsed hours. Same day: the time. One day back: the locale's word for yesterday (`Intl.RelativeTimeFormat`, `numeric: 'auto'`) and the time. Two to six days back: short weekday and time. Otherwise (also a time a day or more ahead of this clock): short month, day and time, with the year when it differs from the current one. Everything is `Intl.DateTimeFormat` with no locale argument, so the wording, date order and hour cycle are the webview's; there is no date library. Formatters are cached by shape. `formatFullMessageTime` is `dateStyle: 'full'` with `timeStyle: 'long'` (seconds and zone). The `MessageTimeFormat` argument (locale, `hour12`, time zone) exists for the tests.
+- **Hour cycle:** the webview derives 12 or 24 hours from its locale. An operating system clock format that was changed away from the locale's default is not visible to the webview and is not read.
+- **One timer (`watchDayChange`):** a label depends on the current day only, so `ChatWorkspace.svelte` holds one `clockMs` that changes once a day. The watch is a single `setTimeout` for the next local midnight that sets itself again, plus a `visibilitychange` listener that compares the day when the window returns (a suspended computer fires the timeout late). It runs only while timestamps are shown. Do not give `MessageTime` a timer or a "minutes ago" label: that would need one update per message per minute.
+- **Element:** `<time datetime="…ISO…" title aria-label data-full tabindex="0">`. The pointer gets the full time from `title`; keyboard focus draws `data-full` in a `:focus-visible::after` note, which is why the element is a tab stop.
+- **Layout (`.iris-msg-time`, `.iris-bubble-timed` in `app.css`):** the element is a child of the bubble, absolutely positioned just below the bubble's outer bottom corner (`right` for the user side, `left` for the assistant side), so the bubble's width, height and text are the same with timestamps on or off. Whatever follows a timed bubble in the same turn gets a 15px top margin (scaled) instead of the usual 10px gap, which is the only space the feature takes. Font size and offsets multiply by `--iris-text-scale` (§8e), with a floor of 8px. Colours are `--text-dim`, `--text-muted`, `--text` and the `--float-*` tokens.
+- **Copying:** `user-select: none` keeps the label out of a selection and so out of the clipboard.
+- **Tests:** `messageTime.test.ts` (every label range, year, midnight, 12 and 24 hours, a second locale, the day watch, the stylesheet contract), `transcript.test.ts` (**message times**: stored, missing, streaming then finished) and `components/messageTimestamps.svelte.test.ts` (the mounted chat: element, missing time, setting off, midnight, a streamed reply).
 
 ### The live turn is not shown twice
 

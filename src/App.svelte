@@ -69,6 +69,7 @@
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseHostFilter } from './lib/hostFilter';
   import { parseActivityDetail } from './lib/transcript';
+  import { DEFAULT_SHOW_MESSAGE_TIMESTAMPS, parseShowMessageTimestamps } from './lib/messageTime';
   import {
     DEFAULT_MENU_TRANSPARENCY,
     applyMenuTransparency,
@@ -290,6 +291,7 @@
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
   let activityDetail = $state<ActivityDetailMode>('compact');
+  let showMessageTimestamps = $state(DEFAULT_SHOW_MESSAGE_TIMESTAMPS);
   let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
@@ -350,6 +352,7 @@
       favoriteModels,
       chatWidth,
       activityDetail,
+      showMessageTimestamps,
       sidebarWidth,
       sidebarCollapsed,
       collapsedGroups,
@@ -2004,6 +2007,7 @@
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
       activityDetail = parseActivityDetail(data.config.ui.activityDetail);
+      showMessageTimestamps = parseShowMessageTimestamps(data.config.ui.showMessageTimestamps);
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
@@ -2133,6 +2137,7 @@
       setTextZoom('sidebar', { kind: 'set', percent: patch.sidebarTextSize }, false);
     }
     if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
+    if (patch.showMessageTimestamps !== undefined) showMessageTimestamps = patch.showMessageTimestamps;
     if (patch.density !== undefined) density = patch.density;
     if (patch.groupBy !== undefined) groupBy = patch.groupBy;
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
@@ -3259,6 +3264,7 @@
           modelNotices={modelNoticesBySession[selKey] ?? []}
           onNoticeAnchored={(runId, turnId) => handleNoticeAnchored(selKey, runId, turnId)}
           {activityDetail}
+          showTimestamps={showMessageTimestamps}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
@@ -3364,6 +3370,7 @@
             chatTextSize,
             sidebarTextSize,
             activityDetail,
+            showMessageTimestamps,
             density,
             groupBy,
             orderBy,
