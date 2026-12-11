@@ -27,11 +27,16 @@
    * Each change is applied and saved at once through `onUiChange`.
    */
   interface Props {
-    ui: { favoriteModels: FavoriteModel[]; newSessionDefaults: NewSessionDefaults };
+    ui: {
+      favoriteModels: FavoriteModel[];
+      newSessionDefaults: NewSessionDefaults;
+      startupAgentId: string | null;
+    };
     config: { hosts: HostConfig[]; agents: AgentConfig[]; projects: ProjectConfig[] };
     onUiChange: (patch: {
       favoriteModels?: FavoriteModel[];
       newSessionDefaults?: NewSessionDefaults;
+      startupAgentId?: string | null;
     }) => void | Promise<void>;
   }
 
@@ -76,6 +81,9 @@
   });
 
   const status = $derived(describeNewSessionDefaults(defaults, config));
+  const startupAgentMissing = $derived(
+    ui.startupAgentId !== null && !config.agents.some((a) => a.id === ui.startupAgentId),
+  );
   const defaultHost = $derived(config.hosts.find((h) => h.id === defaults.hostId) ?? null);
   const agentChoices = $derived(
     defaultHost ? config.agents.filter((a) => a.hostId === defaultHost.id) : config.agents,
@@ -116,10 +124,23 @@
   }
 </script>
 
-{#snippet missingNote(what: string, onClear: () => void)}
+{#snippet agentOptions()}
+  {#each config.hosts as host (host.id)}
+    {@const hostAgents = config.agents.filter((a) => a.hostId === host.id)}
+    {#if hostAgents.length > 0}
+      <optgroup label={host.name}>
+        {#each hostAgents as agent (agent.id)}
+          <option value={agent.id}>{agentLabel(agent)}</option>
+        {/each}
+      </optgroup>
+    {/if}
+  {/each}
+{/snippet}
+
+{#snippet missingNote(what: string, instead: string, onClear: () => void)}
   <p class="flex w-full flex-wrap items-center gap-2 text-[11px]">
     <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">No longer available</span>
-    <span class="iris-muted">{what} New sessions use the automatic choice instead.</span>
+    <span class="iris-muted">{what} {instead}</span>
     <button type="button" class="iris-control px-2 py-0.5 text-[11px]" onclick={onClear}>
       Clear
     </button>
@@ -150,8 +171,10 @@
     {/if}
   </select>
   {#if status.host === 'missing'}
-    {@render missingNote(`The host “${defaults.hostId}” was removed.`, () =>
-      setDefaults({ ...defaults, hostId: null }),
+    {@render missingNote(
+      `The host “${defaults.hostId}” was removed.`,
+      'New sessions use the automatic choice instead.',
+      () => setDefaults({ ...defaults, hostId: null }),
     )}
   {/if}
 </div>
@@ -179,24 +202,17 @@
         <option value={agent.id}>{agentLabel(agent)}</option>
       {/each}
     {:else}
-      {#each config.hosts as host (host.id)}
-        {@const hostAgents = config.agents.filter((a) => a.hostId === host.id)}
-        {#if hostAgents.length > 0}
-          <optgroup label={host.name}>
-            {#each hostAgents as agent (agent.id)}
-              <option value={agent.id}>{agentLabel(agent)}</option>
-            {/each}
-          </optgroup>
-        {/if}
-      {/each}
+      {@render agentOptions()}
     {/if}
     {#if status.agent === 'missing'}
       <option value={defaults.agentId}>{defaults.agentId} (no longer available)</option>
     {/if}
   </select>
   {#if status.agent === 'missing'}
-    {@render missingNote(`The agent “${defaults.agentId}” was removed.`, () =>
-      setDefaults({ ...defaults, agentId: null }),
+    {@render missingNote(
+      `The agent “${defaults.agentId}” was removed.`,
+      'New sessions use the automatic choice instead.',
+      () => setDefaults({ ...defaults, agentId: null }),
     )}
   {:else if defaultHost && agentChoices.length === 0}
     <p class="mt-2 w-full text-[11px] iris-muted">
@@ -231,8 +247,41 @@
     {/if}
   </select>
   {#if status.project === 'missing'}
-    {@render missingNote(`The project “${defaults.projectId}” was removed.`, () =>
-      setDefaults({ ...defaults, projectId: null }),
+    {@render missingNote(
+      `The project “${defaults.projectId}” was removed.`,
+      'New sessions use the automatic choice instead.',
+      () => setDefaults({ ...defaults, projectId: null }),
+    )}
+  {/if}
+</div>
+
+<!-- Agent shown at startup: about what the sidebar shows, not about new sessions -->
+<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
+  <div class="min-w-[12rem] flex-1">
+    <label for="settings-startup-agent" class="text-[13px] font-medium iris-ink">
+      Agent shown at startup
+    </label>
+    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
+      The sidebar opens filtered to this agent. You can still switch agents at any time.
+    </p>
+  </div>
+  <select
+    id="settings-startup-agent"
+    class="iris-control max-w-full px-2.5 py-1.5 text-xs"
+    value={ui.startupAgentId ?? ''}
+    onchange={(e) => void apply({ startupAgentId: e.currentTarget.value || null })}
+  >
+    <option value="">All agents</option>
+    {@render agentOptions()}
+    {#if startupAgentMissing}
+      <option value={ui.startupAgentId}>{ui.startupAgentId} (no longer available)</option>
+    {/if}
+  </select>
+  {#if startupAgentMissing}
+    {@render missingNote(
+      `The agent “${ui.startupAgentId}” was removed.`,
+      'The sidebar opens on All agents instead.',
+      () => void apply({ startupAgentId: null }),
     )}
   {/if}
 </div>

@@ -3,6 +3,8 @@ import {
   agentFilterForHost,
   layoutAgentChips,
   parseHostFilter,
+  parseStartupAgentId,
+  resolveStartupView,
   toggleHostFilter,
   validAgentFilter,
 } from './hostFilter';
@@ -36,6 +38,52 @@ describe('parseHostFilter', () => {
     expect(parseHostFilter('host-removed', HOSTS)).toBeNull();
     expect(parseHostFilter(7, HOSTS)).toBeNull();
     expect(parseHostFilter('host-local', [])).toBeNull();
+  });
+});
+
+describe('parseStartupAgentId', () => {
+  it('keeps an id and treats anything else as not set', () => {
+    expect(parseStartupAgentId('agent-alpha')).toBe('agent-alpha');
+    expect(parseStartupAgentId(' agent-alpha ')).toBe('agent-alpha');
+    expect(parseStartupAgentId(undefined)).toBeNull();
+    expect(parseStartupAgentId(null)).toBeNull();
+    expect(parseStartupAgentId('  ')).toBeNull();
+    expect(parseStartupAgentId(7)).toBeNull();
+  });
+});
+
+describe('resolveStartupView', () => {
+  it('opens on All agents and the saved host when no startup agent is set', () => {
+    expect(resolveStartupView(null, null, AGENTS)).toEqual({ hostFilter: null, agentFilter: null });
+    expect(resolveStartupView(null, 'host-remote', AGENTS)).toEqual({
+      hostFilter: 'host-remote',
+      agentFilter: null,
+    });
+  });
+
+  it('selects the startup agent, keeping a saved host that shows it', () => {
+    expect(resolveStartupView('agent-beta', null, AGENTS)).toEqual({
+      hostFilter: null,
+      agentFilter: 'agent-beta',
+    });
+    expect(resolveStartupView('agent-beta', 'host-local', AGENTS)).toEqual({
+      hostFilter: 'host-local',
+      agentFilter: 'agent-beta',
+    });
+  });
+
+  it('opens on All hosts when the saved host would hide the startup agent', () => {
+    expect(resolveStartupView('agent-beta', 'host-remote', AGENTS)).toEqual({
+      hostFilter: null,
+      agentFilter: 'agent-beta',
+    });
+  });
+
+  it('falls back to All agents, and leaves the saved host alone, for a removed agent', () => {
+    expect(resolveStartupView('agent-removed', 'host-remote', AGENTS)).toEqual({
+      hostFilter: 'host-remote',
+      agentFilter: null,
+    });
   });
 });
 

@@ -37,6 +37,8 @@ export interface SettingsUiState {
   projectOrderMode: ProjectOrderMode;
   favoriteModels: FavoriteModel[];
   newSessionDefaults: NewSessionDefaults;
+  /** The agent whose chip the sidebar opens on; null is All agents. */
+  startupAgentId: string | null;
   /** Default and fallback models for all agents and per agent; saved outside `ui`. */
   agentSettings: AgentSettings;
   statusBarVisible: boolean;

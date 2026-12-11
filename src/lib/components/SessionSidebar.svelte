@@ -55,6 +55,8 @@
     loading: boolean;
     selectedSessionKey: string | null;
     hostFilter: string | null;
+    /** The agent chip selected when the sidebar is created; read once. Null is All agents. */
+    initialAgentFilter?: string | null;
     groupBy: GroupByDial;
     orderBy: OrderByDial;
     orderDirection: OrderDirection;
@@ -113,6 +115,7 @@
     loading,
     selectedSessionKey,
     hostFilter,
+    initialAgentFilter = null,
     groupBy,
     orderBy,
     orderDirection,
@@ -148,7 +151,7 @@
   const PINNED_SECTION_ID = 'section:pinned';
   const SESSIONS_SECTION_ID = 'section:sessions';
 
-  let agentFilter = $state<string | null>(null);
+  let agentFilter = $state<string | null>(untrack(() => initialAgentFilter));
   let prevHostFilter: string | null = null;
   // A change of host selects an agent of that host (the one already selected when it is on
   // the host, else the host's first); All hosts shows every agent.

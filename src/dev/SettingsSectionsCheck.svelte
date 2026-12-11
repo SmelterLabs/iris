@@ -23,6 +23,7 @@
   let newSessionDefaults = $state<NewSessionDefaults>(
     startMissing ? CHECK_MISSING_DEFAULTS : { ...EMPTY_NEW_SESSION_DEFAULTS },
   );
+  let startupAgentId = $state<string | null>(startMissing ? 'agent-removed' : null);
   // `?agents` starts with saved model settings, among them ones a host no longer offers.
   let agentSettings = $state<AgentSettings>(
     new URLSearchParams(window.location.search).has('agents')
@@ -38,8 +39,10 @@
   async function handleUiChange(patch: {
     favoriteModels?: FavoriteModel[];
     newSessionDefaults?: NewSessionDefaults;
+    startupAgentId?: string | null;
     agentSettings?: AgentSettings;
   }) {
+    if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
     if (patch.favoriteModels) favoriteModels = patch.favoriteModels;
     if (patch.agentSettings) agentSettings = patch.agentSettings;
     if (patch.newSessionDefaults) {
@@ -66,7 +69,7 @@
     <div class="mx-auto w-full max-w-2xl space-y-3">
       <h1 class="text-sm font-semibold iris-ink">New session defaults</h1>
       <NewSessionDefaultsSection
-        ui={{ favoriteModels, newSessionDefaults }}
+        ui={{ favoriteModels, newSessionDefaults, startupAgentId }}
         {config}
         onUiChange={handleUiChange}
       />

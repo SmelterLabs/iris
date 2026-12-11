@@ -67,7 +67,7 @@
     isRunTerminal,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
-  import { parseHostFilter } from './lib/hostFilter';
+  import { parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
   import { parseActivityDetail } from './lib/transcript';
   import { DEFAULT_SHOW_MESSAGE_TIMESTAMPS, parseShowMessageTimestamps } from './lib/messageTime';
   import {
@@ -278,6 +278,8 @@
   let hostFilter = $state<string | null>(null);
   /** The agent chip currently active in the sidebar; null is All agents. */
   let sidebarAgentFilter = $state<string | null>(null);
+  /** The agent whose chip the sidebar opens on (Settings); null is All agents. Applied at startup only. */
+  let startupAgentId = $state<string | null>(null);
   /** The new session that was just opened; the chat puts the cursor in its composer once. */
   let composerFocusKey = $state<string | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
@@ -365,6 +367,8 @@
       rightRailWidth,
       rightRailTab,
       hostFilter,
+      // An empty string clears the saved value; leaving the key out would keep it.
+      startupAgentId: startupAgentId ?? '',
     };
   }
 
@@ -2018,7 +2022,12 @@
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       updateChannel = parseUpdateChannel(data.config.ui.updateChannel);
-      hostFilter = parseHostFilter(data.config.ui.hostFilter, data.config.hosts);
+      startupAgentId = parseStartupAgentId(data.config.ui.startupAgentId);
+      ({ hostFilter, agentFilter: sidebarAgentFilter } = resolveStartupView(
+        startupAgentId,
+        parseHostFilter(data.config.ui.hostFilter, data.config.hosts),
+        data.config.agents,
+      ));
       void refreshAppUpdateCheck(updateChannel);
       if (updateCheckTimer) clearInterval(updateCheckTimer);
       updateCheckTimer = setInterval(() => {
@@ -2146,6 +2155,7 @@
     if (patch.projectOrderMode !== undefined) projectOrderMode = patch.projectOrderMode;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
+    if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
     if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
       updateChannel = patch.updateChannel;
       void refreshAppUpdateCheck(updateChannel);
@@ -3203,6 +3213,7 @@
         folderDropHover={folderDropZone === 'projects'}
         onRefresh={refreshAll}
         onHostFilterChange={setHostFilter}
+        initialAgentFilter={sidebarAgentFilter}
         onAgentFilterChange={(id) => (sidebarAgentFilter = id)}
         onDialsChange={handleDialsChange}
         onProjectOrderChange={handleProjectOrderChange}
@@ -3379,6 +3390,7 @@
             projectOrderMode,
             favoriteModels,
             newSessionDefaults,
+            startupAgentId,
             agentSettings,
             statusBarVisible,
             menuTransparency,
