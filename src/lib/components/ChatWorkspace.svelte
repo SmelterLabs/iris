@@ -58,6 +58,7 @@
   import { watchDayChange } from '../messageTime';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
+  import { continueListInTextarea } from '../composerLists';
   import { modelAccessibleName } from '../modelDisplay';
   import {
     formatRelativeTime,
@@ -1348,6 +1349,19 @@
         onDraftChange('');
         return;
       }
+    }
+
+    // In a list item the new line gets the next marker; any other new line stays the text
+    // box's own. Never during IME composition.
+    if (
+      matchesShortcut(e, 'composer.newline') &&
+      !e.isComposing &&
+      textareaEl &&
+      continueListInTextarea(textareaEl)
+    ) {
+      e.preventDefault();
+      caret = textareaEl.selectionStart;
+      return;
     }
 
     if (matchesShortcut(e, 'composer.send')) {
