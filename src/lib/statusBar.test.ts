@@ -50,7 +50,7 @@ function metrics(overrides: Partial<SessionMetrics> = {}): SessionMetrics {
       total: 84640,
       apiCalls: 2,
     },
-    context: { used: 84000, max: 200000, estimated: false, compressions: 0 },
+    context: { used: 84000, max: 200000, estimated: false, maxDefaulted: false, compressions: 0 },
     cache: { warmUntil: NOW / 1000 + 270, tier: '5m', confidence: 'declared', reason: 'requested' },
     ...overrides,
   };
@@ -166,10 +166,12 @@ describe('context window', () => {
     expect(contextTone(100)).toBe('danger');
   });
 
-  it('shows used over limit, percentage and a meter', () => {
+  it('shows a ring filled to the percentage, with the percentage beside it', () => {
     const segment = describeContext({ metrics: view(), lastUsage: null, sessionModel: null });
-    expect(segment.text).toBe('84k / 200k · 42%');
-    expect(segment.compactText).toBe('42%');
+    expect(segment.icon).toBe('ring');
+    expect(segment.text.trim()).toBe('42%');
+    // The ring alone in a narrow window.
+    expect(segment.compactText).toBe('');
     expect(segment.meter).toBe(42);
     expect(segment.tone).toBe('normal');
     expect(segment.tooltip).toContain('84,000 of 200,000 tokens (42%)');
@@ -181,14 +183,63 @@ describe('context window', () => {
 
   it('marks an estimated size', () => {
     const segment = describeContext({
-      metrics: view({ context: { used: 150_000, max: 200_000, estimated: true, compressions: 2 } }),
+      metrics: view({ context: { used: 150_000, max: 200_000, estimated: true, maxDefaulted: false, compressions: 2 } }),
       lastUsage: null,
       sessionModel: null,
     });
-    expect(segment.text).toBe('~150k / 200k · 75%');
+    expect(segment.text.trim()).toBe('~75%');
     expect(segment.tone).toBe('warn');
-    expect(segment.tooltip).toContain('estimate');
+    expect(segment.tooltip).toContain('~150,000 of 200,000 tokens (~75%)');
+    expect(segment.tooltip).toContain('gateway’s estimate');
     expect(segment.tooltip).toContain('Compressed 2 times.');
+  });
+
+  it('says the size is the provider’s count when it is', () => {
+    const segment = describeContext({ metrics: view(), lastUsage: null, sessionModel: null });
+    expect(segment.text.trim()).toBe('42%');
+    expect(segment.tooltip).toContain('84,000 of 200,000 tokens (42%)');
+    expect(segment.tooltip).toContain('provider’s token count for the latest model request');
+  });
+
+  it('marks the percent approximate when the model’s window is the gateway’s default', () => {
+    const segment = describeContext({
+      metrics: view({ context: { used: 64_000, max: 256_000, estimated: false, maxDefaulted: true, compressions: 0 } }),
+      lastUsage: null,
+      sessionModel: null,
+    });
+    expect(segment.text.trim()).toBe('~25%');
+    // The size itself is exact; only the limit, and so the percent, is not.
+    expect(segment.tooltip).toContain('Context window: 64,000 of 256,000 tokens (~25%)');
+    expect(segment.tooltip).toContain('No context window is declared for this model');
+  });
+
+  it('shows a full ring and says so when the provider counted more than the limit', () => {
+    const segment = describeContext({
+      metrics: view({ context: { used: 110_012, max: 64_000, estimated: false, maxDefaulted: false, compressions: 0 } }),
+      lastUsage: null,
+      sessionModel: null,
+    });
+    expect(segment.text.trim()).toBe('100%');
+    expect(segment.meter).toBe(100);
+    expect(segment.tone).toBe('danger');
+    expect(segment.tooltip).toContain('110,012 of 64,000 tokens (172%)');
+    expect(segment.tooltip).toContain('The provider counted more tokens than this limit.');
+  });
+
+  it('keeps the same width from 0% to 100%, so nothing beside it moves', () => {
+    const at = (used: number) =>
+      describeContext({
+        metrics: view({ context: { used, max: 200_000, estimated: false, maxDefaulted: false, compressions: 0 } }),
+        lastUsage: null,
+        sessionModel: null,
+      });
+    const shown = [0, 2000, 84_000, 140_000, 180_000, 200_000].map(at);
+    expect(shown.map((segment) => segment.text.trim())).toEqual(['0%', '1%', '42%', '70%', '90%', '100%']);
+    expect(shown.map((segment) => segment.meter)).toEqual([0, 1, 42, 70, 90, 100]);
+    expect(shown.map((segment) => segment.tone)).toEqual([
+      'normal', 'normal', 'normal', 'warn', 'danger', 'danger',
+    ]);
+    expect(new Set(shown.map((segment) => segment.text.length))).toEqual(new Set([4]));
   });
 
   it('shows a dash and names the plugin when the gateway lacks it', () => {
@@ -197,7 +248,9 @@ describe('context window', () => {
       lastUsage: { input_tokens: 900, output_tokens: 50, cache_read_tokens: 700 },
       sessionModel: 'alpha-small',
     });
-    expect(segment.text).toBe(DASH);
+    // An empty ring and a dash: nothing is drawn for a figure that is not known.
+    expect(segment.icon).toBe('ring');
+    expect(segment.text.trim()).toBe(DASH);
     expect(segment.meter).toBeNull();
     expect(segment.tone).toBe('dim');
     expect(segment.tooltip).toContain(BRIDGE_PLUGIN);
@@ -212,13 +265,13 @@ describe('context window', () => {
       lastUsage: null,
       sessionModel: null,
     });
-    expect(segment.text).toBe(DASH);
+    expect(segment.text.trim()).toBe(DASH);
     expect(segment.tooltip).toContain('after the next turn');
     expect(segment.tooltip).toContain('Whole session:');
   });
 
   it('shows a dash before anything has loaded', () => {
-    expect(describeContext({ metrics: null, lastUsage: null, sessionModel: null }).text).toBe(DASH);
+    expect(describeContext({ metrics: null, lastUsage: null, sessionModel: null }).text.trim()).toBe(DASH);
   });
 });
 
@@ -363,7 +416,7 @@ describe('figures across a gateway restart', () => {
   const lastTurn = view();
 
   it('takes a measured answer whole', () => {
-    const next = view({ context: { used: 90_000, max: 200_000, estimated: false, compressions: 0 } }, NOW + 5000);
+    const next = view({ context: { used: 90_000, max: 200_000, estimated: false, maxDefaulted: false, compressions: 0 } }, NOW + 5000);
     expect(mergeSessionMetrics(lastTurn, next)).toBe(next);
     const live = view({ source: 'live' }, NOW + 5000);
     expect(mergeSessionMetrics(lastTurn, live)).toBe(live);

@@ -165,17 +165,12 @@
 
 {#snippet segmentBody(segment: StatusSegment)}
   {#if segment.icon}
-    <StatusBarIcon name={segment.icon} />
+    <StatusBarIcon name={segment.icon} meter={segment.meter} />
   {/if}
   <!-- The full text is always available to assistive technology, whatever is drawn. -->
-  <span class="sr-only">{segment.label}: {segment.text}</span>
+  <span class="sr-only">{segment.label}: {segment.text.trim()}</span>
   {#if shownText(segment)}
     <span class="whitespace-nowrap" aria-hidden="true">{shownText(segment)}</span>
-  {/if}
-  {#if segment.meter !== null}
-    <span class="iris-status-meter" aria-hidden="true">
-      <span class="iris-status-meter-fill" style="width: {segment.meter}%"></span>
-    </span>
   {/if}
 {/snippet}
 
