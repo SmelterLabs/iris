@@ -725,6 +725,7 @@ General:
 - `Ctrl+Shift+A` — Jump to the next session waiting for tool approval
 - `Ctrl+1` / `Ctrl+2` — Switch between the **Sessions** and **Crons** views
 - `Ctrl+R` — Refresh hosts and sessions without reloading the window
+- **Coming back to Iris on a phone or tablet:** the device cuts Iris's connection while another app is in front. When you return, Iris reconnects and catches up by itself within a second or two, including a reply that kept running in the meantime. Nothing runs on the device while Iris is in the background or closed.
 - **On a touch screen:** pull the session list down from its top and let go to do the same refresh. Start the pull on the list itself, not at the top edge of the screen, which belongs to the device.
 - `Ctrl+Shift+W` — Step through the chat widths (Narrow, Comfortable, Wide, Full)
 - `Ctrl+=` or `Ctrl++` / `Ctrl+-` / `Ctrl+0` — Make the text larger, smaller, or 100% again in the chat or the sidebar, whichever you last pointed at or clicked into. `Ctrl` + mouse wheel over either does the same (see **Text Size**)

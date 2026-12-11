@@ -164,12 +164,24 @@ async fn handle_events(
         }
         Err(_) => None,
     });
-    Sse::new(stream).keep_alive(
+    // A named event on a timer, beside the comment keep-alive: a page cannot see comments, so
+    // without this it has no way to tell a quiet stream from a dead one. A phone or tablet
+    // kills the connection of a page in the background without the page being told.
+    let heartbeat = futures_util::stream::unfold((), |()| async {
+        tokio::time::sleep(HEARTBEAT_INTERVAL).await;
+        Some((Ok(Event::default().event(HEARTBEAT_EVENT).data("{}")), ()))
+    });
+    Sse::new(futures_util::stream::select(stream, heartbeat)).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(20))
             .text("ping"),
     )
 }
+
+/// Name of the timer event of `/api/events`; the frontend's `HEARTBEAT_EVENT`.
+pub const HEARTBEAT_EVENT: &str = "iris://heartbeat";
+/// The frontend treats 35 s without any event as a dead stream.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 
 async fn handle_command(
     AxumState(ctx): AxumState<WebContext>,
