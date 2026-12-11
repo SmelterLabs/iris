@@ -740,3 +740,86 @@ describe('activity line text', () => {
     expect(parseActivityDetail(undefined)).toBe('compact');
   });
 });
+
+// ---------------------------------------------------------------------------------------
+// Message times
+// ---------------------------------------------------------------------------------------
+
+describe('message times', () => {
+  /** The time of every bubble of a turn, in order; activity blocks carry none. */
+  function times(turn: Turn): Array<number | null> {
+    return turn.blocks.flatMap((block) => (block.kind === 'activity' ? [] : [block.atMs]));
+  }
+
+  it('gives each stored bubble the time of its own message, in milliseconds', () => {
+    const [turn] = buildHistoryTurns(DEMO_MESSAGES);
+    // The user message, then the three replies. Tool rows add no time of their own.
+    expect(times(turn)).toEqual([1_000_000, 1_004_000, 1_015_000, 1_020_000]);
+    expect(turn.blocks.filter((block) => block.kind === 'activity').every((block) => !('atMs' in block))).toBe(true);
+  });
+
+  it('reads a time stored as text', () => {
+    const [turn] = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'Hello', timestamp: '2026-06-10T14:45:07Z' },
+      { id: 2, role: 'assistant', content: 'Hi', timestamp: '1781102710.5' },
+    ]);
+    expect(times(turn)).toEqual([Date.parse('2026-06-10T14:45:07Z'), 1_781_102_710_500]);
+  });
+
+  it('leaves a message without a usable time without one', () => {
+    const [turn] = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'Hello' },
+      { id: 2, role: 'assistant', content: 'First', timestamp: null },
+      { id: 3, role: 'assistant', content: 'Second', timestamp: 0 },
+      { id: 4, role: 'assistant', content: 'Third', timestamp: 'soon' },
+      { id: 5, role: 'assistant', content: 'Fourth', timestamp: 1020 },
+    ]);
+    // A time is never borrowed from a neighbouring message.
+    expect(times(turn)).toEqual([null, null, null, null, 1_020_000]);
+  });
+
+  it('times a stored steer by its own message', () => {
+    const [turn] = buildHistoryTurns([
+      { id: 1, role: 'user', content: 'Start', timestamp: 1000 },
+      { id: 2, role: 'user', content: 'Use the other file', display_kind: 'steer', timestamp: 1007 },
+      { id: 3, role: 'assistant', content: 'Done', timestamp: 1012 },
+    ]);
+    expect(times(turn)).toEqual([1_000_000, 1_007_000, 1_012_000]);
+  });
+
+  it('shows when a live message was sent', () => {
+    const turn = buildLiveTurn(startRun('Hello', 1_000_000));
+    expect(times(turn)).toEqual([1_000_000]);
+    expect(times(buildPendingTurn('Hello', [], 2_000_000))).toEqual([2_000_000]);
+  });
+
+  it('shows the start of a reply while it is written, then the time it was finished', () => {
+    let run = play(startRun('Hello'), [{ event: 'run.started' }, { event: 'message.delta', delta: 'One ' }]);
+    // First text at +2s.
+    expect(times(buildLiveTurn(run))).toEqual([1_000_000, 1_002_000]);
+
+    // More text arrives: the label keeps the start, so it does not tick while streaming.
+    run = applyRunStreamPayload(run, frame(run.runId, 7, { event: 'message.delta', delta: 'two ' }), 1_004_000);
+    run = applyRunStreamPayload(run, frame(run.runId, 8, { event: 'message.delta', delta: 'three.' }), 1_006_000);
+    expect(times(buildLiveTurn(run))).toEqual([1_000_000, 1_002_000]);
+
+    // The run ends: the reply settles on the time its last text arrived.
+    run = applyRunStreamPayload(run, frame(run.runId, 9, { event: 'run.completed', output: 'One two three.' }), 1_010_000);
+    expect(run.status).toBe('completed');
+    expect(times(buildLiveTurn(run))).toEqual([1_000_000, 1_006_000]);
+  });
+
+  it('settles an earlier reply of a running turn once the agent moved on', () => {
+    const turn = buildLiveTurn(demoRun(false));
+    expect(turn.outcome).toBe('running');
+    // First reply: written from +2s to +3s, finished. Second: one piece at +9s. Third: still
+    // being written, so it shows its start.
+    expect(times(turn)).toEqual([1_000_000, 1_003_000, 1_009_000, 1_012_000]);
+    expect(times(buildLiveTurn(demoRun(true)))).toEqual([1_000_000, 1_003_000, 1_009_000, 1_012_000]);
+  });
+
+  it('times a live steer by the moment it was sent', () => {
+    const run = appendRunSteer(play(startRun('Start'), [{ event: 'run.started' }]), 'Use the other file', 1_005_000);
+    expect(times(buildLiveTurn(run))).toEqual([1_000_000, 1_005_000]);
+  });
+});

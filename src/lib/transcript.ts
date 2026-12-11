@@ -23,6 +23,7 @@ import {
   type SentFile,
   type SentPicture,
 } from './attachments';
+import { validTimeMs } from './messageTime';
 import { isRunTerminal } from './runs';
 import type {
   ActiveRunState,
@@ -165,10 +166,15 @@ export interface UserBlock {
   matchText: string;
   /** A course correction sent while the turn was running. */
   steer: boolean;
+  /**
+   * When the message was sent, in milliseconds since the epoch: the gateway's time for a
+   * stored message, this computer's for one sent from here. Null when no time is known.
+   */
+  atMs: number | null;
 }
 
 /** The user block of a message as the gateway stored it. */
-function storedUserBlock(id: string, raw: string, images: string[]): UserBlock {
+function storedUserBlock(id: string, raw: string, images: string[], atMs: number | null): UserBlock {
   const sent = parseSentMessage(raw);
   return {
     kind: 'user',
@@ -179,6 +185,7 @@ function storedUserBlock(id: string, raw: string, images: string[]): UserBlock {
     pictures: picturesFromPaths(sent.imagePaths),
     matchText: sentMatchKey(raw),
     steer: false,
+    atMs,
   };
 }
 
@@ -190,6 +197,11 @@ export interface ReplyBlock {
   /** Label for a stored message whose role is neither user, assistant nor tool. */
   roleLabel: string | null;
   tokenCount: number | null;
+  /**
+   * When the reply was finished, in milliseconds since the epoch. While the reply is
+   * still being written it is the time its first text arrived. Null when no time is known.
+   */
+  atMs: number | null;
 }
 
 export interface ActivityBlock {
@@ -240,6 +252,11 @@ function toSeconds(value: unknown): number | null {
     if (Number.isFinite(parsed)) return parsed / 1000;
   }
   return null;
+}
+
+/** Seconds since the epoch as milliseconds; a missing, zero or negative time is no time. */
+function toTimeMs(seconds: number | null): number | null {
+  return validTimeMs(seconds === null ? null : seconds * 1000);
 }
 
 function span(from: number | null, to: number | null): number | null {
@@ -658,6 +675,7 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
           pictures: [],
           matchText: text,
           steer: true,
+          atMs: toTimeMs(at),
         });
         open.lastAt = at ?? open.lastAt;
         return;
@@ -681,7 +699,7 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
         });
         return;
       }
-      open.turn.blocks.push(storedUserBlock(key, text, parts.images));
+      open.turn.blocks.push(storedUserBlock(key, text, parts.images, toTimeMs(at)));
       return;
     }
 
@@ -748,6 +766,8 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
         images: parts.images,
         roleLabel: role === 'assistant' ? null : role,
         tokenCount: typeof msg.token_count === 'number' && msg.token_count > 0 ? msg.token_count : null,
+        // The gateway writes the row once the model's response is complete.
+        atMs: toTimeMs(at),
       });
     }
     if (msg.finish_reason === 'interrupted' && current.turn.outcome === 'completed') {
@@ -829,6 +849,7 @@ export function liveTurnId(runId: string): string {
  * was sent, the same way a stored message is read, so the two look the same.
  */
 function liveUserBlock(id: string, run: ActiveRunState): UserBlock {
+  const atMs = validTimeMs(run.timing.sentAt ?? run.startedAt);
   if (typeof run.sentText === 'string') {
     const sent = parseSentMessage(run.sentText);
     return {
@@ -846,6 +867,7 @@ function liveUserBlock(id: string, run: ActiveRunState): UserBlock {
       })),
       matchText: sentMatchKey(run.sentText),
       steer: false,
+      atMs,
     };
   }
   const view = sentViewOfChips(run.attachments);
@@ -858,6 +880,7 @@ function liveUserBlock(id: string, run: ActiveRunState): UserBlock {
     pictures: view.pictures,
     matchText: sentMatchKey(run.userText),
     steer: false,
+    atMs,
   };
 }
 
@@ -880,6 +903,8 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
   turn.blocks.push(liveUserBlock(`${turn.id}/user`, run));
 
   const tools = new Map(run.toolCalls.map((call) => [call.id, call]));
+  // Text that may still grow: the newest part of a run that has not ended.
+  const growing = isRunTerminal(run.status) ? null : (run.parts[run.parts.length - 1] ?? null);
   orderLikeStored(run.parts).forEach((part) => {
     const at = typeof part.at === 'number' ? part.at / 1000 : null;
     switch (part.kind) {
@@ -895,6 +920,8 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
           images: [],
           roleLabel: null,
           tokenCount: null,
+          // The start while the text is being written, then the time it was finished.
+          atMs: validTimeMs(part === growing ? part.at : (endedAt === null ? null : endedAt * 1000)),
         });
         open.lastAt = endedAt ?? open.lastAt;
         return;
@@ -910,6 +937,7 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
           pictures: [],
           matchText: part.text,
           steer: true,
+          atMs: validTimeMs(part.at),
         });
         open.lastAt = at ?? open.lastAt;
         return;
@@ -973,6 +1001,7 @@ export function buildPendingTurn(text: string, attachments: ChatAttachment[], no
         pictures: view.pictures,
         matchText: text,
         steer: false,
+        atMs: validTimeMs(nowMs),
       },
     ],
     outcome: 'running',

@@ -196,6 +196,9 @@ pub struct UiPreferences {
     /// `hidden`. The UI treats any other value as `compact`.
     #[serde(default = "default_activity_detail")]
     pub activity_detail: String,
+    /// Whether each chat bubble shows when it was sent or finished.
+    #[serde(default = "default_true")]
+    pub show_message_timestamps: bool,
     /// Sidebar width in pixels. The UI clamps it to its own limits and to the window.
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
@@ -414,6 +417,7 @@ impl Default for UiPreferences {
             favorite_models: Vec::new(),
             chat_width: default_chat_width(),
             activity_detail: default_activity_detail(),
+            show_message_timestamps: true,
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             collapsed_groups: Vec::new(),

@@ -55,6 +55,7 @@
   } from '../attachmentsIpc';
   import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
   import { getSessionMessages } from '../ipc';
+  import { watchDayChange } from '../messageTime';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import { modelAccessibleName } from '../modelDisplay';
@@ -111,6 +112,7 @@
   import AttachmentChips from './AttachmentChips.svelte';
   import AttachmentPreviewDialog, { type PreviewSubject } from './AttachmentPreviewDialog.svelte';
   import MentionPalette from './MentionPalette.svelte';
+  import MessageTime from './MessageTime.svelte';
   import ProjectFilePicker from './ProjectFilePicker.svelte';
   import AttachUrlDialog from './AttachUrlDialog.svelte';
   import ScreenshotPicker from './ScreenshotPicker.svelte';
@@ -137,6 +139,8 @@
     onNoticeAnchored?: (runId: string, turnId: string) => void;
     /** How much agent activity the transcript lists (Settings, Appearance). */
     activityDetail?: ActivityDetailMode;
+    /** Whether each bubble shows when it was sent or finished (Settings, Appearance). */
+    showTimestamps?: boolean;
     draft: string;
     attachments: ChatAttachment[];
     skills: SkillInfo[];
@@ -207,6 +211,7 @@
     modelNotices = [],
     onNoticeAnchored,
     activityDetail = 'compact',
+    showTimestamps = true,
     draft,
     attachments,
     skills,
@@ -993,6 +998,17 @@
     untrack(() => onNoticeAnchored?.(runId, storedTurnId));
   });
 
+  // The moment timestamp labels are relative to. Labels depend on the calendar day only,
+  // so this changes once a day: one timer for the whole chat, none per message.
+  let clockMs = $state(Date.now());
+  $effect(() => {
+    if (!showTimestamps) return;
+    clockMs = Date.now();
+    return watchDayChange((nowMs) => {
+      clockMs = nowMs;
+    });
+  });
+
   /** Whether a block is the place for the running turn's status line. */
   function isLiveTail(turn: Turn, blockIndex: number): boolean {
     return turn === liveTurn && liveRunning && blockIndex === turn.blocks.length - 1;
@@ -1494,7 +1510,12 @@
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
             {#each turn.blocks as block, blockIndex (block.id)}
               {#if block.kind === 'user'}
-                <div class="iris-card-user {bubbleClass('user')} px-4 py-3 text-scaled-[13px] iris-ink" data-block="user">
+                {@const userTimeMs = showTimestamps ? block.atMs : null}
+                <div
+                  class="iris-card-user {bubbleClass('user')} px-4 py-3 text-scaled-[13px] iris-ink"
+                  class:iris-bubble-timed={userTimeMs !== null}
+                  data-block="user"
+                >
                   <div class="mb-1 text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
                     {block.steer ? 'You · steer' : 'You'}
                   </div>
@@ -1570,6 +1591,9 @@
                   {#if block.text}
                     <div class="whitespace-pre-wrap break-words leading-relaxed">{block.text}</div>
                   {/if}
+                  {#if userTimeMs !== null}
+                    <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user" />
+                  {/if}
                 </div>
               {:else if block.kind === 'reply'}
                 {@const bubbleWidth = assistantBubbleWidth({
@@ -1577,7 +1601,12 @@
                   hasImages: block.images.length > 0,
                   streaming: turn.live && turn.outcome === 'running',
                 })}
-                <div class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-scaled-[13px] iris-text" data-block="reply">
+                {@const replyTimeMs = showTimestamps ? block.atMs : null}
+                <div
+                  class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-scaled-[13px] iris-text"
+                  class:iris-bubble-timed={replyTimeMs !== null}
+                  data-block="reply"
+                >
                   {#if isFirstReply(turn, blockIndex) || block.roleLabel}
                     <div class="mb-1.5 flex items-center justify-between gap-3 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
                       <span>{block.roleLabel ?? session.agentName}</span>
@@ -1619,6 +1648,9 @@
                         </button>
                       {/each}
                     </div>
+                  {/if}
+                  {#if replyTimeMs !== null}
+                    <MessageTime atMs={replyTimeMs} nowMs={clockMs} side="assistant" />
                   {/if}
                 </div>
               {:else}

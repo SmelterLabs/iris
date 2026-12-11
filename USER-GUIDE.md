@@ -49,6 +49,7 @@ Every change applies at once and is saved to your config file. There is no Save 
     - **Hidden:** only the summary line and errors are shown, also while the agent is working.
 
     A summary line you open or close yourself stays the way you left it, whatever this setting says.
+  - **Show message timestamps:** Show or Hide the small time under each message in the chat (shown by default). See **Message times** under **Chat Workspace** below.
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Menu transparency:** how see-through popup menus, the model picker, the command list of the message box and dialogs are. **Glass** (the default) is frosted glass: what is behind a menu shows only as soft, blurred colour, never as readable text. **More solid** lets just a hint through. **Solid** is fully opaque with no blur, which is also the lightest on the graphics card. If your system is set to reduce transparency effects or to increase contrast, menus and dialogs are always solid, whatever is chosen here. While a dialog is open, the rest of the window is dimmed and slightly blurred.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
@@ -581,6 +582,17 @@ Each bubble is only as wide as its content, so a short message is a small bubble
 - **Your choice wins.** Open or fold a summary line and it stays that way. **Settings → Appearance → Activity detail** sets what happens when you have not chosen: Compact, Expanded or Hidden.
 
 Mid-turn steering messages appear as your own bubbles, labelled **You · steer**, at the point in the turn where you sent them.
+
+#### Message times
+
+Every bubble has a small, muted time under its outer corner: under the right corner of your messages, under the left corner of the agent's replies.
+
+- **Your message** shows when it was sent. **A reply** shows when it was finished; while it is still being written it shows when it started, and settles on the finish time once the agent has moved on or the turn has ended. A turn with several replies has one time per reply. The gray activity lines between the bubbles have no times of their own; their durations are on the lines and the summary.
+- **How a time reads:** the time alone for today (**2:45 PM**), **Yesterday 2:45 PM**, the weekday for the rest of the last week (**Mon 2:45 PM**), and the date beyond that (**Jun 3, 2:45 PM**), with the year only when it is not this year (**Dec 3, 2025, 2:45 PM**). The wording, the date order and the 12 or 24 hour clock follow the language and region Iris runs in. Leave Iris open overnight and the labels change at midnight by themselves.
+- **The full date and time,** with seconds and the time zone, appears when you hover a time, and when you reach it with `Tab`.
+- **Where the times come from.** For a session loaded from the gateway, each time is the one the gateway stored with that message, read on that host's clock. For a message you just sent and the reply arriving now, it is this computer's clock until the turn has been stored; the two can differ by a second or two, or by however much the two clocks disagree. A message the gateway returns without a time shows no timestamp; Iris never fills one in from the session or from a neighbouring message.
+- **Copying:** selecting messages and copying them does not copy the times.
+- The times follow the chat text size. Turn them off in **Settings → Appearance → Show message timestamps**.
 
 ### Files in replies
 

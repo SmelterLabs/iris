@@ -27,6 +27,8 @@ export interface SettingsUiState {
   /** Text size of the session sidebar in percent. */
   sidebarTextSize: number;
   activityDetail: ActivityDetailMode;
+  /** Whether each chat bubble shows when it was sent or finished. */
+  showMessageTimestamps: boolean;
   density: SessionDensity;
   groupBy: GroupByDial;
   orderBy: OrderByDial;
