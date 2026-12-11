@@ -3,7 +3,9 @@ import {
   applyPolledRunStatus,
   applyRunStreamPayload,
   buildApprovalResponseBody,
+  clearAnsweredApproval,
   createInitialRunState,
+  isApprovalAlreadySettled,
 } from './runs';
 import type { RunStreamPayload } from './types';
 
@@ -259,5 +261,43 @@ describe('durable run SSE reducer', () => {
     // Legacy gateway without execution_generation
     const legacyBody = buildApprovalResponseBody('once', approval, null);
     expect(legacyBody).toEqual({ choice: 'once', request_id: 'prompt_abc' });
+  });
+});
+
+describe('answered approvals', () => {
+  function waitingRun(requestId: string | null) {
+    const run = createInitialRunState({ runId: 'run_1', agentId: 'agent-alpha', sessionId: 'session-1', userText: 'hello' });
+    const approval = {
+      runId: 'run_1',
+      requestId,
+      executionGeneration: 1,
+      tool: 'write_file',
+      command: 'write demo.txt',
+      description: null,
+      reason: null,
+      choices: ['once', 'deny'],
+    };
+    return { run: { ...run, status: 'waiting_for_approval' as const, pendingApproval: approval }, approval };
+  }
+
+  it('clears the card as soon as the gateway accepts the answer', () => {
+    const { run, approval } = waitingRun('req-1');
+    const next = clearAnsweredApproval(run, approval);
+    expect(next.pendingApproval).toBeNull();
+    expect(next.status).toBe('running');
+  });
+
+  it('keeps a newer approval that arrived while the answer was in flight', () => {
+    const { approval } = waitingRun('req-1');
+    const { run: newer } = waitingRun('req-2');
+    const next = clearAnsweredApproval(newer, approval);
+    expect(next.pendingApproval?.requestId).toBe('req-2');
+    expect(next.status).toBe('waiting_for_approval');
+  });
+
+  it('treats "nothing pending" refusals as already settled', () => {
+    expect(isApprovalAlreadySettled(new Error('gateway returned HTTP 409: approval_not_pending'))).toBe(true);
+    expect(isApprovalAlreadySettled(new Error('gateway returned HTTP 409: approval_not_active'))).toBe(true);
+    expect(isApprovalAlreadySettled(new Error('gateway returned HTTP 500: boom'))).toBe(false);
   });
 });
