@@ -41,12 +41,16 @@ const SAMPLE_IMAGE =
       '</svg>',
   );
 
+/** Invented message times, a minute apart, so every bubble carries a timestamp. */
+const CHECK_START = 1_767_225_600;
+
 /**
  * One of each case the bubble layout has to handle: a one-word, a one-line and a
  * multi-paragraph message of yours (the last with an attachment), a short reply, a long
  * reply with a table and a code block, and a long plain reply.
  */
-export const CHECK_MESSAGES: PersistedMessage[] = [
+export const CHECK_MESSAGES: PersistedMessage[] = (
+  [
   { id: 1, role: 'user', content: 'Thanks' },
   { id: 2, role: 'assistant', content: 'Any time.' },
   { id: 3, role: 'user', content: 'Show me how the chat column behaves at each width.' },
@@ -92,7 +96,8 @@ export const CHECK_MESSAGES: PersistedMessage[] = [
     role: 'assistant',
     content: `All four modes use whatever width is left. ${LONG_PARAGRAPH}`,
   },
-];
+  ] as PersistedMessage[]
+).map((message, index) => ({ ...message, timestamp: CHECK_START + index * 60 }));
 
 /** What you "sent" in the simulated streaming turn of the check page. */
 export const STREAM_USER_TEXT = 'Stream a reply so I can watch the bubble.';
