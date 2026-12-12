@@ -2721,11 +2721,11 @@
         // A level the user picked must take effect before the message goes out. The default
         // level nobody asked for must never be the reason a first message fails.
         if (pending.reasoningEffort) await applied;
-        const accepted = await applied.then(
+        const levelAccepted = await applied.then(
           () => true,
           () => false,
         );
-        if (accepted) effort = level;
+        if (levelAccepted) effort = level;
       }
       accepted = await requestRun(created, text, attachments);
     } catch (err) {
