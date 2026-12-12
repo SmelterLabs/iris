@@ -86,6 +86,12 @@ pub const LIVENESS_PROBE_FAILURE_STREAK: u32 = 2;
 const RECONNECT_STABLE_OPEN: Duration = Duration::from_secs(5);
 /// After a failed unsupported attach the connection is not tried again for this long.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Short coalesce cooldown when a native-capable host is temporarily restarting or draining,
+/// so concurrent refreshes don't stampede while recovery still succeeds promptly once ready.
+#[cfg(not(test))]
+const REFUSAL_RETRY_AFTER: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const REFUSAL_RETRY_AFTER: Duration = Duration::from_millis(15);
 const RECOVER_ATTEMPTS: u32 = 40;
 #[cfg(not(test))]
 const RECONNECT_BASE_MS: u64 = 300;
@@ -99,6 +105,17 @@ const MAX_RUNS: usize = 240;
 const MAX_HELD_FRAMES: usize = 5000;
 const MAX_WATCHED: usize = 16;
 const DETAIL_LIMIT: usize = 4000;
+
+/// Pure wake/suspend detector: returns true when either the monotonic tick gap OR the
+/// wall-clock gap exceeds `threshold` (catching both Modern Standby where `Instant` advances
+/// and S3/Hibernate where `Instant` may pause while `SystemTime` jumps forward).
+pub fn detect_tick_or_wall_wake(
+    tick_gap: Duration,
+    wall_gap: Duration,
+    threshold: Duration,
+) -> bool {
+    tick_gap >= threshold || wall_gap >= threshold
+}
 
 /// Pure liveness force-close decision mirroring Hermes's `decideLivenessForceClose`.
 ///
@@ -1017,10 +1034,20 @@ impl HostLink {
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .json(payload);
             }
-            let resp = req
-                .send()
-                .await
-                .map_err(|_| LinkError::Other(format!("native gateway request failed ({path_and_query})")))?;
+            let resp = match req.send().await {
+                Ok(resp) => resp,
+                Err(_) if attempt == 0 => {
+                    // Transport error (e.g. gateway restarted on a new ephemeral loopback port):
+                    // drop the stale `tickets --serve` channel and re-attach once.
+                    self.dialer.invalidate_channel();
+                    continue;
+                }
+                Err(_) => {
+                    return Err(LinkError::Other(format!(
+                        "native gateway request failed ({path_and_query})"
+                    )));
+                }
+            };
             let status = resp.status().as_u16();
             if status == 401 && attempt == 0 {
                 self.dialer.invalidate_channel();
@@ -1231,7 +1258,8 @@ impl HostLink {
                         other => other.to_string(),
                     };
                     state.refusal = Some(reason.clone());
-                    state.unavailable = Some((Instant::now() + RETRY_AFTER, reason.clone()));
+                    state.unavailable =
+                        Some((Instant::now() + REFUSAL_RETRY_AFTER, reason.clone()));
                     Err(LinkError::Refused {
                         reason,
                         data: Value::Null,
@@ -1267,19 +1295,27 @@ impl HostLink {
         let address = loopback_ws_address(&grant.url).ok_or_else(|| {
             LinkError::Unavailable("the gateway's session connection is not on this computer".into())
         })?;
-        let stream = tokio::time::timeout(
+        let stream = match tokio::time::timeout(
             Duration::from_secs(8),
             tokio::net::TcpStream::connect(&address),
         )
         .await
-        .map_err(|_| {
-            LinkError::Unavailable("the gateway's session connection did not answer".into())
-        })?
-        .map_err(|e| {
-            LinkError::Unavailable(format!(
-                "the gateway's session connection could not be reached ({e})"
-            ))
-        })?;
+        {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => {
+                // Gateway may have restarted on a new ephemeral port; drop stale ticket channel.
+                self.dialer.invalidate_channel();
+                return Err(LinkError::Unavailable(format!(
+                    "the gateway's session connection could not be reached ({e})"
+                )));
+            }
+            Err(_) => {
+                self.dialer.invalidate_channel();
+                return Err(LinkError::Unavailable(
+                    "the gateway's session connection did not answer".into(),
+                ));
+            }
+        };
         let _ = stream.set_nodelay(true);
         let mut request = grant
             .url
@@ -1294,19 +1330,27 @@ impl HostLink {
         request
             .headers_mut()
             .insert("Sec-WebSocket-Protocol", offered);
-        let (socket, response) = tokio::time::timeout(
+        let (socket, response) = match tokio::time::timeout(
             WS_OPEN_TIMEOUT,
             tokio_tungstenite::client_async_with_config(request, stream, None),
         )
         .await
-        .map_err(|_| {
-            LinkError::Unavailable(
-                "the gateway did not accept the session connection in time".into(),
-            )
-        })?
-        .map_err(|_| {
-            LinkError::Unavailable("the gateway refused the session connection".into())
-        })?;
+        {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(_)) => {
+                // Handshake refused (e.g. 401 from a freshly restarted gateway instance).
+                self.dialer.invalidate_channel();
+                return Err(LinkError::Unavailable(
+                    "the gateway refused the session connection".into(),
+                ));
+            }
+            Err(_) => {
+                self.dialer.invalidate_channel();
+                return Err(LinkError::Unavailable(
+                    "the gateway did not accept the session connection in time".into(),
+                ));
+            }
+        };
         let chosen = response
             .headers()
             .get("Sec-WebSocket-Protocol")
@@ -1359,11 +1403,12 @@ impl HostLink {
             reader_host.on_disconnect(reader_conn.id);
         });
 
-        // Heartbeat + busy-work stall-probe task (Proof E §C).
+        // Heartbeat + wake-grace + busy-work stall-probe task (Proof E §C).
         let beat_conn = Arc::clone(&conn);
         let beat_host = Arc::clone(self);
         tokio::spawn(async move {
             let mut last_tick = Instant::now();
+            let mut last_wall = SystemTime::now();
             let mut prev_tick_late = false;
             let mut grace_probe_sent = false;
             let mut stall_failures: u32 = 0;
@@ -1374,10 +1419,13 @@ impl HostLink {
                     break;
                 }
                 let now = Instant::now();
+                let wall_now = SystemTime::now();
                 let tick_gap = now.saturating_duration_since(last_tick);
-                let late = tick_gap >= LATE_TICK_THRESHOLD;
+                let wall_gap = wall_now.duration_since(last_wall).unwrap_or_default();
+                let late = detect_tick_or_wall_wake(tick_gap, wall_gap, LATE_TICK_THRESHOLD);
                 let stalled_locally = late && !prev_tick_late;
                 last_tick = now;
+                last_wall = wall_now;
                 prev_tick_late = late;
 
                 let silent = beat_conn
@@ -1386,9 +1434,53 @@ impl HostLink {
                     .map(|at| at.elapsed())
                     .unwrap_or_default();
 
-                if silent < HEARTBEAT_EVERY {
+                if silent < HEARTBEAT_EVERY && !stalled_locally {
                     grace_probe_sent = false;
                     stall_failures = 0;
+                }
+
+                // On OS sleep/wake (monotonic or wall-clock jump), run an immediate bounded
+                // liveness probe so a surviving socket stays open and a dead half-open socket
+                // tears down and reconnects in seconds rather than waiting for HEARTBEAT_DEAD.
+                if stalled_locally && !grace_probe_sent {
+                    let wake_ok = match beat_conn
+                        .call("gateway.ping", json!({}), LIVENESS_PROBE_TIMEOUT)
+                        .await
+                    {
+                        Ok(_) | Err(LinkError::Refused { .. }) => true,
+                        Err(_) => false,
+                    };
+                    if wake_ok {
+                        grace_probe_sent = false;
+                        stall_failures = 0;
+                        continue;
+                    }
+                    stall_failures += 1;
+                    let working = beat_host.lock().working_session_count();
+                    if decide_liveness_force_close(working, stall_failures) {
+                        beat_conn.fail_all();
+                        let _ = beat_conn.tx.send(String::new());
+                        break;
+                    }
+                    tokio::time::sleep(LIVENESS_REPROBE_DELAY).await;
+                    if !beat_conn.alive.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let reprobe_ok = match beat_conn
+                        .call("gateway.ping", json!({}), LIVENESS_PROBE_TIMEOUT)
+                        .await
+                    {
+                        Ok(_) | Err(LinkError::Refused { .. }) => true,
+                        Err(_) => false,
+                    };
+                    if reprobe_ok {
+                        grace_probe_sent = false;
+                        stall_failures = 0;
+                        continue;
+                    }
+                    beat_conn.fail_all();
+                    let _ = beat_conn.tx.send(String::new());
+                    break;
                 }
 
                 if silent >= HEARTBEAT_DEAD {
@@ -1464,6 +1556,7 @@ impl HostLink {
             Ok(value) => value,
             Err(err) => {
                 conn.fail_all();
+                self.dialer.invalidate_channel();
                 return Err(LinkError::Unavailable(format!(
                     "the gateway did not describe its session connection ({err})"
                 )));
@@ -1725,6 +1818,7 @@ impl HostLink {
             None => {
                 if kind == "error" {
                     if let Some(active) = track.active.take() {
+                        track.running = false;
                         let message = text_of(payload.get("message"))
                             .unwrap_or_else(|| "The session reported an error.".into());
                         if let Some(run) = state.runs.get_mut(&active) {
@@ -1809,6 +1903,7 @@ impl HostLink {
             "message.complete" => {
                 if track.active.as_deref() == Some(admission.as_str()) {
                     track.active = None;
+                    track.running = false;
                 }
                 track
                     .prompts
@@ -1889,6 +1984,10 @@ impl HostLink {
     }
 
     fn on_disconnect(self: &Arc<Self>, conn_id: u64) {
+        // Drop cached ETags on disconnect so a restarted gateway never hits a stale ETag.
+        if let Ok(mut cache) = self.etag_cache.lock() {
+            cache.clear();
+        }
         let needs_recovery = {
             let mut state = self.lock();
             // Stable-open gate (Proof E §D): reset backoff only if the socket stayed up >= 5 s.
@@ -1909,7 +2008,9 @@ impl HostLink {
             }
             let busy =
                 state.runs.values().any(|r| !r.status.is_terminal()) || !state.watched.is_empty();
-            if busy && !state.recovering {
+            // Any host that passed the native probe also recovers while idle so gateway push
+            // events (`sessions.changed`, `cron.changed`) stay alive across gateway restarts.
+            if (busy || state.probe_succeeded) && !state.recovering {
                 state.recovering = true;
                 true
             } else {
@@ -1998,6 +2099,11 @@ impl HostLink {
                 .attach_session(&agent_id, profile.as_deref(), &session_id)
                 .await;
         }
+        // Prompt open views to reconcile session metadata after a gateway restart/update.
+        self.send_out(vec![Out::SessionsChanged(json!({
+            "hostId": self.host_id,
+            "type": "host.reconnected",
+        }))]);
     }
 
     // --- per-session helpers on the shared host connection -----------------------------

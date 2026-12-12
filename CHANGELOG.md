@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Hardened native gateway reconnect, restart, update, and sleep/wake recovery:** Invalidates stale ticket channels automatically when a restarted local gateway moves to a new loopback port (for both WebSocket reconnects and `native-http` calls), shortens the refusal coalesce window for native-capable hosts so recovery succeeds immediately after a gateway `draining`/`update_paused` cycle instead of waiting 30 seconds, auto-reconnects idle windows and clears stale `ETag` caches on disconnect so push events survive gateway restarts, adds wall-clock sleep/wake detection with an immediate bounded liveness probe, and clears session running state reliably on `message.complete` and session errors.
+
 ### Changed
 - **Strict transport isolation between Native gateway mode and HTTP API (older mode):** Each host now uses one authoritative transport mode — either the native Hermes gateway connection (`Native`) or the explicit legacy HTTP API (`HTTP API — older mode (:8642)`), never mixed on the same host and never silently falling back to `:8642` when a native host is unavailable or refused. Deploy status and local gateway restart health checks also follow the host's configured transport mode, and **Settings → Hosts & gateways** clearly labels **Connection mode** (`Native gateway connection (recommended)` vs `HTTP API — older mode (:8642)`) with actionable guidance if an older gateway lacks native ticket support.
 
@@ -14,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **One shared session connection per local host:** Iris now opens a single multiplexed session connection per local gateway at startup via Hermes's persistent ticket channel (`hermes gateway tickets --serve`) instead of one separate connection per agent. Every agent on a local host connects together in one startup step, reconnects mint fresh tickets in milliseconds without re-running the CLI, and heartbeats, wake-from-sleep grace probes, stall probes, and jittered backoff keep long sessions resilient. **Settings → Hosts & gateways** now reports the single shared connection count, surfaces gateway refusals without silently falling back to the HTTP API, and displays a **Gateway contract warning** if the installed Hermes contract drifts from the version Iris was built against.
 
 ## [0.3.0] - 2026-12-12
+
+### Fixed
+- **Hardened native gateway reconnect, restart, update, and sleep/wake recovery:** Invalidates stale ticket channels automatically when a restarted local gateway moves to a new loopback port (for both WebSocket reconnects and `native-http` calls), shortens the refusal coalesce window for native-capable hosts so recovery succeeds immediately after a gateway `draining`/`update_paused` cycle instead of waiting 30 seconds, auto-reconnects idle windows and clears stale `ETag` caches on disconnect so push events survive gateway restarts, adds wall-clock sleep/wake detection with an immediate bounded liveness probe, and clears session running state reliably on `message.complete` and session errors.
 
 ### Changed
 - **Strict transport isolation between Native gateway mode and HTTP API (older mode):** Each host now uses one authoritative transport mode — either the native Hermes gateway connection (`Native`) or the explicit legacy HTTP API (`HTTP API — older mode (:8642)`), never mixed on the same host and never silently falling back to `:8642` when a native host is unavailable or refused. Deploy status and local gateway restart health checks also follow the host's configured transport mode, and **Settings → Hosts & gateways** clearly labels **Connection mode** (`Native gateway connection (recommended)` vs `HTTP API — older mode (:8642)`) with actionable guidance if an older gateway lacks native ticket support.
@@ -56,6 +62,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.2.0] - 2026-12-09
 
+### Fixed
+- **Hardened native gateway reconnect, restart, update, and sleep/wake recovery:** Invalidates stale ticket channels automatically when a restarted local gateway moves to a new loopback port (for both WebSocket reconnects and `native-http` calls), shortens the refusal coalesce window for native-capable hosts so recovery succeeds immediately after a gateway `draining`/`update_paused` cycle instead of waiting 30 seconds, auto-reconnects idle windows and clears stale `ETag` caches on disconnect so push events survive gateway restarts, adds wall-clock sleep/wake detection with an immediate bounded liveness probe, and clears session running state reliably on `message.complete` and session errors.
+
 ### Changed
 - **Strict transport isolation between Native gateway mode and HTTP API (older mode):** Each host now uses one authoritative transport mode — either the native Hermes gateway connection (`Native`) or the explicit legacy HTTP API (`HTTP API — older mode (:8642)`), never mixed on the same host and never silently falling back to `:8642` when a native host is unavailable or refused. Deploy status and local gateway restart health checks also follow the host's configured transport mode, and **Settings → Hosts & gateways** clearly labels **Connection mode** (`Native gateway connection (recommended)` vs `HTTP API — older mode (:8642)`) with actionable guidance if an older gateway lacks native ticket support.
 
@@ -75,11 +84,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.1.1] - 2026-12-09
 
+### Fixed
+- **Hardened native gateway reconnect, restart, update, and sleep/wake recovery:** Invalidates stale ticket channels automatically when a restarted local gateway moves to a new loopback port (for both WebSocket reconnects and `native-http` calls), shortens the refusal coalesce window for native-capable hosts so recovery succeeds immediately after a gateway `draining`/`update_paused` cycle instead of waiting 30 seconds, auto-reconnects idle windows and clears stale `ETag` caches on disconnect so push events survive gateway restarts, adds wall-clock sleep/wake detection with an immediate bounded liveness probe, and clears session running state reliably on `message.complete` and session errors.
+
 ### Changed
 - **Strict transport isolation between Native gateway mode and HTTP API (older mode):** Each host now uses one authoritative transport mode — either the native Hermes gateway connection (`Native`) or the explicit legacy HTTP API (`HTTP API — older mode (:8642)`), never mixed on the same host and never silently falling back to `:8642` when a native host is unavailable or refused. Deploy status and local gateway restart health checks also follow the host's configured transport mode, and **Settings → Hosts & gateways** clearly labels **Connection mode** (`Native gateway connection (recommended)` vs `HTTP API — older mode (:8642)`) with actionable guidance if an older gateway lacks native ticket support.
 
 ### Added
 - **Automated private-terms guard & Git hooks:** Added `scripts/check_private_terms.py` (hashed local denylist in `.git/private_terms.sha256`, never committed) wired into `.githooks/` (`pre-commit`, `commit-msg`, `pre-push`) to mechanically enforce the product-only repository rule.
+
+### Fixed
+- **Hardened native gateway reconnect, restart, update, and sleep/wake recovery:** Invalidates stale ticket channels automatically when a restarted local gateway moves to a new loopback port (for both WebSocket reconnects and `native-http` calls), shortens the refusal coalesce window for native-capable hosts so recovery succeeds immediately after a gateway `draining`/`update_paused` cycle instead of waiting 30 seconds, auto-reconnects idle windows and clears stale `ETag` caches on disconnect so push events survive gateway restarts, adds wall-clock sleep/wake detection with an immediate bounded liveness probe, and clears session running state reliably on `message.complete` and session errors.
 
 ### Changed
 - **Refreshed repository front door:** Updated `README.md`, GitHub repository description, and topics with a clear, product-forward overview of Iris and its advantages for headless Hermes Agent setups.
