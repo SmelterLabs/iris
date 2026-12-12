@@ -246,6 +246,19 @@ function overlay(className: string, rect: PaneRect): HTMLElement {
   return element;
 }
 
+it('takes a chat link after opening and does not replay it on later pane updates', async () => {
+  const taken = vi.fn();
+  const props = await render({ context: { session: null, pendingBrowserUrl: PAGE, onBrowserUrlTaken: taken } });
+  expect(taken).toHaveBeenCalledOnce();
+  expect(backend.navigations).toEqual([PAGE]);
+  props.context.pendingBrowserUrl = null;
+  await report();
+  expect(backend.navigations).toEqual([PAGE]);
+  props.context.pendingBrowserUrl = PAGE;
+  await settle();
+  expect(backend.navigations).toEqual([PAGE, PAGE]);
+});
+
 describe('where the Browser tab is not available', () => {
   it('says so in the web app and asks the backend for nothing', async () => {
     backend.desktop = false;
