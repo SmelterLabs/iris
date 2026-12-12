@@ -123,8 +123,7 @@ describe('what Settings says after a change of the extensions', () => {
 
   it('tells in advance that the page reloads', () => {
     expect(EXTENSIONS_RELOAD_NOTE).toContain('restarts the page');
-    // The restart closes the browser engine, which ends session sign-ins, imported ones too.
-    expect(EXTENSIONS_RELOAD_NOTE).toContain('Sign-ins that only last until the browser closes end with it');
+    expect(EXTENSIONS_RELOAD_NOTE).toContain('keeps its sign-in cookies');
     expect(EXTENSIONS_RELOAD_NOTE).toContain('imported');
   });
 });

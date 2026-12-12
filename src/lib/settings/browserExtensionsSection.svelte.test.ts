@@ -271,7 +271,7 @@ describe('Settings → Browser → Extensions', () => {
     // What the extension saved in the pane's profile is not promised to be gone.
     expect(backend.asked[0].detail).toContain('may stay there');
     expect(backend.asked[0].detail).not.toContain('anything the extension stored');
-    expect(backend.asked[0].detail).toContain('restarts, which ends sign-ins that only last until the browser closes');
+    expect(backend.asked[0].detail).toContain('restarts and keeps its sign-in cookies');
     expect(backend.removes).toEqual([]);
     expect(rows().length).toBe(1);
   });
@@ -283,7 +283,7 @@ describe('Settings → Browser → Extensions', () => {
     removeOf(NOTES.id).click();
     await settle();
     expect(backend.asked[0].detail).toContain('copy of it in the Iris data directory is deleted');
-    expect(backend.asked[0].detail).not.toContain('restarts, which ends sign-ins that only last until the browser closes');
+    expect(backend.asked[0].detail).not.toContain('restarts and keeps its sign-in cookies');
   });
 
   it('removes an extension and says its folder was deleted', async () => {

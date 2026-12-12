@@ -6,8 +6,7 @@
 //! - **Chromium browsers are asked.** The user switches on the browser's own "Allow remote
 //!   debugging" setting. Iris reads the address the browser then publishes in the
 //!   `DevToolsActivePort` file of its data folder, makes one connection, and sends one
-//!   `Storage.getCookies` call. The browser shows its own consent prompt for that connection
-//!   and answers only when the user accepts.
+//!   `Storage.getCookies` call. The browser decides whether to prompt before answering.
 //! - **Firefox's cookie file is read.** It is an unencrypted SQLite file. It is opened
 //!   read-only and never copied, and only when a consistent read is possible.
 //!
@@ -656,8 +655,7 @@ enum FetchFailure {
 }
 
 /// Connect once to the browser endpoint on this computer, send one `Storage.getCookies`
-/// call and return its answer. The browser shows its consent prompt when the connection
-/// arrives; the whole exchange may take `wait`.
+/// call and return its answer. The exchange, including any consent prompt, may take `wait`.
 async fn fetch_cookies(
     port: u16,
     path: &str,
@@ -897,6 +895,11 @@ fn hold_in_place(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+#[cfg(test)]
+fn read_firefox_file(file: &Path, now: i64) -> Result<ReadOutcome, String> {
+    read_firefox_file_with(file, now, &file_stamp, &|| true)
+}
+
 /// Read Firefox's cookie file without copying it and without changing it, and only as one
 /// consistent state. A read that could show a cookie Firefox has since deleted or replaced
 /// is refused: importing it would put an old sign-in over a current one.
@@ -919,13 +922,8 @@ fn hold_in_place(path: &Path) -> std::io::Result<std::fs::File> {
 /// A file that cannot be examined counts as none of these: the read fails. So does an empty
 /// cookie file: it holds no cookie, and the database library deletes the log of a database
 /// without pages.
-fn read_firefox_file(file: &Path, now: i64) -> Result<ReadOutcome, String> {
-    read_firefox_file_with(file, now, &file_stamp, &|| true)
-}
-
-/// [`read_firefox_file`] with the way files are examined passed in, and `proceed`, which is
-/// asked immediately before the database is opened (with the files beside it already held)
-/// and stops the read by answering `false`.
+///
+/// Check `proceed` immediately before opening the database, with adjacent files already held.
 fn read_firefox_file_with(
     file: &Path,
     now: i64,

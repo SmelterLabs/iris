@@ -550,6 +550,32 @@ pub fn unavailable_reason() -> Option<String> {
     }
 }
 
+/// Only the open pane's session cookies need to cross an extension restart. The profile
+/// already keeps persistent cookies. Keep the engine's exact domain (including a leading
+/// dot), optional SameSite and partition key. A cookie with an opaque partition cannot
+/// be recreated safely and must never be turned into an unpartitioned cookie.
+#[cfg(any(windows, test))]
+fn session_for_restart(reply: &str) -> Option<Vec<serde_json::Value>> {
+    let mut reply: serde_json::Value = serde_json::from_str(reply).ok()?;
+    let cookies = reply.get_mut("cookies")?.as_array_mut()?;
+    let mut session = Vec::new();
+    for mut cookie in cookies.drain(..) {
+        let fields = cookie.as_object_mut()?;
+        if !fields.get("session")?.as_bool()?
+            || fields.get("partitionKeyOpaque").is_some_and(|v| v != false)
+        {
+            continue;
+        }
+        // A CookieParam without an expiry is a session cookie, even after restoring it.
+        fields.retain(|key, _| matches!(key.as_str(),
+            "name" | "value" | "domain" | "path" | "secure" | "httpOnly" | "sameSite"
+            | "priority" | "sourceScheme" | "sourcePort" | "partitionKey"
+        ));
+        session.push(cookie);
+    }
+    Some(session)
+}
+
 // --- Engine (Windows) -----------------------------------------------------------------------
 
 #[cfg(windows)]
@@ -569,7 +595,8 @@ mod engine {
     };
     use webview2_com::{
         take_pwstr, BrowserExtensionRemoveCompletedHandler, BrowserProcessExitedEventHandler,
-        ClearBrowsingDataCompletedHandler, DocumentTitleChangedEventHandler,
+        CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler,
+        DocumentTitleChangedEventHandler,
         FocusChangedEventHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
         NavigationStartingEventHandler, ProfileAddBrowserExtensionCompletedHandler,
         ProfileGetBrowserExtensionsCompletedHandler, SourceChangedEventHandler,
@@ -1089,12 +1116,50 @@ mod engine {
         }
     }
 
+    /// WebView2's in-process API for this pane only. No debugging port or connection to
+    /// another browser. The ordinary webview cookie type drops scope information on read.
+    /// Neither the arguments nor the reply may appear in an error, log or frontend event.
+    async fn session_call(
+        webview: &tauri::Webview,
+        method: &'static str,
+        params: String,
+    ) -> Result<String, String> {
+        let (tx, rx) = oneshot::channel();
+        let failure = "The Browser tab could not keep session sign-ins during the restart.";
+        webview
+            .with_webview(move |platform| unsafe {
+                let Ok(core) = platform.controller().CoreWebView2() else { return };
+                let mut reply = Some(tx);
+                let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                    move |result, value| {
+                        if let Some(tx) = reply.take() {
+                            let _ = tx.send(result.ok().map(|_| value));
+                        }
+                        Ok(())
+                    },
+                ));
+                let _ = core.CallDevToolsProtocolMethod(
+                    &HSTRING::from(method), &HSTRING::from(params), &handler,
+                );
+            })
+            .map_err(|_| failure.to_string())?;
+        answered(rx, ENGINE_TASK_WAIT, "Keeping session sign-ins").await?
+            .ok_or_else(|| failure.to_string())
+    }
+
+    pub(super) async fn session(webview: &tauri::Webview) -> Result<Vec<serde_json::Value>, String> {
+        let reply = session_call(webview, "Storage.getCookies", "{}".into()).await?;
+        session_for_restart(&reply)
+            .ok_or_else(|| "The Browser tab could not read its session sign-ins.".to_string())
+    }
+
     /// Create the webview. The caller holds the lifecycle lock and has checked that none exists.
     pub(super) async fn create(
         app: &AppHandle,
         bounds: Bounds,
         visible: bool,
         url: Url,
+        session: Vec<serde_json::Value>,
     ) -> Result<(), String> {
         let pane = pane(app)?;
         let window = app
@@ -1110,13 +1175,11 @@ mod engine {
         // The previous engine has exited and the caller holds the lifecycle lock. Check
         // the list before creating a webview that could run extensions from the profile.
         let forbidden = pane.forbidden_now(extensions)?;
-        // With extensions the first page waits until they are loaded, so their content
-        // scripts see it.
-        let first_url = if extensions { Url::parse(BLANK_URL).expect("valid") } else { url.clone() };
-
-        // Without extension support nothing has to be checked. With it, the engine shows only
-        // the blank page until the verdict below.
-        pane.set_verified(!extensions);
+        // Hold all navigation until extensions are verified and sign-ins are restored,
+        // including when the last extension is removed.
+        let defer_page = extensions || !session.is_empty();
+        let first_url = if defer_page { blank() } else { url.clone() };
+        pane.set_verified(!defer_page);
         let nav_app = app.clone();
         let nav_origins = origins.clone();
         let window_app = app.clone();
@@ -1233,10 +1296,18 @@ mod engine {
             }
             // A folder that failed to load does not stop the pane; the caller is told.
             SyncVerdict::Keep(result) => {
+                // Even when removing the last extension, restore before the first request.
+                if !session.is_empty() {
+                    let params = serde_json::json!({ "cookies": session }).to_string();
+                    if let Err(reason) = session_call(&webview, "Storage.setCookies", params).await {
+                        destroy(app).await;
+                        return Err(reason);
+                    }
+                }
                 // The address asked for at the start, or one that was asked for since. An
                 // engine that runs without the tab stays on the blank page.
                 let go = pane.verified_destination(url);
-                if extensions {
+                if defer_page {
                     if let Some(go) = go {
                         let _ = webview.navigate(go);
                     }
@@ -1356,7 +1427,12 @@ mod engine {
         _bounds: Bounds,
         _visible: bool,
         _url: Url,
+        _session: Vec<serde_json::Value>,
     ) -> Result<(), String> {
+        Err(unavailable())
+    }
+
+    pub(super) async fn session(_webview: &tauri::Webview) -> Result<Vec<serde_json::Value>, String> {
         Err(unavailable())
     }
 
@@ -1400,7 +1476,7 @@ where
     // did not load, a setup step that failed). The task still runs against that webview,
     // and the temporary webview is closed below whatever happened.
     let created = if temporary {
-        engine::create(app, Bounds::hidden(), false, blank()).await
+        engine::create(app, Bounds::hidden(), false, blank(), Vec::new()).await
     } else {
         Ok(())
     };
@@ -1651,25 +1727,32 @@ pub fn navigate(app: &AppHandle, url: Url) -> Result<bool, String> {
 pub async fn restart(app: &AppHandle, options: EngineOptions) -> Result<(), String> {
     let pane = pane(app)?;
     let _guard = pane.lifecycle.lock().await;
-    let (was_open, attached, bounds, visible, target) = {
+    let (webview, attached, bounds, visible, target) = {
         let mut inner = pane.lock();
         inner.options = options;
         (
-            inner.webview.is_some(),
+            inner.webview.clone(),
             inner.attached,
             inner.bounds,
             inner.visible,
             inner.target.clone(),
         )
     };
-    if !was_open {
+    let Some(webview) = webview else {
         return Ok(());
-    }
+    };
+    // The lifecycle lock excludes import, clear and rail close for this entire handoff.
+    // Even if reading fails, never leave a removed extension running.
+    let session = engine::session(&webview).await;
+    drop(webview);
     engine::destroy(app).await;
     if !attached {
         return Ok(());
     }
-    let restarted = engine::create(app, bounds, visible, target.unwrap_or_else(blank)).await;
+    let restarted = match session {
+        Ok(session) => engine::create(app, bounds, visible, target.unwrap_or_else(blank), session).await,
+        Err(reason) => Err(reason),
+    };
     // The tab saw its page close for the restart. When none came back, it must not go on
     // looking as if it had one.
     if let Some(closed) = pane.finish_restart(&restarted) {
@@ -1887,7 +1970,9 @@ pub async fn browser_open(
     };
     if exists {
         place(&pane, Some(bounds), visible);
-    } else if let Err(err) = engine::create(&app, bounds, visible, target.unwrap_or_else(blank)).await {
+    } else if let Err(err) =
+        engine::create(&app, bounds, visible, target.unwrap_or_else(blank), Vec::new()).await
+    {
         if pane.webview().is_none() {
             pane.lock().attached = false;
             return Err(err);
@@ -2613,6 +2698,33 @@ mod tests {
             },
         );
         assert_eq!(attempted, vec![Ok(true), Err(CookieWrite::Expired)]);
+    }
+
+    #[test]
+    fn extension_restart_keeps_only_session_cookies_with_their_original_scope() {
+        use serde_json::json;
+        let scoped = json!({
+            "name": "example", "value": "demo", "domain": ".example.test", "path": "/app",
+            "secure": true, "httpOnly": true, "sameSite": "Strict",
+            "partitionKey": { "topLevelSite": "https://shop.test", "hasCrossSiteAncestor": true }
+        });
+        let mut session = scoped.clone();
+        session["session"] = json!(true);
+        session["expires"] = json!(-1);
+        session["size"] = json!(11);
+        let reply = json!({ "cookies": [
+            session,
+            { "session": false, "expires": 1234567890 },
+            { "session": true, "partitionKeyOpaque": true },
+            { "session": true, "domain": "host.example.test", "name": "id", "value": "test" }
+        ]});
+        let kept = session_for_restart(&reply.to_string()).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0], scoped);
+        assert_eq!(kept[1]["domain"], "host.example.test");
+        assert!(kept[1].get("sameSite").is_none());
+        assert!(session_for_restart(r#"{"cookies":[{}]}"#).is_none());
+        assert!(session_for_restart("{}").is_none());
     }
 
     #[test]

@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Browse beside a chat on Windows.** Open a site in the workspace rail’s Browser tab and keep its sign-ins separate from your everyday browser. Import sign-ins for selected sites, add your own extensions from a folder or ZIP file, and open their pop-ups from the toolbar. Changing extensions keeps sign-in cookies. Clearing browsing data signs you out and leaves extensions installed.
+- **A workspace rail for project work.** Read artifacts, browse files, run terminal sessions, review changes, keep project notes and connect to a remote browser sandbox without leaving the conversation.
+- **Iris on the web.** Run the web server and install the responsive web app on a phone or tablet. Pull to refresh, reconnect after resuming and update the server from Iris.
+- **More ways to organize sessions.** Use Smart Folders across projects, mark chats read or unread, choose the starting agent, and fork a conversation at a saved message.
+- **More context while you work.** See message times, work started in other clients, the active fallback model, context usage and turn token counts. Reload the open transcript from the session menu.
 - **The sandbox opens when an agent starts using it:** A sandbox can now list the agent tools that work in it (**Settings → Sandboxes → Edit → Open when an agent uses these tools**). When the agent in the chat on screen starts one of them, the workspace rail opens on the **Sandbox** tab with that sandbox selected and connected. It happens once per reply, so closing the rail while the agent works is respected, and chats you are not looking at never open it.
 - **Lists continue in the composer:** Pressing `Shift+Enter` in a list item starts the next item for you: the next number for `1. ` and `1) ` lists, the same bullet for `- `, `* ` and `+ ` lists, and an unchecked box for task items, at the same indentation. `Shift+Enter` on an empty item ends the list. Adding an item in the middle of a numbered list renumbers the items below it, and `Ctrl+Z` takes the whole step back. Nothing changes inside fenced code blocks, and `Enter` still sends.
 - **All pill for hosts:** The host pills in the top bar now start with an **All** pill that shows agents and sessions from every host. Exactly one of **All** or a host pill is highlighted; clicking the selected host pill again still returns to **All**.
@@ -19,6 +24,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A steadier project list:** In **Most recent first**, project rows do not move while the pointer is over the sidebar or while you are using it from the keyboard. The new order is applied when you move away, with a brief slide that respects the system's reduced-motion setting.
 
 ### Fixed
+- Keep session titles stable as replies finish, keep the composer caret visible during list edits, and clear answered approval cards promptly.
+- Recover runs after a web connection drops, refresh stale web app windows, and avoid unnecessary gateway restart prompts.
+- Restore the frosted background on floating menus in production builds, keep internal worker sessions out of the sidebar, and keep agent filters visible as the session list scrolls.
 - **Dragging a project did nothing with an agent or host selected:** Project rows could only be dragged (or moved with `Alt+Up` / `Alt+Down`) with no agent chip selected, and selecting a host always selects one of its agents, so in those views a drag was silently ignored. Projects can now be moved in every project view; the projects a selection hides keep their place.
 - **Short project drags:** A project dropped on the sessions of the project next to it now lands on the other side of that project. Before, the pointer had to pass the middle of the neighbour's header row, so a short drag over an expanded project changed nothing.
 - **Agent filter left behind:** Removing the agent you were filtering by, or moving it to a host other than the selected one, now clears the agent filter instead of leaving an empty session list.

@@ -8,6 +8,7 @@ Iris replaces heavy Electron clients with an instant, low-memory **Tauri 2 (Rust
 
 ## Why Iris
 
+- **Browse beside your chat on Windows.** Open a site in the [Browser tab](USER-GUIDE.md#browser), bring over sign-ins for sites you choose and add your own extensions. The browser has its own profile and shuts down when you close the workspace rail.
 - **Built for speed and low memory:** Native OS webview + Rust backend instead of Electron. Cold start is instant, streaming stays smooth during long tool runs, and switching between agents or servers takes ~50 ms.
 - **One window for every host and profile:** Talk to local and remote Hermes gateways (`:8642` and `/p/<profile>`) side by side. Restart a headless gateway or switch provider accounts without ever restarting Iris — stateless HTTP/SSE reconnects automatically when `/health` returns `200`.
 - **Organized the way you actually work:** Two-dial session sidebar (**Group By** Updated, Project, Status, Agent, or None; **Order By** Updated, Created, Status, Name, Project, or Agent) with live animated status symbols, unread tracking, drag-to-reorder projects, pinning, and instant search (`Ctrl+K`).
