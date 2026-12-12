@@ -62,6 +62,11 @@ class RunningRegistry:
             if not starts:
                 self._turns.pop(key, None)
 
+    def is_running(self, session_id: str) -> bool:
+        """Exact check for mutations, including turns beyond the sidebar's list cap."""
+        with self._lock:
+            return bool(self._turns.get(session_id))
+
     def running(self) -> list[str]:
         """Session ids with a turn in progress, oldest turn first."""
         cutoff = float(self._clock()) - self._stale_after
@@ -136,6 +141,7 @@ def install(adapter_cls: Any, registry: Optional[RunningRegistry] = None) -> boo
                     logger.debug("iris-gateway-bridge: turn tracking failed", exc_info=True)
 
         adapter_cls._run_agent = _wrapped_run_agent
+        adapter_cls._iris_running = shared
     else:
         # The route still answers, with an empty list.
         logger.warning("iris-gateway-bridge: _run_agent not found; running sessions unavailable")

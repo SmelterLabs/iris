@@ -334,6 +334,17 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "fork_through_message" => map_cmd(
+            super::fork_through_message(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "messageId")?,
+                req_arg(&args, "revision")?,
+                req_arg(&args, "requestId")?,
+            )
+            .await,
+        ),
         "get_session_messages" => map_cmd(
             super::get_session_messages(
                 state,
