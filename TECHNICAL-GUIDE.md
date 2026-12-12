@@ -88,6 +88,7 @@ Iris/
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
 │       ├── sandboxes.rs            # Browser sandboxes: address rules, list edits, connection test, sandbox windows
 │       ├── browser.rs              # Browser tab: the page's child webview, its data folder, and the API other modules use (desktop app only)
+│       ├── browser_extensions.rs   # Browser tab: extensions the user added (copying in, manifest checks, the list, the restart rule, the menu)
 │       ├── switcher.rs             # Optional local account-switcher bridge
 │       ├── switcher_settings.rs    # Account-switcher configuration: validation and save
 │       ├── workspace_files.rs      # Artifacts tab file previews; Files tab folder listing and git status; Changes tab git status, diffs and project notes
@@ -1485,7 +1486,7 @@ The Browser tab of the right rail (tab id `web`) shows one web page in a real br
 - **Its own data folder, never the Iris window's.** The engine's profile is `<browser root>/profile`. The browser root is `browser/` in the machine-local Iris data directory (`%LOCALAPPDATA%\iris\Iris\data\browser` on Windows), or `browser/` beside the config file when `IRIS_CONFIG_PATH` is set, so a test window keeps its own sign-ins. `WEBVIEW2_USER_DATA_FOLDER`, which would put every webview of the process into one folder, is lifted while the pane's engine is created.
 - **Nothing the interface draws is ever under the page.** The page is a native window above the Iris interface; CSS cannot put anything over it. It is therefore taken off screen whenever something has to appear there (see **Hiding** below). A new floating surface must carry `iris-float`, a modal `iris-modal-backdrop`, as every existing one does (§8g).
 - **Closed rail, no engine.** The webview exists only while the tab's body is mounted. Closing the rail closes it and waits for the engine's processes to exit.
-- **Extension support is off** unless a caller asks for it through `restart` (below): no extension process, no service worker target.
+- **Extension support is off** until the user adds an extension and has it switched on (see **Extensions** below): no extension process, no service worker target. Nothing is bundled, and nothing is ever fetched from an extension store.
 - **Only `http://` and `https://` pages**, and never a silent download.
 
 ### Architecture
@@ -1530,6 +1531,50 @@ Floating surfaces are added to and removed from the document, never hidden with 
 - **The engine's "save password" prompt is off** (`IsPasswordAutosaveEnabled`).
 - **Open in system browser** (`browser_open_external`) takes the page on screen, or the address of a notice; only `http`/`https` reach the system.
 
+### Extensions (`src-tauri/src/browser_extensions.rs`, `src/lib/browserExtensions.ts`, `browserExtensionsIpc.ts`, `BrowserExtensionsSection.svelte`, `BrowserExtensionsMenu.svelte`)
+
+The Browser tab ships plain. A user adds their own extensions (a password manager is the main case) in **Settings → Browser → Extensions**; the module reaches the pane only through the API below.
+
+**Storage layout.** Everything is below the browser root, beside the engine's profile, so **Clear browsing data** (which empties `profile/` through the engine) never touches it:
+
+```text
+<browser root>/
+  profile/                 the engine's data
+  extensions/
+    index.json             { "version": 1, "extensions": [ { "id": "<id>", "enabled": true } ] }, in the order added
+    <id>/                  one unpacked extension, manifest.json at its top; <id> is 16 hex characters Iris makes up
+```
+
+Name, version, description and pages are read from each folder's manifest when the list is shown; the index holds only the order and the switch. An extension's own id (the one in its page addresses) is given by the engine from the folder's path, so it stays the same for as long as the folder exists, and with it what the extension stored in the profile.
+
+**Adding** (`ExtensionStore::add_folder`, `add_zip`). The source is chosen in a system dialog that Rust opens (`tauri_plugin_dialog`'s Rust API), so no path passes through the interface. The extension is copied or unpacked into `extensions/.incoming-<id>/`, checked, renamed to `extensions/<id>/` and only then put on the list; the staging folder is removed whatever happened. The engine only ever loads the copy.
+
+- *Manifest check (`parse_manifest`, `read_manifest`):* `manifest.json` at the top level, valid JSON (a byte order mark is allowed), `manifest_version` 2 or 3, a `name`, and a `version` of one to four numbers. A `__MSG_key__` name or description is looked up in `_locales/<default_locale>/messages.json`. The pop-up is `action.default_popup` (or `browser_action` / `page_action` in version 2), the options page `options_ui.page` or `options_page`; each must be a file inside the extension (`extension_page_path` refuses a scheme, `..`, a backslash) and must exist, otherwise it is left out. Whether the engine accepts the extension is the engine's decision and is reported after the restart.
+- *Archive safety (`extract_archive`, `archive_entry_path`):* every entry name is checked before the first byte is written. An absolute path, a drive letter or any other colon, a `..` step, a NUL byte, or a link entry refuses the whole archive with nothing kept; the `zip` crate's own `enclosed_name` must agree. An archive that wraps the extension in a single top-level folder is accepted (`extension_root_in`).
+- *Folder copy (`copy_tree`):* links are not followed. A folder inside the store itself is refused.
+- *Limits (`Budget`):* 20,000 files and 512 MB per extension, counted on the bytes actually written, for a folder and an archive alike.
+
+**The restart rule.** Extension support is fixed when the engine starts, and a second engine on the same data folder with other options fails to start. So:
+
+- `engine_options_for(enabled_dirs)` gives the options: support on exactly while at least one added extension is switched on and still valid, with those folders. `init` (called from `setup` in `lib.rs`) reads the list at startup, sweeps leftovers and stores the options with `set_engine_options`, so the first engine of a run starts with them.
+- After every change `apply` compares the options the engine has with the ones the list asks for (`pane_effect`). When what is loaded differs (the first extension, the last one, or one more or fewer) it calls `browser::restart`, which closes the webview, waits for the engine to exit and creates it again; otherwise nothing is touched (removing an extension that is switched off, for example). The command's answer says which happened (`pane`: `reloaded`, `next_open` when no page is open, `unchanged`), and Settings says it in a sentence (`describeExtensionChange`), next to a standing note that a change reloads the page.
+- *Why every change of the loaded set restarts, not only the first and the last:* `restart` is the one way the pane module offers to change what is loaded, and it gives every change the same, predictable effect.
+- A restart returns to the page that was showing. When that is a page of an extension that will not be loaded any more, the pane is first sent to the blank page (`page_survives`, `leave_page_of_unloaded_extension`), so the tab shows its start screen and not a dead address. The blank navigation is made twice, because the pane remembers the address the engine reports and the engine still reports the old one while the first navigation starts.
+- **Removing** takes the extension off the list, restarts the pane (the engine has the folder's files open until it exits), then deletes the folder, retrying for two seconds. A folder that still could not be deleted is reported (`folderLeft`) and deleted by `sweep` at the next start. `sweep` only removes staging folders and folders named like an extension id that are not on the list, only at startup before any engine exists, and never when the list cannot be read.
+- **Switching off** keeps the folder and stops loading it. With other extensions still loaded, the pane module removes it from the profile, and the engine may drop what the extension stored.
+
+**The extensions menu (`BrowserExtensionsMenu.svelte`).** The page has no browser toolbar: `action.openPopup`, badges and side panels do nothing. The Browser tab's toolbar therefore has its own menu, between the address field and **Open in system browser**. `browser_extensions_menu` lists every extension that is switched on, with whether the running engine loaded it; the menu shows one group per extension with its pop-up and, where the manifest has one, its options page. `browser_extensions_open { id, page }` builds `chrome-extension://<engine id>/<page>` from the id in `browser::loaded_extensions` and calls `browser::navigate`, so the page opens in the pane like any other page (the pane's navigation rules allow extension pages only while extension support is on). An extension the engine refused is named with the reason instead of an entry. The menu asks for its list each time it opens and nothing runs while it is closed; it is an `iris-float` surface rendered under `<body>`, so the page steps aside while it is open. **Manage extensions…** opens Settings on the Browser section.
+
+**What an extension can do to the pane.** A new tab or window an extension opens (a welcome page after it is added, for example) is shown in the pane in place of the page on screen, under the same rules as any new window.
+
+**Commands** (wrappers in `browserExtensionsIpc.ts`): `browser_extensions_list`, `browser_extensions_add { source: "folder" | "zip" }` (answers `null` when the dialog was cancelled), `browser_extensions_set_enabled { id, enabled }`, `browser_extensions_remove { id }`, `browser_extensions_menu`, `browser_extensions_open { id, page: "popup" | "options" }`. The three that change the list answer an `ExtensionChange` (`extensions`, `pane`, `subject`, `notLoaded`, `folderLeft`). A lock serialises them.
+
+**Tests.** `browser_extensions.rs`: manifest validation and its reasons, page paths, translated names, adding from a folder and from an archive, wrapped archives, every escaping entry name and that a refused archive leaves nothing behind, the size limit, list order across a restart, on and off, removal and folder deletion, the sweep, the layout beside the profile, the restart rule, which page survives a restart, the menu entries and page addresses. `src/lib/browserExtensions.test.ts`: the sentences. `src/lib/settings/browserExtensionsSection.svelte.test.ts` and `src/lib/components/browserExtensionsMenu.svelte.test.ts`: the two components against a stand-in backend.
+
+**By hand (Windows):** in a test window started as described in §9, add an unpacked extension. The pane's target list (see **Tests and checking by hand** below) must then show a `service_worker` target of the extension, its entry must be in the extensions menu and its pop-up must open as a page. After removing it the list shows a `page` target only, no engine process carries `--extension-process`, and its folder under `extensions/` is gone. **Clear browsing data** must leave the service worker target, the menu entry and the folder in place.
+
+**Known limits:** no installing from a store and no updating (remove and add again; an extension added again gets a new folder and starts without its earlier data); the pop-up is a full page in the pane, not a small window over the page; badges, side panels and `action.openPopup` have nowhere to show; a `manifest.json` with comments is refused.
+
 ### API for other modules (`browser.rs`)
 
 These are the functions the planned extensions and sign-in import modules call; they need nothing else from the file. All take the `AppHandle`.
@@ -1541,6 +1586,7 @@ These are the functions the planned extensions and sign-in import modules call; 
 | `engine_options(app) -> EngineOptions` | `{ extensions_enabled, extension_dirs }` the engine is, or will next be, started with. Default: off, no folders. |
 | `set_engine_options(app, options)` | Stores the options for the next engine start without touching a running page. For startup. |
 | `restart(app, options).await` | Closes the webview, waits for its engine to exit, and creates it again with `options` on the page it was showing. With no page open it only stores the options. With `extensions_enabled`, each folder in `extension_dirs` (an unpacked extension) is added to the profile, extensions the profile remembers that are not in the list are removed, and the first page loads after that. An `Err` after the page was recreated names the folders that did not load. |
+| `loaded_extensions(app) -> Vec<LoadedExtension>` | What the running engine loaded from `extension_dirs`: each folder with the id the engine gave it (the host of its `chrome-extension://<id>/` pages). Empty without a webview, and a folder the engine refused is not in it. |
 | `navigate(app, url) -> bool` | Sends the page to `url` (any address the engine can show; the caller is trusted). `false` when the tab is not mounted: the address is then where the page starts next time. |
 | `set_cookies(app, cookies).await -> usize` | Writes cookies into the page's cookie store through the engine's cookie API. |
 | `cookies(app).await` | Reads every cookie of the store. |

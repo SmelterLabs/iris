@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import BrowserExtensionsSection from './BrowserExtensionsSection.svelte';
   import { browserUnavailable } from '../browserPane';
   import {
     browserClearData,
@@ -116,8 +117,8 @@
   {/if}
 
   <!--
-    MOUNT POINT (extensions). The extensions slice adds one element here: its Extensions
-    sub-section (the list, Add extension, enable and remove). Clear browsing data above
+    Extensions: the list, Add extension, on and off, remove. Clear browsing data above
     deletes the engine's profile only, so extension folders kept beside it stay in place.
   -->
+  <BrowserExtensionsSection />
 {/if}

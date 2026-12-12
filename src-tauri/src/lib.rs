@@ -6,6 +6,8 @@ pub mod attachment_send;
 pub mod attachments;
 #[cfg(feature = "desktop")]
 pub mod browser;
+#[cfg(feature = "desktop")]
+pub mod browser_extensions;
 pub mod config;
 pub mod deep_link;
 pub mod deploy;
@@ -1141,6 +1143,7 @@ pub fn run() {
             if let Ok(mut guard) = app_handle_slot.write() {
                 *guard = Some(app.handle().clone());
             }
+            browser_extensions::init(app.handle());
             Ok(())
         })
         .manage(state)
@@ -1291,6 +1294,12 @@ pub fn run() {
             browser::browser_reload,
             browser::browser_open_external,
             browser::browser_clear_data,
+            browser_extensions::browser_extensions_list,
+            browser_extensions::browser_extensions_add,
+            browser_extensions::browser_extensions_set_enabled,
+            browser_extensions::browser_extensions_remove,
+            browser_extensions::browser_extensions_menu,
+            browser_extensions::browser_extensions_open,
         ]))
         .build(tauri::generate_context!())
         .expect("error while running Iris application")

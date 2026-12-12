@@ -1,0 +1,135 @@
+/**
+ * Extensions of the Browser tab: what the backend reports about them, and the sentences
+ * Settings shows after a change, as plain TypeScript.
+ *
+ * The Browser tab ships without extensions. A user adds their own from an unpacked folder or
+ * a `.zip` of one (`browser_extensions.rs`). The engine's extension support is fixed when the
+ * engine starts, so a change of what is loaded closes the page and opens it again; every
+ * sentence here says so when it happened.
+ */
+
+/** One added extension; mirrors `ExtensionInfo` in `browser_extensions.rs`. */
+export interface BrowserExtension {
+  /** Name of its folder in the Iris data directory; not the id the engine gives it. */
+  id: string;
+  name: string;
+  version: string;
+  description: string | null;
+  enabled: boolean;
+  hasPopup: boolean;
+  hasOptions: boolean;
+  /** Why it cannot be loaded, when its folder is no longer a valid extension. */
+  problem: string | null;
+}
+
+/** What a change did to the page in the Browser tab. */
+export type ExtensionPaneOutcome =
+  /** Nothing the engine loads changed. */
+  | 'unchanged'
+  /** The page was closed and opened again with the new set of extensions. */
+  | 'reloaded'
+  /** No page is open; the change applies the next time the Browser tab is shown. */
+  | 'next_open';
+
+/** The list after a change; mirrors `ExtensionChange` in `browser_extensions.rs`. */
+export interface BrowserExtensionChange {
+  extensions: BrowserExtension[];
+  pane: ExtensionPaneOutcome;
+  /** The extension the change was about. */
+  subject: BrowserExtension | null;
+  /** Names of extensions that are switched on but that the engine refused to load. */
+  notLoaded: string[];
+  /** Set after a removal whose folder could not be deleted yet. */
+  folderLeft: boolean;
+}
+
+/** One entry of the pane's extensions menu; mirrors `ExtensionMenuEntry`. */
+export interface ExtensionMenuEntry {
+  id: string;
+  name: string;
+  hasPopup: boolean;
+  hasOptions: boolean;
+  /** Whether the running engine loaded it; its pages can only be opened when it did. */
+  loaded: boolean;
+}
+
+/** Where an extension is added from. */
+export type ExtensionSource = 'folder' | 'zip';
+
+/** A page of an extension that a browser toolbar would open. */
+export type ExtensionPage = 'popup' | 'options';
+
+export type ExtensionAction = 'added' | 'removed' | 'enabled' | 'disabled';
+
+/** Said beside the controls, before anything is changed. */
+export const EXTENSIONS_RELOAD_NOTE =
+  'Adding, removing or switching an extension reloads the page that is open in the Browser tab.';
+
+function quoted(extension: BrowserExtension | null): string {
+  const name = extension?.name.replace(/\s+/g, ' ').trim();
+  return name ? `“${name}”` : 'The extension';
+}
+
+/** The sentence about the page for a change that touched what the engine loads. */
+function paneSentence(action: ExtensionAction, pane: ExtensionPaneOutcome): string {
+  if (pane === 'reloaded') {
+    return action === 'added' || action === 'enabled'
+      ? 'The page in the Browser tab was reloaded to load it.'
+      : 'The page in the Browser tab was reloaded without it.';
+  }
+  if (pane === 'next_open' && (action === 'added' || action === 'enabled')) {
+    return 'It loads the next time the Browser tab is opened.';
+  }
+  return '';
+}
+
+export interface ExtensionChangeSummary {
+  /** `warn` when something did not go all the way: an extension the engine refused, a folder left. */
+  tone: 'ok' | 'warn';
+  text: string;
+}
+
+/** What Settings says after a change of the list. */
+export function describeExtensionChange(
+  action: ExtensionAction,
+  change: BrowserExtensionChange,
+): ExtensionChangeSummary {
+  const subject = quoted(change.subject);
+  const parts: string[] = [];
+  let tone: ExtensionChangeSummary['tone'] = 'ok';
+
+  if (action === 'added') parts.push(`Added ${subject}.`);
+  else if (action === 'enabled') parts.push(`${subject} is on.`);
+  else if (action === 'disabled') parts.push(`${subject} is off.`);
+  else if (change.folderLeft) {
+    tone = 'warn';
+    parts.push(
+      `Removed ${subject}. Its folder is still in use and is deleted the next time Iris starts.`,
+    );
+  } else parts.push(`Removed ${subject} and deleted its folder.`);
+
+  const pane = paneSentence(action, change.pane);
+  if (pane) parts.push(pane);
+
+  if (change.notLoaded.length > 0) {
+    tone = 'warn';
+    parts.push(`The browser engine did not load: ${change.notLoaded.join(', ')}.`);
+  }
+  return { tone, text: parts.join(' ') };
+}
+
+/** The line under an extension's name in Settings. */
+export function extensionStatus(extension: BrowserExtension): string {
+  if (extension.problem) return extension.problem;
+  const pages = [extension.hasPopup ? 'pop-up' : null, extension.hasOptions ? 'options page' : null]
+    .filter(Boolean)
+    .join(' and ');
+  return pages ? `Has a ${pages}, opened from the extensions menu of the Browser tab.` : '';
+}
+
+/** Why a menu entry cannot open a page, or null when it can. */
+export function menuEntryNote(entry: ExtensionMenuEntry): string | null {
+  if (!entry.loaded) return 'The browser engine did not load this extension.';
+  if (!entry.hasPopup && !entry.hasOptions) return 'This extension has no page to open.';
+  return null;
+}

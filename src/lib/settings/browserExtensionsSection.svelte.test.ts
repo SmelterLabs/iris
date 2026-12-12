@@ -1,0 +1,321 @@
+// @vitest-environment jsdom
+/**
+ * Settings → Browser → Extensions: the list, adding from a folder or a `.zip`, switching on
+ * and off, removing after a confirmation, and what is said about the page reloading. The
+ * backend is replaced by a stand-in that keeps a list.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserExtension, BrowserExtensionChange, ExtensionPaneOutcome } from '../browserExtensions';
+
+function extension(id: string, name: string, overrides: Partial<BrowserExtension> = {}): BrowserExtension {
+  return {
+    id,
+    name,
+    version: '1.4.2',
+    description: null,
+    enabled: true,
+    hasPopup: true,
+    hasOptions: false,
+    problem: null,
+    ...overrides,
+  };
+}
+
+const backend = vi.hoisted(() => ({
+  list: [] as unknown[],
+  listFailure: null as string | null,
+  /** What the system dialog returns: an extension to add, or null when it was cancelled. */
+  picked: null as unknown,
+  pane: 'reloaded' as string,
+  notLoaded: [] as string[],
+  folderLeft: false,
+  failure: null as string | null,
+  adds: [] as string[],
+  toggles: [] as Array<{ id: string; enabled: boolean }>,
+  removes: [] as string[],
+  answer: true,
+  asked: [] as Array<{ title: string; message: string; detail?: string; destructive?: boolean }>,
+}));
+
+function changed(subject: BrowserExtension | null): BrowserExtensionChange {
+  return {
+    extensions: backend.list as BrowserExtension[],
+    pane: backend.pane as ExtensionPaneOutcome,
+    subject,
+    notLoaded: backend.notLoaded,
+    folderLeft: backend.folderLeft,
+  };
+}
+
+vi.mock('../browserExtensionsIpc', () => ({
+  listBrowserExtensions: async () => {
+    if (backend.listFailure) throw backend.listFailure;
+    return backend.list;
+  },
+  addBrowserExtension: async (source: string) => {
+    backend.adds.push(source);
+    if (backend.failure) throw backend.failure;
+    if (!backend.picked) return null;
+    const added = backend.picked as BrowserExtension;
+    backend.list = [...backend.list, added];
+    return changed(added);
+  },
+  setBrowserExtensionEnabled: async (id: string, enabled: boolean) => {
+    backend.toggles.push({ id, enabled });
+    if (backend.failure) throw backend.failure;
+    backend.list = (backend.list as BrowserExtension[]).map((item) =>
+      item.id === id ? { ...item, enabled } : item,
+    );
+    return changed((backend.list as BrowserExtension[]).find((item) => item.id === id) ?? null);
+  },
+  removeBrowserExtension: async (id: string) => {
+    backend.removes.push(id);
+    if (backend.failure) throw backend.failure;
+    const removed = (backend.list as BrowserExtension[]).find((item) => item.id === id) ?? null;
+    backend.list = (backend.list as BrowserExtension[]).filter((item) => item.id !== id);
+    return changed(removed);
+  },
+}));
+
+vi.mock('../browserPaneIpc', () => ({
+  browserErrorText: (err: unknown, fallback: string) =>
+    typeof err === 'string' && err.trim() ? err : fallback,
+}));
+
+vi.mock('../confirmDialog.svelte', () => ({
+  confirmDialog: async (options: { title: string; message: string; detail?: string; destructive?: boolean }) => {
+    backend.asked.push(options);
+    return backend.answer;
+  },
+  quoteSubject: (name: string) => `“${name}”`,
+}));
+
+import BrowserExtensionsSection from './BrowserExtensionsSection.svelte';
+
+const NOTES = extension('aaaaaaaaaaaaaaaa', 'Demo Notes', { hasOptions: true });
+const VAULT = extension('bbbbbbbbbbbbbbbb', 'Demo Vault', { version: '2026.1.0', description: 'Fills sign-in forms.' });
+
+let mounted: Record<string, unknown> | null = null;
+
+beforeEach(() => {
+  Object.assign(backend, {
+    list: [],
+    listFailure: null,
+    picked: null,
+    pane: 'reloaded',
+    notLoaded: [],
+    folderLeft: false,
+    failure: null,
+    adds: [],
+    toggles: [],
+    removes: [],
+    answer: true,
+    asked: [],
+  });
+});
+
+afterEach(() => {
+  if (mounted) void unmount(mounted);
+  mounted = null;
+  document.body.innerHTML = '';
+});
+
+async function settle() {
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+  }
+}
+
+async function render() {
+  mounted = mount(BrowserExtensionsSection, { target: document.body, props: {} });
+  await settle();
+}
+
+const rows = () => [...document.querySelectorAll<HTMLElement>('[data-browser-extension]')];
+const row = (id: string) => document.querySelector<HTMLElement>(`[data-browser-extension="${id}"]`)!;
+const addButton = (source: 'folder' | 'zip') =>
+  document.querySelector<HTMLButtonElement>(`[data-browser-extension-add="${source}"]`)!;
+const toggleOf = (id: string) => row(id).querySelector<HTMLButtonElement>('[data-browser-extension-toggle]')!;
+const removeOf = (id: string) => row(id).querySelector<HTMLButtonElement>('[data-browser-extension-remove]')!;
+const result = () => document.querySelector<HTMLElement>('[data-browser-extensions-result]');
+
+describe('Settings → Browser → Extensions', () => {
+  it('is empty until an extension is added, and says the page will reload', async () => {
+    await render();
+    expect(rows()).toEqual([]);
+    expect(document.querySelector('[data-browser-extensions-empty]')?.textContent).toContain(
+      'No extensions added.',
+    );
+    expect(document.querySelector('[data-browser-extensions-reload-note]')?.textContent).toContain(
+      'reloads the page that is open in the Browser tab',
+    );
+    expect(document.body.textContent).toContain('Iris never downloads one');
+    expect(addButton('folder').disabled).toBe(false);
+    expect(addButton('zip').disabled).toBe(false);
+  });
+
+  it('lists each extension with its name and version', async () => {
+    backend.list = [NOTES, { ...VAULT, enabled: false }];
+    await render();
+    expect(rows().map((item) => item.dataset.browserExtension)).toEqual([NOTES.id, VAULT.id]);
+    expect(row(NOTES.id).querySelector('[data-browser-extension-name]')?.textContent?.trim()).toBe('Demo Notes');
+    expect(row(NOTES.id).querySelector('[data-browser-extension-version]')?.textContent?.trim()).toBe('1.4.2');
+    expect(row(NOTES.id).textContent).toContain('pop-up and options page');
+    expect(row(VAULT.id).querySelector('[data-browser-extension-version]')?.textContent?.trim()).toBe('2026.1.0');
+    expect(row(VAULT.id).textContent).toContain('Fills sign-in forms.');
+    expect(toggleOf(NOTES.id).getAttribute('aria-checked')).toBe('true');
+    expect(toggleOf(VAULT.id).getAttribute('aria-checked')).toBe('false');
+    expect(toggleOf(VAULT.id).textContent?.trim()).toBe('Off');
+    expect(document.querySelector('[data-browser-extensions-empty]')).toBeNull();
+  });
+
+  it('adds an extension from a folder and says the page was reloaded', async () => {
+    backend.picked = NOTES;
+    await render();
+    addButton('folder').click();
+    await settle();
+    expect(backend.adds).toEqual(['folder']);
+    expect(rows().length).toBe(1);
+    expect(result()?.dataset.browserExtensionsResult).toBe('ok');
+    expect(result()?.textContent).toContain('Added “Demo Notes”. The page in the Browser tab was reloaded to load it.');
+  });
+
+  it('adds an extension from a .zip while the Browser tab is closed', async () => {
+    backend.picked = VAULT;
+    backend.pane = 'next_open';
+    await render();
+    addButton('zip').click();
+    await settle();
+    expect(backend.adds).toEqual(['zip']);
+    expect(row(VAULT.id)).not.toBeNull();
+    expect(result()?.textContent).toContain('It loads the next time the Browser tab is opened.');
+  });
+
+  it('changes nothing when the dialog is cancelled', async () => {
+    backend.list = [NOTES];
+    await render();
+    addButton('folder').click();
+    await settle();
+    expect(backend.adds).toEqual(['folder']);
+    expect(rows().length).toBe(1);
+    expect(result()).toBeNull();
+    expect(addButton('folder').disabled).toBe(false);
+  });
+
+  it('shows why an invalid extension was refused', async () => {
+    backend.failure = 'This is not an extension: there is no manifest.json at its top level.';
+    await render();
+    addButton('folder').click();
+    await settle();
+    expect(result()?.dataset.browserExtensionsResult).toBe('error');
+    expect(result()?.getAttribute('role')).toBe('alert');
+    expect(result()?.textContent).toContain('there is no manifest.json');
+    expect(rows()).toEqual([]);
+    expect(addButton('folder').disabled).toBe(false);
+  });
+
+  it('switches an extension off and on', async () => {
+    backend.list = [NOTES];
+    await render();
+    toggleOf(NOTES.id).click();
+    await settle();
+    expect(backend.toggles).toEqual([{ id: NOTES.id, enabled: false }]);
+    expect(toggleOf(NOTES.id).getAttribute('aria-checked')).toBe('false');
+    expect(result()?.textContent).toContain('“Demo Notes” is off. The page in the Browser tab was reloaded without it.');
+
+    toggleOf(NOTES.id).click();
+    await settle();
+    expect(backend.toggles[1]).toEqual({ id: NOTES.id, enabled: true });
+    expect(toggleOf(NOTES.id).getAttribute('aria-checked')).toBe('true');
+    expect(result()?.textContent).toContain('“Demo Notes” is on.');
+  });
+
+  it('asks before removing, and keeps the extension when the answer is no', async () => {
+    backend.list = [NOTES];
+    backend.answer = false;
+    await render();
+    removeOf(NOTES.id).click();
+    await settle();
+    expect(backend.asked.length).toBe(1);
+    expect(backend.asked[0]).toMatchObject({ title: 'Remove extension?', destructive: true });
+    expect(backend.asked[0].message).toContain('“Demo Notes”');
+    expect(backend.asked[0].detail).toContain('folder in the Iris data directory is deleted');
+    expect(backend.asked[0].detail).toContain('reloads');
+    expect(backend.removes).toEqual([]);
+    expect(rows().length).toBe(1);
+  });
+
+  it('does not announce a reload for an extension that is switched off', async () => {
+    backend.list = [{ ...NOTES, enabled: false }];
+    backend.answer = false;
+    await render();
+    removeOf(NOTES.id).click();
+    await settle();
+    expect(backend.asked[0].detail).toContain('folder in the Iris data directory is deleted');
+    expect(backend.asked[0].detail).not.toContain('reloads');
+  });
+
+  it('removes an extension and says its folder was deleted', async () => {
+    backend.list = [NOTES, VAULT];
+    await render();
+    removeOf(NOTES.id).click();
+    await settle();
+    expect(backend.removes).toEqual([NOTES.id]);
+    expect(rows().map((item) => item.dataset.browserExtension)).toEqual([VAULT.id]);
+    expect(result()?.dataset.browserExtensionsResult).toBe('ok');
+    expect(result()?.textContent).toContain('Removed “Demo Notes” and deleted its folder.');
+  });
+
+  it('is empty again after the last extension is removed', async () => {
+    backend.list = [NOTES];
+    await render();
+    removeOf(NOTES.id).click();
+    await settle();
+    expect(rows()).toEqual([]);
+    expect(document.querySelector('[data-browser-extensions-empty]')).not.toBeNull();
+  });
+
+  it('warns when the engine refused an extension or a folder could not be deleted', async () => {
+    backend.picked = NOTES;
+    backend.notLoaded = ['Demo Notes'];
+    await render();
+    addButton('folder').click();
+    await settle();
+    expect(result()?.dataset.browserExtensionsResult).toBe('warn');
+    expect(result()?.textContent).toContain('The browser engine did not load: Demo Notes.');
+
+    backend.notLoaded = [];
+    backend.folderLeft = true;
+    removeOf(NOTES.id).click();
+    await settle();
+    expect(result()?.dataset.browserExtensionsResult).toBe('warn');
+    expect(result()?.textContent).toContain('deleted the next time Iris starts');
+  });
+
+  it('marks a damaged extension and still lets it be removed', async () => {
+    backend.list = [
+      extension('cccccccccccccccc', 'Damaged extension', {
+        version: '',
+        hasPopup: false,
+        problem: 'Its folder is no longer a valid extension. Remove it and add it again.',
+      }),
+    ];
+    await render();
+    const damaged = row('cccccccccccccccc');
+    expect(damaged.querySelector('[data-browser-extension-status="problem"]')?.textContent).toContain(
+      'no longer a valid extension',
+    );
+    expect(damaged.querySelector('[data-browser-extension-version]')).toBeNull();
+    expect(removeOf('cccccccccccccccc').disabled).toBe(false);
+  });
+
+  it('says so when the list could not be read, and offers nothing to add to', async () => {
+    backend.listFailure = 'The list of extensions is damaged and could not be read.';
+    await render();
+    expect(document.querySelector('[data-browser-extensions-load-error]')?.textContent).toContain('damaged');
+    expect(addButton('folder').disabled).toBe(true);
+    expect(document.querySelector('[data-browser-extensions-empty]')).toBeNull();
+  });
+});

@@ -35,6 +35,7 @@ desktop = [
     "tauri/unstable",
     "dep:webview2-com",
     "dep:windows-core",
+    "dep:zip",
 ]
 web = [
     "dep:axum",
@@ -70,6 +71,8 @@ base64 = "0.22"
 sha2 = "0.10"
 # Workspace rail terminal: ConPTY on Windows, POSIX PTY elsewhere
 portable-pty = { version = "0.9", optional = true }
+# Browser tab extensions: reading a `.zip` of an unpacked extension
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 
 # Browser tab: the engine's own interfaces for history, settings, browsing data and
 # extensions. The same versions Tauri's runtime already builds with.

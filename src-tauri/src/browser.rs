@@ -54,6 +54,15 @@ pub struct EngineOptions {
     pub extension_dirs: Vec<PathBuf>,
 }
 
+/// An extension the running engine loaded from one of [`EngineOptions::extension_dirs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedExtension {
+    /// The folder it was loaded from, as it was given in the options.
+    pub dir: PathBuf,
+    /// The id the engine gave it: the host of its `chrome-extension://<id>/` pages.
+    pub id: String,
+}
+
 // --- Geometry -------------------------------------------------------------------------------
 
 /// Where the pane sits inside the main window's client area, in logical (CSS) pixels.
@@ -286,6 +295,8 @@ struct Inner {
     /// when that task ends.
     attached: bool,
     options: EngineOptions,
+    /// What the running engine loaded from `options.extension_dirs`. Empty without a webview.
+    loaded_extensions: Vec<LoadedExtension>,
     bounds: Bounds,
     visible: bool,
     /// Whether keyboard focus is inside the page.
@@ -313,6 +324,7 @@ impl BrowserPane {
                 webview: None,
                 attached: false,
                 options: EngineOptions::default(),
+                loaded_extensions: Vec::new(),
                 bounds: Bounds::hidden(),
                 visible: false,
                 focused: false,
@@ -602,6 +614,7 @@ mod engine {
     /// whatever else the profile still remembers. Reports once everything has settled.
     /// Runs on the main thread; every callback arrives there too.
     unsafe fn sync_extensions(
+        app: &AppHandle,
         platform: &tauri::webview::PlatformWebview,
         dirs: Vec<PathBuf>,
         done: oneshot::Sender<Result<(), String>>,
@@ -682,6 +695,8 @@ mod engine {
             let owner = profile.clone();
             let label = dir.display().to_string();
             let failed_label = label.clone();
+            let handle = app.clone();
+            let folder = dir.clone();
             let added = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
                 move |result, extension: Option<ICoreWebView2BrowserExtension>| {
                     {
@@ -689,6 +704,10 @@ mod engine {
                         match (result, extension) {
                             (Ok(()), Some(extension)) => {
                                 let id = unsafe { read_text(|out| extension.Id(out)) };
+                                if let Some(pane) = handle.try_state::<BrowserPane>() {
+                                    let loaded = LoadedExtension { dir: folder.clone(), id: id.clone() };
+                                    pane.lock().loaded_extensions.push(loaded);
+                                }
                                 state.wanted.insert(id);
                             }
                             (Err(err), _) => state.failures.push(format!("{label}: {err}")),
@@ -831,7 +850,7 @@ mod engine {
             .with_webview(move |platform| unsafe {
                 configure(&configure_app, &platform);
                 if extensions {
-                    sync_extensions(&platform, dirs, ready_tx);
+                    sync_extensions(&configure_app, &platform, dirs, ready_tx);
                 } else {
                     let _ = ready_tx.send(Ok(()));
                 }
@@ -857,6 +876,7 @@ mod engine {
             inner.visible = false;
             inner.focused = false;
             inner.snapshot = PaneSnapshot::default();
+            inner.loaded_extensions.clear();
             inner.webview.take()
         };
         let Some(webview) = webview else {
@@ -1030,6 +1050,12 @@ pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// The options the engine is, or will next be, started with.
 pub fn engine_options(app: &AppHandle) -> Result<EngineOptions, String> {
     Ok(pane(app)?.lock().options.clone())
+}
+
+/// The extensions the running engine loaded, with the ids it gave them. Empty while no
+/// webview exists, and for a folder the engine refused.
+pub fn loaded_extensions(app: &AppHandle) -> Result<Vec<LoadedExtension>, String> {
+    Ok(pane(app)?.lock().loaded_extensions.clone())
 }
 
 /// Set the options for the next engine start without touching a running pane. Call this at
