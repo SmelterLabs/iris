@@ -52,6 +52,11 @@ export const RIGHT_RAIL_TABS: readonly RightRailTab[] = [
     label: 'Changes',
     emptyText: "The files a session changed, and the project's notes, will be shown here.",
   },
+  {
+    id: 'agents',
+    label: 'Agents',
+    emptyText: 'Delegated sub-agents running in this chat will appear here.',
+  },
 ];
 
 export const RIGHT_RAIL_DEFAULT_TAB: RightRailTabId = 'artifacts';
@@ -64,11 +69,11 @@ export const RIGHT_RAIL_KEYBOARD_STEP = 16;
 /** Share of the window the Wide preset takes. */
 export const RIGHT_RAIL_WIDE_FRACTION = 0.5;
 /**
- * Below this rail width the tab strip shows icons only. The six labels need 482 pixels
+ * Below this rail width the tab strip shows icons only. The seven labels need ~556 pixels
  * beside the rail's own buttons; this leaves a little room to spare. At the default width
  * the strip therefore shows icons.
  */
-export const RIGHT_RAIL_LABELS_MIN_WIDTH = 496;
+export const RIGHT_RAIL_LABELS_MIN_WIDTH = 568;
 
 /**
  * Below this window width the rail does not sit beside the chat: it covers the workspace,

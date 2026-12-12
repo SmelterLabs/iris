@@ -538,6 +538,8 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let subagentsBySession = $state<Record<string, SessionSubagentRoster>>({});
+  let selectedSubagentId = $state<string | null>(null);
+  let lastSubagentSessionKey: string | null = null;
 
   let unlistenRunEvents: UnlistenFn | null = null;
   let unlistenSessionTurns: UnlistenFn | null = null;
@@ -2463,6 +2465,30 @@
     return project?.path?.trim() || null;
   });
 
+  function openSubagentInRail(subagentId?: string) {
+    selectedSubagentId = subagentId ?? null;
+    setRightRailOpen(true, 'agents');
+  }
+
+  $effect(() => {
+    const key = railSession ? subagentSessionKey(railSession.agentId, railSession.id) : null;
+    if (key !== lastSubagentSessionKey) {
+      lastSubagentSessionKey = key;
+      selectedSubagentId = null;
+    }
+  });
+
+  const railSubagentRoster = $derived.by((): SessionSubagentRoster | null => {
+    if (!railSession || railSession.localOnly) return null;
+    const key = subagentSessionKey(railSession.agentId, railSession.id);
+    const existing = subagentsBySession[key];
+    if (existing) return existing;
+    return {
+      supported: runsOverSessionConnection(railSession, connectionAgents),
+      items: [],
+    };
+  });
+
   function handleRightRailWidthChange(next: number) {
     rightRailWidth = next;
     void persistUiQuietly();
@@ -3592,6 +3618,10 @@
           onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}
           onHistoryLoaded={() => handleHistoryLoaded(selKey)}
+          subagentRoster={subagentsBySession[
+            subagentSessionKey(selectedSession.agentId, selectedSession.id)
+          ] ?? null}
+          onInspectSubagent={openSubagentInRail}
         />
         </ChatArea>
       {:else}
@@ -3628,6 +3658,12 @@
         projectRoot: railProjectRoot,
         attachToChat: railSession ? attachFromRail : undefined,
         openSettings: openSettingsSection,
+        subagents: railSubagentRoster,
+        selectedSubagentId,
+        onSelectSubagent: (id) => (selectedSubagentId = id),
+        onRefreshSubagents: railSession
+          ? () => void refreshSessionSubagents(railSession.agentId, railSession.id)
+          : undefined,
       }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}

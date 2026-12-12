@@ -13,6 +13,7 @@
 import type { Component } from 'svelte';
 import type { ScratchpadProject } from './changes';
 import type { RightRailTabId } from './rightRail';
+import type { SessionSubagentRoster } from './subagents';
 import type { SessionSummary } from './types';
 
 /** What the app tells every tab body about where the user is. */
@@ -47,6 +48,14 @@ export interface RightRailContext {
    * while no chat is on screen.
    */
   attachToChat?: (files: RailAttachment[]) => void;
+  /** Live and historical delegated sub-agents for the active session. */
+  subagents?: SessionSubagentRoster | null;
+  /** Currently focused sub-agent id inside the Agents tab, or null for the roster list. */
+  selectedSubagentId?: string | null;
+  /** Focus a specific sub-agent in the Agents tab (or pass null to return to the list). */
+  onSelectSubagent?: (subagentId: string | null) => void;
+  /** Trigger a fresh roster reconciliation for the active session. */
+  onRefreshSubagents?: () => void;
 }
 
 /** A file or folder on the session's host that a rail tab attaches to the chat. */
@@ -95,4 +104,5 @@ export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
   web: () => import('./components/BrowserTab.svelte'),
   browser: () => import('./components/SandboxBrowserTab.svelte'),
   changes: () => import('./components/ChangesTab.svelte'),
+  agents: () => import('./components/AgentsTab.svelte'),
 };
