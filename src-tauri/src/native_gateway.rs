@@ -2353,6 +2353,120 @@ pub async fn stop_subagent_native(
     }))
 }
 
+// ---------------------------------------------------------------------------------------
+// Delegation routing (native-http /api/delegation/routing + /api/delegation/backend)
+// ---------------------------------------------------------------------------------------
+
+pub async fn get_delegation_routing_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(json!({
+            "supported": false,
+            "configured": "default",
+            "blockedReason": null,
+            "backends": [],
+            "modelMapOptions": [],
+        }));
+    };
+    let pq = profile_query(profile.as_deref());
+    let path = if pq.is_empty() {
+        "/api/delegation/routing".to_string()
+    } else {
+        format!("/api/delegation/routing?{pq}")
+    };
+    let resp = host_link
+        .native_http(
+            state.gateway.http_client(),
+            Method::GET,
+            &path,
+            profile.as_deref(),
+            None,
+            None,
+            HTTP_TIMEOUT,
+        )
+        .await
+        .map_err(map_native_err)?;
+    if resp.status == 404 {
+        return Ok(json!({
+            "supported": false,
+            "configured": "default",
+            "blockedReason": null,
+            "backends": [],
+            "modelMapOptions": [],
+        }));
+    }
+    let raw = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
+    let configured = raw
+        .get("configured")
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    let blocked_reason = raw
+        .get("blocked_reason")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let backends = raw
+        .get("backends")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let model_map_options = raw
+        .get("model_map")
+        .and_then(|m| m.get("options"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(json!({
+        "supported": true,
+        "configured": configured,
+        "blockedReason": blocked_reason,
+        "backends": backends,
+        "modelMapOptions": model_map_options,
+    }))
+}
+
+pub async fn set_delegation_backend_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    backend: &str,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Err(
+            "Changing the delegation backend requires a native gateway session connection.".into(),
+        );
+    };
+    let pq = profile_query(profile.as_deref());
+    let path = if pq.is_empty() {
+        "/api/delegation/backend".to_string()
+    } else {
+        format!("/api/delegation/backend?{pq}")
+    };
+    let body = json!({
+        "backend": backend.trim(),
+        "profile": profile.as_deref(),
+    });
+    let resp = host_link
+        .native_http(
+            state.gateway.http_client(),
+            Method::PUT,
+            &path,
+            profile.as_deref(),
+            Some(&body),
+            None,
+            HTTP_TIMEOUT,
+        )
+        .await
+        .map_err(map_native_err)?;
+    let raw = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "ok": raw.get("ok").and_then(Value::as_bool).unwrap_or(true),
+        "backend": raw.get("backend").and_then(Value::as_str).unwrap_or(backend.trim()),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -516,3 +516,10 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         plugin_rpc.install_rpc(ctx)
     except Exception as exc:
         logger.warning("iris-gateway-bridge: plugin RPC handlers unavailable: %s", exc)
+    try:
+        # Pluggable per-task @model delegation provider (see delegation_models.py).
+        from . import delegation_models
+
+        delegation_models.install_delegation_provider(ctx)
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: delegation provider unavailable: %s", exc)

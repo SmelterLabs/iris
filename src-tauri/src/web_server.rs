@@ -464,6 +464,17 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "get_delegation_routing" => map_cmd(
+            super::get_delegation_routing(state, req_arg(&args, "agentId")?).await,
+        ),
+        "set_delegation_backend" => map_cmd(
+            super::set_delegation_backend(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "backend")?,
+            )
+            .await,
+        ),
         "get_session_metrics" => map_cmd(
             session_metrics::get_session_metrics(
                 state,

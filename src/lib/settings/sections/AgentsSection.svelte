@@ -16,6 +16,7 @@
     setGlobalDefaultModel,
     setGlobalFallbackModels,
   } from '../../agentModels';
+  import { getDelegationRouting, setDelegationBackend } from '../../delegationIpc';
   import {
     getAgentFallbackChain,
     getHostsHealth,
@@ -27,6 +28,7 @@
   import type {
     AgentConfig,
     AgentSettings,
+    DelegationRoutingResponse,
     FavoriteModel,
     HostConfig,
     ModelOptionsResponse,
@@ -73,6 +75,9 @@
   }
 
   let hostChains = $state<Record<string, HostChainView>>({});
+  let delegationByAgent = $state<Record<string, DelegationRoutingResponse>>({});
+  let savingDelegation = $state<Record<string, boolean>>({});
+  let delegationError = $state<Record<string, string | null>>({});
   let busy = $state(false);
   let checking = $state<string[]>([]);
   let confirming = $state(false);
@@ -87,6 +92,31 @@
       return hostResult(await getAgentFallbackChain(agentId));
     } catch {
       return { ...UNKNOWN_HOST_CHAIN, status: 'unavailable' };
+    }
+  }
+
+  async function readDelegation(agentId: string): Promise<DelegationRoutingResponse | null> {
+    try {
+      return await getDelegationRouting(agentId);
+    } catch {
+      return null;
+    }
+  }
+
+  async function handleChangeDelegationBackend(agentId: string, backend: string) {
+    savingDelegation = { ...savingDelegation, [agentId]: true };
+    delegationError = { ...delegationError, [agentId]: null };
+    try {
+      await setDelegationBackend(agentId, backend);
+      const refreshed = await getDelegationRouting(agentId);
+      delegationByAgent = { ...delegationByAgent, [agentId]: refreshed };
+    } catch (err) {
+      delegationError = {
+        ...delegationError,
+        [agentId]: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      savingDelegation = { ...savingDelegation, [agentId]: false };
     }
   }
 
@@ -113,6 +143,9 @@
       }),
       readChain(agentId).then((result) => {
         if (requestSeq.get(agentId) === seq) hostChains[agentId] = { ...result, pushError };
+      }),
+      readDelegation(agentId).then((result) => {
+        if (requestSeq.get(agentId) === seq && result) delegationByAgent[agentId] = result;
       }),
     ]);
   }
@@ -489,7 +522,53 @@
         onAdoptHostChain={() => changeFallbacks(
           setAgentFallbackModels(settings, agent, hostChainOf(agent.id).chain), agent, 'keep',
         )}
-      />
+      >
+        {#snippet extra()}
+          {@const routing = delegationByAgent[agent.id]}
+          {#if routing?.supported}
+            <div
+              class="iris-hairline-t mt-3 pt-3"
+              data-agent-delegation-routing={agent.id}
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div class="text-xs font-medium iris-ink">Sub-agent model routing</div>
+                  <p class="text-[11px] iris-dim">
+                    Choose how delegated workers pick their model (use <code class="iris-ink">iris_models</code> for <code class="iris-ink">@model</code> mentions in chat).
+                  </p>
+                </div>
+                <select
+                  class="iris-control rounded-lg px-2 py-1 text-xs"
+                  aria-label={`Sub-agent model routing for ${agent.name}`}
+                  value={routing.configured}
+                  disabled={busy || Boolean(savingDelegation[agent.id])}
+                  onchange={(e) =>
+                    void handleChangeDelegationBackend(
+                      agent.id,
+                      (e.currentTarget as HTMLSelectElement).value,
+                    )}
+                >
+                  {#each routing.backends as backend (backend.name)}
+                    <option value={backend.name} disabled={backend.available === false}>
+                      {backend.name}{backend.available === false ? ' (unavailable)' : ''}
+                    </option>
+                  {/each}
+                </select>
+              </div>
+              {#if routing.blockedReason}
+                <p class="iris-tint-warn mt-1.5 rounded px-2 py-1 text-[11px]" role="status">
+                  {routing.blockedReason}
+                </p>
+              {/if}
+              {#if delegationError[agent.id]}
+                <p class="iris-tint-err mt-1.5 rounded px-2 py-1 text-[11px]" role="alert">
+                  {delegationError[agent.id]}
+                </p>
+              {/if}
+            </div>
+          {/if}
+        {/snippet}
+      </AgentModelCard>
     {/each}
   {/each}
 {/if}
