@@ -146,6 +146,30 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+it('scopes Smart Folder rows, counts, approvals and search to the selected host and agent', () => {
+  const { root, set } = renderSidebar({
+    sessions: SESSIONS.map((s) => ({ ...s, title: 'Run ' + s.title })),
+    smartFolders: [{ id: 'runs', name: 'Runs', titlePrefix: 'Run', open: true, alsoShowInRegular: false }],
+    hasExternalApproval: (s: SessionSummary) => s.agentId === 'agent-gamma',
+  });
+  const folder = root.querySelector('section[aria-label="Smart Folders"]')!;
+  expect(text(folder)).toContain('(3) 1 needs approval');
+  set({ hostFilter: 'host-local' });
+  click(pill(chipRow(root), 'All'));
+  expect(text(folder)).toContain('(2)');
+  expect(text(folder)).not.toContain('approval');
+  expect(listedSessions(folder)).toEqual(['Alpha session', 'Beta session']);
+  click(pill(chipRow(root), 'Beta'));
+  expect(text(folder)).toContain('(1)');
+  expect(listedSessions(folder)).toEqual(['Beta session']);
+  const search = root.querySelector<HTMLInputElement>('[aria-label="Search sessions"]')!;
+  search.value = 'Run';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  expect(listedSessions(root)).toEqual(['Beta session']);
+  expect(folder.isConnected).toBe(false);
+});
+
 describe('header host pills', () => {
   const HEALTH = [health('host-local', 'Local Host'), health('host-remote', 'Remote Host', { online: false })];
 
