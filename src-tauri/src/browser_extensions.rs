@@ -694,19 +694,19 @@ impl ExtensionStore {
     /// Engine ids that must not run: of extensions that are switched off, and of ones that
     /// were removed. An id that an extension which is switched on also has is not among
     /// them (a copy with the same manifest key that was added after the other was removed).
-    pub fn forbidden_engine_ids(&self) -> Vec<String> {
+    #[cfg(test)]
+    fn forbidden_engine_ids(&self) -> Result<Vec<String>, String> {
         self.forbidden_engine_ids_with(&[])
     }
 
     /// The same, also counting engine ids that are known but could not be written into the
     /// index (`known`: what engines loaded in this run of the app). An id of a folder that
     /// is not on the list any more belongs to a removed extension.
-    pub fn forbidden_engine_ids_with(&self, known: &[browser::LoadedExtension]) -> Vec<String> {
-        let (entries, retired) = match self.read_index() {
-            Ok(IndexState::Listed(entries, retired)) => (entries, retired),
-            // Without a readable index nothing is loaded at all; what was loaded in this run
-            // must still not run.
-            _ => (Vec::new(), Vec::new()),
+    fn forbidden_engine_ids_with(&self, known: &[browser::LoadedExtension]) -> Result<Vec<String>, String> {
+        // The pane may still have enabled folders cached from startup. A missing or
+        // unreadable list cannot prove which other ids have since been switched off.
+        let IndexState::Listed(entries, retired) = self.read_index()? else {
+            return Err("The list of extensions is missing. Check Extensions in Settings before retrying.".to_string());
         };
         let known_for = |folder: &Path| {
             known.iter().find(|extension| extension.dir == folder).map(|extension| extension.id.clone())
@@ -732,7 +732,7 @@ impl ExtensionStore {
             .collect();
         ids.sort();
         ids.dedup();
-        ids
+        Ok(ids)
     }
 
     fn save_index_with(&self, entries: &[IndexEntry], retired: Vec<String>) -> Result<(), String> {
@@ -1068,7 +1068,7 @@ pub fn remember_loaded(
 pub fn forbidden_at_start(
     store: &ExtensionStore,
     known: &std::sync::Mutex<Vec<browser::LoadedExtension>>,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let known = known.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     store.forbidden_engine_ids_with(&known)
 }
@@ -2725,7 +2725,7 @@ mod tests {
 
         // Settings is opened afterwards and one is switched off: its id must not run.
         store.set_enabled(&first.id, false).unwrap();
-        let forbidden: HashSet<String> = store.forbidden_engine_ids().into_iter().collect();
+        let forbidden: HashSet<String> = store.forbidden_engine_ids().unwrap().into_iter().collect();
         assert_eq!(forbidden, ["engine-first".to_string()].into_iter().collect());
 
         // The next engine cannot take it out of its profile: it is closed, no page opens.
@@ -2753,7 +2753,7 @@ mod tests {
         // set worked out now would let a failed removal of it pass.
         store.record_engine_ids(&[]);
         store.set_enabled(&first.id, false).unwrap();
-        let at_the_change: HashSet<String> = forbidden_at_start(&store, &known).into_iter().collect();
+        let at_the_change: HashSet<String> = forbidden_at_start(&store, &known).unwrap().into_iter().collect();
         assert!(at_the_change.is_empty());
 
         // The restart waits for its turn; the first engine answers for both meanwhile, one
@@ -2764,12 +2764,44 @@ mod tests {
         }
 
         // The replacement engine asks as it starts.
-        let forbidden: HashSet<String> = forbidden_at_start(&store, &known).into_iter().collect();
+        let forbidden: HashSet<String> = forbidden_at_start(&store, &known).unwrap().into_iter().collect();
         assert_eq!(forbidden, ["engine-first".to_string()].into_iter().collect());
         let line = browser::cleanup_failure(&forbidden, Some("engine-first"), "could not be removed", "busy")
             .expect("the failure counts");
         let failure = browser::sync_outcome(&[], &[line]).unwrap_err();
         assert!(matches!(browser::sync_verdict(Ok(Err(failure))), browser::SyncVerdict::Close(_)));
+    }
+
+    #[test]
+    fn cached_enabled_folders_cannot_start_when_the_index_becomes_unreadable() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let off = store.add_folder(source.path()).unwrap();
+        let enabled = store.add_folder(source.path()).unwrap();
+        let removed = store.add_folder(source.path()).unwrap();
+        assert!(store.record_engine_ids(&[
+            browser::LoadedExtension { dir: store.folder(&off.id), id: "off".into() },
+            browser::LoadedExtension { dir: store.folder(&removed.id), id: "retired".into() },
+        ]));
+        store.set_enabled(&off.id, false).unwrap();
+        store.forget(&removed.id).unwrap();
+
+        // New process: initialization cached the enabled folder. Neither restriction
+        // has been learned from a running engine in this process.
+        let store = ExtensionStore::new(root.path());
+        let known = std::sync::Mutex::new(Vec::new());
+        let options = engine_options_for(store.enabled_dirs());
+        assert!(options.extensions_enabled);
+        assert_eq!(options.extension_dirs, vec![store.folder(&enabled.id)]);
+        let good = fs::read(store.index_path()).unwrap();
+        fs::write(store.index_path(), "{ damaged").unwrap();
+        assert!(forbidden_at_start(&store, &known).unwrap_err().contains("damaged"));
+        fs::remove_file(store.index_path()).unwrap();
+        assert!(forbidden_at_start(&store, &known).unwrap_err().contains("missing"));
+        fs::write(store.index_path(), good).unwrap();
+        assert_eq!(forbidden_at_start(&store, &known).unwrap(), ["off", "retired"]);
     }
 
     #[test]
@@ -2792,21 +2824,21 @@ mod tests {
         assert!(!store.record_engine_ids(&[loaded(&first, "engine-first")]));
         remember_loaded(&store, &known, &[loaded(&first, "engine-first"), loaded(&second, "engine-second")]);
         fs::write(store.index_path(), good).unwrap();
-        assert!(store.forbidden_engine_ids().is_empty());
+        assert!(store.forbidden_engine_ids().unwrap().is_empty());
 
         // Switched off without the id on record: what is known from this run still counts.
         store.set_enabled(&first.id, false).unwrap();
         let remembered = known.lock().unwrap().clone();
-        assert_eq!(store.forbidden_engine_ids_with(&remembered), vec!["engine-first".to_string()]);
+        assert_eq!(store.forbidden_engine_ids_with(&remembered).unwrap(), vec!["engine-first".to_string()]);
         // Removed without it on record: the folder is not on the list any more.
         store.forget(&second.id).unwrap();
         assert_eq!(
-            store.forbidden_engine_ids_with(&remembered),
+            store.forbidden_engine_ids_with(&remembered).unwrap(),
             vec!["engine-first".to_string(), "engine-second".to_string()]
         );
         // Writing it down before a change, as every change does, puts it on record.
         assert!(store.record_engine_ids(&remembered));
-        assert_eq!(store.forbidden_engine_ids(), vec!["engine-first".to_string()]);
+        assert_eq!(store.forbidden_engine_ids().unwrap(), vec!["engine-first".to_string()]);
         // A newer id for the same folder replaces the older one in what is remembered.
         remember_loaded(&store, &known, &[loaded(&first, "engine-first-new")]);
         assert_eq!(known.lock().unwrap().len(), 2);
@@ -2873,34 +2905,34 @@ mod tests {
         };
 
         // Nothing was loaded yet, so nothing is known that could wrongly run.
-        assert!(store.forbidden_engine_ids().is_empty());
+        assert!(store.forbidden_engine_ids().unwrap().is_empty());
         store.set_enabled(&first.id, false).unwrap();
-        assert!(store.forbidden_engine_ids().is_empty());
+        assert!(store.forbidden_engine_ids().unwrap().is_empty());
         store.set_enabled(&first.id, true).unwrap();
 
         // The engine loads both; the ids it gave them are remembered across a restart.
         store.record_engine_ids(&[loaded(&first, "engine-first"), loaded(&second, "engine-second")]);
-        assert!(store.forbidden_engine_ids().is_empty());
+        assert!(store.forbidden_engine_ids().unwrap().is_empty());
         let reopened = ExtensionStore::new(root.path());
         assert_eq!(reopened.list().unwrap(), store.list().unwrap());
 
         // Switched off: its engine id must not run. Switched on again: it may.
         store.set_enabled(&first.id, false).unwrap();
-        assert_eq!(reopened.forbidden_engine_ids(), vec!["engine-first".to_string()]);
+        assert_eq!(reopened.forbidden_engine_ids().unwrap(), vec!["engine-first".to_string()]);
         store.set_enabled(&first.id, true).unwrap();
-        assert!(store.forbidden_engine_ids().is_empty());
+        assert!(store.forbidden_engine_ids().unwrap().is_empty());
 
         // Removed: the id stays known after the entry is gone, also when another is removed.
         store.forget(&first.id).unwrap();
-        assert_eq!(store.forbidden_engine_ids(), vec!["engine-first".to_string()]);
+        assert_eq!(store.forbidden_engine_ids().unwrap(), vec!["engine-first".to_string()]);
         store.set_enabled(&second.id, false).unwrap();
         assert_eq!(
-            store.forbidden_engine_ids(),
+            store.forbidden_engine_ids().unwrap(),
             vec!["engine-first".to_string(), "engine-second".to_string()]
         );
         store.forget(&second.id).unwrap();
         assert_eq!(
-            ExtensionStore::new(root.path()).forbidden_engine_ids(),
+            ExtensionStore::new(root.path()).forbidden_engine_ids().unwrap(),
             vec!["engine-first".to_string(), "engine-second".to_string()]
         );
 
@@ -2908,7 +2940,7 @@ mod tests {
         // key, added again) may run.
         let again = store.add_folder(source.path()).unwrap();
         store.record_engine_ids(&[loaded(&again, "engine-first")]);
-        assert_eq!(store.forbidden_engine_ids(), vec!["engine-second".to_string()]);
+        assert_eq!(store.forbidden_engine_ids().unwrap(), vec!["engine-second".to_string()]);
 
         // Recording the same ids again writes nothing new, and a list that cannot be read
         // is left alone.
@@ -2918,7 +2950,7 @@ mod tests {
         fs::write(store.index_path(), "{ damaged").unwrap();
         store.record_engine_ids(&[loaded(&again, "engine-other")]);
         assert_eq!(fs::read_to_string(store.index_path()).unwrap(), "{ damaged");
-        assert!(store.forbidden_engine_ids().is_empty());
+        assert!(store.forbidden_engine_ids().is_err());
     }
 
     #[test]

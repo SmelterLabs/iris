@@ -505,7 +505,9 @@ If Iris refuses a folder or an archive, it says why: most often there is no `man
 
 If the browser engine takes unusually long to load the extensions after a change, Settings says that it is not known yet whether each one loaded, and keeps saying so, also when you close Settings and open it again, until the engine has answered or the Browser tab is closed. The list then updates by itself and marks any extension the engine did not load. If the list cannot be read in the meantime, the note says so and Iris keeps trying.
 
-Iris only opens a page when it is sure that exactly the extensions you switched on are running. If the browser engine cannot confirm that, for example because it could not take out an extension you switched off, the Browser tab says why, its address field and buttons are switched off, and **Try again** starts it once more. Until Iris is sure, the Browser tab opens no address at all; one you type in the meantime opens as soon as the check is done. **Clear browsing data** and importing sign-ins never open a site behind the scenes, also when the Browser tab is closed.
+Before opening a site, Iris checks that extensions you switched off or removed cannot run. An address you type during the check opens once the check succeeds. If the check fails, the Browser tab explains why and disables its controls. **Try again** reopens the last site once the check succeeds. If you clear browsing data or import sign-ins while the tab is closed or waiting for you to retry, Iris uses a temporary blank page, closes it when the task finishes and keeps your address for the next time you open the tab.
+
+If Iris was about to load extensions and their list disappears or becomes unreadable, the Browser tab stops before loading them. Check **Settings** and restore the list if needed, then select **Try again**.
 
 If Iris's list of your extensions is lost (after restoring files from a backup, for example) while its copies of them are still there, the extensions are shown again, all switched off: switch on the ones you want. If the list is there but damaged, even in a single entry, Settings says so and nothing is loaded, changed or deleted.
 
