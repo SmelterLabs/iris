@@ -3,15 +3,19 @@ import {
   buildProviderGroups,
   computePopoverPlacement,
   describePickerSelection,
+  initiallyExpanded,
   isFavorite,
+  mergeSameHostModelOptions,
   parseFavorites,
   POPOVER_ANCHOR_GAP,
   POPOVER_EDGE_GAP,
   POPOVER_MAX_HEIGHT,
   POPOVER_MAX_WIDTH,
+  providerModelEfforts,
   providerModels,
   resolveActiveModel,
   resolveFavorites,
+  resolvePickerEffort,
   resolvePickerSelection,
   sortProviders,
   toggleFavorite,
@@ -218,6 +222,164 @@ describe('favorites', () => {
   it('resolves a favorite offered only through featuredModels', () => {
     const resolved = resolveFavorites([{ provider: 'local', model: 'local-chat' }], options);
     expect(resolved[0].available).toBe(true);
+  });
+});
+
+describe('providers opened when a picker opens', () => {
+  const slugs = (active: { model: string | null; provider: string | null }, favorites: FavoriteModel[] = []) =>
+    [...initiallyExpanded(options, active, favorites)];
+
+  it('opens the provider that holds the chosen model', () => {
+    expect(slugs({ model: 'alpha-small', provider: 'alpha' })).toEqual(['alpha']);
+    expect(slugs({ model: 'local-chat', provider: 'local' })).toEqual(['local']);
+  });
+
+  it('finds the provider of a model reported without one', () => {
+    expect(slugs({ model: 'bulk-model-7', provider: null })).toEqual(['bulk']);
+  });
+
+  it('opens nothing when the chosen model is in view among the favorites', () => {
+    expect(slugs({ model: 'alpha-small', provider: 'alpha' }, [{ provider: 'alpha', model: 'alpha-small' }])).toEqual([]);
+    // A favorite of the same name on another provider does not count.
+    expect(slugs({ model: 'alpha-small', provider: 'alpha' }, [{ provider: 'bulk', model: 'alpha-small' }])).toEqual([
+      'alpha',
+    ]);
+  });
+
+  it('opens nothing without a chosen model, a known list or a provider that lists the model', () => {
+    expect(slugs(noActive)).toEqual([]);
+    expect([...initiallyExpanded(null, { model: 'alpha-small', provider: 'alpha' }, [])]).toEqual([]);
+    expect(slugs({ model: 'retired-model', provider: 'alpha' })).toEqual([]);
+    expect(slugs({ model: 'alpha-small', provider: 'gone' })).toEqual([]);
+  });
+});
+
+describe('reasoning effort of a picked model', () => {
+  const withLevels: ModelOptionsResponse = {
+    model: 'alpha-large',
+    provider: 'alpha',
+    providers: [
+      provider({
+        slug: 'alpha',
+        name: 'Alpha',
+        isCurrent: true,
+        models: ['alpha-large', 'alpha-small', 'alpha-plain'],
+        capabilities: {
+          'alpha-small': { reasoning: true, reasoning_efforts: ['low', 'high'] },
+          'alpha-plain': { reasoning: false },
+        },
+      }),
+      provider({ slug: 'beta', name: 'Beta', models: ['alpha-small'] }),
+      provider({ slug: 'offline', name: 'Offline', authenticated: false, models: ['offline-one', 'alpha-small'] }),
+    ],
+  };
+  const alpha = withLevels.providers[0];
+
+  it('reads the levels from what the gateway says about the model', () => {
+    expect(providerModelEfforts(alpha, 'alpha-small')).toEqual({ levels: ['low', 'high'], source: 'gateway' });
+    expect(providerModelEfforts(alpha, 'alpha-plain')).toEqual({ levels: [], source: 'gateway' });
+    expect(providerModelEfforts(alpha, 'alpha-large').source).toBe('generic');
+    // The same id through a provider that says nothing about it.
+    expect(providerModelEfforts(withLevels.providers[1], 'alpha-small').source).toBe('generic');
+    expect(providerModelEfforts(undefined, 'gemini-4-argon')).toEqual({
+      levels: ['low', 'medium', 'high'],
+      source: 'family',
+    });
+  });
+
+  it('fits the level in use to the model the control applies to', () => {
+    expect(resolvePickerEffort(withLevels, { model: 'alpha-small', provider: 'alpha' }, 'max')).toEqual({
+      provider: 'alpha',
+      model: 'alpha-small',
+      levels: ['low', 'high'],
+      source: 'gateway',
+      current: 'high',
+    });
+    expect(resolvePickerEffort(withLevels, { model: 'alpha-small', provider: 'alpha' }, 'medium')?.current).toBe('low');
+  });
+
+  it('has no level in effect while none was sent', () => {
+    const effort = resolvePickerEffort(withLevels, { model: 'alpha-large', provider: 'alpha' }, null);
+    expect(effort?.current).toBeNull();
+    expect(effort?.levels).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+  });
+
+  it('has no levels for a model without a reasoning control', () => {
+    expect(resolvePickerEffort(withLevels, { model: 'alpha-plain', provider: 'alpha' }, 'high')).toMatchObject({
+      levels: [],
+      current: null,
+    });
+  });
+
+  it('finds the provider of a model reported without one, a connected one first', () => {
+    expect(resolvePickerEffort(withLevels, { model: 'alpha-small', provider: null }, 'high')).toMatchObject({
+      provider: 'alpha',
+      levels: ['low', 'high'],
+    });
+    expect(resolvePickerEffort(withLevels, { model: 'offline-one', provider: null }, 'high')?.provider).toBe('offline');
+  });
+
+  it('still answers for a provider the list does not hold, from the model family', () => {
+    expect(resolvePickerEffort(null, { model: 'grok-4.6', provider: 'provider-x' }, 'max')).toEqual({
+      provider: 'provider-x',
+      model: 'grok-4.6',
+      levels: ['low', 'medium', 'high', 'xhigh'],
+      source: 'family',
+      current: 'xhigh',
+    });
+  });
+
+  it('has nothing to set a level for without a model or a provider to send it through', () => {
+    expect(resolvePickerEffort(withLevels, { model: null, provider: null }, 'high')).toBeNull();
+    expect(resolvePickerEffort(withLevels, { model: 'unlisted-model', provider: null }, 'high')).toBeNull();
+    expect(resolvePickerEffort(null, { model: 'alpha-small', provider: null }, 'high')).toBeNull();
+  });
+});
+
+describe('model lists merged across profiles of one host', () => {
+  const cold: ModelOptionsResponse = {
+    model: 'alpha-large',
+    provider: 'alpha',
+    providers: [
+      provider({
+        slug: 'alpha',
+        models: ['alpha-large'],
+        capabilities: { 'alpha-large': { reasoning_efforts: ['low'] } },
+      }),
+      provider({ slug: 'offline', authenticated: false, models: [] }),
+    ],
+  };
+  const warm: ModelOptionsResponse = {
+    model: 'alpha-large',
+    provider: 'alpha',
+    providers: [
+      provider({
+        slug: 'alpha',
+        models: ['alpha-large', 'alpha-small'],
+        capabilities: {
+          'alpha-large': { reasoning_efforts: ['low', 'high'] },
+          'alpha-small': { reasoning: false },
+        },
+      }),
+      provider({ slug: 'offline', models: ['offline-one'] }),
+    ],
+  };
+
+  it('adds the models a peer lists, with what the peer says about them', () => {
+    const merged = mergeSameHostModelOptions(cold, [warm]);
+    expect(merged.providers[0].models).toEqual(['alpha-large', 'alpha-small']);
+    expect(merged.providers[0].capabilities).toEqual({
+      // The profile's own word about a model it lists itself wins.
+      'alpha-large': { reasoning_efforts: ['low'] },
+      'alpha-small': { reasoning: false },
+    });
+    // A provider this profile is not connected to stays as it is.
+    expect(merged.providers[1]).toBe(cold.providers[1]);
+  });
+
+  it('returns the same answer when no peer adds anything', () => {
+    expect(mergeSameHostModelOptions(warm, [cold])).toBe(warm);
+    expect(mergeSameHostModelOptions(cold, [])).toBe(cold);
   });
 });
 

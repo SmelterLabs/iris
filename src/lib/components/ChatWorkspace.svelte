@@ -150,7 +150,7 @@
     loadingSkills: boolean;
     modelOptions: ModelOptionsResponse | null;
     loadingModelOptions: boolean;
-    /** The reasoning effort chosen for this session; none reads as the default level. */
+    /** The reasoning effort sent for this session; null when Iris sent none. */
     reasoningEffort?: string | null;
     /** The roster the agent and folder controls beside the composer choose from. */
     hosts: HostConfig[];
