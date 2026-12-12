@@ -18,9 +18,11 @@
     roster: SessionSubagentRoster;
     /** Open the right-rail Agents tab, optionally focused on one worker. */
     onInspect: (subagentId?: string) => void;
+    /** Open the 2-up compare view for two workers in a batch. */
+    onCompare?: (leftId?: string, rightId?: string) => void;
   }
 
-  let { roster, onInspect }: Props = $props();
+  let { roster, onInspect, onCompare }: Props = $props();
 
   const batches = $derived(groupSubagentBatches(roster.items));
   const hasAnyActive = $derived(roster.items.some((item) => isSubagentActive(item.status)));
@@ -123,6 +125,17 @@
               {open ? 'Hide' : 'Show'}
             </span>
           </button>
+          {#if batch.items.length >= 2 && onCompare}
+            <button
+              type="button"
+              class="iris-control iris-focus-ring shrink-0 px-2 py-0.5 text-scaled-[10.5px]"
+              title="Compare two workers side by side"
+              data-compare-batch={batch.id}
+              onclick={() => onCompare(batch.items[0]?.subagentId, batch.items[1]?.subagentId)}
+            >
+              Compare
+            </button>
+          {/if}
           <button
             type="button"
             class="iris-control iris-focus-ring shrink-0 px-2 py-0.5 text-scaled-[10.5px]"

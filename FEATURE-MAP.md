@@ -381,12 +381,21 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Rename an account** — Give a pooled account a readable name.
 - **Reset cooldowns** — Clear rate-limit and quota marks on a provider's accounts.
 
+## Sub-agents and @model routing
+
+[Technical details](docs/conversation.md#sub-agents)
+
+- **Inline activity group** — Collapsible per-batch summary in the chat showing active/completed counts, model badges, duration, tool count, attention badges, Inspect and Compare.
+- **Right-rail Agents tab** — Session-scoped worker roster (live + historical via bridge plugin) with worker drill-down (`Esc` back), Activity, Transcript, Live log, Steer and Stop.
+- **2-up Compare modal** — Side-by-side comparison of any two workers' final answers or full transcripts with metadata badges and Copy (`Esc` closes).
+- **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; configurable per agent in Settings → Agents.
+
 ## Workspace rail frame
 
 [Technical details](docs/workspace.md#rail-frame)
 
 - **Open and close the rail** — Topbar panel button, `Ctrl+Shift+R`, or the rail's ×; tab content loads on demand.
-- **Switch tabs** — Six tabs (Artifacts, Files, Terminal, Browser, Sandbox, Changes) by click or arrow keys, `Home` and `End`; icon-only below 496 px.
+- **Switch tabs** — Seven tabs (Artifacts, Files, Agents, Terminal, Browser, Sandbox, Changes) by click or arrow keys, `Home` and `End`; icon-only below 496 px.
 - **Resize the rail** — Drag, keyboard or double-click the left edge, within 320–900 px clamped to the window; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
 - **Overlay in narrow windows** — Below 768 px the rail covers the workspace and cannot be resized.
