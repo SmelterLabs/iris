@@ -1,6 +1,6 @@
 # Iris
 
-Keep conversations with several [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateways in one workspace. Pick an agent and a project, send a file, then follow the reply and its tool calls. Switch chats without losing sight of approvals waiting elsewhere. Open a referenced file or inspect changes beside the conversation.
+Keep conversations with several [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateways in one workspace. Pick an agent and a project, send a file, then follow the reply and its tool calls. Switch chats without losing sight of approvals waiting elsewhere. Open a referenced file or inspect changes beside the conversation. On Windows, the [Browser tab](USER-GUIDE.md#browser) keeps sites signed in and lets you add your own extensions.
 
 ![Example Iris desktop workspace](docs/images/iris-hero.png)
 

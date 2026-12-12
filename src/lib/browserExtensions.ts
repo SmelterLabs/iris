@@ -94,7 +94,7 @@ export type ExtensionAction = 'added' | 'removed' | 'enabled' | 'disabled';
 /** Said beside the controls, before anything is changed. */
 export const EXTENSIONS_RELOAD_NOTE =
   'Adding, removing or switching an extension restarts the page that is open in the Browser tab. ' +
-  'Sign-ins that only last until the browser closes end with it, among them imported ones of that kind.';
+  'The page keeps its sign-in cookies, including imported ones. Save any unfinished work first.';
 
 /**
  * Whether an address is a page of an extension. Such a page exists only inside the engine

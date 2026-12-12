@@ -159,7 +159,7 @@
         'own data, such as its settings or a sign-in, may stay there. ' +
         // Only an extension that is switched on is loaded, so only its removal reloads the page.
         (extension.enabled
-          ? 'The page that is open in the Browser tab restarts, which ends sign-ins that only last until the browser closes. '
+          ? 'The page that is open in the Browser tab restarts and keeps its sign-in cookies. '
           : '') +
         'The folder or archive you added it from is not touched.',
       confirmLabel: 'Remove',

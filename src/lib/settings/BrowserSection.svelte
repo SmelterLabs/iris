@@ -72,10 +72,10 @@
   <div class="iris-card px-4 py-3.5" data-browser-settings="about">
     <div class="text-[13px] font-medium iris-ink">A browser of its own</div>
     <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The Browser tab keeps its sign-ins, cookies and cache in a folder of its own. Nothing is
-      shared with the rest of Iris or with your own browser, and a site you sign in to there
-      stays signed in after Iris restarts. Downloads are not saved: a page that starts one is
-      told no, and you can open it in your system browser instead.
+      The Browser tab keeps its cookies and cache separate from your other browsers. Sites
+      that remember you stay signed in after Iris restarts. Session-only sign-ins end when you
+      close the workspace rail or quit Iris. Downloads are not saved here. Open them in
+      your system browser.
     </p>
     {#if support}
       <p
@@ -87,15 +87,11 @@
     {/if}
   </div>
 
-  <!--
-    MOUNT POINT (import sign-ins). The sign-in import slice adds one element here: its
-    "Import sign-ins" entry, a `SettingRow` with a button that opens its own dialog.
-  -->
   <BrowserImportEntry />
 
   <SettingRow
     label="Clear browsing data"
-    description="Signs you out of every site in the Browser tab and deletes its cookies, site storage and cache."
+    description="Signs you out of every site in the Browser tab and deletes its cookies, site storage and cache. Your extensions stay installed."
   >
     <button
       type="button"
@@ -120,7 +116,7 @@
 
   <!--
     Extensions: the list, Add extension, on and off, remove. Clear browsing data above
-    deletes the engine's profile only, so extension folders kept beside it stay in place.
+    clears site data in the profile, so extension folders kept beside it stay in place.
   -->
   <BrowserExtensionsSection />
 {/if}

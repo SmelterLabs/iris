@@ -461,14 +461,14 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Install a local extension** — add a trusted folder or ZIP in Settings → Browser on Windows.
 - **Extension pages** — open enabled pop-ups and options from the puzzle-piece menu in the pane.
-- **Manage extensions** — switch, remove or replace private copies; changing the loaded set ends session-only sign-ins.
+- **Manage extensions** — Switch, remove or replace private copies. The page reloads with its sign-in cookies intact.
 - **Load recovery** — distinguish pending and refused extensions, retry blocked startup and recover unindexed copies disabled.
 
 ## Import sign-ins
 
 [Technical details](docs/workspace.md#import-sign-ins)
 
-- **Chromium import** — Reads cookies from Chrome, Edge, Brave, Vivaldi, Opera or Chromium through the browser's own consent prompt.
+- **Chromium import** — Reads cookies from Chrome, Edge, Brave, Vivaldi, Opera or Chromium with permission controlled by the browser. It may answer without another prompt.
 - **Firefox import** — Reads a Firefox profile's cookie file read-only, failing rather than missing pending changes.
 - **Site selection** — Per-site list with counts, a filter, Select all/none, and banking, email and sign-in labels first.
 - **Result summary** — Copied counts per site plus notes on session, expired and refused cookies.
