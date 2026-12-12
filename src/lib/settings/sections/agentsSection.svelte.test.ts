@@ -454,6 +454,74 @@ function profiles(alpha: FavoriteModel[], beta: FavoriteModel[] = []) {
   return chains;
 }
 
+describe('keyboard focus across fallback saves', () => {
+  // jsdom does not blur an inert subtree like WebView2. Simulate that part of the save.
+  async function activate(button: HTMLElement, key?: string) {
+    button.focus();
+    if (key) button.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    else button.click();
+    button.blur();
+    await settle();
+  }
+
+  it.each(['global', 'agent'])('follows the same model through repeated %s moves', async (scope) => {
+    const chain = [LARGE, BETA_ONE, BETA_TWO];
+    profiles(chain);
+    renderSection({ settings: scope === 'global' ? globalSettings(...chain) : alphaSettings(...chain) });
+    await settle();
+    const list = scope === 'global' ? globalBlock() : fallback();
+    const handle = (n: number) => list.querySelector<HTMLElement>(`[aria-label^="Reorder Fallback ${n}"]`)!;
+    await activate(handle(1), 'ArrowDown');
+    expect(document.activeElement).toBe(handle(2));
+    await activate(document.activeElement as HTMLElement, 'ArrowDown');
+    expect(document.activeElement).toBe(handle(3));
+    expect(chainShown(list)).toEqual(['beta-one', 'beta-two', 'alpha-large']);
+    await activate(list.querySelector<HTMLElement>('[aria-label^="Move Fallback 3"][aria-label$="up"]')!);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Move Fallback 2 (Alpha Large) up');
+    await activate(document.activeElement as HTMLElement);
+    expect(document.activeElement).toBe(handle(1));
+    expect(chainShown(list)).toEqual(['alpha-large', 'beta-one', 'beta-two']);
+  });
+
+  it.each(['global', 'agent', 'host'])('returns to %s Remove on cancel and the empty picker after clearing', async (scope) => {
+    profiles([LARGE]);
+    const settings = scope === 'global' ? globalSettings(LARGE) : scope === 'agent' ? alphaSettings(LARGE) : globalSettings();
+    const props = renderSection({ settings });
+    await settle();
+    const list = scope === 'global' ? globalBlock() : fallback();
+    if (scope === 'host') {
+      buttonByText(list, 'Edit this list').click();
+      flushSync();
+    }
+    const remove = buttonByText(list, 'Remove');
+    await activate(remove);
+    expect(document.activeElement).toBe(dialog()!.querySelector('[data-confirm-cancel]'));
+    await answer(false);
+    expect(document.activeElement).toBe(remove);
+    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
+    await activate(remove);
+    await answer(true);
+    expect(document.activeElement).toBe(list.querySelector('[data-fallback-draft] [data-model-picker-trigger]'));
+    expect(ipc.setAgentFallbackChain).toHaveBeenCalledExactlyOnceWith(ALPHA.id, []);
+  });
+
+  it('does not take focus back from another control after a delayed write', async () => {
+    profiles([LARGE, BETA_TWO]);
+    const pending = pendingChain();
+    ipc.setAgentFallbackChain.mockReturnValueOnce(pending.promise);
+    renderSection({ settings: alphaSettings(LARGE, BETA_TWO) });
+    await settle();
+    await activate(buttonByText(fallback(), 'Remove'));
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    outside.focus();
+    pending.resolve(ready([BETA_TWO]));
+    await settle();
+    expect(document.activeElement).toBe(outside);
+  });
+});
+
 describe('the actual profile list', () => {
   it.each([[BETA_TWO], [BETA_TWO, LARGE]].map((chain) => ({ chain })))(
     'shows existing host fallbacks in order with an empty global list ($chain)', async ({ chain }) => {

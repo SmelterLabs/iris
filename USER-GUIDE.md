@@ -160,7 +160,7 @@ Open **Settings** and choose **Agents**. This page decides which model a new ses
 **All agents** at the top holds the global settings.
 
 - **Default model:** the model new sessions start on. **Each agent's own default**, the first row of the picker, clears it; the host then decides, as before.
-- **Fallback models:** an ordered list of models to try when the current model is unavailable. It starts as one empty picker labelled **Fallback**. **+ Add fallback** adds another (**Fallback 2**, **Fallback 3**, up to ten). Remove an entry with **Remove**; reorder by dragging the handle, with the **↑** and **↓** buttons, or with the arrow keys while the handle is focused. Changes here update agents that already use the global list and whose hosts can accept the change. An empty global list can coexist with backups configured on individual hosts.
+- **Fallback models:** an ordered list of models to try when the current model is unavailable. It starts as one empty picker labelled **Fallback**. **+ Add fallback** adds another (**Fallback 2**, **Fallback 3**, up to ten). Remove an entry with **Remove**; reorder by dragging the handle, with the **↑** and **↓** buttons, or with the arrow keys while the handle is focused. Changes here update agents that already use the global list and whose hosts can accept the change. Keyboard focus follows the model as you move it. An empty global list can coexist with backups configured on individual hosts.
 
 Below that is one card per agent, grouped by host when you have more than one host. Each card has the same two settings:
 

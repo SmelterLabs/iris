@@ -34,6 +34,7 @@
   import AgentModelCard from '../agents/AgentModelCard.svelte';
   import FallbackModelsList from '../agents/FallbackModelsList.svelte';
   import { confirmDialog } from '../../confirmDialog.svelte';
+  import { captureFallbackFocus } from '../agents/fallbackFocus';
   import { chainNames, chainSource, hostResult, UNKNOWN_HOST_CHAIN, type HostChainView } from '../agents/hostChain';
 
   /**
@@ -271,13 +272,14 @@
     }
   }
 
-  async function confirmClear(removals: string[]) {
+  async function confirmClear(removals: string[], returnFocus?: HTMLElement) {
     confirming = true;
     const confirmed = await confirmDialog({
       title: 'Clear fallback models?',
       message: removals.join(' '),
       detail: 'An agent left without fallbacks cannot switch models if its current model fails.',
       confirmLabel: 'Clear fallbacks',
+      returnFocus,
       destructive: true,
     });
     confirming = false;
@@ -291,6 +293,7 @@
     action: 'edit' | 'keep' | 'retry' = 'edit',
   ) {
     if (busy) return;
+    const focus = captureFallbackFocus();
     busy = true;
     saveError = null;
     const affected = agent ? [agent] : agentsWithChangedChain(settings, next, config.agents);
@@ -319,7 +322,7 @@
           removals.push(`Remove the saved list for ${agent.name} on ${hostName(agent.hostId)} (${chainNames(saved)}).`);
         }
       }
-      if (removals.length && !(await confirmClear(removals))) return;
+      if (removals.length && !(await confirmClear(removals, focus?.opener))) return;
       if (closed) return;
 
       for (const { agent: a } of writes) hostChains[a.id].pushing = true;
@@ -334,6 +337,7 @@
       checking = [];
       for (const a of candidates) hostChains[a.id].pushing = false;
       busy = false;
+      await focus?.restore();
     }
   }
 

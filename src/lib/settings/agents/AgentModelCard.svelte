@@ -42,7 +42,7 @@
     busy: boolean;
     checking: boolean;
     hostChain: HostChainView;
-    onFallbackChange: (chain: FavoriteModel[] | null) => void;
+    onFallbackChange: (chain: FavoriteModel[] | null) => Promise<void>;
     onRetry: () => void;
     onAdoptHostChain: () => void;
     /** Further rows for this agent, rendered below the model settings. */
@@ -106,9 +106,10 @@
   const retryTarget = $derived(gatewayChainFor(settings, agent, options, chain) ?? []);
   let editingHost = $state(false);
 
-  function change(chain: FavoriteModel[] | null) {
-    editingHost = false;
-    onFallbackChange(chain);
+  async function change(chain: FavoriteModel[] | null) {
+    await onFallbackChange(chain);
+    // Cancelling a clear must leave the host editor and its focused row in place.
+    if (source !== 'host') editingHost = false;
   }
 
   const profileLabel = $derived(agent.profile ? `/p/${agent.profile}` : 'root');
