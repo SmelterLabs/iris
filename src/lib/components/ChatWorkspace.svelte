@@ -1297,6 +1297,39 @@
   const SETUP_FIXED_CLASS =
     'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted';
 
+  // A scripted list edit moves the selection without scrolling it into view. Native
+  // line breaks can expose just the caret, leaving part of the line below the edge.
+  function revealComposerLine(el: HTMLTextAreaElement) {
+    const height = el.clientHeight;
+    let bottom = el.scrollHeight;
+    if (bottom <= height) return;
+
+    if (el.selectionStart < el.value.length) {
+      // Measure through the caret at the same wrapping width, excluding the scrollbar.
+      // Never assign to the real textarea's value: that would clear its undo history.
+      const prefix = el.cloneNode(false) as HTMLTextAreaElement;
+      prefix.placeholder = '';
+      prefix.value = el.value.slice(0, el.selectionStart);
+      Object.assign(prefix.style, {
+        position: 'fixed', visibility: 'hidden', overflow: 'hidden',
+        height: '0', width: `${el.clientWidth}px`,
+      });
+      el.after(prefix);
+      bottom = prefix.scrollHeight;
+      prefix.remove();
+    }
+
+    const style = getComputedStyle(el);
+    const lineHeight = parseFloat(style.lineHeight);
+    const padding = parseFloat(style.paddingBottom);
+    const lineBottom = bottom - padding;
+    const lineTop = lineBottom - lineHeight;
+    // A manually shortened box may have less than a line plus the usual padding.
+    const inset = Math.min(padding, (height - lineHeight) / 2);
+    if (lineBottom > el.scrollTop + height) el.scrollTop = lineBottom + inset - height;
+    else if (lineTop < el.scrollTop) el.scrollTop = lineTop - inset;
+  }
+
   function handleComposerKeydown(e: KeyboardEvent) {
     if (showMentionPalette) {
       if (mentionItems.length > 0) {
@@ -1364,6 +1397,7 @@
     ) {
       e.preventDefault();
       caret = textareaEl.selectionStart;
+      revealComposerLine(textareaEl);
       return;
     }
 
@@ -1828,6 +1862,9 @@
             const el = e.currentTarget as HTMLTextAreaElement;
             caret = el.selectionStart;
             onDraftChange(el.value);
+            if (e instanceof InputEvent && e.inputType === 'insertLineBreak' && !e.isComposing) {
+              revealComposerLine(el);
+            }
           }}
           onkeydown={handleComposerKeydown}
           onkeyup={trackCaret}
