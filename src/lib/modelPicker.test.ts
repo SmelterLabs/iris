@@ -3,6 +3,7 @@ import {
   buildProviderGroups,
   computePopoverPlacement,
   describePickerSelection,
+  hasColdUnavailableFavorite,
   initiallyExpanded,
   isFavorite,
   mergeSameHostModelOptions,
@@ -222,6 +223,23 @@ describe('favorites', () => {
   it('resolves a favorite offered only through featuredModels', () => {
     const resolved = resolveFavorites([{ provider: 'local', model: 'local-chat' }], options);
     expect(resolved[0].available).toBe(true);
+  });
+
+  it('flags a cold retry when a favorite provider is missing or connected without the model', () => {
+    expect(hasColdUnavailableFavorite([], options)).toBe(false);
+    expect(hasColdUnavailableFavorite([fav], options)).toBe(false);
+    // Provider absent from the initial cold response (e.g. plugin provider still warming).
+    expect(
+      hasColdUnavailableFavorite([{ provider: 'warming-plugin', model: 'model-x' }], options),
+    ).toBe(true);
+    // Connected provider present, but the favorite model is not in its list yet.
+    expect(
+      hasColdUnavailableFavorite([{ provider: 'alpha', model: 'alpha-new' }], options),
+    ).toBe(true);
+    // Explicitly unauthenticated provider should not trigger a retry.
+    expect(
+      hasColdUnavailableFavorite([{ provider: 'zeta-offline', model: 'zeta-missing' }], options),
+    ).toBe(false);
   });
 });
 

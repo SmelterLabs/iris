@@ -102,9 +102,9 @@
   } from './lib/menuGlass';
   import { DEFAULT_UPDATE_CHANNEL, parseUpdateChannel } from './lib/updater';
   import {
+    hasColdUnavailableFavorite,
     mergeSameHostModelOptions,
     parseFavorites,
-    resolveFavorites,
     resolvePickerEffort,
     type ModelPickerSelection,
     toggleFavorite,
@@ -1578,21 +1578,16 @@
           }
           modelOptionsByAgent = nextMap;
 
-          // If a saved favorite on a connected provider is missing (cold gateway catalog),
-          // schedule one quiet refresh once the gateway finishes warming its model list.
-          if (!forceModels && favoriteModels.length > 0) {
-            const hasUnavailableConnectedFav = resolveFavorites(favoriteModels, merged).some(
-              (f) =>
-                !f.available &&
-                merged.providers.some(
-                  (p) => p.slug === f.provider && (p.authenticated === true || p.isUserDefined),
-                ),
-            );
-            if (hasUnavailableConnectedFav) {
-              setTimeout(() => {
-                void ensureAgentMetadata(agentId, true);
-              }, 2500);
-            }
+          // If a saved favorite is missing (cold gateway catalog or plugin provider still
+          // warming its model list), schedule one quiet refresh once the gateway finishes.
+          if (
+            !forceModels &&
+            favoriteModels.length > 0 &&
+            hasColdUnavailableFavorite(favoriteModels, merged)
+          ) {
+            setTimeout(() => {
+              void ensureAgentMetadata(agentId, true);
+            }, 2500);
           }
         })
         .catch(() => {
