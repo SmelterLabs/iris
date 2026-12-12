@@ -282,6 +282,24 @@ export function resolveFavorites(
   });
 }
 
+/**
+ * True when a saved favorite is currently unavailable and could plausibly appear once a
+ * cold gateway catalog finishes warming: either its provider is not in the response yet
+ * (e.g. a plugin-backed provider still populating its disk cache), or the provider is
+ * connected but does not list the model yet. Explicitly unauthenticated providers are
+ * skipped so we do not retry for credentials that are not configured.
+ */
+export function hasColdUnavailableFavorite(
+  favorites: FavoriteModel[],
+  options: ModelOptionsResponse,
+): boolean {
+  return resolveFavorites(favorites, options).some((f) => {
+    if (f.available) return false;
+    const provider = options.providers.find((p) => p.slug === f.provider);
+    return !provider || isProviderConnected(provider);
+  });
+}
+
 /** What a picker reports when a model row is chosen. */
 export interface ModelPickerSelection {
   provider: string;
