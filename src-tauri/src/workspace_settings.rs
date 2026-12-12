@@ -437,11 +437,6 @@ pub fn remove_host(
         }
     }
 
-    if let Some(switcher) = cfg.account_switcher.as_mut() {
-        if switcher.host_id.as_deref() == Some(host_id) {
-            switcher.host_id = None;
-        }
-    }
     Ok(cfg.hosts.remove(index))
 }
 
@@ -1446,7 +1441,7 @@ pub fn settings_remove_project(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{load_or_init_config, AccountSwitcherConfig, FavoriteModel};
+    use crate::config::{load_or_init_config, FavoriteModel};
     use crate::secrets::MemorySecretStore;
     use tempfile::tempdir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1607,19 +1602,12 @@ mod tests {
     #[test]
     fn removing_a_host_can_remove_its_agents() {
         let mut cfg = two_host_config();
-        cfg.account_switcher = Some(AccountSwitcherConfig {
-            enabled: true,
-            python_path: "python".to_string(),
-            dashboard_dir: "/workspace/dashboard".to_string(),
-            host_id: Some("host-remote".to_string()),
-        });
         let removed =
             remove_host(&mut cfg, "host-remote", &HostAgentsDisposition::Remove).expect("remove");
 
         assert_eq!(removed.id, "host-remote");
         assert_eq!(cfg.hosts.len(), 1);
         assert!(cfg.agents.iter().all(|a| a.host_id == "local"));
-        assert_eq!(cfg.account_switcher.as_ref().unwrap().host_id, None);
     }
 
     #[test]
@@ -1906,12 +1894,6 @@ mod tests {
             provider: "provider-alpha".to_string(),
             model: "alpha-large".to_string(),
         }];
-        initial.account_switcher = Some(AccountSwitcherConfig {
-            enabled: true,
-            python_path: "python".to_string(),
-            dashboard_dir: "/workspace/dashboard".to_string(),
-            host_id: Some("local".to_string()),
-        });
         let lock = RwLock::new(initial.clone());
 
         let (id, saved) = apply_and_save(&path, &lock, |cfg| {
@@ -1924,7 +1906,6 @@ mod tests {
         assert_eq!(on_disk, saved);
         assert_eq!(*lock.read().unwrap(), saved);
         assert_eq!(on_disk.ui, initial.ui);
-        assert_eq!(on_disk.account_switcher, initial.account_switcher);
         assert_eq!(on_disk.hosts, initial.hosts);
         assert_eq!(on_disk.agents, initial.agents);
         assert!(!dir.path().join("config.json.tmp").exists(), "temp file is renamed away");

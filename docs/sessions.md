@@ -237,7 +237,7 @@ The title request accepts up to six messages, 1,200 characters each, and eight a
 - **Shapes (`parse_iris_url` in `deep_link.rs`):** `iris://session/<id>`, optionally `?agent=<agentId>&host=<hostId>&profile=<profile>`, and `iris://session?session=<id>&…`. `sessions` and `open` are accepted as the first segment; `session_id` and `id` as query aliases, `agent_id` and `host_id` as aliases. The scheme prefix is matched as `iris://` or `IRIS://`; values are percent-decoded and `+` is a space. Anything else is ignored.
 - **Cold start:** `run()` scans the process arguments with `extract_from_args` and stores the first link in `PendingDeepLink`. After the first session list, `App.svelte` takes it with `take_pending_deep_link`.
 - **Already running:** unless `IRIS_ALLOW_MULTI_INSTANCE` is `1`, `true` or `yes`, `tauri_plugin_single_instance` hands a second launch's arguments to the running instance, which stores the link, emits `iris://deep-link` and unminimizes, shows and focuses the main window.
-- **Opening (`openDeepLinkTarget`):** looks for the session id among loaded sessions; with several matches it prefers the named agent, then host and profile (an agent without a profile counts as `default`), else the first. When nothing matches it runs `refreshAll` once and looks again. A match closes Settings, switches to the sessions view, selects the session and sets the host filter to All, which is saved; when a host was selected, the agent chip clears with it. An agent chip selected under All hosts stays, so the opened session may not be listed in the sidebar. A link that still matches nothing does nothing and shows no message.
+- **Opening (`openDeepLinkTarget` / `deepLink.ts`):** looks for the session id among loaded sessions, respecting explicit `agent`, `host`, or `profile` qualifiers (an agent without a profile counts as `default`). When nothing matches it runs `refreshAll` once and checks again, then falls back to direct single-session `get_session` lookups across candidate agents so sessions older than the loaded 100 still open. A match upserts the session if fetched directly, closes Settings, switches to the sessions view, selects the session, widens the in-memory host view only if the session lives on a different host (without overwriting the saved `ui.hostFilter` in `config.json`), and clears any conflicting sidebar agent chip, search text or archived filter so the row is visible. A link that matches nothing on any configured agent reports an error banner instead of failing silently.
 - **Registration:** on Windows, every launch of an executable named `iris.exe` (case-insensitive) writes `HKCU\Software\Classes\iris` in the background (`reg.exe`, no window) pointing at itself. Other platforms and other executable names register nothing. The web app does not support deep links (`take_pending_deep_link` answers null and no event listener exists outside the desktop runtime).
 
 ## Local records
@@ -285,13 +285,13 @@ The optional `iris-gateway-bridge` plugin adds what stock Hermes lacks for sessi
 | Projects and folders | [`projectFolder.test.ts`](../src/lib/projectFolder.test.ts), [`projectFolderSurfaces.svelte.test.ts`](../src/lib/components/projectFolderSurfaces.svelte.test.ts), `folders.rs`, `workspace_settings.rs`, `plugins/iris-gateway-bridge/tests/test_folders.py` |
 | Session names | [`sessionTitles.test.ts`](../src/lib/sessionTitles.test.ts), [`sessionTitles.svelte.test.ts`](../src/sessionTitles.svelte.test.ts), [`sessionTitleRow.svelte.test.ts`](../src/lib/components/sessionTitleRow.svelte.test.ts), `session_titles.rs`, `plugins/iris-gateway-bridge/tests/test_session_titles.py` |
 | Reload transcript | [`reloadTranscript.svelte.test.ts`](../src/reloadTranscript.svelte.test.ts) |
-| Deep links | `deep_link.rs` (parsing and argument scan only) |
+| Deep links | `deep_link.rs` (parsing and argument scan), [`deepLink.test.ts`](../src/lib/deepLink.test.ts) (matching, disambiguation, direct out-of-window fetch, missing target) |
 
 Run them with `pnpm run test`, `cargo test --manifest-path src-tauri/Cargo.toml` and `python -m pytest plugins/iris-gateway-bridge/tests`. `src/testSetup.ts` supplies the `getAnimations` and `scrollIntoView` calls jsdom lacks, so any test that mounts the sidebar can reorder groups. The visual check is `/dev-checks/session-status.html` (see [Session rows and status symbols](#session-rows-and-status-symbols)).
 
 ## Known limitations
 
-- **100 sessions per agent.** The sidebar, search, Smart Folders, deep links, unread pruning and launch cleanup see only the first 100 rows each gateway returns; older sessions are not reachable from the sidebar.
+- **100 sessions per agent.** The sidebar, search, Smart Folders, unread pruning and launch cleanup see only the first 100 rows each gateway returns; older sessions are not listed in the sidebar unless opened directly (for example via an `iris://` deep link).
 - **Search is local.** It matches titles, previews and metadata of loaded sessions, not message text.
 - **Filters reset on restart.** Search text, the agent chip (apart from the startup agent), **Archived** and **Bot and cron sessions** are not saved.
 - **Unread is per installation.** It is not stored on the gateway and does not follow the user to another computer.
@@ -299,6 +299,6 @@ Run them with `pnpm run test`, `cargo test --manifest-path src-tauri/Cargo.toml`
 - **Agent and folder are fixed after the first message**, because the gateway has no route to move a session.
 - **Gateway-wide approvals** (approvals of runs Iris is not streaming) mark Smart Folder rows and counts, but regular sidebar rows show the approval symbol only for runs Iris streams.
 - **Project groups are keyed by name**, so two unconfigured folders with the same final folder name share one group.
-- **Deep links** register only on Windows, only for an executable named `iris.exe`, and the last copy launched takes over the protocol. A link to a session that is not among the loaded sessions does nothing, without a message. Opening a link resets the saved host selection to All, and an agent chip selected under All hosts can leave the opened session unlisted.
+- **Deep links** register only on Windows, only for an executable named `iris.exe`, and the last copy launched takes over the protocol.
 - **Title writes are not atomic** against other clients, because the gateway offers no conditional title update.
 - **Leftover cleanup** examines only the 100 listed sessions per agent and never runs again for an agent once it has finished.

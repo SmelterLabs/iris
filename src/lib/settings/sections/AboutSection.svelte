@@ -1,18 +1,16 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import {
-    applyAppUpdate,
     checkAppUpdates,
     getDeployStatus,
     openConfigFolder,
-    openExternalUrl,
   } from '../../ipc';
   import type { UpdateChannel, UpdateCheckResult } from '../../types';
   import { formatBuildCommit, formatBuildStamp } from '../options';
   import SettingRow from '../SettingRow.svelte';
   import type { SettingsSectionProps } from '../types';
 
-  let { ui, app, onUiChange }: SettingsSectionProps = $props();
+  let { ui, app, onUiChange, onOpenUpdate }: SettingsSectionProps = $props();
 
   let opening = $state(false);
   let openError = $state<string | null>(null);
@@ -87,36 +85,9 @@
     await onUiChange({ updateChannel: next });
   }
 
-  async function handleUpdateNow() {
-    if (updating) return;
-    updating = true;
-    updateError = null;
-    updateNotice = 'Starting update…';
-    let keepUpdating = false;
-    try {
-      const result = await applyAppUpdate(ui.updateChannel);
-      if (result.action === 'open_url' && result.url) {
-        await openExternalUrl(result.url);
-      }
-      updateNotice = result.message;
-      if (
-        result.action === 'rebuilding_app' ||
-        result.action === 'already_in_progress' ||
-        result.action === 'installer_launched'
-      ) {
-        keepUpdating = true;
-        if (result.action !== 'installer_launched') {
-          startBuildPoll();
-        }
-      }
-    } catch (err) {
-      updateNotice = null;
-      updateError = err instanceof Error ? err.message : String(err);
-    } finally {
-      if (!keepUpdating) {
-        updating = false;
-      }
-    }
+  function handleOpenUpdate() {
+    if (updating || !onOpenUpdate) return;
+    onOpenUpdate(updateCheck);
   }
 
   async function handleOpenFolder() {
@@ -215,8 +186,8 @@
       <button
         type="button"
         class="iris-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium disabled:opacity-60"
-        disabled={checking || updating || !updateCheck?.updateAvailable}
-        onclick={handleUpdateNow}
+        disabled={checking || updating || !updateCheck?.updateAvailable || !onOpenUpdate}
+        onclick={handleOpenUpdate}
       >
         {#if updating}
           <span

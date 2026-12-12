@@ -301,6 +301,7 @@ pub struct JobRecord {
     pub prompt: Option<String>,
     pub schedule_display: Option<String>,
     pub schedule: Option<Value>,
+    pub timezone: Option<String>,
     pub enabled: bool,
     pub state: Option<String>,
     pub model: Option<String>,
@@ -491,6 +492,7 @@ struct RawJob {
     prompt: Option<String>,
     schedule_display: Option<String>,
     schedule: Option<Value>,
+    timezone: Option<String>,
     #[serde(default)]
     enabled: bool,
     state: Option<String>,
@@ -701,6 +703,7 @@ impl GatewayClient {
                 prompt: j.prompt,
                 schedule_display: j.schedule_display,
                 schedule: j.schedule,
+                timezone: j.timezone,
                 enabled: j.enabled,
                 state: j.state,
                 model: j.model,
@@ -1625,6 +1628,7 @@ impl GatewayClient {
                 prompt: j.prompt,
                 schedule_display: j.schedule_display,
                 schedule: j.schedule,
+                timezone: j.timezone,
                 enabled: j.enabled,
                 state: j.state,
                 model: j.model,
@@ -2423,7 +2427,7 @@ mod tests {
                         ("GET", "/api/jobs") if auth_ok => (
                             "200 OK",
                             "application/json",
-                            r#"{"jobs":[{"id":"job-1","name":"Nightly Check","enabled":true,"state":"scheduled","schedule_display":"daily 9am"}]}"#.to_string(),
+                            r#"{"jobs":[{"id":"job-1","name":"Nightly Check","enabled":true,"state":"scheduled","schedule_display":"daily 9am","timezone":"America/Chicago"}]}"# .to_string(),
                         ),
                         ("POST", "/v1/runs") if auth_ok => {
                             let has_idem = req.lines().any(|l| {
@@ -2551,7 +2555,6 @@ mod tests {
             }],
             sandboxes: Vec::new(),
             ui: Default::default(),
-            account_switcher: None,
             agent_settings: Default::default(),
         }
     }
@@ -2610,6 +2613,7 @@ mod tests {
         let jobs = client.list_jobs(&cfg, "agent-root").await.unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, "job-1");
+        assert_eq!(jobs[0].timezone.as_deref(), Some("America/Chicago"));
 
         // Durable run start + control endpoints + Last-Event-ID SSE replay
         let started = client

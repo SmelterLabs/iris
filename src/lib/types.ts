@@ -194,13 +194,6 @@ export interface AgentSettings {
   agents: AgentOverride[];
 }
 
-export interface AccountSwitcherConfig {
-  enabled: boolean;
-  pythonPath: string;
-  dashboardDir: string;
-  hostId: string | null;
-}
-
 /** Where a browser sandbox is shown: inside the right rail, or in a window of its own. */
 export type SandboxDisplayMode = 'embedded' | 'window';
 
@@ -227,7 +220,6 @@ export interface IrisConfig {
   /** Missing in config files written before sandboxes existed. */
   sandboxes?: SandboxConfig[];
   ui: UiPreferences;
-  accountSwitcher?: AccountSwitcherConfig | null;
   /** Missing in config files written before the setting existed. */
   agentSettings?: AgentSettings | null;
 }
@@ -544,6 +536,7 @@ export interface JobRecord {
   prompt: string | null;
   scheduleDisplay: string | null;
   schedule: unknown;
+  timezone?: string | null;
   enabled: boolean;
   state: string | null;
   model: string | null;
@@ -898,61 +891,6 @@ export interface ActiveRunState {
   timing: RunTiming;
 }
 
-export interface SwitcherAccount {
-  key: string;
-  label: string;
-  email: string;
-  loggedIn: boolean | null;
-  unreadable: boolean;
-}
-
-export interface SwitcherProviderState {
-  selected: string | null;
-  state: string | null;
-  accounts: SwitcherAccount[];
-  warnings: string[];
-}
-
-export interface SwitcherOperation {
-  operationId: string | null;
-  state: string | null;
-  message: string | null;
-  startedAt: number | null;
-  finishedAt: number | null;
-  restarts: boolean | null;
-}
-
-export interface SwitcherStatus {
-  configured: boolean;
-  hostId: string | null;
-  setupNeeded: boolean;
-  inProgress: boolean;
-  scope: string;
-  codex: SwitcherProviderState;
-  claude: SwitcherProviderState;
-  lastOperation: SwitcherOperation | null;
-  blockers: string[];
-}
-
-export interface SwitcherPreflight {
-  ok: boolean;
-  blockers: string[];
-  restarts: boolean | null;
-  desktopRestarts: boolean | null;
-  codex: SwitcherProviderState | null;
-  claude: SwitcherProviderState | null;
-}
-
-export interface SwitchAccountsRequest {
-  codex?: string | null;
-  claude?: string | null;
-}
-
-export interface SwitchAccepted {
-  accepted: boolean;
-  operationId: string;
-}
-
 export type GatewayRestartStage = 'preparing' | 'stopping' | 'starting' | 'still_starting';
 
 export interface DeployStatus {
@@ -1094,11 +1032,4 @@ export interface AccountPoolSnapshot {
   agentId: string;
   hostName: string;
   providers: ProviderAccountPool[];
-}
-
-// --- Account switcher configuration (Settings: Accounts) ---
-
-export interface SwitcherConfigIssue {
-  field: 'pythonPath' | 'dashboardDir' | 'hostId';
-  message: string;
 }

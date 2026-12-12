@@ -15,6 +15,7 @@ import type {
   SessionDensity,
   SmartFolderRule,
   UpdateChannel,
+  UpdateCheckResult,
 } from '../types';
 
 /**
@@ -77,4 +78,6 @@ export interface SettingsSectionProps {
    * Smart Folder, favorites, new-session-defaults or agent-settings save fails.
    */
   onUiChange: (patch: Partial<SettingsUiState>) => void | Promise<void>;
+  /** Open the shared UpdateDialog confirmation flow, optionally seeded with a fresh check. */
+  onOpenUpdate?: (check?: UpdateCheckResult | null) => void;
 }

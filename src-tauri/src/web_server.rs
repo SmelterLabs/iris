@@ -5,7 +5,7 @@
 //! streaming. All gateway bearer tokens remain strictly inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
-use crate::{account_pool, agent_models, folders, provider_auth, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, switcher_settings, workspace_settings, AppState, IrisState};
+use crate::{account_pool, agent_models, folders, provider_auth, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, workspace_settings, AppState, IrisState};
 use axum::extract::{Path as AxumPath, State as AxumState};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -623,30 +623,6 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
-
-        // --- Legacy switcher settings ---
-        "get_account_switcher_status" => map_cmd(super::get_account_switcher_status(state).await),
-        "run_account_switcher_preflight" => {
-            map_cmd(super::run_account_switcher_preflight(state).await)
-        }
-        "start_account_switch" => {
-            map_cmd(super::start_account_switch(state, req_arg(&args, "request")?).await)
-        }
-        "get_account_switcher_config" => {
-            map_cmd(switcher_settings::get_account_switcher_config(state))
-        }
-        "validate_account_switcher_config" => map_cmd(
-            switcher_settings::validate_account_switcher_config(
-                state,
-                req_arg(&args, "config")?,
-            ),
-        ),
-        "save_account_switcher_config" => map_cmd(
-            switcher_settings::save_account_switcher_config(state, req_arg(&args, "config")?),
-        ),
-        "remove_account_switcher_config" => {
-            map_cmd(switcher_settings::remove_account_switcher_config(state))
-        }
 
         // --- Workspace settings & folders ---
         "settings_get_workspace" => map_settings(workspace_settings::settings_get_workspace(state)),
