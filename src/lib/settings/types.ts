@@ -13,6 +13,7 @@ import type {
   ProjectConfig,
   ProjectOrderMode,
   SessionDensity,
+  SmartFolderRule,
   UpdateChannel,
 } from '../types';
 
@@ -35,6 +36,7 @@ export interface SettingsUiState {
   orderDirection: OrderDirection;
   projectOrder: string[];
   projectOrderMode: ProjectOrderMode;
+  smartFolders: SmartFolderRule[];
   favoriteModels: FavoriteModel[];
   newSessionDefaults: NewSessionDefaults;
   /** The agent whose chip the sidebar opens on; null is All agents. */
@@ -72,7 +74,7 @@ export interface SettingsSectionProps {
   config: SettingsConfigInfo;
   /**
    * Apply a change at once and persist it to the config file. The promise rejects when a
-   * favorites, new-session-defaults or agent-settings save fails, so the section can show the error.
+   * Smart Folder, favorites, new-session-defaults or agent-settings save fails.
    */
   onUiChange: (patch: Partial<SettingsUiState>) => void | Promise<void>;
 }

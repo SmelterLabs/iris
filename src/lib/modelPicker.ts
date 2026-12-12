@@ -228,8 +228,9 @@ export interface PickerDefaultOption {
    * How the trigger reads while this choice is in effect. `label-first` (the default)
    * shows the label and then the model; `model-first` shows the model, muted, followed by
    * the label, for a value that is inherited rather than chosen ("Model · inherited").
+   * `model-only` shows just the resolved model, or the trigger placeholder until known.
    */
-  triggerOrder?: 'label-first' | 'model-first';
+  triggerOrder?: 'label-first' | 'model-first' | 'model-only';
 }
 
 /** A model a picker lists but does not let the user choose, with the reason shown on its row. */

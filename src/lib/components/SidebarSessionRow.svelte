@@ -17,6 +17,9 @@
     showAgent: boolean;
     /** Show the project on the detail line; off when the group header already names it. */
     showProject: boolean;
+    /** A cross-project folder always needs the source, even at compact density. */
+    inFolder?: boolean;
+    externalApproval?: boolean;
     renaming: boolean;
     /** Disambiguator for the model label, when another model in the list reads the same. */
     modelTag?: string | null;
@@ -37,6 +40,8 @@
     density,
     showAgent,
     showProject,
+    inFolder = false,
+    externalApproval = false,
     renaming,
     modelTag = null,
     onSelect,
@@ -90,10 +95,12 @@
     return key !== '' && key !== UNASSIGNED_GROUP_KEY;
   });
   /** The detail line names the project: asked for, and the session has one. */
-  const projectShown = $derived(showProject && hasProject);
+  const projectShown = $derived(showProject && (hasProject || inFolder));
   const comfortable = $derived(density === 'comfortable');
 
-  const indicator = $derived(resolveSessionIndicator(session));
+  const indicator = $derived(resolveSessionIndicator(
+    externalApproval ? { ...session, status: 'needs_approval' } : session,
+  ));
 
   // Title, then the status in words, then the details.
   const tooltip = $derived(
@@ -186,7 +193,7 @@
 {/snippet}
 
 {#snippet details()}
-  {#if comfortable}
+  {#if comfortable || inFolder}
     <span class="mt-0.5 flex min-w-0 items-center gap-1 text-scaled-[10px] leading-[1.35] iris-dim">
       <!-- The project leads the line when it is shown; without one the agent starts it. -->
       {#if projectShown}
@@ -197,7 +204,7 @@
         {@render placeDetail()}
       {/if}
       {#if session.model}
-        <span class="ml-auto flex max-w-[50%] shrink-0">
+        <span class="ml-auto max-w-[50%] shrink-0 {inFolder ? 'hidden @[16rem]:flex' : 'flex'}">
           <ModelLabel
             model={session.model}
             provider={session.provider}
@@ -224,7 +231,7 @@
   {#if renaming}
     <div class="flex min-w-0 items-center gap-1.5 py-0.5 pl-2 pr-1.5">
       {@render lead()}
-      <span class="min-w-0 flex-1">
+      <span class="min-w-0 flex-1 {inFolder ? '@container' : ''}">
         <!-- svelte-ignore a11y_autofocus -->
         <input
           autofocus
@@ -252,7 +259,7 @@
       onclick={handleClick}
     >
       {@render lead()}
-      <span class="min-w-0 flex-1">
+      <span class="min-w-0 flex-1 {inFolder ? '@container' : ''}">
         <span
           class="block truncate text-scaled-[13px] leading-[1.35] {session.unread
             ? 'font-semibold iris-ink'

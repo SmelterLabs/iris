@@ -1,7 +1,7 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -173,6 +173,18 @@ impl NewSessionDefaults {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SmartFolderRule {
+    pub id: String,
+    pub name: String,
+    pub title_prefix: String,
+    pub also_show_in_regular: bool,
+    pub open: bool,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UiPreferences {
@@ -189,6 +201,10 @@ pub struct UiPreferences {
     /// existed; the UI then picks `manual` when an order is saved and `recent` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_order_mode: Option<String>,
+    /// Omission preserves saved rules. An explicit empty array removes the last folder
+    /// and must still be serialized when merging with the previous file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_folders: Option<Vec<SmartFolderRule>>,
     /// Models starred in the model picker (non-secret UI state).
     #[serde(default)]
     pub favorite_models: Vec<FavoriteModel>,
@@ -266,9 +282,48 @@ pub struct UiPreferences {
 }
 
 impl UiPreferences {
-    /// Keep what the caller did not send when it replaces the `ui` section: settings
-    /// that have their own save command, and keys this build does not know.
+    /// Return the number of invalid rows removed. Ignore them in a hand-edited file,
+    /// but reject a bad preferences update before replacing the saved list.
+    pub fn normalize_smart_folders(&mut self) -> usize {
+        let Some(rules) = &mut self.smart_folders else {
+            return 0;
+        };
+        let count = rules.len();
+        let mut ids = HashSet::new();
+        rules.retain_mut(|rule| {
+            rule.id = rule.id.trim().to_owned();
+            rule.name = rule.name.trim().to_owned();
+            rule.title_prefix = rule.title_prefix.trim().to_owned();
+            !rule.id.is_empty()
+                && !rule.name.is_empty()
+                && !rule.title_prefix.is_empty()
+                && ids.insert(rule.id.clone())
+        });
+        count - rules.len()
+    }
+
+    /// Keep omitted settings and unknown fields when a caller replaces the UI section.
     pub fn carrying_over(mut self, previous: &UiPreferences) -> Self {
+        fn keep_extra(
+            next: &mut serde_json::Map<String, Value>,
+            old: &serde_json::Map<String, Value>,
+        ) {
+            for (key, value) in old {
+                next.entry(key).or_insert_with(|| value.clone());
+            }
+        }
+
+        if let Some(saved) = &previous.smart_folders {
+            if let Some(rules) = &mut self.smart_folders {
+                for rule in rules {
+                    if let Some(old) = saved.iter().find(|old| old.id == rule.id) {
+                        keep_extra(&mut rule.extra, &old.extra);
+                    }
+                }
+            } else {
+                self.smart_folders = Some(saved.clone());
+            }
+        }
         self.startup_agent_id = match self.startup_agent_id {
             None => previous.startup_agent_id.clone(),
             Some(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty()),
@@ -279,11 +334,7 @@ impl UiPreferences {
         if self.folder_start_dirs.is_none() {
             self.folder_start_dirs = previous.folder_start_dirs.clone();
         }
-        for (key, value) in &previous.extra {
-            if !self.extra.contains_key(key) {
-                self.extra.insert(key.clone(), value.clone());
-            }
-        }
+        keep_extra(&mut self.extra, &previous.extra);
         self
     }
 }
@@ -427,6 +478,7 @@ impl Default for UiPreferences {
             density: "comfortable".to_string(),
             project_order: Vec::new(),
             project_order_mode: None,
+            smart_folders: None,
             favorite_models: Vec::new(),
             chat_width: default_chat_width(),
             activity_detail: default_activity_detail(),
@@ -679,6 +731,7 @@ pub fn load_or_init_config(path: &Path) -> Result<IrisConfig, ConfigError> {
             path: path.to_path_buf(),
             source,
         })?;
+    cfg.ui.normalize_smart_folders();
     if cfg.migrate() {
         // Best effort: an unwritable file is migrated again, the same way, on the next load.
         let _ = save_config(path, &cfg);
@@ -728,6 +781,92 @@ mod tests {
         assert!(cfg.ui.project_order.is_empty());
         assert_eq!(cfg.ui.project_order_mode, None);
         assert!(cfg.ui.favorite_models.is_empty());
+        assert!(cfg.ui.smart_folders.is_none());
+    }
+
+    #[test]
+    fn smart_folders_survive_other_saves_and_explicit_removal_survives_reload() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut file = serde_json::to_value(IrisConfig::default()).unwrap();
+        assert!(file["ui"].get("smartFolders").is_none());
+        file["ui"]["futureSetting"] = serde_json::json!(42);
+        file["ui"]["smartFolders"] = serde_json::json!([{
+            "id": "folder-a", "name": " Checks ", "titlePrefix": " [Check] ",
+            "futureStyle": { "color": "green" }
+        }]);
+        fs::write(&path, file.to_string()).unwrap();
+        let mut cfg = load_or_init_config(&path).unwrap();
+        let rule = &cfg.ui.smart_folders.as_ref().unwrap()[0];
+        assert_eq!(rule.name, "Checks");
+        assert_eq!(rule.title_prefix, "[Check]");
+        assert!(!rule.open && !rule.also_show_in_regular);
+
+        // A caller that only knows today's fields edits the same rule by id.
+        let mut payload = serde_json::to_value(UiPreferences::default()).unwrap();
+        payload["sidebarWidth"] = serde_json::json!(375);
+        payload["smartFolders"] = serde_json::json!([{
+            "id": "folder-a", "name": " Build ", "titlePrefix": " [Build] ",
+            "alsoShowInRegular": true, "open": true
+        }]);
+        let mut ui: UiPreferences = serde_json::from_value(payload).unwrap();
+        assert_eq!(ui.normalize_smart_folders(), 0);
+        cfg.ui = ui.carrying_over(&cfg.ui);
+        save_config(&path, &cfg).unwrap();
+        cfg = load_or_init_config(&path).unwrap();
+        let saved = serde_json::to_value(&cfg.ui).unwrap();
+        assert_eq!(
+            saved["smartFolders"],
+            serde_json::json!([{
+                "id": "folder-a", "name": "Build", "titlePrefix": "[Build]",
+                "alsoShowInRegular": true, "open": true, "futureStyle": { "color": "green" }
+            }])
+        );
+
+        let unrelated = UiPreferences {
+            smart_folders: None,
+            density: "compact".into(),
+            ..cfg.ui.clone()
+        };
+        cfg.ui = unrelated.carrying_over(&cfg.ui);
+        save_config(&path, &cfg).unwrap();
+        let loaded = load_or_init_config(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded.ui.smart_folders).unwrap(),
+            saved["smartFolders"]
+        );
+
+        cfg.ui.smart_folders = Some(vec![]);
+        cfg.ui = cfg.ui.carrying_over(&loaded.ui);
+        save_config(&path, &cfg).unwrap();
+        let cleared = load_or_init_config(&path).unwrap();
+        assert_eq!(cleared.ui.smart_folders, Some(vec![]));
+        assert_eq!(cleared.ui.sidebar_width, 375);
+        assert_eq!(cleared.ui.density, "compact");
+        assert_eq!(cleared.ui.extra["futureSetting"], 42);
+    }
+
+    #[test]
+    fn smart_folders_require_unique_ids_and_nonblank_names_and_prefixes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut file = serde_json::to_value(IrisConfig::default()).unwrap();
+        file["ui"]["smartFolders"] = serde_json::json!([
+            {"id": "a", "name": "Reports", "titlePrefix": "[Report]"},
+            {"id": " a ", "name": "Other", "titlePrefix": "[Other]"},
+            {"id": " ", "name": "Reports", "titlePrefix": "[Report]"},
+            {"id": "b", "name": "\t ", "titlePrefix": "[Report]"},
+            {"id": "c", "name": "Reports", "titlePrefix": "\n "},
+            {"id": "d", "name": "Reports", "titlePrefix": "[Report]"}
+        ]);
+        let mut ui: UiPreferences = serde_json::from_value(file["ui"].clone()).unwrap();
+        assert_eq!(ui.normalize_smart_folders(), 4);
+        fs::write(&path, file.to_string()).unwrap();
+        let loaded = load_or_init_config(&path).unwrap();
+        let rules = loaded.ui.smart_folders.unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].id, "a");
+        assert_eq!(rules[1].id, "d");
     }
 
     #[test]

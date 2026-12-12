@@ -538,24 +538,24 @@ export function chainsEqual(a: readonly FavoriteModel[], b: readonly FavoriteMod
 
 /**
  * The chain to store on an agent's gateway: the applicable chain without the entries its
- * host does not offer. Null while the host's model list is unknown, because nothing can
+ * host does not offer. Preserve entries already on the host when editing in place, even
+ * custom routes absent from the picker. Null while the model list is unknown, because nothing can
  * be checked then and a partial list must not be written.
  */
 export function gatewayChainFor(
   settings: AgentSettings,
   agent: AgentRef,
   options: ModelOptionsResponse | null,
+  existing: readonly FavoriteModel[] = [],
 ): FavoriteModel[] | null {
   if (!options) return null;
   return applicableChain(settings, agent).filter(
-    (model) => modelAvailability(options, model) === 'offered',
+    (model) => modelAvailability(options, model) === 'offered' || existing.some((m) => sameModel(model, m)),
   );
 }
 
 /**
- * The agents whose applicable chain differs between two versions of the settings. Only
- * these are written to their gateway after an edit, so a chain set up on a host by hand is
- * never replaced just because the settings page was opened.
+ * Candidates for a global edit. Callers must also verify the current host list before writing.
  */
 export function agentsWithChangedChain<T extends AgentRef>(
   before: AgentSettings,

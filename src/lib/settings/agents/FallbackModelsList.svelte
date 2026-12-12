@@ -150,7 +150,7 @@
       {@const state = entries[i]?.state ?? 'ok'}
       {@const name = modelAccessibleName(model.model, { provider: model.provider })}
       <li
-        data-fallback-entry
+        data-fallback-entry={JSON.stringify([model.provider, model.model])}
         data-fallback-state={state}
         class="flex flex-wrap items-center gap-1.5 rounded-md {drag?.from === i
           ? 'opacity-50'
@@ -160,6 +160,7 @@
           type="button"
           class="iris-fallback-handle iris-wash-hover shrink-0 rounded px-1 py-1 text-xs leading-none iris-dim iris-focus-ring focus:outline-none disabled:opacity-30"
           disabled={chain.length < 2}
+          data-fallback-action="reorder"
           aria-label="Reorder {rowLabel(i)} ({name}): drag, or press the up and down arrow keys"
           title="Drag to reorder"
           onpointerdown={(e) => handleDragStart(e, i)}
@@ -196,6 +197,7 @@
           type="button"
           class="iris-control shrink-0 px-1.5 py-0.5 text-xs disabled:opacity-40"
           disabled={i === 0}
+          data-fallback-action="up"
           aria-label="Move {rowLabel(i)} ({name}) up"
           title="Move up"
           onclick={() => move(i, i - 1)}
@@ -206,6 +208,7 @@
           type="button"
           class="iris-control shrink-0 px-1.5 py-0.5 text-xs disabled:opacity-40"
           disabled={i === chain.length - 1}
+          data-fallback-action="down"
           aria-label="Move {rowLabel(i)} ({name}) down"
           title="Move down"
           onclick={() => move(i, i + 1)}
@@ -216,6 +219,7 @@
           type="button"
           class="iris-control shrink-0 px-2 py-0.5 text-[11px]"
           aria-label="Remove {rowLabel(i)} ({name})"
+          data-fallback-action="remove"
           onclick={() => onChange(removeFallbackAt(chain, i))}
         >
           Remove
@@ -224,8 +228,7 @@
           <p class="w-full pl-[6.5rem] text-[11px]" data-fallback-warning>
             <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">Not offered</span>
             <span class="iris-muted">
-              {hostName ? `${hostName} does not offer this model.` : 'No connected host offers this model.'}
-              It is kept and skipped.
+              {hostName ? `${hostName} keeps this model but does not list it in the picker.` : 'No connected host offers this model. It is kept and skipped.'}
             </span>
           </p>
         {:else if state === 'duplicate'}
