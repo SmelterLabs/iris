@@ -520,6 +520,23 @@ async fn fork_session(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+async fn fork_through_message(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    message_id: u64,
+    revision: String,
+    request_id: String,
+) -> Result<NormalizedSession, String> {
+    let cfg = state.snapshot_config()?;
+    state
+        .gateway
+        .fork_through_message(&cfg, &agent_id, &session_id, message_id, &revision, &request_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_session_messages(
     state: State<'_, AppState>,
     agent_id: String,
@@ -1174,6 +1191,7 @@ pub fn run() {
             patch_session,
             delete_session,
             fork_session,
+            fork_through_message,
             get_session_messages,
             list_skills,
             get_model_options,

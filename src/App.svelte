@@ -29,6 +29,7 @@
     createSession,
     deleteSession,
     forkSession,
+    forkThroughMessage,
     generateSessionTitle,
     getAppBootstrap,
     getHostsHealth,
@@ -2364,6 +2365,20 @@
     }
   }
 
+  async function handleMessageFork(source: SessionSummary, messageId: number, revision: string, requestId: string) {
+    const key = sessionKey(source);
+    if (source.localOnly || selectedSessionKey !== key || hasLiveRun(key) || remoteRunning.has(key)) {
+      throw new Error('Choose a saved message in an idle conversation.');
+    }
+    const child = await forkThroughMessage(source.agentId, source.id, messageId, revision, requestId);
+    const childKey = sessionKey(child);
+    createdHereAtMs.set(childKey, Date.now());
+    sessions = [child, ...sessions.filter((s) => sessionKey(s) !== childKey)];
+    sessionEfforts = rememberSessionEffort(sessionEfforts, childKey, sessionEfforts[key]);
+    // A slow response must not take the reader away from a different chat.
+    if (selectedSessionKey === key) selectedSessionKey = childKey;
+  }
+
   async function handleArchiveToggle(s: SessionSummary) {
     actionError = null;
     if (s.localOnly) return;
@@ -3280,6 +3295,7 @@
               projectInferred: Boolean(selectedSession.projectInferred),
             })}
           onForkSession={() => handleFork(selectedSession)}
+          onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}
           onHistoryLoaded={() => handleHistoryLoaded(selKey)}
         />

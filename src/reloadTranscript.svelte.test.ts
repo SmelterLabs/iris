@@ -70,7 +70,7 @@ afterEach(async () => {
 it('offers reload only on the open saved chat and reads its messages without refreshing hosts', async () => {
   const header = document.querySelector('.iris-chat-header')!;
   expect(header.textContent).not.toContain('Refresh');
-  expect(header.textContent).toContain('Fork');
+  expect(header.textContent).not.toContain('Fork');
   expect(header.textContent).toContain('2 msgs');
   expect(transcript().textContent).toContain('Saved first');
   openMenu(row('Second'));
@@ -96,6 +96,66 @@ it('offers reload only on the open saved chat and reads its messages without ref
   openMenu(document.querySelector('.iris-row-selected')!);
   expect(reload()).toBeUndefined();
   expect(messages).toHaveBeenCalledTimes(2);
+});
+
+const branch = () => transcript().querySelector<HTMLButtonElement>('button[aria-label="Fork from here"]')!;
+
+it('opens only the separate fork, preserves the original and its draft, and never sends', async () => {
+  const revision = 'a'.repeat(64);
+  messages.mockResolvedValueOnce({ ...saved('Source'), session_id: 'first', forkRevision: revision });
+  openMenu();
+  reload()!.click();
+  await settle();
+  typeDraft('Unsent draft');
+  vi.mocked(ipc.forkThroughMessage).mockResolvedValueOnce({ ...sessions[0], id: 'new-id', title: 'Branch' });
+  branch().click();
+  branch().click();
+  await settle();
+  expect(ipc.forkThroughMessage).toHaveBeenCalledExactlyOnceWith(
+    'local-root', 'first', 1, revision, expect.stringMatching(/^[0-9a-f]{32}$/),
+  );
+  expect(transcript().textContent).toContain('Saved new-id');
+  expect(row('Branch')).toBeTruthy();
+  row('First').querySelector('button')!.click();
+  await settle();
+  expect(document.querySelector('textarea')!.value).toBe('Unsent draft');
+  expect(sendTurn).not.toHaveBeenCalled();
+  expect(ipc.forkSession).not.toHaveBeenCalled();
+});
+
+it('explains unsupported message forks without submitting or using the whole-session action', async () => {
+  branch().click();
+  await settle();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Use /fork');
+  expect(ipc.forkThroughMessage).not.toHaveBeenCalled();
+  expect(ipc.forkSession).not.toHaveBeenCalled();
+  expect(sendTurn).not.toHaveBeenCalled();
+  openMenu();
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain('Fork');
+});
+
+it.each(['command', 'menu', 'read-only send'])('keeps the whole-session path for %s', async (entry) => {
+  vi.mocked(ipc.forkSession).mockResolvedValue({ ...sessions[0], id: 'whole', title: 'Full history' });
+  if (entry === 'menu') {
+    openMenu();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find((item) => item.textContent?.includes('Fork session'))!.click();
+  } else {
+    if (entry === 'read-only send') {
+      vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions: [{ ...sessions[0], source: 'cli' }], errors: [] });
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', ctrlKey: true }));
+      await settle();
+      vi.mocked(sendTurn).mockResolvedValue({ runId: 'reply', status: 'running', inputText: 'Continue', images: [] });
+    }
+    typeDraft(entry === 'command' ? '/fork' : 'Continue').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  }
+  await settle();
+  expect(ipc.forkSession).toHaveBeenCalledExactlyOnceWith('local-root', 'first');
+  expect(ipc.forkThroughMessage).not.toHaveBeenCalled();
+  expect(sendTurn).toHaveBeenCalledTimes(entry === 'read-only send' ? 1 : 0);
+  expect(messages).toHaveBeenLastCalledWith('local-root', 'whole', 200);
 });
 
 it('supports keyboard activation, keeps the reading position on failure and retries in place', async () => {

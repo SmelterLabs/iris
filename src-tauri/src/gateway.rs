@@ -411,6 +411,15 @@ struct RawSessionEnvelope {
     session: RawSession,
 }
 
+#[derive(Deserialize)]
+struct MessageFork {
+    session: RawSession,
+    through_message_id: u64,
+    revision: String,
+}
+
+const FORK_REVISION: &str = "x-iris-fork-revision";
+
 #[derive(Debug, Deserialize)]
 struct RawSkillsList {
     #[serde(default)]
@@ -702,7 +711,12 @@ impl GatewayClient {
     async fn send_json<T: serde::de::DeserializeOwned>(
         req: RequestBuilder,
     ) -> Result<T, GatewayError> {
-        let resp = req.send().await?;
+        Self::read_json(req.send().await?).await
+    }
+
+    async fn read_json<T: serde::de::DeserializeOwned>(
+        resp: reqwest::Response,
+    ) -> Result<T, GatewayError> {
         let status = resp.status();
         let bytes = resp.bytes().await?;
         if !status.is_success() {
@@ -1091,15 +1105,70 @@ impl GatewayClient {
             .authed_request(&self.http, Method::POST, &url, host)?
             .header(CONTENT_TYPE, "application/json")
             .json(&serde_json::json!({}));
-        let mut env: RawSessionEnvelope = Self::send_json(req).await?;
-        let has_cwd = env
-            .session
+        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        Ok(self.finish_fork(env.session, agent, cfg, session_id))
+    }
+
+    pub async fn fork_through_message(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        session_id: &str,
+        message_id: u64,
+        revision: &str,
+        request_id: &str,
+    ) -> Result<NormalizedSession, GatewayError> {
+        let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        if session_id.is_empty()
+            || matches!(session_id, "." | "..")
+            || session_id.contains(['/', '\\', '?', '#', '%'])
+            || session_id.chars().any(char::is_control)
+            || !(1..(1 << 53)).contains(&message_id)
+            || revision.len() != 64
+            || request_id.len() != 32
+            || !revision.bytes().chain(request_id.bytes()).all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(GatewayError::Http("Invalid saved message boundary.".into()));
+        }
+        let url = format!("{base_url}/api/iris/sessions/{session_id}/fork-through");
+        let req = self.authed_request(&self.http, Method::POST, &url, host)?
+            .json(&serde_json::json!({
+                "message_id": message_id, "revision": revision, "request_id": request_id
+            }));
+        let reply: MessageFork = match Self::send_json(req).await {
+            Err(GatewayError::Api { status: 404 | 405, .. }) => {
+                return Err(GatewayError::Http(
+                    "Fork from here is unavailable on this gateway. Use /fork for the entire chat.".into(),
+                ));
+            }
+            result => result?,
+        };
+        if reply.through_message_id != message_id
+            || reply.revision != revision
+            || reply.session.parent_session_id.as_deref() != Some(session_id)
+            || reply.session.source.as_deref() != Some("api_server")
+            || reply.session.id == session_id
+            || reply.session.id.trim().is_empty()
+            || reply.session.message_count == 0
+        {
+            return Err(GatewayError::Http("Could not verify the forked conversation.".into()));
+        }
+        Ok(self.finish_fork(reply.session, agent, cfg, session_id))
+    }
+
+    fn finish_fork(
+        &self,
+        mut session: RawSession,
+        agent: &AgentConfig,
+        cfg: &IrisConfig,
+        session_id: &str,
+    ) -> NormalizedSession {
+        let has_cwd = session
             .cwd
             .as_deref()
             .map(str::trim)
             .is_some_and(|s| !s.is_empty());
-        let has_repo = env
-            .session
+        let has_repo = session
             .git_repo_root
             .as_deref()
             .map(str::trim)
@@ -1107,15 +1176,15 @@ impl GatewayClient {
         let mut from_fallback = false;
         if !has_cwd && !has_repo {
             if let Some(parent_cwd) = self.cached_session_cwd(&agent.id, session_id) {
-                self.remember_session_cwd(&agent.id, &env.session.id, &parent_cwd);
-                env.session.cwd = Some(parent_cwd);
+                self.remember_session_cwd(&agent.id, &session.id, &parent_cwd);
+                session.cwd = Some(parent_cwd);
                 from_fallback = true;
             }
         }
         // The gateway copies the transcript to the fork but not the model choice.
         self.session_models
-            .inherit(&agent.id, session_id, &env.session.id);
-        Ok(self.finish_session(env.session, agent, cfg, from_fallback))
+            .inherit(&agent.id, session_id, &session.id);
+        self.finish_session(session, agent, cfg, from_fallback)
     }
 
     pub async fn get_session_messages(
@@ -1138,8 +1207,17 @@ impl GatewayClient {
                 params.push(("offset", o.to_string()));
             }
         }
-        req = req.query(&params);
-        Self::send_json(req).await
+        req = req.query(&params).header(FORK_REVISION, "1");
+        let response = req.send().await?;
+        let revision = response.headers().get(FORK_REVISION).cloned();
+        let mut page: Value = Self::read_json(response).await?;
+        if let Some(obj) = page.as_object_mut() {
+            obj.remove("forkRevision");
+            if let Some(value) = revision.as_ref().and_then(|v| v.to_str().ok()) {
+                obj.insert("forkRevision".into(), Value::String(value.into()));
+            }
+        }
+        Ok(page)
     }
 
     pub async fn list_skills(
@@ -2986,6 +3064,71 @@ mod tests {
             }
         }
         String::from_utf8_lossy(&data).into_owned()
+    }
+
+    #[tokio::test]
+    async fn message_fork_is_authenticated_profile_scoped_and_never_falls_back() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = test_config(format!("http://{}", listener.local_addr().unwrap()));
+        let client = GatewayClient::new(Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret"),
+        ));
+        client.session_models.remember(
+            "agent-worker", "sample", SessionModelChoice::new("chosen", None, None).unwrap(),
+        );
+        let handle = tokio::spawn(async move {
+            for index in 0..5 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                let (head, body) = request.split_once("\r\n\r\n").unwrap();
+                assert!(head.to_lowercase().contains("authorization: bearer test-secret"));
+                let mut extra = String::new();
+                let (status, payload) = if index == 0 {
+                    assert!(head.starts_with("GET /p/worker/api/sessions/sample/messages?order=latest&limit=200"));
+                    assert!(head.contains("x-iris-fork-revision: 1"));
+                    extra = format!("x-iris-fork-revision: {}\r\n", "a".repeat(64));
+                    ("200 OK", serde_json::json!({"session_id":"sample","data":[]}))
+                } else if index == 4 {
+                    assert!(head.starts_with("POST /p/worker/api/sessions/sample/fork "));
+                    assert_eq!(body, "{}");
+                    ("201 Created", serde_json::json!({"session":{"id":"whole"}}))
+                } else {
+                    assert!(head.starts_with("POST /p/worker/api/iris/sessions/sample/fork-through "));
+                    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), serde_json::json!({
+                        "message_id": 321, "revision": "a".repeat(64), "request_id": "b".repeat(32)
+                    }));
+                    if index == 3 {
+                        ("404 Not Found", serde_json::json!({}))
+                    } else {
+                        ("201 Created", serde_json::json!({
+                            "through_message_id": if index == 1 { 321 } else { 322 },
+                            "revision": "a".repeat(64), "session": {
+                                "id":"child","source":"api_server","parent_session_id":"sample",
+                                "cwd":"/workspace/demo","message_count":230
+                            }
+                        }))
+                    }
+                };
+                let body = payload.to_string();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let page = client.get_session_messages(&cfg, "agent-worker", "sample", Some(200), None).await.unwrap();
+        let revision = page["forkRevision"].as_str().unwrap();
+        let request_id = "b".repeat(32);
+        let fork = || client.fork_through_message(&cfg, "agent-worker", "sample", 321, revision, &request_id);
+        let child = fork().await.unwrap();
+        assert_eq!(child.id, "child");
+        assert_eq!(child.model.as_deref(), Some("chosen"));
+        assert_eq!(child.cwd.as_deref(), Some("/workspace/demo"));
+        assert!(fork().await.unwrap_err().to_string().contains("verify"));
+        assert!(fork().await.unwrap_err().to_string().contains("unavailable"));
+        let whole = client.fork_session(&cfg, "agent-worker", "sample").await.unwrap();
+        assert_eq!(whole.id, "whole");
+        handle.await.unwrap();
     }
 
     #[tokio::test]

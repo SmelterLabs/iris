@@ -396,6 +396,46 @@
   );
 }
 
+/* Reserve the action's target even before hover. The clock keeps its full label width. */
+.iris-bubble-fork {
+  --iris-msg-time-gap: 36px;
+  --iris-msg-time-lane: calc(36px + 4rem * var(--iris-text-scale, 1));
+}
+
+.iris-bubble-fork:has(.iris-msg-fork-only) {
+  --iris-msg-time-lane: 36px;
+}
+
+.iris-msg-fork {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.iris-bubble-user .iris-msg-fork {
+  right: calc(100% + 4px);
+}
+
+.iris-bubble-assistant .iris-msg-fork {
+  left: calc(100% + 4px);
+}
+
+.iris-msg-fork:is(:hover, :focus-visible) {
+  color: var(--text);
+}
+
+.iris-msg-fork:disabled {
+  opacity: 0.5;
+  cursor: progress;
+}
+
 .iris-msg-time {
   position: absolute;
   top: 50%;
@@ -443,10 +483,12 @@
 .iris-msg-time:focus-visible::after {
   content: attr(data-full);
   position: absolute;
-  bottom: calc(100% + 6px);
+  bottom: calc(100% + 12px);
+  right: 0;
   z-index: 5;
   width: max-content;
-  max-width: 16rem;
+  max-width: min(16rem, var(--iris-hint-space, 16rem));
+  pointer-events: none;
   padding: 0.3rem 0.5rem;
   border-radius: 6px;
   border: 1px solid var(--float-border);
@@ -458,13 +500,19 @@
   white-space: normal;
 }
 
-/* The note opens over the bubble, away from the column edge, so it is never cut off. */
-.iris-msg-time-user:focus-visible::after {
-  left: 0;
+/* Open the note towards the larger free area in the transcript. */
+.iris-bubble-timed:has(.iris-msg-time:focus-visible) {
+  z-index: 1;
 }
 
-.iris-msg-time-assistant:focus-visible::after {
-  right: 0;
+.iris-time-right:focus-visible::after {
+  left: 0;
+  right: auto;
+}
+
+.iris-time-below:focus-visible::after {
+  top: calc(100% + 12px);
+  bottom: auto;
 }
 
 /* ============================================================================
