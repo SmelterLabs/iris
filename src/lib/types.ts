@@ -644,6 +644,8 @@ export interface PersistedMessage {
   session_id?: string;
   role: string;
   content: unknown;
+  /** Reader-facing content projected by the gateway (e.g. without compaction or steer wrappers). */
+  display_content?: unknown;
   tool_call_id?: string | null;
   tool_calls?: Array<{
     id?: string;

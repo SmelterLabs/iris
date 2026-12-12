@@ -732,7 +732,17 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
 
     const key = messageKey(msg, index);
     const at = toSeconds(msg.timestamp);
-    const parts = extractMessageParts(msg.content);
+    const rawParts = extractMessageParts(msg.content);
+    const displayParts =
+      msg.display_content !== undefined && msg.display_content !== null
+        ? extractMessageParts(msg.display_content)
+        : null;
+    const parts = displayParts
+      ? {
+          text: displayParts.text,
+          images: displayParts.images.length > 0 ? displayParts.images : rawParts.images,
+        }
+      : rawParts;
     const text = parts.text.trim() ? parts.text : '';
 
     if (role === 'user') {
