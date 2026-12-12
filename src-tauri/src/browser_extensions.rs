@@ -936,14 +936,22 @@ impl Applied {
     }
 }
 
-/// The load result an answer is built from: the engine's result as the answer is made, and
-/// without one (the engine is still loading, or was closed in the meantime) the result the
-/// change saw when its restart returned. A later result is the more current one, so it wins.
+/// The load result an answer is built from. The result of the engine that runs as the
+/// answer is made is the current one and is used when it is there. Without an engine (it
+/// was closed in the meantime, which takes its result away) it is the result the change saw
+/// when its restart returned. An engine that runs and has not answered yet has no result at
+/// all: what an earlier engine did says nothing about it, so the earlier result is not put
+/// in its place and the load counts as pending.
 pub fn latest_load(
+    engine_running: bool,
     now: Option<browser::ExtensionLoad>,
     seen_after_restart: Option<browser::ExtensionLoad>,
 ) -> Option<browser::ExtensionLoad> {
-    now.or(seen_after_restart)
+    match (now, engine_running) {
+        (Some(now), _) => Some(now),
+        (None, true) => None,
+        (None, false) => seen_after_restart,
+    }
 }
 
 /// The list for Settings, with whether the engine's word on it is still out.
@@ -977,14 +985,18 @@ pub struct EngineView {
 }
 
 /// Build the [`EngineView`] from one reading of the engine: whether one runs, and its
-/// finished load result if it has one.
+/// finished load result if it has one (`now`). A change adds the result it saw when its
+/// restart returned; see [`latest_load`] for when that one is used. Whether the load is
+/// pending is decided by the running engine's own result alone.
 pub fn engine_view(
     store: &ExtensionStore,
     refused: &mut HashSet<String>,
     engine_running: bool,
-    load: Option<browser::ExtensionLoad>,
+    now: Option<browser::ExtensionLoad>,
+    seen_after_restart: Option<browser::ExtensionLoad>,
 ) -> Result<EngineView, String> {
-    let load_pending = load_is_pending(engine_running, load.is_some());
+    let load_pending = load_is_pending(engine_running, now.is_some());
+    let load = latest_load(engine_running, now, seen_after_restart);
     let missing: HashSet<String> = record_load(refused, load)
         .iter()
         .filter_map(|dir| dir.file_name().map(|name| name.to_string_lossy().to_string()))
@@ -1006,9 +1018,9 @@ fn view_now(
     seen_after_restart: Option<browser::ExtensionLoad>,
 ) -> Result<EngineView, String> {
     let engine_running = app.get_webview(browser::PANE_LABEL).is_some();
-    let load = latest_load(browser::extension_load(app).ok().flatten(), seen_after_restart);
+    let now = browser::extension_load(app).ok().flatten();
     let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    engine_view(&state.store, &mut refused, engine_running, load)
+    engine_view(&state.store, &mut refused, engine_running, now, seen_after_restart)
 }
 
 /// The refusals a change names in its message: those of the engine it started. A change
@@ -1749,7 +1761,7 @@ mod tests {
         let mut refused = HashSet::new();
 
         // Looked at then, everything says "not known yet": no name, no mark, pending.
-        let early = engine_view(&store, &mut refused, true, None).unwrap();
+        let early = engine_view(&store, &mut refused, true, None, None).unwrap();
         assert!(early.load_pending);
         assert!(early.refused_now.is_empty());
         assert!(early.extensions.iter().all(|extension| extension.problem.is_none()));
@@ -1760,7 +1772,7 @@ mod tests {
         // and marks the row. A message without the name over a marked row cannot be built.
         assert!(store.delete_folder(&removed.id));
         let load = browser::ExtensionLoad { asked: vec![store.folder(&slow.id)], loaded: Vec::new() };
-        let late = engine_view(&store, &mut refused, true, Some(load.clone())).unwrap();
+        let late = engine_view(&store, &mut refused, true, Some(load.clone()), None).unwrap();
         assert!(!late.load_pending);
         assert_eq!(late.refused_now, vec![slow.name.clone()]);
         assert_eq!(late.extensions.len(), 1);
@@ -1779,7 +1791,7 @@ mod tests {
         }
 
         // A change that left the engine alone names nothing new; the row keeps its mark.
-        let unchanged = engine_view(&store, &mut refused, true, Some(load)).unwrap();
+        let unchanged = engine_view(&store, &mut refused, true, Some(load), None).unwrap();
         assert!(named_refusals(&PaneOutcome::Unchanged, &unchanged).is_empty());
         assert!(unchanged.extensions[0].problem.is_some());
         // One that is switched off is not named, whatever the engine said about its folder.
@@ -1789,6 +1801,7 @@ mod tests {
             &mut refused,
             true,
             Some(browser::ExtensionLoad { asked: vec![store.folder(&slow.id)], loaded: Vec::new() }),
+            None,
         )
         .unwrap();
         assert!(off.refused_now.is_empty());
@@ -1811,8 +1824,7 @@ mod tests {
         // gone and has no result any more. The answer still names the refusal and marks it.
         assert!(store.delete_folder(&removed.id));
         let mut refused = HashSet::new();
-        let view =
-            engine_view(&store, &mut refused, false, latest_load(None, Some(seen.clone()))).unwrap();
+        let view = engine_view(&store, &mut refused, false, None, Some(seen.clone())).unwrap();
         assert!(!view.load_pending);
         assert_eq!(view.refused_now, vec![other.name.clone()]);
         assert!(view.extensions[0].problem.as_deref().unwrap().contains("did not load this extension"));
@@ -1820,7 +1832,7 @@ mod tests {
 
         // Later reads while the tab stays closed keep the mark.
         for _ in 0..2 {
-            let read = engine_view(&store, &mut refused, false, latest_load(None, None)).unwrap();
+            let read = engine_view(&store, &mut refused, false, None, None).unwrap();
             assert!(!read.load_pending);
             assert!(read.extensions[0].problem.is_some());
         }
@@ -1831,14 +1843,60 @@ mod tests {
             asked: vec![store.folder(&other.id)],
             loaded: vec![browser::LoadedExtension { dir: store.folder(&other.id), id: "engine-id".to_string() }],
         };
-        assert_eq!(latest_load(Some(loaded.clone()), Some(seen.clone())), Some(loaded.clone()));
+        assert_eq!(latest_load(true, Some(loaded.clone()), Some(seen.clone())), Some(loaded.clone()));
         let current =
-            engine_view(&store, &mut refused, true, latest_load(Some(loaded), Some(seen.clone()))).unwrap();
+            engine_view(&store, &mut refused, true, Some(loaded), Some(seen.clone())).unwrap();
         assert!(current.refused_now.is_empty());
         assert_eq!(current.extensions[0].problem, None);
         // Still loading as the restart returned, answered since: the answer is used.
-        assert_eq!(latest_load(Some(seen.clone()), None), Some(seen));
-        assert_eq!(latest_load(None, None), None);
+        assert_eq!(latest_load(true, Some(seen.clone()), None), Some(seen.clone()));
+        assert_eq!(latest_load(false, None, Some(seen.clone())), Some(seen));
+        assert_eq!(latest_load(false, None, None), None);
+        assert_eq!(latest_load(true, None, None), None);
+    }
+
+    #[test]
+    fn an_engine_that_was_reopened_and_still_loads_is_pending_whatever_the_earlier_one_did() {
+        // An extension is removed; the restarted engine loads the other one, and its result
+        // is saved. While the removed folder is being deleted the Browser tab is closed and
+        // opened again: a new engine runs and has not answered yet.
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let other = store.add_folder(source.path()).unwrap();
+        let dir = store.folder(&other.id);
+        let saved = browser::ExtensionLoad {
+            asked: vec![dir.clone()],
+            loaded: vec![browser::LoadedExtension { dir: dir.clone(), id: "engine-id".to_string() }],
+        };
+        let mut refused = HashSet::new();
+
+        // The saved result is not taken for the new engine's: the load is pending, so
+        // Settings keeps reading, and nothing is concluded yet.
+        assert_eq!(latest_load(true, None, Some(saved.clone())), None);
+        let view = engine_view(&store, &mut refused, true, None, Some(saved.clone())).unwrap();
+        assert!(view.load_pending);
+        assert!(view.refused_now.is_empty());
+        assert_eq!(view.extensions[0].problem, None);
+
+        // The new engine then refuses the extension: the next read has it.
+        let refusal = browser::ExtensionLoad { asked: vec![dir.clone()], loaded: Vec::new() };
+        let read = engine_view(&store, &mut refused, true, Some(refusal), None).unwrap();
+        assert!(!read.load_pending);
+        assert!(read.extensions[0].problem.is_some());
+
+        // The other way round: the earlier engine refused it and that is remembered (as the
+        // change does when its restart returns). While the reopened engine still loads, the
+        // row keeps its mark, the load is pending, and the message names nothing for an
+        // engine that has not answered.
+        let mut refused = HashSet::new();
+        let earlier = browser::ExtensionLoad { asked: vec![dir], loaded: Vec::new() };
+        record_load(&mut refused, Some(earlier.clone()));
+        let view = engine_view(&store, &mut refused, true, None, Some(earlier)).unwrap();
+        assert!(view.load_pending);
+        assert!(view.refused_now.is_empty());
+        assert!(view.extensions[0].problem.is_some());
     }
 
     #[test]
