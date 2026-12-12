@@ -37,12 +37,27 @@ const backend = vi.hoisted(() => ({
   sources: null as unknown,
   sourceCalls: 0,
   reads: [] as string[],
-  /** Settles the read that is waiting, as the browser's prompt would. */
+  /** The request id of each read, in order. */
+  requests: [] as string[],
+  /** As the backend tracks it: the read in progress, and the list it holds cookies for. */
+  current: null as null | string,
+  held: null as null | { token: number; requestId: string },
+  /** The unanswered calls, by request id: what the dialog is still waiting on. */
+  pending: new Map<string, { resolve: (listing: unknown) => void; reject: (err: unknown) => void }>(),
+  /** The backend finishes a read and holds its cookies; the answer is not delivered yet. */
+  publish(requestId: string, listing: { token: number }) {
+    if (this.current !== requestId) return;
+    this.current = null;
+    this.held = { token: listing.token, requestId };
+  },
+  /** Settles the latest read, as the browser's prompt would: published and delivered. */
   settleRead: null as null | { resolve: (listing: unknown) => void; reject: (err: unknown) => void },
   writes: [] as Array<{ token: number; sites: string[] }>,
   writeAnswer: null as unknown,
   writeFailure: null as unknown,
   cancels: 0,
+  cancelled: [] as string[],
+  drops: [] as number[],
   /** A backend whose read still answers after it was cancelled. */
   answersLate: false,
 }));
@@ -52,23 +67,50 @@ vi.mock('../browserImportIpc', () => ({
     backend.sourceCalls += 1;
     return backend.sources;
   },
-  browserImportRead: (sourceId: string) => {
+  browserImportRead: (sourceId: string, requestId: string) => {
     backend.reads.push(sourceId);
+    backend.requests.push(requestId);
+    // As the backend does: a new read drops what the last one left.
+    backend.current = requestId;
+    backend.held = null;
     return new Promise((resolve, reject) => {
-      backend.settleRead = { resolve, reject };
+      backend.pending.set(requestId, { resolve, reject });
+      backend.settleRead = {
+        resolve: (listing) => {
+          backend.publish(requestId, listing as { token: number });
+          resolve(listing);
+        },
+        reject,
+      };
     });
   },
   browserImportWrite: async (token: number, sites: string[]) => {
+    // As the backend does: only the held list can be written, and only once.
+    if (backend.held?.token !== token) {
+      backend.held = null;
+      throw { kind: 'expired', message: 'The site list is no longer held. Read the sign-ins again; nothing was imported.' };
+    }
+    backend.held = null;
     backend.writes.push({ token, sites });
     if (backend.writeFailure) throw backend.writeFailure;
     return backend.writeAnswer;
   },
-  browserImportCancel: async () => {
+  // As the backend does: a cancel names one request and touches no other.
+  browserImportCancel: async (requestId: string) => {
     backend.cancels += 1;
-    if (backend.answersLate) return;
-    // As the backend does: a waiting read ends as cancelled.
-    backend.settleRead?.reject({ kind: 'cancelled', message: 'The import was cancelled. Nothing was read.' });
-    backend.settleRead = null;
+    backend.cancelled.push(requestId);
+    if (backend.current === requestId) {
+      backend.current = null;
+      if (backend.answersLate) return;
+      backend.pending.get(requestId)?.reject({ kind: 'cancelled', message: 'The import was cancelled. Nothing was read.' });
+      backend.pending.delete(requestId);
+    } else if (backend.held?.requestId === requestId) {
+      backend.held = null;
+    }
+  },
+  browserImportDrop: async (token: number) => {
+    backend.drops.push(token);
+    if (backend.held?.token === token) backend.held = null;
   },
 }));
 
@@ -81,6 +123,10 @@ beforeEach(() => {
     sources: SOURCES,
     sourceCalls: 0,
     reads: [],
+    requests: [],
+    current: null,
+    held: null,
+    pending: new Map(),
     settleRead: null,
     writes: [],
     writeAnswer: {
@@ -96,6 +142,8 @@ beforeEach(() => {
     } satisfies ImportSummary,
     writeFailure: null,
     cancels: 0,
+    cancelled: [],
+    drops: [],
     answersLate: false,
   });
 });
@@ -214,7 +262,9 @@ describe('reading', () => {
 
     find('[data-import-cancel-read]')!.click();
     await settle();
-    expect(backend.cancels).toBe(1);
+    // The cancel names the read it is for.
+    expect(backend.cancelled).toEqual([backend.requests[0]]);
+    expect(backend.requests[0].length).toBeGreaterThan(8);
     expect(phase()).toBe('choose');
     expect(find('[data-import-error]')).toBeNull();
     // One read was asked for: nothing connects again on its own.
@@ -238,8 +288,67 @@ describe('reading', () => {
     expect(phase()).toBe('choose');
     expect(find('[data-import-sites]')).toBeNull();
     expect(find('[data-import-error]')).toBeNull();
-    expect(backend.cancels).toBe(2);
+    // The stale list is dropped by its own token. No second, sweeping cancel is sent.
+    expect(backend.cancels).toBe(1);
+    expect(backend.drops).toEqual([LISTING.token]);
     expect(backend.writes).toEqual([]);
+  });
+
+  /** Read A finishes in the backend, is cancelled before its answer arrives, and read B starts. */
+  async function cancelledReadThenNewRead() {
+    await openDialog();
+    find('[data-import-read]')!.click();
+    await settle();
+    const first = backend.requests[0];
+    backend.publish(first, LISTING);
+    expect(backend.held).toEqual({ token: LISTING.token, requestId: first });
+    find('[data-import-cancel-read]')!.click();
+    await settle();
+    expect(backend.held).toBeNull();
+    find('[data-import-read]')!.click();
+    await settle();
+    const second = backend.requests[1];
+    expect(second).not.toBe(first);
+    expect(backend.current).toBe(second);
+    return { first, second, lateAnswer: () => backend.pending.get(first)!.resolve(LISTING) };
+  }
+
+  const SECOND_LISTING: ImportListing = { ...LISTING, token: 42 };
+
+  it('lets a new read finish and be written when the cancelled read answers while it waits', async () => {
+    const { second, lateAnswer } = await cancelledReadThenNewRead();
+    lateAnswer();
+    await settle();
+    // The late answer cancelled nothing: the new read is still the one waiting.
+    expect(phase()).toBe('reading');
+    expect(backend.current).toBe(second);
+    expect(backend.cancelled).not.toContain(second);
+
+    backend.settleRead!.resolve(SECOND_LISTING);
+    await settle();
+    expect(phase()).toBe('sites');
+    find('[data-import-write]')!.click();
+    await settle();
+    expect(phase()).toBe('done');
+    expect(backend.writes).toHaveLength(1);
+    expect(backend.writes[0].token).toBe(42);
+  });
+
+  it('keeps the cookies of a new read when the cancelled read answers after it', async () => {
+    const { second, lateAnswer } = await cancelledReadThenNewRead();
+    backend.settleRead!.resolve(SECOND_LISTING);
+    await settle();
+    expect(phase()).toBe('sites');
+    lateAnswer();
+    await settle();
+    // The list on screen still has its cookies behind it.
+    expect(phase()).toBe('sites');
+    expect(backend.held).toEqual({ token: 42, requestId: second });
+    find('[data-import-write]')!.click();
+    await settle();
+    expect(phase()).toBe('done');
+    expect(find('[data-import-error]')).toBeNull();
+    expect(backend.writes[0].token).toBe(42);
   });
 
   it('ignores the late answer of a cancelled read when a new read is already waiting', async () => {
@@ -345,7 +454,8 @@ describe('choosing sites', () => {
     await readSites();
     find('[data-import-back]')!.click();
     await settle();
-    expect(backend.cancels).toBe(1);
+    expect(backend.drops).toEqual([LISTING.token]);
+    expect(backend.held).toBeNull();
     expect(phase()).toBe('choose');
     expect(backend.writes).toEqual([]);
   });
@@ -355,7 +465,8 @@ describe('choosing sites', () => {
     press('Escape');
     await settle();
     expect(dialog()).toBeNull();
-    expect(backend.cancels).toBe(1);
+    expect(backend.drops).toEqual([LISTING.token]);
+    expect(backend.held).toBeNull();
     expect(backend.writes).toEqual([]);
     expect(document.activeElement).toBe(openButton());
   });

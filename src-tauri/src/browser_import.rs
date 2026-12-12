@@ -760,7 +760,9 @@ fn sqlite_read_only_uri(path: &Path, immutable: bool) -> String {
     } else if !text.starts_with('/') {
         text.insert(0, '/');
     }
-    format!("file:{text}?mode=ro{}", if immutable { "&immutable=1" } else { "" })
+    // `readonly_shm`: the shared-memory index of a live database is opened for reading only,
+    // so it is never created, emptied or rebuilt by this reader.
+    format!("file:{text}?mode=ro{}", if immutable { "&immutable=1" } else { "&readonly_shm=1" })
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -831,55 +833,87 @@ fn query_firefox(uri: &str, now: i64) -> rusqlite::Result<(Vec<ImportedCookie>, 
     Ok((cookies, skipped))
 }
 
-/// Length and last change of a file, to notice that it changed during a read.
-fn file_stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
-    std::fs::metadata(path).ok().map(|file| (file.len(), file.modified().ok()))
+/// Length and last change of a file.
+type FileStamp = (u64, Option<std::time::SystemTime>);
+
+/// The stamp of a file, `None` when there is no such file. Only "not found" means absent: a
+/// file that cannot be examined is an error, because it may hold changes.
+fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    match std::fs::metadata(path) {
+        Ok(file) => Ok(Some((file.len(), file.modified().ok()))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
-fn has_content(path: &Path) -> bool {
-    std::fs::metadata(path).map(|file| file.len() > 0).unwrap_or(false)
-}
+const FIREFOX_NOT_EXAMINED: &str = "a file beside Firefox's cookie file could not be examined, so it \
+     is not known whether Firefox has changes pending. Try again, or close Firefox and try again.";
+const FIREFOX_NOT_JOINED: &str = "Firefox is using its cookie file and it could not be read alongside. \
+     Try again, or close Firefox and try again.";
+const FIREFOX_LEFTOVERS: &str = "Firefox has changes that are not in its cookie file yet. Start Firefox, \
+     close it again, and try again.";
+const FIREFOX_CHANGED: &str = "Firefox changed its cookie file while it was read. Try again.";
 
 /// Read Firefox's cookie file without copying it and without changing it, and only as one
 /// consistent state. A read that could show a cookie Firefox has since deleted or replaced
 /// is refused: importing it would put an old sign-in over a current one.
 ///
-/// - **Firefox has the file open** (its shared-memory index exists). Its latest changes,
-///   deletions included, are in a write-ahead log beside the file. The file is opened as a
-///   second reader of the live database, which sees the log and is protected from changes
-///   during the read. If that fails, the read fails.
-/// - **A log with changes but no index** (Firefox did not close cleanly). The file alone is
-///   out of date and the log cannot be read without writing beside it, so the read fails.
-/// - **Neither.** Nobody is writing. The file is read as it is on disk, without locks and
-///   without creating anything beside it, and the read fails if the file, a log or an index
-///   appeared or changed meanwhile.
+/// Which files exist beside the cookie file decides how it is read:
+///
+/// - **A write-ahead log and a shared-memory index** (Firefox has the file open, or left
+///   both behind). The latest changes, deletions included, are in the log. The file is opened
+///   as a reader of the live database with the index read-only: it sees the log, and creates,
+///   empties and rebuilds nothing. Both files are held open during the read, so they cannot
+///   be removed and made anew under it. If that fails, the read fails.
+/// - **An index without a log, or a log with changes without an index.** The files do not
+///   belong together. Opening them would make the database library write beside the cookie
+///   file, and the file alone may be out of date, so the read fails.
+/// - **Neither** (or an empty log alone). Nobody is writing. The file is read as it is on
+///   disk, without locks and without creating anything beside it, and the read fails if the
+///   file, a log or an index appeared or changed meanwhile.
+///
+/// A file that cannot be examined counts as none of these: the read fails.
 fn read_firefox_file(file: &Path, now: i64) -> Result<ReadOutcome, String> {
-    if !file.is_file() {
+    read_firefox_file_with(file, now, &file_stamp)
+}
+
+/// [`read_firefox_file`] with the way files are examined passed in.
+fn read_firefox_file_with(
+    file: &Path,
+    now: i64,
+    stamp: &dyn Fn(&Path) -> std::io::Result<Option<FileStamp>>,
+) -> Result<ReadOutcome, String> {
+    let look = |path: &Path| stamp(path).map_err(|_| FIREFOX_NOT_EXAMINED.to_string());
+    let Some(before) = look(file)? else {
         return Err("its cookie file was not found.".to_string());
-    }
+    };
     let log = sibling(file, "-wal");
     let index = sibling(file, "-shm");
-    if index.is_file() {
-        return match query_firefox(&sqlite_read_only_uri(file, false), now) {
-            Ok((cookies, skipped)) => Ok(ReadOutcome { cookies, skipped }),
-            Err(_) => Err("Firefox is using its cookie file and it could not be read alongside. \
-                           Try again, or close Firefox and try again."
-                .to_string()),
-        };
+    let log_before = look(&log)?;
+    match (log_before, look(&index)?) {
+        (Some(_), Some(_)) => {
+            // Held open, the two files cannot be deleted and created anew during the read.
+            let _held = (
+                std::fs::File::open(&log).map_err(|_| FIREFOX_NOT_JOINED.to_string())?,
+                std::fs::File::open(&index).map_err(|_| FIREFOX_NOT_JOINED.to_string())?,
+            );
+            let (cookies, skipped) = query_firefox(&sqlite_read_only_uri(file, false), now)
+                .map_err(|_| FIREFOX_NOT_JOINED.to_string())?;
+            Ok(ReadOutcome { cookies, skipped })
+        }
+        (None, Some(_)) => Err(FIREFOX_LEFTOVERS.to_string()),
+        (Some((length, _)), None) if length > 0 => Err(FIREFOX_LEFTOVERS.to_string()),
+        (_, None) => {
+            // The error text of the database library names the file at most, never its content.
+            let (cookies, skipped) = query_firefox(&sqlite_read_only_uri(file, true), now)
+                .map_err(|_| "its cookie file could not be opened. Close Firefox and try again.".to_string())?;
+            // Every one of these must be seen again, and seen unchanged.
+            if look(&index)?.is_some() || look(&log)? != log_before || look(file)? != Some(before) {
+                return Err(FIREFOX_CHANGED.to_string());
+            }
+            Ok(ReadOutcome { cookies, skipped })
+        }
     }
-    if has_content(&log) {
-        return Err("Firefox has changes that are not in its cookie file yet. Start Firefox, \
-                    close it again, and try again."
-            .to_string());
-    }
-    let before = file_stamp(file);
-    // The error text of the database library names the file at most, never its content.
-    let (cookies, skipped) = query_firefox(&sqlite_read_only_uri(file, true), now)
-        .map_err(|_| "its cookie file could not be opened. Close Firefox and try again.".to_string())?;
-    if index.is_file() || has_content(&log) || file_stamp(file) != before {
-        return Err("Firefox changed its cookie file while it was read. Try again.".to_string());
-    }
-    Ok(ReadOutcome { cookies, skipped })
 }
 
 async fn read_firefox(source: &Source) -> Result<ReadOutcome, ImportError> {
@@ -924,7 +958,7 @@ fn to_engine_cookie(cookie: &ImportedCookie) -> tauri::webview::Cookie<'static> 
 /// A cookie that expires this soon is not written. The site list can stay open for minutes,
 /// and a cookie handed to the engine at or past its expiry is not stored: it deletes the
 /// cookie of the same name the pane already has.
-const EXPIRY_MARGIN_SECONDS: i64 = 60;
+const EXPIRY_MARGIN_SECONDS: i64 = crate::browser::COOKIE_EXPIRY_MARGIN_SECONDS;
 
 /// What became of one chosen cookie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -940,7 +974,9 @@ enum Outcome {
 }
 
 /// The cookies that may still be handed to the engine at `now`: for each chosen cookie
-/// whether it goes, and the engine's form of those that do, in the same order.
+/// whether it goes, and the engine's form of those that do, in the same order. This is the
+/// first of two checks: the engine can take long to be ready, so each cookie's expiry is
+/// checked once more at the moment it is written (`browser::set_cookies_each`).
 fn engine_batch(
     chosen: &[ImportedCookie],
     now: i64,
@@ -966,6 +1002,8 @@ fn outcomes(goes: &[bool], written: &[crate::browser::CookieWrite]) -> Vec<Outco
             (false, _) => Outcome::Expired,
             (true, Some(CookieWrite::Stored)) => Outcome::Written,
             (true, Some(CookieWrite::NeedsOpenTab)) => Outcome::NeedsOpenTab,
+            // Past its expiry by the time the engine was ready for it.
+            (true, Some(CookieWrite::Expired)) => Outcome::Expired,
             (true, Some(CookieWrite::NotStored)) | (true, None) => Outcome::Refused,
         })
         .collect()
@@ -1066,13 +1104,38 @@ fn write_log_line(summary: &ImportSummary, held: usize) -> String {
 
 struct Held {
     token: u64,
+    /// The request whose read produced these cookies.
+    request: String,
     cookies: Vec<ImportedCookie>,
 }
 
-/// The read that is waiting for a browser.
+/// The read that is in progress.
 struct Reading {
     id: u64,
+    /// The name the interface gave this read. Cancelling names it.
+    request: String,
     stop: CancellationToken,
+}
+
+/// The read in progress, and requests that were cancelled before their read began.
+#[derive(Default)]
+struct Reads {
+    current: Option<Reading>,
+    cancelled_early: std::collections::VecDeque<String>,
+}
+
+/// How many early cancellations are remembered. One dialog has one read at a time.
+const EARLY_CANCELS_KEPT: usize = 16;
+/// A request name is a short random id; anything longer is not one.
+const REQUEST_ID_MAX: usize = 64;
+
+/// Why a read did not begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadRefused {
+    /// Another read is in progress.
+    Busy,
+    /// The request was cancelled before its read began.
+    Cancelled,
 }
 
 /// What one import holds between its steps. Kept as Tauri managed state.
@@ -1084,8 +1147,8 @@ pub struct ImportState {
     next_id: AtomicU64,
     /// The cookies of the last read, until they are written or dropped.
     held: Mutex<Option<Held>>,
-    /// The read in progress, if any.
-    reading: Mutex<Option<Reading>>,
+    /// The read in progress, if any, and early cancellations.
+    reading: Mutex<Reads>,
 }
 
 impl ImportState {
@@ -1093,7 +1156,7 @@ impl ImportState {
         self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn reading(&self) -> std::sync::MutexGuard<'_, Option<Reading>> {
+    fn reading(&self) -> std::sync::MutexGuard<'_, Reads> {
         self.reading.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -1101,25 +1164,36 @@ impl ImportState {
         self.next_id.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    /// Start a read: `None` while another one is waiting. Whatever an earlier read left is
-    /// dropped. Returns the read's id and what stops it.
-    fn begin_read(&self) -> Option<(u64, CancellationToken)> {
+    /// Start the read the interface named `request`. Refused while another read is in
+    /// progress, and when that request was already cancelled. Whatever an earlier read left
+    /// is dropped. Returns the read's id and what stops it.
+    ///
+    /// This is the first thing a read does, before it looks for browsers, so that a cancel
+    /// always finds either the read or nothing yet (and then leaves a note for it).
+    fn begin_read(&self, request: &str) -> Result<(u64, CancellationToken), ReadRefused> {
         let mut reading = self.reading();
-        if reading.is_some() {
-            return None;
+        if let Some(at) = reading.cancelled_early.iter().position(|early| early == request) {
+            reading.cancelled_early.remove(at);
+            return Err(ReadRefused::Cancelled);
+        }
+        if request.is_empty() || request.len() > REQUEST_ID_MAX {
+            return Err(ReadRefused::Cancelled);
+        }
+        if reading.current.is_some() {
+            return Err(ReadRefused::Busy);
         }
         let id = self.next_id();
         let stop = CancellationToken::new();
-        *reading = Some(Reading { id, stop: stop.clone() });
+        reading.current = Some(Reading { id, request: request.to_string(), stop: stop.clone() });
         *self.held() = None;
-        Some((id, stop))
+        Ok((id, stop))
     }
 
     /// The read `id` is over. A newer read's mark is left alone.
     fn end_read(&self, id: u64) {
         let mut reading = self.reading();
-        if reading.as_ref().is_some_and(|current| current.id == id) {
-            *reading = None;
+        if reading.current.as_ref().is_some_and(|current| current.id == id) {
+            reading.current = None;
         }
     }
 
@@ -1128,13 +1202,14 @@ impl ImportState {
     /// Checked and stored in one step, so a cancel can never be followed by a hold.
     fn publish(&self, id: u64, cookies: Vec<ImportedCookie>) -> Option<u64> {
         let mut reading = self.reading();
-        let current = reading.as_ref().is_some_and(|read| read.id == id && !read.stop.is_cancelled());
+        let current =
+            reading.current.as_ref().is_some_and(|read| read.id == id && !read.stop.is_cancelled());
         if !current {
             return None;
         }
-        *reading = None;
+        let request = reading.current.take().map(|read| read.request).unwrap_or_default();
         let token = self.next_id();
-        *self.held() = Some(Held { token, cookies });
+        *self.held() = Some(Held { token, request, cookies });
         Some(token)
     }
 
@@ -1152,13 +1227,35 @@ impl ImportState {
         }
     }
 
-    /// Stop a waiting read and drop whatever is held.
-    fn cancel(&self) {
-        let mut reading = self.reading();
-        if let Some(read) = reading.take() {
-            read.stop.cancel();
+    /// Cancel the read the interface named `request`, wherever it has got to, and nothing
+    /// else: another request's read and another request's cookies are left alone.
+    ///
+    /// - Its read is in progress: it is stopped.
+    /// - Its read is over and its cookies are held: they are dropped.
+    /// - Neither: the read has not begun yet (or is long over). The name is kept, and a read
+    ///   that begins under it is refused.
+    fn cancel(&self, request: &str) {
+        if request.is_empty() || request.len() > REQUEST_ID_MAX {
+            return;
         }
-        *self.held() = None;
+        let mut reading = self.reading();
+        if reading.current.as_ref().is_some_and(|read| read.request == request) {
+            if let Some(read) = reading.current.take() {
+                read.stop.cancel();
+            }
+            return;
+        }
+        {
+            let mut held = self.held();
+            if held.as_ref().is_some_and(|held| held.request == request) {
+                *held = None;
+                return;
+            }
+        }
+        if reading.cancelled_early.len() >= EARLY_CANCELS_KEPT {
+            reading.cancelled_early.pop_front();
+        }
+        reading.cancelled_early.push_back(request.to_string());
     }
 
     #[cfg(test)]
@@ -1168,7 +1265,7 @@ impl ImportState {
 
     #[cfg(test)]
     fn is_reading(&self) -> bool {
-        self.reading().is_some()
+        self.reading().current.is_some()
     }
 }
 
@@ -1222,40 +1319,72 @@ pub fn browser_import_sources() -> ImportSources {
     }
 }
 
+/// Find the browser and read it, unless `stop` fires first. Once it has fired nothing more
+/// is begun: a browser that was not asked yet is not asked.
+async fn stoppable_read<Find, Read, Reading>(
+    stop: &CancellationToken,
+    find: Find,
+    read: Read,
+) -> Result<(Source, ReadOutcome), ImportError>
+where
+    Find: std::future::Future<Output = Result<Source, ImportError>>,
+    Read: FnOnce(Source) -> Reading,
+    Reading: std::future::Future<Output = Result<(Source, ReadOutcome), ImportError>>,
+{
+    let work = async {
+        let source = find.await?;
+        // Finding the browser can take a while (a slow folder). Cancelled meanwhile: stop.
+        if stop.is_cancelled() {
+            return Err(ImportError::cancelled());
+        }
+        read(source).await
+    };
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Err(ImportError::cancelled()),
+        outcome = work => outcome,
+    }
+}
+
 /// Read the cookies of one browser and answer with its site list. The cookies stay here.
+/// `request_id` is the name the interface gives this read; cancelling names it.
 #[tauri::command]
 pub async fn browser_import_read(
     app: AppHandle,
     state: tauri::State<'_, ImportState>,
     source_id: String,
+    request_id: String,
 ) -> Result<ImportListing, ImportError> {
     use tauri::Manager;
 
     if unavailable_reason().is_some() {
         return Err(ImportError::unavailable());
     }
-    // The interface names a browser; where its data is comes from detection, never from the
-    // interface.
-    let source = detect_sources(&Roots::from_environment())
-        .into_iter()
-        .find(|source| source.id == source_id)
-        .ok_or_else(|| ImportError::new("unknown_source", "That browser was not found on this computer."))?;
-
-    let Some((read_id, cancel)) = state.begin_read() else {
-        return Err(ImportError::new("busy", "An import is already waiting for a browser."));
-    };
+    // Registered before anything else is done, so a cancel cannot miss this read.
+    let (read_id, cancel) = state.begin_read(&request_id).map_err(|refused| match refused {
+        ReadRefused::Busy => ImportError::new("busy", "An import is already waiting for a browser."),
+        ReadRefused::Cancelled => ImportError::cancelled(),
+    })?;
     let _reading = ReadingGuard { state: &state, id: read_id };
 
-    let read = async {
-        match source.kind {
+    // The interface names a browser; where its data is comes from detection, never from the
+    // interface.
+    let find = async {
+        tokio::task::spawn_blocking(|| detect_sources(&Roots::from_environment()))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|source| source.id == source_id)
+            .ok_or_else(|| ImportError::new("unknown_source", "That browser was not found on this computer."))
+    };
+    let read = |source: Source| async move {
+        let outcome = match source.kind {
             SourceKind::Chromium => read_chromium(&source, CONSENT_WAIT).await,
             SourceKind::Firefox => read_firefox(&source).await,
-        }
+        }?;
+        Ok((source, outcome))
     };
-    let outcome = tokio::select! {
-        _ = cancel.cancelled() => Err(ImportError::cancelled()),
-        outcome = read => outcome,
-    }?;
+    let (source, outcome) = stoppable_read(&cancel, find, read).await?;
 
     let now = now_seconds();
     let read_count = outcome.cookies.len();
@@ -1330,10 +1459,17 @@ pub async fn browser_import_write(
     Ok(summary)
 }
 
-/// Stop a read that is waiting for the browser and drop every held cookie.
+/// Cancel the read named `request_id`: stop it if it is in progress, drop its cookies if it
+/// is over, refuse it if it has not begun. Another request's read and cookies are untouched.
 #[tauri::command]
-pub fn browser_import_cancel(state: tauri::State<'_, ImportState>) {
-    state.cancel();
+pub fn browser_import_cancel(state: tauri::State<'_, ImportState>, request_id: String) {
+    state.cancel(&request_id);
+}
+
+/// Drop the cookies held for the site list `token`, if they are still the held ones.
+#[tauri::command]
+pub fn browser_import_drop(state: tauri::State<'_, ImportState>, token: u64) {
+    state.drop_if(token);
 }
 
 #[cfg(test)]
@@ -1472,7 +1608,11 @@ mod tests {
 
     /// A read that ran to its end and was kept, as the read command does it.
     fn hold(state: &ImportState, cookies: Vec<ImportedCookie>) -> u64 {
-        let (id, _stop) = state.begin_read().expect("no read is waiting");
+        hold_as(state, "request-held", cookies)
+    }
+
+    fn hold_as(state: &ImportState, request: &str, cookies: Vec<ImportedCookie>) -> u64 {
+        let (id, _stop) = state.begin_read(request).expect("no read is waiting");
         let token = state.publish(id, cookies).expect("the read is current");
         state.end_read(id);
         token
@@ -1483,7 +1623,7 @@ mod tests {
         let state = ImportState::default();
         let first = hold(&state, vec![cookie(".maple-forum.example", "a")]);
         // A newer read replaces what the earlier one left, already when it starts.
-        let (id, _stop) = state.begin_read().expect("no read is waiting");
+        let (id, _stop) = state.begin_read("request-2").expect("no read is waiting");
         assert_eq!(state.holds(), 0);
         let second = state
             .publish(id, vec![cookie(".maple-forum.example", "a"), cookie("harbor-bank.example", "b")])
@@ -1509,20 +1649,132 @@ mod tests {
         assert_eq!(state.holds(), 0);
 
         hold(&state, vec![cookie(".maple-forum.example", "a")]);
-        let (_id, stop) = state.begin_read().expect("no read is waiting");
-        assert!(state.begin_read().is_none(), "one read at a time");
-        state.cancel();
+        let (_id, stop) = state.begin_read("request-2").expect("no read is waiting");
+        assert_eq!(state.holds(), 0, "a new read drops what the last one left");
+        assert_eq!(state.begin_read("request-3").unwrap_err(), ReadRefused::Busy, "one read at a time");
+        state.cancel("request-2");
         assert!(stop.is_cancelled());
         assert!(!state.is_reading());
+
+        // Cancelling a request whose read is over drops the cookies it left.
+        hold_as(&state, "request-4", vec![cookie(".maple-forum.example", "a")]);
+        state.cancel("request-4");
         assert_eq!(state.holds(), 0);
+    }
+
+    #[test]
+    fn a_cancel_names_one_request_and_touches_no_other() {
+        let state = ImportState::default();
+        // Read A has answered and its cookies are held; the dialog cancelled before the
+        // answer reached it, and started read B.
+        let stale = hold_as(&state, "request-a", vec![cookie("harbor-bank.example", "old")]);
+        state.cancel("request-a");
+        assert_eq!(state.holds(), 0, "A's cookies are dropped by A's cancel");
+        let (b, b_stop) = state.begin_read("request-b").expect("B begins");
+
+        // A's answer arrives late: the dialog drops A's list by its token and cancels A again.
+        state.drop_if(stale);
+        state.cancel("request-a");
+        assert!(state.is_reading(), "B is still waiting");
+        assert!(!b_stop.is_cancelled());
+
+        // B finishes; A's leftovers arriving now change nothing either.
+        let token = state.publish(b, vec![cookie(".maple-forum.example", "a")]).expect("B is current");
+        state.drop_if(stale);
+        state.cancel("request-a");
+        assert_eq!(state.holds(), 1, "B's cookies are still held");
+        assert_eq!(state.take(token).map(|cookies| cookies.len()), Some(1), "and B can be written");
+    }
+
+    #[test]
+    fn a_request_cancelled_before_its_read_began_never_begins() {
+        let state = ImportState::default();
+        state.cancel("request-early");
+        assert_eq!(state.begin_read("request-early").unwrap_err(), ReadRefused::Cancelled);
+        assert!(!state.is_reading());
+        // The note is used up, and other requests were never affected.
+        let (id, _stop) = state.begin_read("request-next").expect("another request begins");
+        state.end_read(id);
+        // Only so many notes are kept; the oldest go first.
+        for n in 0..=EARLY_CANCELS_KEPT {
+            state.cancel(&format!("request-{n}"));
+        }
+        let (id, _stop) = state.begin_read("request-0").expect("the oldest note was let go");
+        state.end_read(id);
+        assert_eq!(state.begin_read("request-1").unwrap_err(), ReadRefused::Cancelled);
+        // A name that is no request id is never begun and never kept.
+        assert_eq!(state.begin_read("").unwrap_err(), ReadRefused::Cancelled);
+        assert_eq!(state.begin_read(&"x".repeat(REQUEST_ID_MAX + 1)).unwrap_err(), ReadRefused::Cancelled);
+    }
+
+    fn any_source() -> Source {
+        Source {
+            id: "demo".to_string(),
+            name: "Demo Browser".to_string(),
+            kind: SourceKind::Chromium,
+            debugging_address: None,
+            location: PathBuf::from("/workspace/demo-browser"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_cancelled_while_browsers_are_looked_for_asks_no_browser() {
+        use std::sync::atomic::AtomicBool;
+        let state = ImportState::default();
+        let (id, stop) = state.begin_read("request-1").expect("registered before detection");
+        let (resume, paused) = tokio::sync::oneshot::channel::<()>();
+        let asked = AtomicBool::new(false);
+
+        // Detection hangs on a slow folder.
+        let find = async {
+            let _ = paused.await;
+            Ok(any_source())
+        };
+        let read = |source: Source| {
+            asked.store(true, Ordering::SeqCst);
+            async move { Ok((source, ReadOutcome { cookies: vec![cookie("harbor-bank.example", "a")], skipped: 0 })) }
+        };
+        let (outcome, ()) = tokio::join!(stoppable_read(&stop, find, read), async {
+            // The person cancels, then the folder answers.
+            state.cancel("request-1");
+            let _ = resume.send(());
+        });
+        assert_eq!(outcome.unwrap_err().kind, "cancelled");
+        assert!(!asked.load(Ordering::SeqCst), "no browser was asked after the cancel");
+        assert_eq!(state.publish(id, vec![cookie("harbor-bank.example", "a")]), None);
+        assert_eq!(state.holds(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_seen_only_after_detection_still_stops_before_the_browser() {
+        use std::sync::atomic::AtomicBool;
+        let stop = CancellationToken::new();
+        let asked = AtomicBool::new(false);
+        // The cancel lands during detection's last step, with no chance to be polled between.
+        let find = async {
+            stop.cancel();
+            Ok(any_source())
+        };
+        let read = |source: Source| {
+            asked.store(true, Ordering::SeqCst);
+            async move { Ok((source, ReadOutcome { cookies: Vec::new(), skipped: 0 })) }
+        };
+        assert_eq!(stoppable_read(&stop, find, read).await.unwrap_err().kind, "cancelled");
+        assert!(!asked.load(Ordering::SeqCst));
+
+        // Not cancelled: the browser is asked, once.
+        let stop = CancellationToken::new();
+        let read = |source: Source| async move { Ok((source, ReadOutcome { cookies: Vec::new(), skipped: 3 })) };
+        let (source, outcome) = stoppable_read(&stop, async { Ok(any_source()) }, read).await.expect("read");
+        assert_eq!((source.id.as_str(), outcome.skipped), ("demo", 3));
     }
 
     #[test]
     fn a_read_cancelled_while_it_finishes_holds_nothing() {
         let state = ImportState::default();
         // The browser has answered; the dialog is closed before the answer is kept.
-        let (id, _stop) = state.begin_read().expect("no read is waiting");
-        state.cancel();
+        let (id, _stop) = state.begin_read("request-1").expect("no read is waiting");
+        state.cancel("request-1");
         assert_eq!(state.publish(id, vec![cookie(".maple-forum.example", "a")]), None);
         assert_eq!(state.holds(), 0, "a cancel is never followed by a hold");
         state.end_read(id);
@@ -1532,10 +1784,10 @@ mod tests {
     #[test]
     fn a_cancelled_read_cannot_disturb_the_read_started_after_it() {
         let state = ImportState::default();
-        let (old, _old_stop) = state.begin_read().expect("no read is waiting");
-        state.cancel();
+        let (old, _old_stop) = state.begin_read("request-1").expect("no read is waiting");
+        state.cancel("request-1");
         // Reopened at once: a new read waits while the old one is still winding down.
-        let (new, new_stop) = state.begin_read().expect("the cancelled read no longer blocks");
+        let (new, new_stop) = state.begin_read("request-2").expect("the cancelled read no longer blocks");
         assert_ne!(old, new);
         // The old read finishing late keeps nothing and leaves the new read's mark alone.
         assert_eq!(state.publish(old, vec![cookie("harbor-bank.example", "stale")]), None);
@@ -1543,7 +1795,7 @@ mod tests {
         assert!(state.is_reading(), "the new read is still the one waiting");
         assert!(!new_stop.is_cancelled());
         assert_eq!(state.holds(), 0);
-        assert!(state.begin_read().is_none(), "and still one read at a time");
+        assert_eq!(state.begin_read("request-3").unwrap_err(), ReadRefused::Busy, "and still one read at a time");
 
         let token = state.publish(new, vec![cookie(".maple-forum.example", "a")]).expect("current");
         assert!(!state.is_reading());
@@ -1633,6 +1885,11 @@ mod tests {
     fn each_chosen_cookie_gets_the_outcome_of_its_own_write() {
         use crate::browser::CookieWrite;
         let goes = [true, false, true, true, false];
+        // The engine's own answers, including one that expired while the engine was starting.
+        assert_eq!(
+            outcomes(&[true, true], &[CookieWrite::Stored, CookieWrite::Expired]),
+            vec![Outcome::Written, Outcome::Expired]
+        );
         let written = [CookieWrite::Stored, CookieWrite::NeedsOpenTab, CookieWrite::NotStored];
         assert_eq!(
             outcomes(&goes, &written),
@@ -2268,7 +2525,7 @@ mod tests {
         db.execute_batch("PRAGMA wal_autocheckpoint = 0").expect("no checkpoints");
         db.execute("DELETE FROM moz_cookies WHERE name = 'session'", []).expect("delete");
         db.execute("UPDATE moz_cookies SET value = 'replaced' WHERE name = 'strict'", []).expect("update");
-        assert!(has_content(&sibling(&file, "-wal")));
+        assert!(std::fs::metadata(sibling(&file, "-wal")).expect("log").len() > 0);
         (file, db)
     }
 
@@ -2306,6 +2563,137 @@ mod tests {
         assert!(!error.contains(SECRET));
         // Nothing was created beside the file to get at the log.
         assert_eq!(folder_listing(folder.path()), before);
+    }
+
+    /// Every file of a folder with its content.
+    fn folder_contents(folder: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut entries: Vec<(String, Vec<u8>)> = std::fs::read_dir(folder)
+            .expect("list")
+            .map(|entry| {
+                let entry = entry.expect("entry");
+                (entry.file_name().to_string_lossy().into_owned(), std::fs::read(entry.path()).expect("content"))
+            })
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    /// The cookie file, log and index of a running browser, copied as they are: what is left
+    /// when the browser is gone without having closed the file.
+    fn firefox_leftovers(folder: &Path) -> PathBuf {
+        let source = tempfile::tempdir().expect("folder");
+        let (file, _firefox) = firefox_file_with_changes_in_the_log(source.path());
+        let copy = folder.join(FIREFOX_COOKIE_FILE);
+        for suffix in ["", "-wal", "-shm"] {
+            std::fs::copy(sibling(&file, suffix), sibling(&copy, suffix)).expect("copy");
+        }
+        copy
+    }
+
+    #[test]
+    fn an_index_left_without_its_log_is_refused_and_nothing_is_written_beside_it() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = firefox_leftovers(folder.path());
+        std::fs::remove_file(sibling(&file, "-wal")).expect("no log");
+        let before = folder_contents(folder.path());
+        assert_eq!(before.len(), 2, "the cookie file and a stale index");
+
+        let error = read_firefox_file(&file, NOW).unwrap_err();
+        assert!(error.contains("Start Firefox, close it again"), "{error}");
+        assert!(!error.contains(SECRET));
+        // No log was created, and the index is byte for byte what it was.
+        assert_eq!(folder_contents(folder.path()), before);
+    }
+
+    #[test]
+    fn a_log_and_index_left_behind_are_read_without_being_rebuilt() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = firefox_leftovers(folder.path());
+        let before = folder_contents(folder.path());
+        assert_eq!(before.len(), 3);
+
+        let outcome = read_firefox_file(&file, NOW).expect("the log is read with the index as it is");
+        assert!(
+            outcome.cookies.iter().all(|cookie| cookie.name != "session"),
+            "the deletion in the log is honoured"
+        );
+        let strict = outcome.cookies.iter().find(|cookie| cookie.name == "strict").expect("still there");
+        assert_eq!(strict.value, "replaced");
+        // Names, sizes and contents: the reader initialised and created nothing.
+        assert_eq!(folder_contents(folder.path()), before);
+    }
+
+    #[test]
+    fn a_live_read_changes_no_file_beside_the_cookie_file() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (file, _firefox) = firefox_file_with_changes_in_the_log(folder.path());
+        let before = folder_listing(folder.path());
+        read_firefox_file(&file, NOW).expect("read");
+        assert_eq!(folder_listing(folder.path()), before);
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_examined_is_not_taken_for_a_missing_log() {
+        let source = tempfile::tempdir().expect("folder");
+        let (live, _firefox) = firefox_file_with_changes_in_the_log(source.path());
+        // The file with a pending deletion in its log, no index: Firefox did not close cleanly.
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join(FIREFOX_COOKIE_FILE);
+        std::fs::copy(&live, &file).expect("copy file");
+        let log = sibling(&file, "-wal");
+        std::fs::copy(sibling(&live, "-wal"), &log).expect("copy log");
+        let before = folder_contents(folder.path());
+
+        // The log is there, but the file system will not say anything about it.
+        let denied = |path: &Path| {
+            if path == log {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                file_stamp(path)
+            }
+        };
+        let error = read_firefox_file_with(&file, NOW, &denied).unwrap_err();
+        assert!(error.contains("could not be examined"), "{error}");
+        assert!(error.contains("close Firefox and try again"), "{error}");
+        assert_eq!(folder_contents(folder.path()), before);
+
+        // A log that really is missing is a different thing: the file alone is the truth.
+        std::fs::remove_file(&log).expect("remove log");
+        let outcome = read_firefox_file_with(&file, NOW, &file_stamp).expect("read");
+        assert!(outcome.cookies.iter().any(|cookie| cookie.name == "session"));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_examined_after_the_read_fails_the_read() {
+        use std::cell::Cell;
+        let folder = tempfile::tempdir().expect("folder");
+        let (file, db) = firefox_file(folder.path());
+        drop(db);
+        let log = sibling(&file, "-wal");
+        // Looked at twice: before the read (absent) and after it (no answer).
+        let looks = Cell::new(0);
+        let denied_later = |path: &Path| {
+            if path == log {
+                looks.set(looks.get() + 1);
+                if looks.get() > 1 {
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                }
+            }
+            file_stamp(path)
+        };
+        let error = read_firefox_file_with(&file, NOW, &denied_later).unwrap_err();
+        assert!(error.contains("could not be examined"), "{error}");
+        assert_eq!(looks.get(), 2);
+
+        // The cookie file itself not answering is no better.
+        let no_file = |path: &Path| {
+            if path == file {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                file_stamp(path)
+            }
+        };
+        assert!(read_firefox_file_with(&file, NOW, &no_file).unwrap_err().contains("could not be examined"));
     }
 
     #[test]
@@ -2363,7 +2751,7 @@ mod tests {
     fn a_path_becomes_a_read_only_database_address() {
         assert_eq!(
             sqlite_read_only_uri(Path::new("C:\\data\\demo profile\\cookies.sqlite"), false),
-            "file:/C:/data/demo profile/cookies.sqlite?mode=ro"
+            "file:/C:/data/demo profile/cookies.sqlite?mode=ro&readonly_shm=1"
         );
         assert_eq!(
             sqlite_read_only_uri(Path::new("/home/demo/100%#1?/cookies.sqlite"), true),

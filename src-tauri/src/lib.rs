@@ -1298,6 +1298,7 @@ pub fn run() {
             browser_import::browser_import_read,
             browser_import::browser_import_write,
             browser_import::browser_import_cancel,
+            browser_import::browser_import_drop,
         ]))
         .build(tauri::generate_context!())
         .expect("error while running Iris application")

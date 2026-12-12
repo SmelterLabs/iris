@@ -13,9 +13,10 @@ export function browserImportSources(): Promise<ImportSources> {
 /**
  * Read the cookies of one browser. The answer is a list of sites; the cookies stay in the
  * backend. For a Chromium browser this waits for the person to accept the browser's prompt.
+ * `requestId` names this read (see `newRequestId`); cancelling names it too.
  */
-export function browserImportRead(sourceId: string): Promise<ImportListing> {
-  return invoke<ImportListing>('browser_import_read', { sourceId });
+export function browserImportRead(sourceId: string, requestId: string): Promise<ImportListing> {
+  return invoke<ImportListing>('browser_import_read', { sourceId, requestId });
 }
 
 /** Copy the cookies of `sites` into the Browser tab; every other cookie that was read is dropped. */
@@ -23,7 +24,15 @@ export function browserImportWrite(token: number, sites: string[]): Promise<Impo
   return invoke<ImportSummary>('browser_import_write', { token, sites });
 }
 
-/** Stop a read that is waiting for the browser and drop everything that was read. */
-export function browserImportCancel(): Promise<void> {
-  return invoke<void>('browser_import_cancel');
+/**
+ * Cancel the read named `requestId`, wherever it has got to: not begun yet, waiting for the
+ * browser, or over with its cookies held. No other read and no other list is touched.
+ */
+export function browserImportCancel(requestId: string): Promise<void> {
+  return invoke<void>('browser_import_cancel', { requestId });
+}
+
+/** Drop the cookies held for the site list `token`, if they are still held. */
+export function browserImportDrop(token: number): Promise<void> {
+  return invoke<void>('browser_import_drop', { token });
 }

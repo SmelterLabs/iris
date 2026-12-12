@@ -495,7 +495,7 @@ You start signed out everywhere in the Browser tab. **Settings → Browser → I
 | The browser refused the connection | The prompt was declined or closed. Choose **Read sign-ins** again and choose **Allow**. |
 | The browser did not answer in time | The prompt was not answered within two minutes. Try again. |
 | It has no cookies that can be imported | There is nothing to copy from that browser or profile. |
-| Firefox is using its cookie file, or has changes that are not in it yet | Try again. If it keeps happening, close Firefox (or start it and close it again) and try again. |
+| Firefox is using its cookie file, has changes that are not in it yet, or a file beside it could not be examined | Try again. If it keeps happening, close Firefox (or start it and close it again) and try again. Iris never changes or creates a file in the Firefox profile to get around this. |
 | The import did not finish | Iris could not confirm what was copied; some cookies may have been. Import again. |
 
 Iris reads the profile the browser treats as its default. To undo an import, use **Clear browsing data**, which signs the Browser tab out of every site.

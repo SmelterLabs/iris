@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import {
     allSites,
+    newRequestId,
     chosenSites,
     filterSites,
     importFailure,
@@ -23,6 +24,7 @@
   } from '../browserImport';
   import {
     browserImportCancel,
+    browserImportDrop,
     browserImportRead,
     browserImportSources,
     browserImportWrite,
@@ -64,6 +66,20 @@
   let run = 0;
   /** Counts reads and their cancellations, so the answer of a cancelled read is ignored. */
   let readRun = 0;
+  /** The name of the read that is waiting, for cancelling exactly that one. */
+  let waitingRequest: string | null = null;
+  /** The list the backend holds cookies for, for dropping exactly those. */
+  let heldToken: number | null = null;
+
+  /** Stop this dialog's waiting read and drop this dialog's list. Nothing else is touched. */
+  function releaseBackend() {
+    const request = waitingRequest;
+    const token = heldToken;
+    waitingRequest = null;
+    heldToken = null;
+    if (request !== null) void browserImportCancel(request).catch(() => {});
+    if (token !== null) void browserImportDrop(token).catch(() => {});
+  }
 
   const source = $derived(sources.find((entry) => entry.id === sourceId) ?? null);
   const shown = $derived(listing ? filterSites(listing.sites, filter) : []);
@@ -120,7 +136,7 @@
       window.removeEventListener('keydown', handleKeydown, true);
       document.removeEventListener('focusin', handleFocusIn);
       // Whatever was read and not written is dropped, and a waiting read is stopped.
-      void browserImportCancel().catch(() => {});
+      releaseBackend();
     };
   });
 
@@ -171,22 +187,28 @@
     if (!from || phase !== 'choose') return;
     const current = run;
     const thisRead = ++readRun;
+    const request = newRequestId();
+    waitingRequest = request;
     failure = null;
     phase = 'reading';
     void focusFirst();
     try {
-      const answer = await browserImportRead(from.id);
+      const answer = await browserImportRead(from.id, request);
       if (current !== run || thisRead !== readRun) {
-        // Cancelled, and the answer came anyway: nothing of it is used or kept.
-        void browserImportCancel().catch(() => {});
+        // Cancelled, and the answer came anyway: nothing of it is used or kept. Its own
+        // list is dropped by its own token, so a read started since is left alone.
+        void browserImportDrop(answer.token).catch(() => {});
         return;
       }
+      waitingRequest = null;
+      heldToken = answer.token;
       listing = answer;
       selection = allSites(answer.sites);
       filter = '';
       phase = 'sites';
     } catch (err) {
       if (current !== run || thisRead !== readRun) return;
+      waitingRequest = null;
       const problem = importFailure(err, `The sign-ins of ${from.name} could not be read.`);
       // Cancelling is the person's own doing and needs no message.
       failure = problem.kind === 'cancelled' ? null : problem;
@@ -202,12 +224,12 @@
     failure = null;
     phase = 'choose';
     void focusFirst();
-    await browserImportCancel().catch(() => {});
+    releaseBackend();
   }
 
   /** Back to the browsers: what was read is dropped. */
-  async function back() {
-    await browserImportCancel().catch(() => {});
+  function back() {
+    releaseBackend();
     listing = null;
     selection = new Set();
     failure = null;
@@ -219,6 +241,8 @@
     if (!listing || chosen.length === 0 || phase !== 'sites') return;
     const current = run;
     const token = listing.token;
+    // The write uses the held cookies up, whatever its outcome.
+    heldToken = null;
     phase = 'writing';
     try {
       const result = await browserImportWrite(token, chosen);

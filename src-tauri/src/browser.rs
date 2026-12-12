@@ -1113,6 +1113,30 @@ pub enum CookieWrite {
     NotStored,
     /// A session cookie, and the Browser tab is not open. It was not written.
     NeedsOpenTab,
+    /// At or close to its expiry at the moment of the write. It was not written.
+    Expired,
+}
+
+/// A cookie this close to its expiry is not written. The engine does not store a cookie that
+/// is past its expiry: it deletes the cookie of the same name it already has.
+pub const COOKIE_EXPIRY_MARGIN_SECONDS: i64 = 60;
+
+/// Why one cookie is not written at the moment `now`, immediately before it would be;
+/// `None` when it is to be written.
+fn write_decision(
+    cookie: &tauri::webview::Cookie<'_>,
+    lasting_engine: bool,
+    now: tauri::webview::cookie::time::OffsetDateTime,
+) -> Option<CookieWrite> {
+    use tauri::webview::cookie::time::Duration;
+    if let Some(expires) = cookie.expires_datetime() {
+        if expires <= now + Duration::seconds(COOKIE_EXPIRY_MARGIN_SECONDS) {
+            return Some(CookieWrite::Expired);
+        }
+    } else if is_session_cookie(cookie) && !lasting_engine {
+        return Some(CookieWrite::NeedsOpenTab);
+    }
+    None
 }
 
 /// Like [`set_cookies`], but a cookie the engine does not take does not stop the rest.
@@ -1127,6 +1151,9 @@ pub enum CookieWrite {
 /// - **A session cookie is written only into the open Browser tab.** It lasts until the
 ///   engine closes. Written through a webview that exists only for this task it would be
 ///   gone a moment later, after having replaced a lasting cookie of the same name.
+/// - **The expiry is checked here, at each write.** Getting to this point can take long: the
+///   lifecycle lock, starting a webview, a computer that slept meanwhile. A cookie that is at
+///   or near its expiry by now is not written; see [`COOKIE_EXPIRY_MARGIN_SECONDS`].
 pub async fn set_cookies_each(
     app: &AppHandle,
     cookies: Vec<tauri::webview::Cookie<'static>>,
@@ -1135,13 +1162,13 @@ pub async fn set_cookies_each(
         // The lifecycle lock is held, so this cannot change while the task runs: a webview
         // the tab does not own is closed when the task ends.
         let lasting_engine = pane(app)?.lock().attached;
-        let attempted: Vec<Option<bool>> = cookies
+        let attempted: Vec<Result<bool, CookieWrite>> = cookies
             .iter()
             .map(|cookie| {
-                if is_session_cookie(cookie) && !lasting_engine {
-                    None
-                } else {
-                    Some(webview.set_cookie(cookie.clone()).is_ok())
+                let now = tauri::webview::cookie::time::OffsetDateTime::now_utc();
+                match write_decision(cookie, lasting_engine, now) {
+                    Some(left_out) => Err(left_out),
+                    None => Ok(webview.set_cookie(cookie.clone()).is_ok()),
                 }
             })
             .collect();
@@ -1154,11 +1181,11 @@ pub async fn set_cookies_each(
             .iter()
             .zip(attempted)
             .map(|(cookie, attempted)| match attempted {
-                None => CookieWrite::NeedsOpenTab,
-                Some(true) if stored.iter().any(|kept| same_cookie(kept, cookie)) => {
+                Err(left_out) => left_out,
+                Ok(true) if stored.iter().any(|kept| same_cookie(kept, cookie)) => {
                     CookieWrite::Stored
                 }
-                Some(_) => CookieWrite::NotStored,
+                Ok(_) => CookieWrite::NotStored,
             })
             .collect())
     })
@@ -1550,6 +1577,31 @@ mod tests {
         ] {
             assert!(!same_cookie(&other, &wanted), "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_cookie_is_checked_against_the_clock_at_the_moment_of_its_write() {
+        use tauri::webview::cookie::time::{Duration, OffsetDateTime};
+        use tauri::webview::Cookie;
+        let prepared = OffsetDateTime::from_unix_timestamp(1_900_000_000).expect("a moment");
+        // Good for another 90 seconds when the batch was put together.
+        let brief = Cookie::build(("session", "abc"))
+            .domain("example.com")
+            .expires(prepared + Duration::seconds(90))
+            .build();
+        assert_eq!(write_decision(&brief, false, prepared), None);
+        // The engine took two minutes to start (the computer slept): the cookie is past its
+        // expiry and must not be handed over, with the tab open or closed.
+        let dispatched = prepared + Duration::seconds(120);
+        assert_eq!(write_decision(&brief, false, dispatched), Some(CookieWrite::Expired));
+        assert_eq!(write_decision(&brief, true, dispatched), Some(CookieWrite::Expired));
+        // About to expire counts as expired; exactly at the margin too.
+        assert_eq!(write_decision(&brief, true, prepared + Duration::seconds(30)), Some(CookieWrite::Expired));
+        assert_eq!(write_decision(&brief, true, prepared + Duration::seconds(29)), None);
+
+        let session = Cookie::build(("tab", "abc")).domain("example.com").build();
+        assert_eq!(write_decision(&session, false, dispatched), Some(CookieWrite::NeedsOpenTab));
+        assert_eq!(write_decision(&session, true, dispatched), None);
     }
 
     #[test]
