@@ -924,12 +924,26 @@ pub struct ExtensionChange {
 struct Applied {
     pane: PaneOutcome,
     error: Option<String>,
+    /// The finished load result of the engine the change started, when it had one as the
+    /// restart returned. Kept because the engine can be closed before the change answers,
+    /// and closing it takes its result away.
+    seen: Option<browser::ExtensionLoad>,
 }
 
 impl Applied {
     fn quiet(pane: PaneOutcome) -> Self {
-        Self { pane, error: None }
+        Self { pane, error: None, seen: None }
     }
+}
+
+/// The load result an answer is built from: the engine's result as the answer is made, and
+/// without one (the engine is still loading, or was closed in the meantime) the result the
+/// change saw when its restart returned. A later result is the more current one, so it wins.
+pub fn latest_load(
+    now: Option<browser::ExtensionLoad>,
+    seen_after_restart: Option<browser::ExtensionLoad>,
+) -> Option<browser::ExtensionLoad> {
+    now.or(seen_after_restart)
 }
 
 /// The list for Settings, with whether the engine's word on it is still out.
@@ -984,10 +998,15 @@ pub fn engine_view(
     Ok(EngineView { extensions, refused_now, load_pending })
 }
 
-/// The [`EngineView`] of this moment. A command takes it once, as the last thing it does.
-fn view_now(app: &AppHandle, state: &BrowserExtensions) -> Result<EngineView, String> {
+/// The [`EngineView`] of this moment. A command takes it once, as the last thing it does;
+/// a change passes the result it saw when its restart returned (see [`latest_load`]).
+fn view_now(
+    app: &AppHandle,
+    state: &BrowserExtensions,
+    seen_after_restart: Option<browser::ExtensionLoad>,
+) -> Result<EngineView, String> {
     let engine_running = app.get_webview(browser::PANE_LABEL).is_some();
-    let load = browser::extension_load(app).ok().flatten();
+    let load = latest_load(browser::extension_load(app).ok().flatten(), seen_after_restart);
     let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     engine_view(&state.store, &mut refused, engine_running, load)
 }
@@ -1046,7 +1065,14 @@ async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
     forget_page_of_unloaded_extension(app, &after);
     let (pane, error) =
         outcome_of_restart(app.get_webview(browser::PANE_LABEL).is_some(), restarted);
-    Applied { pane, error }
+    // What this engine refused is remembered at once, and its result is carried along: the
+    // engine may be closed before the change answers.
+    let seen = browser::extension_load(app).ok().flatten();
+    {
+        let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        record_load(&mut refused, seen.clone());
+    }
+    Applied { pane, error, seen }
 }
 
 /// What a restart did, from what is there once it has returned. Whether a page existed
@@ -1171,7 +1197,7 @@ pub async fn browser_extensions_list(app: AppHandle) -> Result<ExtensionList, St
     let _guard = state.changes.lock().await;
     // The engine is asked each time, so a refusal that happened when the Browser tab was
     // opened is on the list the next time Settings reads it, whatever was opened since.
-    let view = view_now(&app, &state)?;
+    let view = view_now(&app, &state, None)?;
     Ok(ExtensionList { extensions: view.extensions, load_pending: view.load_pending })
 }
 
@@ -1233,7 +1259,7 @@ pub async fn browser_extensions_add(
     // The extension is on the list from here on, so the answer is the list, whatever
     // happens to the pane.
     let applied = apply(&app, &state).await;
-    let view = view_now(&app, &state)?;
+    let view = view_now(&app, &state, applied.seen)?;
     Ok(Some(ExtensionChange {
         not_loaded: named_refusals(&applied.pane, &view),
         extensions: view.extensions,
@@ -1258,7 +1284,7 @@ pub async fn browser_extensions_set_enabled(
         forget_refusal(&state, &id);
     }
     let applied = apply(&app, &state).await;
-    let view = view_now(&app, &state)?;
+    let view = view_now(&app, &state, applied.seen)?;
     Ok(ExtensionChange {
         subject: view.extensions.iter().find(|extension| extension.id == id).cloned(),
         not_loaded: named_refusals(&applied.pane, &view),
@@ -1290,7 +1316,7 @@ pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<Ext
     }
     // Taken after the folder is dealt with: the engine may have answered while that ran,
     // and the message, the rows and the pending note must all say the same.
-    let view = view_now(&app, &state)?;
+    let view = view_now(&app, &state, applied.seen)?;
     Ok(ExtensionChange {
         not_loaded: named_refusals(&applied.pane, &view),
         extensions: view.extensions,
@@ -1766,6 +1792,53 @@ mod tests {
         )
         .unwrap();
         assert!(off.refused_now.is_empty());
+    }
+
+    #[test]
+    fn a_refusal_is_kept_when_the_engine_is_closed_before_the_change_answers() {
+        // Two extensions are on. The first is removed; the restarted engine refuses the
+        // second, and its finished result is there as the restart returns.
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let removed = store.add_folder(source.path()).unwrap();
+        let other = store.add_folder(source.path()).unwrap();
+        store.forget(&removed.id).unwrap();
+        let seen = browser::ExtensionLoad { asked: vec![store.folder(&other.id)], loaded: Vec::new() };
+
+        // The Browser tab is closed while the removed folder is being deleted: the engine is
+        // gone and has no result any more. The answer still names the refusal and marks it.
+        assert!(store.delete_folder(&removed.id));
+        let mut refused = HashSet::new();
+        let view =
+            engine_view(&store, &mut refused, false, latest_load(None, Some(seen.clone()))).unwrap();
+        assert!(!view.load_pending);
+        assert_eq!(view.refused_now, vec![other.name.clone()]);
+        assert!(view.extensions[0].problem.as_deref().unwrap().contains("did not load this extension"));
+        assert_eq!(named_refusals(&PaneOutcome::Reloaded, &view), vec![other.name.clone()]);
+
+        // Later reads while the tab stays closed keep the mark.
+        for _ in 0..2 {
+            let read = engine_view(&store, &mut refused, false, latest_load(None, None)).unwrap();
+            assert!(!read.load_pending);
+            assert!(read.extensions[0].problem.is_some());
+        }
+
+        // A result that is there as the answer is made is the more current one and is used:
+        // here the engine has loaded the extension after all.
+        let loaded = browser::ExtensionLoad {
+            asked: vec![store.folder(&other.id)],
+            loaded: vec![browser::LoadedExtension { dir: store.folder(&other.id), id: "engine-id".to_string() }],
+        };
+        assert_eq!(latest_load(Some(loaded.clone()), Some(seen.clone())), Some(loaded.clone()));
+        let current =
+            engine_view(&store, &mut refused, true, latest_load(Some(loaded), Some(seen.clone()))).unwrap();
+        assert!(current.refused_now.is_empty());
+        assert_eq!(current.extensions[0].problem, None);
+        // Still loading as the restart returned, answered since: the answer is used.
+        assert_eq!(latest_load(Some(seen.clone()), None), Some(seen));
+        assert_eq!(latest_load(None, None), None);
     }
 
     #[test]
