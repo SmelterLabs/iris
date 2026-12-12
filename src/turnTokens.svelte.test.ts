@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import App from './App.svelte';
+import { sendTurn } from './lib/attachmentsIpc';
+import * as ipc from './lib/ipc';
+import type { RunStreamPayload, SessionSummary } from './lib/types';
+
+vi.mock('./lib/ipc', { spy: true });
+vi.mock('./lib/attachmentsIpc', { spy: true });
+
+const sessions: SessionSummary[] = ['First', 'Second'].map((title) => ({
+  id: title.toLowerCase(), title, hostId: 'local', agentId: 'local-root', agentName: 'Primary',
+  agentColor: '#6366f1', projectName: 'Demo', cwd: null, gitBranch: null, model: null,
+  provider: null, preview: '', status: 'idle', pinned: false, archived: false,
+  createdAt: 1, updatedAt: 1, messageCount: 2, source: 'api_server',
+}));
+
+let app: ReturnType<typeof mount>;
+let stream: (event: RunStreamPayload) => void;
+const query = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+const tokens = () => query('footer [data-segment="turn-tokens"] [aria-hidden]').textContent;
+
+async function settle() {
+  await vi.advanceTimersByTimeAsync(0);
+  flushSync();
+}
+
+async function select(title: string) {
+  const rows = Array.from(document.querySelectorAll<HTMLElement>('aside button span.truncate.block'));
+  rows.find((row) => row.textContent?.trim() === title)!.click();
+  await settle();
+}
+
+async function startTurn() {
+  app = mount(App, { target: document.body });
+  await settle();
+  await select('First');
+  const input = document.querySelector('textarea')!;
+  input.value = 'Continue';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+  // The existing recovery path can deliver a usage report before completion.
+  stream({ kind: 'closed', agentId: 'local-root', runId: 'reply', error: null, frame: null });
+  await settle();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+  vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions, errors: [] });
+  vi.mocked(ipc.getSession).mockImplementation(async (_, id) => sessions.find((s) => s.id === id)!);
+  vi.mocked(ipc.getSessionMessages).mockResolvedValue([{ id: 1, role: 'user', content: 'Continue' }]);
+  vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });
+  vi.mocked(ipc.listenRunEvents).mockImplementation(async (fn) => { stream = fn; return () => {}; });
+  vi.mocked(ipc.subscribeRunEvents).mockResolvedValue(undefined);
+  vi.mocked(sendTurn).mockResolvedValue({ runId: 'reply', status: 'running', inputText: 'Continue', images: [] });
+  vi.mocked(ipc.getRun).mockResolvedValue({
+    status: 'running', usage: { input_tokens: 12432, output_tokens: 5, cache_read_tokens: 2010 },
+  });
+  vi.mocked(ipc.getSessionMetrics).mockResolvedValue({
+    bridgeAvailable: true, source: 'stored', tokenScope: 'session', capturedAt: null, gatewayNow: null,
+    model: null, provider: null, context: null,
+    cache: { warmUntil: null, tier: null, confidence: null, reason: null },
+    tokens: { input: 90000, prompt: null, output: 8000, cacheRead: 50000, cacheWrite: null,
+      reasoning: null, total: null, apiCalls: null },
+  });
+});
+
+afterEach(async () => {
+  await unmount(app);
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+it('follows the selected chat through live usage, a background completion and a return', async () => {
+  await startTurn();
+  expect(tokens()).toBe('12.4k in · 5 out');
+  const trigger = query('[data-segment="turn-tokens"]');
+  trigger.focus();
+  flushSync();
+  const tip = document.getElementById(trigger.getAttribute('aria-describedby')!)!;
+  expect(tip.getAttribute('role')).toBe('tooltip');
+  expect(tip.hidden).toBe(false);
+  expect(tip.textContent).toContain('Input: 12,432');
+  expect(tip.textContent).toContain('Cache read: 2,010');
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  flushSync();
+  expect(tip.hidden).toBe(true);
+
+  await select('Second');
+  expect(tokens()).toBe('— in · — out');
+  expect(tip.textContent).not.toMatch(/12,432|90,000|50,000/);
+  const json = { event: 'run.completed', output: 'Done', seq: 1,
+    usage: { input_tokens: 12432, output_tokens: 830 } };
+  stream({ kind: 'frame', agentId: 'local-root', runId: 'reply', error: null,
+    frame: { id: '1', event: null, data: JSON.stringify(json), json } });
+  await settle();
+  expect(tokens()).toBe('— in · — out');
+  await select('First');
+  expect(tokens()).toBe('12.4k in · 830 out');
+  expect(query('[role="tooltip"]').textContent).toContain('Last reported turn');
+});
+
+it('keeps turn usage out of the header even with the bar disabled', async () => {
+  const preview = await vi.importActual<typeof ipc>('./lib/ipc');
+  const data = await preview.getAppBootstrap();
+  data.config.ui.statusBarVisible = false;
+  vi.mocked(ipc.getAppBootstrap).mockResolvedValue(data);
+  await startTurn();
+  expect(ipc.getRun).toHaveBeenCalled();
+  expect(query('footer[aria-label="Status bar"]')).toBeNull();
+  expect(document.body.textContent).not.toContain('12.4k in');
+});

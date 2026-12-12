@@ -3213,7 +3213,6 @@
               } satisfies RunApprovalRequest)
             : null}
           historyVersion={historyVersions[selKey] ?? 0}
-          lastUsage={lastUsageBySession[selKey] ?? null}
           modelNotices={modelNoticesBySession[selKey] ?? []}
           onNoticeAnchored={(runId, turnId) => handleNoticeAnchored(selKey, runId, turnId)}
           {activityDetail}
@@ -3370,6 +3369,7 @@
       {density}
       sessionActive={barSession !== null}
       metrics={barKey ? (metricsBySession[barKey] ?? null) : null}
+      runUsage={barKey ? (activeRuns[barKey]?.usage ?? null) : null}
       lastUsage={barKey ? (lastUsageBySession[barKey] ?? null) : null}
       sessionModel={barSession?.model ?? null}
       liveRate={selectedLiveRate}

@@ -458,7 +458,6 @@ describe('the composer', () => {
       hostName: 'Local Host',
       activeRun: null,
       historyVersion: 0,
-      lastUsage: null,
       skills: [],
       loadingSkills: false,
       modelOptions: null,
