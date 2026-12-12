@@ -165,6 +165,7 @@ export function continueListInTextarea(el: HTMLTextAreaElement): boolean {
   const result = continueList(el.value, el.selectionStart, el.selectionEnd);
   if (!result) return false;
   const edit = minimalEdit(el.value, result.text);
+  const scrollTop = el.scrollTop;
 
   el.focus();
   el.setSelectionRange(edit.start, edit.end);
@@ -178,5 +179,8 @@ export function continueListInTextarea(el: HTMLTextAreaElement): boolean {
     el.dispatchEvent(new Event('input', { bubbles: true }));
   }
   el.setSelectionRange(result.caret, result.caret);
+  // Replacing a run of numbers can temporarily shrink the draft and clamp its scroll
+  // position. Restore the viewport before the composer reveals the final caret.
+  if (el.scrollTop !== scrollTop) el.scrollTop = scrollTop;
   return true;
 }
