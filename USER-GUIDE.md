@@ -524,12 +524,13 @@ Hermes can hold several accounts for one provider and moves to the next one when
 
 ## Workspace rail
 
-The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has six tabs:
+The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has seven tabs:
 
 | Tab | What it is |
 |---|---|
 | **Artifacts** | A reader for the files a session produces or mentions |
 | **Files** | The file tree of your session's folder |
+| **Agents** | Sub-agents delegated from this chat, with live activity, transcripts, steer and stop |
 | **Terminal** | A shell on your computer |
 | **Browser** | A web browser inside Iris with its own sign-ins |
 | **Sandbox** | A browser or desktop you run yourself, shown beside the chat |
@@ -544,7 +545,16 @@ The workspace rail is a panel on the right of the chat for the things you work o
 - **Narrow windows:** below 768 pixels the rail covers the chat instead of sitting beside it, and it cannot be resized. Close it to get back to the chat.
 - **Remembered:** whether the rail is open, its width and its tab are restored at the next launch.
 - **Closed means off:** while the rail is closed, nothing in it is loaded or running. Closing it ends its shells, unloads the sandbox and stops the Browser tab's engine.
-- **Session-based tabs** (Artifacts, Files, Changes, and the Terminal's start folder) follow the chat session you have open. With Scheduled jobs (Crons) on screen, they behave as if no session is open.
+- **Session-based tabs** (Artifacts, Files, Agents, Changes, and the Terminal's start folder) follow the chat session you have open. With Scheduled jobs (Crons) on screen, they behave as if no session is open.
+
+### Sub-agents and @model routing
+
+When an agent delegates work to sub-agents over a native session connection, Iris keeps the main chat clean while letting you inspect, steer, and compare every worker:
+
+- **Inline activity group:** delegated workers appear in a compact collapsible bar inside the chat showing active/completed counts, model badges, elapsed time, and tool counts. Click **Inspect** (or any worker row) to open it in the right rail.
+- **Agents tab in the rail:** lists every worker for the open session (live and completed, including after restarts when the `iris-gateway-bridge` plugin is installed). Click a worker to view its **Activity**, **Transcript**, or **Live log**, send a **Steer** message while it runs, or **Stop** it (`Esc` returns to the roster).
+- **Compare two workers:** when a session has two or more workers, click **Compare** from the inline group or the Agents tab to read their final answers or full transcripts side by side with model, duration, tool count, and token badges (`Esc` closes).
+- **Per-worker `@model` routing:** enable **Iris `@model` routing (`iris_models`)** in **Settings → Agents** (or from the one-click prompt when you pick a model in the composer). Type `@` in the composer to pick any configured model and insert an `@model:<provider>/<model>` chip so the agent delegates that worker to that exact model, failing closed if a model is unknown or unauthenticated.
 
 ### Artifacts
 

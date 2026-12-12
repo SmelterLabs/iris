@@ -12,6 +12,7 @@
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
+  import SubagentCompareModal from './lib/components/SubagentCompareModal.svelte';
   import type { RailAttachment } from './lib/rightRailTabs';
   import { scratchpadProject } from './lib/changes';
   import { resolveDeepLinkTarget } from './lib/deepLink';
@@ -539,6 +540,7 @@
 
   let subagentsBySession = $state<Record<string, SessionSubagentRoster>>({});
   let selectedSubagentId = $state<string | null>(null);
+  let compareSubagents = $state<{ leftId?: string; rightId?: string } | null>(null);
   let lastSubagentSessionKey: string | null = null;
 
   let unlistenRunEvents: UnlistenFn | null = null;
@@ -2470,11 +2472,16 @@
     setRightRailOpen(true, 'agents');
   }
 
+  function openCompareSubagents(leftId?: string, rightId?: string) {
+    compareSubagents = { leftId, rightId };
+  }
+
   $effect(() => {
     const key = railSession ? subagentSessionKey(railSession.agentId, railSession.id) : null;
     if (key !== lastSubagentSessionKey) {
       lastSubagentSessionKey = key;
       selectedSubagentId = null;
+      compareSubagents = null;
     }
   });
 
@@ -3622,6 +3629,7 @@
             subagentSessionKey(selectedSession.agentId, selectedSession.id)
           ] ?? null}
           onInspectSubagent={openSubagentInRail}
+          onCompareSubagents={openCompareSubagents}
         />
         </ChatArea>
       {:else}
@@ -3664,6 +3672,7 @@
         onRefreshSubagents: railSession
           ? () => void refreshSessionSubagents(railSession.agentId, railSession.id)
           : undefined,
+        onCompareSubagents: openCompareSubagents,
       }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}
@@ -3791,6 +3800,18 @@
     onAdded={revealProjectGroup}
     onJump={revealProjectGroup}
     duplicateHint={duplicateProjectHint}
+  />
+{/if}
+
+{#if compareSubagents && railSession && railSubagentRoster && railSubagentRoster.items.length >= 2}
+  <SubagentCompareModal
+    agentId={railSession.agentId}
+    sessionId={railSession.id}
+    workers={railSubagentRoster.items}
+    initialLeftId={compareSubagents.leftId ?? null}
+    initialRightId={compareSubagents.rightId ?? null}
+    nativeSupported={railSubagentRoster.supported}
+    onClose={() => (compareSubagents = null)}
   />
 {/if}
 

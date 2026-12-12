@@ -586,13 +586,25 @@
           {items.length > 0 ? summary.headline : 'This chat'}
         </div>
       </div>
-      <button
-        type="button"
-        class="iris-control iris-focus-ring shrink-0 px-2 py-0.5 text-scaled-[10.5px]"
-        onclick={() => context.onRefreshSubagents?.()}
-      >
-        Refresh
-      </button>
+      <div class="flex shrink-0 items-center gap-1.5">
+        {#if items.length >= 2 && context.onCompareSubagents}
+          <button
+            type="button"
+            class="iris-control iris-focus-ring shrink-0 px-2 py-0.5 text-scaled-[10.5px]"
+            data-rail-compare-subagents
+            onclick={() => context.onCompareSubagents?.(items[0]?.subagentId, items[1]?.subagentId)}
+          >
+            Compare
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="iris-control iris-focus-ring shrink-0 px-2 py-0.5 text-scaled-[10.5px]"
+          onclick={() => context.onRefreshSubagents?.()}
+        >
+          Refresh
+        </button>
+      </div>
     </div>
 
     <!-- Roster List Body -->
