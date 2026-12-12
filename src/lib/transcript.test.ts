@@ -842,6 +842,7 @@ describe('turns the gateway or another client started', () => {
     { id: 3, role: 'user', content: NOTICE, display_kind: 'async_delegation_complete', timestamp: 999 },
     { id: 4, role: 'assistant', content: 'The audit found 3 things.', timestamp: 1003 },
   ];
+  const TITLE = 'Subagent Task Completed: audit the docs';
 
   function foreignRun(overrides: Partial<Parameters<typeof createInitialRunState>[0]> = {}): ActiveRunState {
     return {
@@ -879,6 +880,23 @@ describe('turns the gateway or another client started', () => {
     expect(line(live)).toMatchObject({ kind: 'status', tone: 'info' });
     expect(line(live)).toMatchObject({ text: (line(stored) as { text: string }).text });
     expect(live.blocks.filter((b) => b.kind === 'reply')).toHaveLength(1);
+    // Without the gateway's own wording the line is the label and the start of the text.
+    expect(line(stored)).toMatchObject({ text: `Delegated task finished: ${NOTICE}`, detail: null });
+
+    // With it, that wording is the line, live and stored alike, and the text is the detail.
+    const titled = buildLiveTurn({ ...run, noticeTitle: TITLE });
+    const storedTitled = buildHistoryTurns(
+      wokenStored.map((m) => (m.id === 3 ? { ...m, display_metadata: { display_text: TITLE } } : m)),
+    )[1];
+    expect(line(titled)).toMatchObject({ kind: 'status', tone: 'info', text: TITLE, detail: NOTICE });
+    expect(line(storedTitled)).toMatchObject({ text: TITLE, detail: NOTICE });
+    expect(storedTitled.noticeKind).toBe('async_delegation_complete');
+    // A blank or malformed wording falls back to the label.
+    const blank = buildHistoryTurns(
+      wokenStored.map((m) => (m.id === 3 ? { ...m, display_metadata: { display_text: 42 } } : m)),
+    )[1];
+    expect(line(blank)).toMatchObject({ text: `Delegated task finished: ${NOTICE}` });
+
     // Any other turn the gateway starts for itself is a gray line too, never a message bubble.
     const notice: PersistedMessage[] = [
       { id: 9, role: 'user', content: '[SYSTEM: a watched process printed a line]', display_kind: 'internal_notification', timestamp: 999 },

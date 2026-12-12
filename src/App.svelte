@@ -1678,6 +1678,7 @@
         userText: '',
         origin: turn.origin,
         noticeKind: turn.displayKind,
+        noticeTitle: turn.displayText,
         noticeText: turn.text ?? turn.displayText,
         joined: turn.inProgress,
       }),

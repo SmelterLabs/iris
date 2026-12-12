@@ -41,6 +41,7 @@ export function createInitialRunState(params: {
   /** Set for a turn that was not sent from this window (see `ActiveRunState.origin`). */
   origin?: ActiveRunState['origin'];
   noticeKind?: string | null;
+  noticeTitle?: string | null;
   noticeText?: string | null;
   joined?: boolean;
 }): ActiveRunState {
@@ -64,6 +65,7 @@ export function createInitialRunState(params: {
     pendingQuestion: null,
     origin: params.origin ?? 'user',
     noticeKind: params.noticeKind ?? null,
+    noticeTitle: params.noticeTitle ?? null,
     noticeText: params.noticeText ?? null,
     joined: params.joined ?? false,
     steers: [],

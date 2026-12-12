@@ -764,7 +764,8 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
       if (kind && statusLabel) {
         // A notice from the gateway, not something the user typed: a gray line.
         open.turn.noticeKind = kind;
-        openActivity(open).items.push(noticeItem(`${key}/s`, statusLabel, text));
+        const title = msg.display_metadata?.display_text;
+        openActivity(open).items.push(noticeItem(`${key}/s`, statusLabel, text, typeof title === 'string' ? title : null));
         return;
       }
       open.turn.blocks.push({
@@ -911,8 +912,17 @@ function orderLikeStored(parts: RunPart[]): RunPart[] {
   return ordered;
 }
 
-/** The gray line of a gateway notice that starts a turn. */
-function noticeItem(id: string, label: string, text: string): ActivityItem {
+/**
+ * The gray line of a gateway notice that starts a turn. The gateway's own wording for a reader
+ * (`title`, for example "Subagent Task Completed: …") is the line when there is one, and what
+ * the model was given is the detail behind it. Without one the line is the label and the
+ * start of that text.
+ */
+function noticeItem(id: string, label: string, text: string, title: string | null = null): ActivityItem {
+  const worded = title ? clip(oneLine(title), SUMMARY_LIMIT) : '';
+  if (worded) {
+    return { kind: 'status', id, text: worded, detail: text.trim() ? text : null, tone: 'info' };
+  }
   const summary = clip(oneLine(text), SUMMARY_LIMIT);
   return {
     kind: 'status',
@@ -1007,7 +1017,7 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
   } else if (noticeKind) {
     turn.noticeKind = noticeKind;
     openActivity(open).items.push(
-      noticeItem(`${turn.id}/notice`, STATUS_DISPLAY_KINDS[noticeKind], run.noticeText ?? ''),
+      noticeItem(`${turn.id}/notice`, STATUS_DISPLAY_KINDS[noticeKind], run.noticeText ?? '', run.noticeTitle ?? null),
     );
   }
   // Any other turn started elsewhere has its message in the stored transcript only;

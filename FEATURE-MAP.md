@@ -222,7 +222,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Live streaming** — reply text, reasoning, tool calls and sub-agents stream in as the agent works.
 - **Background runs** — turns keep streaming while another session is open.
-- **Replies the gateway starts by itself** — on a local gateway, a finished background sub-agent or process starts the next reply without a message; it opens with a gray notice line and streams live. [Details](docs/conversation.md#turns-started-elsewhere)
+- **Replies the gateway starts by itself** — on a local gateway, a finished background sub-agent or process starts the next reply without a message; it opens with a gray line saying what finished and streams live. [Details](docs/conversation.md#turns-started-elsewhere)
 - **Live status line** — one line says what the agent is doing and how long the turn has run.
 
 ## Read the transcript

@@ -661,6 +661,8 @@ export interface PersistedMessage {
   reasoning?: string | null;
   reasoning_content?: string | null;
   display_kind?: string | null;
+  /** Display-only details of a row; `display_text` is the gateway's own wording of a notice. */
+  display_metadata?: { display_text?: unknown } | null;
 }
 
 export interface RunUsage {
@@ -861,8 +863,12 @@ export interface ActiveRunState {
    * the gateway, when a sub-agent or background process finished. `external`: another client.
    */
   origin?: 'user' | 'automation' | 'external';
-  /** For an `automation` turn: the stored kind and text of the notice that started it. */
+  /**
+   * For an `automation` turn: the stored kind of the notice that started it, the gateway's own
+   * wording of it for a reader (`noticeTitle`) and the text the model was given (`noticeText`).
+   */
   noticeKind?: string | null;
+  noticeTitle?: string | null;
   noticeText?: string | null;
   /**
    * The turn was already under way when Iris began to follow it. What it did before is in
