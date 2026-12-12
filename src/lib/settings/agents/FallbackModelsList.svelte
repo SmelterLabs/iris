@@ -224,8 +224,7 @@
           <p class="w-full pl-[6.5rem] text-[11px]" data-fallback-warning>
             <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">Not offered</span>
             <span class="iris-muted">
-              {hostName ? `${hostName} does not offer this model.` : 'No connected host offers this model.'}
-              It is kept and skipped.
+              {hostName ? `${hostName} keeps this model but does not list it in the picker.` : 'No connected host offers this model. It is kept and skipped.'}
             </span>
           </p>
         {:else if state === 'duplicate'}

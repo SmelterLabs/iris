@@ -3,12 +3,10 @@
   import ModelLabel from '../../components/ModelLabel.svelte';
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
-    applicableChain,
-    chainsEqual,
+    describeChain,
     MAX_FALLBACK_MODELS,
     findAgentOverride,
     gatewayChainFor,
-    resolveAgentModels,
     resolveDefaultModel,
     setAgentDefaultModel,
     setAgentFallbackModels,
@@ -20,7 +18,7 @@
     FavoriteModel,
     ModelOptionsResponse,
   } from '../../types';
-  import type { HostChainView } from './hostChain';
+  import { chainSource, chainNames, type HostChainView } from './hostChain';
   import FallbackModelsList from './FallbackModelsList.svelte';
 
   /**
@@ -41,12 +39,12 @@
     onRefresh: () => void;
     onToggleFavorite: (fav: FavoriteModel) => void;
     onSettingsChange: (next: AgentSettings) => void;
-    /** What the agent's gateway uses as its fallback chain now; null while not known. */
-    hostChain?: HostChainView | null;
-    /** Store this agent's chain on its gateway. */
-    onApplyToHost?: () => void;
-    /** Take the chain the gateway uses as this agent's own list, without writing to the gateway. */
-    onAdoptHostChain?: () => void;
+    busy: boolean;
+    checking: boolean;
+    hostChain: HostChainView;
+    onFallbackChange: (chain: FavoriteModel[] | null) => void;
+    onRetry: () => void;
+    onAdoptHostChain: () => void;
     /** Further rows for this agent, rendered below the model settings. */
     extra?: Snippet;
   }
@@ -62,22 +60,24 @@
     onRefresh,
     onToggleFavorite,
     onSettingsChange,
-    hostChain = null,
-    onApplyToHost,
+    busy,
+    checking,
+    hostChain,
+    onFallbackChange,
+    onRetry,
     onAdoptHostChain,
     extra,
   }: Props = $props();
 
   const override = $derived(findAgentOverride(settings, agent));
-  const resolved = $derived(resolveAgentModels(settings, agent, options));
+  const resolved = $derived(resolveDefaultModel(settings, agent, options));
   // What the agent would use without a default of its own.
   const inherited = $derived(
     resolveDefaultModel(setAgentDefaultModel(settings, agent, null), agent, options),
   );
   const ownDefault = $derived(override?.defaultModel ?? null);
-  const ownChain = $derived(override?.fallbackModels ?? null);
   const ownDefaultMissing = $derived(
-    resolved.default.candidates.some((c) => c.source === 'agent' && c.availability === 'missing'),
+    resolved.candidates.some((c) => c.source === 'agent' && c.availability === 'missing'),
   );
   const globalDefaultMissing = $derived(
     !ownDefault && inherited.candidates.some((c) => c.availability === 'missing'),
@@ -94,17 +94,22 @@
     return { model: null, label: 'Host default' };
   });
 
-  // The chain this agent's gateway should hold, and whether it does. A gateway that holds
-  // exactly the saved list is in step even when its model list does not name every entry:
-  // that is the state after "Keep the host's list", and nothing is to be written then.
-  // A host list longer than the cap is kept up to the cap, which counts as in step too.
-  const wantedOnHost = $derived(gatewayChainFor(settings, agent, options));
-  const hostDiffers = $derived(
-    hostChain?.status === 'ready' &&
-      wantedOnHost !== null &&
-      !chainsEqual(hostChain.chain, wantedOnHost) &&
-      !chainsEqual(hostChain.chain.slice(0, MAX_FALLBACK_MODELS), applicableChain(settings, agent)),
+  const source = $derived(chainSource(settings, agent, options, hostChain));
+  const chain = $derived(hostChain.chain);
+  const startModel = $derived(resolved.model ?? resolved.hostDefault);
+  const entries = $derived(describeChain(chain, startModel, options));
+  const tooLong = $derived(chain.length > MAX_FALLBACK_MODELS);
+  const editable = $derived(hostChain.writable && options && !loading && !tooLong);
+  const globalTarget = $derived(
+    gatewayChainFor(setAgentFallbackModels(settings, agent, null), agent, options, chain) ?? [],
   );
+  const retryTarget = $derived(gatewayChainFor(settings, agent, options, chain) ?? []);
+  let editingHost = $state(false);
+
+  function change(chain: FavoriteModel[] | null) {
+    editingHost = false;
+    onFallbackChange(chain);
+  }
 
   const profileLabel = $derived(agent.profile ? `/p/${agent.profile}` : 'root');
   const sourceNote = $derived(`Models offered by ${agent.name} on ${hostName}`);
@@ -116,11 +121,12 @@
 
   /** What new sessions start on, in words, for the note under a skipped choice. */
   const startsOn = $derived(
-    resolved.default.model ? nameOf(resolved.default.model) : "the host's own default",
+    resolved.model ? nameOf(resolved.model) : "the host's own default",
   );
 </script>
 
 <section
+  inert={busy}
   class="iris-card px-4 py-3.5"
   aria-label="{agent.name} on {hostName}"
   data-agent-card="{agent.hostId}/{agent.id}"
@@ -133,7 +139,7 @@
       <span class="text-[11px] iris-dim" role="status">Loading models…</span>
     {:else if loadError}
       <span class="text-[11px] iris-dim" role="status" title={loadError} data-agent-unavailable>
-        Model list unavailable · saved values shown
+        Model list unavailable
       </span>
       <button type="button" class="iris-control px-2 py-0.5 text-[11px]" onclick={onRefresh}>
         Try again
@@ -217,172 +223,169 @@
     {/if}
   </div>
 
-  <!-- Fallback models -->
-  <div class="iris-hairline-t mt-3 pt-3" data-agent-fallback={ownChain ? 'own' : 'inherited'}>
+  <!-- Only the profile response supplies rows, including the starting point of an edit. -->
+  <div
+    class="iris-hairline-t mt-3 pt-3"
+    data-agent-fallback={source === 'agent' ? 'own' : source === 'global' ? 'inherited' : source ?? 'unknown'}
+    data-agent-host-chain={hostChain.status}
+  >
     <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5">
       <div class="min-w-[10rem] flex-1">
         <div class="text-xs font-medium iris-text">Fallback models</div>
         <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
-          {#if !ownChain}
+          {#if checking}
+            <span role="status">Checking fallbacks on {hostName}…</span>
+          {:else if hostChain.pushing}
+            <span role="status">Updating {hostName}… Last confirmed list below.</span>
+          {:else if hostChain.status === 'loading'}
+            <span role="status">Checking fallbacks on {hostName}…</span>
+          {:else if hostChain.status === 'absent'}
+            {hostName} keeps its own fallback configuration. Install the Iris gateway bridge to see it here.
+          {:else if hostChain.status === 'unavailable'}
+            <span role="status">Could not verify fallbacks on {hostName}.</span>
+          {:else if hostChain.pushError}
+            Current list on {hostName}. The update is unconfirmed.
+          {:else if source === 'host'}
+            <span data-agent-host-differs>Configured directly on {hostName}. This list differs from Iris settings.</span>
+          {:else if source === 'global'}
             Inherited from All agents.
-          {:else if ownChain.length === 0}
-            No fallback for this agent. The global chain is not used.
           {:else}
-            Set for this agent. It replaces the global chain.
+            Set for this agent. It replaces the global list.
           {/if}
         </p>
       </div>
-      <div class="flex shrink-0 items-center gap-1.5">
-        {#if ownChain}
-          <button
-            type="button"
-            class="iris-control px-2 py-1 text-[11px]"
-            aria-label="Use the global fallback models for {agent.name}"
-            data-agent-clear-fallback
-            onclick={() => onSettingsChange(setAgentFallbackModels(settings, agent, null))}
-          >
-            Use global
+      <div class="flex flex-wrap items-center gap-1.5">
+        {#if hostChain.status === 'unavailable' && !loadError}
+          <button type="button" class="iris-control px-2 py-1 text-[11px]" onclick={onRefresh}>
+            Try again
           </button>
-        {:else}
-          <button
-            type="button"
-            class="iris-control px-2 py-1 text-[11px]"
-            aria-label="Set fallback models for {agent.name}"
-            data-agent-own-fallback
-            onclick={() =>
-              onSettingsChange(
-                setAgentFallbackModels(settings, agent, [...settings.global.fallbackModels]),
-              )}
-          >
-            Set for this agent
-          </button>
-          {#if settings.global.fallbackModels.length > 0}
+        {:else if editable && !hostChain.pushing}
+          {#if source === 'global'}
             <button
               type="button"
               class="iris-control px-2 py-1 text-[11px]"
-              aria-label="No fallback for {agent.name}"
-              data-agent-no-fallback
-              onclick={() => onSettingsChange(setAgentFallbackModels(settings, agent, []))}
+              aria-label="Set fallback models for {agent.name}"
+              data-agent-own-fallback
+              onclick={onAdoptHostChain}
             >
-              No fallback
+              Set for this agent
             </button>
+            {#if chain.length}
+              <button
+                type="button"
+                class="iris-control px-2 py-1 text-[11px]"
+                aria-label="Clear fallbacks for {agent.name}"
+                data-agent-no-fallback
+                onclick={() => change([])}
+              >
+                Clear fallbacks
+              </button>
+            {/if}
+          {:else}
+            {#if source === 'host'}
+              <button type="button" class="iris-control px-2 py-1 text-[11px]"
+                onclick={() => (editingHost = !editingHost)}>
+                {editingHost ? 'Cancel edit' : 'Edit this list'}
+              </button>
+              <button
+                type="button"
+                class="iris-control px-2 py-1 text-[11px]"
+                title="Save this as the agent’s list in Iris without changing {hostName}"
+                data-agent-adopt-chain
+                onclick={onAdoptHostChain}
+              >
+                Keep host list
+              </button>
+            {/if}
+            {#if !hostChain.pushError || override?.fallbackModels}
+              <button
+                type="button"
+                class="iris-control px-2 py-1 text-[11px]"
+                title={globalTarget.length ? chainNames(globalTarget) : 'The global list has no models available here.'}
+                data-agent-clear-fallback
+                onclick={() => change(null)}
+              >
+                {#if globalTarget.length}
+                  Use global ({globalTarget.length} {globalTarget.length === 1 ? 'model' : 'models'})
+                {:else}
+                  {chain.length ? 'Use global and clear fallbacks' : 'Use global (empty)'}
+                {/if}
+              </button>
+            {/if}
           {/if}
         {/if}
       </div>
     </div>
 
-    <div class="mt-2">
-      {#if ownChain}
-        <FallbackModelsList
-          chain={ownChain}
-          entries={resolved.fallback.entries}
-          startModel={resolved.default.model ?? resolved.default.hostDefault}
-          {options}
-          {loading}
-          {loadError}
-          {favorites}
-          {idPrefix}
-          subject={agent.name}
-          {sourceNote}
-          {hostName}
-          {onRefresh}
-          {onToggleFavorite}
-          onChange={(chain) => onSettingsChange(setAgentFallbackModels(settings, agent, chain))}
-        />
-      {:else if resolved.fallback.entries.length === 0}
-        <p class="text-[11px] iris-dim" data-agent-inherited-chain>No fallback · inherited</p>
-      {:else}
-        <ol class="space-y-1" data-agent-inherited-chain aria-label="Inherited fallback models">
-          {#each resolved.fallback.entries as entry, i (entry.model.provider + '\u0000' + entry.model.model)}
-            <li class="flex flex-wrap items-center gap-1.5 text-xs iris-muted" data-fallback-state={entry.state}>
-              <span class="w-4 shrink-0 text-right font-mono text-[10px] iris-dim">{i + 1}</span>
-              <ModelLabel
-                model={entry.model.model}
-                provider={entry.model.provider}
-                class={entry.state === 'missing' || entry.state === 'duplicate' ? 'line-through iris-dim' : ''}
-              />
-              <span class="text-[11px] iris-dim">· inherited</span>
-              {#if entry.state === 'missing'}
-                <span
-                  class="iris-tint-warn rounded px-1.5 py-0.5 text-[10px] font-medium"
-                  data-agent-warning="fallback"
-                  title="{hostName} does not offer this model, so this agent skips it"
-                >
-                  not offered on {hostName} · skipped
-                </span>
-              {:else if entry.state === 'duplicate'}
-                <span
-                  class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim"
-                  title="The same model as this agent's default, so it is never tried"
-                >
-                  same as default · skipped
-                </span>
-              {/if}
-            </li>
-          {/each}
-        </ol>
-      {/if}
-    </div>
-  </div>
-
-  <!-- Where the chain is actually walked: the agent's gateway -->
-  {#if hostChain}
-    <div class="mt-2 text-[11px] leading-relaxed iris-dim" data-agent-host-chain={hostChain.status}>
-      {#if hostChain.pushing}
-        <span role="status">Applying to {hostName}…</span>
-      {:else if hostChain.pushError}
-        <span role="status" data-agent-host-chain-error>
-          Could not apply the list to {hostName}: {hostChain.pushError}
-        </span>
-        <button type="button" class="iris-control ml-1 px-2 py-0.5 text-[11px]" onclick={onApplyToHost}>
-          Try again
-        </button>
-      {:else if hostChain.queued}
-        <span role="status">Will be applied when {hostName} can be reached.</span>
-      {:else if hostChain.status === 'absent'}
-        {hostName} keeps its own fallback configuration. Iris can set it once the Iris gateway
-        bridge plugin is installed on that host.
-      {:else if hostChain.status === 'ready' && !hostChain.writable}
-        {hostName} keeps its own fallback configuration; its Hermes version cannot store a list
-        sent by Iris.
-      {:else if hostDiffers}
-        <span class="flex flex-wrap items-center gap-x-1.5 gap-y-1" data-agent-host-differs>
-          {#if hostChain.chain.length === 0}
-            <span>{hostName} has no fallback set at the moment.</span>
-          {:else}
-            <span>{hostName} currently uses:</span>
-            {#each hostChain.chain as model, i (model.provider + '\u0000' + model.model)}
-              <span class="inline-flex items-center gap-1 iris-muted">
-                <ModelLabel model={model.model} provider={model.provider} size="dense" />{#if i < hostChain.chain.length - 1}<span aria-hidden="true">→</span>{/if}
-              </span>
+    {#if hostChain.status === 'ready'}
+      <div class="mt-2">
+        {#if editable && !hostChain.pushing && (source === 'agent' || (source === 'host' && editingHost))}
+          <FallbackModelsList
+            {chain}
+            {entries}
+            {startModel}
+            {options}
+            {loading}
+            {loadError}
+            {favorites}
+            {idPrefix}
+            subject={agent.name}
+            {sourceNote}
+            {hostName}
+            {onRefresh}
+            {onToggleFavorite}
+            onChange={change}
+          />
+        {:else if !chain.length}
+          <p class="text-[11px] iris-dim">No fallback{source === 'global' ? ' · inherited' : ''}</p>
+        {:else}
+          <ol class="space-y-1" data-agent-inherited-chain={source === 'global' ? '' : undefined}
+            aria-label="Fallback models for {agent.name}">
+            {#each entries as entry, i (entry.model.provider + '\u0000' + entry.model.model)}
+              <li class="flex flex-wrap items-center gap-1.5 text-xs iris-muted" data-fallback-state={entry.state}>
+                <span class="w-4 shrink-0 text-right font-mono text-[10px] iris-dim">{i + 1}</span>
+                <ModelLabel model={entry.model.model} provider={entry.model.provider} />
+                {#if source === 'global'}
+                  <span class="text-[11px] iris-dim">· inherited</span>
+                {/if}
+                {#if entry.state === 'missing'}
+                  <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[10px] font-medium" data-agent-warning="fallback">
+                    Not listed by {hostName}
+                  </span>
+                {:else if entry.state === 'duplicate'}
+                  <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim">same as default · skipped</span>
+                {/if}
+              </li>
             {/each}
+          </ol>
+        {/if}
+      </div>
+      {#if !hostChain.pushing}
+        <p class="mt-2 text-[11px] leading-relaxed iris-dim" data-agent-host-in-sync={source !== 'host' ? '' : undefined}>
+          In use on {hostName}.
+          {#if !hostChain.writable}
+            Read-only. This host cannot save changes from Iris.
+          {:else if tooLong}
+            Edit this list on the host. Iris can save up to {MAX_FALLBACK_MODELS} models.
+          {:else if source === 'global' && chain.length < settings.global.fallbackModels.length}
+            Only models offered here are included.
+          {:else if source === 'host' && editingHost}
+            Changes save immediately for this agent.
           {/if}
-          <button
-            type="button"
-            class="iris-control px-2 py-0.5 text-[11px]"
-            aria-label="Apply the fallback models shown here to {agent.name} on {hostName}"
-            data-agent-apply-chain
-            onclick={onApplyToHost}
-          >
-            Apply this list
-          </button>
-          {#if hostChain.chain.length > 0}
-            <button
-              type="button"
-              class="iris-control px-2 py-0.5 text-[11px]"
-              aria-label="Use the fallback models of {hostName} for {agent.name}"
-              data-agent-adopt-chain
-              onclick={onAdoptHostChain}
-            >
-              Keep the host's list
-            </button>
-          {/if}
-        </span>
-      {:else if hostChain.status === 'ready' && wantedOnHost !== null}
-        <span data-agent-host-in-sync>In use on {hostName}.</span>
+        </p>
       {/if}
-    </div>
-  {/if}
+    {/if}
+    {#if hostChain.pushError && !hostChain.pushing}
+      <div class="mt-2 text-[11px] iris-muted" role="status" data-agent-host-chain-error>
+        Saved in Iris. Could not update {hostName}. {hostChain.pushError}
+        {#if editable}
+          <button type="button" class="iris-control ml-1 max-w-full break-words px-2 py-0.5 text-[11px]" onclick={onRetry}>
+            {retryTarget.length ? `Retry with ${chainNames(retryTarget)}` : 'Retry clearing fallbacks'}
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
 
   {@render extra?.()}
 </section>

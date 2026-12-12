@@ -4,7 +4,8 @@
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
     agentsWithChangedChain,
-    MAX_FALLBACK_MODELS,
+    chainsEqual,
+    findAgentOverride,
     setAgentFallbackModels,
     describeGlobalChain,
     gatewayChainFor,
@@ -32,7 +33,8 @@
   } from '../../types';
   import AgentModelCard from '../agents/AgentModelCard.svelte';
   import FallbackModelsList from '../agents/FallbackModelsList.svelte';
-  import { UNKNOWN_HOST_CHAIN, type HostChainView } from '../agents/hostChain';
+  import { confirmDialog } from '../../confirmDialog.svelte';
+  import { chainNames, chainSource, hostResult, UNKNOWN_HOST_CHAIN, type HostChainView } from '../agents/hostChain';
 
   /**
    * Settings → Agents: the default model and the fallback chain for all agents, and the
@@ -69,125 +71,49 @@
     return models[agentId] ?? { options: null, loading: false, error: null };
   }
 
-  /** Ask one agent's gateway for its models. A list already shown stays up while it reloads. */
-  async function loadAgent(agentId: string) {
-    const seq = (requestSeq.get(agentId) ?? 0) + 1;
-    requestSeq.set(agentId, seq);
-    models = { ...models, [agentId]: { ...stateOf(agentId), loading: true } };
-    try {
-      const options = await getModelOptions(agentId);
-      if (requestSeq.get(agentId) !== seq) return;
-      models = { ...models, [agentId]: { options, loading: false, error: null } };
-      // The host answers, so its chain can be read and a waiting write can go out.
-      if (queued.has(agentId)) pushChain(agentId);
-      else void loadHostChain(agentId);
-    } catch (err) {
-      if (requestSeq.get(agentId) !== seq) return;
-      const reason = err instanceof Error ? err.message : String(err);
-      models = {
-        ...models,
-        [agentId]: { options: null, loading: false, error: `Models could not be loaded: ${reason}` },
-      };
-    }
-  }
-
-  // --- The chain stored on each agent's gateway ---------------------------------------
-  //
-  // Hermes walks the fallback chain itself, from the chain in the agent's profile. Iris
-  // writes an agent's chain there when an edit changes it, or when asked to with "Apply
-  // this list". Opening this page only reads, so a chain set up on a host by hand stays
-  // until the user decides otherwise.
-
   let hostChains = $state<Record<string, HostChainView>>({});
-  /** Agents whose chain is to be written once their host can be reached. */
-  const queued = new Set<string>();
-  const pushQueue = new Map<string, Promise<void>>();
+  let busy = $state(false);
+  let checking = $state<string[]>([]);
+  let confirming = $state(false);
+  let closed = false;
 
   function hostChainOf(agentId: string): HostChainView {
     return hostChains[agentId] ?? UNKNOWN_HOST_CHAIN;
   }
 
-  function setHostChain(agentId: string, patch: Partial<HostChainView>) {
-    hostChains = { ...hostChains, [agentId]: { ...hostChainOf(agentId), ...patch } };
-  }
-
-  /**
-   * Counts the reads and writes of each agent's chain. An answer is used only while it is
-   * the newest, so a read that started before a write cannot put the old chain back.
-   */
-  const chainSeq = new Map<string, number>();
-
-  function nextChainSeq(agentId: string): number {
-    const seq = (chainSeq.get(agentId) ?? 0) + 1;
-    chainSeq.set(agentId, seq);
-    return seq;
-  }
-
-  async function loadHostChain(agentId: string) {
-    const seq = nextChainSeq(agentId);
+  async function readChain(agentId: string): Promise<HostChainView> {
     try {
-      const answer = await getAgentFallbackChain(agentId);
-      if (chainSeq.get(agentId) !== seq || hostChainOf(agentId).pushing) return;
-      setHostChain(
-        agentId,
-        answer.bridgeAvailable
-          ? { status: 'ready', chain: answer.chain, writable: answer.writable }
-          : { status: 'absent', chain: [], writable: false },
-      );
+      return hostResult(await getAgentFallbackChain(agentId));
     } catch {
-      // Unreachable: nothing is shown, and the recovery check reads it again.
+      return { ...UNKNOWN_HOST_CHAIN, status: 'unavailable' };
     }
   }
 
-  async function writeChain(agentId: string) {
-    const agent = config.agents.find((a) => a.id === agentId);
-    if (!agent) {
-      queued.delete(agentId);
-      return;
-    }
-    // Always the settings as they are now, so the last edit wins when several follow closely.
-    const chain = gatewayChainFor(ui.agentSettings, agent, stateOf(agentId).options);
-    if (chain === null) {
-      // The host's models are unknown, so the list cannot be checked yet.
-      queued.add(agentId);
-      setHostChain(agentId, { queued: true, pushError: null });
-      return;
-    }
-    setHostChain(agentId, { pushing: true, pushError: null, queued: false });
-    // Any read still on its way was started before this write and would show the old chain.
-    nextChainSeq(agentId);
+  async function readModels(agentId: string): Promise<AgentModels> {
     try {
-      const answer = await setAgentFallbackChain(agentId, chain);
-      // A read started while the write was under way may predate it as well.
-      nextChainSeq(agentId);
-      queued.delete(agentId);
-      setHostChain(
-        agentId,
-        answer.bridgeAvailable
-          ? { status: 'ready', chain: answer.chain, writable: answer.writable, pushing: false }
-          : { status: 'absent', chain: [], writable: false, pushing: false },
-      );
+      return { options: await getModelOptions(agentId), loading: false, error: null };
     } catch (err) {
-      queued.add(agentId);
-      setHostChain(agentId, {
-        pushing: false,
-        pushError: err instanceof Error ? err.message : String(err),
-      });
+      const reason = err instanceof Error ? err.message : String(err);
+      return { options: null, loading: false, error: `Models could not be loaded: ${reason}` };
     }
   }
 
-  /** Write one agent's chain to its gateway; writes for the same agent run one after another. */
-  function pushChain(agentId: string) {
-    const status = hostChainOf(agentId);
-    if (status.status === 'absent' || (status.status === 'ready' && !status.writable)) {
-      queued.delete(agentId);
-      return;
-    }
-    const previous = pushQueue.get(agentId) ?? Promise.resolve();
-    pushQueue.set(
-      agentId,
-      previous.then(() => writeChain(agentId)),
-    );
+  // The picker and the profile are independent. Neither reads nor recovery ever issue a PUT.
+  async function loadAgent(agentId: string) {
+    if (busy) return;
+    const seq = (requestSeq.get(agentId) ?? 0) + 1;
+    requestSeq.set(agentId, seq);
+    models[agentId] = { ...stateOf(agentId), loading: true };
+    const pushError = hostChainOf(agentId).pushError;
+    hostChains[agentId] = { ...UNKNOWN_HOST_CHAIN, pushError };
+    await Promise.all([
+      readModels(agentId).then((result) => {
+        if (requestSeq.get(agentId) === seq) models[agentId] = result;
+      }),
+      readChain(agentId).then((result) => {
+        if (requestSeq.get(agentId) === seq) hostChains[agentId] = { ...result, pushError };
+      }),
+    ]);
   }
 
   // One request per agent when the page is shown, and again when the roster changes.
@@ -205,20 +131,15 @@
    */
   async function recoverUnavailable() {
     if (typeof document !== 'undefined' && document.hidden) return;
-    const failed = config.agents.filter((a) => stateOf(a.id).error && !stateOf(a.id).loading);
-    // A write that failed on a reachable host is tried again as well.
-    const waiting = config.agents.filter(
-      (a) => queued.has(a.id) && !failed.includes(a) && !hostChainOf(a.id).pushing,
+    const failed = config.agents.filter(({ id }) =>
+      !stateOf(id).loading && (stateOf(id).error || hostChainOf(id).status === 'unavailable'),
     );
-    if (failed.length === 0 && waiting.length === 0) return;
+    if (busy || !failed.length) return;
     try {
       const health = await getHostsHealth();
       const online = new Set(health.filter((h) => h.online).map((h) => h.hostId));
       for (const agent of failed) {
         if (online.has(agent.hostId)) void loadAgent(agent.id);
-      }
-      for (const agent of waiting) {
-        if (online.has(agent.hostId)) pushChain(agent.id);
       }
     } catch {
       // The next tick tries again.
@@ -227,7 +148,10 @@
 
   onMount(() => {
     const timer = setInterval(() => void recoverUnavailable(), RECOVERY_POLL_MS);
-    return () => clearInterval(timer);
+    return () => {
+      closed = true;
+      clearInterval(timer);
+    };
   });
 
   const everyHostAnswered = $derived(
@@ -281,26 +205,143 @@
     }
   }
 
-  /**
-   * "Keep the host's list": take the chain a host uses as that agent's own list. Only the
-   * settings are saved. Nothing is written to that agent's gateway, whose list is the one
-   * being kept: a write would send it back without the entries its model list does not
-   * name and cut to the cap, and so change the list the user asked to keep.
-   */
-  async function adoptHostChain(agent: AgentConfig) {
-    // A saved list holds at most the cap; a longer host list is kept up to it.
-    const kept = hostChainOf(agent.id).chain.slice(0, MAX_FALLBACK_MODELS);
-    if (kept.length === 0) return;
-    // An override changes the chain of this agent only, so no other gateway needs a write.
-    if (!(await apply({ agentSettings: setAgentFallbackModels(settings, agent, [...kept]) }))) return;
-    queued.delete(agent.id);
+  // Defaults never go through fallback reconciliation, even after a failed write.
+  async function save(next: AgentSettings) {
+    if (busy) return;
+    busy = true;
+    try {
+      await apply({ agentSettings: next });
+    } finally {
+      busy = false;
+    }
   }
 
-  /** Save the settings, then write the chain of every agent whose chain the edit changed. */
-  async function save(next: AgentSettings) {
-    const changed = agentsWithChangedChain(settings, next, config.agents);
-    if (!(await apply({ agentSettings: next }))) return;
-    for (const agent of changed) pushChain(agent.id);
+  interface Write {
+    agent: AgentConfig;
+    before: FavoriteModel[];
+    target: FavoriteModel[];
+  }
+
+  function inherits(agent: AgentConfig) {
+    const host = hostChainOf(agent.id);
+    const { loading, options } = stateOf(agent.id);
+    if (!host.writable || host.pushError || loading || !options) return false;
+    return chainSource(settings, agent, options, host) === 'global';
+  }
+
+  // Re-read before deciding what needs confirmation, including on a manual retry.
+  async function planWrite(agent: AgentConfig, next: AgentSettings, globalEdit: boolean): Promise<Write | null> {
+    const id = agent.id;
+    const shown = hostChainOf(id);
+    const [host, modelState] = await Promise.all([readChain(id), readModels(id)]);
+    models[id] = modelState;
+    hostChains[id] = { ...host, pushError: shown.pushError };
+    if (!host.writable || !modelState.options || !chainsEqual(host.chain, shown.chain) ||
+        (globalEdit && !inherits(agent))) {
+      if (!globalEdit) throw new Error(`Review the refreshed fallbacks for ${agent.name} and try again.`);
+      return null;
+    }
+    const target = gatewayChainFor(next, agent, modelState.options, host.chain);
+    if (!target || chainsEqual(host.chain, target)) return null;
+    return { agent, before: host.chain, target };
+  }
+
+  async function writeChain({ agent, before, target }: Write) {
+    const id = agent.id;
+    try {
+      // Confirmation and the local save can both take time. Never substitute a new
+      // target for the one reviewed, or overwrite a profile that changed meanwhile.
+      const current = await readChain(id);
+      if (!current.writable || !chainsEqual(current.chain, before)) {
+        throw new Error('The host list changed or could not be verified. Review it before retrying.');
+      }
+      const result = hostResult(await setAgentFallbackChain(id, target));
+      if (result.status !== 'ready' || !chainsEqual(result.chain, target)) {
+        throw new Error('The host did not confirm the requested list.');
+      }
+      hostChains[id] = result;
+    } catch (err) {
+      // A lost reply does not tell us whether the write reached Hermes.
+      const actual = await readChain(id);
+      hostChains[id] = {
+        ...actual,
+        pushError: actual.status === 'ready' && chainsEqual(actual.chain, target)
+          ? null : err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async function confirmClear(removals: string[]) {
+    confirming = true;
+    const confirmed = await confirmDialog({
+      title: 'Clear fallback models?',
+      message: removals.join(' '),
+      detail: 'An agent left without fallbacks cannot switch models if its current model fails.',
+      confirmLabel: 'Clear fallbacks',
+      destructive: true,
+    });
+    confirming = false;
+    return confirmed;
+  }
+
+  // Serialize settings edits. No local mutation, write or deferred work before consent.
+  async function changeFallbacks(
+    next: AgentSettings,
+    agent?: AgentConfig,
+    action: 'edit' | 'keep' | 'retry' = 'edit',
+  ) {
+    if (busy) return;
+    busy = true;
+    saveError = null;
+    const affected = agent ? [agent] : agentsWithChangedChain(settings, next, config.agents);
+    const candidates = agent ? [agent] : affected.filter(inherits);
+    try {
+      checking = candidates.map((a) => a.id);
+      const plans = action === 'keep'
+        ? []
+        : await Promise.all(candidates.map((a) => planWrite(a, next, !agent)));
+      checking = [];
+      if (closed) return;
+      const writes = plans.filter((w): w is Write => w !== null);
+      const removals: string[] = [];
+      if (!agent && settings.global.fallbackModels.length && !next.global.fallbackModels.length) {
+        removals.push(`Remove the global list of ${chainNames(settings.global.fallbackModels)}.`);
+      }
+      for (const write of writes) {
+        if (write.target.length === 0) {
+          removals.push(`${write.agent.name} on ${hostName(write.agent.hostId)} will lose ${chainNames(write.before)}.`);
+        }
+      }
+      if (agent && action !== 'retry') {
+        const saved = findAgentOverride(settings, agent)?.fallbackModels;
+        const replacement = gatewayChainFor(next, agent, stateOf(agent.id).options, hostChainOf(agent.id).chain);
+        if (saved?.length && !replacement?.length && !writes.some((w) => chainsEqual(w.before, saved))) {
+          removals.push(`Remove the saved list for ${agent.name} on ${hostName(agent.hostId)} (${chainNames(saved)}).`);
+        }
+      }
+      if (removals.length && !(await confirmClear(removals))) return;
+      if (closed) return;
+
+      for (const { agent: a } of writes) hostChains[a.id].pushing = true;
+      if (action !== 'retry' && !(await apply({ agentSettings: next }))) return;
+      for (const a of affected) {
+        if (hostChains[a.id]) hostChains[a.id].pushError = null;
+      }
+      await Promise.all(writes.map(writeChain));
+    } catch (err) {
+      saveError = err instanceof Error ? err.message : String(err);
+    } finally {
+      checking = [];
+      for (const a of candidates) hostChains[a.id].pushing = false;
+      busy = false;
+    }
+  }
+
+  async function removeOrphan(entry: AgentSettings['agents'][number]) {
+    if (entry.fallbackModels?.length && !(await confirmClear([
+      `Remove saved settings for ${entry.agentId} on ${hostName(entry.hostId)}, including ${chainNames(entry.fallbackModels)}.`,
+    ]))) return;
+    await save(removeAgentOverride(settings, entry));
   }
 
   function handleToggleFavorite(fav: FavoriteModel) {
@@ -310,17 +351,20 @@
 
 <p class="px-1 text-xs leading-relaxed iris-muted">
   The model a new session starts on, and the models tried in order when that model is
-  unavailable. Changes apply to the next session you start; sessions that already exist
-  keep their model. The fallback list is stored on each agent's host, which does the
-  switching, so it also applies to that agent's turns started outside Iris.
+  unavailable. Default changes affect new sessions only. Hermes uses the fallback list
+  on each agent's host for the next turn, including turns started outside Iris.
 </p>
 
 <!-- All agents -->
-<section class="iris-card px-4 py-3.5" aria-label="All agents" data-agents-global>
+<section inert={busy} class="iris-card px-4 py-3.5" aria-label="All agents" data-agents-global>
   <h2 class="text-[13px] font-medium iris-ink">All agents</h2>
   <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-    Used by every agent that does not set its own value below.
-    {#if anyLoading}
+    Defaults for agents without an override.
+    {#if checking.length}
+      <span role="status">Checking host lists…</span>
+    {:else if busy && !confirming}
+      <span role="status">Saving…</span>
+    {:else if anyLoading}
       <span role="status">Loading models…</span>
     {:else if unavailableCount > 0 && merged}
       <span role="status">
@@ -383,7 +427,7 @@
   <div class="iris-hairline-t mt-3 pt-3" data-global-fallback>
     <div class="text-xs font-medium iris-text">Fallback models</div>
     <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
-      Tried in this order when the current model is unavailable. Leave it empty for no fallback.
+      Updates only connected, writable agents that already use the global list.
     </p>
     <div class="mt-2">
       <FallbackModelsList
@@ -399,7 +443,7 @@
         sourceNote={globalSourceNote}
         onRefresh={config.agents.length > 0 ? reloadAll : null}
         onToggleFavorite={handleToggleFavorite}
-        onChange={(chain) => save(setGlobalFallbackModels(settings, chain))}
+        onChange={(chain) => changeFallbacks(setGlobalFallbackModels(settings, chain))}
       />
     </div>
   </div>
@@ -433,9 +477,14 @@
         onRefresh={() => void loadAgent(agent.id)}
         onToggleFavorite={handleToggleFavorite}
         onSettingsChange={save}
-        hostChain={hostChains[agent.id] ?? null}
-        onApplyToHost={() => pushChain(agent.id)}
-        onAdoptHostChain={() => void adoptHostChain(agent)}
+        {busy}
+        checking={checking.includes(agent.id)}
+        hostChain={hostChainOf(agent.id)}
+        onFallbackChange={(chain) => changeFallbacks(setAgentFallbackModels(settings, agent, chain), agent)}
+        onRetry={() => changeFallbacks(settings, agent, 'retry')}
+        onAdoptHostChain={() => changeFallbacks(
+          setAgentFallbackModels(settings, agent, hostChainOf(agent.id).chain), agent, 'keep',
+        )}
       />
     {/each}
   {/each}
@@ -484,7 +533,8 @@
             type="button"
             class="iris-control px-2 py-0.5 text-[11px]"
             aria-label="Remove the saved settings of {entry.agentId} on {hostName(entry.hostId)}"
-            onclick={() => save(removeAgentOverride(settings, entry))}
+            disabled={busy}
+            onclick={() => removeOrphan(entry)}
           >
             Remove
           </button>
