@@ -505,9 +505,9 @@ If Iris refuses a folder or an archive, it says why: most often there is no `man
 
 If the browser engine takes unusually long to load the extensions after a change, Settings says that it is not known yet whether each one loaded, and keeps saying so, also when you close Settings and open it again, until the engine has answered or the Browser tab is closed. The list then updates by itself and marks any extension the engine did not load. If the list cannot be read in the meantime, the note says so and Iris keeps trying.
 
-Iris only opens a page when it is sure that exactly the extensions you switched on are running. If the browser engine cannot confirm that, for example because it could not take out an extension you switched off, the Browser tab says so and stays closed; open it again to retry.
+Iris only opens a page when it is sure that exactly the extensions you switched on are running. If the browser engine cannot confirm that, for example because it could not take out an extension you switched off, the Browser tab says why, its address field and buttons are switched off, and **Try again** starts it once more. Until Iris is sure, the Browser tab opens no address at all; one you type in the meantime opens as soon as the check is done.
 
-If Iris's list of your extensions is lost (after restoring files from a backup, for example) while its copies of them are still there, the extensions are shown again, all switched off: switch on the ones you want. If the list is there but damaged, Settings says so and nothing is changed or deleted.
+If Iris's list of your extensions is lost (after restoring files from a backup, for example) while its copies of them are still there, the extensions are shown again, all switched off: switch on the ones you want. If the list is there but damaged, even in a single entry, Settings says so and nothing is loaded, changed or deleted.
 
 If the page in the Browser tab cannot start again after a change, Settings says so and still shows the list as it now is: the change itself is saved. Close the workspace rail and open it again to start the page.
 

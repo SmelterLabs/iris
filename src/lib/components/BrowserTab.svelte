@@ -264,6 +264,15 @@
       try {
         const stops = await Promise.all([
           onBrowserState((snapshot) => {
+            if (snapshot.failure) {
+              // The page was closed for good, for instance when it could not be restarted
+              // after a change of extensions. A page that is only being restarted reports
+              // a closed snapshot without a reason and stays "opened".
+              opened = false;
+              pane = CLOSED_PANE;
+              openError = snapshot.failure;
+              return;
+            }
             if (opened || snapshot.open) pane = snapshot;
           }),
           onBrowserNotice((next) => (notice = next)),
@@ -404,7 +413,7 @@
       -->
       <BrowserExtensionsMenu
         disabled={!opened}
-        {active}
+        active={active && !inert}
         onManage={context.openSettings ? () => context.openSettings?.('browser') : undefined}
         onError={(message) => (actionError = message)}
       />

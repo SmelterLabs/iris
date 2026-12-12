@@ -490,16 +490,12 @@ fn extension_root_in(unpacked: &Path) -> Result<PathBuf, String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct IndexEntry {
     id: String,
-    #[serde(default = "enabled_by_default")]
+    /// Required: an entry that lost it does not switch its extension on.
     enabled: bool,
     /// The id the engine gave it the last time it loaded it. Kept so that the engine can be
     /// held to not running it once it is switched off.
     #[serde(default, rename = "engineId", skip_serializing_if = "Option::is_none")]
     engine_id: Option<String>,
-}
-
-fn enabled_by_default() -> bool {
-    true
 }
 
 #[derive(Debug, Serialize)]
@@ -575,12 +571,22 @@ fn new_id(seed: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct ExtensionStore {
     dir: PathBuf,
+    /// Held while the index is read, changed and written back, so that two of those cannot
+    /// undo each other. Shared by every copy of the store.
+    writing: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl ExtensionStore {
     /// The store of a Browser tab whose root folder is `browser_root`.
     pub fn new(browser_root: &Path) -> Self {
-        Self { dir: browser_root.join(EXTENSIONS_DIR) }
+        Self {
+            dir: browser_root.join(EXTENSIONS_DIR),
+            writing: std::sync::Arc::new(std::sync::Mutex::new(())),
+        }
+    }
+
+    fn writer(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Folder that holds the added extensions.
@@ -617,14 +623,13 @@ impl ExtensionStore {
                  (format {version}). The extensions were left as they are."
             ));
         }
+        // One entry that is not what Iris writes makes the whole index untrustworthy: left
+        // out, it would turn its extension's folder into a leftover to delete.
         let mut seen = HashSet::new();
-        Ok(IndexState::Listed(
-            extensions
-                .into_iter()
-                .filter(|entry| is_extension_id(&entry.id) && seen.insert(entry.id.clone()))
-                .collect(),
-            file.retired,
-        ))
+        if extensions.iter().any(|entry| !is_extension_id(&entry.id) || !seen.insert(entry.id.as_str())) {
+            return Err(damaged());
+        }
+        Ok(IndexState::Listed(extensions, file.retired))
     }
 
     /// The extension folders found in the store, as entries that are switched off. Used when
@@ -664,9 +669,13 @@ impl ExtensionStore {
 
     /// Remember the ids the engine gave the extensions it loaded. Nothing is written when
     /// nothing changed, and a list that cannot be read is left alone.
-    pub fn record_engine_ids(&self, loaded: &[browser::LoadedExtension]) {
+    ///
+    /// Returns whether every id is on record now. `false` means the caller must go on
+    /// remembering them itself.
+    pub fn record_engine_ids(&self, loaded: &[browser::LoadedExtension]) -> bool {
+        let _writing = self.writer();
         let Ok(IndexState::Listed(mut entries, retired)) = self.read_index() else {
-            return;
+            return false;
         };
         let mut changed = false;
         for entry in &mut entries {
@@ -679,29 +688,47 @@ impl ExtensionStore {
                 changed = true;
             }
         }
-        if changed {
-            let _ = self.save_index_with(&entries, retired);
-        }
+        !changed || self.save_index_with(&entries, retired).is_ok()
     }
 
     /// Engine ids that must not run: of extensions that are switched off, and of ones that
     /// were removed. An id that an extension which is switched on also has is not among
     /// them (a copy with the same manifest key that was added after the other was removed).
     pub fn forbidden_engine_ids(&self) -> Vec<String> {
-        let Ok(IndexState::Listed(entries, retired)) = self.read_index() else {
-            return Vec::new();
+        self.forbidden_engine_ids_with(&[])
+    }
+
+    /// The same, also counting engine ids that are known but could not be written into the
+    /// index (`known`: what engines loaded in this run of the app). An id of a folder that
+    /// is not on the list any more belongs to a removed extension.
+    pub fn forbidden_engine_ids_with(&self, known: &[browser::LoadedExtension]) -> Vec<String> {
+        let (entries, retired) = match self.read_index() {
+            Ok(IndexState::Listed(entries, retired)) => (entries, retired),
+            // Without a readable index nothing is loaded at all; what was loaded in this run
+            // must still not run.
+            _ => (Vec::new(), Vec::new()),
         };
-        let wanted: HashSet<&str> = entries
-            .iter()
-            .filter(|entry| entry.enabled)
-            .filter_map(|entry| entry.engine_id.as_deref())
-            .collect();
+        let known_for = |folder: &Path| {
+            known.iter().find(|extension| extension.dir == folder).map(|extension| extension.id.clone())
+        };
+        let engine_id = |entry: &IndexEntry| {
+            entry.engine_id.clone().or_else(|| known_for(&self.folder(&entry.id)))
+        };
+        let wanted: HashSet<String> =
+            entries.iter().filter(|entry| entry.enabled).filter_map(engine_id).collect();
+        let listed: HashSet<PathBuf> = entries.iter().map(|entry| self.folder(&entry.id)).collect();
         let mut ids: Vec<String> = entries
             .iter()
             .filter(|entry| !entry.enabled)
-            .filter_map(|entry| entry.engine_id.clone())
+            .filter_map(engine_id)
             .chain(retired)
-            .filter(|id| !wanted.contains(id.as_str()))
+            .chain(
+                known
+                    .iter()
+                    .filter(|extension| !listed.contains(&extension.dir))
+                    .map(|extension| extension.id.clone()),
+            )
+            .filter(|id| !wanted.contains(id))
             .collect();
         ids.sort();
         ids.dedup();
@@ -780,6 +807,7 @@ impl ExtensionStore {
 
     /// Keep the checked extension in `root` (inside the staging folder of `id`) as `id`.
     fn keep(&self, id: &str, root: &Path) -> Result<ExtensionInfo, String> {
+        let _writing = self.writer();
         let manifest = read_manifest(root)?;
         let mut entries = self.load_index()?;
         // The engine knows an extension with a key by that key, wherever it is loaded from:
@@ -859,6 +887,7 @@ impl ExtensionStore {
 
     /// Switch an extension on or off. Returns whether anything changed.
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<bool, String> {
+        let _writing = self.writer();
         let mut entries = self.load_index()?;
         let entry = entries
             .iter_mut()
@@ -875,6 +904,7 @@ impl ExtensionStore {
     /// Take an extension off the list. Its folder stays until [`Self::delete_folder`]: an
     /// engine that is still running has its files open.
     pub fn forget(&self, id: &str) -> Result<ExtensionInfo, String> {
+        let _writing = self.writer();
         let mut entries = self.load_index()?;
         let position = entries
             .iter()
@@ -999,6 +1029,43 @@ pub struct BrowserExtensions {
     /// Extensions the engine refused the last time it was seen starting, by folder name.
     /// Kept for this run of the app only.
     refused: std::sync::Mutex<HashSet<String>>,
+    /// Every extension an engine loaded in this run, with the id it was given. Filled when
+    /// a load finishes, whoever reads it or not, and kept here as well as in the index: an
+    /// id that could not be written there must still count once its extension is switched
+    /// off or removed.
+    known: std::sync::Arc<std::sync::Mutex<Vec<browser::LoadedExtension>>>,
+}
+
+impl BrowserExtensions {
+    fn known(&self) -> Vec<browser::LoadedExtension> {
+        self.known.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// The engine ids that must not run, from the index and from this run.
+    fn forbidden(&self) -> Vec<String> {
+        self.store.forbidden_engine_ids_with(&self.known())
+    }
+
+    /// Write the engine ids known from this run into the index, before a change needs them.
+    fn persist_known(&self) {
+        self.store.record_engine_ids(&self.known());
+    }
+}
+
+/// Keep what an engine loaded: in `known` first, which cannot fail, then in the index.
+pub fn remember_loaded(
+    store: &ExtensionStore,
+    known: &std::sync::Mutex<Vec<browser::LoadedExtension>>,
+    loaded: &[browser::LoadedExtension],
+) {
+    {
+        let mut known = known.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for extension in loaded {
+            known.retain(|kept| kept.dir != extension.dir);
+            known.push(extension.clone());
+        }
+    }
+    store.record_engine_ids(loaded);
 }
 
 /// Read the list at startup: clear leftovers and tell the pane what to load the first time
@@ -1011,10 +1078,18 @@ pub fn init(app: &AppHandle) {
     store.sweep();
     let _ = browser::set_forbidden_extension_ids(app, store.forbidden_engine_ids());
     let _ = browser::set_engine_options(app, engine_options_for(store.enabled_dirs()));
+    // The ids the engine gives the extensions are kept the moment a load finishes: the
+    // Browser tab can be opened and closed without Settings ever asking for them.
+    let known = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (listening_store, listening_known) = (store.clone(), std::sync::Arc::clone(&known));
+    let _ = browser::set_extension_load_listener(app, move |load| {
+        remember_loaded(&listening_store, &listening_known, &load.loaded);
+    });
     app.manage(BrowserExtensions {
         store,
         changes: tokio::sync::Mutex::new(()),
         refused: std::sync::Mutex::new(HashSet::new()),
+        known,
     });
 }
 
@@ -1217,7 +1292,7 @@ async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
     }
     leave_page_of_unloaded_extension(app, &after).await;
     // The engine about to start must not run what was just switched off or removed.
-    let _ = browser::set_forbidden_extension_ids(app, state.store.forbidden_engine_ids());
+    let _ = browser::set_forbidden_extension_ids(app, state.forbidden());
     let restarted = browser::restart(app, after.clone()).await;
     // Whatever the pane was doing (open, closed, or briefly running hidden for another task
     // that has ended by now), it must not remember a page of an extension that is gone.
@@ -1412,6 +1487,7 @@ pub async fn browser_extensions_add(
         return Ok(None);
     };
     let _guard = state.changes.lock().await;
+    state.persist_known();
     let store = state.store.clone();
     let added = blocking(move || match source {
         AddSource::Folder => store.add_folder(&path),
@@ -1441,6 +1517,8 @@ pub async fn browser_extensions_set_enabled(
 ) -> Result<ExtensionChange, String> {
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
+    // The id the engine gave it must be on record before it is switched off.
+    state.persist_known();
     state.store.set_enabled(&id, enabled)?;
     if !enabled {
         forget_refusal(&state, &id);
@@ -1463,6 +1541,7 @@ pub async fn browser_extensions_set_enabled(
 pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<ExtensionChange, String> {
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
+    state.persist_known();
     let removed = state.store.forget(&id)?;
     // The engine that has the folder open exits during the restart; only then can the
     // folder be deleted.
@@ -2576,6 +2655,119 @@ mod tests {
         fs::write(store.index_path(), good).unwrap();
         store.sweep();
         assert_eq!(store.list().unwrap(), vec![first, second]);
+    }
+
+    #[test]
+    fn a_damaged_entry_in_the_index_deletes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let first = store.add_folder(source.path()).unwrap();
+        let second = store.add_folder(source.path()).unwrap();
+        let good = fs::read_to_string(store.index_path()).unwrap();
+        let both_there = || store.folder(&first.id).join(MANIFEST_FILE).is_file()
+            && store.folder(&second.id).join(MANIFEST_FILE).is_file();
+        let entry = |id: &str| format!(r#"{{"id":"{id}","enabled":true}}"#);
+
+        for extensions in [
+            // An id that was cut short, as after a damaged restore.
+            r#"{"id":"1234","enabled":true}"#.to_string(),
+            format!("{},{}", entry(&first.id), r#"{"id":"1234","enabled":true}"#),
+            // Not an id Iris writes.
+            format!("{},{}", entry(&first.id), r#"{"id":"../../outside00000","enabled":true}"#),
+            // The same extension twice.
+            format!("{},{}", entry(&first.id), entry(&first.id)),
+            // An entry that lost its switch: nothing is switched on by leaving it out.
+            format!(r#"{},{{"id":"{}"}}"#, entry(&first.id), second.id),
+            format!(r#"{{"id":"{}","enabled":"yes"}}"#, first.id),
+        ] {
+            let index = format!(r#"{{"version":1,"extensions":[{extensions}]}}"#);
+            fs::write(store.index_path(), &index).unwrap();
+            store.sweep();
+            assert!(both_there(), "{index} deleted a folder");
+            assert!(store.list().unwrap_err().contains("damaged"), "{index}");
+            assert!(store.enabled_dirs().is_empty(), "{index} loads an extension");
+            assert!(store.set_enabled(&first.id, true).is_err());
+            assert!(store.forget(&second.id).is_err());
+            assert!(both_there());
+        }
+
+        fs::write(store.index_path(), good).unwrap();
+        store.sweep();
+        assert_eq!(store.list().unwrap(), vec![first, second]);
+    }
+
+    #[test]
+    fn an_extension_loaded_with_settings_never_opened_is_held_to_being_off() {
+        // Two extensions are added with the Browser tab closed. The tab is opened, both
+        // load, and the tab is closed again; Settings and the menu were never opened. The
+        // only thing that ran is the listener for a finished load.
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let first = store.add_folder(source.path()).unwrap();
+        let second = store.add_folder(source.path()).unwrap();
+        let known = std::sync::Mutex::new(Vec::new());
+        let loaded = vec![
+            browser::LoadedExtension { dir: store.folder(&first.id), id: "engine-first".to_string() },
+            browser::LoadedExtension { dir: store.folder(&second.id), id: "engine-second".to_string() },
+        ];
+        remember_loaded(&store, &known, &loaded);
+
+        // Settings is opened afterwards and one is switched off: its id must not run.
+        store.set_enabled(&first.id, false).unwrap();
+        let forbidden: HashSet<String> = store.forbidden_engine_ids().into_iter().collect();
+        assert_eq!(forbidden, ["engine-first".to_string()].into_iter().collect());
+
+        // The next engine cannot take it out of its profile: it is closed, no page opens.
+        let line = browser::cleanup_failure(&forbidden, Some("engine-first"), "could not be removed", "busy")
+            .expect("the failure counts");
+        let failure = browser::sync_outcome(&[], &[line]).unwrap_err();
+        assert!(matches!(browser::sync_verdict(Ok(Err(failure))), browser::SyncVerdict::Close(_)));
+        // The same when the profile could not be gone through at all.
+        assert!(browser::cleanup_failure(&forbidden, None, "could not be listed", "denied").is_some());
+    }
+
+    #[test]
+    fn an_engine_id_that_could_not_be_written_down_still_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let first = store.add_folder(source.path()).unwrap();
+        let second = store.add_folder(source.path()).unwrap();
+        let known = std::sync::Mutex::new(Vec::new());
+        let loaded = |info: &ExtensionInfo, id: &str| browser::LoadedExtension {
+            dir: store.folder(&info.id),
+            id: id.to_string(),
+        };
+
+        // The load finishes while the index cannot be written (it is unreadable here).
+        let good = fs::read_to_string(store.index_path()).unwrap();
+        fs::write(store.index_path(), "{ damaged").unwrap();
+        assert!(!store.record_engine_ids(&[loaded(&first, "engine-first")]));
+        remember_loaded(&store, &known, &[loaded(&first, "engine-first"), loaded(&second, "engine-second")]);
+        fs::write(store.index_path(), good).unwrap();
+        assert!(store.forbidden_engine_ids().is_empty());
+
+        // Switched off without the id on record: what is known from this run still counts.
+        store.set_enabled(&first.id, false).unwrap();
+        let remembered = known.lock().unwrap().clone();
+        assert_eq!(store.forbidden_engine_ids_with(&remembered), vec!["engine-first".to_string()]);
+        // Removed without it on record: the folder is not on the list any more.
+        store.forget(&second.id).unwrap();
+        assert_eq!(
+            store.forbidden_engine_ids_with(&remembered),
+            vec!["engine-first".to_string(), "engine-second".to_string()]
+        );
+        // Writing it down before a change, as every change does, puts it on record.
+        assert!(store.record_engine_ids(&remembered));
+        assert_eq!(store.forbidden_engine_ids(), vec!["engine-first".to_string()]);
+        // A newer id for the same folder replaces the older one in what is remembered.
+        remember_loaded(&store, &known, &[loaded(&first, "engine-first-new")]);
+        assert_eq!(known.lock().unwrap().len(), 2);
     }
 
     #[test]

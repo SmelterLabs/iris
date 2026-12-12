@@ -114,6 +114,10 @@ pub struct PaneSnapshot {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    /// Set on a closed snapshot when the page was closed for good because its engine could
+    /// not be brought up as asked: the reason. A page that is closed only to be started
+    /// again reports a closed snapshot without it.
+    pub failure: Option<String>,
 }
 
 /// Something the pane refused, shown above the page.
@@ -300,6 +304,11 @@ struct Inner {
     /// The folders the running engine was asked to load, once it has answered for all of
     /// them. `None` without a webview and while a new one is still loading them.
     asked_extensions: Option<Vec<PathBuf>>,
+    /// Whether the running engine is known to run exactly the wanted extensions. Until then
+    /// it goes nowhere but the blank page.
+    verified: bool,
+    /// Told the finished load result of every engine, as it arrives.
+    load_listener: Option<std::sync::Arc<dyn Fn(&ExtensionLoad) + Send + Sync>>,
     /// Engine ids of extensions that must not run: ones Iris loaded before and that are
     /// switched off or removed now. Set by the extensions module.
     forbidden_extension_ids: std::collections::HashSet<String>,
@@ -339,6 +348,8 @@ impl BrowserPane {
                 options: EngineOptions::default(),
                 loaded_extensions: Vec::new(),
                 asked_extensions: None,
+                verified: false,
+                load_listener: None,
                 forbidden_extension_ids: std::collections::HashSet::new(),
                 last_extension_load: None,
                 engine_run: 0,
@@ -391,12 +402,36 @@ impl BrowserPane {
     /// Engine `run` has answered for every folder of `asked`. This is recorded whenever the
     /// last answer arrives, also after whoever started the engine stopped waiting for it.
     fn extensions_settled(&self, run: u64, asked: Vec<PathBuf>) {
-        let mut inner = self.lock();
-        if inner.engine_run == run {
-            inner.last_extension_load =
-                Some(ExtensionLoad { asked: asked.clone(), loaded: inner.loaded_extensions.clone() });
+        let told = {
+            let mut inner = self.lock();
+            if inner.engine_run != run {
+                return;
+            }
+            let load = ExtensionLoad { asked: asked.clone(), loaded: inner.loaded_extensions.clone() };
+            inner.last_extension_load = Some(load.clone());
             inner.asked_extensions = Some(asked);
+            inner.load_listener.clone().map(|listener| (listener, load))
+        };
+        // Outside the lock: the listener keeps what was loaded, whoever reads it later or not.
+        if let Some((listener, load)) = told {
+            listener(&load);
         }
+    }
+
+    fn set_verified(&self, verified: bool) {
+        self.lock().verified = verified;
+    }
+
+    /// Whether the engine may go to `target` now. While it is not verified it may only show
+    /// the blank page; any other address is kept as the one to open once it is, so that no
+    /// page loads while an extension that must not run may still be in the profile.
+    fn pass_or_hold(&self, target: &Url) -> bool {
+        let mut inner = self.lock();
+        if inner.verified || target.as_str() == BLANK_URL {
+            return true;
+        }
+        inner.target = Some(target.clone());
+        false
     }
 
     /// The engine is closed: answers still on their way from it are about nothing any more.
@@ -406,6 +441,7 @@ impl BrowserPane {
         inner.engine_run += 1;
         inner.loaded_extensions.clear();
         inner.asked_extensions = None;
+        inner.verified = false;
     }
 
     fn last_extension_load(&self) -> Option<ExtensionLoad> {
@@ -577,6 +613,7 @@ mod engine {
                 loading: loading.unwrap_or(inner.snapshot.loading),
                 can_go_back: back,
                 can_go_forward: forward,
+                failure: None,
             };
             if next == inner.snapshot {
                 return;
@@ -696,14 +733,15 @@ mod engine {
         let profile = match profile {
             Ok(profile) => profile,
             Err(err) => {
-                // Nothing can be loaded: that is the whole answer.
+                // Nothing can be loaded: that is the whole answer. Nothing could be looked
+                // at either, which matters when something must not run.
                 if let Some(pane) = app.try_state::<BrowserPane>() {
                     pane.extensions_settled(run, dirs.clone());
                 }
-                let _ = done.send(Err(SyncFailure {
-                    message: engine_error("Extensions are not supported by this engine", err),
-                    unenforced: false,
-                }));
+                let _ = done.send(Err(profile_unavailable(
+                    &forbidden,
+                    engine_error("Extensions are not supported by this engine", err),
+                )));
                 return;
             }
         };
@@ -819,23 +857,25 @@ mod engine {
                             }
                         };
                         let id = unsafe { read_text(|out| extension.Id(out)) };
-                        if shared.borrow().wanted.contains(&id) {
+                        if !id.is_empty() && shared.borrow().wanted.contains(&id) {
                             continue;
                         }
                         shared.borrow_mut().removing += 1;
                         let answered = Rc::clone(&shared);
-                        let removed_id = id.clone();
+                        // An extension whose id could not be read may be any one, also one
+                        // that must not run.
+                        let removed_id = removal_subject(&id).map(str::to_string);
                         let removed = BrowserExtensionRemoveCompletedHandler::create(Box::new(
                             move |result: windows_core::Result<()>| {
                                 if let Err(err) = result {
-                                    cleanup_failed(&answered, Some(&removed_id), "an extension that is not wanted could not be removed", err);
+                                    cleanup_failed(&answered, removed_id.as_deref(), "an extension that is not wanted could not be removed", err);
                                 }
                                 removal_answered(&answered);
                                 Ok(())
                             },
                         ));
                         if let Err(err) = unsafe { extension.Remove(&removed) } {
-                            cleanup_failed(&shared, Some(&id), "an extension that is not wanted could not be removed", err);
+                            cleanup_failed(&shared, removal_subject(&id), "an extension that is not wanted could not be removed", err);
                             removal_answered(&shared);
                         }
                     }
@@ -930,6 +970,9 @@ mod engine {
         // scripts see it.
         let first_url = if extensions { Url::parse(BLANK_URL).expect("valid") } else { url.clone() };
 
+        // Without extension support nothing has to be checked. With it, the engine shows only
+        // the blank page until the verdict below.
+        pane.set_verified(!extensions);
         let nav_app = app.clone();
         let nav_origins = origins.clone();
         let window_app = app.clone();
@@ -938,15 +981,23 @@ mod engine {
         let builder = WebviewBuilder::new(PANE_LABEL, WebviewUrl::External(first_url))
             .data_directory(data_dir)
             .browser_extensions_enabled(extensions)
-            .on_navigation(move |target| match destination_for(target, &nav_origins, extensions) {
-                Destination::Pane => true,
-                Destination::System => {
-                    let _ = crate::provider_auth::open_in_system_browser(target.as_str());
-                    false
+            .on_navigation(move |target| {
+                // Every way to an address ends here: the address field, a link, a window a
+                // page or an extension wanted to open. None of them goes anywhere before the
+                // engine is known to run the wanted extensions only; the address is kept.
+                if nav_app.try_state::<BrowserPane>().is_some_and(|pane| !pane.pass_or_hold(target)) {
+                    return false;
                 }
-                Destination::Refused => {
-                    emit_notice(&nav_app, refusal_kind(target, &nav_origins), target.as_str());
-                    false
+                match destination_for(target, &nav_origins, extensions) {
+                    Destination::Pane => true,
+                    Destination::System => {
+                        let _ = crate::provider_auth::open_in_system_browser(target.as_str());
+                        false
+                    }
+                    Destination::Refused => {
+                        emit_notice(&nav_app, refusal_kind(target, &nav_origins), target.as_str());
+                        false
+                    }
                 }
             })
             // A page never gets a second window: what it wanted to open is shown in the pane.
@@ -1030,12 +1081,22 @@ mod engine {
             // closed again, and opening the Browser tab once more tries afresh.
             SyncVerdict::Close(reason) => {
                 destroy(app).await;
+                // The tab that shows this pane must not look as if it had a page.
+                emit_state(
+                    app,
+                    &PaneSnapshot { failure: Some(reason.clone()), ..PaneSnapshot::default() },
+                );
                 Err(reason)
             }
             // A folder that failed to load does not stop the pane; the caller is told.
             SyncVerdict::Keep(result) => {
-                if extensions && url.as_str() != BLANK_URL {
-                    let _ = webview.navigate(url);
+                pane.set_verified(true);
+                if extensions {
+                    // The address asked for at the start, or one that was asked for since.
+                    let go = pane.lock().target.clone().unwrap_or(url);
+                    if go.as_str() != BLANK_URL {
+                        let _ = webview.navigate(go);
+                    }
                 }
                 emit_state(app, &pane.snapshot());
                 result
@@ -1265,6 +1326,24 @@ pub(crate) fn cleanup_failure(
     matters.then(|| format!("{what}: {err}"))
 }
 
+/// The failure when the engine's profile could not be reached at all. Nothing was loaded
+/// and nothing was looked at: that leaves an extension running that must not run exactly
+/// when there is one that must not.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn profile_unavailable(
+    forbidden: &std::collections::HashSet<String>,
+    message: String,
+) -> SyncFailure {
+    SyncFailure { message, unenforced: !forbidden.is_empty() }
+}
+
+/// Which extension a failed removal is about, for [`cleanup_failure`]. An id that could
+/// not be read names none: it may be any extension, also one that must not run.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn removal_subject(id: &str) -> Option<&str> {
+    (!id.is_empty()).then_some(id)
+}
+
 /// What loading the extensions came to, from what failed on the way. A profile that could
 /// not be cleaned outweighs a folder that did not load.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1337,6 +1416,16 @@ pub fn last_extension_load(app: &AppHandle) -> Result<Option<ExtensionLoad>, Str
 /// address was opened in this run.
 pub fn remembered_address(app: &AppHandle) -> Result<Option<Url>, String> {
     Ok(pane(app)?.lock().target.clone())
+}
+
+/// Be told the finished load result of every engine when it arrives, on the main thread,
+/// whether or not anything asks for it later. One listener; a later call replaces it.
+pub fn set_extension_load_listener(
+    app: &AppHandle,
+    listener: impl Fn(&ExtensionLoad) + Send + Sync + 'static,
+) -> Result<(), String> {
+    pane(app)?.lock().load_listener = Some(std::sync::Arc::new(listener));
+    Ok(())
 }
 
 /// Tell the pane which extensions must not run: the engine ids of extensions Iris loaded
@@ -1941,6 +2030,73 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_goes_nowhere_before_its_extensions_are_confirmed() {
+        let pane = BrowserPane::new(PathBuf::from("/workspace/local-data/browser"));
+        let blank = url(BLANK_URL);
+        let first = url("https://example.com/first");
+        let second = url("https://example.org/welcome");
+
+        // A new engine with extension support: only the blank page. What is asked for
+        // meanwhile (the address field, a window an extension opens) is kept, the latest last.
+        pane.begin_engine_run();
+        pane.set_verified(false);
+        assert!(pane.pass_or_hold(&blank));
+        assert!(!pane.pass_or_hold(&first));
+        assert_eq!(pane.lock().target, Some(first.clone()));
+        assert!(!pane.pass_or_hold(&second));
+        assert_eq!(pane.lock().target, Some(second.clone()));
+
+        // Verified: everything passes, and nothing is rewritten on the way.
+        pane.set_verified(true);
+        assert!(pane.pass_or_hold(&first));
+        assert_eq!(pane.lock().target, Some(second.clone()));
+
+        // The engine is closed, as after a failed check: the next one starts unverified.
+        pane.end_engine_run();
+        assert!(!pane.pass_or_hold(&first));
+        assert!(pane.pass_or_hold(&blank));
+    }
+
+    #[test]
+    fn a_finished_load_is_told_when_it_arrives() {
+        let pane = BrowserPane::new(PathBuf::from("/workspace/local-data/browser"));
+        let heard = std::sync::Arc::new(Mutex::new(Vec::<ExtensionLoad>::new()));
+        let sink = std::sync::Arc::clone(&heard);
+        pane.lock().load_listener =
+            Some(std::sync::Arc::new(move |load: &ExtensionLoad| sink.lock().unwrap().push(load.clone())));
+        let dir = PathBuf::from("/workspace/local-data/browser/extensions/aaaa");
+
+        // The Browser tab is opened and the engine loads the extension. Nothing else reads
+        // the result: no Settings, no menu.
+        let run = pane.begin_engine_run();
+        pane.extension_loaded(run, LoadedExtension { dir: dir.clone(), id: "engine-id".to_string() });
+        assert!(heard.lock().unwrap().is_empty());
+        pane.extensions_settled(run, vec![dir.clone()]);
+        let told = heard.lock().unwrap().clone();
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].loaded, vec![LoadedExtension { dir: dir.clone(), id: "engine-id".to_string() }]);
+
+        // An answer of an engine that is gone is told to nobody.
+        pane.end_engine_run();
+        pane.extensions_settled(run, vec![dir]);
+        assert_eq!(heard.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_page_closed_for_good_says_why() {
+        let closed = serde_json::to_value(PaneSnapshot::default()).unwrap();
+        assert_eq!(closed["open"], false);
+        assert!(closed["failure"].is_null());
+        let failed = serde_json::to_value(PaneSnapshot {
+            failure: Some("The engine was closed.".to_string()),
+            ..PaneSnapshot::default()
+        })
+        .unwrap();
+        assert_eq!(failed["open"], false);
+        assert_eq!(failed["failure"], "The engine was closed.");
+    }
+
+    #[test]
     fn an_engine_whose_extensions_are_not_confirmed_is_closed() {
         let lines = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
         // Everything loaded and the profile holds nothing else.
@@ -1984,6 +2140,26 @@ mod tests {
         assert_eq!(cleanup_failure(&none, None, "could not be listed", "E_FAIL"), None);
         assert_eq!(cleanup_failure(&none, Some("built-in-id"), "could not be removed", "E_FAIL"), None);
 
+        // The profile could not be reached at all, so nothing was looked at. With an
+        // extension that must not run, the engine is closed; with none, it is merely an
+        // engine without extensions.
+        let unreachable = profile_unavailable(&forbidden, "no profile".to_string());
+        assert!(unreachable.unenforced);
+        assert!(matches!(sync_verdict(Ok(Err(unreachable))), SyncVerdict::Close(_)));
+        let harmless = profile_unavailable(&none, "no profile".to_string());
+        assert!(!harmless.unenforced);
+        assert_eq!(sync_verdict(Ok(Err(harmless))), SyncVerdict::Keep(Err("no profile".to_string())));
+
+        // An extension whose id could not be read and that could not be removed may be the
+        // one that must not run.
+        assert_eq!(removal_subject(""), None);
+        assert_eq!(removal_subject("some-id"), Some("some-id"));
+        let unreadable = cleanup_failure(&forbidden, removal_subject(""), "could not be removed", "E_FAIL");
+        assert!(unreadable.is_some());
+        let failure = sync_outcome(&[], &[unreadable.unwrap()]).unwrap_err();
+        assert!(matches!(sync_verdict(Ok(Err(failure))), SyncVerdict::Close(_)));
+        assert_eq!(cleanup_failure(&none, removal_subject(""), "could not be removed", "E_FAIL"), None);
+
         // The wait ran out before the engine had answered: nothing is confirmed either.
         match sync_verdict(Err("Loading extensions took too long.".to_string())) {
             SyncVerdict::Close(reason) => assert!(reason.contains("did not finish setting up its extensions")),
@@ -2010,6 +2186,7 @@ mod tests {
             loading: false,
             can_go_back: true,
             can_go_forward: false,
+            failure: None,
         })
         .expect("serialize");
         assert_eq!(json["canGoBack"], true);
