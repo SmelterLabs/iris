@@ -15,6 +15,7 @@
   import {
     REACHABILITY_POLL_MS,
     describeReachability,
+    onShowSandbox,
     pickSandbox,
     reachabilityOf,
     safeSandboxUrl,
@@ -77,6 +78,12 @@
   let liveRequest = 0;
   let unlisten: (() => void) | null = null;
   let destroyed = false;
+
+  /** An agent started using a sandbox: show it, connected. */
+  const stopShowRequests = onShowSandbox((id) => {
+    select(id);
+    if (!connected) void connect();
+  });
 
   const sandbox = $derived(pickSandbox(sandboxes, selectedId));
   const frameUrl = $derived(sandbox ? safeSandboxUrl(sandbox.url) : null);
@@ -209,6 +216,7 @@
   onDestroy(() => {
     destroyed = true;
     unlisten?.();
+    stopShowRequests();
   });
 
   // A different sandbox, or a changed address or display: start over with a fresh test.

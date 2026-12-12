@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **The sandbox opens when an agent starts using it:** A sandbox can now list the agent tools that work in it (**Settings → Sandboxes → Edit → Open when an agent uses these tools**). When the agent in the chat on screen starts one of them, the workspace rail opens on the **Sandbox** tab with that sandbox selected and connected. It happens once per reply, so closing the rail while the agent works is respected, and chats you are not looking at never open it.
 - **Lists continue in the composer:** Pressing `Shift+Enter` in a list item starts the next item for you: the next number for `1. ` and `1) ` lists, the same bullet for `- `, `* ` and `+ ` lists, and an unchecked box for task items, at the same indentation. `Shift+Enter` on an empty item ends the list. Adding an item in the middle of a numbered list renumbers the items below it, and `Ctrl+Z` takes the whole step back. Nothing changes inside fenced code blocks, and `Enter` still sends.
 - **All pill for hosts:** The host pills in the top bar now start with an **All** pill that shows agents and sessions from every host. Exactly one of **All** or a host pill is highlighted; clicking the selected host pill again still returns to **All**.
 - **Host selection is remembered:** Iris restores the selected host (or **All**) on the next launch, and falls back to **All** when that host no longer exists.

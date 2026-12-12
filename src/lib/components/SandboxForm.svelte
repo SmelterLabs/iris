@@ -17,7 +17,8 @@
 
   /**
    * The form of one browser sandbox: name, address, description, the connection test and
-   * where the sandbox is shown. Used by the guided setup and by Settings → Sandboxes.
+   * where the sandbox is shown, and the agent tools that open it. Used by the guided setup
+   * and by Settings → Sandboxes.
    *
    * Saving always follows a connection test of the address in the form. A sandbox that
    * answers is saved with the display the test worked out (unless the user picked the other
@@ -216,6 +217,26 @@
       aria-invalid={errors.description ? 'true' : undefined}
       bind:value={form.description}
       oninput={() => clearError('description')}
+    />
+  </WorkspaceField>
+
+  <WorkspaceField
+    label="Open when an agent uses these tools (optional)"
+    forId="{idPrefix}-agent-tools"
+    error={errors.agentTools}
+    hint="Tool names, or parts of names, separated by commas. When an agent in the chat you are looking at starts one, the rail opens on this sandbox. Tool names are shown in the chat as the agent works."
+  >
+    <input
+      id="{idPrefix}-agent-tools"
+      type="text"
+      spellcheck="false"
+      autocomplete="off"
+      class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+      placeholder="remote_browser, remote_computer"
+      aria-invalid={errors.agentTools ? 'true' : undefined}
+      aria-describedby={errors.agentTools ? `${idPrefix}-agent-tools-error` : undefined}
+      bind:value={form.agentTools}
+      oninput={() => clearError('agentTools')}
     />
   </WorkspaceField>
 

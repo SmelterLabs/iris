@@ -162,6 +162,11 @@ export interface SandboxConfig {
   url: string;
   description?: string | null;
   displayMode: SandboxDisplayMode;
+  /**
+   * Names (or parts of names) of the agent tools that work in this sandbox. When an agent
+   * starts one, the right rail opens on this sandbox. Missing in older config files.
+   */
+  agentTools?: string[];
 }
 
 export interface IrisConfig {
