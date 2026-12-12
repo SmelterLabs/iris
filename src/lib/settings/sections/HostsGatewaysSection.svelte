@@ -440,17 +440,17 @@
         </WorkspaceField>
       </div>
       <WorkspaceField
-        label="Conversations run over"
+        label="Connection mode"
         forId="{idPrefix}-session-connection"
-        hint="Over the session connection the gateway carries on by itself when a sub-agent or background process finishes. Over the HTTP API it waits for your next message."
+        hint="Native mode connects directly to Hermes without the :8642 HTTP API and keeps background sub-agents moving automatically. Use HTTP API (older mode) only for gateways without native ticket support; Iris never falls back silently."
       >
         <select
           id="{idPrefix}-session-connection"
           class="iris-input w-full px-2.5 py-1.5 text-xs"
           bind:value={form.sessionConnection}
         >
-          <option value="auto">The gateway's session connection (recommended)</option>
-          <option value="api">The HTTP API only</option>
+          <option value="auto">Native gateway connection (recommended)</option>
+          <option value="api">HTTP API — older mode (:8642)</option>
         </select>
       </WorkspaceField>
     </div>

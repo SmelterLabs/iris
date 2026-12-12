@@ -21,7 +21,7 @@
 
 pub mod ticket_client;
 
-use crate::config::{IrisConfig, SessionConnection};
+use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::SseFrame;
 use crate::gateway_contract::{
@@ -3403,12 +3403,7 @@ impl SessionLinks {
     /// its gateway is on this computer and the host is not set to the HTTP API.
     pub fn target(cfg: &IrisConfig, agent_id: &str) -> Option<AttachTarget> {
         let (agent, host) = cfg.host_for_agent(agent_id)?;
-        if host.session_connection == SessionConnection::Api || !is_local_base_url(&host.base_url) {
-            return None;
-        }
-        if std::env::var("IRIS_SESSION_CONNECTION")
-            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"))
-        {
+        if host.uses_legacy_http_api() {
             return None;
         }
         let profile = agent
@@ -3444,12 +3439,7 @@ impl SessionLinks {
     /// Returns the shared `HostLink` for a local host (creating it if needed).
     pub fn host_link(&self, cfg: &IrisConfig, host_id: &str) -> Option<Arc<HostLink>> {
         let host = cfg.hosts.iter().find(|h| h.id == host_id)?;
-        if host.session_connection == SessionConnection::Api || !is_local_base_url(&host.base_url) {
-            return None;
-        }
-        if std::env::var("IRIS_SESSION_CONNECTION")
-            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"))
-        {
+        if host.uses_legacy_http_api() {
             return None;
         }
         let hermes_home = host.hermes_home.clone().filter(|h| !h.trim().is_empty());
@@ -3595,16 +3585,6 @@ impl SessionLinks {
         Some((host_link, target.profile))
     }
 
-    /// True when `host_id` is configured for native session-connection transport and has not
-    /// been marked unavailable (older Hermes without `tickets`).
-    pub fn use_native_for_host(&self, cfg: &IrisConfig, host_id: &str) -> bool {
-        let Some(host) = self.host_link(cfg, host_id) else {
-            return false;
-        };
-        let (state, _, _, _) = host.host_status();
-        state != "unavailable"
-    }
-
     /// One status record per configured agent (reflecting its host's single shared connection).
     pub fn statuses(&self, cfg: &IrisConfig) -> Vec<LinkStatus> {
         cfg.agents
@@ -3636,13 +3616,9 @@ impl SessionLinks {
                 LinkStatus {
                     agent_id: agent.id.clone(),
                     host_id: agent.host_id.clone(),
-                    // Rule 1: `refused` stays on `"session"` mode — never silently falls back to API.
-                    mode: if state == "unavailable" {
-                        "api"
-                    } else {
-                        "session"
-                    }
-                    .to_string(),
+                    // Phase 5: native hosts never silently flip to HTTP API mode; the user
+                    // switches explicitly to HTTP API (older mode) in Settings when needed.
+                    mode: "session".to_string(),
                     state,
                     detail,
                     refused,
@@ -3708,62 +3684,44 @@ pub(crate) fn parse_native_http_json(
         .map_err(|_| LinkError::Other(format!("invalid JSON from native gateway ({path_and_query})")))
 }
 
-/// Whether a session is run over the session connection. On a local native host, every session
-/// (including older `api_server` chats) runs over the host's native socket so port `:8642` is
-/// never required; older chats retain their `source: "api_server"` marker and Hermes behavior.
-pub async fn session_uses_link(
-    state: &AppState,
-    cfg: &IrisConfig,
-    agent_id: &str,
-    session_id: &str,
-) -> bool {
-    if SessionLinks::target(cfg, agent_id).is_none() {
-        return false;
-    }
-    if let Some((host_link, _)) = state.links.host_link_for_agent(cfg, agent_id) {
-        let (st, _, _, _) = host_link.host_status();
-        if st != "unavailable" {
-            return true;
-        }
-    }
-    if let Some(known) = state.links.route(agent_id, session_id) {
-        return known;
-    }
-    if let Ok(Some(session)) =
-        crate::native_gateway::get_session_native(state, cfg, agent_id, session_id).await
-    {
-        state
-            .links
-            .note_source(agent_id, session_id, session.source.as_deref());
-        return is_link_source(session.source.as_deref());
-    }
-    match state.gateway.get_session(cfg, agent_id, session_id).await {
-        Ok(session) => {
-            state
-                .links
-                .note_source(agent_id, session_id, session.source.as_deref());
-            is_link_source(session.source.as_deref())
-        }
-        Err(_) => false,
+/// Formats an actionable error when a host in native gateway mode cannot open its native
+/// connection, without ever silently falling back to the older `:8642` HTTP API.
+pub(crate) fn format_native_unavailable_error(reason: &str) -> String {
+    let detail = reason.trim();
+    if detail.is_empty() {
+        "Native gateway connection unavailable. To use an older gateway without native ticket support, switch this host to HTTP API (older mode) in Settings → Hosts & gateways.".to_string()
+    } else {
+        format!(
+            "Native gateway connection unavailable ({detail}). To use an older gateway without native ticket support, switch this host to HTTP API (older mode) in Settings → Hosts & gateways."
+        )
     }
 }
 
-/// Creates a session over the session connection. `Ok(None)`: this agent's sessions are
-/// created over the HTTP API (another computer, set to the API, or older gateway without `tickets`).
-/// When `tickets --probe` succeeded and the gateway refused (Rule 1), returns `Err(...)`.
+/// Whether an agent's host uses the native gateway connection.
+///
+/// A host uses EITHER the native connection OR the explicit legacy HTTP API mode — never both
+/// and never silently falling back from native to HTTP API.
+pub fn session_uses_link(cfg: &IrisConfig, agent_id: &str) -> bool {
+    !cfg.agent_uses_legacy_http_api(agent_id)
+}
+
+/// Creates a session over the native gateway connection.
+///
+/// Returns `Ok(None)` ONLY when the agent's host is explicitly in `LegacyHttpApi` mode (a remote
+/// host or a local host switched to HTTP API — older mode in Settings). A host in `Native` mode
+/// never silently falls back to `:8642`.
 pub async fn create_session(
     state: &AppState,
     cfg: &IrisConfig,
     agent_id: &str,
     request: &CreateSessionRequest,
 ) -> Result<Option<NormalizedSession>, String> {
+    if cfg.agent_uses_legacy_http_api(agent_id) {
+        return Ok(None);
+    }
     let Some(link) = state.links.link(cfg, agent_id) else {
         return Ok(None);
     };
-    let named = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
-    if named(&request.system_prompt) || named(&request.source) {
-        return Ok(None);
-    }
     let Some((agent, _)) = cfg.host_for_agent(agent_id) else {
         return Ok(None);
     };
@@ -3817,7 +3775,7 @@ pub async fn create_session(
                 .map(Some)
                 .map_err(|e| e.to_string())
         }
-        Err(LinkError::Unavailable(_)) => Ok(None),
+        Err(LinkError::Unavailable(reason)) => Err(format_native_unavailable_error(&reason)),
         Err(err) => Err(err.to_string()),
     }
 }
@@ -3831,17 +3789,15 @@ pub async fn watch_session(
     session_id: Option<String>,
 ) -> Result<bool, String> {
     let cfg = state.snapshot_config()?;
+    if !session_uses_link(&cfg, &agent_id) {
+        return Ok(false);
+    }
     let Some(link) = state.links.link(&cfg, &agent_id) else {
         return Ok(false);
     };
     let session_id = session_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    if let Some(session_id) = session_id.as_deref() {
-        if !session_uses_link(&state, &cfg, &agent_id, session_id).await {
-            return Ok(false);
-        }
-    }
     Ok(link.watch(session_id.as_deref()).await.is_ok())
 }
 

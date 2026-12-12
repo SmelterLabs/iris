@@ -82,6 +82,43 @@ pub struct HostConfig {
     pub session_connection: SessionConnection,
 }
 
+/// Authoritative transport mode for a configured Hermes host.
+///
+/// A host uses EITHER the native Hermes gateway connection (`Native`) OR the explicit legacy
+/// HTTP API (`LegacyHttpApi`) — never both on the same host, and never silently falling back
+/// from `Native` to `LegacyHttpApi`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostTransportMode {
+    /// Local host (loopback address) with `sessionConnection != "api"`. Communicates exclusively
+    /// over Hermes's shared gateway socket (`/api/ws`) and authenticated loopback `native-http`
+    /// on `api_origin`; never touches port `:8642`.
+    Native,
+    /// Explicit legacy HTTP API mode (`:8642`): either a remote host or a local host explicitly
+    /// configured as `sessionConnection: "api"` (HTTP API — older mode) in Settings.
+    LegacyHttpApi,
+}
+
+impl HostConfig {
+    /// Returns the single transport mode Iris uses for this host.
+    pub fn transport_mode(&self) -> HostTransportMode {
+        if self.session_connection == SessionConnection::Api
+            || !crate::deploy::is_local_base_url(&self.base_url)
+            || std::env::var("IRIS_SESSION_CONNECTION")
+                .is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"))
+        {
+            HostTransportMode::LegacyHttpApi
+        } else {
+            HostTransportMode::Native
+        }
+    }
+
+    /// True only when this host is explicitly in legacy HTTP API mode (remote host or local
+    /// host configured to `sessionConnection: "api"`).
+    pub fn uses_legacy_http_api(&self) -> bool {
+        self.transport_mode() == HostTransportMode::LegacyHttpApi
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentConfig {
@@ -628,6 +665,27 @@ impl IrisConfig {
         let agent = self.agents.iter().find(|a| a.id == agent_id)?;
         let host = self.hosts.iter().find(|h| h.id == agent.host_id)?;
         Some((agent, host))
+    }
+
+    /// Returns the authoritative transport mode for a configured host.
+    pub fn host_transport_mode(&self, host_id: &str) -> HostTransportMode {
+        self.hosts
+            .iter()
+            .find(|h| h.id == host_id)
+            .map(HostConfig::transport_mode)
+            .unwrap_or(HostTransportMode::LegacyHttpApi)
+    }
+
+    /// True only when the host is explicitly configured for legacy HTTP API mode.
+    pub fn host_uses_legacy_http_api(&self, host_id: &str) -> bool {
+        self.host_transport_mode(host_id) == HostTransportMode::LegacyHttpApi
+    }
+
+    /// True only when the agent's host is explicitly configured for legacy HTTP API mode.
+    pub fn agent_uses_legacy_http_api(&self, agent_id: &str) -> bool {
+        self.host_for_agent(agent_id)
+            .map(|(_, host)| host.uses_legacy_http_api())
+            .unwrap_or(true)
     }
 
     /// Resolve the effective base URL for an agent profile on its configured host.
@@ -1754,5 +1812,60 @@ mod tests {
             Some("http://127.0.0.1:8642/p/worker")
         );
         assert_eq!(cfg.agent_base_url("missing"), None);
+    }
+
+    #[test]
+    fn host_transport_mode_strictly_separates_native_and_legacy_http_api() {
+        let mut cfg = IrisConfig::default();
+        cfg.hosts.push(HostConfig {
+            id: "local-legacy".to_string(),
+            name: "Local Legacy".to_string(),
+            base_url: "http://127.0.0.1:8642".to_string(),
+            secret_ref: "iris-host:local-legacy".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Api,
+        });
+        cfg.hosts.push(HostConfig {
+            id: "remote".to_string(),
+            name: "Remote".to_string(),
+            base_url: "https://gateway.example.test".to_string(),
+            secret_ref: "iris-host:remote".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Auto,
+        });
+        cfg.agents.push(AgentConfig {
+            id: "legacy-agent".to_string(),
+            host_id: "local-legacy".to_string(),
+            profile: None,
+            name: "Legacy".to_string(),
+            color: "#6366f1".to_string(),
+            default_project: None,
+        });
+        cfg.agents.push(AgentConfig {
+            id: "remote-agent".to_string(),
+            host_id: "remote".to_string(),
+            profile: None,
+            name: "Remote".to_string(),
+            color: "#0ea5e9".to_string(),
+            default_project: None,
+        });
+
+        assert_eq!(cfg.host_transport_mode("local"), HostTransportMode::Native);
+        assert!(!cfg.host_uses_legacy_http_api("local"));
+        assert!(!cfg.agent_uses_legacy_http_api("local-root"));
+
+        assert_eq!(cfg.host_transport_mode("local-legacy"), HostTransportMode::LegacyHttpApi);
+        assert!(cfg.host_uses_legacy_http_api("local-legacy"));
+        assert!(cfg.agent_uses_legacy_http_api("legacy-agent"));
+
+        assert_eq!(cfg.host_transport_mode("remote"), HostTransportMode::LegacyHttpApi);
+        assert!(cfg.host_uses_legacy_http_api("remote"));
+        assert!(cfg.agent_uses_legacy_http_api("remote-agent"));
+
+        assert!(cfg.agent_uses_legacy_http_api("missing-agent"));
     }
 }

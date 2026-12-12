@@ -221,12 +221,12 @@ export function describeHostSessionLink(
   if (own.length === 0) return null;
   const contractWarning = own.find((link) => link.contractWarning)?.contractWarning ?? null;
   if (host.sessionConnection === 'api' || own.every((link) => link.state === 'off')) {
-    return { text: 'Conversations: HTTP API', detail: null, tone: 'dim', contractWarning: null };
+    return { text: 'Connection: HTTP API (older mode)', detail: null, tone: 'dim', contractWarning: null };
   }
   const refused = own.find((link) => link.state === 'refused' || link.refused);
   if (refused) {
     return {
-      text: 'Session connection: refused by gateway',
+      text: 'Native connection: refused by gateway',
       detail: refused.detail,
       tone: 'err',
       contractWarning,
@@ -234,9 +234,10 @@ export function describeHostSessionLink(
   }
   const unavailable = own.find((link) => link.state === 'unavailable');
   if (unavailable) {
+    const switchHint = 'Switch this host to HTTP API — older mode (:8642) in Edit if the gateway does not support native ticket connections.';
     return {
-      text: 'Conversations: HTTP API (session connection not available)',
-      detail: unavailable.detail,
+      text: 'Native connection: unavailable',
+      detail: unavailable.detail ? `${unavailable.detail} ${switchHint}` : switchHint,
       tone: 'warn',
       contractWarning,
     };
@@ -244,7 +245,7 @@ export function describeHostSessionLink(
   const shared = `1 shared connection for ${countLabel(ids.size, 'agent')}`;
   if (own.some((link) => link.state === 'connected')) {
     return {
-      text: `Session connection: connected (${shared})`,
+      text: `Native connection: connected (${shared})`,
       detail: null,
       tone: 'ok',
       contractWarning,
@@ -252,14 +253,14 @@ export function describeHostSessionLink(
   }
   if (own.some((link) => link.state === 'connecting')) {
     return {
-      text: `Session connection: connecting… (${shared})`,
+      text: `Native connection: connecting… (${shared})`,
       detail: null,
       tone: 'dim',
       contractWarning,
     };
   }
   return {
-    text: `Session connection: ready (${shared})`,
+    text: `Native connection: ready (${shared})`,
     detail: null,
     tone: 'dim',
     contractWarning,

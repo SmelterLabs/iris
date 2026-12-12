@@ -1,5 +1,6 @@
 use crate::config::{HostConfig, IrisConfig};
 use crate::gateway::{GatewayClient, HostHealthStatus};
+use crate::session_link::SessionLinks;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -483,11 +484,14 @@ impl DeployManager {
         &self,
         cfg: &IrisConfig,
         gateway: &Arc<GatewayClient>,
+        links: &Arc<SessionLinks>,
         local_active_streams: u32,
     ) -> DeployStatus {
         let local_host = find_local_host(cfg).cloned();
         let local_health: Option<HostHealthStatus> = match local_host {
-            Some(ref host) => Some(gateway.host_health(cfg, &host.id).await),
+            Some(ref host) => Some(
+                crate::native_gateway::probe_host_health_live(links, gateway, cfg, &host.id).await,
+            ),
             None => None,
         };
         self.get_status_with_health(cfg, local_health, local_active_streams)
@@ -625,9 +629,10 @@ impl DeployManager {
         app: AppHandle,
         cfg: &IrisConfig,
         gateway: &Arc<GatewayClient>,
+        links: &Arc<SessionLinks>,
         local_active_streams: u32,
     ) -> Result<DeployActionResult, String> {
-        let status = self.get_status(cfg, gateway, local_active_streams).await;
+        let status = self.get_status(cfg, gateway, links, local_active_streams).await;
 
         if status.is_dev_mode && status.ui_only_stale && !status.rust_stale && !status.binary_newer_on_disk {
             return Ok(DeployActionResult {
@@ -744,6 +749,7 @@ impl DeployManager {
         self: &Arc<Self>,
         cfg: &IrisConfig,
         gateway: &Arc<GatewayClient>,
+        links: &Arc<SessionLinks>,
     ) -> Result<DeployActionResult, String> {
         let local_host = find_local_host(cfg)
             .cloned()
@@ -780,6 +786,7 @@ impl DeployManager {
         let repo_dir = self.effective_repo_dir();
         let mgr = Arc::clone(self);
         let gw = Arc::clone(gateway);
+        let links = Arc::clone(links);
         let cfg = cfg.clone();
         let budget = gateway_restart_budget(local_host.gateway_restart_timeout_secs);
 
@@ -822,11 +829,16 @@ impl DeployManager {
                 rt.restart_command = Some(Arc::clone(&command));
             }
 
-            let (gw_ref, cfg_ref, host_id) = (&gw, &cfg, local_host.id.as_str());
+            let (links_ref, gw_ref, cfg_ref, host_id) =
+                (&links, &gw, &cfg, local_host.id.as_str());
             let outcome = drive_restart_wait(
                 RestartWait::new(budget, GATEWAY_RESTART_SETTLE),
                 move || async move {
-                    classify_gateway_health(&gw_ref.host_health(cfg_ref, host_id).await)
+                    let health = crate::native_gateway::probe_host_health_live(
+                        links_ref, gw_ref, cfg_ref, host_id,
+                    )
+                    .await;
+                    classify_gateway_health(&health)
                 },
                 || {
                     command
