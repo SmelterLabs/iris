@@ -250,8 +250,11 @@ fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String>
 #[cfg_attr(feature = "desktop", tauri::command)]
 fn save_ui_preferences(
     state: State<'_, AppState>,
-    ui: UiPreferences,
+    mut ui: UiPreferences,
 ) -> Result<UiPreferences, String> {
+    if ui.normalize_smart_folders() != 0 {
+        return Err("Each Smart Folder needs a unique ID, a name and a title prefix.".into());
+    }
     let mut cfg = state.snapshot_config()?;
     let ui = ui.carrying_over(&cfg.ui);
     cfg.ui = ui.clone();

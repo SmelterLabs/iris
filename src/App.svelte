@@ -255,6 +255,7 @@
     SessionRef,
     SessionSummary,
     SkillInfo,
+    SmartFolderRule,
     TitleCapabilities,
     TitleMessage,
     TitleRecord,
@@ -294,6 +295,7 @@
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
   let projectOrderMode = $state<ProjectOrderMode>('recent');
+  let smartFolders = $state<SmartFolderRule[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
   let activityDetail = $state<ActivityDetailMode>('compact');
@@ -355,6 +357,7 @@
       density,
       projectOrder,
       projectOrderMode,
+      smartFolders,
       favoriteModels,
       chatWidth,
       activityDetail,
@@ -1855,6 +1858,7 @@
     if (!bootstrap) return;
     bootstrap = { ...bootstrap, config };
     projectOrder = config.ui.projectOrder ?? [];
+    smartFolders = config.ui.smartFolders ?? [];
     agentSettings = parseAgentSettings(config.agentSettings);
 
     const agentIds = new Set(config.agents.map((a) => a.id));
@@ -1895,6 +1899,7 @@
       orderDirection = data.config.ui.orderDirection;
       density = data.config.ui.density;
       projectOrder = data.config.ui.projectOrder ?? [];
+      smartFolders = data.config.ui.smartFolders ?? [];
       projectOrderMode = parseProjectOrderMode(data.config.ui.projectOrderMode, projectOrder);
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
