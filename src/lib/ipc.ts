@@ -415,6 +415,15 @@ export async function getSessionLinks(): Promise<SessionLinkStatus[]> {
   return invokeCommand<SessionLinkStatus[]>('get_session_links');
 }
 
+import type {
+  SubagentEventEnvelope,
+  SubagentListResponse,
+  SubagentSteerResponse,
+  SubagentStopResponse,
+  SubagentTailResponse,
+  SubagentTranscriptResponse,
+} from './subagents';
+
 /** Turns that were not started from this window. */
 export async function listenSessionTurns(
   handler: (turn: SessionTurnEvent) => void,
@@ -459,6 +468,94 @@ export async function listenHostLinkReady(
   if (!hasBackendRuntime()) return () => {};
   return listenEvent<GatewayPushEvent>('iris://host-link-ready', (event) => {
     handler(event.payload);
+  });
+}
+
+/** Session-scoped sub-agent lifecycle events pushed over the native gateway socket. */
+export async function listenSubagentEvents(
+  handler: (event: SubagentEventEnvelope) => void,
+): Promise<UnlistenFn> {
+  if (!hasBackendRuntime()) return () => {};
+  return listenEvent<SubagentEventEnvelope>('iris://subagent-event', (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function listSessionSubagents(
+  agentId: string,
+  sessionId: string,
+): Promise<SubagentListResponse> {
+  if (!hasBackendRuntime()) {
+    return { supported: false, sessionId, subagents: [] };
+  }
+  return invokeCommand<SubagentListResponse>('list_session_subagents', { agentId, sessionId });
+}
+
+export async function getSubagentTail(
+  agentId: string,
+  sessionId: string,
+  subagentId: string,
+): Promise<SubagentTailResponse> {
+  if (!hasBackendRuntime()) {
+    return { subagentId, available: false, text: '', truncated: false };
+  }
+  return invokeCommand<SubagentTailResponse>('get_subagent_tail', {
+    agentId,
+    sessionId,
+    subagentId,
+  });
+}
+
+export async function getSubagentTranscript(
+  agentId: string,
+  sessionId: string,
+  subagentId: string,
+  limit?: number,
+  cursor?: string | null,
+): Promise<SubagentTranscriptResponse> {
+  if (!hasBackendRuntime()) {
+    return {
+      sessionId,
+      subagentId,
+      childSessionId: null,
+      available: false,
+      running: false,
+      nextCursor: null,
+      messages: [],
+    };
+  }
+  return invokeCommand<SubagentTranscriptResponse>('get_subagent_transcript', {
+    agentId,
+    sessionId,
+    subagentId,
+    limit: limit ?? null,
+    cursor: cursor ?? null,
+  });
+}
+
+export async function steerSubagent(
+  agentId: string,
+  sessionId: string,
+  subagentId: string,
+  text: string,
+): Promise<SubagentSteerResponse> {
+  return invokeCommand<SubagentSteerResponse>('steer_subagent', {
+    agentId,
+    sessionId,
+    subagentId,
+    text,
+  });
+}
+
+export async function stopSubagent(
+  agentId: string,
+  sessionId: string,
+  subagentId: string,
+): Promise<SubagentStopResponse> {
+  return invokeCommand<SubagentStopResponse>('stop_subagent', {
+    agentId,
+    sessionId,
+    subagentId,
   });
 }
 

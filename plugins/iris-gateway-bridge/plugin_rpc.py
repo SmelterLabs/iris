@@ -12,8 +12,12 @@ the gateway event loop, so these helpers reuse the exact profile-scoped logic of
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import sqlite3
 import uuid
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -227,6 +231,201 @@ async def rpc_title_generate(
     return await session_titles.generate_title(session_titles.HermesAccess(), params)
 
 
+def _parse_model_config(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+    return {}
+
+
+def _subagent_status(ended_at: Any, end_reason: Any) -> str:
+    reason = str(end_reason or "").strip().lower()
+    if reason in ("interrupted", "cancelled", "canceled", "stopped"):
+        return "interrupted"
+    if reason in ("error", "failed", "timeout", "timed_out"):
+        return "failed"
+    if ended_at is not None or reason:
+        return "completed"
+    return "running"
+
+
+def _list_stored_subagents(db_path: Path, session_id: str) -> list[dict[str, Any]]:
+    if not session_id or not db_path.is_file():
+        return []
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        # Collect compression lineage of the parent conversation (backward walk, capped at 200).
+        lineage: set[str] = {session_id}
+        cur = session_id
+        for _ in range(200):
+            row = conn.execute(
+                "SELECT id, parent_session_id, source, model_config, end_reason FROM sessions WHERE id = ?",
+                (cur,),
+            ).fetchone()
+            if row is None or not row["parent_session_id"]:
+                break
+            parent_id = row["parent_session_id"]
+            if parent_id in lineage:
+                break
+            parent_row = conn.execute(
+                "SELECT end_reason FROM sessions WHERE id = ?",
+                (parent_id,),
+            ).fetchone()
+            cfg = _parse_model_config(row["model_config"])
+            markers = (cfg.get("_branched_from"), cfg.get("_delegate_from"), cfg.get("_reset_from"))
+            if (
+                parent_row is None
+                or row["source"] == "tool"
+                or parent_id in markers
+                or parent_row["end_reason"] != "compression"
+            ):
+                break
+            lineage.add(parent_id)
+            cur = parent_id
+
+        rows = conn.execute(
+            "SELECT id, parent_session_id, model, model_config, title, started_at, ended_at, "
+            "end_reason, message_count, tool_call_count, input_tokens, output_tokens "
+            "FROM sessions WHERE source = 'subagent' ORDER BY started_at ASC, id ASC"
+        ).fetchall()
+        if not rows:
+            return []
+
+        by_id = {r["id"]: r for r in rows}
+        cfg_by_id = {r["id"]: _parse_model_config(r["model_config"]) for r in rows}
+
+        def is_compression_child(row: sqlite3.Row) -> bool:
+            pid = row["parent_session_id"]
+            if not pid:
+                return False
+            parent = by_id.get(pid)
+            if parent is None:
+                return False
+            cfg = cfg_by_id[row["id"]]
+            markers = (cfg.get("_branched_from"), cfg.get("_delegate_from"), cfg.get("_reset_from"))
+            return pid not in markers and parent["end_reason"] == "compression"
+
+        verdicts: dict[str, tuple[bool, int]] = {}
+
+        def ancestry(sid: str) -> tuple[bool, int]:
+            if sid in verdicts:
+                return verdicts[sid]
+            path: list[str] = []
+            seen: set[str] = set()
+            cur_id = sid
+            depth = 0
+            owned = False
+            while cur_id and cur_id not in seen:
+                if cur_id in lineage:
+                    owned = True
+                    break
+                if cur_id in verdicts:
+                    owned, base_depth = verdicts[cur_id]
+                    depth += base_depth
+                    break
+                row = by_id.get(cur_id)
+                if row is None:
+                    break
+                seen.add(cur_id)
+                path.append(cur_id)
+                pid = row["parent_session_id"]
+                if not pid:
+                    break
+                cfg = cfg_by_id[cur_id]
+                if cfg.get("_delegate_from") == pid:
+                    depth += 1
+                    cur_id = pid
+                elif is_compression_child(row):
+                    cur_id = pid
+                else:
+                    break
+            for idx, node in enumerate(path):
+                verdicts[node] = (owned, max(0, depth - 1 - idx) if owned else 0)
+            return verdicts.get(sid, (owned, max(0, depth - 1)))
+
+        # Group compression segments of the same logical subagent_id.
+        grouped: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for row in rows:
+            sid = row["id"]
+            owned, depth = ancestry(sid)
+            if not owned:
+                continue
+            cfg = cfg_by_id[sid]
+            sub_id = str(cfg.get("_subagent_id") or sid)
+            parent_row = by_id.get(row["parent_session_id"]) if row["parent_session_id"] else None
+            parent_sub_id = (
+                str(cfg_by_id[parent_row["id"]].get("_subagent_id") or parent_row["id"])
+                if parent_row is not None
+                else None
+            )
+            if parent_sub_id == sub_id:
+                parent_sub_id = None
+            goal = str(row["title"] or "").strip()
+            if not goal:
+                first_msg = conn.execute(
+                    "SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id ASC LIMIT 1",
+                    (sid,),
+                ).fetchone()
+                if first_msg and isinstance(first_msg["content"], str):
+                    goal = " ".join(first_msg["content"].split())[:240]
+            provider = cfg.get("provider") if isinstance(cfg.get("provider"), str) else None
+            existing = grouped.get(sub_id)
+            if existing is None:
+                order.append(sub_id)
+                grouped[sub_id] = {
+                    "subagent_id": sub_id,
+                    "parent_id": parent_sub_id,
+                    "child_session_id": sid,
+                    "depth": depth,
+                    "goal": goal,
+                    "model": row["model"],
+                    "provider": provider,
+                    "started_at": row["started_at"],
+                    "ended_at": row["ended_at"],
+                    "status": _subagent_status(row["ended_at"], row["end_reason"]),
+                    "tool_count": int(row["tool_call_count"] or 0),
+                    "input_tokens": int(row["input_tokens"] or 0),
+                    "output_tokens": int(row["output_tokens"] or 0),
+                    "accepting_steer": False,
+                }
+            else:
+                existing["child_session_id"] = sid
+                existing["ended_at"] = row["ended_at"]
+                existing["status"] = _subagent_status(row["ended_at"], row["end_reason"])
+                if not existing["goal"] and goal:
+                    existing["goal"] = goal
+                if row["model"]:
+                    existing["model"] = row["model"]
+                if provider:
+                    existing["provider"] = provider
+                existing["tool_count"] += int(row["tool_call_count"] or 0)
+                existing["input_tokens"] += int(row["input_tokens"] or 0)
+                existing["output_tokens"] += int(row["output_tokens"] or 0)
+        return [grouped[key] for key in order]
+    finally:
+        conn.close()
+
+
+def rpc_subagents_list(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    sid = str(params.get("session_id") or session_id or "").strip()
+    if not sid:
+        raise ValueError("Expected 'session_id'.")
+    hermes_home = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+    return {
+        "session_id": sid,
+        "subagents": _list_stored_subagents(hermes_home / "state.db", sid),
+    }
+
+
 RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("approvals", rpc_approvals),
     ("approval_respond", rpc_approval_respond),
@@ -239,6 +438,7 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("account_pool_order", rpc_account_pool_order),
     ("title_capabilities", rpc_title_capabilities),
     ("title_generate", rpc_title_generate),
+    ("subagents_list", rpc_subagents_list),
 )
 
 
