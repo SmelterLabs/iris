@@ -1518,8 +1518,9 @@ Floating surfaces are added to and removed from the document, never hidden with 
 ### Navigation, new windows, downloads
 
 - **Address field:** `normalizeAddress` (`browserPane.ts`) turns the text into an address: `http(s)://` as typed, a site name gets `https://` (`http://` for `localhost` and private network addresses), any other scheme is refused with a sentence, anything else is a web search. `parse_address` in Rust is the gate behind it: `http`/`https` only, and never an address of Iris itself.
+- **Loading state:** a navigation the rules cancel (a `mailto:` link, a refused address) never completes in the engine, so the `NavigationStarting` handler reports `loading` only for a navigation that was not cancelled.
 - **Every navigation** passes `destination_for`: `http`, `https`, `about:blank` and (only with extension support on) extension pages stay in the pane; Iris's own addresses and other schemes are refused with a notice.
-- **New windows** (`window.open`, `target="_blank"`) are denied and their address is opened in the pane instead, under the same rules. The page never gets a second window.
+- **New windows** (`window.open`, `target="_blank"`) are denied and their address is opened in the pane instead, under the same rules (`new_window_destination`). A request for an empty window (`window.open('')`, `about:blank`) is denied and nothing else happens, so the page on screen stays. The page never gets a second window.
 - **Downloads are cancelled** in the engine's download-starting event and reported as a `download_blocked` notice with **Open in system browser**. The Browser tab has no downloads list, and the embedded engine runs without the reputation check a full browser applies to downloads (a default of the webview library), so the file is left to the system browser, which has both.
 - **The engine's "save password" prompt is off** (`IsPasswordAutosaveEnabled`).
 - **Open in system browser** (`browser_open_external`) takes the page on screen, or the address of a notice; only `http`/`https` reach the system.
@@ -1540,7 +1541,7 @@ These are the functions the planned extensions and sign-in import modules call; 
 | `cookies(app).await` | Reads every cookie of the store. |
 | `clear_browsing_data(app).await` | Deletes cookies, site storage and cache of the profile and reloads a page that is on screen. Other folders in the browser root are not touched. |
 
-`set_cookies`, `cookies` and `clear_browsing_data` work whether or not the tab is mounted: without a page, `with_engine` starts a hidden webview on `about:blank`, runs the task and destroys it again.
+`set_cookies`, `cookies` and `clear_browsing_data` work whether or not the tab is mounted: without a page, `with_engine` starts a hidden webview on `about:blank`, runs the task and destroys it again, also when creating it or the task failed.
 
 **Mount points in the interface**, each marked with a `MOUNT POINT` comment: in the toolbar of `BrowserTab.svelte`, between the address field and **Open in system browser**, for an extensions menu button; in `src/lib/settings/BrowserSection.svelte`, between the description card and **Clear browsing data** for an import entry, and below **Clear browsing data** for an extensions sub-section.
 

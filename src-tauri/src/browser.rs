@@ -204,6 +204,20 @@ pub fn destination_for(url: &Url, origins: &AppOrigins, extensions: bool) -> Des
     }
 }
 
+/// Where the address of a new-window request goes, or `None` when there is nothing to show.
+/// A page that opens an empty window (`window.open('')`, `about:blank`) means to fill it
+/// itself; showing that in the pane would replace the page the user is on with nothing.
+pub fn new_window_destination(
+    url: &Url,
+    origins: &AppOrigins,
+    extensions: bool,
+) -> Option<Destination> {
+    if url.as_str() == BLANK_URL {
+        return None;
+    }
+    Some(destination_for(url, origins, extensions))
+}
+
 /// Check an address typed into the address field. The interface has already added a scheme;
 /// this is the gate that decides, whatever the interface sent.
 pub fn parse_address(input: &str, origins: &AppOrigins) -> Result<Url, String> {
@@ -512,8 +526,15 @@ mod engine {
 
         let handle = app.clone();
         let _ = core.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |core, _| {
-                if let Some(core) = core {
+            &NavigationStartingEventHandler::create(Box::new(move |core, args| {
+                // The navigation rules ran before this handler and may have cancelled the
+                // navigation (a link to another app, a refused address). A cancelled
+                // navigation never completes, so it must not be reported as loading.
+                let mut cancelled = BOOL::default();
+                if let Some(args) = args {
+                    let _ = args.Cancel(&mut cancelled);
+                }
+                if let (Some(core), false) = (core, cancelled.as_bool()) {
                     publish(&handle, &core, Some(true));
                 }
                 Ok(())
@@ -748,16 +769,18 @@ mod engine {
             })
             // A page never gets a second window: what it wanted to open is shown in the pane.
             .on_new_window(move |target, _features| {
-                match destination_for(&target, &window_origins, extensions) {
-                    Destination::Pane => {
+                match new_window_destination(&target, &window_origins, extensions) {
+                    // An empty window the page means to fill itself: nothing to show.
+                    None => {}
+                    Some(Destination::Pane) => {
                         if let Some(webview) = window_app.get_webview(PANE_LABEL) {
                             let _ = webview.navigate(target);
                         }
                     }
-                    Destination::System => {
+                    Some(Destination::System) => {
                         let _ = crate::provider_auth::open_in_system_browser(target.as_str());
                     }
-                    Destination::Refused => {
+                    Some(Destination::Refused) => {
                         let kind = refusal_kind(&target, &window_origins);
                         emit_notice(&window_app, kind, target.as_str());
                     }
@@ -971,12 +994,18 @@ where
     let pane = pane(app)?;
     let _guard = pane.lifecycle.lock().await;
     let temporary = pane.webview().is_none();
-    if temporary {
-        engine::create(app, Bounds::hidden(), false, blank()).await?;
-    }
-    let outcome = match pane.webview() {
-        Some(webview) => task(webview).await,
-        None => Err("The page could not be started.".to_string()),
+    // An error from `create` can come after the webview exists (an extension folder that
+    // did not load, a setup step that failed). The task still runs against that webview,
+    // and the temporary webview is closed below whatever happened.
+    let created = if temporary {
+        engine::create(app, Bounds::hidden(), false, blank()).await
+    } else {
+        Ok(())
+    };
+    let outcome = match (pane.webview(), created) {
+        (Some(webview), _) => task(webview).await,
+        (None, Err(err)) => Err(err),
+        (None, Ok(())) => Err("The page could not be started.".to_string()),
     };
     if temporary && !pane.lock().attached {
         engine::destroy(app).await;
@@ -1338,6 +1367,21 @@ mod tests {
         ] {
             assert_eq!(go(refused, false), Destination::Refused, "{refused}");
         }
+    }
+
+    #[test]
+    fn an_empty_new_window_leaves_the_page_where_it_is() {
+        let origins = AppOrigins::default();
+        let open = |text: &str| new_window_destination(&url(text), &origins, false);
+        assert_eq!(open("about:blank"), None);
+        assert_eq!(open("https://example.com/next"), Some(Destination::Pane));
+        assert_eq!(open("mailto:someone@example.com"), Some(Destination::System));
+        assert_eq!(open("demo-app://open"), Some(Destination::Refused));
+        // A navigation of the page itself to the blank page is still allowed.
+        assert_eq!(
+            destination_for(&url("about:blank"), &origins, false),
+            Destination::Pane
+        );
     }
 
     #[test]
