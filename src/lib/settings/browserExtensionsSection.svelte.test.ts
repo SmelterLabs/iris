@@ -31,6 +31,7 @@ const backend = vi.hoisted(() => ({
   notLoaded: [] as string[],
   folderLeft: false,
   paneError: null as string | null,
+  loadUnconfirmed: false,
   failure: null as string | null,
   adds: [] as string[],
   toggles: [] as Array<{ id: string; enabled: boolean }>,
@@ -47,6 +48,7 @@ function changed(subject: BrowserExtension | null): BrowserExtensionChange {
     notLoaded: backend.notLoaded,
     folderLeft: backend.folderLeft,
     paneError: backend.paneError,
+    loadUnconfirmed: backend.loadUnconfirmed,
   };
 }
 
@@ -109,6 +111,7 @@ beforeEach(() => {
     notLoaded: [],
     folderLeft: false,
     paneError: null,
+    loadUnconfirmed: false,
     failure: null,
     adds: [],
     toggles: [],
@@ -298,6 +301,16 @@ describe('Settings → Browser → Extensions', () => {
     await settle();
     expect(result()?.dataset.browserExtensionsResult).toBe('warn');
     expect(result()?.textContent).toContain('deleted the next time Iris starts');
+  });
+
+  it('warns when the engine has not finished loading the extensions', async () => {
+    backend.picked = NOTES;
+    backend.loadUnconfirmed = true;
+    await render();
+    addButton('folder').click();
+    await settle();
+    expect(result()?.dataset.browserExtensionsResult).toBe('warn');
+    expect(result()?.textContent).toContain('it is not known yet whether each one loaded');
   });
 
   it('shows the saved list when the page could not be started again after a change', async () => {

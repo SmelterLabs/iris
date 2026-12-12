@@ -24,7 +24,7 @@ function extension(overrides: Partial<BrowserExtension> = {}): BrowserExtension 
 
 function change(overrides: Partial<BrowserExtensionChange> = {}): BrowserExtensionChange {
   const subject = extension();
-  return { extensions: [subject], pane: 'reloaded', subject, notLoaded: [], folderLeft: false, paneError: null, ...overrides };
+  return { extensions: [subject], pane: 'reloaded', subject, notLoaded: [], folderLeft: false, paneError: null, loadUnconfirmed: false, ...overrides };
 }
 
 describe('what Settings says after a change of the extensions', () => {
@@ -72,6 +72,14 @@ describe('what Settings says after a change of the extensions', () => {
     expect(left.tone).toBe('warn');
     expect(left.text).toContain('Its folder is still in use and is deleted the next time Iris starts.');
     expect(left.text).not.toContain('deleted its folder');
+  });
+
+  it('says when the engine has not answered for the extensions yet', () => {
+    const waiting = describeExtensionChange('enabled', change({ loadUnconfirmed: true }));
+    expect(waiting.tone).toBe('warn');
+    expect(waiting.text).toContain('it is not known yet whether each one loaded');
+    expect(waiting.text).toContain('Open Settings → Browser again in a moment to see.');
+    expect(describeExtensionChange('enabled', change()).text).not.toContain('not known yet');
   });
 
   it('says the change is saved when the page could not be started again, and how to retry', () => {

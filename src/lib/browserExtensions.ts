@@ -45,6 +45,11 @@ export interface BrowserExtensionChange {
   folderLeft: boolean;
   /** Why the page could not be started again, when `pane` is `failed`. */
   paneError: string | null;
+  /**
+   * The page is back, but the engine had not answered for every extension when the wait for
+   * it ended, so nothing is known yet about what it refused.
+   */
+  loadUnconfirmed: boolean;
 }
 
 /** One entry of the pane's extensions menu; mirrors `ExtensionMenuEntry`. */
@@ -125,6 +130,14 @@ export function describeExtensionChange(
     parts.push(
       `The change is saved, but the Browser tab could not start its page again${reason ? `: ${reason}` : ''}.` +
         ' Close the workspace rail and open it again to retry.',
+    );
+  }
+
+  if (change.loadUnconfirmed) {
+    tone = 'warn';
+    parts.push(
+      'The browser engine is taking long to load the extensions, so it is not known yet whether ' +
+        'each one loaded. Open Settings → Browser again in a moment to see.',
     );
   }
 

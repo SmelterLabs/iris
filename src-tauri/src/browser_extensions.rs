@@ -913,6 +913,9 @@ pub struct ExtensionChange {
     pub folder_left: bool,
     /// Why the page could not be started again, when `pane` is `failed`.
     pub pane_error: Option<String>,
+    /// The page is back, but the engine had not answered for every extension when the wait
+    /// for it ended: `not_loaded` and the list say nothing yet about what it refused.
+    pub load_unconfirmed: bool,
 }
 
 /// What [`apply`] did to the pane.
@@ -920,12 +923,20 @@ struct Applied {
     pane: PaneOutcome,
     not_loaded: Vec<String>,
     error: Option<String>,
+    load_unconfirmed: bool,
 }
 
 impl Applied {
     fn quiet(pane: PaneOutcome) -> Self {
-        Self { pane, not_loaded: Vec::new(), error: None }
+        Self { pane, not_loaded: Vec::new(), error: None, load_unconfirmed: false }
     }
+}
+
+/// Whether a change must say that the engine's answer about the extensions is still out:
+/// the page was started again, and no finished load result is there yet. Without this a
+/// wait that ran out would look like a load in which nothing was refused.
+pub fn load_is_unconfirmed(pane: &PaneOutcome, load_finished: bool) -> bool {
+    matches!(pane, PaneOutcome::Reloaded) && !load_finished
 }
 
 /// The folders the engine loaded, each with the id the engine gave it. An id that more than
@@ -975,7 +986,13 @@ async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
     forget_page_of_unloaded_extension(app, &after);
     let (pane, error) =
         outcome_of_restart(app.get_webview(browser::PANE_LABEL).is_some(), restarted);
-    Applied { pane, not_loaded: observe_engine(app, state), error }
+    let load_finished = browser::extension_load(app).ok().flatten().is_some();
+    Applied {
+        load_unconfirmed: load_is_unconfirmed(&pane, load_finished),
+        pane,
+        not_loaded: observe_engine(app, state),
+        error,
+    }
 }
 
 /// What a restart did, from what is there once it has returned. Whether a page existed
@@ -1181,6 +1198,7 @@ pub async fn browser_extensions_add(
         not_loaded: applied.not_loaded,
         folder_left: false,
         pane_error: applied.error,
+        load_unconfirmed: applied.load_unconfirmed,
     }))
 }
 
@@ -1205,6 +1223,7 @@ pub async fn browser_extensions_set_enabled(
         not_loaded: applied.not_loaded,
         folder_left: false,
         pane_error: applied.error,
+        load_unconfirmed: applied.load_unconfirmed,
     })
 }
 
@@ -1233,6 +1252,7 @@ pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<Ext
         not_loaded: applied.not_loaded,
         folder_left: !deleted,
         pane_error: applied.error,
+        load_unconfirmed: applied.load_unconfirmed,
     })
 }
 
@@ -1619,6 +1639,30 @@ mod tests {
         // The next engine loads both, and the mark is gone.
         assert!(record_load(&mut refused, load(&[&good, &bad])).is_empty());
         assert!(refused.is_empty());
+    }
+
+    #[test]
+    fn a_load_the_engine_has_not_finished_is_said_and_its_late_result_is_used() {
+        // The page is back but the wait for the engine ran out: that is said, and nothing is
+        // concluded about any extension.
+        assert!(load_is_unconfirmed(&PaneOutcome::Reloaded, false));
+        assert!(!load_is_unconfirmed(&PaneOutcome::Reloaded, true));
+        for pane in [PaneOutcome::Unchanged, PaneOutcome::NextOpen, PaneOutcome::Failed] {
+            assert!(!load_is_unconfirmed(&pane, false));
+        }
+        let rejected = PathBuf::from("/data/browser/extensions/aaaa");
+        let slow = PathBuf::from("/data/browser/extensions/bbbb");
+        let mut refused = HashSet::new();
+        assert!(record_load(&mut refused, None).is_empty());
+        assert!(refused.is_empty());
+        // The delayed answer has arrived by the time Settings reads the list again: the
+        // extension the engine rejected is found then.
+        let late = browser::ExtensionLoad {
+            asked: vec![rejected.clone(), slow.clone()],
+            loaded: vec![browser::LoadedExtension { dir: slow, id: "slow-id".to_string() }],
+        };
+        assert_eq!(record_load(&mut refused, Some(late)), vec![rejected]);
+        assert!(refused.contains("aaaa"));
     }
 
     #[test]
@@ -2251,10 +2295,12 @@ mod tests {
             not_loaded: vec!["Second".to_string()],
             folder_left: true,
             pane_error: Some("The page could not be started".to_string()),
+            load_unconfirmed: true,
         })
         .unwrap();
         assert_eq!(change["pane"], "next_open");
         assert_eq!(change["paneError"], "The page could not be started");
+        assert_eq!(change["loadUnconfirmed"], true);
         assert_eq!(serde_json::to_value(PaneOutcome::Failed).unwrap(), "failed");
         assert_eq!(change["extensions"][0]["hasPopup"], true);
         assert_eq!(change["notLoaded"][0], "Second");

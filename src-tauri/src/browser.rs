@@ -300,6 +300,9 @@ struct Inner {
     /// The folders the running engine was asked to load, once it has answered for all of
     /// them. `None` without a webview and while a new one is still loading them.
     asked_extensions: Option<Vec<PathBuf>>,
+    /// Counts the engines of this run of the app. An answer about extensions carries the
+    /// number of the engine it is about and is dropped when another engine runs by then.
+    engine_run: u64,
     bounds: Bounds,
     visible: bool,
     /// Whether keyboard focus is inside the page.
@@ -329,6 +332,7 @@ impl BrowserPane {
                 options: EngineOptions::default(),
                 loaded_extensions: Vec::new(),
                 asked_extensions: None,
+                engine_run: 0,
                 bounds: Bounds::hidden(),
                 visible: false,
                 focused: false,
@@ -356,6 +360,40 @@ impl BrowserPane {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A new engine starts: nothing is known yet about what it loads. Returns its number.
+    fn begin_engine_run(&self) -> u64 {
+        let mut inner = self.lock();
+        inner.engine_run += 1;
+        inner.loaded_extensions.clear();
+        inner.asked_extensions = None;
+        inner.engine_run
+    }
+
+    /// Engine `run` loaded an extension.
+    fn extension_loaded(&self, run: u64, loaded: LoadedExtension) {
+        let mut inner = self.lock();
+        if inner.engine_run == run {
+            inner.loaded_extensions.push(loaded);
+        }
+    }
+
+    /// Engine `run` has answered for every folder of `asked`. This is recorded whenever the
+    /// last answer arrives, also after whoever started the engine stopped waiting for it.
+    fn extensions_settled(&self, run: u64, asked: Vec<PathBuf>) {
+        let mut inner = self.lock();
+        if inner.engine_run == run {
+            inner.asked_extensions = Some(asked);
+        }
+    }
+
+    fn extension_load(&self) -> Option<ExtensionLoad> {
+        let inner = self.lock();
+        inner.asked_extensions.clone().map(|asked| ExtensionLoad {
+            asked,
+            loaded: inner.loaded_extensions.clone(),
+        })
     }
 
     fn snapshot(&self) -> PaneSnapshot {
@@ -621,6 +659,7 @@ mod engine {
         app: &AppHandle,
         platform: &tauri::webview::PlatformWebview,
         dirs: Vec<PathBuf>,
+        run: u64,
         done: oneshot::Sender<Result<(), String>>,
     ) {
         let profile = platform
@@ -632,6 +671,10 @@ mod engine {
         let profile = match profile {
             Ok(profile) => profile,
             Err(err) => {
+                // Nothing can be loaded: that is the whole answer.
+                if let Some(pane) = app.try_state::<BrowserPane>() {
+                    pane.extensions_settled(run, dirs.clone());
+                }
                 let _ = done.send(Err(engine_error("Extensions are not supported by this engine", err)));
                 return;
             }
@@ -642,12 +685,18 @@ mod engine {
             wanted: HashSet<String>,
             failures: Vec<String>,
             done: Option<oneshot::Sender<Result<(), String>>>,
+            app: AppHandle,
+            run: u64,
+            asked: Vec<PathBuf>,
         }
         let progress = Rc::new(RefCell::new(Progress {
             pending: dirs.len(),
             wanted: HashSet::new(),
             failures: Vec::new(),
             done: Some(done),
+            app: app.clone(),
+            run,
+            asked: dirs.clone(),
         }));
 
         // Called when every folder was answered: drop what is not wanted any more.
@@ -659,6 +708,11 @@ mod engine {
                 } else {
                     Err(state.failures.join("; "))
                 };
+                // Recorded here and not by whoever waits for `done`: the wait has a time
+                // limit, and an answer that comes after it must still be known.
+                if let Some(pane) = state.app.try_state::<BrowserPane>() {
+                    pane.extensions_settled(state.run, state.asked.clone());
+                }
                 if let Some(done) = state.done.take() {
                     let _ = done.send(outcome);
                 }
@@ -710,7 +764,7 @@ mod engine {
                                 let id = unsafe { read_text(|out| extension.Id(out)) };
                                 if let Some(pane) = handle.try_state::<BrowserPane>() {
                                     let loaded = LoadedExtension { dir: folder.clone(), id: id.clone() };
-                                    pane.lock().loaded_extensions.push(loaded);
+                                    pane.extension_loaded(run, loaded);
                                 }
                                 state.wanted.insert(id);
                             }
@@ -847,6 +901,10 @@ mod engine {
             };
         }
 
+        let run = pane.begin_engine_run();
+        if !extensions {
+            pane.extensions_settled(run, Vec::new());
+        }
         let configure_app = app.clone();
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
         let dirs = options.extension_dirs.clone();
@@ -854,21 +912,13 @@ mod engine {
             .with_webview(move |platform| unsafe {
                 configure(&configure_app, &platform);
                 if extensions {
-                    sync_extensions(&configure_app, &platform, dirs, ready_tx);
+                    sync_extensions(&configure_app, &platform, dirs, run, ready_tx);
                 } else {
                     let _ = ready_tx.send(Ok(()));
                 }
             })
             .map_err(|err| engine_error("The page could not be set up", err))?;
         let loaded = answered(ready_rx, ENGINE_TASK_WAIT, "Loading extensions").await;
-        if loaded.is_ok() {
-            // The engine has answered for every folder: what it loaded is now complete.
-            let mut inner = pane.lock();
-            if inner.webview.is_some() {
-                inner.asked_extensions =
-                    Some(if extensions { options.extension_dirs.clone() } else { Vec::new() });
-            }
-        }
         if extensions && url.as_str() != BLANK_URL {
             let _ = webview.navigate(url);
         }
@@ -888,6 +938,8 @@ mod engine {
             inner.visible = false;
             inner.focused = false;
             inner.snapshot = PaneSnapshot::default();
+            // Answers still on their way from this engine are about nothing any more.
+            inner.engine_run += 1;
             inner.loaded_extensions.clear();
             inner.asked_extensions = None;
             inner.webview.take()
@@ -1082,14 +1134,10 @@ pub struct ExtensionLoad {
 
 /// The finished result of the running engine's extension loading: `None` while no webview
 /// exists and while a new one has not yet answered for every folder, so a folder missing
-/// from `loaded` was refused and is not merely still loading.
+/// from `loaded` was refused and is not merely still loading. The result is recorded when
+/// the engine's last answer arrives, however late that is.
 pub fn extension_load(app: &AppHandle) -> Result<Option<ExtensionLoad>, String> {
-    let pane = pane(app)?;
-    let inner = pane.lock();
-    Ok(inner.asked_extensions.clone().map(|asked| ExtensionLoad {
-        asked,
-        loaded: inner.loaded_extensions.clone(),
-    }))
+    Ok(pane(app)?.extension_load())
 }
 
 /// The address the pane is on, or opens on the next time it is created. `None` before any
@@ -1491,6 +1539,37 @@ mod tests {
         assert_eq!(pane.data_dir(), Path::new("/workspace/local-data/browser").join("profile"));
         assert!(pane.data_dir().starts_with(pane.root()));
         assert_ne!(pane.data_dir(), pane.root());
+    }
+
+    #[test]
+    fn an_extension_answer_that_comes_late_is_still_recorded_for_its_engine() {
+        let pane = BrowserPane::new(PathBuf::from("/workspace/local-data/browser"));
+        let refused = PathBuf::from("/workspace/local-data/browser/extensions/aaaa");
+        let slow = PathBuf::from("/workspace/local-data/browser/extensions/bbbb");
+        assert_eq!(pane.extension_load(), None);
+
+        // An engine starts with two folders. It refuses the first at once (no extension is
+        // recorded for it) and takes longer over the second than anyone waits: until that
+        // answer there is no finished result, so nothing is called refused.
+        let run = pane.begin_engine_run();
+        assert_eq!(pane.extension_load(), None);
+
+        // The delayed answer arrives: the second folder loaded, and everything is answered.
+        pane.extension_loaded(run, LoadedExtension { dir: slow.clone(), id: "slow-id".to_string() });
+        assert_eq!(pane.extension_load(), None);
+        pane.extensions_settled(run, vec![refused.clone(), slow.clone()]);
+        let load = pane.extension_load().expect("the late result is recorded");
+        assert_eq!(load.asked, vec![refused.clone(), slow.clone()]);
+        assert_eq!(load.loaded, vec![LoadedExtension { dir: slow.clone(), id: "slow-id".to_string() }]);
+
+        // Another engine runs by now: what the earlier one still says is about nothing.
+        let next = pane.begin_engine_run();
+        assert_eq!(pane.extension_load(), None);
+        pane.extension_loaded(run, LoadedExtension { dir: refused.clone(), id: "stale".to_string() });
+        pane.extensions_settled(run, vec![refused.clone()]);
+        assert_eq!(pane.extension_load(), None);
+        pane.extensions_settled(next, Vec::new());
+        assert_eq!(pane.extension_load(), Some(ExtensionLoad { asked: Vec::new(), loaded: Vec::new() }));
     }
 
     #[test]
