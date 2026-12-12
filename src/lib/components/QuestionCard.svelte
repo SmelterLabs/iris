@@ -99,16 +99,30 @@
     </div>
   {/if}
 
-  <div class="mt-2.5 flex items-end gap-2">
-    <textarea
-      class="iris-input min-h-[34px] w-full resize-y px-2.5 py-2 text-xs disabled:opacity-50"
-      rows="1"
-      placeholder={question.choices.length > 0 ? 'Or type your own answer' : 'Type your answer'}
-      aria-label="Your answer"
+  <textarea
+    class="iris-input mt-2.5 block min-h-[34px] w-full resize-y px-2.5 py-2 text-xs disabled:opacity-50"
+    rows="1"
+    placeholder={question.choices.length > 0 ? 'Or type your own answer' : 'Type your answer'}
+    aria-label="Your answer"
+    disabled={submitting}
+    bind:value={typed}
+    onkeydown={handleKeydown}
+  ></textarea>
+
+  {#if waitNote}
+    <p class="mt-1.5 text-scaled-[10.5px] leading-snug iris-dim">{waitNote}</p>
+  {/if}
+
+  <div class="mt-2 flex items-center justify-end gap-2">
+    <button
+      type="button"
+      class="iris-wash-hover shrink-0 rounded px-2 py-1 text-scaled-[11px] iris-muted disabled:opacity-50"
+      title="Let the agent go on without an answer"
       disabled={submitting}
-      bind:value={typed}
-      onkeydown={handleKeydown}
-    ></textarea>
+      onclick={() => void send('', '')}
+    >
+      Skip
+    </button>
     <button
       type="button"
       class="iris-btn-warn-solid shrink-0 px-3.5 py-1.5 text-xs disabled:opacity-50"
@@ -116,19 +130,6 @@
       onclick={() => void send(combined)}
     >
       {submitting && sentChoice === null ? 'Sending…' : 'Answer'}
-    </button>
-  </div>
-
-  <div class="mt-2 flex items-center justify-between gap-3">
-    <span class="text-scaled-[10.5px] iris-dim">{waitNote ?? ''}</span>
-    <button
-      type="button"
-      class="iris-wash-hover shrink-0 rounded px-1.5 py-0.5 text-scaled-[11px] iris-muted disabled:opacity-50"
-      title="Let the agent go on without an answer"
-      disabled={submitting}
-      onclick={() => void send('', '')}
-    >
-      Skip
     </button>
   </div>
 </div>

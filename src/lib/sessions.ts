@@ -121,17 +121,30 @@ export function sessionConnectionAgents(links: readonly SessionLinkStatus[]): Re
 }
 
 /**
+ * Sources of the sessions a gateway's session connection runs: its own (`local`), and the
+ * ones its terminal and desktop clients create, which become `local` with their first turn.
+ */
+const CONNECTION_SOURCES = new Set(['local', 'tui', 'gui']);
+
+/** Whether the session is run over its gateway's session connection. */
+export function runsOverSessionConnection(
+  session: Pick<SessionSummary, 'source' | 'agentId'>,
+  connectionAgents: ReadonlySet<string>,
+): boolean {
+  const src = (session.source ?? '').trim().toLowerCase();
+  return CONNECTION_SOURCES.has(src) && connectionAgents.has(session.agentId);
+}
+
+/**
  * Whether a message can be sent into the session as it is. A session the HTTP API owns
- * always can. One the gateway's own clients created (`local`) can when its agent runs over
- * the session connection. Anything else is forked first.
+ * always can. One of the gateway's own can when its agent runs over the session connection.
+ * Anything else is forked first.
  */
 export function canSendDirectly(
   session: Pick<SessionSummary, 'source' | 'agentId'>,
   connectionAgents: ReadonlySet<string>,
 ): boolean {
-  if (isWritableApiSession(session)) return true;
-  const src = (session.source ?? '').trim().toLowerCase();
-  return src === 'local' && connectionAgents.has(session.agentId);
+  return isWritableApiSession(session) || runsOverSessionConnection(session, connectionAgents);
 }
 
 export function filterSessions(

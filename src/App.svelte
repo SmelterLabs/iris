@@ -194,6 +194,7 @@
     canSendDirectly,
     parseProjectOrderMode,
     resolveProjectPathForSession,
+    runsOverSessionConnection,
     sessionConnectionAgents,
   } from './lib/sessions';
   import { isOwnRun } from './lib/transcript';
@@ -1616,10 +1617,7 @@
   // Follow the session in view over its gateway's session connection, so a turn the gateway
   // starts in it by itself (a finished sub-agent, a background process) shows live.
   const watchedSession = $derived(
-    selectedSession &&
-      !selectedSession.localOnly &&
-      (selectedSession.source ?? '').trim().toLowerCase() === 'local' &&
-      connectionAgents.has(selectedSession.agentId)
+    selectedSession && !selectedSession.localOnly && runsOverSessionConnection(selectedSession, connectionAgents)
       ? { agentId: selectedSession.agentId, id: selectedSession.id }
       : null,
   );

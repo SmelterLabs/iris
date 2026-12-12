@@ -44,8 +44,18 @@ pub const RUN_PREFIX: &str = "adm_";
 /// Session policy Iris creates sessions with: the gateway's terminal-client policy, the one it
 /// documents for third-party clients.
 const SESSION_SOURCE: &str = "tui";
-/// `source` the HTTP session list reports for a session of this connection.
+/// `source` the HTTP session list reports for a session of this connection once it has run a
+/// turn. Before that it reports the policy the session was created with.
 pub const LOCAL_SOURCE: &str = "local";
+/// Sources of the sessions this connection runs: the gateway's own (`local`), and the ones
+/// its terminal and desktop clients create, which become `local` with their first turn.
+/// Sessions of the HTTP API, of messaging platforms and of automation are not among them.
+const LINK_SOURCES: [&str; 3] = [LOCAL_SOURCE, "tui", "gui"];
+
+/// Whether a session with this `source` is run over the session connection.
+pub fn is_link_source(source: Option<&str>) -> bool {
+    source.is_some_and(|source| LINK_SOURCES.contains(&source.trim().to_ascii_lowercase().as_str()))
+}
 const CLIENT_NAME: &str = "iris";
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2003,7 +2013,7 @@ impl SessionLinks {
             if routes.len() > 20_000 {
                 routes.clear();
             }
-            routes.insert(Self::route_key(agent_id, session_id), source == Some(LOCAL_SOURCE));
+            routes.insert(Self::route_key(agent_id, session_id), is_link_source(source));
         }
     }
 
@@ -2106,7 +2116,7 @@ pub async fn session_uses_link(state: &AppState, cfg: &IrisConfig, agent_id: &st
     match state.gateway.get_session(cfg, agent_id, session_id).await {
         Ok(session) => {
             state.links.note_source(agent_id, session_id, session.source.as_deref());
-            session.source.as_deref() == Some(LOCAL_SOURCE)
+            is_link_source(session.source.as_deref())
         }
         Err(_) => false,
     }

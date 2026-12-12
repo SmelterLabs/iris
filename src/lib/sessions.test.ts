@@ -17,6 +17,7 @@ import {
   holdGroupOrder,
   insertionSlot,
   canSendDirectly,
+  runsOverSessionConnection,
   isWritableApiSession,
   moveItem,
   organizeSessions,
@@ -812,6 +813,12 @@ describe('sending into a session as it is', () => {
     expect(canSendDirectly({ source: 'local', agentId: 'agent-gamma' }, links)).toBe(false);
     expect(canSendDirectly({ source: 'local', agentId: 'agent-delta' }, links)).toBe(false);
     expect(canSendDirectly({ source: 'local', agentId: 'agent-alpha' }, new Set())).toBe(false);
+    // A session created over the connection reports how it was created until its first turn.
+    expect(canSendDirectly({ source: 'tui', agentId: 'agent-alpha' }, links)).toBe(true);
+    expect(canSendDirectly({ source: 'gui', agentId: 'agent-alpha' }, links)).toBe(true);
+    expect(runsOverSessionConnection({ source: 'tui', agentId: 'agent-alpha' }, links)).toBe(true);
+    expect(runsOverSessionConnection({ source: 'api_server', agentId: 'agent-alpha' }, links)).toBe(false);
+    expect(runsOverSessionConnection({ source: 'local', agentId: 'agent-delta' }, links)).toBe(false);
   });
 
   it('keeps the rules of the HTTP API for every other session', () => {
@@ -819,5 +826,7 @@ describe('sending into a session as it is', () => {
     expect(canSendDirectly({ source: null, agentId: 'agent-delta' }, links)).toBe(true);
     expect(canSendDirectly({ source: 'telegram', agentId: 'agent-alpha' }, links)).toBe(false);
     expect(canSendDirectly({ source: 'cli', agentId: 'agent-alpha' }, links)).toBe(false);
+    expect(canSendDirectly({ source: 'desktop', agentId: 'agent-alpha' }, links)).toBe(false);
+    expect(canSendDirectly({ source: 'cron', agentId: 'agent-alpha' }, links)).toBe(false);
   });
 });

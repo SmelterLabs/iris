@@ -111,7 +111,7 @@ A Smart Folder is a saved rule, `{ id, name, titlePrefix, alsoShowInRegular, ope
 
 **Rule: a row shows exactly one status symbol, and its colour belongs to the state, never to the agent.**
 
-- **Live status:** `overlayRunOnSession` lays a run Iris is streaming over the gateway row: `waiting_for_approval` → `needs_approval`; `queued` and `running` → `running` plus an activity; `failed` and `interrupted` → `error` with `failure` set. Completed and cancelled runs leave the gateway status alone. The served model replaces the listed one.
+- **Live status:** `overlayRunOnSession` lays a run Iris is streaming over the gateway row: `waiting_for_approval` → `needs_approval`; a run whose agent asked a question → `needs_approval` with `awaiting: 'answer'` (the row's words are then **Waiting for your answer**, and Smart Folder approval counts leave it out); `queued` and `running` → `running` plus an activity; `failed` and `interrupted` → `error` with `failure` set. Completed and cancelled runs leave the gateway status alone. The served model replaces the listed one.
 - **Working sub-state (`deriveRunActivity`):** `queued` while queued; `tool` while any tool call is running (the latest one named); `writing` while the last streamed part is text; otherwise `thinking`.
 - **Symbol (`resolveSessionIndicator`):** the first that applies of waiting for approval, failed (`Connection lost` for `interrupted`), queued, thinking, using a tool (`Using <tool>` with underscores and dashes as spaces), writing, unread, archived, read. A session running elsewhere has no activity and shows thinking.
 - **Drawing (`SessionStatusSymbol.svelte`):** inline SVG in a fixed 16-pixel slot using `currentColor` and the theme tokens `--warn`/`--warn-glow`, `--err`, `--info` and `--ok`; a read session renders the empty slot with no role. Thinking, tool and writing add a light band across the title (`title-sweep`, paint only). Under `prefers-reduced-motion: reduce` every animation and the sweep are off, so shapes and colours alone must distinguish states.
@@ -132,6 +132,8 @@ A session is unread when the user marked it unread, or when its message count is
 ## Turns started elsewhere
 
 The gateway's session list has no running flag, so a turn started by another client or another agent's message would stay invisible.
+
+- **Gateways on this computer:** a turn that starts in a session Iris is attached to over the [session connection](transport.md#session-connection-gateways-on-this-computer) is announced (`iris://session-turn`), shown and streamed like a turn sent from Iris; see the conversation guide. `list_running_sessions` also adds the sessions an open connection reports as running, because the bridge route below does not count them.
 
 - **Bridge route:** `GET /api/iris/sessions/running` (`running_sessions.py`) wraps the API server's `_run_agent` to count turns per session id and serves `{ bridge: { version }, session_ids }`, oldest first, at most 500. A turn that never reports its end stops counting after 6 hours. Only ids are served, behind the gateway's own bearer check (503 when that check is missing). It counts turns that pass through the API server, not cron jobs or Hermes's own terminal and desktop chats.
 - **Rust (`running_sessions.rs`):** `list_running_sessions` asks every agent in parallel and returns session keys rebuilt from an allow-list (plain strings, at most 128 characters, deduplicated, 500 per agent). An agent that is offline, lacks the plugin or errors contributes nothing and nothing is shown as an error.
@@ -196,7 +198,7 @@ The actions menu opens from right-click or the row's **Session actions** button 
 
 ## Sessions from other surfaces
 
-`/v1/runs` admits turns only for sessions owned by `api_server` or `bot_room` (`isWritableApiSession`; an empty source counts as writable). A session created elsewhere (terminal, messaging apps) is shown normally, but its composer shows a note that it originated in that source and is read-only over the API, and the send button reads **Fork & Send**. Sending forks it (`POST /api/sessions/{id}/fork`), replaces the original row with the fork in place (keeping project, folder, pin and reasoning effort), selects the fork and sends the message there. The original session is not deleted on the gateway.
+`/v1/runs` admits turns only for sessions owned by `api_server` or `bot_room` (`isWritableApiSession`; an empty source counts as writable). `canSendDirectly` adds the gateway's own sessions (`source` `local`, `tui` or `gui`: Hermes's terminal and desktop chats, and the sessions Iris creates over the session connection) when their agent runs over the [session connection](transport.md#session-connection-gateways-on-this-computer) (`sessionConnectionAgents`, from `get_session_links`, refreshed with every list load): those take a message as they are. Any other session (a messaging app, the gateway's own sessions on a remote host or with the connection unavailable) is shown normally, but its composer shows a note that it originated in that source and is read-only over the API, and the send button reads **Fork & Send**. Sending forks it (`POST /api/sessions/{id}/fork`), replaces the original row with the fork in place (keeping project, folder, pin and reasoning effort), selects the fork and sends the message there. The original session is not deleted on the gateway.
 
 ## Projects and folders
 
@@ -276,6 +278,7 @@ The optional `iris-gateway-bridge` plugin adds what stock Hermes lacks for sessi
 | Hosts, chips, startup agent, overflow rows, other-projects drawer | [`hostFilter.test.ts`](../src/lib/hostFilter.test.ts), [`overflowRow.test.ts`](../src/lib/overflowRow.test.ts), [`hostFilterSurfaces.svelte.test.ts`](../src/lib/components/hostFilterSurfaces.svelte.test.ts) |
 | Sidebar width, collapse, pull to refresh, offline banner | [`sidebarLayout.test.ts`](../src/lib/sidebarLayout.test.ts), [`pullToRefresh.test.ts`](../src/lib/pullToRefresh.test.ts), [`offlineBanner.svelte.test.ts`](../src/lib/components/offlineBanner.svelte.test.ts) |
 | Running elsewhere | [`remoteRunning.test.ts`](../src/lib/remoteRunning.test.ts), `running_sessions.rs`, `plugins/iris-gateway-bridge/tests/test_running_sessions.py` |
+| Sending into a session as it is, session connection | [`sessions.test.ts`](../src/lib/sessions.test.ts) (`canSendDirectly`, `sessionConnectionAgents`), `session_link/tests.rs` |
 | New sessions and setup controls | [`quickSession.test.ts`](../src/lib/quickSession.test.ts), [`sessionDefaults.test.ts`](../src/lib/sessionDefaults.test.ts), [`sessionSetup.test.ts`](../src/lib/sessionSetup.test.ts), [`newSessionSidebar.svelte.test.ts`](../src/lib/components/newSessionSidebar.svelte.test.ts), [`sessionSetupControls.svelte.test.ts`](../src/lib/components/sessionSetupControls.svelte.test.ts) |
 | Pending sessions, persistence, cleanup | [`pendingSessions.test.ts`](../src/lib/pendingSessions.test.ts), `local_state.rs` |
 | Folder fallback, project derivation, create/fork | `gateway.rs` tests, `plugins/iris-gateway-bridge/tests/test_bridge.py` |
@@ -292,7 +295,7 @@ Run them with `pnpm run test`, `cargo test --manifest-path src-tauri/Cargo.toml`
 - **Search is local.** It matches titles, previews and metadata of loaded sessions, not message text.
 - **Filters reset on restart.** Search text, the agent chip (apart from the startup agent), **Archived** and **Bot and cron sessions** are not saved.
 - **Unread is per installation.** It is not stored on the gateway and does not follow the user to another computer.
-- **Turns started elsewhere need the bridge plugin** and cover only turns that go through the gateway's API server; without it they appear after a manual refresh. A turn that never reports its end stops counting after 6 hours.
+- **Turns started elsewhere need the bridge plugin** and cover only turns that go through the gateway's API server (plus, on a gateway on this computer, the sessions its session connection reports as running); without it they appear after a manual refresh. A turn that never reports its end stops counting after 6 hours.
 - **Agent and folder are fixed after the first message**, because the gateway has no route to move a session.
 - **Gateway-wide approvals** (approvals of runs Iris is not streaming) mark Smart Folder rows and counts, but regular sidebar rows show the approval symbol only for runs Iris streams.
 - **Project groups are keyed by name**, so two unconfigured folders with the same final folder name share one group.

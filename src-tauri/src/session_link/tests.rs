@@ -368,9 +368,16 @@ fn a_session_is_routed_by_the_source_the_gateway_reports() {
     links.note_source("agent-alpha", "s1", Some("local"));
     links.note_source("agent-alpha", "s2", Some("api_server"));
     links.note_source("agent-alpha", "s3", None);
+    // A session this connection created reports its creation policy until its first turn.
+    links.note_source("agent-alpha", "s4", Some("tui"));
     assert_eq!(links.route("agent-alpha", "s1"), Some(true));
     assert_eq!(links.route("agent-alpha", "s2"), Some(false));
     assert_eq!(links.route("agent-alpha", "s3"), Some(false));
+    assert_eq!(links.route("agent-alpha", "s4"), Some(true));
+    assert!(is_link_source(Some(" GUI ")));
+    for other in ["api_server", "bot_room", "telegram", "cron", "oneshot", "subagent", "desktop", "cli", ""] {
+        assert!(!is_link_source(Some(other)), "{other}");
+    }
     links.forget_session("agent-alpha", "s1");
     assert_eq!(links.route("agent-alpha", "s1"), None);
 }
