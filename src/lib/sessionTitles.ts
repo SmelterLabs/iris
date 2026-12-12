@@ -212,6 +212,16 @@ export function hasGatewayTitle(session: SessionSummary): boolean {
   return (session.titleOrigin ?? 'gateway') === 'gateway' && Boolean(session.title.trim());
 }
 
+/** Only while Naming… is visible, recognize Hermes's instant titles even without the bridge. */
+export function isDerivedGatewayTitle(session: SessionSummary, prompt: string): boolean {
+  if (session.titleSource) return session.titleSource === 'derived';
+  const title = collapse(session.title).toLowerCase();
+  if (/^[^\p{L}\p{N}]*friendly greeting(?: in chat)?[^\p{L}\p{N}]*$/u.test(title)) return true;
+  const line = collapse(firstLine(prompt)).toLowerCase();
+  const cut = title.replace(/(?:…|\.{3})$/, '').trimEnd();
+  return title === line || (cut !== title && cut.length > 0 && line.startsWith(cut));
+}
+
 /** Text that is already useful to the reader, excluding Naming… and generic date labels. */
 export function visibleTitle(session: SessionSummary, record?: TitleRecord | null): string | null {
   if (record?.phase === 'settled') return record.title;

@@ -295,7 +295,7 @@ Iris names each session for you. A few seconds after you send the first message,
 - **While the name is being written** the row and the chat header show **Naming…**, dimmed. Your message is not held up: naming runs beside the turn and is never part of the conversation.
 - **Even a greeting gets just one name.** If the reply finishes while **Naming…** is still showing, the first name can still arrive. Iris never uses the reply or later turns to replace the name you saw.
 - **To choose your own name**, use **Rename** in the sidebar or type `/title Your title`. Iris also picks up renames that the gateway identifies as user changes.
-- **To ask for a different name**, right-click the session and choose **Regenerate title**. This uses the conversation so far. If it fails, the old name stays.
+- **To ask for a different name**, wait for **Naming…** to finish, then right-click the session and choose **Regenerate title**. This uses the conversation so far. If it fails, the old name stays.
 - **If naming fails or times out**, Iris keeps the start of your first message as the title on this device. The sidebar and chat header keep that same text through completion, refreshes and restarts.
 - **Older sessions with no name or usable first-message preview** can receive a first name when you open them or scroll them into view.
 - **The message count and the time of last activity** in the header and the sidebar now follow a running turn instead of waiting for it to end.

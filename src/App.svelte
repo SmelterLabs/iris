@@ -165,6 +165,7 @@
     fallbackTitle,
     isBackfillCandidate,
     isChosenNamingModel,
+    isDerivedGatewayTitle,
     isTitleConflictError,
     hasGatewayTitle,
     mergeLiveSummary,
@@ -965,7 +966,9 @@
         renamedAt.set(key, ++titleRevision);
       }
     } else if (record?.phase === 'pending') {
-      if (hasGatewayTitle(fresh) && fresh.titleSource !== 'derived') settleTitle(key, fresh.title);
+      if (hasGatewayTitle(fresh) && !isDerivedGatewayTitle(fresh, record.prompt)) {
+        settleTitle(key, fresh.title);
+      }
     } else if (!record && shown && shown !== visibleTitle(fresh)) {
       setTitleRecord(key, { phase: 'settled', title: shown });
     }
@@ -1295,7 +1298,9 @@
     if (s.localOnly) return;
     const key = sessionKey(s);
     const session = rawSession(key);
-    if (!session) return;
+    // A menu opened before naming began may still offer Regenerate. Keep the first
+    // attempt and its fallback timer alive, just as the disabled menu item would.
+    if (!session || titleRecords[key]?.phase === 'pending') return;
     const attempt = beginTitleAttempt(key);
     const caps = await ensureTitleCapabilities(session.agentId);
     if (!canRequestTitle(caps)) return;

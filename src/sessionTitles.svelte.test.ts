@@ -156,6 +156,80 @@ it('accepts a native name while Naming is visible and discards the late request'
   expect(ipc.patchSession).not.toHaveBeenCalled();
 });
 
+const noBridge = { available: false, bridgeAvailable: false, nativeEnabled: null, nativeModel: null };
+
+it.each([
+  ['investigate slow startup when loading a large project after an upgrade',
+    'investigate slow startup when loading a large…', 'Project startup performance'],
+  ['hello', 'hello', 'Welcome'],
+  ['hello', 'Friendly greeting', 'Opening conversation'],
+])('waits for the first name after an unmarked native placeholder (case %#)', async (prompt, cut, name) => {
+  vi.mocked(ipc.getTitleCapabilities).mockResolvedValue(noBridge);
+  await open();
+  await send(prompt);
+  row = { ...row, title: cut, titleOrigin: 'gateway', titleSource: null };
+  await vi.advanceTimersByTimeAsync(1200);
+  await complete();
+  expect(document.querySelectorAll('[data-title-state="naming"]')).toHaveLength(2);
+  row = { ...row, title: name };
+  await vi.advanceTimersByTimeAsync(1300);
+  expectTitle(name);
+  await unmount(app);
+  row = { ...row, title: 'Later automatic change' };
+  await open();
+  expectTitle(name);
+  expect(ipc.generateSessionTitle).not.toHaveBeenCalled();
+  expect(ipc.patchSession).not.toHaveBeenCalled();
+});
+
+it.each(['llm', 'user'] as const)('trusts an explicit %s source even for a prompt echo', async (titleSource) => {
+  const first = deferred<TitleResult>();
+  vi.mocked(ipc.generateSessionTitle).mockReturnValueOnce(first.promise);
+  await open();
+  await send('Review invoices');
+  row = { ...row, title: 'Review invoices', titleOrigin: 'gateway', titleSource };
+  await complete();
+  expectTitle('Review invoices');
+  first.resolve(result('Slow model'));
+  await drain();
+  expectTitle('Review invoices');
+  expect(ipc.patchSession).not.toHaveBeenCalled();
+});
+
+it('settles on the first-message fallback if an unmarked cut never improves', async () => {
+  vi.mocked(ipc.getTitleCapabilities).mockResolvedValue(noBridge);
+  await open();
+  await send('hello');
+  row = { ...row, title: 'hello', titleOrigin: 'gateway' };
+  await vi.advanceTimersByTimeAsync(20_000);
+  expectTitle('Hello');
+  row = { ...row, title: 'Late model result' };
+  await complete();
+  expectTitle('Hello');
+  expect(ipc.patchSession).not.toHaveBeenCalled();
+});
+
+it.each(['Welcome', null])('a stale Regenerate action preserves the first result (%s)', async (title) => {
+  const first = deferred<TitleResult>();
+  vi.mocked(ipc.generateSessionTitle).mockReturnValueOnce(first.promise).mockResolvedValue(result(null));
+  await open();
+  // The menu holds the row as it was when opened, before the send was accepted.
+  document.querySelector<HTMLButtonElement>('[aria-label="Session actions"]')!.click();
+  await drain();
+  const regenerate = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    .find((button) => button.textContent?.includes('Regenerate title'))!;
+  await send('hello');
+  expect(document.querySelectorAll('[data-title-state="naming"]')).toHaveLength(2);
+  expect(regenerate.isConnected).toBe(true);
+  regenerate.click();
+  await drain();
+  first.resolve(result(title));
+  await vi.advanceTimersByTimeAsync(21_000);
+  expectTitle(title ?? 'Hello');
+  expect(ipc.generateSessionTitle).toHaveBeenCalledTimes(1);
+  expect(ipc.patchSession).toHaveBeenCalledTimes(title ? 1 : 0);
+});
+
 it('keeps an existing preview through list replacement, then accepts a rename elsewhere', async () => {
   row = { ...row, preview: 'fix deploy', titleOrigin: 'preview', messageCount: 2 };
   await open();
