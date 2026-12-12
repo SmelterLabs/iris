@@ -237,8 +237,8 @@ A few seconds after the first message, a model on the agent's gateway writes a s
 
 A link such as `iris://session/<session-id>` opens Iris and jumps straight to that session, whether Iris is closed or already running (the running window comes to the front). A link can also name the agent, host and profile, for example `iris://session/<session-id>?agent=<agent-id>&host=<host-id>`, which helps when two agents have a session with the same id.
 
-- Opening a link switches the host pills to **All**.
-- If the session is not among the sessions Iris lists (for example an old one beyond the 100 most recent), nothing happens.
+- Opening a link widens the visible host filter only when the target session belongs to another host (without overwriting your saved host preference) and clears any conflicting sidebar agent filter or search so the session is visible.
+- If the session is older than the 100 most recent sessions in the sidebar, Iris fetches it directly from the gateway. If it cannot be found on any configured agent, Iris shows an error banner instead of failing silently.
 - On Windows, Iris registers itself for `iris://` links each time it starts. Links do not open in the browser version of Iris.
 
 ### Resizing and hiding the sidebar
@@ -418,7 +418,7 @@ Click **Crons** in the top bar (`Ctrl+2`) to see the scheduled jobs of every con
 - **Each job** shows its state (**Paused**, or the gateway's state), name, agent, host, schedule, the start of its prompt, the pause reason if any, **Next** and **Last** run times, and its model.
 - **Actions on a job:** **▶ Run Now** runs it once now; **Pause** and **Resume**; **Edit**; **Delete**. Delete asks first, naming the job and its agent; a deleted job cannot be restored.
 - **New job:** click **+ New Job** and fill in **Target Agent**, **Name**, **Schedule (cron or interval)** (for example `0 9 * * 1-5`), **Timezone (optional)** (for example `America/New_York`) and **Prompt**, then **Create Job**. Name, schedule and prompt are required.
-- **Editing:** the agent cannot be changed. The timezone field starts empty and does not show the job's saved timezone; leave it empty to send no timezone, or type one to set it. Click **Save Changes**, or **Cancel** (or click outside the dialog) to leave it.
+- **Editing:** the agent cannot be changed. The timezone field opens with the job's saved timezone (if any); leave it as is to keep it, type a new IANA timezone to change it, or clear it to fall back to the agent's default timezone. Click **Save Changes**, or **Cancel** (or press `Esc` / click outside the dialog) to leave it.
 - **Models:** a job's model is not chosen in Iris. A job without its own model runs on its agent's default model and fallback models.
 - If some agents cannot be reached, a note names them and the other agents' jobs still show.
 
@@ -854,7 +854,7 @@ Use **Settings → About** to see the Iris build and configuration location. **O
 
 Choose **Stable** for tagged releases (default), or **Main** to follow the latest source. **Check** looks for an update; changing channels alone isn't an install. A standalone installation may open GitHub instead of rebuilding. A Main rebuild needs an accessible source checkout and build tools.
 
-For a preview, select **Update available** on the status bar. Review the versions, action, active runs and gateway warning. Select **Check** to refresh the result. **Update** in About can start the action directly. Finish important work first: an app restart interrupts viewing; a gateway restart can interrupt work for everyone using that gateway. A web update affects the shared server, not just your tab.
+Select **Update available** on the status bar or **Update** in **Settings → About** to open the update dialog. Review the versions, action, active runs and gateway warning before confirming, or select **Check** to refresh the result. Finish important work first: an app restart interrupts viewing; a gateway restart can interrupt work for everyone using that gateway. A web update affects the shared server, not just your tab.
 
 **Reload UI** refreshes a development window. **Restart Iris** starts an available build; **Rebuild & Restart** builds from source first. **Sync & Restart Gateway** copies the local bridge and restarts the local gateway. **Restart Gateway** is not a way to fix an incorrect key. If the gateway is still starting, Iris keeps checking. Don't issue another restart. If a build fails, read the error and check the checkout and build prerequisites before retrying.
 

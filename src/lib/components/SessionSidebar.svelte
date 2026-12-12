@@ -84,6 +84,8 @@
     onAddProject: () => void;
     /** Show this project group: uncollapsed, in view and marked. `seq` changes per request. */
     revealProject?: { key: string; seq: number } | null;
+    /** Ensure a deep-linked session is not hidden behind an agent chip, search, or archived filter. */
+    revealSession?: { seq: number; agentId: string; archived?: boolean } | null;
     /** A folder from the file manager is being dragged over the Projects section. */
     folderDropHover?: boolean;
     /** Reload hosts and sessions. A returned promise settles when the attempt is over. */
@@ -143,6 +145,7 @@
     onNewSession,
     onAddProject,
     revealProject = null,
+    revealSession = null,
     folderDropHover = false,
     onRefresh,
     onReloadTranscript,
@@ -195,6 +198,7 @@
   /** The project group marked after it was added or jumped to; cleared by picking a session. */
   let selectedProjectKey = $state<string | null>(null);
   let lastRevealSeq = -1;
+  let lastRevealSessionSeq = -1;
 
   let expandedGroups = $state<Record<string, boolean>>({});
   // The same session may have several rows. Only the one that opened the menu edits.
@@ -817,6 +821,20 @@
           }
         }
       });
+    });
+  });
+
+  // Reveal a deep-linked session without wiping matching filters.
+  $effect(() => {
+    const target = revealSession;
+    if (!target || target.seq === lastRevealSessionSeq) return;
+    lastRevealSessionSeq = target.seq;
+    untrack(() => {
+      if (search) search = '';
+      if (agentFilter !== null && agentFilter !== target.agentId) {
+        agentFilter = null;
+      }
+      if (target.archived) showArchived = true;
     });
   });
 

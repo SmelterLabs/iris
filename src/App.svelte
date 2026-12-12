@@ -14,6 +14,7 @@
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
   import type { RailAttachment } from './lib/rightRailTabs';
   import { scratchpadProject } from './lib/changes';
+  import { resolveDeepLinkTarget } from './lib/deepLink';
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
   import { sandboxForTool, showSandbox, type SandboxConfig } from './lib/sandboxes';
   import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
@@ -355,6 +356,17 @@
       updateCheckError = err instanceof Error ? err.message : String(err);
     } finally {
       updateChecking = false;
+    }
+  }
+
+  function openUpdateDialog(freshCheck?: UpdateCheckResult | null) {
+    if (freshCheck) {
+      updateCheck = freshCheck;
+      updateCheckError = null;
+    }
+    updateDialogOpen = true;
+    if (!updateCheck && !updateChecking) {
+      void refreshAppUpdateCheck(updateChannel);
     }
   }
 
@@ -2258,7 +2270,7 @@
     } else if (matchesShortcut(e, 'app.refresh')) {
       e.preventDefault();
       void refreshAll();
-    } else if (matchesShortcut(e, 'settings.close') && settingsOpen) {
+    } else if (matchesShortcut(e, 'settings.close') && settingsOpen && !updateDialogOpen) {
       e.preventDefault();
       setSettingsOpen(false);
     }
@@ -3148,41 +3160,38 @@
     });
   }
 
-  async function openDeepLinkTarget(target: DeepLinkTarget) {
-    const matchIn = (list: SessionSummary[]): SessionSummary | null => {
-      const byId = list.filter((s) => s.id === target.sessionId);
-      if (byId.length === 0) return null;
-      if (byId.length === 1) return byId[0];
-      if (target.agentId) {
-        const hit = byId.find((s) => s.agentId === target.agentId);
-        if (hit) return hit;
-      }
-      if (target.host || target.profile) {
-        const agents = bootstrap?.config.agents ?? [];
-        const hit = byId.find((s) => {
-          const ag = agents.find((a) => a.id === s.agentId);
-          const hostOk = !target.host || s.hostId.toLowerCase() === target.host.toLowerCase();
-          const profOk =
-            !target.profile ||
-            (ag?.profile ?? 'default').toLowerCase() === target.profile.toLowerCase();
-          return hostOk && profOk;
-        });
-        if (hit) return hit;
-      }
-      return byId[0];
-    };
+  let sessionReveal = $state<{ seq: number; agentId: string; archived?: boolean } | null>(null);
+  let sessionRevealSeq = 0;
 
-    let found = matchIn(sessions);
+  async function openDeepLinkTarget(target: DeepLinkTarget) {
+    const agents = bootstrap?.config.agents ?? [];
+    const { session: found, fetchedDirectly } = await resolveDeepLinkTarget(target, {
+      getSessions: () => sessions,
+      agents,
+      refreshAll,
+      fetchSession: getSession,
+    });
     if (!found) {
-      await refreshAll();
-      found = matchIn(sessions);
+      actionError = `Could not open session "${target.sessionId}": it was not found on any configured agent.`;
+      return;
     }
-    if (found) {
-      setSettingsOpen(false);
-      activeView = 'sessions';
-      selectedSessionKey = sessionKey(found);
-      setHostFilter(null);
+    if (fetchedDirectly) {
+      replaceSession(found);
     }
+    actionError = null;
+    setSettingsOpen(false);
+    activeView = 'sessions';
+    selectedSessionKey = sessionKey(found);
+    // Only widen the in-memory host view when the target lives on a different host;
+    // never overwrite the user's saved hostFilter preference in config.json.
+    if (hostFilter !== null && hostFilter !== found.hostId) {
+      hostFilter = null;
+    }
+    sessionReveal = {
+      seq: ++sessionRevealSeq,
+      agentId: found.agentId,
+      archived: found.archived,
+    };
   }
 
   function jumpToNextApproval() {
@@ -3414,6 +3423,7 @@
         }}
         onAddProject={() => (showAddProject = true)}
         revealProject={projectReveal}
+        revealSession={sessionReveal}
         folderDropHover={folderDropZone === 'projects'}
         onRefresh={refreshAll}
         onReloadTranscript={sessionInView ? reloadTranscript : undefined}
@@ -3625,6 +3635,7 @@
           shortcutLabel={settingsShortcut}
           onSectionChange={(id) => (settingsSectionId = id)}
           onUiChange={handleSettingsChange}
+          onOpenUpdate={openUpdateDialog}
           onClose={() => setSettingsOpen(false)}
         />
       {/await}
@@ -3656,12 +3667,7 @@
       {updateCheck}
       hermesVersion={activeHermesHost?.version ?? null}
       hermesHostName={activeHermesHost?.name ?? null}
-      onOpenUpdate={() => {
-        updateDialogOpen = true;
-        if (!updateCheck && !updateChecking) {
-          void refreshAppUpdateCheck(updateChannel);
-        }
-      }}
+      onOpenUpdate={() => openUpdateDialog()}
     />
   {/if}
 </div>
