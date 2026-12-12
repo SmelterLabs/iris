@@ -32,7 +32,7 @@ The full path of the config file on your computer is shown in **Settings → Abo
 
 Click the gear button at the right end of the top bar, or press `Ctrl+,` (`Cmd+,` on macOS), to open Settings. Settings fills the window below the top bar, with the sections on the left. Press `Esc`, click **Close**, or click the gear again to return to exactly where you were: the open session and your place in its transcript are kept, and a running agent keeps streaming while Settings is open.
 
-Every change applies at once and is saved to your config file. There is no Save button.
+Most changes apply immediately. When a form has a **Save** button, use it to apply your edits.
 
 - **Appearance**
   - **Chat width:** how wide the transcript and the message box are. They always share one width.
@@ -53,7 +53,7 @@ Every change applies at once and is saved to your config file. There is no Save 
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Menu transparency:** how see-through popup menus, the model picker, the command list of the message box and dialogs are. **Glass** (the default) is frosted glass: what is behind a menu shows only as soft, blurred colour, never as readable text. **More solid** lets just a hint through. **Solid** is fully opaque with no blur, which is also the lightest on the graphics card. If your system is set to reduce transparency effects or to increase contrast, menus and dialogs are always solid, whatever is chosen here. While a dialog is open, the rest of the window is dimmed and slightly blurred.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
-- **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Project order** (Manual or Most recent first). These are the same preferences the sidebar's view menu changes; use whichever is closer.
+- **Sidebar** includes the grouping, sorting and project order controls from the sidebar view menu. It also lets you create and edit [Smart Folders](#smart-folders).
 - **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
 - **Sandboxes:** your own remote browsers, shown in the Sandbox tab of the workspace rail: add, edit, rename, remove and test them. See [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop).
 - **Browser:** where the Browser tab of the workspace rail keeps its data, and **Clear browsing data**, which signs you out of every site there. See [Browser](#browser).
@@ -215,6 +215,7 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent. Iris opens on **All** unless you choose an agent under **Settings → New session defaults → Agent shown at startup**. The chips stay on one row. When they do not all fit, the row scrolls sideways: turn the mouse wheel over it, click the small arrow that appears at an edge with more chips beyond it, or drag the slim scrollbar that appears while the pointer is on the row. The selected chip is always brought into view.
 3. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click any session to pin or unpin it, or use **Pin** in its menu.
 4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**, which starts a new session, or opens the **New project** dialog when grouped by project (see [Adding a Project](#adding-a-project)); the filter button next to it opens the view menu.
+5. **Smart Folders** appears once you create your first folder.
 
 **Choosing a host.** The host pills at the right of the top bar decide whose agents and sessions the sidebar shows. **All**, the first pill, shows every host and is the starting choice. Click a host pill to show only that host; its first agent is selected, unless the agent you had selected is on that host, in which case it stays selected. Click the selected host pill again, or **All**, to return to every host. Exactly one of the pills is highlighted at any time.
 
@@ -236,7 +237,7 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
   - **Manual:** the order you arranged by dragging. It never changes on its own. A project you have not placed yet is listed after the ones you have.
   - **Most recent first:** the project with the most recently updated session is on top, then the next, and so on. While **Ordering** is **Name** or **Project** the projects are listed by name instead, and the choice reads **By name**.
   - Switching to **Most recent first** keeps your manual order; switching back to **Manual** restores it exactly. The first time you choose **Manual**, it starts from the order on screen.
-- **Compact rows:** one line per session instead of two.
+- **Compact rows** puts regular sessions on one line. Smart Folder rows keep a second line for the project and agent.
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all** and **Refresh all hosts**.
 
@@ -289,6 +290,20 @@ When more than one applies, the one higher in the table is shown. While a sessio
 **A list that holds still.** With **Project order** set to **Most recent first**, a project moves up when one of its sessions is updated. Project rows never move while the pointer is over the sidebar, while you are moving through it with the keyboard, or during a drag; the new order is applied when you move away, with a brief slide (no slide when your system is set to reduce motion). The sessions inside a project still update at once. Opening or selecting a session does not count as an update.
 
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
+
+### Smart Folders
+
+Use a Smart Folder to keep recurring work out of a project's three-session preview. Iris starts with no rules.
+
+1. Open **Settings → Sidebar → Smart Folders** and choose **Add folder**.
+2. Enter a **Folder name**, such as **Nightly checks**, and fill in **Session title starts with**, for example `[Nightly]`. Both fields are required. Iris ignores capitalization and surrounding spaces. Brackets are literal, so `[nightly] Links` matches and `Discuss [Nightly] results` does not.
+3. Leave **Also show in regular sessions** off to keep matching sessions out of regular lists, counts, unread dots and project activity order. Turn it on to keep them in both places. Choose **Save**.
+
+Look below the regular list for the new folder. The count follows your host, agent, archive and automation filters. If scheduled jobs are missing, enable **Bot and cron sessions** in the view menu. A closed folder still tells you how many sessions need approval. Click its name or press `Enter` to expand it in the current sort order. Iris remembers your choice and leaves the folder closed when new activity arrives.
+
+Each row shows the original project and agent. Open it to read, reply or approve as usual. A pin takes priority until you unpin it. A session can appear in several folders, and stays out of regular sessions if any matching folder keeps it separate. Search finds each eligible session once, including pins.
+
+Choose **Edit** to change a rule or **Remove** to drop it. Iris immediately applies the remaining rules to existing and new sessions, including renamed conversations. Your open chat stays in place. Removing a folder leaves the conversations and their projects untouched.
 
 ### Session Names
 

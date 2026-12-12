@@ -39,7 +39,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'sidebar',
     label: 'Sidebar',
-    summary: 'How sessions are grouped and sorted.',
+    summary: 'Grouping, sorting and Smart Folders.',
     component: SidebarSection,
   },
   {

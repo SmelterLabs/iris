@@ -78,7 +78,7 @@
       </button>
     {/each}
     <div class="mt-auto hidden px-2 pb-1 text-[11px] leading-relaxed iris-dim md:block">
-      Changes are saved as you make them.
+      {active.id === 'sidebar' ? 'Choose Save after editing a Smart Folder.' : 'Changes are saved as you make them.'}
     </div>
   </nav>
 

@@ -281,7 +281,7 @@ User configuration is stored outside the repository at the OS app-config directo
 
 ### Smart Folder preferences and membership
 
-The data contract is available without an editor or sidebar filtering. `App.svelte` reads `ui.smartFolders` into `smartFolders` at bootstrap and on configuration changes. `currentUi()` includes the array in the complete preferences sent through `saveUiPreferences`. There are no built-in rules. An older file starts with no folders. Omitting the key in a save keeps the stored array. **Send `[]` to delete the final rule** so the disk merge cannot restore it.
+`App.svelte` reads `ui.smartFolders` at bootstrap and on configuration changes. `SidebarSection.svelte` passes the current rules to `SmartFoldersEditor.svelte`, which keeps an unsaved draft until the form is submitted. Edits, removals and explicit sidebar toggles use `handleSettingsChange`. A failed write restores the previous rules if the user hasn't made another change to them. The editor retains the draft for retry. `saveCurrentUi()` serializes complete preference writes so a slow toggle cannot overwrite a later removal. There are no built-in rules. Omitting the key keeps the stored array. **Send `[]` to delete the final rule** so the disk merge cannot restore it.
 
 `UiPreferences.smartFolders?: SmartFolderRule[]` in `src/lib/types.ts` mirrors the Rust config. Each entry has this shape.
 
@@ -291,7 +291,7 @@ The data contract is available without an editor or sidebar filtering. `App.svel
 
 Generate a unique id once on creation. Both flags start false. Edit by id, preserving other fields, and change `open` only on an explicit toggle. Use `normalizeSmartFolder(rule)` from `src/lib/smartFolders.ts` before saving. It trims the id, name and prefix and returns `null` if any is blank. Rust rejects invalid saves, including duplicate ids, and skips blank or repeated entries on file load. Names and prefixes can repeat.
 
-For sidebar integration, derive the view whenever the filtered rows, titles, pins, order or rules change.
+`SessionSidebar.svelte` derives the view whenever the filtered rows, titles, pins, order or rules change.
 
 ```ts
 const eligible = filterSessions(sessions, {
@@ -305,7 +305,10 @@ const searchResults = filterSessions(search, { search: query, showArchived, hide
 
 - All lists contain the original `SessionSummary` objects in `compareSessions` order. `search` includes every eligible `sessionKeyOf` (agent id and session id) once, including pins. Search replaces all sections. Keep the full session store for selection, opening and actions.
 - `pinned` holds the pins exclusively outside search. Feed `regular` into `organizeSessions` for **every** grouping, including flat mode, before computing preview rows, counts, unread state and recency. Apply the same separation to the wider filtered input used by `allProjectKeys` when seeding project order.
-- `byFolderId: Map<string, SessionSummary[]>` includes empty folders in rule order. Matching uses the trimmed title and literal prefix, lowercased. Each unpinned match appears in every matching folder. Any match with `alsoShowInRegular: false` excludes it from `regular`. Count rows and `status === 'needs_approval'` directly from each folder's array even when closed. Membership is never saved on a session or sent to a gateway.
+- `byFolderId: Map<string, SessionSummary[]>` includes empty folders in rule order. Matching uses the trimmed title and literal prefix, lowercased. Each unpinned match appears in every matching folder. Any match with `alsoShowInRegular: false` excludes it from `regular`. Membership is never saved on a session or sent to a gateway.
+- Folder counts use the filtered rows even when closed. Each session with `status === 'needs_approval'` or an entry in the existing `externalApprovalsBySession` counts once. Folder rows use the same approval symbol for both sources. This adds no polling.
+- Each folder owns a keyed list of `SidebarSessionRow` instances. Selection, busy state and actions use the original session key. Inline rename also tracks the menu's folder id so only one row opens an editor. Folder rows retain project and agent at compact density and leave the model in the tooltip when space is tight.
+- `src/lib/components/smartFolders.svelte.test.ts` mounts the app with simulated gateway and preference calls. It drives Settings, completes six runs across two projects, checks the original previews, order and unread state, opens a unique search result, removes the rule and verifies the reply destination. It also exercises approvals, overlapping views, pins, rename, save failure, reload and visibility in every grouping.
 
 ### Session Sidebar Structure
 
@@ -784,7 +787,7 @@ Hermes already has an ordered, unbounded fallback chain per profile (`fallback_p
   2. Add one entry to `SETTINGS_SECTIONS`.
   3. For a new preference, add the field to `UiPreferences` in `src-tauri/src/config.rs` with a serde default, to `UiPreferences` in `src/lib/types.ts`, to `SettingsUiState`, and to `currentUi()` and `handleSettingsChange()` in `App.svelte`.
   `SettingRow.svelte` (label, help text, control) and `ChoiceGroup.svelte` (a radio group of buttons) keep sections short.
-- **Persistence:** there is no Save button. `onUiChange` updates the state in `App.svelte` at once and writes the complete `ui` object through the existing `save_ui_preferences` command. `currentUi()` in `App.svelte` is the single place that assembles that object, so one control can never drop another control's field. Favorites and new-session defaults go through their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Sections bind to config fields, not to sidebar internals; the sidebar's own controls change the same fields.
+- **Persistence.** Individual controls call `onUiChange` immediately. Forms such as the Smart Folder editor call it on Save. `currentUi()` in `App.svelte` assembles the complete `ui` object for `save_ui_preferences`. Favorites and new-session defaults have their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Settings and sidebar controls share the same configuration fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
 - **Appearance** holds chat width, the two text sizes (§8e), activity detail and message timestamps (`showMessageTimestamps`, §8c), session list density, menu transparency (`menuTransparency`, §8g) and the status bar switch (`statusBarVisible`, §8b).
 - **Sections today:** Appearance, Sidebar, Hosts & gateways and Agents & projects (§4), Agents (§6c), Sandboxes (§8i), Browser (§8m), New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
