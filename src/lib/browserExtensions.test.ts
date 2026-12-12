@@ -77,9 +77,8 @@ describe('what Settings says after a change of the extensions', () => {
   it('says when the engine has not answered for the extensions yet', () => {
     const waiting = describeExtensionChange('enabled', change({ loadUnconfirmed: true }));
     expect(waiting.tone).toBe('warn');
-    expect(waiting.text).toContain('it is not known yet whether each one loaded');
-    expect(waiting.text).toContain('Open Settings → Browser again in a moment to see.');
-    expect(describeExtensionChange('enabled', change()).text).not.toContain('not known yet');
+    // The standing note in Settings says why; the change itself must not read as clean.
+    expect(describeExtensionChange('enabled', change()).tone).toBe('ok');
   });
 
   it('says the change is saved when the page could not be started again, and how to retry', () => {

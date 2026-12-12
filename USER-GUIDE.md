@@ -483,7 +483,7 @@ The page that is open in the Browser tab **reloads** when you add, remove or swi
 
 If Iris refuses a folder or an archive, it says why: most often there is no `manifest.json` at the top level (choose the folder one level further in), or the file is not a `.zip` of an extension. A `manifest.json` that names a pop-up or options page in a way a browser cannot read is refused the same way, with the name of the field. If an extension is listed but the browser engine did not load it, Settings and the **Extensions** menu say so; the engine does not accept every extension.
 
-If the browser engine takes unusually long to load the extensions after a change, Settings says that it is not known yet whether each one loaded. Open **Settings → Browser** again a moment later: the list then marks any extension the engine did not load.
+If the browser engine takes unusually long to load the extensions after a change, Settings says that it is not known yet whether each one loaded, and keeps saying so, also when you close Settings and open it again, until the engine has answered or the Browser tab is closed. The list then updates by itself and marks any extension the engine did not load.
 
 If the page in the Browser tab cannot start again after a change, Settings says so and still shows the list as it now is: the change itself is saved. Close the workspace rail and open it again to start the page.
 

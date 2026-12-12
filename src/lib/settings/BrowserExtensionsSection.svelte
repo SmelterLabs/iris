@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    EXTENSIONS_LOADING_NOTE,
     EXTENSIONS_RELOAD_NOTE,
     describeExtensionChange,
     extensionStatus,
@@ -26,7 +27,19 @@
    * Nothing here starts the page's engine: the list is read from disk. A change that alters
    * what the engine loads reloads the page when one is open, and the result line says so.
    */
+  let {
+    /** How often the list is read again while the engine's answer is out. */
+    pollMs = 2000,
+  }: { pollMs?: number } = $props();
+
   let extensions = $state<BrowserExtension[] | null>(null);
+  /**
+   * The engine has not answered for every extension yet. The backend says so on every read,
+   * so the note is there again when Settings is reopened, and the list is read again until
+   * the engine has answered or is closed. Nothing is read while it is not pending.
+   */
+  let loadPending = $state(false);
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let loadError = $state<string | null>(null);
   /** What is running: adding from a source, or a change of one extension. */
   let busy = $state<{ kind: 'add'; source: ExtensionSource } | { kind: 'row'; id: string } | null>(null);
@@ -34,16 +47,48 @@
 
   const list = $derived(extensions ?? []);
 
+  function watch(pending: boolean) {
+    loadPending = pending;
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = pending ? setTimeout(readAgain, pollMs) : null;
+  }
+
+  async function readAgain() {
+    pollTimer = null;
+    // A change that is running answers with its own list.
+    if (busy) return watch(true);
+    try {
+      const found = await listBrowserExtensions();
+      if (busy) return watch(true);
+      extensions = found.extensions;
+      watch(found.loadPending);
+    } catch {
+      // Nothing more is known; the next change or opening of Settings reads again.
+      watch(false);
+    }
+  }
+
   onMount(() => {
+    let gone = false;
     listBrowserExtensions()
-      .then((found) => (extensions = found))
+      .then((found) => {
+        if (gone) return;
+        extensions = found.extensions;
+        watch(found.loadPending);
+      })
       .catch((err) => {
         loadError = browserErrorText(err, 'The extensions could not be loaded.');
       });
+    return () => {
+      gone = true;
+      if (pollTimer) clearTimeout(pollTimer);
+      pollTimer = null;
+    };
   });
 
   function finish(action: ExtensionAction, change: BrowserExtensionChange) {
     extensions = change.extensions;
+    watch(change.loadUnconfirmed);
     loadError = null;
     result = describeExtensionChange(action, change);
   }
@@ -212,6 +257,12 @@
       </div>
     </div>
   {/each}
+
+  {#if loadPending}
+    <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs leading-relaxed" role="status" data-browser-extensions-loading>
+      {EXTENSIONS_LOADING_NOTE}
+    </p>
+  {/if}
 
   {#if result}
     <p

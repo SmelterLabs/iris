@@ -8,6 +8,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   BrowserExtension,
+  BrowserExtensionList,
   BrowserExtensionChange,
   ExtensionMenuEntry,
   ExtensionPage,
@@ -15,8 +16,8 @@ import type {
 } from './browserExtensions';
 
 /** The added extensions, in the order they were added. Does not start the engine. */
-export function listBrowserExtensions(): Promise<BrowserExtension[]> {
-  return invoke<BrowserExtension[]>('browser_extensions_list');
+export function listBrowserExtensions(): Promise<BrowserExtensionList> {
+  return invoke<BrowserExtensionList>('browser_extensions_list');
 }
 
 /**

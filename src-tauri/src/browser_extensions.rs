@@ -932,6 +932,31 @@ impl Applied {
     }
 }
 
+/// The list for Settings, with whether the engine's word on it is still out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionList {
+    pub extensions: Vec<ExtensionInfo>,
+    /// An engine is running and has not answered for every extension yet: an extension
+    /// without a problem is not known to have loaded. Over once that engine has answered
+    /// or is closed.
+    pub load_pending: bool,
+}
+
+/// Whether the engine's answer about the extensions is still out: one is running and has
+/// no finished load result. Asked on every read of the list, so the warning is neither lost
+/// when Settings is closed nor kept after the engine answered or was closed.
+pub fn load_is_pending(engine_running: bool, load_finished: bool) -> bool {
+    engine_running && !load_finished
+}
+
+fn load_pending_now(app: &AppHandle) -> bool {
+    load_is_pending(
+        app.get_webview(browser::PANE_LABEL).is_some(),
+        browser::extension_load(app).ok().flatten().is_some(),
+    )
+}
+
 /// Whether a change must say that the engine's answer about the extensions is still out:
 /// the page was started again, and no finished load result is there yet. Without this a
 /// wait that ran out would look like a load in which nothing was refused.
@@ -1127,10 +1152,13 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn browser_extensions_list(app: AppHandle) -> Result<Vec<ExtensionInfo>, String> {
+pub async fn browser_extensions_list(app: AppHandle) -> Result<ExtensionList, String> {
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
-    listed(&app, &state)
+    // Asked before the list is read: a result that arrives in between is then on the list
+    // at the next read, and never missing from both.
+    let load_pending = load_pending_now(&app);
+    Ok(ExtensionList { extensions: listed(&app, &state)?, load_pending })
 }
 
 /// Where an extension is added from.
@@ -1663,6 +1691,35 @@ mod tests {
         };
         assert_eq!(record_load(&mut refused, Some(late)), vec![rejected]);
         assert!(refused.contains("aaaa"));
+    }
+
+    #[test]
+    fn the_list_says_the_load_is_pending_on_every_read_until_the_engine_answers_or_closes() {
+        let rejected = PathBuf::from("/data/browser/extensions/aaaa");
+        let slow = PathBuf::from("/data/browser/extensions/bbbb");
+        let mut refused = HashSet::new();
+        // Settings is opened again while the engine still loads: every such read says so,
+        // and nothing is concluded about any extension.
+        for _ in 0..2 {
+            assert!(load_is_pending(true, false));
+            assert!(record_load(&mut refused, None).is_empty());
+            assert!(refused.is_empty());
+        }
+        // The delayed answer is in: the next read is not pending and has the refusal.
+        let late = browser::ExtensionLoad {
+            asked: vec![rejected.clone(), slow.clone()],
+            loaded: vec![browser::LoadedExtension { dir: slow, id: "slow-id".to_string() }],
+        };
+        assert!(!load_is_pending(true, true));
+        assert_eq!(record_load(&mut refused, Some(late)), vec![rejected]);
+        assert!(refused.contains("aaaa"));
+        // A closed engine has nothing pending, whether or not it ever answered.
+        assert!(!load_is_pending(false, false));
+        assert!(!load_is_pending(false, true));
+
+        let list = serde_json::to_value(ExtensionList { extensions: Vec::new(), load_pending: true }).unwrap();
+        assert_eq!(list["loadPending"], true);
+        assert!(list["extensions"].as_array().unwrap().is_empty());
     }
 
     #[test]

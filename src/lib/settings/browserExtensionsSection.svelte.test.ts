@@ -32,6 +32,9 @@ const backend = vi.hoisted(() => ({
   folderLeft: false,
   paneError: null as string | null,
   loadUnconfirmed: false,
+  /** What reading the list says about the engine's answer. */
+  loadPending: false,
+  lists: 0,
   failure: null as string | null,
   adds: [] as string[],
   toggles: [] as Array<{ id: string; enabled: boolean }>,
@@ -54,8 +57,9 @@ function changed(subject: BrowserExtension | null): BrowserExtensionChange {
 
 vi.mock('../browserExtensionsIpc', () => ({
   listBrowserExtensions: async () => {
+    backend.lists += 1;
     if (backend.listFailure) throw backend.listFailure;
-    return backend.list;
+    return { extensions: backend.list, loadPending: backend.loadPending };
   },
   addBrowserExtension: async (source: string) => {
     backend.adds.push(source);
@@ -112,6 +116,8 @@ beforeEach(() => {
     folderLeft: false,
     paneError: null,
     loadUnconfirmed: false,
+    loadPending: false,
+    lists: 0,
     failure: null,
     adds: [],
     toggles: [],
@@ -139,6 +145,7 @@ async function render() {
   await settle();
 }
 
+const loadingNote = () => document.querySelector<HTMLElement>('[data-browser-extensions-loading]');
 const rows = () => [...document.querySelectorAll<HTMLElement>('[data-browser-extension]')];
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-browser-extension="${id}"]`)!;
 const addButton = (source: 'folder' | 'zip') =>
@@ -310,7 +317,68 @@ describe('Settings → Browser → Extensions', () => {
     addButton('folder').click();
     await settle();
     expect(result()?.dataset.browserExtensionsResult).toBe('warn');
-    expect(result()?.textContent).toContain('it is not known yet whether each one loaded');
+    expect(loadingNote()?.textContent).toContain('it is not known yet whether each one loaded');
+  });
+
+  it('keeps the loading warning when Settings is reopened before the engine has answered', async () => {
+    const unmountSection = async () => {
+      if (mounted) await unmount(mounted);
+      mounted = null;
+    };
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const reopen = async () => {
+      await unmountSection();
+      mounted = mount(BrowserExtensionsSection, { target: document.body, props: { pollMs: 15 } });
+      await settle();
+    };
+
+    // A change brought the page back before the engine had answered for every extension.
+    backend.picked = NOTES;
+    backend.loadUnconfirmed = true;
+    backend.loadPending = true;
+    await reopen();
+    addButton('folder').click();
+    await settle();
+    expect(loadingNote()).not.toBeNull();
+
+    // Settings is closed and opened again while the engine still loads: the warning is
+    // there again, and the row does not pass for a loaded extension without it.
+    await reopen();
+    expect(rows().map((item) => item.dataset.browserExtension)).toEqual([NOTES.id]);
+    expect(loadingNote()?.textContent).toContain('still loading the extensions');
+    await reopen();
+    expect(loadingNote()).not.toBeNull();
+
+    // The delayed answer arrives while Settings is open: the list catches up by itself.
+    backend.list = [{ ...NOTES, problem: 'The browser engine did not load this extension.' }];
+    backend.loadPending = false;
+    await wait(60);
+    await settle();
+    expect(loadingNote()).toBeNull();
+    expect(row(NOTES.id).textContent).toContain('did not load this extension');
+    // Nothing is read any more once the answer is in.
+    const reads = backend.lists;
+    await wait(60);
+    expect(backend.lists).toBe(reads);
+
+    // Opened once more after the result: no warning, and the refusal is on the row.
+    await reopen();
+    expect(loadingNote()).toBeNull();
+    expect(row(NOTES.id).textContent).toContain('did not load this extension');
+    expect(backend.lists).toBe(reads + 1);
+  });
+
+  it('stops reading the list when Settings is closed while the engine still loads', async () => {
+    backend.list = [NOTES];
+    backend.loadPending = true;
+    mounted = mount(BrowserExtensionsSection, { target: document.body, props: { pollMs: 15 } });
+    await settle();
+    expect(loadingNote()).not.toBeNull();
+    await unmount(mounted);
+    mounted = null;
+    const reads = backend.lists;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(backend.lists).toBe(reads);
   });
 
   it('shows the saved list when the page could not be started again after a change', async () => {

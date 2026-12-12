@@ -52,6 +52,16 @@ export interface BrowserExtensionChange {
   loadUnconfirmed: boolean;
 }
 
+/** The list as Settings reads it; mirrors `ExtensionList`. */
+export interface BrowserExtensionList {
+  extensions: BrowserExtension[];
+  /**
+   * An engine is running and has not answered for every extension yet, so an extension
+   * without a problem is not known to have loaded.
+   */
+  loadPending: boolean;
+}
+
 /** One entry of the pane's extensions menu; mirrors `ExtensionMenuEntry`. */
 export interface ExtensionMenuEntry {
   id: string;
@@ -73,6 +83,11 @@ export type ExtensionAction = 'added' | 'removed' | 'enabled' | 'disabled';
 /** Said beside the controls, before anything is changed. */
 export const EXTENSIONS_RELOAD_NOTE =
   'Adding, removing or switching an extension reloads the page that is open in the Browser tab.';
+
+/** Shown for as long as the engine's answer about the extensions is out. */
+export const EXTENSIONS_LOADING_NOTE =
+  'The browser engine is still loading the extensions, so it is not known yet whether each one ' +
+  'loaded. This list updates when it has answered.';
 
 function quoted(extension: BrowserExtension | null): string {
   const name = extension?.name.replace(/\s+/g, ' ').trim();
@@ -133,13 +148,9 @@ export function describeExtensionChange(
     );
   }
 
-  if (change.loadUnconfirmed) {
-    tone = 'warn';
-    parts.push(
-      'The browser engine is taking long to load the extensions, so it is not known yet whether ' +
-        'each one loaded. Open Settings → Browser again in a moment to see.',
-    );
-  }
+  // Settings shows a standing note while the engine's answer is out (`loadUnconfirmed`);
+  // the change only must not look like a clean one.
+  if (change.loadUnconfirmed) tone = 'warn';
 
   if (change.notLoaded.length > 0) {
     tone = 'warn';
