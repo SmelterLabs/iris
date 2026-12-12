@@ -804,7 +804,7 @@ impl DeployManager {
                         {
                             let plugin_dst = installed_plugin_dir(&hermes_home);
                             if explicit_home || plugin_dst.is_dir() {
-                                sync_plugin_dir(&plugin_src, &plugin_dst)?;
+                                sync_plugin_to_hermes_home(&plugin_src, &hermes_home)?;
                             }
                         }
                     }
@@ -1291,12 +1291,320 @@ pub(crate) fn resolve_hermes_home(configured: Option<&str>) -> Option<PathBuf> {
     }
 }
 
+const BRIDGE_PLUGIN_NAME: &str = "iris-gateway-bridge";
+
 fn plugin_source_dir(repo_dir: &Path) -> PathBuf {
-    repo_dir.join("plugins").join("iris-gateway-bridge")
+    repo_dir.join("plugins").join(BRIDGE_PLUGIN_NAME)
 }
 
 fn installed_plugin_dir(hermes_home: &Path) -> PathBuf {
-    hermes_home.join("plugins").join("iris-gateway-bridge")
+    hermes_home.join("plugins").join(BRIDGE_PLUGIN_NAME)
+}
+
+/// Named Hermes profile directories under `<hermes_home>/profiles/`.
+/// Skips hidden directories (such as `.deleted`), `default` (root `hermes_home` is the default
+/// profile), and directories that carry neither `profile.yaml` nor `config.yaml`.
+fn named_profile_homes(hermes_home: &Path) -> Vec<PathBuf> {
+    let profiles_dir = hermes_home.join("profiles");
+    let Ok(entries) = fs::read_dir(&profiles_dir) else {
+        return Vec::new();
+    };
+    let mut homes: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            if !path.is_dir() {
+                return false;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                return false;
+            };
+            if name.starts_with('.') || name.eq_ignore_ascii_case("default") {
+                return false;
+            }
+            path.join("profile.yaml").is_file() || path.join("config.yaml").is_file()
+        })
+        .collect();
+    homes.sort();
+    homes
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PluginConfigState {
+    Enabled,
+    Disabled,
+    Unlisted,
+}
+
+fn line_indent(line: &str) -> usize {
+    line.bytes().take_while(|b| *b == b' ').count()
+}
+
+fn strip_yaml_comment(s: &str) -> &str {
+    match s.find('#') {
+        Some(idx) => s[..idx].trim(),
+        None => s.trim(),
+    }
+}
+
+fn unquote_yaml_scalar(s: &str) -> &str {
+    let t = s.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"'))
+            || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    }
+}
+
+fn flow_list_contains(flow: &str, plugin_name: &str) -> bool {
+    let inner = flow
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or("");
+    inner
+        .split(',')
+        .any(|item| unquote_yaml_scalar(item) == plugin_name)
+}
+
+/// Inspect the top-level `plugins:` block in a Hermes `config.yaml` to see whether
+/// `plugin_name` is enabled, explicitly disabled, or unlisted.
+fn plugin_config_state(config_text: &str, plugin_name: &str) -> PluginConfigState {
+    let mut in_plugins = false;
+    let mut plugins_child_indent: Option<usize> = None;
+    let mut active_list: Option<&'static str> = None;
+    let mut list_key_indent = 0usize;
+    let mut enabled = false;
+    let mut disabled = false;
+
+    for raw_line in config_text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line_indent(raw_line);
+        if indent == 0 {
+            active_list = None;
+            plugins_child_indent = None;
+            let clean = strip_yaml_comment(trimmed);
+            in_plugins = clean == "plugins:" || clean.starts_with("plugins: ");
+            continue;
+        }
+        if !in_plugins {
+            continue;
+        }
+        let child_indent = *plugins_child_indent.get_or_insert(indent);
+        if let Some(kind) = active_list {
+            if indent > list_key_indent || (indent == list_key_indent && trimmed.starts_with("- ")) {
+                if let Some(rest) = trimmed.strip_prefix("- ") {
+                    let item = unquote_yaml_scalar(strip_yaml_comment(rest));
+                    if item == plugin_name {
+                        if kind == "enabled" {
+                            enabled = true;
+                        } else {
+                            disabled = true;
+                        }
+                    }
+                    continue;
+                }
+            }
+            if indent <= list_key_indent {
+                active_list = None;
+            }
+        }
+        if indent != child_indent {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("enabled:") {
+            let val = strip_yaml_comment(rest);
+            if val.starts_with('[') {
+                if flow_list_contains(val, plugin_name) {
+                    enabled = true;
+                }
+                active_list = None;
+            } else {
+                active_list = Some("enabled");
+                list_key_indent = indent;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("disabled:") {
+            let val = strip_yaml_comment(rest);
+            if val.starts_with('[') {
+                if flow_list_contains(val, plugin_name) {
+                    disabled = true;
+                }
+                active_list = None;
+            } else {
+                active_list = Some("disabled");
+                list_key_indent = indent;
+            }
+        }
+    }
+
+    if disabled {
+        PluginConfigState::Disabled
+    } else if enabled {
+        PluginConfigState::Enabled
+    } else {
+        PluginConfigState::Unlisted
+    }
+}
+
+fn plugin_config_state_for_home(home: &Path, plugin_name: &str) -> Option<PluginConfigState> {
+    let text = fs::read_to_string(home.join("config.yaml")).ok()?;
+    Some(plugin_config_state(&text, plugin_name))
+}
+
+/// Return an updated `config.yaml` with `plugin_name` added to `plugins.enabled`,
+/// or `None` if it is already enabled or explicitly disabled.
+fn enable_plugin_in_config_yaml(config_text: &str, plugin_name: &str) -> Option<String> {
+    if plugin_config_state(config_text, plugin_name) != PluginConfigState::Unlisted {
+        return None;
+    }
+    let eol = if config_text.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let trailing_newline = config_text.ends_with('\n');
+    let mut lines: Vec<String> = config_text
+        .lines()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect();
+
+    // Locate top-level `plugins:` block.
+    let plugins_idx = lines.iter().position(|l| {
+        line_indent(l) == 0 && {
+            let clean = strip_yaml_comment(l.trim());
+            clean == "plugins:" || clean.starts_with("plugins: ")
+        }
+    });
+
+    if let Some(p_idx) = plugins_idx {
+        let plugins_clean = strip_yaml_comment(lines[p_idx].trim()).to_string();
+        if plugins_clean == "plugins: {}" || plugins_clean == "plugins: null" {
+            lines[p_idx] = "plugins:".to_string();
+            lines.insert(p_idx + 1, "  enabled:".to_string());
+            lines.insert(p_idx + 2, format!("    - {plugin_name}"));
+        } else {
+            // Find end of top-level `plugins:` section.
+            let section_end = ((p_idx + 1)..lines.len())
+                .find(|&i| {
+                    let t = lines[i].trim();
+                    !t.is_empty() && !t.starts_with('#') && line_indent(&lines[i]) == 0
+                })
+                .unwrap_or(lines.len());
+
+            // Look for direct-child `enabled:` inside `plugins:`.
+            let child_indent = ((p_idx + 1)..section_end)
+                .find_map(|i| {
+                    let t = lines[i].trim();
+                    if t.is_empty() || t.starts_with('#') {
+                        None
+                    } else {
+                        Some(line_indent(&lines[i]).max(2))
+                    }
+                })
+                .unwrap_or(2);
+            let enabled_idx = ((p_idx + 1)..section_end).find(|&i| {
+                let t = lines[i].trim();
+                !t.is_empty()
+                    && !t.starts_with('#')
+                    && line_indent(&lines[i]) == child_indent
+                    && t.starts_with("enabled:")
+            });
+
+            if let Some(e_idx) = enabled_idx {
+                let e_indent = line_indent(&lines[e_idx]);
+                let rest = strip_yaml_comment(
+                    lines[e_idx]
+                        .trim()
+                        .strip_prefix("enabled:")
+                        .unwrap_or(""),
+                )
+                .to_string();
+                if rest == "[]" {
+                    let prefix = " ".repeat(e_indent);
+                    lines[e_idx] = format!("{prefix}enabled:");
+                    lines.insert(e_idx + 1, format!("{prefix}  - {plugin_name}"));
+                } else if rest.starts_with('[') && rest.ends_with(']') {
+                    let prefix = " ".repeat(e_indent);
+                    let inner = rest[1..rest.len() - 1].trim();
+                    lines[e_idx] = if inner.is_empty() {
+                        format!("{prefix}enabled: [{plugin_name}]")
+                    } else {
+                        format!("{prefix}enabled: [{inner}, {plugin_name}]")
+                    };
+                } else {
+                    // Block list under `enabled:`: find last item and match its indent.
+                    let mut insert_at = e_idx + 1;
+                    let mut item_indent = e_indent + 2;
+                    for i in (e_idx + 1)..section_end {
+                        let t = lines[i].trim();
+                        if t.is_empty() || t.starts_with('#') {
+                            continue;
+                        }
+                        let ind = line_indent(&lines[i]);
+                        if (ind > e_indent || (ind == e_indent && t.starts_with("- ")))
+                            && t.starts_with("- ")
+                        {
+                            item_indent = ind;
+                            insert_at = i + 1;
+                        } else if ind <= e_indent {
+                            break;
+                        }
+                    }
+                    let prefix = " ".repeat(item_indent);
+                    lines.insert(insert_at, format!("{prefix}- {plugin_name}"));
+                }
+            } else {
+                // `plugins:` exists without `enabled:`; match child indent or default to 2 spaces.
+                let child_indent = ((p_idx + 1)..section_end)
+                    .find_map(|i| {
+                        let t = lines[i].trim();
+                        if t.is_empty() || t.starts_with('#') {
+                            None
+                        } else {
+                            Some(line_indent(&lines[i]).max(2))
+                        }
+                    })
+                    .unwrap_or(2);
+                let prefix = " ".repeat(child_indent);
+                lines.insert(p_idx + 1, format!("{prefix}enabled:"));
+                lines.insert(p_idx + 2, format!("{prefix}  - {plugin_name}"));
+            }
+        }
+    } else {
+        if !lines.is_empty() && !lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push("plugins:".to_string());
+        lines.push("  enabled:".to_string());
+        lines.push(format!("    - {plugin_name}"));
+    }
+
+    let mut out = lines.join(eol);
+    if trailing_newline || config_text.is_empty() {
+        out.push_str(eol);
+    }
+    Some(out)
+}
+
+fn ensure_plugin_enabled_in_home(home: &Path, plugin_name: &str) -> Result<bool, String> {
+    let config_path = home.join("config.yaml");
+    if !config_path.is_file() {
+        return Ok(false);
+    }
+    let current = fs::read_to_string(&config_path)
+        .map_err(|e| format!("Failed reading {}: {e}", config_path.display()))?;
+    let Some(updated) = enable_plugin_in_config_yaml(&current, plugin_name) else {
+        return Ok(false);
+    };
+    fs::write(&config_path, updated)
+        .map_err(|e| format!("Failed updating {}: {e}", config_path.display()))?;
+    Ok(true)
 }
 
 /// Names of the files a plugin sync copies: top-level, non-hidden regular files.
@@ -1314,9 +1622,26 @@ fn plugin_sync_file_names(src_dir: &Path) -> Vec<String> {
     names
 }
 
+fn plugin_files_match(src_dir: &Path, dst_dir: &Path, file_names: &[String]) -> bool {
+    if !dst_dir.is_dir() {
+        return false;
+    }
+    for name in file_names {
+        let Ok(src_bytes) = fs::read(src_dir.join(name)) else {
+            continue;
+        };
+        match fs::read(dst_dir.join(name)) {
+            Ok(dst_bytes) if dst_bytes == src_bytes => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Compare the installed plugin with the checkout, byte for byte, over exactly the files a
-/// sync would copy. This is the source of truth for plugin staleness: it survives Iris
-/// relaunches and does not depend on which commit the running binary was built from.
+/// sync would copy, across the root Hermes home and every non-disabled named profile under
+/// `<hermes_home>/profiles/`. This is the source of truth for plugin staleness: it survives
+/// Iris relaunches and does not depend on which commit the running binary was built from.
 fn inspect_installed_plugin(
     repo_dir: &Path,
     hermes_home: Option<&Path>,
@@ -1333,13 +1658,21 @@ fn inspect_installed_plugin(
         };
     }
 
-    for name in plugin_sync_file_names(&src_dir) {
-        let Ok(src_bytes) = fs::read(src_dir.join(&name)) else {
+    let file_names = plugin_sync_file_names(&src_dir);
+    if !plugin_files_match(&src_dir, &dst_dir, &file_names) {
+        return PluginInstall::Differs;
+    }
+
+    for profile_home in named_profile_homes(hermes_home) {
+        let state = plugin_config_state_for_home(&profile_home, BRIDGE_PLUGIN_NAME);
+        if state == Some(PluginConfigState::Disabled) {
             continue;
-        };
-        match fs::read(dst_dir.join(&name)) {
-            Ok(dst_bytes) if dst_bytes == src_bytes => {}
-            _ => return PluginInstall::Differs,
+        }
+        if !plugin_files_match(&src_dir, &installed_plugin_dir(&profile_home), &file_names) {
+            return PluginInstall::Differs;
+        }
+        if state == Some(PluginConfigState::Unlisted) {
+            return PluginInstall::Differs;
         }
     }
     PluginInstall::Matches
@@ -1368,6 +1701,25 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
             )
         })?;
         copied += 1;
+    }
+    Ok(copied)
+}
+
+/// Sync `iris-gateway-bridge` into the root Hermes home and every non-disabled named profile
+/// under `<hermes_home>/profiles/`, enabling it in each synced profile's `config.yaml` when
+/// unlisted.
+pub fn sync_plugin_to_hermes_home(src_dir: &Path, hermes_home: &Path) -> Result<usize, String> {
+    let mut copied = sync_plugin_dir(src_dir, &installed_plugin_dir(hermes_home))?;
+    ensure_plugin_enabled_in_home(hermes_home, BRIDGE_PLUGIN_NAME)?;
+
+    for profile_home in named_profile_homes(hermes_home) {
+        if plugin_config_state_for_home(&profile_home, BRIDGE_PLUGIN_NAME)
+            == Some(PluginConfigState::Disabled)
+        {
+            continue;
+        }
+        copied += sync_plugin_dir(src_dir, &installed_plugin_dir(&profile_home))?;
+        ensure_plugin_enabled_in_home(&profile_home, BRIDGE_PLUGIN_NAME)?;
     }
     Ok(copied)
 }
@@ -2523,6 +2875,157 @@ mod tests {
         assert_eq!(
             inspect_installed_plugin(&repo, Some(&home), false),
             PluginInstall::Differs
+        );
+    }
+
+    #[test]
+    fn syncs_and_enables_bridge_across_named_profiles() {
+        let dir = tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let src = repo.join("plugins").join("iris-gateway-bridge");
+        let home = dir.path().join("hermes-home");
+        let root_dst = home.join("plugins").join("iris-gateway-bridge");
+
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("__init__.py"), "VERSION = 3\n").unwrap();
+        fs::write(src.join("plugin.yaml"), "name: iris-gateway-bridge\n").unwrap();
+
+        // Root profile already has the bridge installed and enabled.
+        fs::create_dir_all(&root_dst).unwrap();
+        fs::write(root_dst.join("__init__.py"), "VERSION = 3\n").unwrap();
+        fs::write(root_dst.join("plugin.yaml"), "name: iris-gateway-bridge\n").unwrap();
+        fs::write(
+            home.join("config.yaml"),
+            "plugins:\n  enabled:\n    - iris-gateway-bridge\n",
+        )
+        .unwrap();
+
+        // Named profile `alpha` has no bridge installed and does not list it in config.yaml.
+        let alpha = home.join("profiles").join("alpha");
+        fs::create_dir_all(&alpha).unwrap();
+        fs::write(alpha.join("profile.yaml"), "description: alpha\n").unwrap();
+        fs::write(
+            alpha.join("config.yaml"),
+            "model: demo\nplugins:\n  enabled:\n    - other-plugin\n  disabled: []\n",
+        )
+        .unwrap();
+
+        // Named profile `beta` explicitly disabled the bridge; it must be left alone.
+        let beta = home.join("profiles").join("beta");
+        fs::create_dir_all(&beta).unwrap();
+        fs::write(beta.join("profile.yaml"), "description: beta\n").unwrap();
+        fs::write(
+            beta.join("config.yaml"),
+            "plugins:\n  enabled: []\n  disabled:\n    - iris-gateway-bridge\n",
+        )
+        .unwrap();
+
+        // Hidden `.deleted`, `default`, and marker-less dirs must be ignored.
+        fs::create_dir_all(home.join("profiles").join(".deleted")).unwrap();
+        let stale_default = home.join("profiles").join("default");
+        fs::create_dir_all(&stale_default).unwrap();
+        fs::write(stale_default.join("config.yaml"), "plugins: {}\n").unwrap();
+        fs::create_dir_all(home.join("profiles").join("empty-dir")).unwrap();
+
+        // Missing bridge on `alpha` marks the host stale.
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), false),
+            PluginInstall::Differs
+        );
+
+        // Sync copies into root + alpha and enables alpha, while skipping beta and ignored dirs.
+        sync_plugin_to_hermes_home(&src, &home).expect("sync all homes");
+        assert!(alpha.join("plugins/iris-gateway-bridge/__init__.py").is_file());
+        assert_eq!(
+            plugin_config_state_for_home(&alpha, BRIDGE_PLUGIN_NAME),
+            Some(PluginConfigState::Enabled)
+        );
+        assert!(!beta.join("plugins/iris-gateway-bridge").exists());
+        assert_eq!(
+            plugin_config_state_for_home(&beta, BRIDGE_PLUGIN_NAME),
+            Some(PluginConfigState::Disabled)
+        );
+        assert!(!stale_default.join("plugins/iris-gateway-bridge").exists());
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), false),
+            PluginInstall::Matches
+        );
+
+        // Adding a future named profile immediately flags staleness again.
+        let gamma = home.join("profiles").join("gamma");
+        fs::create_dir_all(&gamma).unwrap();
+        fs::write(gamma.join("config.yaml"), "model: demo\n").unwrap();
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), false),
+            PluginInstall::Differs
+        );
+        sync_plugin_to_hermes_home(&src, &home).expect("sync with gamma");
+        assert_eq!(
+            plugin_config_state_for_home(&gamma, BRIDGE_PLUGIN_NAME),
+            Some(PluginConfigState::Enabled)
+        );
+        assert_eq!(
+            inspect_installed_plugin(&repo, Some(&home), false),
+            PluginInstall::Matches
+        );
+    }
+
+    #[test]
+    fn enable_plugin_in_config_yaml_handles_layouts_and_preserves_disabled() {
+        // Empty flow list
+        let updated = enable_plugin_in_config_yaml(
+            "plugins:\n  enabled: []\n  disabled: []\n",
+            BRIDGE_PLUGIN_NAME,
+        )
+        .expect("should add");
+        assert_eq!(
+            plugin_config_state(&updated, BRIDGE_PLUGIN_NAME),
+            PluginConfigState::Enabled
+        );
+
+        // Non-empty flow list
+        let updated = enable_plugin_in_config_yaml(
+            "plugins:\n  enabled: [foo, bar]\n",
+            BRIDGE_PLUGIN_NAME,
+        )
+        .expect("should add");
+        assert_eq!(
+            plugin_config_state(&updated, BRIDGE_PLUGIN_NAME),
+            PluginConfigState::Enabled
+        );
+
+        // `plugins:` with nested `enabled:` under `entries:` must not be confused with top-level
+        let nested = "plugins:\n  entries:\n    demo:\n      enabled: true\n";
+        assert_eq!(
+            plugin_config_state(nested, BRIDGE_PLUGIN_NAME),
+            PluginConfigState::Unlisted
+        );
+        let updated = enable_plugin_in_config_yaml(nested, BRIDGE_PLUGIN_NAME).expect("should add");
+        assert_eq!(
+            plugin_config_state(&updated, BRIDGE_PLUGIN_NAME),
+            PluginConfigState::Enabled
+        );
+        assert!(updated.contains("      enabled: true"));
+
+        // Missing `plugins:` section + CRLF preservation
+        let updated = enable_plugin_in_config_yaml("model: demo\r\n", BRIDGE_PLUGIN_NAME)
+            .expect("should append");
+        assert!(updated.contains("\r\nplugins:\r\n  enabled:\r\n    - iris-gateway-bridge\r\n"));
+
+        // Already enabled or explicitly disabled => no edit
+        assert_eq!(
+            enable_plugin_in_config_yaml(
+                "plugins:\n  enabled:\n    - iris-gateway-bridge\n",
+                BRIDGE_PLUGIN_NAME,
+            ),
+            None
+        );
+        assert_eq!(
+            enable_plugin_in_config_yaml(
+                "plugins:\n  disabled:\n    - iris-gateway-bridge\n",
+                BRIDGE_PLUGIN_NAME,
+            ),
+            None
         );
     }
 
