@@ -4,11 +4,18 @@ All notable changes to Iris are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Iris adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.1] - 2026-12-12
 
 ### Fixed
 - **Long local sessions no longer truncate recent replies after 200 messages:** `get_session_messages_native` now passes `order=latest` (matching the HTTP API client and `session.transcript`), so opening or reloading any native local session with more than 200 messages always fetches the latest window rather than only the oldest 200 rows.
 - **Hide gateway compaction and steer wrappers using `display_content`:** Stored transcript messages and session title generation now prefer Hermes's `display_content` projection when present, so mid-turn context compaction restatements (`[STILL IN PROGRESS — ...]`), steers, and withheld prompts display the user's own words without model-facing wrapper text while preserving attached images.
+- **Deep links to older or cross-host sessions:** Deep links now fall back to direct session lookup when the target session is older than the 100 most recently loaded sessions, widen the in-memory host filter only when needed (without overwriting the saved preference), reveal hidden or filtered sessions in the sidebar, and surface a clear banner when a linked session does not exist.
+- **Consistent update confirmation from Settings → About:** Clicking **Update** in **Settings → About** now opens the shared confirmation dialog before applying an update, matching the status bar button, and pressing `Esc` closes the dialog without dismissing Settings underneath.
+- **Scheduled job timezone preservation & dialog dismissal:** Scheduled jobs now display and preserve their saved `timezone` when edited (with clearing explicitly resetting to the profile default), and the cron edit dialog supports `Esc` dismissal.
+- **Fail-closed approvals auth in `iris-gateway-bridge`:** The bridge approvals route now returns HTTP `503` (`auth_unavailable`) if the gateway adapter lacks `_check_auth`, matching the rest of the bridge modules.
+
+### Removed
+- Removed unused legacy external account-switcher Rust and frontend modules while preserving unknown fields in existing `config.json` files.
 
 ## [0.3.0] - 2026-12-12
 
