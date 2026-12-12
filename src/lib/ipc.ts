@@ -13,6 +13,7 @@ import type {
   AppBootstrap,
   CreateSessionRequest,
   DeepLinkTarget,
+  DelegationRoutingResponse,
   DeployActionResult,
   DeployStatus,
   DeviceLoginStart,
@@ -556,6 +557,33 @@ export async function stopSubagent(
     agentId,
     sessionId,
     subagentId,
+  });
+}
+
+/** Read the active delegation routing backend and registered backends for an agent. */
+export async function getDelegationRouting(
+  agentId: string,
+): Promise<DelegationRoutingResponse> {
+  if (!hasBackendRuntime()) {
+    return {
+      supported: false,
+      configured: 'default',
+      blockedReason: null,
+      backends: [],
+      modelMapOptions: [],
+    };
+  }
+  return invokeCommand<DelegationRoutingResponse>('get_delegation_routing', { agentId });
+}
+
+/** Switch the active delegation backend (`default`, `iris_models`, `model_map`, ...) for an agent. */
+export async function setDelegationBackend(
+  agentId: string,
+  backend: string,
+): Promise<{ ok: boolean; backend: string }> {
+  return invokeCommand<{ ok: boolean; backend: string }>('set_delegation_backend', {
+    agentId,
+    backend,
   });
 }
 

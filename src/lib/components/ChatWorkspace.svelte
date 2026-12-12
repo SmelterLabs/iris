@@ -54,7 +54,16 @@
     type StageOutcome,
   } from '../attachmentsIpc';
   import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
+  import { getDelegationRouting, setDelegationBackend } from '../delegationIpc';
   import { getSessionMessages } from '../ipc';
+  import {
+    extractModelMentions,
+    filterModelMentionCandidates,
+    hasIrisModelsBackend,
+    mentionScopeAt,
+    removeModelMention,
+    type ModelMentionCandidate,
+  } from '../modelMentions';
   import { watchDayChange } from '../messageTime';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
@@ -97,6 +106,7 @@
     ActivityDetailMode,
     AgentConfig,
     ChatAttachment,
+    DelegationRoutingResponse,
     FavoriteModel,
     HostCapabilities,
     ModelNotice,
@@ -115,6 +125,7 @@
   import AttachmentChips from './AttachmentChips.svelte';
   import AttachmentPreviewDialog, { type PreviewSubject } from './AttachmentPreviewDialog.svelte';
   import MentionPalette from './MentionPalette.svelte';
+  import ModelLabel from './ModelLabel.svelte';
   import MessageTime from './MessageTime.svelte';
   import ProjectFilePicker from './ProjectFilePicker.svelte';
   import AttachUrlDialog from './AttachUrlDialog.svelte';
@@ -816,17 +827,59 @@
   let mentionIndex = $state(0);
   /** Position of the `@` whose list was closed with Esc; it stays closed until another is typed. */
   let mentionDismissedAt = $state<number | null>(null);
+  let delegationRouting = $state<DelegationRoutingResponse | null>(null);
+  let enablingModelRouting = $state(false);
 
-  const mentionQuery = $derived(
-    caps?.projectFiles && sessionFolder && !showSlashPalette ? mentionQueryAt(draft, caret) : null,
+  $effect(() => {
+    const agentId = session.agentId;
+    let cancelled = false;
+    getDelegationRouting(agentId)
+      .then((res) => {
+        if (!cancelled) delegationRouting = res;
+      })
+      .catch(() => {
+        if (!cancelled) delegationRouting = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  async function enableIrisModelRouting() {
+    if (enablingModelRouting) return;
+    enablingModelRouting = true;
+    composerError = null;
+    try {
+      await setDelegationBackend(session.agentId, 'iris_models');
+      delegationRouting = await getDelegationRouting(session.agentId);
+    } catch (err) {
+      composerError = err instanceof Error ? err.message : String(err);
+    } finally {
+      enablingModelRouting = false;
+    }
+  }
+
+  const mentionQuery = $derived(!showSlashPalette ? mentionQueryAt(draft, caret) : null);
+  const mentionScope = $derived(mentionQuery ? mentionScopeAt(draft, caret) : 'any');
+  const mentionModels = $derived<ModelMentionCandidate[]>(
+    mentionQuery && mentionScope !== 'file'
+      ? filterModelMentionCandidates(modelOptions, mentionQuery.query, delegationRouting, 8)
+      : [],
   );
-  const showMentionPalette = $derived(mentionQuery !== null && mentionQuery.start !== mentionDismissedAt);
+  const canSearchProjectFiles = $derived(Boolean(caps?.projectFiles && sessionFolder && mentionScope !== 'model'));
+  const showMentionPalette = $derived(
+    mentionQuery !== null &&
+      mentionQuery.start !== mentionDismissedAt &&
+      (mentionModels.length > 0 || canSearchProjectFiles || mentionScope === 'model'),
+  );
+  const mentionTotalCount = $derived(mentionModels.length + mentionItems.length);
+  const draftModelMentions = $derived(extractModelMentions(draft));
 
   $effect(() => {
     const query = mentionQuery?.query ?? null;
     const folder = sessionFolder;
     const agentId = session.agentId;
-    if (query === null || !folder || !showMentionPalette) {
+    if (query === null || !folder || !showMentionPalette || !canSearchProjectFiles) {
       mentionItems = [];
       mentionLoading = false;
       mentionMessage = null;
@@ -869,6 +922,24 @@
     onDraftChange(next.text);
     caret = next.caret;
     void restoreCaret(caret);
+  }
+
+  function applyModelMention(candidate: ModelMentionCandidate) {
+    if (!mentionQuery) return;
+    const next = insertMention(draft, mentionQuery, caret, candidate.token);
+    onDraftChange(next.text);
+    caret = next.caret;
+    void restoreCaret(caret);
+  }
+
+  function acceptMentionAt(index: number) {
+    if (index < mentionModels.length) {
+      const picked = mentionModels[index];
+      if (picked) applyModelMention(picked);
+      return;
+    }
+    const fileItem = mentionItems[index - mentionModels.length];
+    if (fileItem) applyMention(fileItem);
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
@@ -1421,20 +1492,20 @@
   function handleComposerKeydown(e: KeyboardEvent) {
     if (e.isComposing) return;
     if (showMentionPalette) {
-      if (mentionItems.length > 0) {
+      if (mentionTotalCount > 0) {
         if (matchesShortcut(e, 'mention.next')) {
           e.preventDefault();
-          mentionIndex = (mentionIndex + 1) % mentionItems.length;
+          mentionIndex = (mentionIndex + 1) % mentionTotalCount;
           return;
         }
         if (matchesShortcut(e, 'mention.previous')) {
           e.preventDefault();
-          mentionIndex = (mentionIndex - 1 + mentionItems.length) % mentionItems.length;
+          mentionIndex = (mentionIndex - 1 + mentionTotalCount) % mentionTotalCount;
           return;
         }
         if (matchesShortcut(e, 'mention.complete') || matchesShortcut(e, 'mention.accept')) {
           e.preventDefault();
-          applyMention(mentionItems[mentionIndex]);
+          acceptMentionAt(mentionIndex);
           return;
         }
       }
@@ -1887,10 +1958,12 @@
       {/if}
       {#if showMentionPalette}
         <MentionPalette
+          models={mentionModels}
           items={mentionItems}
           selectedIndex={mentionIndex}
           loading={mentionLoading}
           message={mentionMessage}
+          onSelectModel={applyModelMention}
           onSelect={applyMention}
           onHover={(i) => (mentionIndex = i)}
         />
@@ -1933,6 +2006,42 @@
         </div>
       {/if}
 
+      {#if draftModelMentions.length > 0}
+        <div
+          class="mb-2 flex flex-wrap items-center gap-1.5 text-scaled-[11px]"
+          data-model-mention-chips
+        >
+          <span class="iris-dim">Sub-agent models:</span>
+          {#each draftModelMentions as mention (mention.token)}
+            <span class="iris-pill inline-flex items-center gap-1 px-2 py-0.5 iris-ink">
+              <ModelLabel model={mention.model} provider={mention.provider} size="dense" />
+              <button
+                type="button"
+                class="iris-dim hover:iris-ink"
+                aria-label={`Remove ${mention.token}`}
+                onclick={() => onDraftChange(removeModelMention(draft, mention.token))}
+              >
+                ×
+              </button>
+            </span>
+          {/each}
+          {#if delegationRouting?.supported && delegationRouting.configured === 'default' && hasIrisModelsBackend(delegationRouting)}
+            <button
+              type="button"
+              class="iris-control px-2 py-0.5 text-scaled-[10.5px]"
+              disabled={enablingModelRouting}
+              onclick={() => void enableIrisModelRouting()}
+            >
+              {enablingModelRouting ? 'Enabling…' : 'Enable @model routing'}
+            </button>
+          {:else if delegationRouting?.blockedReason}
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[10.5px]">
+              {delegationRouting.blockedReason}
+            </span>
+          {/if}
+        </div>
+      {/if}
+
       {#if attachments.length > 0}
         <AttachmentChips
           chips={attachments}
@@ -1965,7 +2074,7 @@
           rows="2"
           placeholder={isRunning
             ? 'Type course-correction and press Enter to steer this run…'
-            : `Message ${session.agentName}… (type / for skills & commands, @ for project files, paste or drop files)`}
+            : `Message ${session.agentName}… (type / for skills & commands, @ for models & files, paste or drop files)`}
           class="min-h-[calc(1lh+2*var(--spacing))] max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
         ></textarea>
 

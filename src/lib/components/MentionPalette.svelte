@@ -1,21 +1,35 @@
 <script lang="ts">
   import { formatBytes } from '../attachments';
   import type { ProjectEntry } from '../attachmentsIpc';
+  import type { ModelMentionCandidate } from '../modelMentions';
+  import ModelLabel from './ModelLabel.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
 
   interface Props {
+    models?: ModelMentionCandidate[];
     items: ProjectEntry[];
     selectedIndex: number;
     loading: boolean;
     /** Why there is nothing to pick from (no project folder, host offline). */
     message: string | null;
+    onSelectModel?: (model: ModelMentionCandidate) => void;
     onSelect: (item: ProjectEntry) => void;
     onHover: (index: number) => void;
   }
 
-  let { items, selectedIndex, loading, message, onSelect, onHover }: Props = $props();
+  let {
+    models = [],
+    items,
+    selectedIndex,
+    loading,
+    message,
+    onSelectModel,
+    onSelect,
+    onHover,
+  }: Props = $props();
 
   let listEl = $state<HTMLDivElement | null>(null);
+  const totalCount = $derived(models.length + items.length);
 
   $effect(() => {
     const index = selectedIndex;
@@ -25,22 +39,53 @@
 
 <div
   bind:this={listEl}
-  class="iris-float absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-64 overflow-y-auto p-1.5"
+  class="iris-float absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-72 overflow-y-auto p-1.5"
   role="listbox"
-  aria-label="Project files"
+  aria-label="Models and project files"
   data-mention-palette
 >
   <div class="mb-1 flex items-center justify-between px-2 py-0.5 text-scaled-[10px] uppercase tracking-wider iris-dim">
-    <span>Project files</span>
-    <span>{loading ? 'Searching…' : items.length > 0 ? 'Tab/Enter to insert · Esc to close' : ''}</span>
+    <span>{models.length > 0 && items.length === 0 ? 'Sub-agent models' : 'Mentions'}</span>
+    <span>{loading ? 'Searching…' : totalCount > 0 ? 'Tab/Enter to insert · Esc to close' : ''}</span>
   </div>
 
-  {#if message}
-    <div class="px-2.5 py-3 text-xs iris-dim">{message}</div>
-  {:else if items.length === 0}
-    <div class="px-2.5 py-3 text-xs iris-dim">{loading ? 'Searching the project…' : 'No matching files or folders.'}</div>
-  {:else}
-    {#each items as item, index (item.kind + ':' + item.path)}
+  {#if models.length > 0}
+    <div class="px-2 pb-0.5 pt-1 text-scaled-[9.5px] font-semibold uppercase tracking-wider iris-dim">
+      Sub-agent models
+    </div>
+    {#each models as m, idx (m.id)}
+      <button
+        type="button"
+        role="option"
+        aria-selected={idx === selectedIndex}
+        data-mention-index={idx}
+        data-model-mention={m.token}
+        class="flex w-full items-center gap-2 px-2.5 py-1 text-left {idx === selectedIndex ? 'iris-row-selected' : 'iris-row'}"
+        onmouseenter={() => onHover(idx)}
+        onmousedown={(e) => {
+          e.preventDefault();
+          onSelectModel?.(m);
+        }}
+      >
+        <span class="min-w-0 flex-1 truncate text-xs">
+          <ModelLabel model={m.model} provider={m.provider} size="dense" />
+        </span>
+        {#if m.routeName}
+          <span class="iris-pill shrink-0 px-1.5 py-0.5 font-mono text-scaled-[10px] iris-muted">@{m.routeName}</span>
+        {/if}
+        <span class="max-w-[140px] shrink-0 truncate text-scaled-[10.5px] iris-dim">{m.detail}</span>
+      </button>
+    {/each}
+  {/if}
+
+  {#if items.length > 0}
+    {#if models.length > 0}
+      <div class="iris-hairline-t mt-1 px-2 pb-0.5 pt-1.5 text-scaled-[9.5px] font-semibold uppercase tracking-wider iris-dim">
+        Project files
+      </div>
+    {/if}
+    {#each items as item, i (item.kind + ':' + item.path)}
+      {@const index = models.length + i}
       <button
         type="button"
         role="option"
@@ -61,5 +106,11 @@
         {/if}
       </button>
     {/each}
+  {:else if models.length === 0}
+    {#if message}
+      <div class="px-2.5 py-3 text-xs iris-dim">{message}</div>
+    {:else}
+      <div class="px-2.5 py-3 text-xs iris-dim">{loading ? 'Searching…' : 'No matching models or project files.'}</div>
+    {/if}
   {/if}
 </div>

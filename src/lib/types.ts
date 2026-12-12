@@ -502,6 +502,28 @@ export interface SkillInfo {
   category: string | null;
 }
 
+export interface DelegationBackendInfo {
+  name: string;
+  description?: string;
+  available?: boolean;
+  builtin?: boolean;
+}
+
+export interface DelegationModelMapOption {
+  name: string;
+  model: string;
+  provider?: string;
+  description?: string;
+}
+
+export interface DelegationRoutingResponse {
+  supported: boolean;
+  configured: string;
+  blockedReason: string | null;
+  backends: DelegationBackendInfo[];
+  modelMapOptions: DelegationModelMapOption[];
+}
+
 export interface ModelProviderOption {
   slug: string;
   name: string;

@@ -1424,6 +1424,25 @@ async fn stop_subagent(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+async fn get_delegation_routing(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::get_delegation_routing_native(&state, &cfg, &agent_id).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn set_delegation_backend(
+    state: State<'_, AppState>,
+    agent_id: String,
+    backend: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::set_delegation_backend_native(&state, &cfg, &agent_id, &backend).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
     state.deploy.dismiss_error();
     Ok(())
@@ -1623,6 +1642,8 @@ pub fn run() {
             get_subagent_transcript,
             steer_subagent,
             stop_subagent,
+            get_delegation_routing,
+            set_delegation_backend,
             agent_models::get_agent_fallback_chain,
             agent_models::set_agent_fallback_chain,
             agent_models::get_session_model_events,
