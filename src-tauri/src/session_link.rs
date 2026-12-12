@@ -1926,11 +1926,13 @@ impl AgentLink {
     fn status(&self) -> (String, Option<String>) {
         let state = self.lock();
         if state.connected {
-            ("connected".to_string(), None)
-        } else if let Some((_, reason)) = &state.unavailable {
-            ("unavailable".to_string(), Some(reason.clone()))
-        } else {
-            ("idle".to_string(), None)
+            return ("connected".to_string(), None);
+        }
+        match &state.unavailable {
+            // Unavailable only until the pause is over: after it the next use dials again, so a
+            // gateway that was restarting is not left on the HTTP API for good.
+            Some((until, reason)) if Instant::now() < *until => ("unavailable".to_string(), Some(reason.clone())),
+            _ => ("idle".to_string(), None),
         }
     }
 }

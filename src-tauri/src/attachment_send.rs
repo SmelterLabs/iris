@@ -524,12 +524,32 @@ fn is_hash(value: &str) -> bool {
     value.len() == 32 && value.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-/// The hash in a picture path the gateway recorded (`.../api_<32 hex>.png`), if it is one.
+fn is_picture_ext(ext: &str) -> bool {
+    matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp")
+}
+
+/// The folder of a picture the gateway keeps under the SHA-256 of its content
+/// (`.../<64 hex>/<name>.png`), which is where an upload over the session connection lands.
+fn content_folder(path: &str) -> Option<&str> {
+    let mut parts = path.rsplit(['/', '\\']);
+    let ext = parts.next()?.rsplit_once('.')?.1;
+    let folder = parts.next()?;
+    let named_by_content =
+        folder.len() == 64 && folder.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+    (named_by_content && is_picture_ext(ext)).then_some(folder)
+}
+
+/// The hash in a picture path the gateway recorded, if it is one: the HTTP API names the file by
+/// its content (`.../api_<32 hex>.png`), and an upload over the session connection keeps its own
+/// name in a folder named by its content (`.../<64 hex>/<name>.png`).
 pub fn hash_from_stored_path(path: &str) -> Option<String> {
     let base = path.rsplit(['/', '\\']).next()?;
-    let stem = base.strip_prefix("api_")?;
-    let (hash, ext) = stem.split_once('.')?;
-    (is_hash(hash) && matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp")).then(|| hash.to_string())
+    if let Some((hash, ext)) = base.strip_prefix("api_").and_then(|stem| stem.split_once('.')) {
+        if is_hash(hash) && is_picture_ext(ext) {
+            return Some(hash.to_string());
+        }
+    }
+    content_folder(path).map(|folder| folder[..32].to_string())
 }
 
 fn picture_data_url(bytes: &[u8], mime: &str) -> String {
@@ -601,6 +621,14 @@ impl SentImageCache {
         let path = Path::new(stored_path);
         if !path.is_absolute() || !path.is_file() {
             return None;
+        }
+        // A file that is not named by its content must be the content its folder names.
+        if !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("api_")) {
+            let folder = content_folder(stored_path)?;
+            let digest: String = Sha256::digest(fs::read(path).ok()?).iter().map(|b| format!("{b:02x}")).collect();
+            if digest != folder {
+                return None;
+            }
         }
         let image = decode_picture(path).ok()?;
         let mut bytes = Vec::new();
@@ -1017,6 +1045,47 @@ mod tests {
         for bad in ["/srv/hermes/notes.txt", "/srv/api_short.png", "/srv/api_45A0845FEE8283A7FFB6EEE7C12913A4.png", "api_45a0845fee8283a7ffb6eee7c12913a4.exe"] {
             assert_eq!(hash_from_stored_path(bad), None, "{bad}");
         }
+        // An upload over the session connection: its own name, in a folder named by its content.
+        let folder = format!("{hash}{}", "9".repeat(32));
+        assert_eq!(
+            hash_from_stored_path(&format!("/srv/hermes/cache/documents/native-inputs/{folder}/upload_x1.png")).as_deref(),
+            Some(hash)
+        );
+        assert_eq!(
+            hash_from_stored_path(&format!("C:\\hermes\\native-inputs\\{folder}\\shot.webp")).as_deref(),
+            Some(hash)
+        );
+        for bad in [
+            format!("/srv/{folder}/notes.txt"),
+            format!("/srv/{}/shot.png", &folder[..63]),
+            format!("/srv/{}/shot.png", folder.to_uppercase()),
+            format!("/srv/{folder}/deeper/shot.png"),
+        ] {
+            assert_eq!(hash_from_stored_path(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_uploaded_picture_is_read_only_from_the_folder_its_content_names() {
+        let dir = tempdir().unwrap();
+        let cache = SentImageCache::new(&dir.path().join("attachments"));
+        let bytes = picture(60, 40, image::ImageFormat::Png);
+        let digest: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+
+        let right = dir.path().join(&digest);
+        fs::create_dir_all(&right).unwrap();
+        fs::write(right.join("upload_ab12.png"), &bytes).unwrap();
+        let recorded = right.join("upload_ab12.png").display().to_string();
+        assert_eq!(hash_from_stored_path(&recorded).as_deref(), Some(&digest[..32]));
+        assert!(cache.adopt_from_disk(&digest[..32], &recorded).is_some());
+        assert!(cache.thumbnail(&digest[..32]).is_some());
+
+        // The same picture in a folder that names other content is not opened.
+        let wrong = dir.path().join("0".repeat(64));
+        fs::create_dir_all(&wrong).unwrap();
+        fs::write(wrong.join("upload_ab12.png"), &bytes).unwrap();
+        let claimed = wrong.join("upload_ab12.png").display().to_string();
+        assert!(cache.adopt_from_disk(&"0".repeat(32), &claimed).is_none());
     }
 
     #[test]

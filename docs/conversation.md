@@ -55,6 +55,8 @@ Session state is keyed by `<agentId>:<sessionId>` (`sessionKey` in `App.svelte`)
 
 **Two ways to the gateway.** `send_turn` (`attachment_commands.rs`) composes the message once and then sends it one of two ways. A session of a gateway on this computer goes over the gateway's session connection (`session_link.rs`: `prompt.submit`, pictures through `image.attach_bytes`, the run id is `adm_<admission id>`); every other session goes over `POST /v1/runs`. The commands that follow a run (`subscribe_run_events`, `get_run`, `approve_run`, `steer_run`, `stop_run`) pick the same way by the run id, and the interface receives the same `iris://run-event` frames either way. The difference that matters to a user: over the session connection the gateway starts the next turn by itself when a background sub-agent or process finishes ([Turns started elsewhere](#turns-started-elsewhere)). The [transport guide](transport.md#session-connection-gateways-on-this-computer) owns the details.
 
+**Pictures in stored messages.** Either way the gateway stores a picture as a path on its own host, and the transcript shows the local copy Iris kept of what it sent, found by the content hash in that path (`storedImageHash`, `hash_from_stored_path`): the HTTP API names the file `api_<hash>.png`; an upload over the session connection keeps its own name in a folder named by the SHA-256 of its content, whose first half is the same hash. A picture Iris did not send is read from that path only on a gateway on this computer, and for the folder form only when the file really is the content its folder names.
+
 **Rust (`gateway.rs`):** `start_run` posts `POST /v1/runs` on the stream client with a 180-second timeout (admission on a busy gateway can exceed the 20-second default), sends `Idempotency-Key`, and adds the session's chosen model to the body (`session_models.apply_to_run_body`; the model guide explains why the session lock is not enough). `control_run` (`approval`, `steer`, `stop`) uses a 45-second timeout. Ordinary calls use a 20-second total and 4-second connect timeout.
 
 ## Composer
@@ -78,6 +80,7 @@ Session state is keyed by `<agentId>:<sessionId>` (`sessionKey` in `App.svelte`)
 - **Keys:** `slash.next`/`slash.previous` move, `slash.complete` inserts, `slash.accept` (Enter) inserts unless the draft is already an exact built-in, in which case Enter runs it; `slash.dismiss` (Esc) clears the whole draft.
 - **What each built-in does (`executeBuiltin`):** `/new` starts a new session with this session's agent and project; `/model` opens the composer's model picker; `/fork` forks the session; `/stop` stops the running turn or says "No active run to stop."; `/title` renames the session. Commands are case-insensitive and ignore extra words, except `/title`, which needs a name.
 - **Edges:** a built-in typed with chips attached is not run, it is sent as text; `/title` without a name is not a command and is sent to the agent as text.
+- **A stored skill message.** A gateway may store a `/skill` message the way the model received it (a note that the skill was invoked, the whole skill text, then the request), which is what sessions of the session connection do. `collapseSkillInvocation` (`transcript.ts`) shows and matches such a stored message as the command and the request the user typed, for one skill and for several invoked together.
 
 ## Attachments
 
@@ -214,7 +217,7 @@ A `Turn` is a list of blocks in the order things happened: `user` (a bubble; `st
 | `reasoning` / `reasoning_content` | a reasoning item, before the text of the same row |
 | `display_kind: hidden`, role `session_meta` or `system` | nothing |
 | User row with `display_kind: steer` | a `user` block inside the running turn (a delivery envelope is removed by `unwrapSteer`) |
-| User row with `display_kind` `model_switch`, `async_delegation_complete`, `process_complete` | a status item (a gateway notice, not something the user typed) |
+| User row with `display_kind` `model_switch`, `async_delegation_complete`, `process_complete`, `internal_notification` | a status item (a gateway notice, not something the user typed) |
 | Assistant row with `display_kind: failed_turn` | turn outcome `failed`, the text as an error status item |
 | Hidden row with `finish_reason: interrupted` | turn outcome `stopped` |
 
@@ -315,7 +318,7 @@ Runs execute on the gateway through `/v1/runs` and keep going whatever Iris does
 
 **On a gateway on this computer (session connection).** The gateway starts a turn by itself when a background sub-agent or process of a session finishes, and another client can send into the same session. For every session Iris is attached to (one it sent to, or one opened since the connection was made: the session in view is attached by `watch_session`), such a turn is announced with `iris://session-turn` and `handleSessionTurn` shows it as the session's live run (`origin`, `noticeKind`, `noticeText`, `joined` on `ActiveRunState`) and subscribes to it:
 
-- **A turn the gateway started** opens with the same gray line the stored turn has (**Delegated task finished: …**, **Background process finished: …**) and has no user bubble (`buildLiveTurn`).
+- **A turn the gateway started** opens with the same gray line the stored turn has (**Delegated task finished: …**, **Background process finished: …**, or **Gateway notice: …** for any other turn the gateway starts for itself) and has no user bubble (`buildLiveTurn`).
 - **A turn another client's message started** streams without its message; the transcript is reloaded once so the message is there, and `mergeTurns` keeps the stored message in front of the live turn.
 - **A turn followed from the middle** (`joined`) shows only its state: the status line, its approval or question, **Stop**. The stored transcript is re-read as its steps finish (at most every 3 s, for the session in view), because what it did before Iris attached never streams.
 - **Telling the stored copy from the live turn.** Such a turn has no sent text to compare. Its stored copy is the last stored turn when that turn opens the same way (the same kind of notice, or a message) and was written after the run began: by message id when the transcript on screen was read before the run started (`anchorFor`), otherwise by time within 15 s (both clocks are this computer's).

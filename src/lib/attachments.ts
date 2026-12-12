@@ -749,10 +749,16 @@ export function sentMatchKey(raw: string): string {
   return DEFAULT_IMAGE_PROMPTS.has(matchText) ? '' : matchText;
 }
 
-/** The part of a stored picture's file name the gateway derives from its content. */
+/**
+ * The content hash a stored picture's path carries. The HTTP API names the file by its content
+ * (`api_<32 hex>.png`); an upload over the session connection keeps its own name in a folder
+ * named by its content (`<64 hex>/<name>.png`), whose first half is the same hash.
+ */
 export function storedImageHash(path: string): string | null {
   const match = /^api_([0-9a-f]{32})\.(?:png|jpe?g|gif|webp)$/.exec(baseName(path));
-  return match ? match[1] : null;
+  if (match) return match[1];
+  const folder = /(?:^|[\\/])([0-9a-f]{64})[\\/][^\\/]+\.(?:png|jpe?g|gif|webp)$/.exec(path);
+  return folder ? folder[1].slice(0, 32) : null;
 }
 
 /** A picture under a message: sent just now, or named by a stored message. */

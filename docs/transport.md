@@ -130,9 +130,11 @@ So Iris runs the conversations of an agent **whose gateway is on this computer**
 3. `runtime.describe` must list a client session policy Iris can create (`tui`). Otherwise the agent is left to the HTTP API.
 4. A heartbeat is sent every 15 s; a socket silent for 50 s is treated as dead.
 
+The `hermes` command can take many seconds to answer, and it is run once per agent and connection, not per message: the connection then stays open. So the interface opens an agent's connection as soon as one of its sessions comes into view, a new one included (`watch_session` without a session id, once per agent), and a first message sent before the connection is up waits for it instead of opening a second one.
+
 **Rule: the ticket is a credential.** It is parsed from the command's output in Rust and passed to the WebSocket handshake. It is never logged, stored, returned to the interface or put in an error (`AttachGrant` has a `Debug` that omits it, and a test checks an error never repeats it).
 
-**When the connection is not available** (no `hermes` command, the gateway is not ready, an older gateway): the reason is kept for 30 s so every action does not run the command again, new sessions of that agent are created over the HTTP API, and Settings shows the reason. A message into an existing session of the connection fails with the reason; nothing is sent twice.
+**When the connection is not available** (no `hermes` command, the gateway is not ready, an older gateway): the reason is kept for 30 s so every action does not run the command again, new sessions of that agent are created over the HTTP API, and Settings shows the reason. After the 30 s the agent counts as not yet connected again, and the next use tries once more. A message into an existing session of the connection fails with the reason; nothing is sent twice.
 
 **What each command does over the connection.**
 
@@ -162,7 +164,7 @@ So Iris runs the conversations of an agent **whose gateway is on this computer**
 
 A turn of a message Iris itself just sent is not announced, even when its first event overtakes the receipt of `prompt.submit` (`expecting`).
 
-**Losing the connection (`on_disconnect`, `recover`).** While a run is unfinished or a session is being watched, Iris dials again every 3 s for up to two minutes, subscribes again to what it followed and brings every unfinished run up to date: events since the last sequence (`session.events.since`), then `prompt.receipt`, whose stored result ends a run that finished in the gap. When the gateway restarted, a turn that was running is lost for good and holds the session's queue until a client acknowledges it: Iris ends the run with `run.interrupted` and calls `prompt.resolve_unknown`. If the connection does not come back, each unfinished run gets a `kind: "error"` payload and the interface's own recovery (below) keeps asking `get_run`.
+**Losing the connection (`on_disconnect`, `recover`).** While a run is unfinished or a session is being watched, Iris dials again (3 s after each failed attempt, up to 40 attempts, each of which runs the `hermes` command), subscribes again to what it followed and brings every unfinished run up to date: events since the last sequence (`session.events.since`), then `prompt.receipt`, whose stored result ends a run that finished in the gap. When the gateway restarted, a turn that was running is lost for good and holds the session's queue until a client acknowledges it: Iris ends the run with `run.interrupted` and calls `prompt.resolve_unknown`. If the connection does not come back, each unfinished run gets a `kind: "error"` payload and the interface's own recovery (below) keeps asking `get_run`.
 
 **A question from the gateway Iris did not offer to answer** (a server request with an `id`, such as a password prompt) is declined at once with JSON-RPC error `-32601`, so the turn does not wait for it.
 

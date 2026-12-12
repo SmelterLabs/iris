@@ -179,8 +179,51 @@ export interface UserBlock {
   atMs: number | null;
 }
 
+const SKILL_INVOCATION_PREFIX = '[IMPORTANT: The user has invoked the ';
+const SKILL_INSTRUCTION = 'The user has provided the following instruction alongside the skill invocation: ';
+const SKILL_BUNDLE_MARKER = ' skill bundle,';
+const SKILL_BUNDLE_INSTRUCTION = '\nUser instruction: ';
+const SKILL_BUNDLE_FIRST_SKILL = '\n\n[Loaded as part of the ';
+const SKILL_RUNTIME_NOTE = '\n\n[Runtime note:';
+
+/**
+ * A gateway may store a `/skill` message the way the model received it: a note that the skill
+ * was invoked, the whole text of the skill, then what the user asked. The user typed only the
+ * command and the request, so that is what the stored message is shown and matched as. Text
+ * that is not such a message is returned unchanged.
+ */
+export function collapseSkillInvocation(text: string): string {
+  if (!text.startsWith(SKILL_INVOCATION_PREFIX)) return text;
+  const name = /^"([^"\n]*)"/.exec(text.slice(SKILL_INVOCATION_PREFIX.length))?.[1]?.trim();
+  if (!name) return text;
+  const headerEnd = text.indexOf(']');
+  const header = headerEnd === -1 ? text : text.slice(0, headerEnd);
+  let instruction = '';
+  if (header.includes(SKILL_BUNDLE_MARKER)) {
+    // Several skills at once: the request comes before the skills.
+    const start = text.indexOf(SKILL_BUNDLE_INSTRUCTION);
+    if (start !== -1) {
+      const from = start + SKILL_BUNDLE_INSTRUCTION.length;
+      const end = text.indexOf(SKILL_BUNDLE_FIRST_SKILL, from);
+      instruction = text.slice(from, end === -1 ? undefined : end);
+    }
+  } else {
+    // One skill: the request is the last thing in the message.
+    const start = text.lastIndexOf(SKILL_INSTRUCTION);
+    if (start !== -1) {
+      instruction = text.slice(start + SKILL_INSTRUCTION.length);
+      const note = instruction.indexOf(SKILL_RUNTIME_NOTE);
+      if (note !== -1) instruction = instruction.slice(0, note);
+    }
+  }
+  const command = name.startsWith('/') ? name : `/${name}`;
+  instruction = instruction.trim();
+  return instruction ? `${command} ${instruction}` : command;
+}
+
 /** The user block of a message as the gateway stored it. */
-function storedUserBlock(id: string, raw: string, images: string[], atMs: number | null): UserBlock {
+function storedUserBlock(id: string, stored: string, images: string[], atMs: number | null): UserBlock {
+  const raw = collapseSkillInvocation(stored);
   const sent = parseSentMessage(raw);
   return {
     kind: 'user',
@@ -523,6 +566,8 @@ const STATUS_DISPLAY_KINDS: Record<string, string> = {
   model_switch: 'Model changed',
   async_delegation_complete: 'Delegated task finished',
   process_complete: 'Background process finished',
+  // Any other turn the gateway starts for itself (a watch event, a status check).
+  internal_notification: 'Gateway notice',
 };
 
 /**
@@ -951,12 +996,14 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
   open.boundary = startSec;
   open.lastAt = startSec;
   const noticeKind = runNoticeKind(run);
+  // Followed from the middle: the stored transcript has what the turn did so far and is
+  // reloaded as the turn goes on, so only the state of the turn (and how it ended, when it
+  // did not end well) is shown here.
+  const stateOnly = !isOwnRun(run) && run.joined === true;
   if (isOwnRun(run)) {
     turn.blocks.push(liveUserBlock(`${turn.id}/user`, run));
-  } else if (run.joined) {
-    // Followed from the middle: the stored transcript has what the turn did so far and is
-    // reloaded as the turn goes on, so only the state of the turn is shown here.
-    return turn;
+  } else if (stateOnly) {
+    // Nothing opens it.
   } else if (noticeKind) {
     turn.noticeKind = noticeKind;
     openActivity(open).items.push(
@@ -969,7 +1016,7 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
   const tools = new Map(run.toolCalls.map((call) => [call.id, call]));
   // Text that may still grow: the newest part of a run that has not ended.
   const growing = isRunTerminal(run.status) ? null : (run.parts[run.parts.length - 1] ?? null);
-  orderLikeStored(run.parts).forEach((part) => {
+  (stateOnly ? [] : orderLikeStored(run.parts)).forEach((part) => {
     const at = typeof part.at === 'number' ? part.at / 1000 : null;
     switch (part.kind) {
       case 'text':

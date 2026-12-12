@@ -1636,6 +1636,28 @@
       });
   });
 
+  // The first use of an agent's session connection runs the gateway's own command for a
+  // ticket, which can take many seconds. Opening the connection when one of the agent's
+  // sessions comes into view (a new one included) keeps that wait off the first message.
+  const warmedAgents = new Set<string>();
+  const agentInView = $derived(
+    selectedSession && connectionAgents.has(selectedSession.agentId) ? selectedSession.agentId : null,
+  );
+  $effect(() => {
+    const agentId = agentInView;
+    if (!agentId || warmedAgents.has(agentId)) return;
+    warmedAgents.add(agentId);
+    void watchSession(agentId, null)
+      .then((opened) => {
+        if (opened) return;
+        warmedAgents.delete(agentId);
+        void refreshSessionLinks();
+      })
+      .catch(() => {
+        warmedAgents.delete(agentId);
+      });
+  });
+
   /**
    * A turn started in a session without a message from this window: the gateway started it
    * when a sub-agent or background process finished, or another client sent a message. It is

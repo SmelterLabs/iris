@@ -706,6 +706,12 @@ async fn a_gateway_without_the_connection_is_not_asked_again_at_once() {
     assert!(matches!(link.send_turn(SID, "Hello", Vec::new(), None, "s").await, Err(LinkError::Unavailable(_))));
     assert_eq!(dials.load(Ordering::SeqCst), 1);
     assert_eq!(link.status().0, "unavailable");
+
+    // Once the pause is over the agent counts as not yet connected, and the next use asks again.
+    link.lock().unavailable = Some((Instant::now() - Duration::from_secs(1), "earlier".to_string()));
+    assert_eq!(link.status(), ("idle".to_string(), None));
+    assert!(matches!(link.watch(None).await, Err(LinkError::Unavailable(_))));
+    assert_eq!(dials.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

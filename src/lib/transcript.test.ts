@@ -7,6 +7,7 @@ import {
   buildLiveTurn,
   buildPendingTurn,
   carryFoldChoices,
+  collapseSkillInvocation,
   describeLiveStatus,
   describeTurnAnnouncement,
   findLiveTurnInHistory,
@@ -878,6 +879,14 @@ describe('turns the gateway or another client started', () => {
     expect(line(live)).toMatchObject({ kind: 'status', tone: 'info' });
     expect(line(live)).toMatchObject({ text: (line(stored) as { text: string }).text });
     expect(live.blocks.filter((b) => b.kind === 'reply')).toHaveLength(1);
+    // Any other turn the gateway starts for itself is a gray line too, never a message bubble.
+    const notice: PersistedMessage[] = [
+      { id: 9, role: 'user', content: '[SYSTEM: a watched process printed a line]', display_kind: 'internal_notification', timestamp: 999 },
+    ];
+    const noticeTurn = buildHistoryTurns(notice)[0];
+    expect(noticeTurn.noticeKind).toBe('internal_notification');
+    expect(noticeTurn.blocks.some((b) => b.kind === 'user')).toBe(false);
+    expect(line(noticeTurn)).toMatchObject({ kind: 'status', text: 'Gateway notice: [SYSTEM: a watched process printed a line]' });
     // A turn of the user's own has no notice.
     expect(buildLiveTurn(startRun('Hello')).noticeKind).toBeUndefined();
     expect(buildHistoryTurns(earlier)[0].noticeKind).toBeUndefined();
@@ -944,6 +953,11 @@ describe('turns the gateway or another client started', () => {
     // The stored transcript keeps every turn; the state line is added after it.
     const merged = mergeTurns(buildHistoryTurns(wokenStored), live, liveMatchContext(run, null, wokenStored));
     expect(merged.map((t) => t.id)).toEqual(['m1', 'm3', 'run:adm_mid']);
+
+    // How it ended is still said when it did not end well.
+    const failed = buildLiveTurn(play(run, [{ event: 'run.failed', error: 'The provider refused the request.' }]));
+    expect(failed.outcome).toBe('failed');
+    expect(activityBlocks(failed)[0].items).toMatchObject([{ kind: 'status', tone: 'error', text: 'The provider refused the request.' }]);
   });
 
   it('says when a turn waits for an answer', () => {
@@ -957,5 +971,58 @@ describe('turns the gateway or another client started', () => {
     expect(describeTurnAnnouncement(turn)).toBe('The agent is waiting for your answer.');
     const done = play(run, [{ event: 'run.completed', output: 'Tea it is.' }]);
     expect(buildLiveTurn(done).needsAnswer).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// Skill commands as the gateway stores them
+// ---------------------------------------------------------------------------------------
+
+describe('a stored skill command', () => {
+  const HEADER =
+    '[IMPORTANT: The user has invoked the "demo-skill" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]';
+  const BODY = '---\nname: demo-skill\n---\n\n# Demo\n\nSteps of the skill.\n\n[Skill directory: /workspace/skills/demo-skill]';
+  const ASK = 'The user has provided the following instruction alongside the skill invocation: ';
+
+  it('is shown as the command and the request the user typed', () => {
+    expect(collapseSkillInvocation(`${HEADER}\n\n${BODY}\n\n${ASK}Check the demo app.`)).toBe(
+      '/demo-skill Check the demo app.',
+    );
+    // A request of several lines is kept whole; a runtime note after it is not part of it.
+    expect(collapseSkillInvocation(`${HEADER}\n\n${BODY}\n\n${ASK}First line\nsecond line\n\n[Runtime note: x]`)).toBe(
+      '/demo-skill First line\nsecond line',
+    );
+    // The skill's own text may quote the same sentence: the request is the last one.
+    expect(collapseSkillInvocation(`${HEADER}\n\n${BODY}\n${ASK}quoted in the skill\n\n${ASK}the real one`)).toBe(
+      '/demo-skill the real one',
+    );
+  });
+
+  it('is the bare command when nothing was asked', () => {
+    expect(collapseSkillInvocation(`${HEADER}\n\n${BODY}`)).toBe('/demo-skill');
+  });
+
+  it('reads the request of several skills invoked together', () => {
+    const bundle =
+      '[IMPORTANT: The user has invoked the "/clean /work" skill bundle, loading 2 skills together. Treat every skill below as active guidance for this turn.]\n\n' +
+      'Skills loaded: clean, work\n\nUser instruction: tidy the demo app\n\n[Loaded as part of the "/clean /work" skill bundle]\n\nUser instruction: quoted inside a skill';
+    expect(collapseSkillInvocation(bundle)).toBe('/clean /work tidy the demo app');
+  });
+
+  it('leaves every other message as it is', () => {
+    for (const text of ['Hello', '/demo-skill typed by hand', '[IMPORTANT: something else]', `${'[IMPORTANT: The user has invoked the '}no quotes`]) {
+      expect(collapseSkillInvocation(text)).toBe(text);
+    }
+  });
+
+  it('is the stored copy of the message that was sent', () => {
+    const stored: PersistedMessage[] = [
+      { id: 7, role: 'user', content: `${HEADER}\n\n${BODY}\n\n${ASK}Check the demo app.`, timestamp: 1001 },
+      { id: 8, role: 'assistant', content: 'Checked.', timestamp: 1004 },
+    ];
+    const history = buildHistoryTurns(stored);
+    expect(shape(history[0])).toEqual([{ user: '/demo-skill Check the demo app.', steer: false }, { reply: 'Checked.' }]);
+    const run = startRun('/demo-skill Check the demo app.');
+    expect(findLiveTurnInHistory(history, liveMatchContext(run, 6, stored))).toBe(0);
   });
 });
