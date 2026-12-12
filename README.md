@@ -1,45 +1,29 @@
 # Iris
 
-**The fast, native desktop workspace for headless Hermes Agent gateways.**
+Keep conversations with several [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateways in one workspace. Pick an agent and a project, send a file, then follow the reply and its tool calls. Switch chats without losing sight of approvals waiting elsewhere. Open a referenced file or inspect changes beside the conversation. On Windows, the [Browser tab](USER-GUIDE.md#browser) keeps sites signed in and lets you add your own extensions.
 
-![Iris desktop workspace](docs/images/iris-hero.png)
+![Example Iris desktop workspace](docs/images/iris-hero.png)
 
-Iris replaces heavy Electron clients with an instant, low-memory **Tauri 2 (Rust) + Svelte 5** desktop app that connects directly to one or more headless **Hermes Agent** gateways (`:8642`) over HTTP/SSE. Run all of your local and remote agents, projects, models, approvals, and scheduled jobs from one calm, responsive window — at a fraction of the RAM (~100–160 MB) and with zero per-profile backend spawning.
+Iris is a client, not a bundled model or agent server. Your gateways run the agents, tools and scheduled jobs. The desktop app uses the system webview. A separate `iris-web` server can serve the same interface to a browser, with [some differences](USER-GUIDE.md#using-iris-on-the-web).
 
-## Why Iris
+## Start here
 
-- **Browse beside your chat on Windows.** Open a site in the [Browser tab](USER-GUIDE.md#browser), bring over sign-ins for sites you choose and add your own extensions. The browser has its own profile and shuts down when you close the workspace rail.
-- **Built for speed and low memory:** Native OS webview + Rust backend instead of Electron. Cold start is instant, streaming stays smooth during long tool runs, and switching between agents or servers takes ~50 ms.
-- **One window for every host and profile:** Talk to local and remote Hermes gateways (`:8642` and `/p/<profile>`) side by side. Restart a headless gateway or switch provider accounts without ever restarting Iris — stateless HTTP/SSE reconnects automatically when `/health` returns `200`.
-- **Organized the way you actually work:** Two-dial session sidebar (**Group By** Updated, Project, Status, Agent, or None; **Order By** Updated, Created, Status, Name, Project, or Agent) with live animated status symbols, unread tracking, drag-to-reorder projects, pinning, and instant search (`Ctrl+K`).
-- **A chat workspace that stays readable:** Content-sized bubbles, a quiet collapsible tool/reasoning activity stream that scrolls inside its own 10-row window, mid-turn steering and stop controls, gateway-wide inline tool approvals, inline media rendering (`MEDIA:` directives and local/remote images, audio, and video), and composer attachments with `@` project file references.
-- **Every model, lab logo, and fallback chain in one place:** Unified model picker with full-colour provider/lab logos, favorites, per-session model persistence, reasoning effort control, and global or per-agent default models and ordered fallback chains with transparent in-chat switch notices.
-- **Automatic session naming, `/skill` palette, Crons & `iris://` deep links:** Background LLM session titling, `/` skill autocomplete, unified scheduled jobs management across all connected hosts, live status bar metrics (context usage, prompt-cache countdown, tokens/sec, and clearly separated **Iris** app and **Hermes** gateway versions), and an in-app updater with a **Stable** (default) / **Main** channel toggle.
-- **Credentials stay in Rust:** Gateway bearer tokens live in your OS credential store (Windows Credential Manager, macOS Keychain, or Linux Secret Service) and are injected exclusively by Rust — never exposed to the frontend webview or written in plain text.
-- **Zero Hermes core fork:** Ships with an optional standalone companion plugin ([plugins/iris-gateway-bridge](plugins/iris-gateway-bridge/README.md)) that adds session `cwd`/git metadata persistence, remote folder & file browsing, streamed remote uploads, inline remote media delivery, live session metrics, fallback chain sync, title generation, and provider sign-in helpers — while degrading cleanly whenever it isn't installed.
+1. Have a running Hermes HTTP API, its base address and, if required, its access token. A model must be available on the gateway to get a reply.
+2. On Windows, download the x64 setup executable from [Releases](https://github.com/SmelterLabs/iris/releases) and run it. Using a browser instead? Open the private address supplied by your Iris server operator.
+3. In **Settings → Hosts & gateways**, edit **Local Gateway** or add a host. Test the connection and save it. In **Agents & projects**, check that an agent points at that host and the right profile.
+4. Choose **Sessions → + New**, check the agent and folder, and send a message. See [First conversation](USER-GUIDE.md#first-conversation) for the full setup.
 
-## Getting Started
+The guides describe this branch. A tagged installer can have fewer features; use the documentation at its tag for an exact match. In particular, the workspace rail and web server are newer than the 0.2.0 release.
 
-### Install on Windows
-Download and run the latest `Iris_<version>_x64-setup.exe` installer from the [Releases](https://github.com/SmelterLabs/iris/releases) page, launch Iris, and connect your local or remote Hermes gateway (`:8642`) in **Settings → Hosts & gateways**.
+## Build from source
 
-### Build from Source
-Requires [Node.js](https://nodejs.org/) + [pnpm](https://pnpm.io/) and a [Rust toolchain](https://rustup.rs/).
+With the [desktop prerequisites](TECHNICAL-GUIDE.md#build-and-run) installed, run from the repository root:
 
-```powershell
-pnpm install
+```sh
+pnpm install --frozen-lockfile
 pnpm run tauri dev
 ```
 
-To build a release Windows installer bundle:
+For an installable build, a web-only server or an isolated test instance, see the [technical guide](TECHNICAL-GUIDE.md). To enable capabilities such as remote folder browsing, see the optional [gateway bridge](plugins/iris-gateway-bridge/README.md).
 
-```powershell
-pnpm run tauri build -- --bundles nsis
-```
-
-## Documentation
-
-- [USER-GUIDE.md](USER-GUIDE.md) — setup, workspace features, settings, and keyboard shortcuts
-- [TECHNICAL-GUIDE.md](TECHNICAL-GUIDE.md) — architecture, gateway contracts, and build/test commands
-- [CHANGELOG.md](CHANGELOG.md) — release history and notable changes
-- [plugins/iris-gateway-bridge/README.md](plugins/iris-gateway-bridge/README.md) — optional Hermes gateway companion plugin
+[User guide](USER-GUIDE.md) · [Feature map](FEATURE-MAP.md) · [Technical guide](TECHNICAL-GUIDE.md) · [Changelog](CHANGELOG.md)
