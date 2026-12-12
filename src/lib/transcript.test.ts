@@ -1044,3 +1044,47 @@ describe('a stored skill command', () => {
     expect(findLiveTurnInHistory(history, liveMatchContext(run, 6, stored))).toBe(0);
   });
 });
+
+describe('gateway display_content projection', () => {
+  const RESTATED_PREFIX =
+    '[STILL IN PROGRESS — this is the active request, restated after the compaction boundary because it was not finished yet. Continue it; do not start over.]';
+
+  it('shows display_content instead of raw compaction restatement framing and reconciles with the live turn', () => {
+    const stored: PersistedMessage[] = [
+      {
+        id: 42,
+        role: 'user',
+        content: `${RESTATED_PREFIX}\nFinish the demo migration.`,
+        display_content: 'Finish the demo migration.',
+        timestamp: 2001,
+      },
+      { id: 43, role: 'assistant', content: 'Done.', timestamp: 2005 },
+    ];
+    const history = buildHistoryTurns(stored);
+    expect(shape(history[0])).toEqual([{ user: 'Finish the demo migration.', steer: false }, { reply: 'Done.' }]);
+    const run = startRun('Finish the demo migration.');
+    expect(findLiveTurnInHistory(history, liveMatchContext(run, 40, stored))).toBe(0);
+  });
+
+  it('preserves multimodal images from content when display_content is text-only', () => {
+    const stored: PersistedMessage[] = [
+      {
+        id: 50,
+        role: 'user',
+        content: [
+          { type: 'text', text: `${RESTATED_PREFIX}\nCheck this screenshot.` },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+        ],
+        display_content: 'Check this screenshot.',
+        timestamp: 2010,
+      },
+    ];
+    const history = buildHistoryTurns(stored);
+    const userBlock = history[0]?.blocks[0];
+    expect(userBlock?.kind).toBe('user');
+    if (userBlock?.kind === 'user') {
+      expect(userBlock.text).toBe('Check this screenshot.');
+      expect(userBlock.images).toEqual(['data:image/png;base64,AAAA']);
+    }
+  });
+});

@@ -4,6 +4,12 @@ All notable changes to Iris are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Iris adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Long local sessions no longer truncate recent replies after 200 messages:** `get_session_messages_native` now passes `order=latest` (matching the HTTP API client and `session.transcript`), so opening or reloading any native local session with more than 200 messages always fetches the latest window rather than only the oldest 200 rows.
+- **Hide gateway compaction and steer wrappers using `display_content`:** Stored transcript messages and session title generation now prefer Hermes's `display_content` projection when present, so mid-turn context compaction restatements (`[STILL IN PROGRESS — ...]`), steers, and withheld prompts display the user's own words without model-facing wrapper text while preserving attached images.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

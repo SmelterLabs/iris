@@ -463,7 +463,7 @@ export function buildHistoryMessages(
   for (const row of history) {
     if (row.role !== 'user' && row.role !== 'assistant') continue;
     if (row.display_kind && HIDDEN_KINDS.has(row.display_kind)) continue;
-    const text = clip(extractMessageParts(row.content).text, 600);
+    const text = clip(extractMessageParts(row.display_content ?? row.content).text, 600);
     if (text) spoken.push({ role: row.role, text });
   }
   const opening = clip(preview ?? '', 600);
