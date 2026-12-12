@@ -1041,11 +1041,6 @@ impl BrowserExtensions {
         self.known.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// The engine ids that must not run, from the index and from this run.
-    fn forbidden(&self) -> Vec<String> {
-        self.store.forbidden_engine_ids_with(&self.known())
-    }
-
     /// Write the engine ids known from this run into the index, before a change needs them.
     fn persist_known(&self) {
         self.store.record_engine_ids(&self.known());
@@ -1068,6 +1063,16 @@ pub fn remember_loaded(
     store.record_engine_ids(loaded);
 }
 
+/// The engine ids that must not run in an engine that starts now: from the index as it is
+/// now and from what engines loaded in this run.
+pub fn forbidden_at_start(
+    store: &ExtensionStore,
+    known: &std::sync::Mutex<Vec<browser::LoadedExtension>>,
+) -> Vec<String> {
+    let known = known.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    store.forbidden_engine_ids_with(&known)
+}
+
 /// Read the list at startup: clear leftovers and tell the pane what to load the first time
 /// it is shown. Called once, before any engine exists.
 pub fn init(app: &AppHandle) {
@@ -1076,15 +1081,18 @@ pub fn init(app: &AppHandle) {
     };
     let store = ExtensionStore::new(&root);
     store.sweep();
-    let _ = browser::set_forbidden_extension_ids(app, store.forbidden_engine_ids());
     let _ = browser::set_engine_options(app, engine_options_for(store.enabled_dirs()));
-    // The ids the engine gives the extensions are kept the moment a load finishes: the
-    // Browser tab can be opened and closed without Settings ever asking for them.
+    // The id the engine gives an extension is kept the moment the engine says so: before
+    // it has answered for the others, and with Settings never asking for it.
     let known = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (listening_store, listening_known) = (store.clone(), std::sync::Arc::clone(&known));
-    let _ = browser::set_extension_load_listener(app, move |load| {
-        remember_loaded(&listening_store, &listening_known, &load.loaded);
+    let _ = browser::set_extension_loaded_listener(app, move |loaded| {
+        remember_loaded(&listening_store, &listening_known, std::slice::from_ref(loaded));
     });
+    // Which ids must not run is asked by every engine as it starts, not handed over when a
+    // change is made: the engine before it may be given an id after the change was saved.
+    let (asked_store, asked_known) = (store.clone(), std::sync::Arc::clone(&known));
+    let _ = browser::set_forbidden_extension_source(app, move || forbidden_at_start(&asked_store, &asked_known));
     app.manage(BrowserExtensions {
         store,
         changes: tokio::sync::Mutex::new(()),
@@ -1292,7 +1300,6 @@ async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
     }
     leave_page_of_unloaded_extension(app, &after).await;
     // The engine about to start must not run what was just switched off or removed.
-    let _ = browser::set_forbidden_extension_ids(app, state.forbidden());
     let restarted = browser::restart(app, after.clone()).await;
     // Whatever the pane was doing (open, closed, or briefly running hidden for another task
     // that has ended by now), it must not remember a page of an extension that is gone.
@@ -2728,6 +2735,41 @@ mod tests {
         assert!(matches!(browser::sync_verdict(Ok(Err(failure))), browser::SyncVerdict::Close(_)));
         // The same when the profile could not be gone through at all.
         assert!(browser::cleanup_failure(&forbidden, None, "could not be listed", "denied").is_some());
+    }
+
+    #[test]
+    fn an_extension_switched_off_while_it_first_loads_is_held_to_being_off() {
+        // Two extensions are added with the Browser tab closed. The tab is opened; while
+        // the engine is still loading them, one is switched off in Settings.
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let first = store.add_folder(source.path()).unwrap();
+        let second = store.add_folder(source.path()).unwrap();
+        let known = std::sync::Mutex::new(Vec::new());
+
+        // The change is saved. Nothing is known about the extension at this moment, so a
+        // set worked out now would let a failed removal of it pass.
+        store.record_engine_ids(&[]);
+        store.set_enabled(&first.id, false).unwrap();
+        let at_the_change: HashSet<String> = forbidden_at_start(&store, &known).into_iter().collect();
+        assert!(at_the_change.is_empty());
+
+        // The restart waits for its turn; the first engine answers for both meanwhile, one
+        // at a time, and is closed.
+        for (info, id) in [(&first, "engine-first"), (&second, "engine-second")] {
+            let loaded = browser::LoadedExtension { dir: store.folder(&info.id), id: id.to_string() };
+            remember_loaded(&store, &known, std::slice::from_ref(&loaded));
+        }
+
+        // The replacement engine asks as it starts.
+        let forbidden: HashSet<String> = forbidden_at_start(&store, &known).into_iter().collect();
+        assert_eq!(forbidden, ["engine-first".to_string()].into_iter().collect());
+        let line = browser::cleanup_failure(&forbidden, Some("engine-first"), "could not be removed", "busy")
+            .expect("the failure counts");
+        let failure = browser::sync_outcome(&[], &[line]).unwrap_err();
+        assert!(matches!(browser::sync_verdict(Ok(Err(failure))), browser::SyncVerdict::Close(_)));
     }
 
     #[test]
