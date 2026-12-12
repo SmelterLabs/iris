@@ -22,7 +22,7 @@ import { RIGHT_RAIL_TAB_BODIES } from './rightRailTabs';
 import { MAIN_PANE_MIN_WIDTH } from './sidebarLayout';
 
 describe('right rail tabs', () => {
-  it('lists the six tabs in display order', () => {
+  it('lists the seven tabs in display order', () => {
     expect(RIGHT_RAIL_TABS.map((tab) => tab.id)).toEqual([
       'artifacts',
       'files',
@@ -30,6 +30,7 @@ describe('right rail tabs', () => {
       'web',
       'browser',
       'changes',
+      'agents',
     ]);
     for (const tab of RIGHT_RAIL_TABS) {
       expect(tab.label.trim()).not.toBe('');
@@ -47,13 +48,15 @@ describe('right rail tabs', () => {
 
   it('finds a tab by id', () => {
     expect(rightRailTab('terminal').label).toBe('Terminal');
+    expect(rightRailTab('agents').label).toBe('Agents');
   });
 
   it('steps to the neighbouring tab and wraps at both ends', () => {
     expect(adjacentRightRailTab('artifacts', 1)).toBe('files');
     expect(adjacentRightRailTab('files', -1)).toBe('artifacts');
-    expect(adjacentRightRailTab('changes', 1)).toBe('artifacts');
-    expect(adjacentRightRailTab('artifacts', -1)).toBe('changes');
+    expect(adjacentRightRailTab('changes', 1)).toBe('agents');
+    expect(adjacentRightRailTab('agents', 1)).toBe('artifacts');
+    expect(adjacentRightRailTab('artifacts', -1)).toBe('agents');
   });
 
   it('keeps the Browser tab and the Sandbox tab apart', () => {

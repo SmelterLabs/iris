@@ -8,6 +8,7 @@
     | 'web'
     | 'browser'
     | 'changes'
+    | 'agents'
     | 'wide'
     | 'normal'
     | 'close';
@@ -54,6 +55,11 @@
     <circle cx="4.25" cy="12.25" r="1.5" />
     <circle cx="11.75" cy="8" r="1.5" />
     <path d="M4.25 5.25v5.5M4.25 8h6" />
+  {:else if name === 'agents'}
+    <circle cx="8" cy="3.5" r="1.75" />
+    <circle cx="3.75" cy="12.25" r="1.75" />
+    <circle cx="12.25" cy="12.25" r="1.75" />
+    <path d="M8 5.25v2.25M8 7.5 3.75 10.5M8 7.5l4.25 3" />
   {:else if name === 'wide'}
     <path d="M9.5 3.5 5 8l4.5 4.5M13 3.5v9" />
   {:else if name === 'normal'}

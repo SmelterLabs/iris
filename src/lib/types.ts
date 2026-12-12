@@ -11,7 +11,7 @@ export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
 /** How see-through menus, popovers and dialogs are (see `menuGlass.ts`). */
 export type MenuTransparency = 'glass' | 'more-solid' | 'solid';
 /** A tab of the right rail beside the chat (see `rightRail.ts`). */
-export type RightRailTabId = 'artifacts' | 'files' | 'terminal' | 'web' | 'browser' | 'changes';
+export type RightRailTabId = 'artifacts' | 'files' | 'terminal' | 'web' | 'browser' | 'changes' | 'agents';
 /** Release channel for in-app updates: tagged releases (`stable`) or `main` branch (`main`). */
 export type UpdateChannel = 'stable' | 'main';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
