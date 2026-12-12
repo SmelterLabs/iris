@@ -297,6 +297,9 @@ struct Inner {
     options: EngineOptions,
     /// What the running engine loaded from `options.extension_dirs`. Empty without a webview.
     loaded_extensions: Vec<LoadedExtension>,
+    /// The folders the running engine was asked to load, once it has answered for all of
+    /// them. `None` without a webview and while a new one is still loading them.
+    asked_extensions: Option<Vec<PathBuf>>,
     bounds: Bounds,
     visible: bool,
     /// Whether keyboard focus is inside the page.
@@ -325,6 +328,7 @@ impl BrowserPane {
                 attached: false,
                 options: EngineOptions::default(),
                 loaded_extensions: Vec::new(),
+                asked_extensions: None,
                 bounds: Bounds::hidden(),
                 visible: false,
                 focused: false,
@@ -857,6 +861,14 @@ mod engine {
             })
             .map_err(|err| engine_error("The page could not be set up", err))?;
         let loaded = answered(ready_rx, ENGINE_TASK_WAIT, "Loading extensions").await;
+        if loaded.is_ok() {
+            // The engine has answered for every folder: what it loaded is now complete.
+            let mut inner = pane.lock();
+            if inner.webview.is_some() {
+                inner.asked_extensions =
+                    Some(if extensions { options.extension_dirs.clone() } else { Vec::new() });
+            }
+        }
         if extensions && url.as_str() != BLANK_URL {
             let _ = webview.navigate(url);
         }
@@ -877,6 +889,7 @@ mod engine {
             inner.focused = false;
             inner.snapshot = PaneSnapshot::default();
             inner.loaded_extensions.clear();
+            inner.asked_extensions = None;
             inner.webview.take()
         };
         let Some(webview) = webview else {
@@ -1056,6 +1069,27 @@ pub fn engine_options(app: &AppHandle) -> Result<EngineOptions, String> {
 /// webview exists, and for a folder the engine refused.
 pub fn loaded_extensions(app: &AppHandle) -> Result<Vec<LoadedExtension>, String> {
     Ok(pane(app)?.lock().loaded_extensions.clone())
+}
+
+/// What a running engine made of the extensions it was started with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionLoad {
+    /// The folders it was asked to load.
+    pub asked: Vec<PathBuf>,
+    /// The ones it loaded, with the ids it gave them.
+    pub loaded: Vec<LoadedExtension>,
+}
+
+/// The finished result of the running engine's extension loading: `None` while no webview
+/// exists and while a new one has not yet answered for every folder, so a folder missing
+/// from `loaded` was refused and is not merely still loading.
+pub fn extension_load(app: &AppHandle) -> Result<Option<ExtensionLoad>, String> {
+    let pane = pane(app)?;
+    let inner = pane.lock();
+    Ok(inner.asked_extensions.clone().map(|asked| ExtensionLoad {
+        asked,
+        loaded: inner.loaded_extensions.clone(),
+    }))
 }
 
 /// The address the pane is on, or opens on the next time it is created. `None` before any

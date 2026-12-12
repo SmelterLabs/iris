@@ -968,23 +968,31 @@ async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
     if pane_effect(&before, &after) == PaneEffect::Unchanged {
         return Applied::quiet(PaneOutcome::Unchanged);
     }
-    let had_webview = app.get_webview(browser::PANE_LABEL).is_some();
     leave_page_of_unloaded_extension(app, &after).await;
     let restarted = browser::restart(app, after.clone()).await;
     // Whatever the pane was doing (open, closed, or briefly running hidden for another task
     // that has ended by now), it must not remember a page of an extension that is gone.
     forget_page_of_unloaded_extension(app, &after);
-    if app.get_webview(browser::PANE_LABEL).is_none() {
-        return match (had_webview, restarted) {
-            // A page was open and did not come back.
-            (true, Err(err)) => Applied { error: Some(err), ..Applied::quiet(PaneOutcome::Failed) },
-            _ => Applied::quiet(PaneOutcome::NextOpen),
-        };
-    }
-    Applied {
-        pane: PaneOutcome::Reloaded,
-        not_loaded: observe_engine(app, state, &after),
-        error: None,
+    let (pane, error) =
+        outcome_of_restart(app.get_webview(browser::PANE_LABEL).is_some(), restarted);
+    Applied { pane, not_loaded: observe_engine(app, state), error }
+}
+
+/// What a restart did, from what is there once it has returned. Whether a page existed
+/// before it says nothing: the Browser tab may have opened its page while the restart was
+/// waiting its turn, and the restart then closed that page.
+///
+/// A restart of a closed pane only stores the options and succeeds, so an error with no page
+/// left always means a page was lost. An error with a page there is about extensions the
+/// engine refused, which is reported separately.
+pub fn outcome_of_restart(
+    page_exists: bool,
+    restarted: Result<(), String>,
+) -> (PaneOutcome, Option<String>) {
+    match (page_exists, restarted) {
+        (true, _) => (PaneOutcome::Reloaded, None),
+        (false, Ok(())) => (PaneOutcome::NextOpen, None),
+        (false, Err(err)) => (PaneOutcome::Failed, Some(err)),
     }
 }
 
@@ -1039,31 +1047,51 @@ fn forget_page_of_unloaded_extension(app: &AppHandle, after: &EngineOptions) {
     }
 }
 
-/// Look at what the running engine loaded of `options`, remember which extensions it
-/// refused, and name them. Only call this once the engine has finished starting.
-fn observe_engine(app: &AppHandle, state: &BrowserExtensions, options: &EngineOptions) -> Vec<String> {
-    let loaded = usable_engine_ids(browser::loaded_extensions(app).unwrap_or_default());
-    let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut names = Vec::new();
-    for dir in &options.extension_dirs {
+/// Bring what is remembered about refused extensions up to date with a finished load of the
+/// engine, and return the folders it refused. `load` is `None` while no engine runs or one
+/// is still loading; what is remembered then stays as it is.
+pub fn record_load(
+    refused: &mut HashSet<String>,
+    load: Option<browser::ExtensionLoad>,
+) -> Vec<PathBuf> {
+    let Some(load) = load else {
+        return Vec::new();
+    };
+    let loaded = usable_engine_ids(load.loaded);
+    let mut missing = Vec::new();
+    for dir in load.asked {
         let Some(id) = dir.file_name().map(|name| name.to_string_lossy().to_string()) else {
             continue;
         };
-        if loaded.contains_key(dir) {
+        if loaded.contains_key(&dir) {
             refused.remove(&id);
         } else {
             refused.insert(id);
-            names.push(match read_manifest(dir) {
-                Ok(manifest) => manifest.name,
-                Err(_) => "An extension".to_string(),
-            });
+            missing.push(dir);
         }
     }
-    names
+    missing
 }
 
-/// The list as Settings shows it: what is on disk, with what is known about the engine.
-fn listed(state: &BrowserExtensions) -> Result<Vec<ExtensionInfo>, String> {
+/// Look at what the running engine loaded, remember which extensions it refused, and name
+/// them. Does nothing until the engine has answered for every extension.
+fn observe_engine(app: &AppHandle, state: &BrowserExtensions) -> Vec<String> {
+    let load = browser::extension_load(app).ok().flatten();
+    let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    record_load(&mut refused, load)
+        .iter()
+        .map(|dir| match read_manifest(dir) {
+            Ok(manifest) => manifest.name,
+            Err(_) => "An extension".to_string(),
+        })
+        .collect()
+}
+
+/// The list as Settings shows it: what is on disk, with what the engine made of it. The
+/// engine is asked each time, so a refusal that happened when the Browser tab was opened is
+/// on the list the next time Settings reads it, whatever else was or was not opened since.
+fn listed(app: &AppHandle, state: &BrowserExtensions) -> Result<Vec<ExtensionInfo>, String> {
+    observe_engine(app, state);
     let refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     Ok(mark_refused(state.store.list()?, &refused))
 }
@@ -1085,7 +1113,7 @@ async fn blocking<T: Send + 'static>(
 pub async fn browser_extensions_list(app: AppHandle) -> Result<Vec<ExtensionInfo>, String> {
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
-    listed(&state)
+    listed(&app, &state)
 }
 
 /// Where an extension is added from.
@@ -1147,7 +1175,7 @@ pub async fn browser_extensions_add(
     // happens to the pane.
     let applied = apply(&app, &state).await;
     Ok(Some(ExtensionChange {
-        extensions: listed(&state)?,
+        extensions: listed(&app, &state)?,
         pane: applied.pane,
         subject: Some(added),
         not_loaded: applied.not_loaded,
@@ -1169,7 +1197,7 @@ pub async fn browser_extensions_set_enabled(
         forget_refusal(&state, &id);
     }
     let applied = apply(&app, &state).await;
-    let extensions = listed(&state)?;
+    let extensions = listed(&app, &state)?;
     Ok(ExtensionChange {
         subject: extensions.iter().find(|extension| extension.id == id).cloned(),
         extensions,
@@ -1199,7 +1227,7 @@ pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<Ext
         deleted = state.store.delete_folder(&id);
     }
     Ok(ExtensionChange {
-        extensions: listed(&state)?,
+        extensions: listed(&app, &state)?,
         pane: applied.pane,
         subject: Some(removed),
         not_loaded: applied.not_loaded,
@@ -1244,10 +1272,7 @@ pub fn menu_entries(
 pub async fn browser_extensions_menu(app: AppHandle) -> Result<Vec<ExtensionMenuEntry>, String> {
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
-    // The menu can only be opened once the page exists, so the engine has finished starting.
-    if app.get_webview(browser::PANE_LABEL).is_some() {
-        observe_engine(&app, &state, &browser::engine_options(&app)?);
-    }
+    observe_engine(&app, &state);
     let loaded: HashSet<PathBuf> = usable_engine_ids(browser::loaded_extensions(&app)?)
         .into_keys()
         .collect();
@@ -1553,6 +1578,65 @@ mod tests {
             Some("aaaa")
         );
         assert!(usable_engine_ids(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_refusal_at_a_later_open_reaches_the_list_without_the_menu() {
+        // Added while the Browser tab was closed: nothing is known about the engine yet.
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let good = store.add_folder(source.path()).unwrap();
+        let bad = store.add_folder(source.path()).unwrap();
+        let mut refused = HashSet::new();
+        assert!(record_load(&mut refused, None).is_empty());
+        assert!(mark_refused(store.list().unwrap(), &refused).iter().all(|e| e.problem.is_none()));
+
+        // The tab is opened and the engine refuses one of the two. While it is still loading
+        // there is no finished result, and nothing is said yet.
+        assert!(record_load(&mut refused, None).is_empty());
+        assert!(refused.is_empty());
+        // Settings reads the list next, with the finished result and nothing else in between.
+        let load = |loaded: &[&ExtensionInfo]| {
+            Some(browser::ExtensionLoad {
+                asked: vec![store.folder(&good.id), store.folder(&bad.id)],
+                loaded: loaded
+                    .iter()
+                    .map(|e| browser::LoadedExtension { dir: store.folder(&e.id), id: format!("engine-{}", e.id) })
+                    .collect(),
+            })
+        };
+        assert_eq!(record_load(&mut refused, load(&[&good])), vec![store.folder(&bad.id)]);
+        let listed = mark_refused(store.list().unwrap(), &refused);
+        let problem_of = |id: &str| listed.iter().find(|e| e.id == id).unwrap().problem.clone();
+        assert!(problem_of(&bad.id).unwrap().contains("did not load this extension"));
+        assert_eq!(problem_of(&good.id), None);
+
+        // The tab is closed: what was seen stays on the list until the engine says otherwise.
+        assert!(record_load(&mut refused, None).is_empty());
+        assert!(refused.contains(&bad.id));
+        // The next engine loads both, and the mark is gone.
+        assert!(record_load(&mut refused, load(&[&good, &bad])).is_empty());
+        assert!(refused.is_empty());
+    }
+
+    #[test]
+    fn a_restart_that_lost_the_page_is_a_failure_whatever_was_there_before() {
+        // The tab opened its page while the restart waited; the restart closed it and could
+        // not start it again. No page is left and the restart says why.
+        assert_eq!(
+            outcome_of_restart(false, Err("The page could not be started".to_string())),
+            (PaneOutcome::Failed, Some("The page could not be started".to_string()))
+        );
+        // A closed pane: the options are stored and the restart succeeds.
+        assert_eq!(outcome_of_restart(false, Ok(())), (PaneOutcome::NextOpen, None));
+        // The page is back. An error then names extensions the engine refused, not a lost page.
+        assert_eq!(outcome_of_restart(true, Ok(())), (PaneOutcome::Reloaded, None));
+        assert_eq!(
+            outcome_of_restart(true, Err("demo: not loaded".to_string())),
+            (PaneOutcome::Reloaded, None)
+        );
     }
 
     #[test]
