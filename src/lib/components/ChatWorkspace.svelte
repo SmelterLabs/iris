@@ -279,8 +279,11 @@
   /** The session's model as assistive technology reads it on the composer's model button. */
   const composerModelName = $derived.by(() => {
     const model = activeRun?.servedModel ?? session.model;
-    if (!model) return 'default';
-    return modelAccessibleName(model, { provider: activeRun?.servedProvider ?? session.provider });
+    if (model) return modelAccessibleName(model, { provider: activeRun?.servedProvider ?? session.provider });
+    if (!session.localOnly) return 'default';
+    return modelOptions?.model
+      ? `${modelAccessibleName(modelOptions.model, { provider: modelOptions.provider })} (agent default)`
+      : 'agent default';
   });
   const needsAutoFork = $derived(!isWritableApiSession(session));
 
@@ -1897,6 +1900,7 @@
               defaultOption={session.localOnly
                 ? {
                     label: 'Agent default',
+                    triggerOrder: 'model-only',
                     hint: 'Start on the model the agent is configured to use.',
                     model: modelOptions?.model ?? null,
                     provider: modelOptions?.provider ?? null,
@@ -1909,14 +1913,12 @@
               loading={loadingModelOptions}
               saving={savingModel}
               error={modelError}
-              placeholder="Default model"
+              placeholder="Model"
               triggerSize="dense"
               showProvider={false}
               triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
               triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
-              triggerAriaLabel="Session model: {session.localOnly && !session.model
-                ? 'agent default'
-                : composerModelName}. Change model"
+              triggerAriaLabel="Session model: {composerModelName}. Change model"
               triggerTitle="Change model or reasoning effort for this session (/model)"
               focusOnClose={() => textareaEl}
               onClose={() => (modelError = null)}
