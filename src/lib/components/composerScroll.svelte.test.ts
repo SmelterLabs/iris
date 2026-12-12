@@ -15,7 +15,7 @@ beforeEach(() => {
   const noop = vi.fn();
   const props = $state({
     session: { ...CHECK_SESSION, localOnly: true }, hostName: 'Host',
-    historyVersion: 0, activeRun: null, lastUsage: null, draft: '',
+    historyVersion: 0, activeRun: null, draft: '',
     skills: [], attachments: [], hosts: [], agents: [], projects: [], favoriteModels: [],
     loadingSkills: false, modelOptions: null, loadingModelOptions: false,
     onDraftChange: (text: string) => { props.draft = text; },

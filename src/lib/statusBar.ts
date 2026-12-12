@@ -25,7 +25,7 @@ export const BRIDGE_PLUGIN = 'iris-gateway-bridge';
 export type SegmentTone = 'normal' | 'dim' | 'ok' | 'warn' | 'danger' | 'accent';
 export type SegmentIcon = 'ring' | 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind';
 export type SegmentMode = 'full' | 'compact' | 'hidden';
-export type SegmentAction = 'open-update';
+export type SegmentAction = 'open-update' | 'show-details';
 
 export interface StatusSegment {
   id: string;
@@ -51,12 +51,12 @@ function trimZero(value: string): string {
   return value.endsWith('.0') ? value.slice(0, -2) : value;
 }
 
-/** `842`, `8.4k`, `84k`, `1.2M`: short enough for a status bar, never more than two significant steps. */
+/** `842`, `8.4k`, `12.4k`, `1.2M`: keep a tenth of a thousand up to six digits. */
 export function formatCompactTokens(count: number): string {
   if (!Number.isFinite(count) || count < 0) return DASH;
   const n = Math.round(count);
   if (n < 1000) return String(n);
-  if (n < 10_000) return `${trimZero((Math.floor(n / 100) / 10).toFixed(1))}k`;
+  if (n < 100_000) return `${trimZero((Math.floor(n / 100) / 10).toFixed(1))}k`;
   if (n < 1_000_000) return `${Math.floor(n / 1000)}k`;
   if (n < 10_000_000) return `${trimZero((Math.floor(n / 100_000) / 10).toFixed(1))}M`;
   return `${Math.floor(n / 1_000_000)}M`;
@@ -404,6 +404,41 @@ export function describeCache(input: SessionSegmentInput, nowMs: number): Status
   };
 }
 
+// --------------------------------------------------------------------------- turn tokens
+
+/** Use a single run report. Metrics can cover the whole session or a different model request. */
+export function describeTurnTokens(
+  runUsage: RunUsage | null,
+  lastUsage: RunUsage | null,
+  streaming: boolean,
+): StatusSegment {
+  const usage = runUsage ?? lastUsage;
+  const known = (n?: number): n is number => n !== undefined && Number.isFinite(n) && n >= 0;
+  const compact = (n?: number) => known(n) ? formatCompactTokens(n) : DASH;
+  const exact = (n?: number) => known(n) ? formatExactTokens(n) : DASH;
+  const input = usage?.input_tokens;
+  const output = usage?.output_tokens;
+  const scope = runUsage && streaming ? 'This turn' : 'Last reported turn';
+  const lines = usage
+    ? [scope, `Input: ${exact(input)} · Output: ${exact(output)}`]
+    : ['Turn tokens', 'Waiting for the gateway to report usage for this chat.'];
+  if (known(usage?.cache_read_tokens)) lines.push(`Cache read: ${exact(usage.cache_read_tokens)}`);
+  if (known(usage?.cache_write_tokens)) lines.push(`Cache write: ${exact(usage.cache_write_tokens)}`);
+  if (usage && (!known(input) || !known(output))) lines.push('A dash means the count was not reported.');
+  return {
+    id: 'turn-tokens',
+    side: 'left',
+    icon: null,
+    text: `${compact(input)} in · ${compact(output)} out`,
+    compactText: null,
+    tone: known(input) || known(output) ? 'normal' : 'dim',
+    meter: null,
+    action: 'show-details',
+    label: 'Turn tokens',
+    tooltip: lines.join('\n'),
+  };
+}
+
 // --------------------------------------------------------------------------- tokens per second
 
 export function formatRate(rate: TurnRate): string {
@@ -657,6 +692,7 @@ export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<S
   ['cache', 'compact'],
   ['behind', 'hidden'],
   ['rate', 'hidden'],
+  ['turn-tokens', 'hidden'],
   ['context', 'compact'],
   ['update', 'compact'],
   ['cache', 'hidden'],

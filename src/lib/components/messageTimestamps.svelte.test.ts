@@ -89,7 +89,6 @@ function render(over: Record<string, unknown> = {}) {
     hostName: 'Local Host',
     activeRun: null as ActiveRunState | null,
     historyVersion: 0,
-    lastUsage: null,
     showTimestamps: true,
     draft: '',
     attachments: [],

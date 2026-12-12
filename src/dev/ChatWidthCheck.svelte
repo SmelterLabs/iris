@@ -380,7 +380,6 @@
           hostName="host-local"
           activeRun={run}
           historyVersion={0}
-          lastUsage={null}
           {draft}
           attachments={[]}
           skills={[]}
