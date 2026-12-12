@@ -36,9 +36,8 @@ desktop = [
     "dep:webview2-com",
     "dep:windows-core",
     "dep:zip",
-    # Sign-in import of the Browser tab: one WebSocket call to a browser the user opened
-    # for debugging, and the public suffix list that tells one site from another.
-    "dep:tokio-tungstenite",
+    # Sign-in import of the Browser tab: the public suffix list that tells one site from
+    # another (its one WebSocket call uses `tokio-tungstenite`, which every build has).
     "dep:psl",
 ]
 web = [
@@ -77,8 +76,8 @@ sha2 = "0.10"
 portable-pty = { version = "0.9", optional = true }
 # Browser tab extensions: reading a `.zip` of an unpacked extension
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
-# Sign-in import of the Browser tab (loopback only, so no TLS)
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
+# The gateway's session connection and the Browser tab's sign-in import (loopback only, so no TLS)
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 psl = { version = "2", optional = true }
 
 # Browser tab: the engine's own interfaces for history, settings, browsing data and

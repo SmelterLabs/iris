@@ -354,7 +354,6 @@ describe('what survives a restart', () => {
         orphanedSessions: [],
         leftoverCleanupAgents: [],
         titleRecords: {},
-        sessionEfforts: {},
       });
     }
   });
@@ -392,13 +391,17 @@ describe('what survives a restart', () => {
     expect('reasoningEffort' in stored.pendingSessions[0]).toBe(false);
   });
 
-  it('keeps the reasoning effort chosen per gateway session and drops entries that name none', () => {
-    const stored = parseLocalSessionState({
-      sessionEfforts: { 'agent-alpha:sess-1': 'high', 'agent-alpha:sess-2': '', 'agent-beta:sess-3': 7 },
-    });
-    expect(stored.sessionEfforts).toEqual({ 'agent-alpha:sess-1': 'high' });
-    // A state file written before the field existed has none.
-    expect(parseLocalSessionState({ version: 1, pendingSessions: [] }).sessionEfforts).toEqual({});
+  it('keeps the usual reasoning effort level when it names a level', () => {
+    expect(parseLocalSessionState({ usualReasoningEffort: 'xhigh' }).usualReasoningEffort).toBe('xhigh');
+    for (const value of ['', 'extreme', 3, null]) {
+      expect('usualReasoningEffort' in parseLocalSessionState({ usualReasoningEffort: value })).toBe(false);
+    }
+    expect('usualReasoningEffort' in parseLocalSessionState({ version: 1 })).toBe(false);
+  });
+
+  it('drops the per-session levels an earlier version kept here: the session reports its own', () => {
+    const stored = parseLocalSessionState({ sessionEfforts: { 'agent-alpha:sess-1': 'high' } });
+    expect('sessionEfforts' in stored).toBe(false);
   });
 
   it('drops malformed records and null request fields', () => {

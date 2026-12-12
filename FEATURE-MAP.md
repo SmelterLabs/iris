@@ -10,6 +10,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Connection test** — separate reachability, authorization and degraded service before saving.
 - **Token management** — set, replace or clear stored access; environment references are read-only.
 - **Local gateway settings** — point to a Hermes home and configure the restart command and time budget.
+- **Session connection for local gateways** — conversations of a gateway on this computer run over its own session connection; a host can be set back to the HTTP API, and its card says which is in use. [Details](docs/transport.md#session-connection-gateways-on-this-computer)
 - **Agent roster** — assign a host, root or named profile, label, color and optional default folder.
 - **Profile suggestions** — discover local profiles or enter an existing remote profile manually.
 - **Dependent agents** — move or remove a host’s agents with profile conflict checks, not data migration.
@@ -162,6 +163,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Failed send recovery** — a refused send puts the text and attachments back with the reason.
 - **First message creates the session** — a new session is created on the gateway with its first message, with its chosen model and reasoning effort applied first.
 - **Fork & Send** — a session started on another surface is forked with full history before sending.
+- **Continue the gateway's own chats** — Hermes terminal and desktop sessions on this computer take a message as they are over the session connection.
 - **Per-session drafts** — typed text and attachments stay with their session when switching.
 
 ## Write in the composer
@@ -220,6 +222,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Live streaming** — reply text, reasoning, tool calls and sub-agents stream in as the agent works.
 - **Background runs** — turns keep streaming while another session is open.
+- **Replies the gateway starts by itself** — on a local gateway, a finished background sub-agent or process starts the next reply without a message; it opens with a gray line saying what finished and streams live. [Details](docs/conversation.md#turns-started-elsewhere)
 - **Live status line** — one line says what the agent is doing and how long the turn has run.
 
 ## Read the transcript
@@ -264,6 +267,13 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Approval pill and jump** — the top bar counts pending approvals and jumps to the next one, also with Ctrl+Shift+A.
 - **Approval notifications** — followed background runs can prompt on the desktop; other approvals update the window title.
 
+## Answer agent questions
+
+[Technical details](docs/conversation.md#approvals)
+
+- **Question card** — a question the agent asks mid-turn shows above the composer with its offered answers, a typed answer and Skip (local gateways, over the session connection).
+- **Question attention** — the row symbol, the top-bar pill, Ctrl+Shift+A and a desktop notification point to a waiting question.
+
 ## Steer and stop
 
 [Technical details](docs/conversation.md#steering-and-stopping)
@@ -285,6 +295,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/conversation.md#turns-started-elsewhere)
 
 - **Working sessions from other clients** — the sidebar marks sessions with a turn started elsewhere and refreshes when it ends (needs the bridge plugin).
+- **Live turns from other clients** — on a local gateway, a turn another client starts in an attached session streams in the chat; one already running shows its state and can be stopped.
 
 ## Watch session figures
 
@@ -310,10 +321,12 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Session model picker** — Pick a session's model from the button under the message box or with `/model`.
 - **Agent default in a new session** — Leave a new session on the model its agent is set to start on, before the first message.
-- **Reasoning effort** — Choose Off, Low, Med or High with the model; Med when nothing is chosen.
+- **Reasoning effort per model** — Each model offers its own levels, from Off to Max; a click on the Effort row applies one at once, and the model button shows the level in use.
+- **Model and effort in one click** — Every model row offers that model's levels.
+- **Usual effort level** — New sessions start on the level you last chose.
 - **Sticky session model** — The picked model is sent with every turn and survives refreshes, restarts and forks.
 - **Served model shown live** — The model button shows the model answering a running turn.
-- **Provider groups and search** — Browse collapsed providers with status badges, or search by name, id, lab or provider.
+- **Provider groups and search** — Browse the connected providers, with the rest folded under Not connected, or search by name, id, lab or provider and pick the first match with Enter.
 - **Favorite models** — Star models to pin them at the top of every picker.
 - **Favorite order** — Reorder or remove favorites in Settings → New session defaults.
 - **Reload a model list** — Reload an agent's models from the picker, with a retry when the gateway is unreachable.
@@ -510,6 +523,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/transport.md#gateway-client)
 
 - **Multi-host gateway connection** — One window reaches every configured host over HTTP, with each agent at the host's address or its `/p/<profile>` prefix.
+- **Session connection** — Turns of a gateway on this computer run over its WebSocket session connection, opened with a ticket from the local `hermes` command; lists and history stay on HTTP.
 - **Cross-agent lists** — Sessions, jobs, approvals and running turns are fetched from every agent in parallel. An offline agent is reported and doesn't break the list.
 
 ## Using Iris in a browser

@@ -4,6 +4,7 @@ import type {
   ChatAttachment,
   RunApprovalRequest,
   RunPart,
+  RunQuestion,
   RunStreamPayload,
   RunUsage,
   SentImage,
@@ -37,6 +38,12 @@ export function createInitialRunState(params: {
   sentText?: string | null;
   sentImages?: SentImage[];
   nowMs?: number;
+  /** Set for a turn that was not sent from this window (see `ActiveRunState.origin`). */
+  origin?: ActiveRunState['origin'];
+  noticeKind?: string | null;
+  noticeTitle?: string | null;
+  noticeText?: string | null;
+  joined?: boolean;
 }): ActiveRunState {
   const now = params.nowMs ?? Date.now();
   return {
@@ -55,6 +62,12 @@ export function createInitialRunState(params: {
     toolCalls: [],
     parts: [],
     pendingApproval: null,
+    pendingQuestion: null,
+    origin: params.origin ?? 'user',
+    noticeKind: params.noticeKind ?? null,
+    noticeTitle: params.noticeTitle ?? null,
+    noticeText: params.noticeText ?? null,
+    joined: params.joined ?? false,
     steers: [],
     pendingSteer: null,
     usage: null,
@@ -130,6 +143,37 @@ function parseApproval(runId: string, data: Record<string, unknown>): RunApprova
     reason: asString(data.reason) ?? asString(data.category),
     choices: rawChoices.length > 0 ? rawChoices : ['once', 'session', 'deny'],
   };
+}
+
+/** Reads a `clarify.request` event. Null when it names no question to answer. */
+function parseQuestion(runId: string, data: Record<string, unknown>, nowMs: number): RunQuestion | null {
+  const requestId = asString(data.request_id) ?? asString(data.prompt_id);
+  const question = asString(data.question);
+  if (!requestId || !question) return null;
+  return {
+    runId,
+    requestId,
+    executionGeneration:
+      typeof data.execution_generation === 'number' && Number.isInteger(data.execution_generation)
+        ? data.execution_generation
+        : null,
+    question,
+    choices: Array.isArray(data.choices)
+      ? data.choices.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+      : [],
+    multiSelect: data.multi_select === true,
+    timeoutSec: typeof data.timeout_s === 'number' && data.timeout_s > 0 ? data.timeout_s : null,
+    askedAt: nowMs,
+  };
+}
+
+/**
+ * Clears an answered question from the run once the gateway has accepted the answer. A
+ * different question that arrived meanwhile is left in place.
+ */
+export function clearAnsweredQuestion(run: ActiveRunState, answered: RunQuestion): ActiveRunState {
+  if (!run.pendingQuestion || run.pendingQuestion.requestId !== answered.requestId) return run;
+  return { ...run, pendingQuestion: null };
 }
 
 /**
@@ -381,6 +425,17 @@ export function applyRunStreamPayload(
       return next;
     }
 
+    case 'reasoning.delta': {
+      // Reasoning that arrives in pieces continues the same block.
+      const delta = typeof data.delta === 'string' ? data.delta : '';
+      if (next.status === 'queued') next.status = 'running';
+      if (delta) {
+        next.reasoning = prev.reasoning + delta;
+        next.parts = appendToParts(prev.parts, 'reasoning', delta, nowMs);
+      }
+      return next;
+    }
+
     case 'reasoning.available': {
       const text = asString(data.text) ?? asString(data.delta);
       if (next.status === 'queued') next.status = 'running';
@@ -516,6 +571,18 @@ export function applyRunStreamPayload(
       return next;
     }
 
+    case 'clarify.request': {
+      if (next.status === 'queued') next.status = 'running';
+      next.pendingQuestion = parseQuestion(prev.runId, data, nowMs) ?? prev.pendingQuestion ?? null;
+      return next;
+    }
+
+    case 'clarify.settled': {
+      const settled = asString(data.request_id);
+      if (!settled || prev.pendingQuestion?.requestId === settled) next.pendingQuestion = null;
+      return next;
+    }
+
     case 'run.steered': {
       next.status = 'running';
       return next;
@@ -525,6 +592,7 @@ export function applyRunStreamPayload(
       next.status = 'completed';
       next.endedAt = nowMs;
       next.pendingApproval = null;
+      next.pendingQuestion = null;
       const finalOutput = typeof data.output === 'string' ? data.output : null;
       if (finalOutput && (!prev.content || finalOutput.length >= prev.content.length)) {
         next.content = finalOutput;
@@ -549,6 +617,7 @@ export function applyRunStreamPayload(
       next.status = 'cancelled';
       next.endedAt = nowMs;
       next.pendingApproval = null;
+      next.pendingQuestion = null;
       next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
       return next;
     }
@@ -558,6 +627,7 @@ export function applyRunStreamPayload(
       next.status = eventName === 'run.interrupted' ? 'interrupted' : 'failed';
       next.endedAt = nowMs;
       next.pendingApproval = null;
+      next.pendingQuestion = null;
       next.error =
         asString(data.error) ??
         asString(data.turn_exit_reason) ??
@@ -608,6 +678,7 @@ export function applyPolledRunStatus(
         : prev.timing,
   };
   if (isRunTerminal(status) && !isRunTerminal(prev.status)) next.endedAt = nowMs;
+  if (isRunTerminal(status)) next.pendingQuestion = null;
 
   if (typeof polled.output === 'string' && polled.output.length > 0) {
     next.content = polled.output;

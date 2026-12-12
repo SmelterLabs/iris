@@ -39,7 +39,7 @@ Session state is keyed by `<agentId>:<sessionId>` (`sessionKey` in `App.svelte`)
 
 **Existing session (`handleSendTurn` in `App.svelte`):**
 
-- A session whose `source` is not `api_server`, `bot_room` or empty (`isWritableApiSession`) was started by a messaging platform or another surface and is read-only over the API. Sending forks it first (`POST /api/sessions/{id}/fork`): the fork replaces the parent row in the list, inherits its project, pin and reasoning effort, and becomes the selected session. The composer says so in a note above the box and the button reads **Fork & Send**.
+- A session that cannot take a message as it is (`canSendDirectly` is false: its `source` is not `api_server`, `bot_room` or empty, and it is not one of the gateway's own sessions on an agent that runs over the session connection) was started by a messaging platform or another surface and is read-only over the API. Sending forks it first (`POST /api/sessions/{id}/fork`): the fork replaces the parent row in the list, inherits its project, pin and reasoning effort, and becomes the selected session. The composer says so in a note above the box and the button reads **Fork & Send**.
 - The send time is taken before the request, so the time to first token includes admission.
 - `requestRun` calls `send_turn` (Rust composes the message from the text and the chips, see [Attachments](#attachments)) with `{ session_id }`, the session's `cwd` and an idempotency key `iris-<epoch ms>-<random>`. A response without `run_id` is an error.
 - The listed message count is bumped at once and the gateway's own count follows on the next refresh. A session that somehow has no name yet gets one started beside the turn.
@@ -48,10 +48,14 @@ Session state is keyed by `<agentId>:<sessionId>` (`sessionKey` in `App.svelte`)
 **First message of a new session (`sendFirstTurn`):** a new session exists only in Iris until its first message (pending sessions are covered in the sidebar guide). While the message is on its way the session is locked (`sendingPendingKeys`): it is not discarded on leave and its agent, folder and model cannot change.
 
 1. If no model was chosen and the agent's model list is not loaded yet, it is fetched once so the first message goes out on the default model the Agents settings name (`withDefaultModel`, `startModelFor`). A model or effort picked during that wait is kept.
-2. `POST /api/sessions` creates the session (`createSession`).
-3. If a model is chosen, `POST /api/sessions/{id}/model` sets it with `model_options.reasoning_effort`. An effort the user picked must succeed before the message goes out; the default level never blocks a first message.
+2. `POST /api/sessions` creates the session (`createSession`). For an agent on a gateway on this computer the Rust command creates it over the session connection instead (`session.create`) and falls back to this route when the connection is not available.
+3. If a model is chosen, `POST /api/sessions/{id}/model` sets it with `model_options.reasoning_effort`: the level picked, else the level the user last chose, else Medium, fitted to the levels that model offers, and nothing for a model without a reasoning control. An effort the user picked must succeed before the message goes out; the default level never blocks a first message.
 4. `requestRun`. On any failure the just-created gateway session is removed again (`removeUnusedGatewaySession`), the placeholder stays, and if the user has moved to another session the text and chips are kept as that placeholder's draft.
 5. On success the placeholder is replaced by the real session; anything typed or attached meanwhile moves with it; a pin set on the placeholder is applied with `PATCH`; naming starts; `trackRun` follows the run.
+
+**Two ways to the gateway.** `send_turn` (`attachment_commands.rs`) composes the message once and then sends it one of two ways. A session of a gateway on this computer goes over the gateway's session connection (`session_link.rs`: `prompt.submit`, pictures through `image.attach_bytes`, the run id is `adm_<admission id>`); every other session goes over `POST /v1/runs`. The commands that follow a run (`subscribe_run_events`, `get_run`, `approve_run`, `steer_run`, `stop_run`) pick the same way by the run id, and the interface receives the same `iris://run-event` frames either way. The difference that matters to a user: over the session connection the gateway starts the next turn by itself when a background sub-agent or process finishes ([Turns started elsewhere](#turns-started-elsewhere)). The [transport guide](transport.md#session-connection-gateways-on-this-computer) owns the details.
+
+**Pictures in stored messages.** Either way the gateway stores a picture as a path on its own host, and the transcript shows the local copy Iris kept of what it sent, found by the content hash in that path (`storedImageHash`, `hash_from_stored_path`): the HTTP API names the file `api_<hash>.png`; an upload over the session connection keeps its own name in a folder named by the SHA-256 of its content, whose first half is the same hash. A picture Iris did not send is read from that path only on a gateway on this computer, and for the folder form only when the file really is the content its folder names.
 
 **Rust (`gateway.rs`):** `start_run` posts `POST /v1/runs` on the stream client with a 180-second timeout (admission on a busy gateway can exceed the 20-second default), sends `Idempotency-Key`, and adds the session's chosen model to the body (`session_models.apply_to_run_body`; the model guide explains why the session lock is not enough). `control_run` (`approval`, `steer`, `stop`) uses a 45-second timeout. Ordinary calls use a 20-second total and 4-second connect timeout.
 
@@ -76,6 +80,7 @@ Session state is keyed by `<agentId>:<sessionId>` (`sessionKey` in `App.svelte`)
 - **Keys:** `slash.next`/`slash.previous` move, `slash.complete` inserts, `slash.accept` (Enter) inserts unless the draft is already an exact built-in, in which case Enter runs it; `slash.dismiss` (Esc) clears the whole draft.
 - **What each built-in does (`executeBuiltin`):** `/new` starts a new session with this session's agent and project; `/model` opens the composer's model picker; `/fork` forks the session; `/stop` stops the running turn or says "No active run to stop."; `/title` renames the session. Commands are case-insensitive and ignore extra words, except `/title`, which needs a name.
 - **Edges:** a built-in typed with chips attached is not run, it is sent as text; `/title` without a name is not a command and is sent to the agent as text.
+- **A stored skill message.** A gateway may store a `/skill` message the way the model received it (a note that the skill was invoked, the whole skill text, then the request), which is what sessions of the session connection do. `collapseSkillInvocation` (`transcript.ts`) shows and matches such a stored message as the command and the request the user typed, for one skill and for several invoked together.
 
 ## Attachments
 
@@ -173,18 +178,23 @@ Agents deliver files with Hermes `MEDIA:<path>` directives, with Markdown images
 | `run.queued`, `run.started` | status `queued`, `running` |
 | `message.delta`, `assistant.delta` | appends to `content` and to the last text part of the timeline (`parts`) |
 | `message.interim`, `assistant.commentary` | a note part, unless `already_streamed` |
+| `reasoning.delta` | continues the reasoning part with a streamed piece (session connection) |
 | `reasoning.available` | appends to the reasoning part |
 | `tool.started` | a running tool call with the gateway's short `preview` (capped at `LIVE_DETAIL_LIMIT`, 4,000 characters) |
 | `tool.completed`, `tool.failed` | matches the call by `tool_call_id`, else the newest running call of that tool; state, duration (the gateway's, or the local time between the two events when it reports 0 or none) and result preview. A completion without a start becomes its own item |
 | `subagent.start`, `subagent.complete` | a `subagent` tool item with the goal, summary and duration |
 | `approval.request` | status `waiting_for_approval`, `pendingApproval` parsed (`request_id` or `prompt_id`, `execution_generation`, tool, command, description, reason, choices; default choices `once`, `session`, `deny`) |
 | `approval.responded`, `run.steered` | status `running`; the approval is cleared |
+| `clarify.request` | `pendingQuestion` parsed (`request_id`, `execution_generation`, question, choices, `multi_select`, `timeout_s`); the status stays `running`. An event without an id or a question is ignored |
+| `clarify.settled` | clears the question with that `request_id` |
 | `run.completed` | final `output` reconciled into the timeline (`reconcileFinalOutput`), `usage`, `runtime` (the model and provider that answered and the ones requested), `pending_steer` |
 | `run.cancelled` | status `cancelled`, `pending_steer` |
 | `run.failed`, `run.interrupted` | status and error (`error`, else `turn_exit_reason`, else "Run interrupted by gateway restart." / "Run failed.") |
 | payload `kind: "error"` | sets `error` while the run is not finished (the status line then reads **Reconnecting**) |
 
-**After each event (`handleRunStreamEvent`):** a newly waiting approval raises a desktop notification (see [Approvals](#approvals)); a new tool call of the session in view that works in a known sandbox opens that sandbox in the right rail once per run; a finished tool refreshes the session's metrics (at most every 5 seconds) and, like any new step, the session's summary in the list; the first output token triggers a fallback-model check (the model guide covers the notices); a run that just finished is finalised; a `closed` or `error` payload on an unfinished run starts [run recovery](#run-recovery).
+Every terminal event, and a polled terminal status, clears an open question.
+
+**After each event (`handleRunStreamEvent`):** a newly waiting approval or question raises a desktop notification (see [Approvals](#approvals)); a new tool call of the session in view that works in a known sandbox opens that sandbox in the right rail once per run; a finished tool refreshes the session's metrics (at most every 5 seconds) and, like any new step, the session's summary in the list; the first output token triggers a fallback-model check (the model guide covers the notices); a run that just finished is finalised; a `closed` or `error` payload on an unfinished run starts [run recovery](#run-recovery).
 
 **Finalising (`finalizeCompletedRun`):** records the run's `usage` and measured token rate for the session, refreshes metrics, re-checks the model notice, increments the session's `historyVersion` (so the transcript reloads) and refreshes the session summary without changing the name on screen. The live overlay of a completed run is removed only once the reloaded history has arrived (`handleHistoryLoaded`), so the turn never disappears in between. A cancelled, failed or interrupted run, or a completed one with an undelivered steer, stays as an overlay with a **Dismiss** button ("Clear this notice; the turn stays in the transcript").
 
@@ -207,7 +217,7 @@ A `Turn` is a list of blocks in the order things happened: `user` (a bubble; `st
 | `reasoning` / `reasoning_content` | a reasoning item, before the text of the same row |
 | `display_kind: hidden`, role `session_meta` or `system` | nothing |
 | User row with `display_kind: steer` | a `user` block inside the running turn (a delivery envelope is removed by `unwrapSteer`) |
-| User row with `display_kind` `model_switch`, `async_delegation_complete`, `process_complete` | a status item (a gateway notice, not something the user typed) |
+| User row with `display_kind` `model_switch`, `async_delegation_complete`, `process_complete`, `internal_notification` | a status item (a gateway notice, not something the user typed) |
 | Assistant row with `display_kind: failed_turn` | turn outcome `failed`, the text as an error status item |
 | Hidden row with `finish_reason: interrupted` | turn outcome `stopped` |
 
@@ -235,7 +245,7 @@ For message forks, Rust opts into `X-Iris-Fork-Revision: 1` on the existing late
 
 `buildHistoryTurns` carries the saved row id and owning session on each user or assistant bubble. A multipart row has one boundary. Live blocks, tool lines and notices have none. `MessageTime` places a 14px icon in a 28px button beside the bubble, reserving 36px plus the scaled label width. With no time it reserves just 36px. The focused date hint opens towards available space inside the scroll area.
 
-Desktop and web dispatch `fork_through_message` to the same authenticated profile route. A retry of the same cut after an error reuses the request id. Rust checks the echoed cutoff, revision, parent and writable child before inheriting the source folder fallback and model choice. The app copies reasoning effort, keeps the source and its draft, and selects the child only if the source is still selected. The handler never enters the send path. Coverage includes the mounted chat and app, the Rust scripted gateway and the bridge’s SQLite fixtures.
+Desktop and web dispatch `fork_through_message` to the same authenticated profile route. A retry of the same cut after an error reuses the request id. Rust checks the echoed cutoff, revision, parent and writable child before inheriting the source folder fallback and model choice, reasoning effort included. The app keeps the source and its draft, and selects the child only if the source is still selected. The handler never enters the send path. Coverage includes the mounted chat and app, the Rust scripted gateway and the bridge’s SQLite fixtures.
 
 ## Message times and bubbles
 
@@ -285,6 +295,8 @@ Desktop and web dispatch `fork_through_message` to the same authenticated profil
 
 **Attention.** `pendingApprovalsCount` counts runs Iris follows that wait plus sessions with a gateway-wide approval. When above zero the window title reads `(N Approval(s)) Iris` and the top bar shows a pulsing **N Approval(s) Pending** pill; it and `Ctrl+Shift+A` call `jumpToNextApproval`, which selects a waiting run's session first, then a gateway-wide one. The chat header shows **Needs Approval**, the status line **Waiting for your approval**. `notifyApprovalNeeded` raises a system notification ("Approval needed · <agent>", the command or description as body, tag `iris-approval-<runId>`) when a run Iris follows starts waiting while its session is not selected or the window has no focus. Permission is requested the first time it is needed; a click focuses the window and selects the session. Gateway-wide approvals raise no notification.
 
+**Questions from the agent.** Over the session connection an agent can ask the user something in the middle of a turn (the clarify tool). `QuestionCard.svelte` is docked where the approval card goes (an approval, when both wait, is shown first): the question, one button per offered answer (click to answer; with `multi_select` the buttons toggle and **Answer** sends the picked ones, one per line), a box for a typed answer (`Enter` sends), a line saying how long the agent waits, and **Skip**. `handleAnswerQuestion` calls `answer_run_question` (`clarify.respond`; an empty answer is the skip) and `clearAnsweredQuestion` removes the card once the gateway accepts; `clarify.settled` removes it when the question was answered elsewhere or timed out. While a question waits the status line reads **Waiting for your answer**, the sidebar row shows the waiting symbol with those words, the top bar pill reads **N Question(s) Waiting** (or **N Waiting for You** together with approvals), `Ctrl+Shift+A` jumps to it after approvals, and a background session raises a **Question · <agent>** notification. The HTTP API's run events carry no question, so the card appears only for turns over the session connection.
+
 ## Steering and stopping
 
 - **Steer:** while a turn runs, Enter or **Steer** (`handleSubmit` → `handleSteerTurn`) posts `POST /v1/runs/{id}/steer` with `{ input }`. Steering carries text only; chips stay for the next message. On success the draft is cleared and `appendRunSteer` adds a steer part at the local time, drawn as a user bubble labelled **You · steer** at that point of the turn; on failure the text stays and the error shows. `run.steered` keeps the run `running`. Stored steers come back as user rows with `display_kind: steer`.
@@ -304,7 +316,16 @@ Runs execute on the gateway through `/v1/runs` and keep going whatever Iris does
 
 ## Turns started elsewhere
 
-The gateway's session list has no "running" flag, so a turn started by another client or another agent's message would be invisible in the sidebar.
+**On a gateway on this computer (session connection).** The gateway starts a turn by itself when a background sub-agent or process of a session finishes, and another client can send into the same session. For every session Iris is attached to (one it sent to, or one opened since the connection was made: the session in view is attached by `watch_session`), such a turn is announced with `iris://session-turn` and `handleSessionTurn` shows it as the session's live run (`origin`, `noticeKind`, `noticeText`, `joined` on `ActiveRunState`) and subscribes to it:
+
+- **A turn the gateway started** opens with the same gray line the stored turn has and no user bubble (`buildLiveTurn`, `noticeItem`). The line is the gateway's own wording of the notice (`display_text` of the event, `display_metadata.display_text` of the stored row; for example **Subagent Task Completed: …**), with the text the model was given as the line's detail. A notice without such wording shows a label and the start of that text (**Delegated task finished: …**, **Background process finished: …**, or **Gateway notice: …** for any other turn the gateway starts for itself).
+- **A turn another client's message started** streams without its message; the transcript is reloaded once so the message is there, and `mergeTurns` keeps the stored message in front of the live turn.
+- **A turn followed from the middle** (`joined`) shows only its state: the status line, its approval or question, **Stop**. The stored transcript is re-read as its steps finish (at most every 3 s, for the session in view), because what it did before Iris attached never streams.
+- **Telling the stored copy from the live turn.** Such a turn has no sent text to compare. Its stored copy is the last stored turn when that turn opens the same way (the same kind of notice, or a message) and was written after the run began: by message id when the transcript on screen was read before the run started (`anchorFor`), otherwise by time within 15 s (both clocks are this computer's).
+- **A message sent from here that has not ended keeps the view.** An announcement for the same session is then ignored; the other turn is read from the stored transcript when this one ends.
+- A turn in a session the user is not looking at is followed the same way: the sidebar shows it working, and it turns unread when it ends.
+
+**Everywhere else.** The gateway's session list has no "running" flag, so a turn started by another client or another agent's message would be invisible in the sidebar.
 
 - **Plugin (`running_sessions.py`):** wraps the API server adapter's `_run_agent` to count turns per session id in a thread-safe registry and serves `GET /api/iris/sessions/running` → `{ bridge: { version: 1 }, session_ids }`, oldest turn first, at most 500 ids. A turn that never reports its end stops counting after six hours. Only ids are served, and the route fails closed (503) without the gateway's bearer check. Only turns the API server adapter runs are counted.
 - **Rust (`running_sessions.rs`):** asks every agent in parallel, rebuilds the answer from an allow-list (plain strings up to 128 characters, no control characters, deduplicated, 500 per agent) and returns session keys. An agent that is offline, lacks the plugin or errors contributes none.
@@ -366,6 +387,7 @@ Gateway routes used without the plugin: `POST /api/sessions`, `POST /api/session
 
 ## Tests and checks
 
+- **Session connection:** `src-tauri/src/session_link/tests.rs` (a scripted gateway on a loopback WebSocket; the list is in the transport guide); `runs.test.ts` (streamed reasoning, a question and its settlement, clearing an answered question); `transcript.test.ts` (the notice line of a turn the gateway started, its stored copy by id and by time, a message another client sent, a turn followed from the middle, the waiting-for-an-answer status).
 - **Run reducer and approvals:** `src/lib/runs.test.ts` (tokens, reasoning, tools, approval and completion with replayed sequence numbers; timing; polled reconciliation; the message as sent; the exact three-key approval body and the legacy fallback; clearing an answered approval; already-settled refusals).
 - **Timing:** `src/lib/turnTiming.test.ts`.
 - **Transcript and reload:** `src/lib/transcript.test.ts`, `src/reloadTranscript.svelte.test.ts` (reload only on the open saved chat, keeping position on failure, overlapping and late reads, deduplication of a live turn on reload), `src/turnTokens.svelte.test.ts` (turn counts follow the selected chat; never in the header).
@@ -387,7 +409,9 @@ Gateway routes used without the plugin: `POST /api/sessions`, `POST /api/session
 - A run whose stream cannot be resumed within its five attempts stays on screen unfinished until Iris restarts; a gateway restart usually takes longer than the retry window.
 - Gateway-wide approvals are read only on a full refresh and raise no system notification; an answer given elsewhere clears the card when it is next clicked or on the next refresh.
 - Without a backend (a preview page with neither the desktop app nor the web server), the IPC wrappers in `ipc.ts` return empty answers and no-op listeners; `ipc.ts`'s local `isTauriRuntime` means "has a backend", desktop or web.
-- Turns started elsewhere are seen only when the gateway runs them through the API server adapter and has the bridge plugin.
+- Turns started elsewhere are seen only when the gateway runs them through the API server adapter and has the bridge plugin, or, on a gateway on this computer, in a session Iris is attached to over the session connection.
+- Over the HTTP API (every remote gateway, and sessions the HTTP API created) the client owns every next turn: when a background sub-agent or process finishes, the gateway stores the result and the agent says nothing until the next message. Only the session connection lets the gateway carry on by itself.
+- A question from the agent (the clarify tool) reaches Iris only over the session connection.
 - Steering carries text only. The slash palette is hidden while a turn runs.
 - The whole reply is re-rendered as Markdown on each streamed update.
 - Inline media is limited to 25 MB; on a remote host it needs the bridge plugin, and remote files that the Artifacts tab cannot show cannot be opened.

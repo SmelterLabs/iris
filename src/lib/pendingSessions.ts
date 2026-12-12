@@ -6,7 +6,7 @@
  * be dropped by simply forgetting it. Plain TypeScript, no Svelte or DOM dependency.
  */
 import { chipsToStore, parseStoredChips } from './attachments';
-import { parseReasoningEffort, parseSessionEfforts } from './reasoningEffort';
+import { parseReasoningEffort } from './reasoningEffort';
 import { deriveSessionProject, isWritableApiSession } from './sessions';
 import { parseTitleRecords } from './sessionTitles';
 import type {
@@ -31,7 +31,6 @@ export const EMPTY_LOCAL_SESSION_STATE: LocalSessionState = {
   orphanedSessions: [],
   leftoverCleanupAgents: [],
   titleRecords: {},
-  sessionEfforts: {},
 };
 
 /** A new session that only exists in Iris so far. */
@@ -45,7 +44,8 @@ export interface PendingSession {
   pinned: boolean;
   /**
    * Reasoning effort picked with the model, applied once the session exists. Absent until
-   * a level is picked, which reads as the default level (`resolveReasoningEffort`).
+   * a level is picked; a session with a model then starts on the usual level (`startingEffort`
+   * in `sessionSetup.ts`).
    */
   reasoningEffort?: string;
   /**
@@ -286,6 +286,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
       });
     }
   }
+  const usualReasoningEffort = parseReasoningEffort(obj.usualReasoningEffort);
   return {
     version: 1,
     pendingSessions,
@@ -294,7 +295,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
       ? obj.leftoverCleanupAgents.filter((a): a is string => typeof a === 'string' && a !== '')
       : [],
     titleRecords: parseTitleRecords(obj.titleRecords),
-    sessionEfforts: parseSessionEfforts(obj.sessionEfforts),
+    ...(usualReasoningEffort ? { usualReasoningEffort } : {}),
   };
 }
 

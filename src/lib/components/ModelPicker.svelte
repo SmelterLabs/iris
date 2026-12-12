@@ -1,12 +1,14 @@
 <script lang="ts">
   import {
     describePickerSelection,
+    resolvePickerEffort,
     type ModelPickerSelection,
     type PickerDefaultOption,
     type PickerDisabledModel,
     type PopoverSide,
   } from '../modelPicker';
   import { describeModel, modelAccessibleName } from '../modelDisplay';
+  import { effortText } from '../reasoningEffort';
   import type { FavoriteModel, ModelOptionsResponse } from '../types';
   import ModelLabel from './ModelLabel.svelte';
   import ModelPickerPopover from './ModelPickerPopover.svelte';
@@ -44,10 +46,15 @@
     activeLabel?: string;
     /** One line under the title saying whose models are listed. */
     sourceNote?: string | null;
-    /** Show the reasoning effort control (only where the choice can carry it). */
+    /**
+     * Show the reasoning effort of the chosen model, on the trigger and as a control in the
+     * popover (only where the choice can carry it).
+     */
     showReasoning?: boolean;
-    /** The reasoning effort already chosen; none reads as the default level (Medium). */
+    /** The reasoning effort sent for the current choice; null when none was sent. */
     reasoningEffort?: string | null;
+    /** The level a picked model gets while none was sent: the one the user last chose. */
+    usualEffort?: string | null;
     /** Side of the trigger to open on when both sides have room. */
     prefer?: PopoverSide;
     triggerId?: string;
@@ -90,6 +97,7 @@
     sourceNote = null,
     showReasoning = false,
     reasoningEffort = null,
+    usualEffort = null,
     prefer = 'below',
     triggerId,
     placeholder = 'Choose a model',
@@ -124,6 +132,19 @@
       ? modelAccessibleName(currentModel, { provider: currentProvider })
       : text.primary,
   );
+  // The level in effect, fitted to the model shown: what the next message is sent with.
+  const effortLabel = $derived.by(() => {
+    if (!showReasoning) return null;
+    const effort = resolvePickerEffort(
+      options,
+      {
+        model: currentModel ?? defaultOption?.model ?? null,
+        provider: currentModel ? currentProvider : (defaultOption?.provider ?? null),
+      },
+      reasoningEffort,
+    );
+    return effort?.current ? effortText(effort.current, effort.levels) : null;
+  });
   // The chevron points the way the popover goes, and turns over while it is open.
   const chevron = $derived((prefer === 'above') !== open ? '▴' : '▾');
 
@@ -142,7 +163,9 @@
   {disabled}
   aria-haspopup="dialog"
   aria-expanded={open}
-  aria-label={triggerAriaLabel ?? `Model: ${triggerName}. Change model`}
+  aria-label="{triggerAriaLabel ?? `Model: ${triggerName}. Change model`}{effortLabel
+    ? ` (reasoning effort: ${effortLabel.name})`
+    : ''}"
   title={triggerTitle ?? undefined}
   data-model-picker-trigger
   onclick={() => (open ? close(false) : (open = true))}
@@ -182,6 +205,12 @@
       </span>
     {/if}
   {/if}
+  {#if effortLabel}
+    <span class="shrink-0 iris-dim" data-picker-trigger-effort title="Reasoning effort: {effortLabel.name}">
+      <span aria-hidden="true">·</span>
+      {effortLabel.label}
+    </span>
+  {/if}
   <span class="shrink-0 text-scaled-[9px] iris-dim" aria-hidden="true">{chevron}</span>
 </button>
 
@@ -194,6 +223,7 @@
   {sourceNote}
   {showReasoning}
   {reasoningEffort}
+  {usualEffort}
   {defaultOption}
   {disabledModels}
   {unset}

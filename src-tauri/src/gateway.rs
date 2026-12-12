@@ -173,6 +173,10 @@ pub struct NormalizedSession {
     pub git_repo_root: Option<String>,
     pub model: Option<String>,
     pub provider: Option<String>,
+    /// The reasoning effort Iris sends with every run of the session, as chosen with its
+    /// model. `None` for a session Iris sends no level for; the gateway reports none itself.
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub status: String,
     pub pinned: bool,
     pub archived: bool,
@@ -549,8 +553,8 @@ impl GatewayClient {
 
     /// Normalizes a gateway session and lays the model chosen for it in Iris over the model
     /// the gateway reports, which is the model of the last turn, not the one the next turn
-    /// will ask for. A session without a choice of its own takes over its parent's (a fork,
-    /// or a session continued under a new id).
+    /// will ask for, and the reasoning effort chosen with it. A session without a choice of
+    /// its own takes over its parent's (a fork, or a session continued under a new id).
     fn finish_session(
         &self,
         raw: RawSession,
@@ -565,6 +569,7 @@ impl GatewayClient {
             None => self.session_models.get(&agent.id, &session.id),
         };
         if let Some(choice) = choice {
+            session.reasoning_effort = choice.reasoning_effort();
             session.model = Some(choice.model);
             // The gateway's provider is the one that billed the last turn, which need not be
             // the one that serves the chosen model, so it is never kept beside the choice.
@@ -1431,6 +1436,14 @@ impl GatewayClient {
         Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
     }
 
+    /// Keeps a model choice for a session without telling the gateway over HTTP: a session
+    /// run over the session connection is given its model there (`session_link`).
+    pub fn remember_session_model(&self, agent_id: &str, session_id: &str, body: &Value) {
+        if let Some(choice) = SessionModelChoice::from_request_body(body) {
+            self.session_models.remember(agent_id, session_id, choice);
+        }
+    }
+
     pub async fn set_session_model(
         &self,
         cfg: &IrisConfig,
@@ -1958,7 +1971,7 @@ fn save_session_cwds(
     Ok(())
 }
 
-fn resolve_create_session_cwd(requested_cwd: Option<&str>, agent: &AgentConfig) -> Option<String> {
+pub(crate) fn resolve_create_session_cwd(requested_cwd: Option<&str>, agent: &AgentConfig) -> Option<String> {
     requested_cwd
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2056,6 +2069,7 @@ fn normalize_session(
         git_repo_root: raw.git_repo_root.filter(|s| !s.trim().is_empty()),
         model: raw.model,
         provider: raw.billing_provider,
+        reasoning_effort: None,
         status,
         pinned: raw.pinned,
         archived: raw.archived,
@@ -2310,6 +2324,7 @@ mod tests {
                     hermes_home: None,
                     gateway_restart_command: None,
                     gateway_restart_timeout_secs: None,
+                    session_connection: crate::config::SessionConnection::Auto,
                 },
                 HostConfig {
                     id: "host-offline".to_string(),
@@ -2319,6 +2334,7 @@ mod tests {
                     hermes_home: None,
                     gateway_restart_command: None,
                     gateway_restart_timeout_secs: None,
+                    session_connection: crate::config::SessionConnection::Auto,
                 },
             ],
             agents: vec![
@@ -3224,6 +3240,7 @@ mod tests {
         assert!(last_run_body().get("model").is_none());
         let before = client.get_session(&cfg, "agent-root", "sess-1").await.expect("get");
         assert_eq!(before.model.as_deref(), Some("default-model"));
+        assert_eq!(before.reasoning_effort, None);
 
         client
             .set_session_model(
@@ -3254,6 +3271,8 @@ mod tests {
         let fetched = client.get_session(&cfg, "agent-root", "sess-1").await.expect("get");
         assert_eq!(fetched.model.as_deref(), Some("alpha-small"));
         assert_eq!(fetched.provider.as_deref(), Some("provider-alpha"));
+        // And the reasoning effort its runs are sent with.
+        assert_eq!(fetched.reasoning_effort.as_deref(), Some("high"));
         let listed = client
             .list_sessions(&cfg, "agent-root", &SessionListQuery::default())
             .await
@@ -3261,9 +3280,10 @@ mod tests {
         let row = listed.sessions.iter().find(|s| s.id == "sess-1").unwrap();
         assert_eq!(row.model.as_deref(), Some("alpha-small"));
         assert_eq!(row.provider.as_deref(), Some("provider-alpha"));
-        // A session continued from it under a new id keeps the model.
+        // A session continued from it under a new id keeps the model and the effort.
         let continued = listed.sessions.iter().find(|s| s.id == "sess-continued").unwrap();
         assert_eq!(continued.model.as_deref(), Some("alpha-small"));
+        assert_eq!(continued.reasoning_effort.as_deref(), Some("high"));
 
         // A choice without a provider is not shown beside the provider of the last turn.
         client
@@ -3276,6 +3296,7 @@ mod tests {
         let continued = listed.sessions.iter().find(|s| s.id == "sess-continued").unwrap();
         assert_eq!(continued.model.as_deref(), Some("alpha-large"));
         assert_eq!(continued.provider, None);
+        assert_eq!(continued.reasoning_effort, None);
 
         // A choice the gateway refused is not remembered.
         assert!(client
@@ -3304,6 +3325,7 @@ mod tests {
             .expect("fork_session");
         assert_eq!(forked.id, "sess-fork");
         assert_eq!(forked.model.as_deref(), Some("alpha-small"));
+        assert_eq!(forked.reasoning_effort.as_deref(), Some("high"));
         restarted
             .start_run(
                 &cfg,

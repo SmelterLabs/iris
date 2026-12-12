@@ -33,9 +33,11 @@
     generateSessionTitle,
     getAppBootstrap,
     getHostsHealth,
+    answerRunQuestion,
     getModelOptions,
     getRun,
     getSession,
+    getSessionLinks,
     getSessionMessages,
     getSessionSeen,
     getSessionMetrics,
@@ -47,6 +49,7 @@
     listSkills,
     listenDeepLink,
     listenRunEvents,
+    listenSessionTurns,
     loadLocalSessionState,
     patchSession,
     respondPendingApproval,
@@ -60,6 +63,7 @@
     stopRun,
     subscribeRunEvents,
     takePendingDeepLink,
+    watchSession,
   } from './lib/ipc';
   import {
     appendRunSteer,
@@ -67,6 +71,7 @@
     applyRunStreamPayload,
     buildApprovalResponseBody,
     clearAnsweredApproval,
+    clearAnsweredQuestion,
     createInitialRunState,
     isApprovalAlreadySettled,
     isRunTerminal,
@@ -86,6 +91,8 @@
     mergeSameHostModelOptions,
     parseFavorites,
     resolveFavorites,
+    resolvePickerEffort,
+    type ModelPickerSelection,
     toggleFavorite,
   } from './lib/modelPicker';
   import {
@@ -119,13 +126,7 @@
     selectLeftoverCandidates,
     type PendingSession,
   } from './lib/pendingSessions';
-  import {
-    forgetSessionEffort,
-    parseSessionEfforts,
-    rememberSessionEffort,
-    resolveReasoningEffort,
-    type SessionEfforts,
-  } from './lib/reasoningEffort';
+  import { parseReasoningEffort, type ReasoningEffort } from './lib/reasoningEffort';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
@@ -139,6 +140,7 @@
   import {
     recentSessionFolders,
     startPendingSession,
+    startingEffort,
     withChosenModel,
     withDefaultModel,
     withPendingAgent,
@@ -186,10 +188,13 @@
   } from './lib/statusBar';
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
   import {
-    isWritableApiSession,
+    canSendDirectly,
     parseProjectOrderMode,
     resolveProjectPathForSession,
+    runsOverSessionConnection,
+    sessionConnectionAgents,
   } from './lib/sessions';
+  import { isOwnRun } from './lib/transcript';
   import {
     forgetSeenMarker,
     isSessionUnread,
@@ -248,6 +253,7 @@
     OrderDirection,
     RightRailTabId,
     RunApprovalRequest,
+    SessionTurnEvent,
     RunStreamPayload,
     RunUsage,
     SeenMarkers,
@@ -508,7 +514,17 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let unlistenRunEvents: UnlistenFn | null = null;
+  let unlistenSessionTurns: UnlistenFn | null = null;
   let unlistenStreamReconnect: (() => void) | null = null;
+  /**
+   * Agents whose conversations run over their gateway's own session connection (a gateway on
+   * this computer). On that connection the gateway starts a turn by itself when a sub-agent
+   * or background process finishes, and Iris is told about it.
+   */
+  let connectionAgents = $state<ReadonlySet<string>>(new Set());
+  /** When the transcript of a turn followed from the middle was last reloaded, by session. */
+  const joinedReloadAt = new Map<string, number>();
+  const JOINED_RELOAD_INTERVAL_MS = 3000;
   // The configured sandboxes, to open the rail when an agent starts working in one.
   let agentSandboxes: SandboxConfig[] = [];
   let unlistenSandboxes: (() => void) | null = null;
@@ -540,11 +556,6 @@
   /** In-flight requests and names to keep across refreshes; see "Session names" below. */
   let titleRecords = $state<TitleRecords>({});
   let titleCapsByAgent = $state<Record<string, TitleCapabilities>>({});
-  /**
-   * Reasoning effort chosen per gateway session, so its picker reopens on that level. A
-   * session without an entry is on the default level (see reasoningEffort.ts).
-   */
-  let sessionEfforts = $state<SessionEfforts>({});
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
   /** When the first message of a pending session went out (Unix seconds), while it is sent. */
@@ -573,6 +584,12 @@
   function findPending(key: string): PendingSession | undefined {
     return pendingSessions.find((p) => sessionKey(p) === key);
   }
+
+  /**
+   * The reasoning effort level the user last chose, in any session. A new session starts on
+   * it, and so does a model picked for a session that has no level yet.
+   */
+  let usualEffort = $state<ReasoningEffort | null>(null);
 
   function updatePending(key: string, change: (p: PendingSession) => PendingSession) {
     pendingSessions = pendingSessions.map((p) => (sessionKey(p) === key ? change(p) : p));
@@ -637,7 +654,7 @@
     orphanedSessions,
     leftoverCleanupAgents,
     titleRecords: titleRecordsToPersist(titleRecords),
-    sessionEfforts,
+    ...(usualEffort ? { usualReasoningEffort: usualEffort } : {}),
   });
   let savedLocalSessionState = '';
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -684,7 +701,7 @@
         agentIds.has(key.slice(0, key.indexOf(':'))),
       ),
     );
-    sessionEfforts = parseSessionEfforts(stored.sessionEfforts);
+    usualEffort = parseReasoningEffort(stored.usualReasoningEffort) ?? null;
     localStateLoaded = true;
     // Staged files no draft refers to any more (a crash, a discarded draft) are cleared.
     void pruneAttachments(stagedIdsInUse(attachmentsBySession)).catch(() => {});
@@ -1413,29 +1430,51 @@
       Object.keys(externalApprovalsBySession).length,
   );
 
+  /** Runs whose agent asked the user a question and waits for the answer. */
+  function isAwaitingAnswer(run: ActiveRunState): boolean {
+    return Boolean(run.pendingQuestion) && !isRunTerminal(run.status) && run.status !== 'waiting_for_approval';
+  }
+
+  const pendingQuestionsCount = $derived(Object.values(activeRuns).filter(isAwaitingAnswer).length);
+
+  /** The header pill and the window title: approvals alone keep their own wording. */
+  const waitingForUserCount = $derived(pendingApprovalsCount + pendingQuestionsCount);
+  const waitingForUserLabel = $derived(
+    pendingQuestionsCount === 0
+      ? `${pendingApprovalsCount} Approval${pendingApprovalsCount === 1 ? '' : 's'} Pending`
+      : pendingApprovalsCount === 0
+        ? `${pendingQuestionsCount} Question${pendingQuestionsCount === 1 ? '' : 's'} Waiting`
+        : `${waitingForUserCount} Waiting for You`,
+  );
+
   const inFlightRunsCount = $derived(
     Object.values(activeRuns).filter((r) => !isRunTerminal(r.status)).length,
   );
 
-  // Reflect pending approvals in the window title so the taskbar flags background attention
+  // Reflect what waits for the user in the window title so the taskbar flags background attention
   $effect(() => {
     if (typeof document === 'undefined') return;
     document.title =
-      pendingApprovalsCount > 0
-        ? `(${pendingApprovalsCount} Approval${pendingApprovalsCount === 1 ? '' : 's'}) Iris`
-        : 'Iris';
+      waitingForUserCount === 0
+        ? 'Iris'
+        : pendingQuestionsCount === 0
+          ? `(${pendingApprovalsCount} Approval${pendingApprovalsCount === 1 ? '' : 's'}) Iris`
+          : `(${waitingForUserCount} waiting) Iris`;
   });
 
+  /** A desktop notification when a run in the background needs an approval or an answer. */
   function notifyApprovalNeeded(run: ActiveRunState) {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     const isBackground = selectedSessionKey !== run.sessionKey || !document.hasFocus();
     if (!isBackground) return;
     const sess = sessions.find((s) => sessionKey(s) === run.sessionKey);
-    const title = `Approval needed · ${sess?.agentName ?? run.agentId}`;
-    const body =
-      run.pendingApproval?.command ??
-      run.pendingApproval?.description ??
-      'An agent run is waiting for your approval.';
+    const asksQuestion = !run.pendingApproval && Boolean(run.pendingQuestion);
+    const title = `${asksQuestion ? 'Question' : 'Approval needed'} · ${sess?.agentName ?? run.agentId}`;
+    const body = asksQuestion
+      ? (run.pendingQuestion?.question ?? 'An agent is waiting for your answer.')
+      : (run.pendingApproval?.command ??
+        run.pendingApproval?.description ??
+        'An agent run is waiting for your approval.');
 
     const fire = () => {
       try {
@@ -1564,9 +1603,123 @@
     remoteRunningTimer = setTimeout(() => void pollRemoteRunning(), remoteRunningPollDelay(remoteRunning));
   }
 
+  /** Ask the backend which agents run over their gateway's session connection. */
+  async function refreshSessionLinks() {
+    try {
+      connectionAgents = sessionConnectionAgents(await getSessionLinks());
+    } catch {
+      // Unknown for now: sessions keep the way of sending they had.
+    }
+  }
+
+  // Follow the session in view over its gateway's session connection, so a turn the gateway
+  // starts in it by itself (a finished sub-agent, a background process) shows live.
+  const watchedSession = $derived(
+    selectedSession && !selectedSession.localOnly && runsOverSessionConnection(selectedSession, connectionAgents)
+      ? { agentId: selectedSession.agentId, id: selectedSession.id }
+      : null,
+  );
+  const watchedSessionKey = $derived(watchedSession ? sessionKey(watchedSession) : null);
+  $effect(() => {
+    if (!watchedSessionKey) return;
+    const target = untrack(() => watchedSession);
+    if (!target) return;
+    void watchSession(target.agentId, target.id)
+      .then((followed) => {
+        // A gateway that turned out not to offer the connection changes how its sessions are sent to.
+        if (!followed) void refreshSessionLinks();
+      })
+      .catch(() => {
+        // The session is still shown from its stored transcript.
+      });
+  });
+
+  // The first use of an agent's session connection runs the gateway's own command for a
+  // ticket, which can take many seconds. Opening the connection when one of the agent's
+  // sessions comes into view (a new one included) keeps that wait off the first message.
+  const warmedAgents = new Set<string>();
+  const agentInView = $derived(
+    selectedSession && connectionAgents.has(selectedSession.agentId) ? selectedSession.agentId : null,
+  );
+  $effect(() => {
+    const agentId = agentInView;
+    if (!agentId || warmedAgents.has(agentId)) return;
+    warmedAgents.add(agentId);
+    void watchSession(agentId, null)
+      .then((opened) => {
+        if (opened) return;
+        warmedAgents.delete(agentId);
+        void refreshSessionLinks();
+      })
+      .catch(() => {
+        warmedAgents.delete(agentId);
+      });
+  });
+
+  /**
+   * Open the session connection of every agent that has one, one after another. A session
+   * working on such an agent shows as working only through an open connection, and a first
+   * message then does not wait for the connection either. Run once the agents are known.
+   */
+  async function openSessionConnections() {
+    for (const agentId of connectionAgents) {
+      if (warmedAgents.has(agentId)) continue;
+      warmedAgents.add(agentId);
+      try {
+        if (!(await watchSession(agentId, null))) warmedAgents.delete(agentId);
+      } catch {
+        warmedAgents.delete(agentId);
+      }
+    }
+    void refreshSessionLinks();
+  }
+
+  /**
+   * A turn started in a session without a message from this window: the gateway started it
+   * when a sub-agent or background process finished, or another client sent a message. It is
+   * shown and followed like a turn sent from here.
+   */
+  function handleSessionTurn(turn: SessionTurnEvent) {
+    const key = `${turn.agentId}:${turn.sessionId}`;
+    const current = activeRuns[key];
+    if (current?.runId === turn.runId) return;
+    // A message sent from here that has not ended keeps the view; the other turn is read
+    // from the stored transcript when this one ends.
+    if (current && !isRunTerminal(current.status) && isOwnRun(current)) return;
+    if (current) runIdToSessionKey.delete(current.runId);
+
+    const run: ActiveRunState = {
+      ...createInitialRunState({
+        runId: turn.runId,
+        agentId: turn.agentId,
+        sessionId: turn.sessionId,
+        userText: '',
+        origin: turn.origin,
+        noticeKind: turn.displayKind,
+        noticeTitle: turn.displayText,
+        noticeText: turn.text ?? turn.displayText,
+        joined: turn.inProgress,
+      }),
+      status: 'running',
+    };
+    runIdToSessionKey.set(turn.runId, key);
+    activeRuns = { ...activeRuns, [key]: run };
+    void subscribeRunEvents(turn.agentId, turn.runId, null).catch(() => {
+      // The run is still brought up to date when its state is asked for.
+    });
+
+    if (!rawSession(key)) {
+      if (!loadingSessions) void refreshAll();
+    } else if (turn.origin === 'external' || turn.inProgress) {
+      // The message that started it, and what it did so far, are in the stored transcript.
+      invalidateHistory(key);
+    }
+  }
+
   async function refreshAll() {
     loadingSessions = true;
     actionError = null;
+    void refreshSessionLinks();
     const requestedAtMs = Date.now();
     const revision = titleRevision;
     try {
@@ -1825,6 +1978,8 @@
 
     if (!wasWaitingApproval && next.status === 'waiting_for_approval') {
       notifyApprovalNeeded(next);
+    } else if (!prev.pendingQuestion && next.pendingQuestion) {
+      notifyApprovalNeeded(next);
     }
 
     // The agent on screen started a tool that works in a sandbox: show that sandbox.
@@ -1853,6 +2008,14 @@
       (finishedToolCount(next) > finishedToolCount(prev) || next.parts.length > prev.parts.length)
     ) {
       void refreshSessionSummary(next.agentId, next.sessionId, SUMMARY_TOOL_INTERVAL_MS);
+      // A turn followed from the middle is read from the stored transcript as it goes on.
+      if (next.joined && key === selectedSessionKey) {
+        const now = Date.now();
+        if (now - (joinedReloadAt.get(key) ?? 0) >= JOINED_RELOAD_INTERVAL_MS && !loadingHistory) {
+          joinedReloadAt.set(key, now);
+          invalidateHistory(key);
+        }
+      }
     }
 
     if (!wasTerminal && isRunTerminal(next.status)) {
@@ -1897,6 +2060,8 @@
     metricsBySession = {};
     metricsFetchedAt.clear();
     void refreshAll();
+    // An agent may have been added, or moved to a gateway on this computer.
+    void refreshSessionLinks().then(() => openSessionConnections());
   }
 
   onMount(async () => {
@@ -1905,6 +2070,7 @@
     });
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
+      unlistenSessionTurns = await listenSessionTurns(handleSessionTurn);
       unlistenStreamReconnect = onEventStreamReconnected(handleEventStreamReconnected);
       unlistenSandboxes = await listenSandboxesChanged((list) => (agentSandboxes = list));
       agentSandboxes = await listSandboxes();
@@ -1957,7 +2123,9 @@
         // Unreadable markers: every session starts out as read.
       }
       seenReady = true;
+      await refreshSessionLinks();
       await refreshAll();
+      void openSessionConnections();
       void pollRemoteRunning();
       const initialLink = await takePendingDeepLink();
       if (initialLink) {
@@ -1975,6 +2143,7 @@
     window.removeEventListener('beforeunload', flushLocalSessionState);
     flushLocalSessionState();
     unlistenRunEvents?.();
+    unlistenSessionTurns?.();
     unlistenStreamReconnect?.();
     unlistenSandboxes?.();
     remoteRunningStopped = true;
@@ -2374,7 +2543,6 @@
     const childKey = sessionKey(child);
     createdHereAtMs.set(childKey, Date.now());
     sessions = [child, ...sessions.filter((s) => sessionKey(s) !== childKey)];
-    sessionEfforts = rememberSessionEffort(sessionEfforts, childKey, sessionEfforts[key]);
     // A slow response must not take the reader away from a different chat.
     if (selectedSessionKey === key) selectedSessionKey = childKey;
   }
@@ -2404,7 +2572,6 @@
       renamedAt.delete(key);
       settleTitle(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
-      sessionEfforts = forgetSessionEffort(sessionEfforts, key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -2681,7 +2848,8 @@
       delete next[oldKey];
       firstTurnSentAt = next;
     };
-    let effort = resolveReasoningEffort(pending.reasoningEffort);
+    /** The level the gateway accepted with the session's model, if one was sent. */
+    let effort: string | null = null;
     // Taken before the session is created, so the wait for the first token includes it.
     const sentAtMs = Date.now();
     let created: SessionSummary | null = null;
@@ -2695,7 +2863,6 @@
           options = await getModelOptions(pending.agentId).catch((): ModelOptionsResponse | null => null);
           // A model or effort picked during the wait is the user's decision and is kept.
           pending = findPending(oldKey) ?? pending;
-          effort = resolveReasoningEffort(pending.reasoningEffort);
         }
         const settled = withDefaultModel(pending, startModelFor(pending.agentId, options));
         if (settled !== pending) {
@@ -2705,20 +2872,32 @@
       }
       created = await createSession(pending.agentId, pending.request);
       // A new session with a chosen model starts on an explicit reasoning effort: the level
-      // picked for it, else the default level. The effort can only be sent together with a
-      // model, and sending one pins the session to it, so a session left on the agent's
-      // own default model is not touched.
+      // picked for it, else the level last chosen anywhere, else the default level, fitted
+      // to the levels that model offers (`startingEffort`). The effort can only be sent
+      // together with a model, and sending one pins the session to it, so a session left on
+      // the agent's own default model is not touched.
       const { provider, model } = pending.request;
       if (provider && model) {
+        const level =
+          resolvePickerEffort(
+            modelOptionsByAgent[pending.agentId] ?? null,
+            { provider, model },
+            startingEffort(pending, usualEffort),
+          )?.current ?? null;
         const applied = setSessionModel(created.agentId, created.id, {
           provider,
           model,
-          model_options: { reasoning_effort: effort },
+          // A model without a reasoning control is sent no level.
+          ...(level ? { model_options: { reasoning_effort: level } } : {}),
         });
-        // A level the user picked must take effect before the message goes out. The default
-        // level nobody asked for must never be the reason a first message fails.
+        // A level the user picked for this session must take effect before the message goes
+        // out. A level nobody picked for it must never be the reason a first message fails.
         if (pending.reasoningEffort) await applied;
-        else await applied.catch(() => {});
+        const levelAccepted = await applied.then(
+          () => true,
+          () => false,
+        );
+        if (levelAccepted) effort = level;
       }
       accepted = await requestRun(created, text, attachments);
     } catch (err) {
@@ -2736,6 +2915,7 @@
 
     const real: SessionSummary = {
       ...created,
+      reasoningEffort: effort,
       pinned: created.pinned || pending.pinned,
       updatedAt: Math.max(created.updatedAt, Math.floor(Date.now() / 1000)),
       // The message just sent counts at once; the gateway's own count follows.
@@ -2751,7 +2931,6 @@
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
     createdHereAtMs.set(newKey, Date.now());
     sessions = [real, ...sessions];
-    sessionEfforts = rememberSessionEffort(sessionEfforts, newKey, effort);
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
@@ -2775,7 +2954,7 @@
     if (s.localOnly) return sendFirstTurn(s, text, attachments);
     const nowSec = Math.floor(Date.now() / 1000);
     let target = s;
-    if (!isWritableApiSession(target)) {
+    if (!canSendDirectly(target, connectionAgents)) {
       const oldKey = sessionKey(target);
       const forked = await forkSession(target.agentId, target.id);
       const mergedFork: SessionSummary = {
@@ -2788,11 +2967,6 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
-      // The continuation stands in for the session it replaces, chosen effort included.
-      sessionEfforts = forgetSessionEffort(
-        rememberSessionEffort(sessionEfforts, sessionKey(mergedFork), sessionEfforts[oldKey]),
-        oldKey,
-      );
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
     } else {
@@ -2801,7 +2975,14 @@
 
     // Taken before the request, so the wait for the first token includes it.
     const sentAtMs = Date.now();
-    const accepted = await requestRun(target, text, attachments);
+    let accepted: AcceptedRun;
+    try {
+      accepted = await requestRun(target, text, attachments);
+    } catch (err) {
+      // The session connection may have gone; the next message is then sent the other way.
+      void refreshSessionLinks();
+      throw err;
+    }
     const targetKey = sessionKey(target);
     const sent = rawSession(targetKey);
     if (sent) {
@@ -2836,6 +3017,17 @@
     const run = activeRuns[key];
     if (!run || isRunTerminal(run.status)) return;
     await stopRun(s.agentId, run.runId);
+  }
+
+  /** Answer the question the agent asked in this session's turn; an empty answer skips it. */
+  async function handleAnswerQuestion(s: SessionSummary, answer: string) {
+    const key = sessionKey(s);
+    const run = activeRuns[key];
+    const question = run?.pendingQuestion;
+    if (!run || !question) return;
+    await answerRunQuestion(s.agentId, run.runId, question.requestId, question.executionGeneration, answer);
+    const latest = activeRuns[key];
+    if (latest) activeRuns = { ...activeRuns, [key]: clearAnsweredQuestion(latest, question) };
   }
 
   async function handleApproveTurn(s: SessionSummary, choice: string) {
@@ -2883,10 +3075,12 @@
     invalidateHistory(key);
   }
 
-  async function handleSelectModel(
-    s: SessionSummary,
-    selection: { provider: string; model: string; reasoningEffort?: string } | null,
-  ) {
+  async function handleSelectModel(s: SessionSummary, selection: ModelPickerSelection | null) {
+    // A level the user clicked is the one new sessions start on from now on. One that only
+    // came along with a model, fitted to it, says nothing about what they want elsewhere.
+    if (selection?.effortChosen) {
+      usualEffort = parseReasoningEffort(selection.reasoningEffort) ?? usualEffort;
+    }
     if (s.localOnly) {
       // Choosing a model is not content: it is kept with the new session and sent on creation.
       // No selection means the agent's own default, which is a decision too.
@@ -2898,18 +3092,16 @@
       provider: selection.provider,
       model: selection.model,
     };
-    // The session picker always reports a level; a caller without the control reports none.
+    // The session picker reports a level for every model that has one.
     if (selection.reasoningEffort) {
       body.model_options = { reasoning_effort: selection.reasoningEffort };
     }
     await setSessionModel(s.agentId, s.id, body);
-    if (selection.reasoningEffort) {
-      sessionEfforts = rememberSessionEffort(sessionEfforts, sessionKey(s), selection.reasoningEffort);
-    }
     replaceSession({
       ...rawOf(s),
       model: selection.model,
       provider: selection.provider,
+      reasoningEffort: selection.reasoningEffort ?? null,
     });
   }
 
@@ -2951,7 +3143,9 @@
   }
 
   function jumpToNextApproval() {
-    const waiting = Object.values(activeRuns).find((r) => r.status === 'waiting_for_approval');
+    const waiting =
+      Object.values(activeRuns).find((r) => r.status === 'waiting_for_approval') ??
+      Object.values(activeRuns).find(isAwaitingAnswer);
     if (waiting) {
       setSettingsOpen(false);
       selectedSessionKey = waiting.sessionKey;
@@ -3037,14 +3231,14 @@
         </button>
       </nav>
 
-      {#if pendingApprovalsCount > 0}
+      {#if waitingForUserCount > 0}
         <button
           type="button"
           class="iris-tint-warn inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90"
           onclick={jumpToNextApproval}
         >
           <span class="iris-dot-warn-glow h-1.5 w-1.5 animate-pulse rounded-full"></span>
-          {pendingApprovalsCount} Approval{pendingApprovalsCount === 1 ? '' : 's'} Pending
+          {waitingForUserLabel}
         </button>
       {/if}
     </div>
@@ -3252,8 +3446,9 @@
           modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
           reasoningEffort={selectedSession.localOnly
-            ? (findPending(selKey)?.reasoningEffort ?? null)
-            : (sessionEfforts[selKey] ?? null)}
+            ? startingEffort(findPending(selKey), usualEffort)
+            : (selectedSession.reasoningEffort ?? null)}
+          {usualEffort}
           hosts={bootstrap?.config.hosts ?? []}
           agents={bootstrap?.config.agents ?? []}
           projects={bootstrap?.config.projects ?? []}
@@ -3274,6 +3469,8 @@
           onSteer={(text) => handleSteerTurn(selectedSession, text)}
           onStop={() => handleStopTurn(selectedSession)}
           onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
+          onAnswerQuestion={(answer) => handleAnswerQuestion(selectedSession, answer)}
+          directSend={canSendDirectly(selectedSession, connectionAgents)}
           onDismissRun={() => {
             const next = { ...activeRuns };
             delete next[selKey];

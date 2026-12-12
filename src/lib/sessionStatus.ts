@@ -2,6 +2,7 @@
  * What the sidebar shows for a session: which status symbol, and the same thing in words.
  * Plain TypeScript with no Svelte or DOM dependency (tests in `sessionStatus.test.ts`).
  */
+import { isRunTerminal } from './runs';
 import type {
   ActiveRunState,
   SessionActivity,
@@ -64,10 +65,14 @@ export function overlayRunOnSession(
   if (!run) return session;
 
   let status: SessionStatus = session.status;
-  const extra: Pick<SessionSummary, 'activity' | 'activityTool' | 'failure'> = {};
+  const extra: Pick<SessionSummary, 'activity' | 'activityTool' | 'failure' | 'awaiting'> = {};
 
   if (run.status === 'waiting_for_approval') {
     status = 'needs_approval';
+  } else if (run.pendingQuestion && !isRunTerminal(run.status)) {
+    // A question of the agent holds the turn the same way an approval does.
+    status = 'needs_approval';
+    extra.awaiting = 'answer';
   } else if (run.status === 'queued' || run.status === 'running') {
     status = 'running';
     const { activity, tool } = deriveRunActivity(run);
@@ -96,7 +101,7 @@ export function formatToolName(tool: string | null | undefined): string | null {
 
 type IndicatorInput = Pick<
   SessionSummary,
-  'status' | 'archived' | 'activity' | 'activityTool' | 'failure' | 'unread'
+  'status' | 'archived' | 'activity' | 'activityTool' | 'failure' | 'unread' | 'awaiting'
 >;
 
 /**
@@ -106,7 +111,11 @@ type IndicatorInput = Pick<
  */
 export function resolveSessionIndicator(session: IndicatorInput): SessionIndicator {
   if (session.status === 'needs_approval') {
-    return { symbol: 'approval', label: 'Waiting for approval', sweep: false };
+    return {
+      symbol: 'approval',
+      label: session.awaiting === 'answer' ? 'Waiting for your answer' : 'Waiting for approval',
+      sweep: false,
+    };
   }
   if (session.status === 'error') {
     return {

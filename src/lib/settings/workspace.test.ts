@@ -31,6 +31,7 @@ import {
   type ConnectionTestResult,
   type HostView,
 } from './workspace';
+import { describeHostSessionLink } from './workspace';
 
 const hostLocal: HostView = {
   id: 'host-local',
@@ -39,6 +40,7 @@ const hostLocal: HostView = {
   hermesHome: null,
   gatewayRestartCommand: null,
   gatewayRestartTimeoutSecs: null,
+  sessionConnection: 'auto',
   isLocal: true,
   tokenSet: true,
   tokenEnvVar: null,
@@ -139,7 +141,52 @@ describe('host form', () => {
       hermesHome: '/workspace/hermes-home',
       gatewayRestartCommand: 'hermes gateway restart',
       gatewayRestartTimeoutSecs: 120,
+      sessionConnection: 'auto',
     });
+    expect(toHostInput(hostFormFrom({ ...view, sessionConnection: 'api' })).sessionConnection).toBe('api');
+  });
+
+  it('shows the fields of a gateway on this computer when one of them is set', () => {
+    const remote = { ...emptyHostForm(), baseUrl: 'https://gateway.example.test' };
+    expect(showsLocalHostFields(remote)).toBe(false);
+    expect(showsLocalHostFields({ ...remote, sessionConnection: 'api' })).toBe(true);
+    expect(showsLocalHostFields({ ...emptyHostForm(), baseUrl: 'http://127.0.0.1:8642' })).toBe(true);
+  });
+
+  it('says how the conversations of a host are run', () => {
+    const agents = [
+      { id: 'agent-alpha', hostId: 'host-local' },
+      { id: 'agent-beta', hostId: 'host-local' },
+    ];
+    const link = (agentId: string, state: 'connected' | 'idle' | 'unavailable' | 'off', detail: string | null = null) => ({
+      agentId,
+      mode: state === 'off' || state === 'unavailable' ? ('api' as const) : ('session' as const),
+      state,
+      detail,
+    });
+    expect(describeHostSessionLink(hostRemote, agents, [link('agent-alpha', 'connected')])).toBeNull();
+    expect(describeHostSessionLink(hostLocal, [], [])).toBeNull();
+    expect(describeHostSessionLink(hostLocal, agents, [link('agent-alpha', 'idle'), link('agent-beta', 'idle')])).toEqual({
+      text: 'Conversations: session connection',
+      detail: null,
+      tone: 'dim',
+    });
+    expect(
+      describeHostSessionLink(hostLocal, agents, [link('agent-alpha', 'connected'), link('agent-beta', 'idle')]),
+    ).toMatchObject({ text: 'Conversations: session connection, connected', tone: 'ok' });
+    expect(
+      describeHostSessionLink(hostLocal, agents, [
+        link('agent-alpha', 'unavailable', 'the gateway is not ready'),
+        link('agent-beta', 'idle'),
+      ]),
+    ).toEqual({
+      text: 'Conversations: HTTP API (session connection not available)',
+      detail: 'the gateway is not ready',
+      tone: 'warn',
+    });
+    expect(
+      describeHostSessionLink({ ...hostLocal, sessionConnection: 'api' }, agents, [link('agent-alpha', 'off')]),
+    ).toEqual({ text: 'Conversations: HTTP API', detail: null, tone: 'dim' });
   });
 
   it('sends empty optional fields as null', () => {
@@ -150,6 +197,7 @@ describe('host form', () => {
       hermesHome: null,
       gatewayRestartCommand: null,
       gatewayRestartTimeoutSecs: null,
+      sessionConnection: 'auto',
     });
   });
 

@@ -23,9 +23,11 @@ Select a host at the top to narrow the workspace. **All** restores the cross-hos
 - **Reachable, with a problem**: read the status details. Hover over the host for reported issues. A degraded host may still handle chats. Use **Retry** on an offline notice or `Ctrl+R` to refresh hosts and sessions. Neither resends a prompt.
 - **Only some tools work**: check the profile and whether the [optional bridge](plugins/iris-gateway-bridge/README.md) is available on that gateway. A local folder picker cannot make a folder on your own computer available to a remote agent.
 
-For a gateway on the same machine, editing its loopback address reveals **Hermes home**, **Gateway restart command** and **Restart timeout (seconds)**. Leave these blank unless you manage the gateway. Use the data folder for the correct Hermes installation. A custom command runs on the machine hosting Iris. The usual wait is five minutes; the allowed setting is 30 to 3,600 seconds.
+For a gateway on the same machine, editing its loopback address reveals **Hermes home**, **Gateway restart command**, **Restart timeout (seconds)** and **Conversations run over**. Leave these as they are unless you manage the gateway. Use the data folder for the correct Hermes installation. A custom command runs on the machine hosting Iris. The usual wait is five minutes; the allowed setting is 30 to 3,600 seconds.
 
 To change an agent's host, profile, default project, name or color, use **Agents & projects → Edit → Save agent**. Pick a palette color or a custom one. Each host/profile pair can appear only once. Type the remote profile name if there are no suggestions. Removing an agent from Iris leaves its conversations on Hermes. Removing a host clears its unshared stored token and requires moving or removing its agents. Moving the entry does not transfer any transcripts. Do not remove a host merely to fix its token.
+
+**How conversations reach a gateway on this computer.** Iris talks to such a gateway over its *session connection*, the same one Hermes's own apps use. The difference you notice: when an agent hands work to a background sub-agent or starts a background process and ends its reply, the gateway carries on by itself once that work is done, and the new reply appears in the chat without you sending anything. The host's card in **Settings → Hosts & gateways** says which way is in use (**Conversations: session connection**, or **HTTP API** with the reason when the connection is not available). **Conversations run over → The HTTP API only** switches it off for that host; then, as on every gateway on another computer, a finished background task waits for your next message. Sessions keep the way they were created with, so the choice applies to sessions you start afterwards. Iris opens these connections by itself shortly after it starts, a few seconds per agent, beginning with the agent of the session you have open; a message sent in that moment simply waits for it.
 
 Desktop Iris keeps saved gateway keys in the system credential store. **Web Iris is different:** its server can store them in a file, even if the shared Settings screen mentions the system credential store. Use only a trusted private server. Never paste tokens into chat.
 
@@ -119,7 +121,7 @@ The symbol in front of a session's name says what it is doing. Its colour belong
 
 | Symbol | Meaning |
 |---|---|
-| Amber diamond, blinking | **Waiting for approval.** The only symbol that blinks. |
+| Amber diamond, blinking | **Waiting for approval**, or **Waiting for your answer** when the agent asked you a question. The only symbol that blinks. |
 | Red X | **Failed** or **Connection lost**. The tooltip says which. |
 | Dim blue dashed ring, slowly turning | **Queued.** |
 | Blue brain, pulsing | **Thinking.** |
@@ -192,7 +194,8 @@ Until its first message is sent, a new session exists only in Iris.
 ### Sessions started in other apps
 
 - **Work started elsewhere shows up by itself.** When another app or another agent's message starts a reply in a session, the session shows **Thinking** within a few seconds, and the list is read again when it ends, so the session turns unread. This covers replies that go through the gateway's API (another Iris window, an app, one agent messaging another), not scheduled jobs or chats in Hermes's own terminal and desktop apps. It needs the `iris-gateway-bridge` plugin on that gateway; without it, other activity appears when you press `Ctrl+R` or choose **Refresh all hosts**. Iris does not check while its window is minimized or hidden.
-- **Sessions from other surfaces.** A session started outside the gateway's API (for example in a terminal or a messaging app) cannot take new messages from Iris directly. Its message box says where it came from, and the send button reads **Fork & Send**: sending copies the session with its full history into a new session and continues there. The original stays as it was.
+- **Hermes's own chats on this computer** (started in its terminal or desktop app) can be continued from Iris as they are, when Iris reaches that gateway over its session connection (see [Manage connections](#manage-connections)). A reply the gateway starts by itself in the session you have open appears live.
+- **Sessions from other surfaces.** A session started in a messaging app, or one of Hermes's own chats on a gateway Iris reaches only over the HTTP API, cannot take new messages from Iris directly. Its message box says where it came from, and the send button reads **Fork & Send**: sending copies the session with its full history into a new session and continues there. The original stays as it was.
 
 ### Adding a project
 
@@ -252,7 +255,7 @@ Type in the message box at the bottom of the chat and press `Enter` (or click **
 
 - **While it is on its way** your message appears at once with the status **Sending**. If the gateway refuses it, your text and attachments come back into the box with the reason above it.
 - **A brand-new session** is created on the gateway with its first message. Until then you can still change its agent and folder beside the message box.
-- **Sessions started somewhere else** (for example in a messaging app) cannot be written to directly. Iris shows a note above the box, the button reads **Fork & Send**, and sending makes a copy of the session with its full history and continues there.
+- **Sessions started somewhere else** (for example in a messaging app) cannot be written to directly, except Hermes's own chats on a gateway on this computer. Iris shows a note above the box, the button reads **Fork & Send**, and sending makes a copy of the session with its full history and continues there.
 - **The message box** grows as you drag its lower-right corner, down to one line. When text wraps, you paste, or you start a new line, the box keeps its height and scrolls just enough to show the line you are editing.
 - **Drafts stay with their session.** Switch to another session and back, and what you typed and attached is still there.
 - **The header** above the chat shows the session's name (in italics while it is being named), a star if pinned, a **Streaming** or **Needs Approval** badge while the agent works, the agent, the host, the project folder (marked *inferred* when Iris guessed it), the git branch, a **Fork** button, the number of messages and how long ago the session changed.
@@ -369,6 +372,14 @@ When an agent needs your consent for a tool, an amber **Approval required** card
 - **Approvals from other places** (another app, a scheduled job, another agent) appear the same way when the gateway has the Iris bridge plugin. Iris looks for them when it starts, when you refresh (`Ctrl+R`) and when a turn started elsewhere ends.
 - **Desktop notifications:** when a turn Iris is following starts waiting while you are in another session or another window, Iris shows a notification (**Approval needed · agent name**). Click it to go to that session. The first time, your system may ask whether Iris may show notifications.
 
+### Questions from the agent
+
+On a gateway on this computer an agent can stop in the middle of a turn to ask you something. An amber card, **The agent has a question**, appears above the message box with the question.
+
+- **Answer** by clicking one of the offered answers, or type your own in the box and press `Enter` (or click **Answer**). When several answers can be picked, click each one and then **Answer**.
+- **Skip** lets the agent go on without an answer. It also goes on by itself after the wait shown on the card.
+- While a question waits, the session's row shows the blinking amber diamond (**Waiting for your answer**), the top bar counts it (**1 Question Waiting**; click it or press `Ctrl+Shift+A` to go there), and a session you are not looking at raises a notification (**Question · agent name**).
+
 ### Steering and stopping a turn
 
 - **Steer:** while the agent works, type a correction and press `Enter` or click **Steer**. It appears in the conversation as your own bubble, labelled **You · steer**, where you sent it. Steering sends text only; attachments wait for your next message.
@@ -383,6 +394,10 @@ Turns run on the gateway, not in Iris. You can switch sessions while an agent wo
 ### Turns started elsewhere
 
 When another app or another agent's message starts a turn in one of your sessions, the sidebar shows that session as working, and the list refreshes when the turn ends. This needs the Iris bridge plugin on the gateway.
+
+**Replies the gateway starts by itself.** On a gateway on this computer, when a background sub-agent or background process of a session finishes, the gateway starts the agent's next reply without a message from you. In the chat it opens with a gray line saying what finished (for example **Subagent Task Completed: …**; click it to read what the agent was told) instead of a message bubble, streams like any reply, and can be stopped, steered and approved the same way. If you are in another session, its row shows it working and it turns unread when done. This also happens while Iris is closed: the reply is in the session when you come back. On a gateway on another computer the result waits for your next message.
+
+**A turn that was already running** when you opened its session (or when Iris started) shows a status line, its approval or question and **Stop**; the conversation above it fills in as its steps finish.
 
 ### Context, cache and speed
 
@@ -413,11 +428,15 @@ Hermes on each host owns your model providers, logins, API keys and fallback mod
 
 ### Choosing a model for a session
 
-The model button sits in the row under the message box, next to the **+** (Attach), agent and folder buttons. It shows the model's logo and name. Click it, or type `/model` in the message box, to open the model picker above the message box.
+The model button sits in the row under the message box, next to the **+** (Attach), agent and folder buttons. It shows the model's logo and name, followed by the reasoning effort in use (for example **Fable 5.2 · High**). Click it, or type `/model` in the message box, to open the model picker above the message box.
 
 - **Pick a model:** click it. The picker closes and your next message uses that model.
-- **Reasoning effort:** the **Reasoning** row offers **Off**, **Low**, **Med** and **High**. Click a level first, then click a model; to change only the level, click the level and then the model you are already on. **Med** is used until you choose another level. The level is remembered for that session. **Fork from here** copies it. After a whole-chat fork, the picker can show **Med** even though the copied model still uses the original level.
-- **A new session:** until you send the first message, the first row is **Agent default**, the model the agent is set to start on. The button then shows that model's name (it reads **Model** until the name is known). A new session that has a model set starts on **Med**; one left on **Agent default** gets a level when you first pick a model for it.
+- **Reasoning effort:** the **Effort** row at the bottom of the picker shows the levels of the model you are on, from **Off** through **Low**, **Med**, **High** and **XHigh** to **Max**. Each model has its own set: one may stop at **High**, another may add **XHigh** and **Max**, some cannot be turned **Off**, and a model that only switches reasoning shows **Off** and **On**. Click a level and it applies at once; the picker closes and the button shows the new level.
+- **Model and effort in one click:** point at any model (or move to it with the arrow keys) and its own levels appear on its row. Click one to switch to that model at that level. Clicking the model's name instead keeps the level you are on; if the new model does not have that level, the nearest lower one is used, and the outlined level on the row shows which.
+- **The level is remembered** for that session, with the model: across refreshes, restarts of Iris and forks. A session Iris never set a level for shows none; it runs on whatever the agent is configured to use.
+- **Your usual level carries over.** The level you last clicked is the one new sessions start on, so you set it once instead of in every new chat. A model you pick for a session that has no level yet gets it too. Only a level you clicked counts; one that was lowered to fit a model does not change it.
+- **When Iris does not know a model's levels,** it offers the whole range. A level the model does not have runs at the nearest lower one.
+- **A new session:** until you send the first message, the first row is **Agent default**, the model the agent is set to start on. The button then shows that model's name (it reads **Model** until the name is known). A new session that has a model set starts on the level you last chose (**Med** until you have chosen one), or the nearest level that model has, and the button shows it before you send anything; one left on **Agent default** has no level until you pick one, which also sets the session to that model.
 - **The choice sticks.** Iris remembers the model you picked and sends it with every message of that session, so it holds across refreshes, gateway restarts, account switches, restarts of Iris and forks. The sidebar, the button and the status bar show the model your next message will use. A session you never picked a model for uses the agent's default. The choice belongs to this Iris installation, not every computer that connects to the gateway.
 - **If the provider of your chosen model is no longer signed in,** the message fails with the gateway's error instead of quietly going to another model.
 - **While a turn is running,** the button shows the model that is answering it.
@@ -426,12 +445,13 @@ The model button sits in the row under the message box, next to the **+** (Attac
 
 Every place where you choose a model uses this same picker: the model button in the chat, the default and fallback models in **Settings → Agents**, and the naming model in **Settings → New session defaults**.
 
-- **Providers:** every provider the gateway reports is listed, collapsed, with its logo, name, model count and badges: **connected**, **custom** or **not connected**, **default** for the gateway's default provider, and **active** (or **selected**) for the provider that holds the current model. Providers that are not connected come last and their logo is grey. Click a provider to show its models.
-- **Search:** type in **Search models or providers…**. Every word must match the readable name (`fable 5.2`), the model's id (`claude-fable-5-2`), the lab (`anthropic`) or the provider. Matching providers open by themselves; clear the search to collapse them again.
-- **Favorites:** click **☆** next to any model to pin it to **Favorites** at the top of every picker; click **★** to remove it. A favorite your gateway no longer offers stays listed, crossed out and marked **unavailable**, until you unstar it.
-- **Reload:** **↻** reloads the model list of the agent the picker is about (named under the title). If the gateway cannot be reached, the picker shows the reason and **Try again**; favorites and the first row stay usable.
-- **Keyboard:** the search box has the focus when the picker opens. `↓` and `↑` move through the rows, `Tab` also reaches the stars, `Enter` picks, and `Esc` closes only the picker (a Settings page underneath stays open). After a pick or `Esc` the cursor goes back to the message box, or to the button you opened the picker from.
-- **The picker closes** after a pick, on `Esc`, on **×**, or when you click outside it.
+- **Favorites** come first: click **☆** on any model's row to keep it at the top of every picker; click **★** to remove it. The star shows when you point at a row. A favorite your gateway no longer offers stays listed, crossed out and marked **unavailable**, until you unstar it.
+- **All models:** the providers your gateway is signed in to, each with its logo, name and model count; **default** marks the gateway's default provider and **custom** a custom endpoint. Click a provider to show its models. The provider of the model you are on is open when the picker opens, unless that model is one of your favorites. Providers the gateway is not signed in to are folded under **Not connected** at the end.
+- **The current model** has a check mark.
+- **Search:** just type. Every word must match the readable name (`fable 5.2`), the model's id (`claude-fable-5-2`), the lab (`anthropic`) or the provider. The matches are one list, favorites first, each with the provider that offers it. `Enter` picks the first match.
+- **Reload:** **↻** in the search box reloads the model list of the agent the picker is about (in Settings it is named under the search box). If the gateway cannot be reached, the picker shows the reason and **Try again**; favorites and the first row stay usable.
+- **Keyboard:** the search box has the focus when the picker opens. `↓` and `↑` move through the rows and down to the **Effort** row, `→` and `←` move along the effort levels of the row you are on, `Tab` also reaches the stars, `Enter` picks, and `Esc` closes only the picker (a Settings page underneath stays open). After a pick or `Esc` the cursor goes back to the message box, or to the button you opened the picker from.
+- **The picker closes** after a pick, on `Esc`, or when you click outside it.
 
 ### How models are named
 

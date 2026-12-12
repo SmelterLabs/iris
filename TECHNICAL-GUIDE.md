@@ -44,7 +44,7 @@ On Windows the binary has an `.exe` suffix. Open `http://127.0.0.1:8765/` and ch
 
 1. [Desktop main](src-tauri/src/main.rs) enters [iris_lib](src-tauri/src/lib.rs). The default single-instance handler focuses the existing window and forwards supported deep links. Windows protocol registration is best effort. The desktop builder registers commands, dialogs, shared state, pending links, attachment state, terminals and browser state. The web binary initializes headless state and [Axum routes](src-tauri/src/web_server.rs) instead.
 2. [Frontend entry](src/main.ts) mounts [App.svelte](src/App.svelte). The root wires run, reconnection, sandbox, link, configuration and drop listeners, loads the bootstrap snapshot, resolves startup filters and preferences, restores local state and refreshes gateway data. It coordinates view state; components under [src/lib/components](src/lib/components) render it. [Types](src/lib/types.ts) mirror the wire contract, not the entire Hermes database.
-3. A UI action calls [IPC](src/lib/ipc.ts) or a domain adapter through [transport](src/lib/transport.ts). Desktop invokes a Tauri command; web uses the explicit HTTP dispatcher. Rust resolves agent → host → optional `/p/<profile>` and adds credentials before calling the [gateway client](src-tauri/src/gateway.rs). Never conflate identical session IDs on different agents. A combined response can contain useful rows **and** per-host errors.
+3. A UI action calls [IPC](src/lib/ipc.ts) or a domain adapter through [transport](src/lib/transport.ts). Desktop invokes a Tauri command; web uses the explicit HTTP dispatcher. Rust resolves agent → host → optional `/p/<profile>` and adds credentials before calling the [gateway client](src-tauri/src/gateway.rs). Turns of an agent whose gateway runs on this computer go over that gateway's [session connection](docs/transport.md#session-connection-gateways-on-this-computer) instead ([session_link.rs](src-tauri/src/session_link.rs)), where the gateway itself starts the next turn when background work finishes. Never conflate identical session IDs on different agents. A combined response can contain useful rows **and** per-host errors.
 4. A streamed run is separate from a saved conversation. Merge incremental events with stored history; do not resend the prompt because an event stream broke. A browser also has a shared connection to Iris distinct from the upstream gateway stream. Reconcile after reconnect, including when another client started the work. The [optional plugin](plugins/iris-gateway-bridge/README.md) augments Hermes rather than replacing its normal routes.
 
 ## Configuration and storage
@@ -59,7 +59,7 @@ Minimal isolated configuration with no gateway traffic:
 
 | Field | Contract and ownership |
 | --- | --- |
-| `hosts` | `id`, `name`, `baseUrl`, `secretRef`; optional `hermesHome`, `gatewayRestartCommand`, `gatewayRestartTimeoutSecs` for local operation. Supply a gateway root, not a profile route. |
+| `hosts` | `id`, `name`, `baseUrl`, `secretRef`; optional `hermesHome`, `gatewayRestartCommand`, `gatewayRestartTimeoutSecs` for local operation, and `sessionConnection` (`api` to keep a local gateway's conversations on the HTTP API; absent means automatic). Supply a gateway root, not a profile route. |
 | `agents` | `id`, `hostId`, `name`, `color`, optional `profile` and `defaultProject` (folder path). Blank profile means root. A host/profile pair must be unique. |
 | `projects` | `id`, `name`, `path`, optional `defaultAgentId`. A project is a named path, not a repo clone, host grant or guarantee of remote access. |
 | `sandboxes` | Configured viewer URLs, names, display modes, optional descriptions and tool triggers. Do not put credentials in URLs. |
@@ -125,6 +125,7 @@ Vitest uses [the shared setup](src/testSetup.ts) and browser resolution under te
 | [Activity](dev-checks/activity-stream.html) | Running and stored turns, following, long tool output, keyboard access and errors. |
 | [Session status](dev-checks/session-status.html) | Row states, density, labels and contrast. |
 | [Settings](dev-checks/settings-sections.html) | Defaults and shortcuts; try `?missing=1` and `?agents=1` for stale choices. |
+| [Model picker](dev-checks/model-picker.html) | Search, favorites, provider groups, each model's effort levels, keyboard; `?default=1`, `?favorites=0` and `?list=error` for the other states. |
 | [Model logos](dev-checks/model-logos.html) | Provider versus model identity, fallback marks and [asset rules](src/assets/lab-icons/README.md). |
 | [Glass](dev-checks/glass-surfaces.html) | Dialogs, menus, light backdrops and opaque accessibility overrides. |
 | [Status](dev-checks/status-bar.html) | Missing metrics, countdowns, update state and narrow widths. |

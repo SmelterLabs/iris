@@ -1,83 +1,206 @@
 /**
- * Reasoning effort: the levels the model picker offers, the level used when none was chosen,
- * and the levels remembered per session. Plain TypeScript, no Svelte or DOM dependency.
+ * Reasoning effort: the levels that exist, the levels each model offers and the level in
+ * effect for a model. Plain TypeScript, no Svelte or DOM dependency.
  *
- * There is no "leave it to the gateway" choice. Wherever the control applies a level is always
- * in effect, and a stored value without one (written before that rule, or damaged) reads as
- * the default level.
+ * A level always belongs to a model. Which levels a model offers is answered in one place,
+ * `effortLevelsFor`: the gateway's own answer first, then what is known about the model's
+ * family, then the full range. A level chosen on one model is fitted to the model it is used
+ * with next (`effortInEffect`), so what is shown is what is sent.
  */
 
-export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high';
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-/** The levels in the order the picker shows them. `value` is what the gateway receives. */
-export const REASONING_EFFORT_LEVELS: ReadonlyArray<{ value: ReasoningEffort; label: string }> = [
-  { value: 'none', label: 'Off' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Med' },
-  { value: 'high', label: 'High' },
+/** Every level, weakest first. `none` turns reasoning off. The value is what the gateway receives. */
+export const EFFORT_LADDER: readonly ReasoningEffort[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
 ];
 
-/** The level in effect while nothing else was chosen. */
+/** `label` for tight controls, `name` for tooltips and assistive technology. */
+const EFFORT_TEXT: Record<ReasoningEffort, { label: string; name: string }> = {
+  none: { label: 'Off', name: 'Off' },
+  minimal: { label: 'Min', name: 'Minimal' },
+  low: { label: 'Low', name: 'Low' },
+  medium: { label: 'Med', name: 'Medium' },
+  high: { label: 'High', name: 'High' },
+  xhigh: { label: 'XHigh', name: 'Extra high' },
+  max: { label: 'Max', name: 'Max' },
+};
+
+/** The level asked for while nothing else was chosen, fitted to the model like any other. */
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'medium';
 
 /** The level a stored or reported value names, or nothing when it names none. */
 export function parseReasoningEffort(value: unknown): ReasoningEffort | undefined {
   if (typeof value !== 'string') return undefined;
   const wanted = value.trim().toLowerCase();
-  return REASONING_EFFORT_LEVELS.find((lvl) => lvl.value === wanted)?.value;
+  return EFFORT_LADDER.find((level) => level === wanted);
 }
 
-/** The level to show and send: the one named, else the default. */
+/** The level a value names, else the default level. */
 export function resolveReasoningEffort(value: unknown): ReasoningEffort {
   return parseReasoningEffort(value) ?? DEFAULT_REASONING_EFFORT;
 }
 
-/** Levels chosen for sessions on a gateway, keyed by session key (`<agentId>:<sessionId>`). */
-export type SessionEfforts = Record<string, ReasoningEffort>;
+/* ------------------------------------------------------------------ levels of a model */
 
-/** Beyond this many remembered sessions the ones chosen longest ago are dropped. */
-export const SESSION_EFFORT_LIMIT = 500;
+/** Where the levels of a model come from. `generic` means nothing is known about the model. */
+export type EffortSource = 'gateway' | 'family' | 'generic';
+
+export interface ModelEfforts {
+  /** Weakest first. Empty when the model has no reasoning control at all. */
+  levels: ReasoningEffort[];
+  source: EffortSource;
+}
+
+/** What a gateway may say about one model in `capabilities` of `GET /api/model/options`. */
+interface ModelCapabilities {
+  reasoning?: unknown;
+  reasoning_efforts?: unknown;
+  can_disable_reasoning?: unknown;
+}
+
+/** The range offered while nothing is known: a level a model lacks is mapped down by the gateway. */
+const GENERIC_LEVELS: readonly ReasoningEffort[] = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
- * Remember the level chosen for a session. Only levels other than the default are kept, since
- * a session without an entry reads as the default anyway. Returns the same object when nothing
- * changed.
+ * Levels by model family, first match wins. `test` sees the bare id: lower case, without a
+ * vendor path, a region or vendor dot prefix, a bracket suffix or a `:tag`, and with version
+ * dots written as hyphens (`claude-opus-4-6`, `gpt-6-2-sol`, `grok-4-6`).
+ *
+ * The table follows what Hermes sends on the wire, and a rule that takes levels away names the
+ * generations it was checked against. A newer member of a family therefore falls through to
+ * the family's widest set, or to the full range, and is never capped by this table: the
+ * gateway runs a level a model lacks at the nearest lower one.
  */
-export function rememberSessionEffort(
-  efforts: SessionEfforts,
-  key: string,
-  effort: unknown,
-): SessionEfforts {
-  const level = resolveReasoningEffort(effort);
-  if (level === DEFAULT_REASONING_EFFORT) return forgetSessionEffort(efforts, key);
-  const keys = Object.keys(efforts);
-  if (efforts[key] === level && keys[keys.length - 1] === key) return efforts;
-  // Re-inserted last, so the entry counts as the most recent choice.
-  const next: SessionEfforts = {};
-  for (const k of keys) if (k !== key) next[k] = efforts[k];
-  next[key] = level;
-  const overflow = Object.keys(next).length - SESSION_EFFORT_LIMIT;
-  if (overflow > 0) for (const k of Object.keys(next).slice(0, overflow)) delete next[k];
-  return next;
+const FAMILY_LEVELS: ReadonlyArray<{ test: RegExp; levels: readonly ReasoningEffort[] }> = [
+  // Claude before adaptive thinking: a thinking budget per level, and no thinking when off.
+  {
+    test: /^claude-(3|(opus|sonnet)-4-[015](-|$)|(opus|sonnet)-4(-20\d\d|$)|haiku-4-5)/,
+    levels: ['none', 'low', 'medium', 'high', 'xhigh'],
+  },
+  // The first adaptive generation has no extra-high level.
+  { test: /^claude-(opus|sonnet)-4-6/, levels: ['none', 'low', 'medium', 'high', 'max'] },
+  // Families whose thinking cannot be turned off.
+  {
+    test: /^claude-(fable|mythos|(opus|sonnet)-5-5)/,
+    levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  { test: /^claude-/, levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
+
+  // GPT generations whose thinking cannot be turned off.
+  { test: /^gpt-(6-astra|6-2-|6-1-sol)/, levels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  {
+    test: /^gpt-(5-6|6-sol|6-luna|daybreak)/,
+    levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  // Generations that stop at extra high.
+  {
+    test: /^(gpt-[1-4]|gpt-5(-[0-5](-|$)|$|-(?!\d))|gpt-6-3-astra|gpt-6-1-terra|codex|chatgpt|o\d)/,
+    levels: ['none', 'low', 'medium', 'high', 'xhigh'],
+  },
+  { test: /^gpt-/, levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
+
+  // Gemini 4 always thinks; its first two models stop at high.
+  { test: /^gemini-4-(argon|carbon)/, levels: ['low', 'medium', 'high'] },
+  { test: /^gemini-4-/, levels: ['low', 'medium', 'high', 'xhigh'] },
+  // Gemini 2.5 takes a thinking budget Iris does not choose: thinking is on or off.
+  { test: /^gemini-2-5-/, levels: ['none', 'medium'] },
+  { test: /^gemini-3.*pro/, levels: ['low', 'high'] },
+  { test: /^gemini-3/, levels: ['low', 'medium', 'high'] },
+
+  { test: /^grok-4-6(-|$)/, levels: ['low', 'medium', 'high', 'xhigh'] },
+  {
+    test: /^grok-([1-3]|4(-(3|5|7|20)(-|$)|$|-(?!\d))|composer)/,
+    levels: ['low', 'medium', 'high'],
+  },
+
+  { test: /^deepseek-/, levels: ['none', 'low', 'medium', 'high', 'max'] },
+
+  { test: /^glm-5-3/, levels: ['low', 'medium', 'high', 'max'] },
+  { test: /^glm-5-2/, levels: ['none', 'high', 'max'] },
+  // GLM before 5.2 only switches thinking on or off.
+  { test: /^glm-(4|5(-[01])?(v|$|-(?!\d)))/, levels: ['none', 'medium'] },
+
+  { test: /(^|[^a-z0-9])k3([^a-z0-9]|$)/, levels: ['none', 'low', 'high', 'max'] },
+  { test: /^kimi-k2/, levels: ['none', 'low', 'medium', 'high'] },
+
+  { test: /^muse-/, levels: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
+];
+
+/** The id a family rule is tested against. */
+function bareModelId(model: string): string {
+  const id = model.trim().toLowerCase();
+  return id
+    .slice(id.lastIndexOf('/') + 1)
+    .replace(/\[[^\]]*\]$/, '')
+    .replace(/:.*$/, '')
+    .replace(/^([a-z0-9-]+\.)+(?=[a-z])/, '')
+    .replace(/(\d)\.(?=\d)/g, '$1-');
 }
 
-/** Drop the level remembered for a session. Returns the same object when there was none. */
-export function forgetSessionEffort(efforts: SessionEfforts, key: string): SessionEfforts {
-  if (!(key in efforts)) return efforts;
-  const next = { ...efforts };
-  delete next[key];
-  return next;
+function inLadderOrder(levels: Iterable<ReasoningEffort>): ReasoningEffort[] {
+  const wanted = new Set(levels);
+  return EFFORT_LADDER.filter((level) => wanted.has(level));
 }
 
-/** Read stored session levels defensively: entries that name no level are dropped. */
-export function parseSessionEfforts(raw: unknown): SessionEfforts {
-  const efforts: SessionEfforts = {};
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return efforts;
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    const level = parseReasoningEffort(value);
-    if (key && level && level !== DEFAULT_REASONING_EFFORT) efforts[key] = level;
+/**
+ * The levels a model offers.
+ *
+ * `capabilities` is the gateway's entry for this model, when it has one. It decides first:
+ * `reasoning: false` means there is no control, and a `reasoning_efforts` list is used as
+ * given. Otherwise the model's family decides, then the full range. `can_disable_reasoning`
+ * adds or removes Off for a family or generic answer, never for the gateway's own list.
+ */
+export function effortLevelsFor(model: string, capabilities?: unknown): ModelEfforts {
+  const caps: ModelCapabilities =
+    capabilities && typeof capabilities === 'object' ? (capabilities as ModelCapabilities) : {};
+  if (caps.reasoning === false) return { levels: [], source: 'gateway' };
+
+  if (Array.isArray(caps.reasoning_efforts)) {
+    const declared = caps.reasoning_efforts.flatMap((value) => parseReasoningEffort(value) ?? []);
+    if (declared.length > 0) return { levels: inLadderOrder(declared), source: 'gateway' };
   }
-  const keys = Object.keys(efforts);
-  for (const k of keys.slice(0, Math.max(0, keys.length - SESSION_EFFORT_LIMIT))) delete efforts[k];
-  return efforts;
+
+  const bare = bareModelId(model);
+  const family = FAMILY_LEVELS.find((rule) => rule.test.test(bare));
+  const levels = new Set(family?.levels ?? GENERIC_LEVELS);
+  if (caps.can_disable_reasoning === false) levels.delete('none');
+  if (caps.can_disable_reasoning === true) levels.add('none');
+  return { levels: inLadderOrder(levels), source: family ? 'family' : 'generic' };
+}
+
+/**
+ * The level a model runs at when `wanted` is asked for: that level when the model offers it,
+ * else the nearest weaker one, else the weakest it has. Off is only ever the answer when Off
+ * was asked for and exists. Null when the model has no levels.
+ */
+export function effortInEffect(
+  levels: readonly ReasoningEffort[],
+  wanted: unknown,
+): ReasoningEffort | null {
+  const level = resolveReasoningEffort(wanted);
+  if (levels.includes(level)) return level;
+  const enabled = levels.filter((lvl) => lvl !== 'none');
+  if (enabled.length === 0) return levels[0] ?? null;
+  const rank = EFFORT_LADDER.indexOf(level);
+  const weaker = enabled.filter((lvl) => EFFORT_LADDER.indexOf(lvl) < rank);
+  return weaker[weaker.length - 1] ?? enabled[0];
+}
+
+/**
+ * How a level reads among the levels of its model. A model that only switches reasoning on
+ * or off has one level besides Off, which reads "On" whatever it is sent as.
+ */
+export function effortText(
+  level: ReasoningEffort,
+  levels: readonly ReasoningEffort[] = EFFORT_LADDER,
+): { label: string; name: string } {
+  const onOff = level !== 'none' && levels.filter((lvl) => lvl !== 'none').length === 1;
+  return onOff ? { label: 'On', name: 'On' } : EFFORT_TEXT[level];
 }
