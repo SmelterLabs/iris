@@ -9,6 +9,7 @@
     type BrowserSupport,
   } from '../browserPaneIpc';
   import { confirmDialog } from '../confirmDialog.svelte';
+  import BrowserImportEntry from './BrowserImportEntry.svelte';
   import SettingRow from './SettingRow.svelte';
 
   /**
@@ -89,6 +90,7 @@
     MOUNT POINT (import sign-ins). The sign-in import slice adds one element here: its
     "Import sign-ins" entry, a `SettingRow` with a button that opens its own dialog.
   -->
+  <BrowserImportEntry />
 
   <SettingRow
     label="Clear browsing data"
