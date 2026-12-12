@@ -133,6 +133,8 @@
     activeRun: ActiveRunState | null;
     externalApproval?: RunApprovalRequest | null;
     historyVersion: number;
+    loadingHistory?: boolean;
+    onReloadTranscript?: (session: SessionSummary) => void;
     /** Turns of this session that ran on another model than they started on. */
     modelNotices?: readonly ModelNotice[];
     /** A run's live turn was replaced by its stored turn; the notice moves with it. */
@@ -207,6 +209,8 @@
     activeRun,
     externalApproval = null,
     historyVersion,
+    loadingHistory = $bindable(false),
+    onReloadTranscript,
     modelNotices = [],
     onNoticeAnchored,
     activityDetail = 'compact',
@@ -248,7 +252,6 @@
   }: Props = $props();
 
   let messages = $state<PersistedMessage[]>([]);
-  let loadingHistory = $state(false);
   let historyError = $state<string | null>(null);
 
   let modelPickerOpen = $state(false);
@@ -262,7 +265,6 @@
     attachments: ChatAttachment[];
     startedAtMs: number;
   } | null>(null);
-  let manualRefreshTick = $state(0);
   let steering = $state(false);
   let stopping = $state(false);
   let approving = $state(false);
@@ -889,10 +891,14 @@
     const aid = historyAgentId;
     const sid = historySessionId;
     const _ver = historyVersion;
-    const _manual = manualRefreshTick;
+    const loadKey = `${aid}:${sid}`;
+    // Keep the last good transcript during a reload, never across sessions.
+    if (loadedSessionKey !== loadKey || historyLocalOnly) {
+      messages = [];
+      loadedSessionKey = null;
+    }
     // A new session that has not been created on the gateway yet has no history to load.
     if (historyLocalOnly) {
-      messages = [];
       loadingHistory = false;
       historyError = null;
       return;
@@ -900,7 +906,6 @@
     let cancelled = false;
     loadingHistory = true;
     historyError = null;
-    const loadKey = `${aid}:${sid}`;
 
     getSessionMessages(aid, sid, 200)
       .then((res) => {
@@ -908,12 +913,14 @@
         const raw = res as { data?: PersistedMessage[]; messages?: PersistedMessage[] };
         messages = raw?.data ?? raw?.messages ?? [];
         // Opening a session starts at its end. Reloading the session in view (after a
-        // turn, or with Refresh) keeps the reading position.
+        // turn, or from the session menu) keeps the reading position.
         const firstLoad = loadedSessionKey !== loadKey;
         loadedSessionKey = loadKey;
         if (firstLoad) pinnedToBottom = true;
         onHistoryLoaded?.();
-        tick().then(() => scrollToBottom(firstLoad));
+        tick().then(() => {
+          if (!cancelled) scrollToBottom(firstLoad);
+        });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -1470,17 +1477,6 @@
         <button
           type="button"
           class="iris-control px-2.5 py-1 text-scaled-[11px]"
-          disabled={loadingHistory}
-          onclick={() => {
-            manualRefreshTick += 1;
-          }}
-          title="Reload session transcript"
-        >
-          {loadingHistory ? 'Refreshing…' : 'Refresh'}
-        </button>
-        <button
-          type="button"
-          class="iris-control px-2.5 py-1 text-scaled-[11px]"
           onclick={() => void onForkSession()}
           title="Fork session (/fork)"
         >
@@ -1493,6 +1489,17 @@
       </div>
     </div>
   </div>
+
+  {#if historyError !== null}
+    <div class="iris-tint-err mx-4 mt-2 flex items-center justify-between gap-2 rounded-xl p-3 text-xs" role="alert">
+      <span class="min-w-0 break-words">Failed to load messages: {historyError}</span>
+      {#if onReloadTranscript}
+        <button type="button" class="iris-control shrink-0 px-2.5 py-1" onclick={() => onReloadTranscript(session)}>
+          Retry
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <!-- Transcript Scroll Container -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -1511,11 +1518,7 @@
           <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>
         {/each}
       </div>
-    {:else if historyError}
-      <div class="iris-tint-err iris-chat-column rounded-xl p-3 text-xs">
-        Failed to load messages: {historyError}
-      </div>
-    {:else if turns.length === 0}
+    {:else if turns.length === 0 && historyError === null}
       <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
         <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
         <p class="mt-1.5 leading-relaxed iris-dim">
