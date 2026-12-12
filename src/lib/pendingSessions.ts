@@ -44,7 +44,8 @@ export interface PendingSession {
   pinned: boolean;
   /**
    * Reasoning effort picked with the model, applied once the session exists. Absent until
-   * a level is picked; a session with a model then starts on the default level.
+   * a level is picked; a session with a model then starts on the usual level (`startingEffort`
+   * in `sessionSetup.ts`).
    */
   reasoningEffort?: string;
   /**
@@ -285,6 +286,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
       });
     }
   }
+  const usualReasoningEffort = parseReasoningEffort(obj.usualReasoningEffort);
   return {
     version: 1,
     pendingSessions,
@@ -293,6 +295,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
       ? obj.leftoverCleanupAgents.filter((a): a is string => typeof a === 'string' && a !== '')
       : [],
     titleRecords: parseTitleRecords(obj.titleRecords),
+    ...(usualReasoningEffort ? { usualReasoningEffort } : {}),
   };
 }
 

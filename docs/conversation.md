@@ -49,7 +49,7 @@ Session state is keyed by `<agentId>:<sessionId>` (`sessionKey` in `App.svelte`)
 
 1. If no model was chosen and the agent's model list is not loaded yet, it is fetched once so the first message goes out on the default model the Agents settings name (`withDefaultModel`, `startModelFor`). A model or effort picked during that wait is kept.
 2. `POST /api/sessions` creates the session (`createSession`).
-3. If a model is chosen, `POST /api/sessions/{id}/model` sets it with `model_options.reasoning_effort`: the level picked, else Medium, fitted to the levels that model offers, and nothing for a model without a reasoning control. An effort the user picked must succeed before the message goes out; the default level never blocks a first message.
+3. If a model is chosen, `POST /api/sessions/{id}/model` sets it with `model_options.reasoning_effort`: the level picked, else the level the user last chose, else Medium, fitted to the levels that model offers, and nothing for a model without a reasoning control. An effort the user picked must succeed before the message goes out; the default level never blocks a first message.
 4. `requestRun`. On any failure the just-created gateway session is removed again (`removeUnusedGatewaySession`), the placeholder stays, and if the user has moved to another session the text and chips are kept as that placeholder's draft.
 5. On success the placeholder is replaced by the real session; anything typed or attached meanwhile moves with it; a pin set on the placeholder is applied with `PATCH`; naming starts; `trackRun` follows the run.
 

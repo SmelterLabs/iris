@@ -245,7 +245,7 @@ All files sit beside `config.json`, so `IRIS_CONFIG_PATH` isolates them for test
 | File | Owner | Holds | Written |
 |---|---|---|---|
 | `session-seen.json` | `session_seen.rs` | unread markers | temp file and rename, 400 ms after the last change |
-| `session-state.json` | `local_state.rs` (opaque JSON), `parseLocalSessionState` (shape) | pending sessions worth keeping, `orphanedSessions`, `leftoverCleanupAgents`, `titleRecords` | temp file and rename, 250 ms debounce |
+| `session-state.json` | `local_state.rs` (opaque JSON), `parseLocalSessionState` (shape) | pending sessions worth keeping, `orphanedSessions`, `leftoverCleanupAgents`, `titleRecords`, `usualReasoningEffort` | temp file and rename, 250 ms debounce |
 | `session-folders.json` | `gateway.rs` | requested folders not yet confirmed by a gateway, per agent and session | temp file and rename on change |
 | `session-models.json` | `session_models.rs` | the model chosen per session (see the model guide) | on change |
 | `config.json` `ui` keys | `config.rs` | `groupBy`, `orderBy`, `orderDirection`, `density`, `projectOrder`, `projectOrderMode`, `smartFolders`, `sidebarWidth`, `sidebarCollapsed`, `collapsedGroups`, `hostFilter`, `startupAgentId`, `newSessionDefaults`, `folderStartDirs` | `save_config` (temp file and rename, unknown keys preserved) |

@@ -53,6 +53,8 @@
     showReasoning?: boolean;
     /** The reasoning effort sent for the current choice; null when none was sent. */
     reasoningEffort?: string | null;
+    /** The level a picked model gets while none was sent: the one the user last chose. */
+    usualEffort?: string | null;
     /** Side of the trigger to open on when both sides have room. */
     prefer?: PopoverSide;
     triggerId?: string;
@@ -95,6 +97,7 @@
     sourceNote = null,
     showReasoning = false,
     reasoningEffort = null,
+    usualEffort = null,
     prefer = 'below',
     triggerId,
     placeholder = 'Choose a model',
@@ -220,6 +223,7 @@
   {sourceNote}
   {showReasoning}
   {reasoningEffort}
+  {usualEffort}
   {defaultOption}
   {disabledModels}
   {unset}
