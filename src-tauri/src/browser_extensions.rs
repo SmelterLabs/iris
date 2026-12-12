@@ -923,13 +923,12 @@ pub struct ExtensionChange {
 /// What [`apply`] did to the pane.
 struct Applied {
     pane: PaneOutcome,
-    not_loaded: Vec<String>,
     error: Option<String>,
 }
 
 impl Applied {
     fn quiet(pane: PaneOutcome) -> Self {
-        Self { pane, not_loaded: Vec::new(), error: None }
+        Self { pane, error: None }
     }
 }
 
@@ -951,11 +950,52 @@ pub fn load_is_pending(engine_running: bool, load_finished: bool) -> bool {
     engine_running && !load_finished
 }
 
-fn load_pending_now(app: &AppHandle) -> bool {
-    load_is_pending(
-        app.get_webview(browser::PANE_LABEL).is_some(),
-        browser::extension_load(app).ok().flatten().is_some(),
-    )
+/// Everything an answer says about the engine, taken from one look at it: the rows, the
+/// extensions it refused, and whether its answer is still out. Taken apart at different
+/// moments these can contradict each other (a row marked as refused under a message that
+/// names no refusal), because the engine may answer in between.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineView {
+    pub extensions: Vec<ExtensionInfo>,
+    /// Names of the extensions that are switched on and that this engine refused.
+    pub refused_now: Vec<String>,
+    pub load_pending: bool,
+}
+
+/// Build the [`EngineView`] from one reading of the engine: whether one runs, and its
+/// finished load result if it has one.
+pub fn engine_view(
+    store: &ExtensionStore,
+    refused: &mut HashSet<String>,
+    engine_running: bool,
+    load: Option<browser::ExtensionLoad>,
+) -> Result<EngineView, String> {
+    let load_pending = load_is_pending(engine_running, load.is_some());
+    let missing: HashSet<String> = record_load(refused, load)
+        .iter()
+        .filter_map(|dir| dir.file_name().map(|name| name.to_string_lossy().to_string()))
+        .collect();
+    let extensions = mark_refused(store.list()?, refused);
+    let refused_now = extensions
+        .iter()
+        .filter(|extension| extension.enabled && missing.contains(&extension.id))
+        .map(|extension| extension.name.clone())
+        .collect();
+    Ok(EngineView { extensions, refused_now, load_pending })
+}
+
+/// The [`EngineView`] of this moment. A command takes it once, as the last thing it does.
+fn view_now(app: &AppHandle, state: &BrowserExtensions) -> Result<EngineView, String> {
+    let engine_running = app.get_webview(browser::PANE_LABEL).is_some();
+    let load = browser::extension_load(app).ok().flatten();
+    let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    engine_view(&state.store, &mut refused, engine_running, load)
+}
+
+/// The refusals a change names in its message: those of the engine it started. A change
+/// that left the engine alone says nothing new about it; the rows still show them.
+fn named_refusals(pane: &PaneOutcome, view: &EngineView) -> Vec<String> {
+    if matches!(pane, PaneOutcome::Reloaded) { view.refused_now.clone() } else { Vec::new() }
 }
 
 
@@ -1006,7 +1046,7 @@ async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
     forget_page_of_unloaded_extension(app, &after);
     let (pane, error) =
         outcome_of_restart(app.get_webview(browser::PANE_LABEL).is_some(), restarted);
-    Applied { pane, not_loaded: observe_engine(app, state), error }
+    Applied { pane, error }
 }
 
 /// What a restart did, from what is there once it has returned. Whether a page existed
@@ -1104,27 +1144,12 @@ pub fn record_load(
     missing
 }
 
-/// Look at what the running engine loaded, remember which extensions it refused, and name
-/// them. Does nothing until the engine has answered for every extension.
-fn observe_engine(app: &AppHandle, state: &BrowserExtensions) -> Vec<String> {
+/// Look at what the running engine loaded and remember which extensions it refused. Does
+/// nothing until the engine has answered for every extension.
+fn observe_engine(app: &AppHandle, state: &BrowserExtensions) {
     let load = browser::extension_load(app).ok().flatten();
     let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    record_load(&mut refused, load)
-        .iter()
-        .map(|dir| match read_manifest(dir) {
-            Ok(manifest) => manifest.name,
-            Err(_) => "An extension".to_string(),
-        })
-        .collect()
-}
-
-/// The list as Settings shows it: what is on disk, with what the engine made of it. The
-/// engine is asked each time, so a refusal that happened when the Browser tab was opened is
-/// on the list the next time Settings reads it, whatever else was or was not opened since.
-fn listed(app: &AppHandle, state: &BrowserExtensions) -> Result<Vec<ExtensionInfo>, String> {
-    observe_engine(app, state);
-    let refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Ok(mark_refused(state.store.list()?, &refused))
+    record_load(&mut refused, load);
 }
 
 fn forget_refusal(state: &BrowserExtensions, id: &str) {
@@ -1144,10 +1169,10 @@ async fn blocking<T: Send + 'static>(
 pub async fn browser_extensions_list(app: AppHandle) -> Result<ExtensionList, String> {
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
-    // Asked before the list is read: a result that arrives in between is then on the list
-    // at the next read, and never missing from both.
-    let load_pending = load_pending_now(&app);
-    Ok(ExtensionList { extensions: listed(&app, &state)?, load_pending })
+    // The engine is asked each time, so a refusal that happened when the Browser tab was
+    // opened is on the list the next time Settings reads it, whatever was opened since.
+    let view = view_now(&app, &state)?;
+    Ok(ExtensionList { extensions: view.extensions, load_pending: view.load_pending })
 }
 
 /// Where an extension is added from.
@@ -1208,16 +1233,15 @@ pub async fn browser_extensions_add(
     // The extension is on the list from here on, so the answer is the list, whatever
     // happens to the pane.
     let applied = apply(&app, &state).await;
-    // Asked before the list is read, as in `browser_extensions_list`.
-    let load_unconfirmed = load_pending_now(&app);
+    let view = view_now(&app, &state)?;
     Ok(Some(ExtensionChange {
-        extensions: listed(&app, &state)?,
+        not_loaded: named_refusals(&applied.pane, &view),
+        extensions: view.extensions,
         pane: applied.pane,
         subject: Some(added),
-        not_loaded: applied.not_loaded,
         folder_left: false,
         pane_error: applied.error,
-        load_unconfirmed,
+        load_unconfirmed: view.load_pending,
     }))
 }
 
@@ -1234,16 +1258,15 @@ pub async fn browser_extensions_set_enabled(
         forget_refusal(&state, &id);
     }
     let applied = apply(&app, &state).await;
-    let load_unconfirmed = load_pending_now(&app);
-    let extensions = listed(&app, &state)?;
+    let view = view_now(&app, &state)?;
     Ok(ExtensionChange {
-        subject: extensions.iter().find(|extension| extension.id == id).cloned(),
-        extensions,
+        subject: view.extensions.iter().find(|extension| extension.id == id).cloned(),
+        not_loaded: named_refusals(&applied.pane, &view),
+        extensions: view.extensions,
         pane: applied.pane,
-        not_loaded: applied.not_loaded,
         folder_left: false,
         pane_error: applied.error,
-        load_unconfirmed,
+        load_unconfirmed: view.load_pending,
     })
 }
 
@@ -1265,15 +1288,17 @@ pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<Ext
         tokio::time::sleep(Duration::from_millis(200)).await;
         deleted = state.store.delete_folder(&id);
     }
-    let load_unconfirmed = load_pending_now(&app);
+    // Taken after the folder is dealt with: the engine may have answered while that ran,
+    // and the message, the rows and the pending note must all say the same.
+    let view = view_now(&app, &state)?;
     Ok(ExtensionChange {
-        extensions: listed(&app, &state)?,
+        not_loaded: named_refusals(&applied.pane, &view),
+        extensions: view.extensions,
         pane: applied.pane,
         subject: Some(removed),
-        not_loaded: applied.not_loaded,
         folder_left: !deleted,
         pane_error: applied.error,
-        load_unconfirmed,
+        load_unconfirmed: view.load_pending,
     })
 }
 
@@ -1682,6 +1707,65 @@ mod tests {
         };
         assert_eq!(record_load(&mut refused, Some(late)), vec![rejected]);
         assert!(refused.contains("aaaa"));
+    }
+
+    #[test]
+    fn a_refusal_that_arrives_late_in_a_change_is_in_its_message_its_rows_and_its_note_alike() {
+        // Two extensions are on; the first is removed while the engine takes long over the
+        // second. The restart has returned without a finished result.
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let removed = store.add_folder(source.path()).unwrap();
+        let slow = store.add_folder(source.path()).unwrap();
+        store.forget(&removed.id).unwrap();
+        let mut refused = HashSet::new();
+
+        // Looked at then, everything says "not known yet": no name, no mark, pending.
+        let early = engine_view(&store, &mut refused, true, None).unwrap();
+        assert!(early.load_pending);
+        assert!(early.refused_now.is_empty());
+        assert!(early.extensions.iter().all(|extension| extension.problem.is_none()));
+        assert!(named_refusals(&PaneOutcome::Reloaded, &early).is_empty());
+
+        // The engine refuses the second one while the removed folder is being deleted. The
+        // answer is built from one look after that: it is not pending, names the refusal
+        // and marks the row. A message without the name over a marked row cannot be built.
+        assert!(store.delete_folder(&removed.id));
+        let load = browser::ExtensionLoad { asked: vec![store.folder(&slow.id)], loaded: Vec::new() };
+        let late = engine_view(&store, &mut refused, true, Some(load.clone())).unwrap();
+        assert!(!late.load_pending);
+        assert_eq!(late.refused_now, vec![slow.name.clone()]);
+        assert_eq!(late.extensions.len(), 1);
+        assert!(late.extensions[0].problem.as_deref().unwrap().contains("did not load this extension"));
+        assert_eq!(named_refusals(&PaneOutcome::Reloaded, &late), vec![slow.name.clone()]);
+
+        // In every view, an extension is named exactly when its row is marked for this load.
+        for view in [&early, &late] {
+            let marked: Vec<String> = view
+                .extensions
+                .iter()
+                .filter(|extension| extension.problem.is_some())
+                .map(|extension| extension.name.clone())
+                .collect();
+            assert_eq!(view.refused_now, marked);
+        }
+
+        // A change that left the engine alone names nothing new; the row keeps its mark.
+        let unchanged = engine_view(&store, &mut refused, true, Some(load)).unwrap();
+        assert!(named_refusals(&PaneOutcome::Unchanged, &unchanged).is_empty());
+        assert!(unchanged.extensions[0].problem.is_some());
+        // One that is switched off is not named, whatever the engine said about its folder.
+        store.set_enabled(&slow.id, false).unwrap();
+        let off = engine_view(
+            &store,
+            &mut refused,
+            true,
+            Some(browser::ExtensionLoad { asked: vec![store.folder(&slow.id)], loaded: Vec::new() }),
+        )
+        .unwrap();
+        assert!(off.refused_now.is_empty());
     }
 
     #[test]
