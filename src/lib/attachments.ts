@@ -573,9 +573,9 @@ export function mentionQueryAt(text: string, caret: number): MentionQuery | null
   if (start > 0 && !/[\s([{]/.test(before[start - 1])) return null;
   const typed = before.slice(start + 1);
   if (/\s/.test(typed) || /["'`]/.test(typed)) return null;
-  // A finished reference of another kind (`@diff`, `@url:...`) is not a file search.
+  // A finished reference of another kind (`@diff`, `@url:...`) is not a file/model search.
   if (/^(?:url|git):/i.test(typed)) return null;
-  return { start, query: typed.replace(/^(?:file|folder):/i, '') };
+  return { start, query: typed.replace(/^(?:file|folder|model):/i, '') };
 }
 
 /** Replace the mention being typed with the chosen one, followed by a space. */
