@@ -21,6 +21,8 @@ export interface SessionFilterOptions {
   hideAutomated?: boolean;
 }
 
+const INTERNAL_SOURCES = new Set(['tool', 'subagent', 'delegate']);
+
 const AUTOMATED_SOURCES = new Set([
   'cron',
   'oneshot',
@@ -113,6 +115,7 @@ export function filterSessions(
   const needle = (opts.search ?? '').trim().toLowerCase();
 
   return sessions.filter((s) => {
+    if (INTERNAL_SOURCES.has((s.source ?? '').trim().toLowerCase())) return false;
     if (!opts.showArchived && (s.archived || s.status === 'archived')) {
       return false;
     }
