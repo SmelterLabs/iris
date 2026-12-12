@@ -1,0 +1,538 @@
+# Iris feature map
+
+Each entry describes one capability in the current source. Start with the workflow, then follow its technical link to find dependencies, limitations and checks. Desktop, web and gateway extensions are not interchangeable. See [how to use Iris](USER-GUIDE.md) and [how to verify a change](TECHNICAL-GUIDE.md#verification).
+
+## Connect gateways and agents
+
+[Technical details](TECHNICAL-GUIDE.md#configuration-and-storage) · [Settings validation and tests](src-tauri/src/workspace_settings.rs)
+
+- **Gateway roster** — add, edit and remove local or remote hosts without provisioning a server.
+- **Connection test** — separate reachability, authorization and degraded service before saving.
+- **Token management** — set, replace or clear stored access; environment references are read-only.
+- **Local gateway settings** — point to a Hermes home and configure the restart command and time budget.
+- **Agent roster** — assign a host, root or named profile, label, color and optional default folder.
+- **Profile suggestions** — discover local profiles or enter an existing remote profile manually.
+- **Dependent agents** — move or remove a host’s agents with profile conflict checks, not data migration.
+- **Host health** — inspect status and version per host, retry and refresh after partial outages.
+
+## Browse and organize sessions
+
+[Technical details](docs/sessions.md#grouping-and-ordering)
+
+- **Session sidebar** — one list of the sessions of every agent on every host, up to 100 per agent.
+- **Grouping** — group by Updated (recent run plus calendar ranges), Project, Status, Agent or None.
+- **Ordering** — order by Updated, Created, Status, Name, Project or Agent, with Reverse order.
+- **Compact rows** — one line per session instead of two.
+- **Pinned section** — pinned sessions listed apart; Shift-click a row to pin or unpin.
+- **Collapsing** — collapse sections and groups, remembered per grouping across restarts; Collapse all / Expand all.
+- **Group previews** — project and agent groups show three sessions with Show all / Show fewer.
+- **Hidden unread marker** — a dot on a group header when an unread session in it is not listed.
+- **Other projects drawer** — with an agent chip selected, configured projects without its sessions in a collapsed list.
+- **Reset to defaults** — restores the default view, density and filters.
+- **Sidebar settings** — Settings → Sidebar mirrors grouping, ordering, direction and project order.
+
+## Sidebar layout
+
+[Technical details](docs/sessions.md#sidebar-layout)
+
+- **Resize sidebar** — drag, keyboard or double-click the edge; width remembered and clamped to the window.
+- **Hide sidebar** — top-bar button or Ctrl+B; remembered across restarts.
+- **Narrow-window drawer** — below 768 pixels the sidebar slides over the chat and closes on selection.
+- **Offline banner** — names agents whose sessions could not load, with Retry.
+- **Pull to refresh** — on touch screens, pull the list down from the top.
+
+## Hosts and agents
+
+[Technical details](docs/sessions.md#hosts-agent-chips-and-the-startup-agent)
+
+- **Host pills** — All or one host; the selection is remembered across restarts.
+- **Agent chips** — filter the list to one agent; grouped by host in the All view of several hosts.
+- **Agent shown at startup** — a fixed agent chip to open on, set in New session defaults.
+- **Scrolling chip rows** — chips and host pills scroll sideways with wheel, edge arrows or scrollbar.
+
+## Search and filters
+
+[Technical details](docs/sessions.md#search-and-filters)
+
+- **Session search** — Ctrl+K; flat results over names, previews, agent, project, branch, model and folder of loaded sessions.
+- **Archived filter** — show archived sessions.
+- **Bot and cron filter** — show automated sessions, hidden by default.
+- **Internal worker filtering** — hide recognized tool, subagent and delegate sessions from the sidebar.
+
+## Arrange projects
+
+[Technical details](docs/sessions.md#project-order)
+
+- **Project order mode** — Manual or Most recent first (By name when ordering by name).
+- **Drag to reorder** — move project rows with the pointer, including with a host or agent selected.
+- **Keyboard reorder** — Alt+Up / Alt+Down on a project row, announced to screen readers.
+- **Steady list** — in Most recent first, rows hold still while the sidebar is in use.
+
+## Smart Folders
+
+[Technical details](docs/sessions.md#smart-folders)
+
+- **Title-prefix rules** — create, edit and remove folders in Settings → Sidebar.
+- **Separate or shared** — keep matching sessions out of the regular list, or show them in both.
+- **Folder counts** — session count and approvals needed, also while closed.
+- **Remembered open state** — each folder stays open or closed as you left it.
+
+## Session status and unread
+
+[Technical details](docs/sessions.md#session-rows-and-status-symbols)
+
+- **Status symbols** — one symbol per row: approval, failed, queued, thinking, tool, writing, unread, archived.
+- **Title sweep** — a light band across the name of a working session; off under reduced motion.
+- **Session row details** — project, inferred mark, branch, agent and model on the second line.
+- **Unread tracking** — sessions with unseen messages turn unread, kept per installation.
+- **Mark as unread / read** — flag a session by hand from its menu.
+
+## Session actions
+
+[Technical details](docs/sessions.md#session-actions)
+
+- **Pin and unpin** — from the menu or Shift-click.
+- **Rename** — inline in the sidebar, or /title.
+- **Fork session** — continue a copy of a conversation.
+- **Archive and unarchive** — hide a session without deleting it.
+- **Delete** — remove a session from its agent after confirmation.
+
+## Start a new session
+
+[Technical details](docs/sessions.md#starting-a-new-session)
+
+- **Instant new session** — + New, Ctrl+N, group +, or /new opens a blank chat with the cursor in the message box.
+- **New session defaults** — preset host, agent and project, with automatic choices if a saved entry is missing.
+- **Project and agent choice** — the project acted on or in view, and that project's agent, by fixed rules.
+- **Reuse untouched session** — asking again in an empty new session for the same project returns to it.
+- **Agent and folder controls** — change agent and folder beside the message box until the first message.
+- **Recent folders** — up to five folders of recent sessions on the same host.
+- **Fixed after first message** — agent and folder become labels with an explanation.
+
+## Pending and empty sessions
+
+[Technical details](docs/sessions.md#pending-sessions-and-the-first-message)
+
+- **Deferred creation** — a session is created on the gateway only when its first message is sent.
+- **Empty session discard** — leaving an untouched new session removes it without a prompt.
+- **Draft survival** — new sessions with text, attachments or a pin survive restarts.
+- **Failed first message** — the text returns to the message box and Iris tries to remove the empty session.
+- **Leftover cleanup** — confirmed-empty sessions from earlier versions are removed once per agent at launch.
+
+## Projects
+
+[Technical details](docs/sessions.md#projects-and-folders)
+
+- **New project dialog** — choose a folder, name it and add it from the Projects header.
+- **Edit or remove a project** — update the folder, name and default agent; reassign affected defaults without moving files.
+- **Remember folder locations** — start from the last picker location for each host.
+- **Local folder picker** — the system folder dialog for hosts on this computer.
+- **Remote folder browser** — browse folders on another computer's host (bridge plugin).
+- **Manual path entry** — type a full path, checked like a chosen folder.
+- **Folder checks** — found, git status, missing, file, access denied, duplicate with Go to, or not checked.
+- **Dropped folders** — drag a folder onto the Projects list or the dialog.
+- **Inferred and Unassigned** — use a remembered folder or agent default when possible; otherwise show Unassigned.
+- **Local folder fallback** — the chosen folder is remembered locally when the gateway does not store it.
+
+## Session names
+
+[Technical details](docs/sessions.md#session-names)
+
+- **Automatic naming** — a short name from the first message, written by the agent's gateway.
+- **Naming placeholder** — Naming… while the name is written.
+- **First-message fallback** — the start of the first message when naming fails.
+- **Regenerate title** — a new name from the conversation so far (bridge plugin).
+- **Naming model and auto-name switch** — set in New session defaults.
+- **Name catch-up** — older unnamed sessions are named when opened or scrolled into view.
+
+## Deep links
+
+[Technical details](docs/sessions.md#deep-links)
+
+- **iris:// session links** — open a session from another app, cold or while running.
+- **Agent, host and profile hints** — pick the right session when ids repeat.
+- **Single instance** — a second launch hands its link to the running window and focuses it.
+- **Windows protocol registration** — Iris registers iris:// for the current user at startup.
+
+## Send messages
+
+[Technical details](docs/conversation.md#sending-a-turn)
+
+- **Send a turn** — Enter or Send starts a durable gateway run with an idempotency key; the message appears at once as Sending.
+- **Failed send recovery** — a refused send puts the text and attachments back with the reason.
+- **First message creates the session** — a new session is created on the gateway with its first message, with its chosen model and reasoning effort applied first.
+- **Fork & Send** — a session started on another surface is forked with full history before sending.
+- **Per-session drafts** — typed text and attachments stay with their session when switching.
+
+## Write in the composer
+
+[Technical details](docs/conversation.md#composer)
+
+- **Multi-line messages** — Shift+Enter inserts a new line; the box is resizable down to one line.
+- **List continuation** — Shift+Enter continues numbered, bulleted and task lists, renumbers following items and undoes in one step.
+- **Edited line stays visible** — the box scrolls just enough to show the line being edited.
+- **Code copy** — every code block in a reply has a Copy button.
+
+## Use commands and skills
+
+[Technical details](docs/conversation.md#slash-commands-and-skills)
+
+- **Slash palette** — typing `/` lists built-in commands and the agent's installed skills with fuzzy filtering.
+- **Built-in commands** — `/new`, `/model`, `/fork`, `/stop` and `/title <name>` run locally.
+- **Skills** — picking a skill inserts it for the agent to run with the message.
+
+## Attach files and pages
+
+[Technical details](docs/conversation.md#attachments)
+
+- **Attach menu** — upload files or images, add project files, paste, screenshot, `@` reference, web page and recent files.
+- **Attachment chips** — preview staged items and remove them before sending.
+- **Temporary file cleanup** — protect restored drafts while expiring orphaned files and older handoffs.
+- **Paste and drop** — Ctrl+V and drag and drop attach files and pictures; long pasted text becomes an attachment.
+- **Screenshots** — capture a screen or window with Iris hidden.
+- **Project references** — `@` mentions and the project picker point the agent at files by path.
+- **Attach a web page** — include a URL for the agent’s gateway to read with the message.
+- **Remote uploads** — files for an agent on another computer upload with progress, retry and cancel (needs the bridge plugin).
+- **Picture fitting** — large pictures are shrunk to fit the gateway's request limit or the send is refused before it goes out.
+- **Vision note** — a note warns when the session's model cannot see pictures.
+- **Sent attachments** — pictures and files show in the sent message and look the same after a reload.
+
+## Read replies
+
+[Technical details](docs/conversation.md#reply-markdown)
+
+- **Markdown replies** — GFM with tables, syntax-highlighted code and sanitised HTML.
+- **File links** — file paths and file links in a reply open in the Artifacts tab.
+- **Image preview** — clicking a reply image opens a full-size preview.
+
+## See media in replies
+
+[Technical details](docs/conversation.md#inline-media-in-replies)
+
+- **Inline images** — `MEDIA:` tags and Markdown images that point at files show inline, scaled down, with a full-resolution preview.
+- **Inline audio and video** — audio and video files play in the reply.
+- **File pills** — other delivered files show name and size and open in Artifacts or, for safe local documents, their own app.
+- **Remote media** — media on another computer loads through the bridge plugin, with an unavailable label when it cannot.
+
+## Follow a turn
+
+[Technical details](docs/conversation.md#run-stream-and-reducer)
+
+- **Live streaming** — reply text, reasoning, tool calls and sub-agents stream in as the agent works.
+- **Background runs** — turns keep streaming while another session is open.
+- **Live status line** — one line says what the agent is doing and how long the turn has run.
+
+## Read the transcript
+
+[Technical details](docs/conversation.md#transcript-model)
+
+- **Bubbles and activity** — only messages and replies are bubbles; tool work is gray lines between them.
+- **Live and stored parity** — merge streamed turns with stored history to avoid duplicate replies.
+- **Reload transcript** — the open session's history can be reloaded in place, keeping the reading position, with Retry after a failure.
+- **Jump to latest** — the chat follows its end until scrolled up, then offers a jump back.
+- **Screen reader announcements** — turn state changes are announced once.
+
+## Branch at a message
+
+[Technical details](docs/conversation.md#forking-at-a-saved-message)
+
+- **Fork from here** — copy history through a saved bubble, preserving the original draft, agent and model. Requires an idle chat and bridge support.
+
+## See message times
+
+[Technical details](docs/conversation.md#message-times-and-bubbles)
+
+- **Message timestamps** — each bubble shows its own time in a locale-aware label, with the full date on hover or focus.
+- **Bubble widths** — bubbles fit their content, and streaming or rich replies take the full allowed width.
+
+## Inspect agent activity
+
+[Technical details](docs/conversation.md#activity-stream)
+
+- **Tool lines** — one line per tool call with state, summary and duration; click for arguments and result.
+- **Capped activity window** — long activity scrolls in a ten-row window that follows the newest line.
+- **Folded summaries** — finished turns fold into Worked, Stopped or Failed summaries, with the user's choice remembered.
+- **Errors stay visible** — failed lines show when folded and are counted when scrolled out of view.
+- **Activity detail setting** — Compact, Expanded or Hidden.
+
+## Approve tool use
+
+[Technical details](docs/conversation.md#approvals)
+
+- **Approval card** — Approve Once, Allow Session, Always Allow and Deny on a card above the composer.
+- **Gateway-wide approvals** — approvals from other clients and scheduled jobs appear and can be answered (needs the bridge plugin).
+- **Approval pill and jump** — the top bar counts pending approvals and jumps to the next one, also with Ctrl+Shift+A.
+- **Approval notifications** — followed background runs can prompt on the desktop; other approvals update the window title.
+
+## Steer and stop
+
+[Technical details](docs/conversation.md#steering-and-stopping)
+
+- **Steer** — send guidance into a running turn, shown as a You · steer bubble.
+- **Undelivered steer** — a steer that missed the turn can be restored to the composer.
+- **Stop** — Stop or `/stop` cancels the running turn.
+- **Dismiss** — notes about a stopped or failed turn can be cleared without removing the turn.
+
+## Recover from drops
+
+[Technical details](docs/conversation.md#run-recovery)
+
+- **Stream resume** — a dropped run stream is polled and reopened from the last event seen, up to five times.
+- **Gateway restart handling** — interrupted runs say so and finished runs reload from history.
+
+## See work started elsewhere
+
+[Technical details](docs/conversation.md#turns-started-elsewhere)
+
+- **Working sessions from other clients** — the sidebar marks sessions with a turn started elsewhere and refreshes when it ends (needs the bridge plugin).
+
+## Watch session figures
+
+[Technical details](docs/conversation.md#session-metrics)
+
+- **Context ring** — the provider's context use against the model's window, with warning colours (needs the bridge plugin).
+- **Prompt cache countdown** — time left on the provider's cached prompt (needs the bridge plugin).
+- **Turn tokens** — input and output tokens of one turn with cache reads and writes.
+- **Tokens per second** — live estimate and measured generation rate with time to first token.
+
+## Manage scheduled jobs
+
+[Technical details](docs/conversation.md#scheduled-jobs)
+
+- **Jobs across hosts** — one list of every agent's scheduled jobs with search and host, agent and state filters.
+- **Create and edit jobs** — name, cron or interval schedule, optional timezone and prompt.
+- **Run, pause and resume** — Run Now, Pause and Resume per job.
+- **Delete jobs** — delete after a confirmation naming the job and agent.
+
+## Choose a model for a session
+
+[Technical details](docs/models.md#model-picker)
+
+- **Session model picker** — Pick a session's model from the button under the message box or with `/model`.
+- **Agent default in a new session** — Leave a new session on the model its agent is set to start on, before the first message.
+- **Reasoning effort** — Choose Off, Low, Med or High with the model; Med when nothing is chosen.
+- **Sticky session model** — The picked model is sent with every turn and survives refreshes, restarts and forks.
+- **Served model shown live** — The model button shows the model answering a running turn.
+- **Provider groups and search** — Browse collapsed providers with status badges, or search by name, id, lab or provider.
+- **Favorite models** — Star models to pin them at the top of every picker.
+- **Favorite order** — Reorder or remove favorites in Settings → New session defaults.
+- **Reload a model list** — Reload an agent's models from the picker, with a retry when the gateway is unreachable.
+
+## Read model names and logos
+
+[Technical details](docs/models.md#model-names-and-logos)
+
+- **Readable model names** — Show model ids as readable names with the exact id on hover.
+- **Lab and product logos** — Draw each model's own or its lab's logo in colour, also through routers and clouds.
+- **Provider logos** — Give provider rows the lab's or the service's logo, grey when not connected.
+- **Name disambiguation** — Add the date or provider when two models in one list would read the same.
+
+## Set default and fallback models
+
+[Technical details](docs/models.md#agent-model-settings)
+
+- **Global default model** — Set the model new sessions start on for every agent.
+- **Per-agent default model** — Override the default for one agent, or go back with Use global.
+- **Default applied to new sessions** — Start a new session on the resolved default once its host confirms it offers it.
+- **Global fallback list** — Keep an ordered list of up to ten fallback models for all agents.
+- **Per-agent fallback list** — Set, inherit, clear or keep the host's own fallback list for one agent.
+- **Host fallback list view** — See the list Hermes actually uses, including read-only and longer host lists.
+- **Confirmed clearing** — Confirm once before any fallback list is cleared, with every affected agent named.
+- **Failed host update recovery** — See when a host did not take a list and retry after a fresh check.
+- **Removed agents' settings** — Keep or remove model settings of agents that are no longer configured.
+- **Offline host recovery** — Keep saved values while a host is offline and reload when it answers.
+
+## Know when a fallback answered
+
+[Technical details](docs/models.md#model-notices-in-the-chat)
+
+- **Fallback notice** — Show a line under a turn naming the models that failed and the one that answered.
+- **No-model-answered notice** — List every model tried when no model could answer a turn.
+
+## Sign in to providers
+
+[Technical details](docs/models.md#provider-sign-in)
+
+- **Provider status per host** — See each provider's sign-in state, model count, source and expiry per host and profile.
+- **Refresh providers** — Ask a gateway to re-check every provider and its models.
+- **One-time code sign-in** — Sign in with a device code shown in Iris and approved in the browser.
+- **API key entry** — Send an API key to the gateway's environment file, confirming before a replace.
+- **Host command** — Copy the exact terminal command for sign-ins that only work on the host, then re-check.
+
+## Manage provider accounts
+
+[Technical details](docs/models.md#provider-accounts)
+
+- **Accounts menu** — Switch which pooled account a provider uses first from the top bar.
+- **Account order** — Drag pooled accounts into the order they are tried.
+- **Rename an account** — Give a pooled account a readable name.
+- **Reset cooldowns** — Clear rate-limit and quota marks on a provider's accounts.
+
+## Workspace rail frame
+
+[Technical details](docs/workspace.md#rail-frame)
+
+- **Open and close the rail** — Topbar panel button, `Ctrl+Shift+R`, or the rail's ×; tab content loads on demand.
+- **Switch tabs** — Six tabs (Artifacts, Files, Terminal, Browser, Sandbox, Changes) by click or arrow keys, `Home` and `End`; icon-only below 496 px.
+- **Resize the rail** — Drag, keyboard or double-click the left edge, within 320–900 px clamped to the window; `Esc` cancels a drag.
+- **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
+- **Overlay in narrow windows** — Below 768 px the rail covers the workspace and cannot be resized.
+- **Remembered rail state** — Open state, width and tab are saved in `ui` and restored at launch.
+
+## Artifacts
+
+[Technical details](docs/workspace.md#artifacts-tab)
+
+- **Open files from the chat** — File links, path-like inline code and previewable `MEDIA:` chips open in Artifacts; relative paths resolve against the session's working folder.
+- **Markdown viewer** — GFM with highlighted code, Mermaid diagrams, local pictures and links that open further artifacts.
+- **Isolated HTML viewer** — Script-only sandboxed `srcdoc` frame with a Preview/Source switch and no access to Iris.
+- **Image and PDF viewer** — Images with Fit/100% on a checkered backdrop; PDFs in the WebView's viewer.
+- **Code and diff viewer** — Highlighted read-only source with sticky line numbers, language badge and Copy.
+- **Per-session shelf** — Up to 12 pills per session, deduplicated by resolved path, kept in memory until quit.
+- **Reload and error states** — Reload re-reads a file; missing, too large, unsupported, refused, invalid, no plugin and unreachable each get their own message.
+- **Secret-file refusal** — `.env`, key files, credential folders and network paths are never opened.
+- **Remote host files** — Files on another computer are read through the optional bridge plugin.
+
+## Files
+
+[Technical details](docs/workspace.md#files-tab)
+
+- **Session file tree** — Tree rooted at the session's working folder or project folder, with lazy per-folder loading.
+- **Browse another root** — Breadcrumbs, `…` and Show only this folder re-root the tree; the house button returns.
+- **Hidden items toggle** — `.git`, `node_modules`, `target`, `__pycache__` and system-hidden files appear on demand.
+- **Whole-folder filter** — Multi-word name search across the folder (up to 200 matches), skipping dependency and build folders.
+- **Git status dots** — Modified, added and untracked markers on files and their folders.
+- **Row actions** — Open in Artifacts, Attach to chat, Copy relative path and Copy full path.
+- **Open in the file manager** — Explorer, Finder or xdg-open for local folders in the desktop app.
+- **Keyboard tree navigation** — Arrow keys, `Home`/`End`, `Enter`/`Space` and `Shift+F10` row menu.
+- **Remote host listing** — Folders on another computer listed through the bridge plugin.
+
+## Changes
+
+[Technical details](docs/workspace.md#changes-tab)
+
+- **Changed files list** — Files differing from the last commit, with branch, kind letter and line counts; read-only.
+- **Diff in Artifacts** — Clicking a row opens or replaces its unified diff in the Artifacts tab.
+- **Refresh on turn end** — List reloads on open, on Refresh and when a session turn finishes, with no timer.
+- **Secret diff refusal** — Secret files are listed but their diffs are never shown.
+- **Remote repository changes** — Changes on another computer listed through the bridge plugin.
+- **Project scratchpad** — One autosaved Markdown note per project, stored beside the config file, never in the project or sent to a gateway.
+
+## Terminal
+
+[Technical details](docs/workspace.md#terminal-tab)
+
+- **Local shells** — PowerShell 7 or Windows PowerShell on Windows, the login shell elsewhere, in a real PTY.
+- **Session start folder** — New shells start in the local session's folder or repository root, else the home folder.
+- **Multiple sub-tabs** — Up to 16 shells, each ending with its sub-tab; ended shells stay readable.
+- **Send selection to chat** — Selected terminal text is appended to the draft as a fenced code block.
+- **Copy, paste and clear** — `Ctrl+C`/`Ctrl+Shift+C` copy, `Ctrl+V` paste, Clear empties scrollback.
+- **Themed terminal** — Colours and font follow the active Iris theme and system contrast.
+- **Desktop-only guard** — Not available in the web app, so no browser client can open a shell on the server.
+
+## Browser
+
+[Technical details](docs/workspace.md#browser-tab)
+
+- **Embedded web page** — One persistent-profile page inside the Iris window on Windows.
+- **Address and search** — Site names get https (http for local and private addresses); other text searches DuckDuckGo.
+- **Navigation controls** — Back, Forward, Reload/Stop and Open in system browser.
+- **Persistent sign-ins** — Cookies, storage and cache in the Browser tab's own data folder, kept across restarts.
+- **Safe page handling** — Downloads cancelled, new windows kept in the pane, unsupported addresses refused.
+- **Menu and dialog visibility** — The page hides under menus, dialogs, Settings and resizing, then returns unchanged.
+- **Clear browsing data** — Settings → Browser signs out of every site after confirmation.
+
+## Browser extensions
+
+[Technical details](docs/workspace.md#browser-extensions)
+
+- **Install a local extension** — add a trusted folder or ZIP in Settings → Browser on Windows.
+- **Extension pages** — open enabled pop-ups and options from the puzzle-piece menu in the pane.
+- **Manage extensions** — switch, remove or replace private copies; changing the loaded set ends session-only sign-ins.
+- **Load recovery** — distinguish pending and refused extensions, retry blocked startup and recover unindexed copies disabled.
+
+## Import sign-ins
+
+[Technical details](docs/workspace.md#import-sign-ins)
+
+- **Chromium import** — Reads cookies from Chrome, Edge, Brave, Vivaldi, Opera or Chromium through the browser's own consent prompt.
+- **Firefox import** — Reads a Firefox profile's cookie file read-only, failing rather than missing pending changes.
+- **Site selection** — Per-site list with counts, a filter, Select all/none, and banking, email and sign-in labels first.
+- **Result summary** — Copied counts per site plus notes on session, expired and refused cookies.
+- **Cancel and memory-only hold** — Cancel stops a read; cookies are held in memory only, for at most ten minutes.
+
+## Sandbox
+
+[Technical details](docs/workspace.md#sandbox-tab)
+
+- **Guided setup** — Three-step setup with starter cards and a copyable local Docker example.
+- **Sandbox connection test** — Reachability plus a framing verdict from `X-Frame-Options`, `frame-ancestors`, certificates and mixed content.
+- **Embedded or window display** — Sandboxes show inside the rail or in a dedicated window, as tested or chosen.
+- **Sandbox toolbar** — Selector, reachability, Reload, Wide, dedicated window, external browser, Disconnect/Connect and Settings.
+- **Keep connected** — Optionally keeps the frame loaded across tab switches for the current run of Iris.
+- **Open for agent tools** — Matching tool names open the rail on the sandbox once per reply in the chat on screen.
+- **Manage sandboxes** — Settings → Sandboxes adds, tests, renames, edits and removes entries.
+
+## Remote workspace access
+
+[Technical details](docs/workspace.md#remote-hosts-and-the-bridge-plugin)
+
+- **Bridge plugin routes** — Optional plugin routes serve previews, listings, git status, search, changes and diffs for agents on other computers.
+- **No-plugin fallback** — Without the plugin, each tab explains what to install and local tabs stay usable.
+
+## Adjust the workspace
+
+[Technical details](TECHNICAL-GUIDE.md#interface-contracts) · [Shortcut registry](src/lib/shortcuts.ts)
+
+- **Settings navigation** — switch sections by mouse or keyboard; preferences and explicit forms save separately.
+- **Chat width** — size the transcript and composer together, including a full-width option.
+- **Regional text zoom** — adjust and reset sidebar and chat independently by key, wheel or setting.
+- **Surface contrast** — select popup transparency with system accessibility overrides.
+- **Status bar layout** — show, hide or compact indicators as width changes.
+- **Keyboard navigation** — find shortcuts by area and switch views, focus search, refresh or jump to approvals.
+- **Dialog controls** — confirm consequential actions in context and cancel without committing them.
+
+## Maintain an installation
+
+[Technical details](TECHNICAL-GUIDE.md#updates-and-recovery) · [Updater tests](src/lib/updater.test.ts)
+
+- **Installation details** — distinguish Iris version, build date, commit and tag distance from gateway versions; locate config.
+- **Channel selection** — follow Stable tags or Main commits, with scheduled and on-demand checks.
+- **Update preview** — inspect version delta, action, active runs and plugin impact from the status bar.
+- **Installer or external link** — download a matching Windows installer or open the release or source page when offered.
+- **Source updates** — switch to the selected tag or fast-forward Main, rebuild and relaunch where supported.
+- **Local build detection** — distinguish a development reload, a ready executable and a required rebuild.
+- **Bridge synchronization** — detect installed file changes and sync the optional plugin on the local host.
+- **Gateway recovery** — track restart stages and late health recovery without treating degraded status alone as a restart request.
+
+## Connecting to gateways
+
+[Technical details](docs/transport.md#gateway-client)
+
+- **Multi-host gateway connection** — One window reaches every configured host over HTTP, with each agent at the host's address or its `/p/<profile>` prefix.
+- **Cross-agent lists** — Sessions, jobs, approvals and running turns are fetched from every agent in parallel. An offline agent is reported and doesn't break the list.
+
+## Using Iris in a browser
+
+[Technical details](docs/transport.md#web-transport-iris-web)
+
+- **Web server** — `iris-web` serves the Iris interface and supported commands over HTTP, with live events over SSE.
+- **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
+- **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network, and unfinished runs catch up.
+- **Desktop-only features explained** — Terminal, Browser tab, device attachments, sign-in import and desktop rebuilds require the native app.
+
+## Extending a gateway with the bridge plugin
+
+[Technical details](docs/transport.md#bridge-plugin-core)
+
+- **Plugin installation** — The plugin is copied into the gateway's Hermes home, enabled and loaded on restart. Iris can sync it for a gateway on the same computer.
+- **Session folder and git fields** — Session rows gain `cwd`, branch, repository root and title source, and `cwd` is stored on create.
+- **Additive, per-module routes** — Routes are added to the gateway's own table under every profile. A module that can't install leaves the others working.
+
+## Keeping credentials safe
+
+[Technical details](docs/transport.md#secrets-and-credentials)
+
+- **Token handling** — Rust adds stored credentials to gateway requests without returning them to the UI.
+- **Credential stores** — The desktop app uses the OS credential manager, `iris-web` uses `secrets.json`, and both accept `env:` references.
+- **Main-window command gate** — Only the main Iris webview can call a backend command. Other pages shown inside Iris can't.
