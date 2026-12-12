@@ -1146,7 +1146,7 @@
     </div>
 
     <!-- Agent filter chips -->
-    <OverflowRow label="Filter by agent" revealKey={agentFilter} class="text-scaled-[11px]">
+    <OverflowRow label="Filter by agent" revealKey={agentFilter} class="iris-agent-filters text-scaled-[11px]">
       <button
         type="button"
         class="shrink-0 px-2.5 py-0.5 {agentFilter === null
