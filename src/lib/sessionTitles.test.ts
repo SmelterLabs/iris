@@ -8,7 +8,6 @@ import {
   NAMING_PLACEHOLDER,
   buildFirstTurnMessages,
   buildHistoryMessages,
-  canReplaceTitle,
   canRequestTitle,
   chooseTitleMechanism,
   cleanGeneratedTitle,
@@ -17,10 +16,7 @@ import {
   fallbackTitle,
   isBackfillCandidate,
   isChosenNamingModel,
-  isThinPrompt,
   isTitleConflictError,
-  judgeGatewayTitle,
-  looksDerivedFromPrompt,
   mergeLiveSummary,
   messagesFromResponse,
   newTitleRecord,
@@ -28,7 +24,6 @@ import {
   pickNamingModel,
   pruneTitleRecords,
   resolveNamingModel,
-  titleAuthority,
   titleRecordsToPersist,
   titleVariants,
 } from './sessionTitles';
@@ -68,11 +63,8 @@ function session(over: Partial<SessionSummary> = {}): SessionSummary {
   };
 }
 
-function record(over: Partial<TitleRecord> = {}): TitleRecord {
-  return {
-    ...newTitleRecord({ kind: 'first', prompt: 'Upgrade the app server to the latest release', nowMs: 1000 }),
-    ...over,
-  };
+function record(title: string): TitleRecord {
+  return { phase: 'settled', title };
 }
 
 function provider(slug: string, models: string[], over: Partial<ModelProviderOption> = {}): ModelProviderOption {
@@ -238,108 +230,20 @@ describe('fallbackTitle', () => {
   });
 });
 
-describe('isThinPrompt', () => {
-  it('treats a single word or a greeting as thin', () => {
-    for (const prompt of ['hi', 'Hello!', 'hey there', 'Good morning', 'help', 'thanks', 'test', 'hello there friend', '']) {
-      expect(isThinPrompt(prompt), prompt).toBe(true);
-    }
-  });
-
-  it('treats a real request as enough to name', () => {
-    for (const prompt of [
-      'Upgrade the app server to the latest release',
-      'fix the build',
-      'why is CI red',
-      'アプリサーバーを最新版に更新してください',
-    ]) {
-      expect(isThinPrompt(prompt), prompt).toBe(false);
-    }
-  });
-});
-
-describe('precedence', () => {
-  it('a renamed session is never replaced by a model or the fallback', () => {
-    expect(canReplaceTitle('user', 'llm')).toBe(false);
-    expect(canReplaceTitle('user', 'llm', { retitle: true })).toBe(false);
-    expect(canReplaceTitle('user', 'fallback')).toBe(false);
-  });
-
-  it('a model title is written once', () => {
-    expect(canReplaceTitle('none', 'llm')).toBe(true);
-    expect(canReplaceTitle('provisional', 'llm')).toBe(true);
-    expect(canReplaceTitle('llm', 'llm')).toBe(false);
-    expect(canReplaceTitle('llm', 'fallback')).toBe(false);
-  });
-
-  it('a thin first title may be replaced once, and a regeneration always may', () => {
-    expect(canReplaceTitle('llm', 'llm', { retitle: true })).toBe(true);
-    expect(canReplaceTitle('llm', 'llm', { regenerate: true })).toBe(true);
-    expect(canReplaceTitle('user', 'llm', { regenerate: true })).toBe(true);
-  });
-
-  it('the user can always rename', () => {
-    for (const standing of ['none', 'provisional', 'llm', 'user'] as const) {
-      expect(canReplaceTitle(standing, 'user')).toBe(true);
-    }
-  });
-
-  it('ranks the fallback below a model title and a model title below a rename', () => {
-    // provisional < llm < user: each may only be replaced by something at least as strong.
-    expect(canReplaceTitle('provisional', 'fallback')).toBe(true);
-    expect(canReplaceTitle('provisional', 'llm')).toBe(true);
-    expect(canReplaceTitle('llm', 'fallback')).toBe(false);
-    expect(canReplaceTitle('user', 'llm')).toBe(false);
-  });
-});
-
-describe('titleAuthority', () => {
-  it('reads the standing the gateway reports', () => {
-    const named = { title: 'Fix the build', titleOrigin: 'gateway' as const };
-    expect(titleAuthority(session({ ...named, titleSource: 'user' }), null)).toBe('user');
-    expect(titleAuthority(session({ ...named, titleSource: 'llm' }), null)).toBe('llm');
-    expect(titleAuthority(session({ ...named, titleSource: 'derived' }), null)).toBe('provisional');
-  });
-
-  it('treats an unexplained title as a chosen name when nothing is known about it', () => {
-    expect(titleAuthority(session({ title: 'Fix the build', titleOrigin: 'gateway' }), null)).toBe('user');
-  });
-
-  it('tells a cut of the first message from a written name', () => {
-    const rec = record({ prompt: 'Upgrade the app server to the latest release and restart it afterwards' });
-    const cut = session({ title: 'Upgrade the app server to the latest release an…', titleOrigin: 'gateway' });
-    expect(titleAuthority(cut, rec)).toBe('provisional');
-    expect(titleAuthority(session({ title: 'App server upgrade', titleOrigin: 'gateway' }), rec)).toBe('llm');
-    expect(looksDerivedFromPrompt('Upgrade the app server...', rec.prompt)).toBe(true);
-  });
-
-  it('remembers what Iris stored itself', () => {
-    const stored = session({ title: 'Fix the login page', titleOrigin: 'gateway', titleSource: 'user' });
-    expect(titleAuthority(stored, record({ phase: 'provisional', title: 'Fix the login page', written: 'Fix the login page' }))).toBe(
-      'provisional',
-    );
-    expect(titleAuthority(stored, record({ phase: 'named', written: 'Fix the login page' }))).toBe('llm');
-  });
-
-  it('has no standing without a title', () => {
-    expect(titleAuthority(session(), null)).toBe('none');
-    expect(titleAuthority(session({ titleOrigin: 'preview' }), record({ phase: 'provisional', title: 'X' }))).toBe(
-      'provisional',
-    );
-  });
-});
-
 describe('describeSessionTitle', () => {
   it('shows the placeholder while a name is written, never the untitled label', () => {
-    const shown = describeSessionTitle(session({ messageCount: 1 }), record());
+    const shown = describeSessionTitle(session({ messageCount: 1 }), newTitleRecord({
+      kind: 'first', prompt: 'hi', nowMs: 1,
+    }));
     expect(shown).toEqual({ title: NAMING_PLACEHOLDER, pending: true, provisional: false, wanted: false });
   });
 
-  it('shows the stand-in after a failure and marks it provisional', () => {
+  it('keeps the stand-in after a failure without requesting another title', () => {
     const shown = describeSessionTitle(
       session({ messageCount: 1 }),
-      record({ phase: 'provisional', title: 'Fix the login page' }),
+      record('Fix the login page'),
     );
-    expect(shown).toEqual({ title: 'Fix the login page', pending: false, provisional: true, wanted: true });
+    expect(shown).toEqual({ title: 'Fix the login page', pending: false, provisional: false, wanted: false });
   });
 
   it('shows the gateway title once there is one', () => {
@@ -350,15 +254,15 @@ describe('describeSessionTitle', () => {
       provisional: false,
       wanted: false,
     });
-    // A stand-in still on record gives way to a real name.
-    expect(describeSessionTitle(named, record({ phase: 'provisional', title: 'Fix the…' })).title).toBe(
-      'Login redirect loop',
+    // A late model name cannot displace the first message already shown.
+    expect(describeSessionTitle(named, record('Fix the…')).title).toBe(
+      'Fix the…',
     );
   });
 
   it('never shows the untitled label on a session that holds a message', () => {
     const withCount = describeSessionTitle(session({ messageCount: 3, preview: 'fix the login page' }), undefined);
-    expect(withCount).toEqual({ title: 'Fix the login page', pending: false, provisional: true, wanted: true });
+    expect(withCount).toEqual({ title: 'Fix the login page', pending: false, provisional: false, wanted: false });
     const running = describeSessionTitle(session(), undefined, { hasLiveRun: true });
     expect(running.title).not.toBe(UNTITLED_SESSION_TITLE);
     expect(running.wanted).toBe(true);
@@ -374,7 +278,7 @@ describe('describeSessionTitle', () => {
       wanted: false,
     });
     const local = session({ localOnly: true, title: 'New session' });
-    expect(describeSessionTitle(local, record()).title).toBe('New session');
+    expect(describeSessionTitle(local, record('Draft')).title).toBe('New session');
   });
 });
 
@@ -421,96 +325,50 @@ describe('chooseTitleMechanism', () => {
   });
 });
 
-describe('judgeGatewayTitle', () => {
-  const rec = record({ prompt: 'Upgrade the app server to the latest release and restart it afterwards' });
-
-  it('waits while the gateway only holds a cut of the first message', () => {
-    expect(judgeGatewayTitle(session(), rec)).toBe('none');
-    expect(
-      judgeGatewayTitle(session({ title: 'Upgrade the app server to the latest release an…', titleOrigin: 'gateway' }), rec),
-    ).toBe('provisional');
-    expect(
-      judgeGatewayTitle(session({ title: 'Anything', titleOrigin: 'gateway', titleSource: 'derived' }), rec),
-    ).toBe('provisional');
-  });
-
-  it('accepts a model title or a rename made elsewhere', () => {
-    expect(judgeGatewayTitle(session({ title: 'App server upgrade', titleOrigin: 'gateway' }), rec)).toBe('final');
-    expect(
-      judgeGatewayTitle(session({ title: 'My name', titleOrigin: 'gateway', titleSource: 'user' }), rec),
-    ).toBe('final');
-  });
-
-  it('does not mistake the stand-in Iris stored for a name', () => {
-    const stored = session({ title: 'Fix the login page', titleOrigin: 'gateway', titleSource: 'user' });
-    expect(judgeGatewayTitle(stored, record({ phase: 'provisional', written: 'Fix the login page' }))).toBe(
-      'provisional',
-    );
-  });
-});
-
-describe('thin first messages', () => {
-  it('marks the record so the session is named again after the first reply', () => {
-    expect(newTitleRecord({ kind: 'first', prompt: 'hi', nowMs: 1 }).thin).toBe(true);
-    expect(newTitleRecord({ kind: 'first', prompt: 'Fix the flaky login test', nowMs: 1 }).thin).toBe(false);
-    // Only the first naming is repeated; a catch-up or a regeneration is not.
-    expect(newTitleRecord({ kind: 'backfill', prompt: 'hi', nowMs: 1 }).thin).toBe(false);
-    expect(newTitleRecord({ kind: 'regenerate', prompt: 'hi', nowMs: 1 }).thin).toBe(false);
-  });
-
-  it('sends the prompt alone first, then the prompt with the reply', () => {
+describe('first messages', () => {
+  it('sends only the prompt, even for a greeting', () => {
     expect(buildFirstTurnMessages('hi')).toEqual([{ role: 'user', text: 'hi' }]);
-    expect(buildFirstTurnMessages('hi', 'Hello! Shall we look at the failing deploy?')).toEqual([
-      { role: 'user', text: 'hi' },
-      { role: 'assistant', text: 'Hello! Shall we look at the failing deploy?' },
-    ]);
-    expect(buildFirstTurnMessages('   ', 'reply')).toEqual([{ role: 'assistant', text: 'reply' }]);
-  });
-
-  it('bounds what is sent', () => {
-    const [user, assistant] = buildFirstTurnMessages('x'.repeat(5000), 'y'.repeat(5000));
-    expect(user.text.length).toBe(1200);
-    expect(assistant.text.length).toBe(600);
+    expect(buildFirstTurnMessages('   ')).toEqual([]);
+    expect(buildFirstTurnMessages('x'.repeat(5000))[0].text.length).toBe(1200);
   });
 });
 
 describe('records', () => {
-  it('stores a request in flight as the fallback it would become', () => {
+  it('saves the visible text or first-message fallback, without an automatic retry', () => {
     const stored = titleRecordsToPersist({
-      'agent-alpha:sess-1': record({ prompt: 'fix the login page' }),
-      'agent-alpha:sess-2': record({ phase: 'provisional', title: 'Deploy notes' }),
-      'agent-alpha:sess-3': record({ kind: 'regenerate' }),
-      'agent-alpha:sess-4': record({ prompt: '   ' }),
+      'agent-alpha:sess-1': newTitleRecord({ kind: 'first', prompt: 'fix the login page', nowMs: 1 }),
+      'agent-alpha:sess-2': record('Deploy notes'),
+      'agent-alpha:sess-3': newTitleRecord({ kind: 'first', prompt: '  ', nowMs: 1 }),
     });
-    expect(Object.keys(stored)).toEqual(['agent-alpha:sess-1', 'agent-alpha:sess-2']);
-    expect(stored['agent-alpha:sess-1']).toMatchObject({
-      phase: 'provisional',
-      title: 'Fix the login page',
-      retryWhenOnline: true,
+    expect(stored).toEqual({
+      'agent-alpha:sess-1': record('Fix the login page'),
+      'agent-alpha:sess-2': record('Deploy notes'),
     });
+    expect(parseTitleRecords(stored)).toEqual(stored);
   });
 
-  it('reads stored records defensively', () => {
+  it('reads legacy titles without restoring a second naming attempt', () => {
     const parsed = parseTitleRecords({
-      'agent-alpha:sess-1': { kind: 'first', phase: 'provisional', title: ' Fix the login page ', prompt: 'fix', retried: true },
+      'agent-alpha:sess-1': { kind: 'first', phase: 'provisional', title: ' Fix the login page ', retryWhenOnline: true },
       'agent-alpha:sess-2': { phase: 'provisional' },
       'agent-alpha:sess-3': { phase: 'named', written: 'Hello', thin: true },
       'agent-alpha:sess-4': 'nope',
       nokey: { phase: 'provisional', title: 'x' },
     });
-    expect(Object.keys(parsed)).toEqual(['agent-alpha:sess-1', 'agent-alpha:sess-3']);
-    expect(parsed['agent-alpha:sess-1']).toMatchObject({ title: 'Fix the login page', retried: true, kind: 'first' });
-    expect(parsed['agent-alpha:sess-3']).toMatchObject({ phase: 'named', thin: true, written: 'Hello' });
+    expect(parsed).toEqual({
+      'agent-alpha:sess-1': record('Fix the login page'),
+      'agent-alpha:sess-3': record('Hello'),
+    });
     expect(parseTitleRecords(null)).toEqual({});
     expect(parseTitleRecords([])).toEqual({});
   });
 
   it('forgets records of sessions and agents that are gone', () => {
     const records = {
-      'agent-alpha:sess-1': record({ phase: 'provisional', title: 'A' }),
-      'agent-alpha:sess-gone': record({ phase: 'provisional', title: 'B' }),
-      'agent-beta:sess-2': record({ phase: 'provisional', title: 'C' }),
-      'agent-removed:sess-3': record({ phase: 'provisional', title: 'D' }),
+      'agent-alpha:sess-1': record('A'),
+      'agent-alpha:sess-gone': record('B'),
+      'agent-beta:sess-2': record('C'),
+      'agent-removed:sess-3': record('D'),
     };
     const pruned = pruneTitleRecords(records, {
       agentIds: new Set(['agent-alpha', 'agent-beta']),
@@ -643,11 +501,11 @@ describe('isBackfillCandidate', () => {
     expect(isBackfillCandidate(session({ messageCount: 3, localOnly: true }), undefined)).toBe(false);
   });
 
-  it('retries a stand-in once and leaves a request in flight alone', () => {
-    const named = session({ messageCount: 3 });
-    expect(isBackfillCandidate(named, record())).toBe(false);
-    expect(isBackfillCandidate(named, record({ phase: 'provisional', title: 'A' }))).toBe(true);
-    expect(isBackfillCandidate(named, record({ phase: 'provisional', title: 'A', retried: true }))).toBe(false);
+  it('leaves visible first messages, settled records and requests in flight alone', () => {
+    const row = session({ messageCount: 3 });
+    expect(isBackfillCandidate(row, newTitleRecord({ kind: 'first', prompt: 'hi', nowMs: 1 }))).toBe(false);
+    expect(isBackfillCandidate(row, record('A'))).toBe(false);
+    expect(isBackfillCandidate({ ...row, preview: 'check the migration', titleOrigin: 'preview' }, null)).toBe(false);
   });
 });
 

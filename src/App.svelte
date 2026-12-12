@@ -157,7 +157,6 @@
     TITLE_WATCH_DELAYS_MS,
     buildFirstTurnMessages,
     buildHistoryMessages,
-    canReplaceTitle,
     canRequestTitle,
     chooseTitleMechanism,
     cleanGeneratedTitle,
@@ -166,14 +165,15 @@
     fallbackTitle,
     isBackfillCandidate,
     isChosenNamingModel,
+    isDerivedGatewayTitle,
     isTitleConflictError,
-    judgeGatewayTitle,
+    hasGatewayTitle,
     mergeLiveSummary,
     messagesFromResponse,
     newTitleRecord,
     pruneTitleRecords,
     resolveNamingModel,
-    titleAuthority,
+    visibleTitle,
     titleRecordsToPersist,
     titleVariants,
   } from './lib/sessionTitles';
@@ -524,7 +524,7 @@
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   let leftoverCleanupAgents = $state<string[]>([]);
   let localStateLoaded = $state(false);
-  /** Sessions whose name is not final yet; see "Session names" below. */
+  /** In-flight requests and names to keep across refreshes; see "Session names" below. */
   let titleRecords = $state<TitleRecords>({});
   let titleCapsByAgent = $state<Record<string, TitleCapabilities>>({});
   /**
@@ -538,8 +538,9 @@
   let firstTurnSentAt = $state<Record<string, number>>({});
   /** When Iris created a session, so a session list requested before that cannot drop it. */
   const createdHereAtMs = new Map<string, number>();
-  /** When the user last renamed a session, so an older session list cannot take the name back. */
-  const renamedAtMs = new Map<string, number>();
+  // Order overlapping list, summary and rename answers, including within a single millisecond.
+  let titleRevision = 0;
+  const renamedAt = new Map<string, number>();
 
   const pendingSummaries = $derived.by(() => {
     if (!bootstrap) return [] as SessionSummary[];
@@ -884,14 +885,12 @@
 
   // --- Session names ----------------------------------------------------------------------
   // A session is named by a model shortly after its first message (see `sessionTitles.ts`).
-  // `titleRecords` holds the sessions whose name is not final; a session without a record is
-  // settled and never touched. Nothing here ever shows an error.
   const titleCapsInFlight = new Map<string, Promise<TitleCapabilities | null>>();
   /** The current attempt per session; an answer from an older one is dropped. */
   const titleAttempts = new Map<string, number>();
+  /** A manual rename must land after any title PATCH that has already left this client. */
+  const titleWrites = new Map<string, Promise<SessionSummary>>();
   const titleTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
-  /** The first reply of a turn that ended before its session was named. */
-  const titleReplies = new Map<string, string>();
   const summaryInFlight = new Set<string>();
   const summaryFetchedAt = new Map<string, number>();
   /** Least time between two re-reads of a session triggered by tool activity. */
@@ -924,7 +923,7 @@
   }
 
   function isCurrentTitleAttempt(key: string, attempt: number): boolean {
-    return titleAttempts.get(key) === attempt && Boolean(titleRecords[key]);
+    return titleAttempts.get(key) === attempt && titleRecords[key]?.phase === 'pending';
   }
 
   function clearTitleTimers(key: string) {
@@ -937,12 +936,51 @@
     titleTimers.set(key, [...(titleTimers.get(key) ?? []), timer]);
   }
 
-  /** Stop naming a session and forget its record: its title is final as it stands. */
-  function settleTitle(key: string) {
+  /** A visible name is local evidence. Keep it even if a later read has a different auto-title. */
+  function settleTitle(key: string, title?: string | null) {
     beginTitleAttempt(key);
     clearTitleTimers(key);
-    titleReplies.delete(key);
-    setTitleRecord(key, null);
+    setTitleRecord(key, title ? { phase: 'settled', title } : null);
+  }
+
+  function applyTitleFallback(key: string) {
+    const record = titleRecords[key];
+    if (record?.phase !== 'pending') return;
+    const title = fallbackTitle(record.prompt, record.attachments);
+    // Keep the scheduled summary reads for message counts, without another naming attempt.
+    setTitleRecord(key, title ? { phase: 'settled', title } : null);
+  }
+
+  /**
+   * Reconcile before replacing the raw row. Only an explicit rename can displace a visible
+   * title. A derived cut hidden by Naming… can still give way to the first model result.
+   */
+  function reviewGatewayTitle(previous: SessionSummary | undefined, fresh: SessionSummary, revision: number) {
+    const key = sessionKey(fresh);
+    const record = titleRecords[key];
+    if (!previous && !record) return fresh;
+    if ((renamedAt.get(key) ?? 0) > revision) {
+      return previous ? withFields(fresh, previous, TITLE_FIELDS) : fresh;
+    }
+    const shown = record?.phase === 'settled' ? record.title : previous && visibleTitle(previous, record);
+    if (hasGatewayTitle(fresh) && fresh.titleSource === 'user') {
+      if (fresh.title !== shown) {
+        settleTitle(key, fresh.title);
+        renamedAt.set(key, ++titleRevision);
+      }
+    } else if (record?.phase === 'pending') {
+      if (hasGatewayTitle(fresh) && !isDerivedGatewayTitle(fresh, record.prompt)) {
+        settleTitle(key, fresh.title);
+      }
+    } else if (!record && shown && shown !== visibleTitle(fresh)) {
+      setTitleRecord(key, { phase: 'settled', title: shown });
+    }
+    return fresh;
+  }
+
+  function applyGatewaySummary(fresh: SessionSummary, revision: number) {
+    const previous = rawSession(sessionKey(fresh));
+    if (previous) replaceSession(reviewGatewayTitle(previous, fresh, revision));
   }
 
   const titleCapsAskedAt = new Map<string, number>();
@@ -1033,37 +1071,6 @@
   }
 
   /**
-   * Store a title on the gateway through the rename route. A gateway that keeps titles
-   * unique refuses one another session has; a numbered variant is tried then.
-   */
-  async function storeTitle(
-    target: Pick<SessionSummary, 'agentId' | 'id'>,
-    title: string,
-  ): Promise<SessionSummary | null> {
-    for (const candidate of titleVariants(title)) {
-      try {
-        return await patchSession(target.agentId, target.id, { title: candidate });
-      } catch (err) {
-        if (!isTitleConflictError(err)) return null;
-      }
-    }
-    return null;
-  }
-
-  /** Show the stand-in cut from the first message; a later model title may replace it. */
-  function applyTitleFallback(key: string, retryWhenOnline = false) {
-    const record = titleRecords[key];
-    if (!record) return;
-    const title = record.title ?? fallbackTitle(record.prompt, record.attachments);
-    // A session that already has a model title keeps it; a failed second attempt changes nothing.
-    if (record.phase === 'named' || record.kind === 'regenerate' || !title) {
-      setTitleRecord(key, null);
-      return;
-    }
-    setTitleRecord(key, { ...record, phase: 'provisional', title, retryWhenOnline });
-  }
-
-  /**
    * Re-read one session while its turn runs, so the message count, the time of last activity
    * and a title written by the gateway itself show up without waiting for the turn to end.
    */
@@ -1072,14 +1079,14 @@
     if (minIntervalMs > 0 && Date.now() - (summaryFetchedAt.get(key) ?? 0) < minIntervalMs) return;
     if (summaryInFlight.has(key)) return;
     summaryInFlight.add(key);
+    const revision = titleRevision;
     summaryFetchedAt.set(key, Date.now());
     try {
       const fresh = await getSession(agentId, sessionId);
       const previous = rawSession(key);
       // Deleted meanwhile: do not bring it back.
       if (!previous) return;
-      replaceSession(mergeLiveSummary(previous, fresh));
-      reviewGatewayTitle(key);
+      applyGatewaySummary(mergeLiveSummary(previous, fresh), revision);
     } catch {
       // Non-fatal: the gateway may be restarting, and the end of the turn reads it again.
     } finally {
@@ -1087,42 +1094,35 @@
     }
   }
 
-  /** Take over a title the gateway wrote itself (its own naming, or a rename elsewhere). */
-  function reviewGatewayTitle(key: string) {
-    const record = titleRecords[key];
-    const session = rawSession(key);
-    if (!record || !session || record.kind === 'regenerate') return;
-    if (judgeGatewayTitle(session, record) !== 'final') return;
-    beginTitleAttempt(key);
-    clearTitleTimers(key);
-    const renamedByHand = session.titleSource === 'user';
-    if (record.kind === 'first' && record.thin && !renamedByHand && !record.retried) {
-      // Named from a thin first message: once more after the first reply.
-      setTitleRecord(key, { ...record, phase: 'named', title: null, written: session.title });
-    } else {
-      setTitleRecord(key, null);
-    }
-  }
-
-  /**
-   * Ask the gateway's title route and apply the answer. Resolves true when the session ended
-   * up with a model title.
-   */
+  /** Only the original, still unnamed request (or an explicit regeneration) may write. */
   async function runTitleRequest(
     key: string,
     attempt: number,
     messages: TitleMessage[],
-    opts: { retitle?: boolean; regenerate?: boolean; avoid?: string | null; timeoutMs?: number } = {},
-  ): Promise<boolean> {
+    opts: { regenerate?: boolean; avoid?: string | null; timeoutMs?: number } = {},
+  ) {
     const session = rawSession(key);
     const record = titleRecords[key];
-    if (!session || !record) return false;
+    const current = () => opts.regenerate
+      ? titleAttempts.get(key) === attempt
+      : isCurrentTitleAttempt(key, attempt);
+    if (!session) {
+      if (current() && !opts.regenerate) applyTitleFallback(key);
+      return;
+    }
+    const allowed = () => {
+      if (!current()) return false;
+      if (rawSession(key) && (opts.regenerate || newSessionDefaults.autoName)) return true;
+      if (!opts.regenerate) applyTitleFallback(key);
+      return false;
+    };
     const model = await namingModelFor(session.agentId);
+    if (!allowed()) return;
     const result = await requestTitle(
       session.agentId,
       {
         messages,
-        attachments: record.attachments,
+        attachments: record?.phase === 'pending' ? record.attachments : [],
         provider: model?.provider ?? null,
         model: model?.model ?? null,
         avoid: opts.avoid ?? null,
@@ -1132,45 +1132,34 @@
     if (result.outcome === 'failed' && model && !isChosenNamingModel(newSessionDefaults.namingModel, model)) {
       autoNamingModelFailedAt.set(session.agentId, Date.now());
     }
-    // Renamed by hand, named by the gateway, deleted, or a newer attempt started: drop it.
-    if (!isCurrentTitleAttempt(key, attempt)) return false;
-    const current = rawSession(key);
-    const latest = titleRecords[key];
-    if (!current || !latest) return false;
-    if (result.outcome !== 'ok' || !result.title) {
-      applyTitleFallback(key, result.outcome === 'unreachable');
-      return false;
+    if (!allowed()) return;
+    if (result.outcome === 'ok' && result.title) {
+      // The model call can take seconds. Check for a rename or native name before PATCH,
+      // including before trying a numbered variant after a conflict.
+      for (const title of titleVariants(result.title)) {
+        try {
+          const revision = titleRevision;
+          const fresh = await getSession(session.agentId, session.id);
+          if (!allowed()) return;
+          applyGatewaySummary(mergeLiveSummary(rawSession(key), fresh), revision);
+          if (!allowed()) return;
+          const write = patchSession(session.agentId, session.id, { title });
+          titleWrites.set(key, write);
+          const stored = await write.finally(() => {
+            if (titleWrites.get(key) === write) titleWrites.delete(key);
+          });
+          if (!current()) return;
+          renamedAt.set(key, ++titleRevision);
+          if (rawSession(key)) applySessionChange(stored, TITLE_FIELDS);
+          settleTitle(key, stored.title);
+          return;
+        } catch (err) {
+          if (!allowed()) return;
+          if (!isTitleConflictError(err)) break;
+        }
+      }
     }
-    const standing = titleAuthority(current, latest);
-    if (!canReplaceTitle(standing, 'llm', { retitle: opts.retitle, regenerate: opts.regenerate })) {
-      settleTitle(key);
-      return false;
-    }
-    const stored = await storeTitle(current, result.title);
-    if (!isCurrentTitleAttempt(key, attempt)) return false;
-    if (!stored) {
-      applyTitleFallback(key);
-      return false;
-    }
-    const before = rawSession(key);
-    if (before) replaceSession(mergeLiveSummary(before, stored));
-    const wantsSecondTitle =
-      latest.kind === 'first' && latest.thin && !opts.retitle && !latest.retried;
-    const reply = titleReplies.get(key);
-    if (wantsSecondTitle && hasLiveRun(key)) {
-      // Named from a thin first message: once more when the reply is there.
-      setTitleRecord(key, { ...latest, phase: 'named', title: null, written: stored.title });
-    } else if (wantsSecondTitle && reply) {
-      // The reply arrived before this title did: name it again right away.
-      titleReplies.delete(key);
-      const next = beginTitleAttempt(key);
-      setTitleRecord(key, { ...latest, phase: 'named', title: null, written: stored.title, retried: true });
-      void runTitleRequest(key, next, buildFirstTurnMessages(latest.prompt, reply), { retitle: true });
-    } else {
-      clearTitleTimers(key);
-      setTitleRecord(key, null);
-    }
-    return true;
+    if (!opts.regenerate) applyTitleFallback(key);
   }
 
   /**
@@ -1179,6 +1168,7 @@
    */
   function startFirstTitle(session: SessionSummary, text: string, attachments: ChatAttachment[]) {
     const key = sessionKey(session);
+    if (visibleTitle(session)) return;
     const names = attachments.map((a) => a.name);
     const record = newTitleRecord({ kind: 'first', prompt: text, attachments: names, nowMs: Date.now() });
     const attempt = beginTitleAttempt(key);
@@ -1188,9 +1178,9 @@
       addTitleTimer(key, () => void refreshSessionSummary(session.agentId, session.id), delay);
     }
     if (!newSessionDefaults.autoName) {
-      // Naming is off in Iris: show a stand-in until the gateway names the session, if it does.
+      // Keep the first message locally without asking for or writing a name.
       const title = fallbackTitle(text, names);
-      if (title) setTitleRecord(key, { ...record, phase: 'provisional', title, retried: true });
+      if (title) setTitleRecord(key, { phase: 'settled', title });
       return;
     }
     setTitleRecord(key, record);
@@ -1214,126 +1204,50 @@
       addTitleTimer(
         key,
         () => {
-          if (!isCurrentTitleAttempt(key, attempt) || titleRecords[key]?.phase !== 'pending') return;
+          if (!isCurrentTitleAttempt(key, attempt)) return;
           if (canRequestTitle(caps)) ask();
-          else applyTitleFallback(key, caps === null);
+          else applyTitleFallback(key);
         },
         mechanism === 'native' ? NATIVE_GRACE_MS : TITLE_TIMEOUT_MS,
       );
     });
   }
 
-  function replyTextOf(run: ActiveRunState): string {
-    const streamed = run.parts
-      .filter((p): p is Extract<typeof p, { kind: 'text' }> => p.kind === 'text')
-      .map((p) => p.text)
-      .join('\n')
-      .trim();
-    return streamed || run.content.trim();
-  }
-
-  /** Keep a stand-in on the gateway too, when the session has no title of its own there. */
-  async function persistTitleFallback(key: string) {
-    const record = titleRecords[key];
+  /** Keep a name seen on opening or during a turn. Naming… can still receive its first result. */
+  function rememberVisibleTitle(key: string) {
     const session = rawSession(key);
-    if (!record || !session || record.phase !== 'provisional' || !record.title) return;
-    if ((session.titleOrigin ?? 'gateway') === 'gateway') return;
-    const attempt = beginTitleAttempt(key);
-    const stored = await storeTitle(session, record.title);
-    if (!stored || !isCurrentTitleAttempt(key, attempt)) return;
-    const before = rawSession(key);
-    if (before) replaceSession(mergeLiveSummary(before, stored));
-    setTitleRecord(key, { ...record, written: stored.title });
-  }
-
-  /**
-   * The first turn ended. A session still on its stand-in gets one more model attempt, now
-   * with the reply; a session named from a thin first message is named once more.
-   */
-  async function finishTurnTitle(key: string, run: ActiveRunState) {
-    reviewGatewayTitle(key);
-    const record = titleRecords[key];
-    const session = rawSession(key);
-    if (!record || !session || record.kind === 'regenerate') return;
-    if (record.phase === 'pending') {
-      // The first title is still on its way; keep the reply for a second one if it is thin.
-      if (record.thin && !record.retried) titleReplies.set(key, replyTextOf(run));
-      return;
-    }
-    if (!newSessionDefaults.autoName) {
-      // Naming is off: nothing is asked and nothing is written. Storing the stand-in would
-      // mark the session as renamed by hand and stop the gateway from naming it later.
-      if (record.phase === 'named') settleTitle(key);
-      return;
-    }
-    const caps = await ensureTitleCapabilities(session.agentId);
-    const latest = titleRecords[key];
-    if (!latest || latest.phase === 'pending') return;
-    const canAsk = newSessionDefaults.autoName && canRequestTitle(caps);
-    const messages = buildFirstTurnMessages(latest.prompt || run.userText, replyTextOf(run));
-    if (latest.phase === 'named') {
-      if (!canAsk || messages.length < 2) {
-        settleTitle(key);
-        return;
-      }
-      // The current title stays on screen while the second one is written.
-      const attempt = beginTitleAttempt(key);
-      setTitleRecord(key, { ...latest, retried: true });
-      await runTitleRequest(key, attempt, messages, { retitle: true });
-      return;
-    }
-    if (!latest.retried && canAsk && messages.length > 0) {
-      const attempt = beginTitleAttempt(key);
-      setTitleRecord(key, { ...latest, phase: 'pending', retried: true });
-      if (await runTitleRequest(key, attempt, messages)) return;
-    }
-    await persistTitleFallback(key);
+    if (!session || titleRecords[key]) return;
+    const title = visibleTitle(session);
+    if (title) setTitleRecord(key, { phase: 'settled', title });
   }
 
   /** Sessions whose catch-up failed because the gateway could not be reached. */
   const titleBackfillRetry = new Set<string>();
 
-  /** Name one older session; the queue calls this slowly and one at a time. */
+  /** Only a genuinely unnamed session qualifies, even after waiting for history or capabilities. */
   async function runBackfillTitle(key: string) {
     const session = rawSession(key);
-    const existing = titleRecords[key];
-    if (!session || hasLiveRun(key) || !isBackfillCandidate(session, existing)) return;
+    if (!session || !newSessionDefaults.autoName || hasLiveRun(key) ||
+        !isBackfillCandidate(session, titleRecords[key])) return;
+    const attempt = beginTitleAttempt(key);
     const caps = await ensureTitleCapabilities(session.agentId);
     if (!canRequestTitle(caps)) {
-      // Not reachable right now: tried again after the next session list that loads.
       if (caps === null) titleBackfillRetry.add(key);
       return;
     }
-    let messages: TitleMessage[];
+    let first;
     try {
       const history = messagesFromResponse(await getSessionMessages(session.agentId, session.id, 30));
-      messages = buildHistoryMessages(history, existing?.prompt || session.preview);
+      first = buildHistoryMessages(history).find((m) => m.role === 'user');
     } catch {
       titleBackfillRetry.add(key);
       return;
     }
-    // Never name a session that holds no user message.
-    if (!messages.some((m) => m.role === 'user')) return;
-    if (!rawSession(key) || hasLiveRun(key)) return;
-    const record: TitleRecord = existing
-      ? { ...existing, phase: 'pending', retried: true }
-      : {
-          ...newTitleRecord({ kind: 'backfill', prompt: session.preview, nowMs: Date.now() }),
-          retried: true,
-        };
-    const attempt = beginTitleAttempt(key);
-    setTitleRecord(key, record);
-    const named = await runTitleRequest(key, attempt, messages);
-    if (named || !isCurrentTitleAttempt(key, attempt)) return;
-    const after = titleRecords[key];
-    // An older session that could not be named keeps no record: its row shows a cut of its
-    // first message, and a later launch may try again.
-    if (after?.kind === 'backfill') {
-      if (after.retryWhenOnline) titleBackfillRetry.add(key);
-      setTitleRecord(key, null);
-    } else if (!after?.retryWhenOnline) {
-      await persistTitleFallback(key);
-    }
+    const current = rawSession(key);
+    if (!first || !current || titleAttempts.get(key) !== attempt || !newSessionDefaults.autoName ||
+        hasLiveRun(key) || !isBackfillCandidate(current, titleRecords[key])) return;
+    setTitleRecord(key, newTitleRecord({ kind: 'backfill', prompt: first.text, nowMs: Date.now() }));
+    await runTitleRequest(key, attempt, [first]);
   }
 
   const titleBackfill = createTitleBackfillQueue({ run: runBackfillTitle });
@@ -1349,24 +1263,7 @@
     titleBackfill.offer(key);
   }
 
-  /** Name again a session whose first request was cut off by a lost connection. */
-  async function retryInterruptedTitle(key: string) {
-    const session = rawSession(key);
-    if (!session || !newSessionDefaults.autoName) return;
-    const caps = await ensureTitleCapabilities(session.agentId);
-    const record = titleRecords[key];
-    if (!record || record.phase !== 'provisional' || !record.retryWhenOnline) return;
-    if (!canRequestTitle(caps)) {
-      // Nothing to ask here; a title the gateway writes itself is still taken over.
-      setTitleRecord(key, { ...record, retryWhenOnline: false });
-      return;
-    }
-    const attempt = beginTitleAttempt(key);
-    setTitleRecord(key, { ...record, phase: 'pending', retryWhenOnline: false });
-    await runTitleRequest(key, attempt, buildFirstTurnMessages(record.prompt));
-  }
-
-  /** After the session list loaded: forget records of sessions that are gone, retry interrupted ones. */
+  /** Prune missing sessions and retry only genuinely unnamed backfill candidates. */
   function reconcileTitleRecords(list: SessionSummary[], errors: AgentFetchError[]) {
     if (!bootstrap || !localStateLoaded) return;
     const counts = new Map<string, number>();
@@ -1380,28 +1277,6 @@
       ),
       liveKeys: new Set(list.map(sessionKey)),
     });
-    for (const key of Object.keys(titleRecords)) {
-      const agentId = key.slice(0, key.indexOf(':'));
-      if (failed.has(agentId)) continue;
-      reviewGatewayTitle(key);
-      const current = titleRecords[key];
-      if (!current) continue;
-      if (hasLiveRun(key)) {
-        // Its turn is still running (or its stream never came back): ask again right away
-        // instead of waiting for an end of turn that may not be seen.
-        if (current.retryWhenOnline && current.phase === 'provisional') void retryInterruptedTitle(key);
-        continue;
-      }
-      if (current.phase === 'named') {
-        // Its turn ended in an earlier run of the app: the name it has stands.
-        setTitleRecord(key, null);
-      } else if (current.retryWhenOnline && current.phase === 'provisional') {
-        // The gateway was unreachable when this session was being named: it answers again now.
-        setTitleRecord(key, { ...current, retryWhenOnline: false, retried: false });
-        titleBackfill.release(key);
-        offerTitleBackfill({ agentId, id: key.slice(agentId.length + 1) });
-      }
-    }
     for (const key of [...titleBackfillRetry]) {
       const agentId = key.slice(0, key.indexOf(':'));
       if (failed.has(agentId)) continue;
@@ -1426,49 +1301,40 @@
     if (s.localOnly) return;
     const key = sessionKey(s);
     const session = rawSession(key);
-    if (!session) return;
+    // A menu opened before naming began may still offer Regenerate. Keep the first
+    // attempt and its fallback timer alive, just as the disabled menu item would.
+    if (!session || titleRecords[key]?.phase === 'pending') return;
+    const attempt = beginTitleAttempt(key);
     const caps = await ensureTitleCapabilities(session.agentId);
     if (!canRequestTitle(caps)) return;
-    const previous = titleRecords[key] ?? null;
     const run = activeRuns[key];
     let messages: TitleMessage[];
     try {
       const history = messagesFromResponse(await getSessionMessages(session.agentId, session.id, 30));
-      messages = buildHistoryMessages(history, previous?.prompt || session.preview);
+      messages = buildHistoryMessages(history, session.preview);
     } catch {
       messages = [];
     }
     if (!messages.some((m) => m.role === 'user')) {
       // The first turn may still be running and not stored yet.
-      messages = buildFirstTurnMessages(previous?.prompt || run?.userText || session.preview);
+      messages = buildFirstTurnMessages(run?.userText || session.preview);
     }
     if (!messages.some((m) => m.role === 'user')) return;
-    const hasOwnTitle = (session.titleOrigin ?? 'gateway') === 'gateway';
-    const attempt = beginTitleAttempt(key);
-    clearTitleTimers(key);
-    setTitleRecord(key, {
-      ...newTitleRecord({
-        kind: 'regenerate',
-        prompt: previous?.prompt || session.preview,
-        nowMs: Date.now(),
-      }),
-      title: previous?.title ?? null,
-    });
-    const named = await runTitleRequest(key, attempt, messages, {
+    if (titleAttempts.get(key) !== attempt) return;
+    await runTitleRequest(key, attempt, messages, {
       regenerate: true,
-      avoid: hasOwnTitle ? session.title : null,
+      avoid: visibleTitle(session, titleRecords[key]),
     });
-    // A failed request has already dropped the regenerate record, so only the attempt number
-    // tells whether something newer (a rename, another regenerate) took over meanwhile.
-    if (named || titleAttempts.get(key) !== attempt || !rawSession(key)) return;
-    // Back to how it was, including a stand-in that was showing.
-    setTitleRecord(key, previous && previous.phase !== 'pending' ? previous : null);
   }
 
-  // Opening a session that has no name yet asks for one.
+  // Remember the open session across restarts. Only an unnamed session needs backfill.
   $effect(() => {
     const current = selectedSession;
-    if (current?.titleWanted) untrack(() => offerTitleBackfill(current));
+    if (!current || current.localOnly) return;
+    untrack(() => {
+      if (current.titleWanted) offerTitleBackfill(current);
+      else rememberVisibleTitle(sessionKey(current));
+    });
   });
 
   // What the status bar shows for the session in view.
@@ -1670,6 +1536,7 @@
         const change = applyRemoteRunning(remoteRunning, latest, known, remoteRunningRefreshedFor);
         for (const key of latest) {
           if (!known.has(key)) remoteRunningRefreshedFor.add(key);
+          else if (!remoteRunning.has(key)) rememberVisibleTitle(key);
         }
         for (const key of [...remoteRunningRefreshedFor]) {
           if (!latest.includes(key)) remoteRunningRefreshedFor.delete(key);
@@ -1688,6 +1555,7 @@
     loadingSessions = true;
     actionError = null;
     const requestedAtMs = Date.now();
+    const revision = titleRevision;
     try {
       const [health, sessRes, pendingGatewayApprovals] = await Promise.all([
         getHostsHealth(),
@@ -1704,13 +1572,10 @@
         requestedAtMs,
         isLive: hasLiveRun,
         createdAtMs: createdHereAtMs,
-        renamedAtMs,
+        reviewTitle: (previous, fresh) => reviewGatewayTitle(previous, fresh, revision),
       });
       for (const [key, atMs] of createdHereAtMs) {
         if (atMs < requestedAtMs) createdHereAtMs.delete(key);
-      }
-      for (const [key, atMs] of renamedAtMs) {
-        if (atMs < requestedAtMs) renamedAtMs.delete(key);
       }
       sessions = listed;
       fetchErrors = sessRes.errors;
@@ -1771,22 +1636,18 @@
     void refreshModelNotice(key, run);
     historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
 
-    // Refresh session metadata (updated title, message count, updatedAt)
+    rememberVisibleTitle(key);
+    const revision = titleRevision;
+    // Refresh session metadata without changing the name already on screen.
     try {
       const fresh = await getSession(run.agentId, run.sessionId);
-      // Deleted while the turn ran: do not bring it back.
-      if (rawSession(key)) {
-        replaceSession({
-          ...fresh,
-          updatedAt: Math.max(fresh.updatedAt, Math.floor(Date.now() / 1000)),
-        });
-      }
+      applyGatewaySummary({
+        ...fresh,
+        updatedAt: Math.max(fresh.updatedAt, Math.floor(Date.now() / 1000)),
+      }, revision);
     } catch {
       // Non-fatal
     }
-    void finishTurnTitle(key, run).catch(() => {
-      // Quiet by design.
-    });
     // Note: completed activeRun overlay is cleared only after ChatWorkspace finishes
     // reloading persisted messages (handleHistoryLoaded), so a turn can never vanish.
   }
@@ -2113,6 +1974,7 @@
     }
     reconnectTimers.clear();
     for (const key of [...titleTimers.keys()]) clearTitleTimers(key);
+    titleAttempts.clear();
     titleBackfill.dispose();
   });
 
@@ -2441,10 +2303,17 @@
       return;
     }
     // A name the user typed is final: stop any naming in flight so nothing replaces it.
-    settleTitle(sessionKey(s));
+    const key = sessionKey(s);
+    beginTitleAttempt(key);
+    clearTitleTimers(key);
+    applyTitleFallback(key);
     try {
+      const writing = titleWrites.get(key);
+      if (writing) await writing.catch(() => {});
+      if (!rawSession(key)) return;
       const updated = await patchSession(s.agentId, s.id, { title });
-      renamedAtMs.set(sessionKey(s), Date.now());
+      renamedAt.set(key, ++titleRevision);
+      settleTitle(key, updated.title);
       applySessionChange(updated, TITLE_FIELDS);
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
@@ -2486,7 +2355,7 @@
       const key = sessionKey(s);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
       createdHereAtMs.delete(key);
-      renamedAtMs.delete(key);
+      renamedAt.delete(key);
       settleTitle(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       sessionEfforts = forgetSessionEffort(sessionEfforts, key);
@@ -2895,7 +2764,7 @@
       // A session that somehow has no name yet (created elsewhere, never used) gets one now.
       if (
         sent.messageCount === 0 &&
-        (sent.titleOrigin ?? 'gateway') !== 'gateway' &&
+        !visibleTitle(sent) &&
         !titleRecords[targetKey]
       ) {
         startFirstTitle(sent, text, attachments);

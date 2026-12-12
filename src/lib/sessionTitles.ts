@@ -178,11 +178,11 @@ export function cleanGeneratedTitle(raw: unknown): CleanedTitle {
   return { title: text, reason: null };
 }
 
-// --- The fallback title and thin prompts ---------------------------------------------------
+// --- The fallback title ---------------------------------------------------
 
 /**
  * A stand-in title cut from the user's own words: the first line with content, cleaned and
- * cut at a word boundary. Used only when no model title can be had, and always provisional.
+ * cut at a word boundary. Used only when no model title can be had, including when auto-naming is off.
  */
 export function fallbackTitle(
   prompt: string | null | undefined,
@@ -207,165 +207,71 @@ export function fallbackTitle(
   return name ? cutAtWord(name, MAX_FALLBACK_CHARS) : null;
 }
 
-const GREETINGS = new Set([
-  'hi', 'hello', 'hey', 'heya', 'hiya', 'yo', 'sup', 'howdy', 'greetings', 'morning', 'evening',
-  'thanks', 'thank', 'you', 'there', 'good', 'afternoon', 'night', 'test', 'testing', 'ping',
-  'ok', 'okay', 'help', 'please', 'hola', 'bonjour', 'salut', 'hallo', 'ciao', 'ola', 'hej',
-  'namaste', 'again', 'all', 'everyone', 'team', 'friend', 'bot', 'assistant', 'so', 'well',
-  'guten', 'tag', 'morgen', 'buenos', 'dias', 'buenas', 'tardes', 'bonsoir', 'merci', 'danke',
-  'gracias', 'start', 'begin', 'go', 'continue', '?',
-]);
-const CJK_RE = /[぀-ヿ㐀-䶿一-鿿가-힯]/g;
-
-/**
- * Whether a first message says too little to be named well: a word or two, or only a greeting.
- * Such a session is named again once the assistant has replied.
- */
-export function isThinPrompt(prompt: string | null | undefined): boolean {
-  const text = collapse((prompt ?? '').replace(/```[\s\S]*?```/g, ' code '));
-  if (!text) return true;
-  const cjk = text.match(CJK_RE)?.length ?? 0;
-  if (cjk >= 6) return false;
-  const words = text
-    .toLowerCase()
-    .split(' ')
-    .map((w) => w.replace(/^[^\p{L}\p{N}?]+|[^\p{L}\p{N}?]+$/gu, ''))
-    .filter(Boolean);
-  if (cjk > 0) return cjk < 6 && words.length < 3;
-  if (words.length < 3) return true;
-  return words.length <= 5 && words.every((w) => GREETINGS.has(w));
+/** A preview and an empty row have no gateway name of their own. */
+export function hasGatewayTitle(session: SessionSummary): boolean {
+  return (session.titleOrigin ?? 'gateway') === 'gateway' && Boolean(session.title.trim());
 }
 
-/**
- * Whether a title is only a cut of the first message, the way a gateway writes one before a
- * model has named the session. Used when the gateway does not say who named it.
- */
-export function looksDerivedFromPrompt(title: string, prompt: string): boolean {
-  const cut = collapse(title).replace(/(?:…|\.{3})$/, '').trim().toLowerCase();
-  if (!cut) return false;
-  const start = collapse(firstLine(prompt)).toLowerCase();
-  return start.startsWith(cut) || collapse(prompt).toLowerCase().startsWith(cut);
+/** Only while Naming… is visible, recognize Hermes's instant titles even without the bridge. */
+export function isDerivedGatewayTitle(session: SessionSummary, prompt: string): boolean {
+  if (session.titleSource) return session.titleSource === 'derived';
+  const original = collapse(session.title).toLowerCase();
+  const line = collapse(firstLine(prompt)).toLowerCase();
+  if (original === line) return true; // The prompt itself may end in an issue number.
+  // Hermes appends " #N" on collisions. Ignore it only for placeholder detection.
+  const title = original.replace(/ #\d+$/, '');
+  if (/^[^\p{L}\p{N}]*friendly greeting(?: in chat)?[^\p{L}\p{N}]*$/u.test(title)) return true;
+  const cut = title.replace(/(?:…|\.{3})$/, '').trimEnd();
+  return title === line || (cut !== title && cut.length > 0 && line.startsWith(cut));
 }
 
-// --- Precedence ----------------------------------------------------------------------------
-
-/**
- * How firmly a session's current title stands. `user` is a name somebody typed, `llm` a name
- * a model wrote, `provisional` a cut of the first message, `none` no title at all.
- */
-export type TitleAuthority = 'none' | 'provisional' | 'llm' | 'user';
-/** What wants to write a title: the fallback, a model, or the user renaming by hand. */
-export type TitleWriter = 'fallback' | 'llm' | 'user';
-
-type TitledSession = Pick<SessionSummary, 'title' | 'titleOrigin' | 'titleSource'>;
-
-/** The standing of the title a session shows now. */
-export function titleAuthority(
-  session: TitledSession,
-  record: TitleRecord | null | undefined,
-): TitleAuthority {
-  if ((session.titleOrigin ?? 'gateway') !== 'gateway') {
-    return record?.phase === 'provisional' ? 'provisional' : 'none';
-  }
-  if (record && record.written !== null && record.written === session.title) {
-    // Iris stored this title itself and remembers what it was.
-    return record.phase === 'provisional' ? 'provisional' : 'llm';
-  }
-  if (session.titleSource === 'derived') return 'provisional';
-  if (session.titleSource === 'llm') return 'llm';
-  if (session.titleSource === 'user') return 'user';
-  // The gateway does not say. With the first message at hand a cut of it can still be told
-  // apart; anything else is treated as a name somebody chose.
-  if (record && looksDerivedFromPrompt(session.title, record.prompt)) return 'provisional';
-  return record ? 'llm' : 'user';
-}
-
-/**
- * Whether `writer` may replace a title of standing `current`.
- *
- * A renamed session is never touched again. A model title is written once: another one
- * replaces it only when the first was written from a thin first message (`retitle`), or when
- * the user asked for a new one (`regenerate`). The fallback never replaces anything but
- * another fallback.
- */
-export function canReplaceTitle(
-  current: TitleAuthority,
-  writer: TitleWriter,
-  opts: { retitle?: boolean; regenerate?: boolean } = {},
-): boolean {
-  if (writer === 'user' || opts.regenerate) return true;
-  if (current === 'user') return false;
-  if (current === 'llm') return writer === 'llm' && opts.retitle === true;
-  return true;
+/** Text that is already useful to the reader, excluding Naming… and generic date labels. */
+export function visibleTitle(session: SessionSummary, record?: TitleRecord | null): string | null {
+  if (record?.phase === 'settled') return record.title;
+  if (record?.phase === 'pending') return null;
+  return hasGatewayTitle(session) ? session.title : fallbackTitle(session.preview);
 }
 
 // --- Records -------------------------------------------------------------------------------
 
 export function newTitleRecord(input: {
-  kind: TitleRecord['kind'];
+  kind: 'first' | 'backfill';
   prompt: string;
   attachments?: readonly string[];
   nowMs: number;
-}): TitleRecord {
+}): Extract<TitleRecord, { phase: 'pending' }> {
   return {
     kind: input.kind,
     phase: 'pending',
-    title: null,
-    written: null,
     prompt: input.prompt.slice(0, MAX_TITLE_INPUT_CHARS),
     attachments: (input.attachments ?? []).slice(0, 8).map((a) => a.slice(0, 80)),
-    thin: input.kind === 'first' && isThinPrompt(input.prompt),
-    retried: false,
-    retryWhenOnline: false,
     startedAt: input.nowMs,
   };
 }
 
-/** Read stored records defensively. A request that was in flight when the app closed is over. */
+/** Old named records kept the model title in written. Never revive their reply/retry flags. */
 export function parseTitleRecords(raw: unknown): TitleRecords {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const records: TitleRecords = {};
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [key, value] of Object.entries(raw)) {
     if (!key.includes(':') || !value || typeof value !== 'object') continue;
     const rec = value as Record<string, unknown>;
-    const prompt = typeof rec.prompt === 'string' ? rec.prompt.slice(0, MAX_TITLE_INPUT_CHARS) : '';
-    const title = typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : null;
-    const phase = rec.phase === 'named' ? 'named' : 'provisional';
-    if (phase === 'provisional' && !title) continue;
-    records[key] = {
-      kind: rec.kind === 'backfill' ? 'backfill' : 'first',
-      phase,
-      title,
-      written: typeof rec.written === 'string' && rec.written ? rec.written : null,
-      prompt,
-      attachments: Array.isArray(rec.attachments)
-        ? rec.attachments.filter((a): a is string => typeof a === 'string').slice(0, 8)
-        : [],
-      thin: rec.thin === true,
-      retried: rec.retried === true,
-      // Whatever interrupted it, the next launch may try once more.
-      retryWhenOnline: rec.retryWhenOnline === true || rec.phase === 'pending',
-      startedAt: typeof rec.startedAt === 'number' ? rec.startedAt : 0,
-    };
+    const title = rec.phase === 'named' ? rec.written : rec.title;
+    if (typeof title === 'string' && title.trim()) {
+      records[key] = { phase: 'settled', title: title.trim() };
+    }
   }
   return records;
 }
 
-/**
- * The records worth writing to disk. A request in flight is stored as the fallback it would
- * become, so a restart in the middle shows that instead of nothing. A regeneration is never
- * stored: its session already has a title.
- */
+/** A request cannot survive a restart. Keep its fallback without storing conversation text. */
 export function titleRecordsToPersist(records: TitleRecords): TitleRecords {
   const out: TitleRecords = {};
   for (const [key, rec] of Object.entries(records)) {
-    if (rec.kind === 'regenerate') continue;
-    if (rec.phase === 'pending') {
-      const title = rec.title ?? fallbackTitle(rec.prompt, rec.attachments);
-      if (!title) continue;
-      out[key] = { ...rec, phase: 'provisional', title, retryWhenOnline: true };
-    } else {
-      out[key] = rec;
+    if (rec.phase === 'settled') out[key] = rec;
+    else {
+      const title = fallbackTitle(rec.prompt, rec.attachments);
+      if (title) out[key] = { phase: 'settled', title };
     }
   }
   return out;
@@ -423,20 +329,16 @@ export function describeSessionTitle(
   if (record?.phase === 'pending') {
     return { title: NAMING_PLACEHOLDER, pending: true, provisional: false, wanted: false };
   }
-  const authority = titleAuthority(session, record);
-  const hasOwnTitle = (session.titleOrigin ?? 'gateway') === 'gateway';
-  if (record?.phase === 'provisional' && record.title && authority !== 'user' && authority !== 'llm') {
-    return { title: record.title, pending: false, provisional: true, wanted: !record.retried };
-  }
-  if (hasOwnTitle) {
-    return { title: session.title, pending: false, provisional: authority === 'provisional', wanted: false };
+  const title = visibleTitle(session, record);
+  if (title) {
+    return { title, pending: false, provisional: false, wanted: false };
   }
   const hasMessages = session.messageCount > 0 || Boolean(opts.hasLiveRun) || session.preview.trim() !== '';
   if (!hasMessages) {
     return { title: session.title, pending: false, provisional: false, wanted: false };
   }
   return {
-    title: fallbackTitle(session.preview) ?? dateLabel(session.createdAt),
+    title: dateLabel(session.createdAt),
     pending: false,
     provisional: true,
     wanted: true,
@@ -466,24 +368,9 @@ export function chooseTitleMechanism(input: {
   return caps.nativeEnabled && caps.nativeModel ? 'native' : 'bridge';
 }
 
-/** Whether Iris can ask this gateway for a title at all (regenerate, backfill, retitle). */
+/** Whether Iris can ask this gateway for a title at all (initial naming, backfill, regenerate). */
 export function canRequestTitle(capabilities: TitleCapabilities | null | undefined): boolean {
   return Boolean(capabilities?.bridgeAvailable && capabilities.available);
-}
-
-/**
- * What a re-read session says about the gateway's own naming: `final` when a model (or a
- * person) has named it, `provisional` when it only holds a cut of the first message, `none`
- * when it has no title.
- */
-export function judgeGatewayTitle(
-  session: TitledSession,
-  record: TitleRecord,
-): 'final' | 'provisional' | 'none' {
-  if ((session.titleOrigin ?? 'gateway') !== 'gateway') return 'none';
-  if (record.written !== null && record.written === session.title) return 'provisional';
-  const authority = titleAuthority(session, { ...record, written: null });
-  return authority === 'llm' || authority === 'user' ? 'final' : 'provisional';
 }
 
 // --- The naming model ----------------------------------------------------------------------
@@ -555,12 +442,10 @@ function clip(text: string, limit: number = MAX_TITLE_INPUT_CHARS): string {
   return cleaned.length > limit ? cleaned.slice(0, limit) : cleaned;
 }
 
-/** The excerpt for a first message, optionally with the assistant's first reply. */
-export function buildFirstTurnMessages(prompt: string, reply?: string | null): TitleMessage[] {
-  const messages: TitleMessage[] = [];
-  if (clip(prompt)) messages.push({ role: 'user', text: clip(prompt) });
-  if (reply && clip(reply)) messages.push({ role: 'assistant', text: clip(reply, 600) });
-  return messages;
+/** Automatic requests only ever see the first user message. */
+export function buildFirstTurnMessages(prompt: string): TitleMessage[] {
+  const text = clip(prompt);
+  return text ? [{ role: 'user', text }] : [];
 }
 
 const HIDDEN_KINDS = new Set(['hidden', 'model_switch', 'async_delegation_complete', 'process_complete', 'failed_turn']);
@@ -633,9 +518,7 @@ export function isBackfillCandidate(
   record: TitleRecord | null | undefined,
 ): boolean {
   if (session.localOnly || session.archived || session.status !== 'idle') return false;
-  if (record?.phase === 'pending') return false;
-  if (record?.phase === 'provisional') return !record.retried;
-  if ((session.titleOrigin ?? 'gateway') === 'gateway') return false;
+  if (record || visibleTitle(session)) return false;
   return session.messageCount > 0;
 }
 
