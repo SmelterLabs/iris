@@ -20,6 +20,7 @@ import {
   recentSessionFolders,
   sameFolder,
   startPendingSession,
+  startingEffort,
   withChosenModel,
   withDefaultModel,
   withPendingAgent,
@@ -319,6 +320,21 @@ describe('the saved default model', () => {
     const moved = withPendingAgent(applied, agents[1]);
     expect(moved.request.model).toBeUndefined();
     expect(applySettings(moved, settings, betaOptions)).toBe(moved);
+  });
+
+  it('starts a session that has a model on the level picked, else the usual one, else Medium', () => {
+    const withModel = withChosenModel(start, { provider: 'provider-alpha', model: 'alpha-large' });
+    expect(startingEffort(withModel, null)).toBe('medium');
+    expect(startingEffort(withModel, '')).toBe('medium');
+    expect(startingEffort(withModel, 'xhigh')).toBe('xhigh');
+    // A level picked for this session outranks the usual one.
+    const picked = withChosenModel(start, { provider: 'provider-alpha', model: 'alpha-large', reasoningEffort: 'low' });
+    expect(startingEffort(picked, 'xhigh')).toBe('low');
+  });
+
+  it('has no starting level for a session left on its agent default, or for none at all', () => {
+    expect(startingEffort(withChosenModel(start, null), 'xhigh')).toBeNull();
+    expect(startingEffort(undefined, 'xhigh')).toBeNull();
   });
 
   it('drops the reasoning effort with the model it was picked for', () => {

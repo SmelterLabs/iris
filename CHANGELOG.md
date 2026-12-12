@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **New sessions start on the effort level you last chose:** Click a level once and every new session starts on it (or on the nearest level its model has), instead of going back to **Med** each time. The model button shows the level before you send the first message. A model picked for a session that has no level yet gets it too.
 - **Every model offers its own reasoning effort levels:** The model picker no longer stops every model at **High**. A model shows the levels it really has, from **Off** through **XHigh** to **Max**, and leaves out the ones it lacks (a model whose reasoning cannot be turned off has no **Off**; one that only switches reasoning shows **Off** and **On**). A gateway that describes a model's levels is taken at its word; for other models Iris knows the common families, and a model it knows nothing about gets the whole range.
 - **Effort applies with one click:** The **Effort** row at the bottom of the picker belongs to the model you are on. Click a level and it applies at once; there is no need to pick the model again. Point at any other model and its own levels appear on its row: one click switches model and level together.
 - **The model button shows the effort in use,** for example **Fable 5.2 · High**. A session Iris never set a level for shows none.

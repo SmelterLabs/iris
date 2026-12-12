@@ -8,6 +8,7 @@
  */
 import { folderName } from './projectFolder';
 import type { PendingSession } from './pendingSessions';
+import { DEFAULT_REASONING_EFFORT } from './reasoningEffort';
 import type { NewSessionPrefill } from './sessionDefaults';
 import { normalizePathKey } from './sessions';
 import type {
@@ -100,6 +101,20 @@ function withPendingModel(
   if (model?.reasoningEffort) next.reasoningEffort = model.reasoningEffort;
   else delete next.reasoningEffort;
   return next;
+}
+
+/**
+ * The reasoning effort the first message of a new session asks for: the level picked for it,
+ * else the level the user last chose anywhere (`usual`), else the default level. The caller
+ * fits it to the session's model. Null while the session starts on its agent's own default
+ * model: a level can only be sent together with a model, and none is set.
+ */
+export function startingEffort(
+  pending: PendingSession | undefined,
+  usual: string | null | undefined,
+): string | null {
+  if (!pending?.request.model) return null;
+  return pending.reasoningEffort ?? (usual || DEFAULT_REASONING_EFFORT);
 }
 
 /** The user picked a model, or (`null`) the agent's own default. Either is their decision. */

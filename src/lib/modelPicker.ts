@@ -286,8 +286,13 @@ export function resolveFavorites(
 export interface ModelPickerSelection {
   provider: string;
   model: string;
-  /** Always a level, and only sent by pickers that show the reasoning effort control. */
+  /** A level the model offers; only sent by pickers that show the reasoning effort control. */
   reasoningEffort?: string;
+  /**
+   * True when the level itself was clicked. Absent when it only came along with a click on
+   * the model, so the surface can tell a level the user asked for from one that was carried.
+   */
+  effortChosen?: true;
 }
 
 /** The row offered when a surface allows "no specific model" (for example the agent default). */

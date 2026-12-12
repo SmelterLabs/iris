@@ -461,6 +461,7 @@ describe('shared model picker', () => {
       provider: 'provider-beta',
       model: 'beta-two',
       reasoningEffort: 'max',
+      effortChosen: true,
     });
     expect(popover()).toBeNull();
     expect(document.activeElement).toBe(trigger());
@@ -474,7 +475,7 @@ describe('shared model picker', () => {
   it('sends the level in use with a picked model, fitted to that model', async () => {
     const props = renderSessionPicker({ reasoningEffort: 'max' });
     let panel = await openPicker();
-    // Beta One stops at High.
+    // Beta One stops at High. The level came along with the model: it is not reported as chosen.
     buttonByText(rowOf(panel, 'beta-one'), 'Beta One').click();
     await settle();
     expect(props.onSelect).toHaveBeenLastCalledWith({
@@ -482,6 +483,7 @@ describe('shared model picker', () => {
       model: 'beta-one',
       reasoningEffort: 'high',
     });
+    expect('effortChosen' in props.onSelect.mock.lastCall![0]).toBe(false);
 
     // A model without a reasoning control is sent no level.
     panel = await openPicker();
@@ -508,6 +510,37 @@ describe('shared model picker', () => {
     });
   });
 
+  it('sends the level the user last chose with a picked model while no level was sent before', async () => {
+    const props = renderSessionPicker({ usualEffort: 'max' });
+    let panel = await openPicker();
+    // Nothing was sent for this session, so nothing is marked as in effect.
+    expect(pressedEffort(panel)).toEqual([]);
+    expect(trigger().querySelector('[data-picker-trigger-effort]')).toBeNull();
+    // The row shows what a click on its name would send: Max, fitted to Beta One.
+    expect(
+      [...rowOf(panel, 'beta-one').querySelectorAll('[data-level][data-marked="true"]')].map((b) => b.textContent!.trim()),
+    ).toEqual(['High']);
+    buttonByText(rowOf(panel, 'beta-one'), 'Beta One').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenLastCalledWith({
+      provider: 'provider-beta',
+      model: 'beta-one',
+      reasoningEffort: 'high',
+    });
+
+    // A level that was sent for the session outranks the usual one.
+    props.reasoningEffort = 'low';
+    flushSync();
+    panel = await openPicker();
+    buttonByText(rowOf(panel, 'beta-two'), 'Beta Two').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenLastCalledWith({
+      provider: 'provider-beta',
+      model: 'beta-two',
+      reasoningEffort: 'low',
+    });
+  });
+
   it('offers on every row the levels of that model, and picks model and level with one click', async () => {
     const props = renderSessionPicker({ reasoningEffort: 'max' });
     const panel = await openPicker();
@@ -529,6 +562,7 @@ describe('shared model picker', () => {
       provider: 'provider-beta',
       model: 'beta-one',
       reasoningEffort: 'low',
+      effortChosen: true,
     });
     expect(popover()).toBeNull();
   });
@@ -596,6 +630,7 @@ describe('shared model picker', () => {
       provider: 'provider-alpha',
       model: 'alpha-large',
       reasoningEffort: 'xhigh',
+      effortChosen: true,
     });
   });
 

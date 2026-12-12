@@ -319,6 +319,8 @@ export interface LocalSessionState {
   leftoverCleanupAgents: string[];
   /** Pending requests and stable names (see `sessionTitles.ts`), by session key. */
   titleRecords?: TitleRecords;
+  /** The reasoning effort level the user last chose; new sessions start on it. */
+  usualReasoningEffort?: string;
 }
 
 /** The fallback chain a gateway profile uses now (optional `iris-gateway-bridge` route). */

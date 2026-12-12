@@ -87,6 +87,7 @@
     parseFavorites,
     resolveFavorites,
     resolvePickerEffort,
+    type ModelPickerSelection,
     toggleFavorite,
   } from './lib/modelPicker';
   import {
@@ -120,7 +121,7 @@
     selectLeftoverCandidates,
     type PendingSession,
   } from './lib/pendingSessions';
-  import { DEFAULT_REASONING_EFFORT } from './lib/reasoningEffort';
+  import { parseReasoningEffort, type ReasoningEffort } from './lib/reasoningEffort';
   import type { SettingsUiState } from './lib/settings/types';
   import {
     EMPTY_NEW_SESSION_DEFAULTS,
@@ -134,6 +135,7 @@
   import {
     recentSessionFolders,
     startPendingSession,
+    startingEffort,
     withChosenModel,
     withDefaultModel,
     withPendingAgent,
@@ -565,14 +567,10 @@
   }
 
   /**
-   * The level the first message of a new session is sent with: the one picked, else the
-   * default level. None while the session starts on its agent's own default model, which is
-   * sent no level.
+   * The reasoning effort level the user last chose, in any session. A new session starts on
+   * it, and so does a model picked for a session that has no level yet.
    */
-  function pendingEffort(pending: PendingSession | undefined): string | null {
-    if (!pending?.request.model) return null;
-    return pending.reasoningEffort ?? DEFAULT_REASONING_EFFORT;
-  }
+  let usualEffort = $state<ReasoningEffort | null>(null);
 
   function updatePending(key: string, change: (p: PendingSession) => PendingSession) {
     pendingSessions = pendingSessions.map((p) => (sessionKey(p) === key ? change(p) : p));
@@ -637,6 +635,7 @@
     orphanedSessions,
     leftoverCleanupAgents,
     titleRecords: titleRecordsToPersist(titleRecords),
+    ...(usualEffort ? { usualReasoningEffort: usualEffort } : {}),
   });
   let savedLocalSessionState = '';
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -683,6 +682,7 @@
         agentIds.has(key.slice(0, key.indexOf(':'))),
       ),
     );
+    usualEffort = parseReasoningEffort(stored.usualReasoningEffort) ?? null;
     localStateLoaded = true;
     // Staged files no draft refers to any more (a crash, a discarded draft) are cleared.
     void pruneAttachments(stagedIdsInUse(attachmentsBySession)).catch(() => {});
@@ -2701,16 +2701,17 @@
       }
       created = await createSession(pending.agentId, pending.request);
       // A new session with a chosen model starts on an explicit reasoning effort: the level
-      // picked for it, else the default level, fitted to the levels that model offers. The
-      // effort can only be sent together with a model, and sending one pins the session to
-      // it, so a session left on the agent's own default model is not touched.
+      // picked for it, else the level last chosen anywhere, else the default level, fitted
+      // to the levels that model offers (`startingEffort`). The effort can only be sent
+      // together with a model, and sending one pins the session to it, so a session left on
+      // the agent's own default model is not touched.
       const { provider, model } = pending.request;
       if (provider && model) {
         const level =
           resolvePickerEffort(
             modelOptionsByAgent[pending.agentId] ?? null,
             { provider, model },
-            pending.reasoningEffort ?? DEFAULT_REASONING_EFFORT,
+            startingEffort(pending, usualEffort),
           )?.current ?? null;
         const applied = setSessionModel(created.agentId, created.id, {
           provider,
@@ -2718,8 +2719,8 @@
           // A model without a reasoning control is sent no level.
           ...(level ? { model_options: { reasoning_effort: level } } : {}),
         });
-        // A level the user picked must take effect before the message goes out. The default
-        // level nobody asked for must never be the reason a first message fails.
+        // A level the user picked for this session must take effect before the message goes
+        // out. A level nobody picked for it must never be the reason a first message fails.
         if (pending.reasoningEffort) await applied;
         const levelAccepted = await applied.then(
           () => true,
@@ -2885,10 +2886,12 @@
     invalidateHistory(key);
   }
 
-  async function handleSelectModel(
-    s: SessionSummary,
-    selection: { provider: string; model: string; reasoningEffort?: string } | null,
-  ) {
+  async function handleSelectModel(s: SessionSummary, selection: ModelPickerSelection | null) {
+    // A level the user clicked is the one new sessions start on from now on. One that only
+    // came along with a model, fitted to it, says nothing about what they want elsewhere.
+    if (selection?.effortChosen) {
+      usualEffort = parseReasoningEffort(selection.reasoningEffort) ?? usualEffort;
+    }
     if (s.localOnly) {
       // Choosing a model is not content: it is kept with the new session and sent on creation.
       // No selection means the agent's own default, which is a decision too.
@@ -3252,8 +3255,9 @@
           modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
           reasoningEffort={selectedSession.localOnly
-            ? pendingEffort(findPending(selKey))
+            ? startingEffort(findPending(selKey), usualEffort)
             : (selectedSession.reasoningEffort ?? null)}
+          {usualEffort}
           hosts={bootstrap?.config.hosts ?? []}
           agents={bootstrap?.config.agents ?? []}
           projects={bootstrap?.config.projects ?? []}
