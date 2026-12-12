@@ -21,6 +21,7 @@ pub mod project_files;
 pub mod provider_auth;
 pub mod sandboxes;
 pub mod secrets;
+pub mod session_link;
 pub mod session_models;
 pub mod session_seen;
 pub mod running_sessions;
@@ -95,6 +96,15 @@ pub struct EventEmitter {
 }
 
 impl EventEmitter {
+    /// An emitter that feeds only the web event channel (no desktop window yet, or none at all).
+    pub fn for_channel(web_tx: broadcast::Sender<WebEvent>) -> Self {
+        Self {
+            web_tx,
+            #[cfg(feature = "desktop")]
+            app_handle: Arc::new(RwLock::new(None)),
+        }
+    }
+
     pub fn emit<T: Serialize>(&self, event: &str, payload: &T) {
         if let Ok(value) = serde_json::to_value(payload) {
             let _ = self.web_tx.send(WebEvent {
@@ -115,6 +125,8 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub config: RwLock<IrisConfig>,
     pub gateway: Arc<GatewayClient>,
+    /// Conversations run over a local gateway's own session connection (`session_link`).
+    pub links: Arc<session_link::SessionLinks>,
     pub deploy: Arc<DeployManager>,
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
     pub web_events: broadcast::Sender<WebEvent>,
@@ -135,14 +147,20 @@ impl AppState {
             session_models_path,
         ));
         let (web_events, _) = broadcast::channel(256);
+        let app_handle = Arc::new(RwLock::new(None));
+        let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
+            web_tx: web_events.clone(),
+            app_handle: Arc::clone(&app_handle),
+        }));
         Ok(Self {
             config_path,
             config: RwLock::new(cfg),
             gateway,
+            links,
             deploy: Arc::new(DeployManager::default()),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             web_events,
-            app_handle: Arc::new(RwLock::new(None)),
+            app_handle,
         })
     }
 
@@ -162,15 +180,23 @@ impl AppState {
             session_models_path,
         ));
         let (web_events, _) = broadcast::channel(256);
+        #[cfg(feature = "desktop")]
+        let app_handle = Arc::new(RwLock::new(None));
+        let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
+            web_tx: web_events.clone(),
+            #[cfg(feature = "desktop")]
+            app_handle: Arc::clone(&app_handle),
+        }));
         Ok(Self {
             config_path,
             config: RwLock::new(cfg),
             gateway,
+            links,
             deploy: Arc::new(DeployManager::default()),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             web_events,
             #[cfg(feature = "desktop")]
-            app_handle: Arc::new(RwLock::new(None)),
+            app_handle,
         })
     }
 
@@ -430,10 +456,16 @@ async fn list_all_sessions(
     query: Option<SessionListQuery>,
 ) -> Result<AllSessionsResponse, String> {
     let cfg = state.snapshot_config()?;
-    Ok(state
+    let answer = state
         .gateway
         .list_all_sessions(&cfg, &query.unwrap_or_default())
-        .await)
+        .await;
+    for session in &answer.sessions {
+        state
+            .links
+            .note_source(&session.agent_id, &session.id, session.source.as_deref());
+    }
+    Ok(answer)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -457,6 +489,12 @@ async fn create_session(
     request: CreateSessionRequest,
 ) -> Result<NormalizedSession, String> {
     let cfg = state.snapshot_config()?;
+    // An agent whose gateway runs on this computer gets its sessions over the gateway's own
+    // session connection; everything else, and any time that connection is not available,
+    // over the HTTP API.
+    if let Some(session) = session_link::create_session(&state, &cfg, &agent_id, &request).await? {
+        return Ok(session);
+    }
     state
         .gateway
         .create_session(&cfg, &agent_id, &request)
@@ -471,11 +509,15 @@ async fn get_session(
     session_id: String,
 ) -> Result<NormalizedSession, String> {
     let cfg = state.snapshot_config()?;
-    state
+    let session = state
         .gateway
         .get_session(&cfg, &agent_id, &session_id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    state
+        .links
+        .note_source(&agent_id, &session.id, session.source.as_deref());
+    Ok(session)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -504,7 +546,9 @@ async fn delete_session(
         .gateway
         .delete_session(&cfg, &agent_id, &session_id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    state.links.forget_session(&agent_id, &session_id);
+    Ok(())
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -588,6 +632,17 @@ async fn set_session_model(
     body: Value,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if session_link::session_uses_link(&state, &cfg, &agent_id, &session_id).await {
+        if let Some(link) = state.links.link(&cfg, &agent_id) {
+            state.gateway.remember_session_model(&agent_id, &session_id, &body);
+            if let Some(pick) = session_link::pick_from_body(&body) {
+                // When the session cannot be changed right now, the next message carries the
+                // choice instead.
+                let _ = link.set_model(&session_id, &pick).await;
+            }
+            return Ok(serde_json::json!({ "ok": true }));
+        }
+    }
     state
         .gateway
         .set_session_model(&cfg, &agent_id, &session_id, &body)
@@ -831,6 +886,9 @@ async fn get_run(
     run_id: String,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
+        return link.get_run(&run_id).await.map_err(|e| e.to_string());
+    }
     state
         .gateway
         .get_run(&cfg, &agent_id, &run_id)
@@ -846,6 +904,18 @@ async fn approve_run(
     body: Value,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
+        let request_id = body
+            .get("request_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "This approval can no longer be answered.".to_string())?;
+        let choice = body.get("choice").and_then(Value::as_str).unwrap_or("deny");
+        let generation = body.get("execution_generation").and_then(Value::as_i64);
+        return link
+            .respond(&run_id, "approval", request_id, generation, choice)
+            .await
+            .map_err(|e| e.to_string());
+    }
     state
         .gateway
         .control_run(&cfg, &agent_id, &run_id, "approval", &body)
@@ -861,6 +931,13 @@ async fn steer_run(
     body: Value,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
+        let text = body.get("input").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            return Err("There is nothing to send.".to_string());
+        }
+        return link.steer(&run_id, &text).await.map_err(|e| e.to_string());
+    }
     state
         .gateway
         .control_run(&cfg, &agent_id, &run_id, "steer", &body)
@@ -875,6 +952,9 @@ async fn stop_run(
     run_id: String,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
+        return link.stop(&run_id).await.map_err(|e| e.to_string());
+    }
     state
         .gateway
         .control_run(&cfg, &agent_id, &run_id, "stop", &serde_json::json!({}))
@@ -890,6 +970,14 @@ async fn subscribe_run_events(
     last_event_id: Option<String>,
 ) -> Result<(), String> {
     let cfg = state.snapshot_config()?;
+    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
+        // A run of the session connection has no stream of its own: following it releases the
+        // frames held for it, and a last event id asks for what a gap swallowed.
+        return link
+            .subscribe(&run_id, last_event_id.is_some())
+            .await
+            .map_err(|e| e.to_string());
+    }
     let key = format!("{agent_id}:{run_id}");
     if let Ok(mut streams) = state.active_streams.lock() {
         if let Some(prev) = streams.remove(&key) {
@@ -1241,6 +1329,9 @@ pub fn run() {
             provider_auth::open_external_url,
             session_metrics::get_session_metrics,
             running_sessions::list_running_sessions,
+            session_link::watch_session,
+            session_link::answer_run_question,
+            session_link::get_session_links,
             agent_models::get_agent_fallback_chain,
             agent_models::set_agent_fallback_chain,
             agent_models::get_session_model_events,

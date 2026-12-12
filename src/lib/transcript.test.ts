@@ -7,6 +7,7 @@ import {
   buildLiveTurn,
   buildPendingTurn,
   carryFoldChoices,
+  collapseSkillInvocation,
   describeLiveStatus,
   describeTurnAnnouncement,
   findLiveTurnInHistory,
@@ -17,6 +18,7 @@ import {
   formatToolResult,
   highestMessageId,
   isActivityOpen,
+  isOwnRun,
   isToolResultError,
   liveMatchContext,
   liveTurnId,
@@ -821,5 +823,224 @@ describe('message times', () => {
   it('times a live steer by the moment it was sent', () => {
     const run = appendRunSteer(play(startRun('Start'), [{ event: 'run.started' }]), 'Use the other file', 1_005_000);
     expect(times(buildLiveTurn(run))).toEqual([1_000_000, 1_005_000]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// Turns that were not sent from this window
+// ---------------------------------------------------------------------------------------
+
+describe('turns the gateway or another client started', () => {
+  const NOTICE = '[ASYNC DELEGATION BATCH COMPLETE] audit: 3 findings';
+  const earlier: PersistedMessage[] = [
+    { id: 1, role: 'user', content: 'Audit the docs in the background', timestamp: 900 },
+    { id: 2, role: 'assistant', content: 'Started. I will report when it is done.', timestamp: 905 },
+  ];
+  // The same turn as the gateway stores it: a notice in the user role, then the reply.
+  const wokenStored: PersistedMessage[] = [
+    ...earlier,
+    { id: 3, role: 'user', content: NOTICE, display_kind: 'async_delegation_complete', timestamp: 999 },
+    { id: 4, role: 'assistant', content: 'The audit found 3 things.', timestamp: 1003 },
+  ];
+  const TITLE = 'Subagent Task Completed: audit the docs';
+
+  function foreignRun(overrides: Partial<Parameters<typeof createInitialRunState>[0]> = {}): ActiveRunState {
+    return {
+      ...createInitialRunState({
+        runId: 'adm_wake',
+        agentId: 'agent-alpha',
+        sessionId: 'session-demo',
+        userText: '',
+        origin: 'automation',
+        noticeKind: 'async_delegation_complete',
+        noticeText: NOTICE,
+        nowMs: 1_000_000,
+        ...overrides,
+      }),
+      status: 'running',
+    };
+  }
+
+  it('tells a turn sent from here from any other', () => {
+    expect(isOwnRun(startRun('Hello'))).toBe(true);
+    expect(isOwnRun({})).toBe(true);
+    expect(isOwnRun(foreignRun())).toBe(false);
+    expect(isOwnRun(foreignRun({ origin: 'external' }))).toBe(false);
+  });
+
+  it('opens a turn the gateway started with the same gray line the stored turn has', () => {
+    const run = play(foreignRun(), [{ event: 'run.started' }, { event: 'message.delta', delta: 'The audit found 3 things.' }]);
+    const live = buildLiveTurn(run);
+    const stored = buildHistoryTurns(wokenStored)[1];
+
+    expect(live.noticeKind).toBe('async_delegation_complete');
+    expect(stored.noticeKind).toBe('async_delegation_complete');
+    expect(live.blocks.some((b) => b.kind === 'user')).toBe(false);
+    const line = (turn: Turn) => activityBlocks(turn)[0].items[0];
+    expect(line(live)).toMatchObject({ kind: 'status', tone: 'info' });
+    expect(line(live)).toMatchObject({ text: (line(stored) as { text: string }).text });
+    expect(live.blocks.filter((b) => b.kind === 'reply')).toHaveLength(1);
+    // Without the gateway's own wording the line is the label and the start of the text.
+    expect(line(stored)).toMatchObject({ text: `Delegated task finished: ${NOTICE}`, detail: null });
+
+    // With it, that wording is the line, live and stored alike, and the text is the detail.
+    const titled = buildLiveTurn({ ...run, noticeTitle: TITLE });
+    const storedTitled = buildHistoryTurns(
+      wokenStored.map((m) => (m.id === 3 ? { ...m, display_metadata: { display_text: TITLE } } : m)),
+    )[1];
+    expect(line(titled)).toMatchObject({ kind: 'status', tone: 'info', text: TITLE, detail: NOTICE });
+    expect(line(storedTitled)).toMatchObject({ text: TITLE, detail: NOTICE });
+    expect(storedTitled.noticeKind).toBe('async_delegation_complete');
+    // A blank or malformed wording falls back to the label.
+    const blank = buildHistoryTurns(
+      wokenStored.map((m) => (m.id === 3 ? { ...m, display_metadata: { display_text: 42 } } : m)),
+    )[1];
+    expect(line(blank)).toMatchObject({ text: `Delegated task finished: ${NOTICE}` });
+
+    // Any other turn the gateway starts for itself is a gray line too, never a message bubble.
+    const notice: PersistedMessage[] = [
+      { id: 9, role: 'user', content: '[SYSTEM: a watched process printed a line]', display_kind: 'internal_notification', timestamp: 999 },
+    ];
+    const noticeTurn = buildHistoryTurns(notice)[0];
+    expect(noticeTurn.noticeKind).toBe('internal_notification');
+    expect(noticeTurn.blocks.some((b) => b.kind === 'user')).toBe(false);
+    expect(line(noticeTurn)).toMatchObject({ kind: 'status', text: 'Gateway notice: [SYSTEM: a watched process printed a line]' });
+    // A turn of the user's own has no notice.
+    expect(buildLiveTurn(startRun('Hello')).noticeKind).toBeUndefined();
+    expect(buildHistoryTurns(earlier)[0].noticeKind).toBeUndefined();
+  });
+
+  it('replaces the stored copy of a turn the gateway started, placed by message id', () => {
+    const run = play(foreignRun(), [{ event: 'message.delta', delta: 'The audit found 3 things.' }]);
+    // The transcript on screen was read before the turn began: message 2 was the newest.
+    const merged = mergeTurns(buildHistoryTurns(wokenStored), buildLiveTurn(run), liveMatchContext(run, 2, wokenStored));
+    expect(merged.map((t) => t.id)).toEqual(['m1', 'run:adm_wake']);
+    // Before the transcript holds the turn, it is simply added.
+    const before = mergeTurns(buildHistoryTurns(earlier), buildLiveTurn(run), liveMatchContext(run, 2, earlier));
+    expect(before.map((t) => t.id)).toEqual(['m1', 'run:adm_wake']);
+  });
+
+  it('places such a turn by its time when the transcript was read after it began', () => {
+    const run = foreignRun();
+    const history = buildHistoryTurns(wokenStored);
+    expect(findLiveTurnInHistory(history, liveMatchContext(run, null, wokenStored))).toBe(1);
+
+    // An earlier turn of the same kind is a different turn.
+    const old: PersistedMessage[] = [
+      ...earlier,
+      { id: 3, role: 'user', content: NOTICE, display_kind: 'async_delegation_complete', timestamp: 950 },
+      { id: 4, role: 'assistant', content: 'An earlier audit.', timestamp: 955 },
+    ];
+    expect(findLiveTurnInHistory(buildHistoryTurns(old), liveMatchContext(run, null, old))).toBe(-1);
+    expect(mergeTurns(buildHistoryTurns(old), buildLiveTurn(run), liveMatchContext(run, null, old))).toHaveLength(3);
+    // A message of the user's own is never the copy of a turn the gateway started.
+    expect(findLiveTurnInHistory(buildHistoryTurns(earlier), liveMatchContext(run, null, earlier))).toBe(-1);
+    // Another kind of notice is not the same turn either.
+    const other = wokenStored.map((m) => (m.id === 3 ? { ...m, display_kind: 'process_complete' } : m));
+    expect(findLiveTurnInHistory(buildHistoryTurns(other), liveMatchContext(run, null, other))).toBe(-1);
+  });
+
+  it("keeps the stored message in front of a turn another client's message started", () => {
+    const run = play(foreignRun({ runId: 'adm_ext', origin: 'external', noticeKind: null, noticeText: null }), [
+      { event: 'message.delta', delta: 'On it.' },
+    ]);
+    const live = buildLiveTurn(run);
+    expect(shape(live)).toEqual([{ reply: 'On it.' }]);
+
+    const stored: PersistedMessage[] = [
+      ...earlier,
+      { id: 3, role: 'user', content: 'Sent from another window', timestamp: 1000 },
+    ];
+    const merged = mergeTurns(buildHistoryTurns(stored), live, liveMatchContext(run, 2, stored));
+    expect(merged.map((t) => t.id)).toEqual(['m1', 'run:adm_ext']);
+    expect(shape(merged[1])).toEqual([{ user: 'Sent from another window', steer: false }, { reply: 'On it.' }]);
+    // It never takes the place of a turn that a gateway notice opened.
+    expect(findLiveTurnInHistory(buildHistoryTurns(wokenStored), liveMatchContext(run, 2, wokenStored))).toBe(-1);
+  });
+
+  it('shows only the state of a turn that was followed from the middle', () => {
+    const run = play(foreignRun({ runId: 'adm_mid', origin: 'external', noticeKind: null, joined: true }), [
+      { event: 'message.delta', delta: 'the rest of a sentence' },
+      { event: 'tool.started', tool: 'terminal', preview: 'npm test', tool_call_id: 'call-9' },
+    ]);
+    const live = buildLiveTurn(run);
+    expect(live.blocks).toEqual([]);
+    expect(live.outcome).toBe('running');
+    expect(describeLiveStatus(run)).toMatchObject({ label: 'Working', detail: 'terminal npm test' });
+
+    // The stored transcript keeps every turn; the state line is added after it.
+    const merged = mergeTurns(buildHistoryTurns(wokenStored), live, liveMatchContext(run, null, wokenStored));
+    expect(merged.map((t) => t.id)).toEqual(['m1', 'm3', 'run:adm_mid']);
+
+    // How it ended is still said when it did not end well.
+    const failed = buildLiveTurn(play(run, [{ event: 'run.failed', error: 'The provider refused the request.' }]));
+    expect(failed.outcome).toBe('failed');
+    expect(activityBlocks(failed)[0].items).toMatchObject([{ kind: 'status', tone: 'error', text: 'The provider refused the request.' }]);
+  });
+
+  it('says when a turn waits for an answer', () => {
+    const run = play(startRun('Pick a drink'), [
+      { event: 'run.started' },
+      { event: 'clarify.request', request_id: 'q1', question: 'Tea or\ncoffee?', choices: ['Tea', 'Coffee'] },
+    ]);
+    expect(describeLiveStatus(run)).toEqual({ label: 'Waiting for your answer', detail: 'Tea or coffee?', needsInput: true });
+    const turn = buildLiveTurn(run);
+    expect(turn.needsAnswer).toBe(true);
+    expect(describeTurnAnnouncement(turn)).toBe('The agent is waiting for your answer.');
+    const done = play(run, [{ event: 'run.completed', output: 'Tea it is.' }]);
+    expect(buildLiveTurn(done).needsAnswer).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// Skill commands as the gateway stores them
+// ---------------------------------------------------------------------------------------
+
+describe('a stored skill command', () => {
+  const HEADER =
+    '[IMPORTANT: The user has invoked the "demo-skill" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]';
+  const BODY = '---\nname: demo-skill\n---\n\n# Demo\n\nSteps of the skill.\n\n[Skill directory: /workspace/skills/demo-skill]';
+  const ASK = 'The user has provided the following instruction alongside the skill invocation: ';
+
+  it('is shown as the command and the request the user typed', () => {
+    expect(collapseSkillInvocation(`${HEADER}\n\n${BODY}\n\n${ASK}Check the demo app.`)).toBe(
+      '/demo-skill Check the demo app.',
+    );
+    // A request of several lines is kept whole; a runtime note after it is not part of it.
+    expect(collapseSkillInvocation(`${HEADER}\n\n${BODY}\n\n${ASK}First line\nsecond line\n\n[Runtime note: x]`)).toBe(
+      '/demo-skill First line\nsecond line',
+    );
+    // The skill's own text may quote the same sentence: the request is the last one.
+    expect(collapseSkillInvocation(`${HEADER}\n\n${BODY}\n${ASK}quoted in the skill\n\n${ASK}the real one`)).toBe(
+      '/demo-skill the real one',
+    );
+  });
+
+  it('is the bare command when nothing was asked', () => {
+    expect(collapseSkillInvocation(`${HEADER}\n\n${BODY}`)).toBe('/demo-skill');
+  });
+
+  it('reads the request of several skills invoked together', () => {
+    const bundle =
+      '[IMPORTANT: The user has invoked the "/clean /work" skill bundle, loading 2 skills together. Treat every skill below as active guidance for this turn.]\n\n' +
+      'Skills loaded: clean, work\n\nUser instruction: tidy the demo app\n\n[Loaded as part of the "/clean /work" skill bundle]\n\nUser instruction: quoted inside a skill';
+    expect(collapseSkillInvocation(bundle)).toBe('/clean /work tidy the demo app');
+  });
+
+  it('leaves every other message as it is', () => {
+    for (const text of ['Hello', '/demo-skill typed by hand', '[IMPORTANT: something else]', `${'[IMPORTANT: The user has invoked the '}no quotes`]) {
+      expect(collapseSkillInvocation(text)).toBe(text);
+    }
+  });
+
+  it('is the stored copy of the message that was sent', () => {
+    const stored: PersistedMessage[] = [
+      { id: 7, role: 'user', content: `${HEADER}\n\n${BODY}\n\n${ASK}Check the demo app.`, timestamp: 1001 },
+      { id: 8, role: 'assistant', content: 'Checked.', timestamp: 1004 },
+    ];
+    const history = buildHistoryTurns(stored);
+    expect(shape(history[0])).toEqual([{ user: '/demo-skill Check the demo app.', steer: false }, { reply: 'Checked.' }]);
+    const run = startRun('/demo-skill Check the demo app.');
+    expect(findLiveTurnInHistory(history, liveMatchContext(run, 6, stored))).toBe(0);
   });
 });

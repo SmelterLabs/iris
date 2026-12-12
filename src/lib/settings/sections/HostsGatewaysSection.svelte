@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
-  import { getHostsHealth } from '../../ipc';
-  import type { HostHealthStatus } from '../../types';
+  import { getHostsHealth, getSessionLinks } from '../../ipc';
+  import type { HostHealthStatus, SessionLinkStatus } from '../../types';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
   import {
@@ -12,6 +12,7 @@
     countLabel,
     describeConnectionTest,
     describeHostHealth,
+    describeHostSessionLink,
     emptyHostForm,
     hostFormFrom,
     parseCommandError,
@@ -69,6 +70,8 @@
   let workspace = $state<WorkspaceSnapshot | null>(null);
   let loadError = $state<string | null>(null);
   let health = $state<Record<string, HostHealthStatus>>({});
+  /** How each agent's conversations are run right now; refreshed with the live status. */
+  let sessionLinks = $state<SessionLinkStatus[]>([]);
 
   let mode = $state<Mode>({ kind: 'idle' });
   let form = $state<HostForm>(emptyHostForm());
@@ -111,9 +114,13 @@
     if (!isOnScreen()) return;
     const request = ++healthRequest;
     try {
-      const list = await getHostsHealth();
+      const [list, links] = await Promise.all([
+        getHostsHealth(),
+        getSessionLinks().catch((): SessionLinkStatus[] => []),
+      ]);
       if (request !== healthRequest) return;
       health = Object.fromEntries(list.map((h) => [h.hostId, h]));
+      sessionLinks = links;
     } catch {
       // Keep the last known status; the next tick tries again.
     }
@@ -432,6 +439,20 @@
           />
         </WorkspaceField>
       </div>
+      <WorkspaceField
+        label="Conversations run over"
+        forId="{idPrefix}-session-connection"
+        hint="Over the session connection the gateway carries on by itself when a sub-agent or background process finishes. Over the HTTP API it waits for your next message."
+      >
+        <select
+          id="{idPrefix}-session-connection"
+          class="iris-input w-full px-2.5 py-1.5 text-xs"
+          bind:value={form.sessionConnection}
+        >
+          <option value="auto">The gateway's session connection (recommended)</option>
+          <option value="api">The HTTP API only</option>
+        </select>
+      </WorkspaceField>
     </div>
   {/if}
 {/snippet}
@@ -517,6 +538,7 @@
     {@const status = describeHostHealth(health[host.id])}
     {@const token = tokenLabel(host)}
     {@const dependents = agentsOnHost(agents, host.id)}
+    {@const link = describeHostSessionLink(host, agents, sessionLinks)}
     {@const editing = mode.kind === 'edit' && mode.id === host.id}
     {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
     <div class="iris-card px-4 py-3.5">
@@ -543,6 +565,15 @@
           </div>
           {#if status.tone === 'err' && status.detail}
             <div class="mt-1 break-words text-[11px] leading-relaxed iris-dim">{status.detail}</div>
+          {/if}
+          {#if link}
+            <div class="mt-1 flex items-center gap-1.5 text-[11px] iris-muted" data-session-link>
+              <span class="h-1.5 w-1.5 shrink-0 rounded-full {DOT[link.tone]}" aria-hidden="true"></span>
+              <span>{link.text}</span>
+            </div>
+            {#if link.detail}
+              <div class="mt-0.5 break-words text-[11px] leading-relaxed iris-dim">{link.detail}</div>
+            {/if}
           {/if}
         </div>
         <div class="flex shrink-0 items-center gap-1.5">

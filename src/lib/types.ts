@@ -28,6 +28,40 @@ export interface HostConfig {
   hermesHome?: string | null;
   gatewayRestartCommand?: string | null;
   gatewayRestartTimeoutSecs?: number | null;
+  /** How conversations of this host's agents are run; absent means `auto`. */
+  sessionConnection?: SessionConnectionMode;
+}
+
+/**
+ * `auto`: over the gateway's own session connection when the gateway runs on this computer,
+ * otherwise over the HTTP API. `api`: always over the HTTP API.
+ */
+export type SessionConnectionMode = 'auto' | 'api';
+
+/** How one agent's conversations are run right now. */
+export interface SessionLinkStatus {
+  agentId: string;
+  /** `session`: over the gateway's session connection. `api`: over the HTTP API. */
+  mode: 'session' | 'api';
+  /** `connected`, `idle` (not opened yet), `unavailable` or `off`. */
+  state: 'connected' | 'idle' | 'unavailable' | 'off';
+  detail: string | null;
+}
+
+/**
+ * A turn Iris did not start, announced by the session connection: the gateway started it
+ * (a finished sub-agent or background process) or another client did.
+ */
+export interface SessionTurnEvent {
+  agentId: string;
+  sessionId: string;
+  runId: string;
+  origin: 'automation' | 'external';
+  displayKind: string | null;
+  displayText: string | null;
+  text: string | null;
+  /** The turn was already under way when Iris attached. */
+  inProgress: boolean;
 }
 
 export interface AgentConfig {
@@ -279,6 +313,8 @@ export interface SessionSummary {
   activityTool?: string | null;
   /** Which kind of failure an `error` status stands for. */
   failure?: SessionFailure;
+  /** What a `needs_approval` session waits for when it is not an approval: the user's answer. */
+  awaiting?: 'answer';
   /** The session has activity that has not been seen on this installation. */
   unread?: boolean;
   /** A new session that exists only in Iris: nothing was created on the gateway yet. */
@@ -625,6 +661,8 @@ export interface PersistedMessage {
   reasoning?: string | null;
   reasoning_content?: string | null;
   display_kind?: string | null;
+  /** Display-only details of a row; `display_text` is the gateway's own wording of a notice. */
+  display_metadata?: { display_text?: unknown } | null;
 }
 
 export interface RunUsage {
@@ -734,6 +772,21 @@ export interface RunApprovalRequest {
   choices: string[];
 }
 
+/** A question the agent asks the user in the middle of a turn. */
+export interface RunQuestion {
+  runId: string;
+  requestId: string;
+  executionGeneration: number | null;
+  question: string;
+  /** Offered answers; empty when the agent wants free text only. */
+  choices: string[];
+  multiSelect: boolean;
+  /** Seconds the agent waits before going on without an answer; null when unknown. */
+  timeoutSec: number | null;
+  /** Local time in milliseconds the question arrived. */
+  askedAt: number;
+}
+
 export interface GatewayPendingApproval {
   agentId: string;
   hostId: string;
@@ -803,6 +856,25 @@ export interface ActiveRunState {
   /** Ordered timeline of everything streamed so far (see `RunPart`). */
   parts: RunPart[];
   pendingApproval: RunApprovalRequest | null;
+  /** A question of the agent that waits for the user's answer. */
+  pendingQuestion?: RunQuestion | null;
+  /**
+   * Who started the turn. Absent or `user`: a message sent from this window. `automation`:
+   * the gateway, when a sub-agent or background process finished. `external`: another client.
+   */
+  origin?: 'user' | 'automation' | 'external';
+  /**
+   * For an `automation` turn: the stored kind of the notice that started it, the gateway's own
+   * wording of it for a reader (`noticeTitle`) and the text the model was given (`noticeText`).
+   */
+  noticeKind?: string | null;
+  noticeTitle?: string | null;
+  noticeText?: string | null;
+  /**
+   * The turn was already under way when Iris began to follow it. What it did before is in
+   * the stored transcript, so only its state is shown live, not its stream.
+   */
+  joined?: boolean;
   steers: string[];
   pendingSteer: string | null;
   usage: RunUsage | null;

@@ -4,6 +4,7 @@ import {
   applyRunStreamPayload,
   buildApprovalResponseBody,
   clearAnsweredApproval,
+  clearAnsweredQuestion,
   createInitialRunState,
   isApprovalAlreadySettled,
 } from './runs';
@@ -299,5 +300,109 @@ describe('answered approvals', () => {
     expect(isApprovalAlreadySettled(new Error('gateway returned HTTP 409: approval_not_pending'))).toBe(true);
     expect(isApprovalAlreadySettled(new Error('gateway returned HTTP 409: approval_not_active'))).toBe(true);
     expect(isApprovalAlreadySettled(new Error('gateway returned HTTP 500: boom'))).toBe(false);
+  });
+});
+
+describe('turns over the session connection', () => {
+  const start = () =>
+    createInitialRunState({
+      runId: 'adm_1',
+      agentId: 'agent-alpha',
+      sessionId: 'sess_1',
+      userText: 'Pick a drink',
+      nowMs: 1000,
+    });
+
+  it('starts as a turn sent from this window unless told otherwise', () => {
+    expect(start()).toMatchObject({ origin: 'user', joined: false, noticeKind: null, pendingQuestion: null });
+    const woken = createInitialRunState({
+      runId: 'adm_2',
+      agentId: 'agent-alpha',
+      sessionId: 'sess_1',
+      userText: '',
+      origin: 'automation',
+      noticeKind: 'async_delegation_complete',
+      noticeText: 'Audit finished',
+    });
+    expect(woken).toMatchObject({ origin: 'automation', noticeKind: 'async_delegation_complete', noticeText: 'Audit finished' });
+  });
+
+  it('continues one reasoning block from streamed pieces', () => {
+    let state = start();
+    state = applyRunStreamPayload(state, framePayload('adm_1', 1, { event: 'reasoning.delta', delta: 'Tea is ' }), 1010);
+    state = applyRunStreamPayload(state, framePayload('adm_1', 2, { event: 'reasoning.delta', delta: 'warm.' }), 1020);
+    expect(state.status).toBe('running');
+    expect(state.reasoning).toBe('Tea is warm.');
+    expect(state.parts).toHaveLength(1);
+    expect(state.parts[0]).toMatchObject({ kind: 'reasoning', text: 'Tea is warm.' });
+  });
+
+  it('holds a question of the agent until it is settled', () => {
+    let state = applyRunStreamPayload(
+      start(),
+      framePayload('adm_1', 1, {
+        event: 'clarify.request',
+        request_id: 'q1',
+        execution_generation: 4,
+        question: 'Tea or coffee?',
+        choices: ['Tea', 'Coffee', ''],
+        multi_select: false,
+        timeout_s: 120,
+      }),
+      1010,
+    );
+    expect(state.status).toBe('running');
+    expect(state.pendingQuestion).toEqual({
+      runId: 'adm_1',
+      requestId: 'q1',
+      executionGeneration: 4,
+      question: 'Tea or coffee?',
+      choices: ['Tea', 'Coffee'],
+      multiSelect: false,
+      timeoutSec: 120,
+      askedAt: 1010,
+    });
+
+    // Another question's settlement leaves this one open.
+    state = applyRunStreamPayload(state, framePayload('adm_1', 2, { event: 'clarify.settled', request_id: 'q0' }), 1020);
+    expect(state.pendingQuestion?.requestId).toBe('q1');
+    state = applyRunStreamPayload(state, framePayload('adm_1', 3, { event: 'clarify.settled', request_id: 'q1' }), 1030);
+    expect(state.pendingQuestion).toBeNull();
+  });
+
+  it('ignores a question without an id or text, and drops an open one when the turn ends', () => {
+    let state = applyRunStreamPayload(
+      start(),
+      framePayload('adm_1', 1, { event: 'clarify.request', question: 'No id' }),
+      1010,
+    );
+    expect(state.pendingQuestion).toBeNull();
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_1', 2, { event: 'clarify.request', request_id: 'q1', question: 'Still there?' }),
+      1020,
+    );
+    expect(state.pendingQuestion).toMatchObject({ executionGeneration: null, choices: [], timeoutSec: null });
+    const ended = applyRunStreamPayload(state, framePayload('adm_1', 3, { event: 'run.completed', output: 'Done' }), 1030);
+    expect(ended.pendingQuestion).toBeNull();
+    expect(applyPolledRunStatus(state, { status: 'cancelled' }).pendingQuestion).toBeNull();
+    expect(applyPolledRunStatus(state, { status: 'running' }).pendingQuestion?.requestId).toBe('q1');
+  });
+
+  it('clears an answered question, but not a newer one', () => {
+    const asked = applyRunStreamPayload(
+      start(),
+      framePayload('adm_1', 1, { event: 'clarify.request', request_id: 'q1', question: 'First?' }),
+      1010,
+    );
+    const first = asked.pendingQuestion!;
+    expect(clearAnsweredQuestion(asked, first).pendingQuestion).toBeNull();
+    const next = applyRunStreamPayload(
+      asked,
+      framePayload('adm_1', 2, { event: 'clarify.request', request_id: 'q2', question: 'Second?' }),
+      1020,
+    );
+    expect(clearAnsweredQuestion(next, first).pendingQuestion?.requestId).toBe('q2');
+    expect(clearAnsweredQuestion(start(), first)).toMatchObject({ pendingQuestion: null });
   });
 });

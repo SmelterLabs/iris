@@ -14,6 +14,7 @@ Svelte interface ──(transport.ts)──► Rust backend ──(gateway.rs, r
 ```
 
 - **The interface never talks to a gateway.** It calls named backend commands (`list_all_sessions`, `start_run`, …) and listens for named events (`iris://run-event`, `iris://config-changed`, …). The same command names and argument shapes are used in the desktop app and in the browser.
+- **A gateway on this computer is also reached over its session connection** (a WebSocket the backend opens with a ticket from the local `hermes` command), which carries the turns of that gateway's agents. See [Session connection](#session-connection-gateways-on-this-computer).
 - **The backend is the only HTTP client of a gateway.** It resolves the agent's base URL, adds the bearer token, applies timeouts and normalizes the answer (`src-tauri/src/gateway.rs` and the per-feature client modules).
 - **The bridge plugin is optional.** Missing routes affect their dependent features. Detection varies by route; a missing resource and an absent plugin need not produce different HTTP status codes.
 
@@ -91,7 +92,7 @@ The binary refuses to run when built with the `desktop` feature and prints the c
 
 ## Run streaming and resume
 
-A turn is a durable run on the gateway (`/v1/runs`), so it survives a closed chat, a lost stream and an Iris restart.
+A turn is a durable run on the gateway (`/v1/runs`), so it survives a closed chat, a lost stream and an Iris restart. This section describes turns sent over the HTTP API; turns of a gateway on this computer run over the [session connection](#session-connection-gateways-on-this-computer) and reach the interface as the same frames.
 
 1. `send_turn` / `start_run` → `POST /v1/runs` with an optional `Idempotency-Key` header. Rust adds the session's chosen model to the body (`session_models.rs`).
 2. `subscribe_run_events(agentId, runId, lastEventId?)` spawns a task that reads `GET /v1/runs/{id}/events` with `Accept: text/event-stream` and, when given, `Last-Event-ID`. The task is kept in `active_streams` under `<agentId>:<runId>`; subscribing again aborts the previous task for that key.
@@ -103,6 +104,79 @@ A turn is a durable run on the gateway (`/v1/runs`), so it survives a closed cha
 `unsubscribe_run_events` aborts the task. In the web app tasks and keys are shared by all browser clients, so one client unsubscribing stops the stream for the others; they recover through step 5.
 
 **Approvals.** A run waiting for approval is answered with `POST /v1/runs/{id}/approval` and `{ request_id, execution_generation, choice }`. Approvals of turns Iris did not start (another client, a scheduled job) come from the bridge: `list_pending_approvals` asks `GET /api/iris/approvals` on every agent during each list refresh, and `respond_pending_approval` posts to `/api/iris/approvals/respond`. Without the plugin the list is empty.
+
+## Session connection (gateways on this computer)
+
+A Hermes gateway offers two ways to run a turn, and they differ in who owns the next turn:
+
+| | HTTP API (`POST /v1/runs`) | Session connection (`/api/ws`, protocol `hermes-gateway-v1`) |
+|---|---|---|
+| Who starts the next turn | The client, always | The gateway, when a background sub-agent or process of the session finishes |
+| A result that arrives while no turn runs | Stored as a row; the agent says nothing until the next message | Starts a turn by itself, with or without a client attached |
+| Reachable from | Any host Iris can reach over HTTP | The computer the gateway runs on (the ticket comes from the local `hermes` command) |
+
+So Iris runs the conversations of an agent **whose gateway is on this computer** over the session connection, the same one Hermes's own terminal and desktop clients use, and keeps the HTTP API for everything else. The whole feature is `src-tauri/src/session_link.rs`; nothing in the bridge plugin is involved.
+
+**Rule: the connection carries turns only.** Session lists, stored history, metrics, model lists, files and every bridge route stay on HTTP, for local agents too. The events of the connection are translated into the `iris://run-event` frames the interface already reads, so a turn looks and behaves the same whichever way it ran.
+
+**Which agents (`SessionLinks::target`).** The agent's host has a loopback address (`is_local_base_url`) and its `sessionConnection` setting is not `api`. The setting is per host (**Settings → Hosts & gateways → Edit → Conversations run over**), stored as `sessionConnection: "api"` only when the HTTP API is chosen, and read leniently (anything else is `auto`).
+
+**Which sessions (`is_link_source`, `runsOverSessionConnection`).** Sessions whose `source` is `local`, `tui` or `gui`: the gateway's own sessions and the ones its terminal and desktop clients create (a session reports its creation policy until its first turn, then `local`). A session of the HTTP API (`api_server`, `bot_room`), of a messaging platform or of automation is never sent over the connection. `SessionLinks` remembers the route of each session from the `source` the list and `get_session` report, and asks the gateway once for a session it has not seen.
+
+**Opening the connection (`dial`).**
+
+1. `hermes gateway attach --json` is run for the agent (`-p <profile>` for a named profile, `HERMES_HOME` from the host's Hermes home). The command is looked for in `IRIS_HERMES_BIN`, the host's Hermes home, the `PATH` and the default Hermes folders. It answers with a loopback WebSocket address and two subprotocols, the second of which is a one-time ticket.
+2. Only a `ws://` address on `127.0.0.1`, `localhost` or `[::1]` with a port is dialed (`loopback_ws_address`); anything else is refused.
+3. `runtime.describe` must list a client session policy Iris can create (`tui`). Otherwise the agent is left to the HTTP API.
+4. A heartbeat is sent every 15 s; a socket silent for 50 s is treated as dead.
+
+The `hermes` command can take many seconds to answer, and it is run once per agent and connection, not per message: the connection then stays open. So the interface opens the connections ahead of use (`watch_session` without a session id, once per agent): the agent of the session in view at once, and every other agent with a session connection one after another once the first list has loaded (`openSessionConnections`). A first message sent before the connection is up waits for it instead of opening a second one. The open connections are also how a session working on such an agent shows as working after Iris starts (see `list_running_sessions` below).
+
+**Rule: the ticket is a credential.** It is parsed from the command's output in Rust and passed to the WebSocket handshake. It is never logged, stored, returned to the interface or put in an error (`AttachGrant` has a `Debug` that omits it, and a test checks an error never repeats it).
+
+**When the connection is not available** (no `hermes` command, the gateway is not ready, an older gateway): the reason is kept for 30 s so every action does not run the command again, new sessions of that agent are created over the HTTP API, and Settings shows the reason. After the 30 s the agent counts as not yet connected again, and the next use tries once more. A message into an existing session of the connection fails with the reason; nothing is sent twice.
+
+**What each command does over the connection.**
+
+| Iris command | Over the connection |
+|---|---|
+| `create_session` | `session.create` with `source: "tui"`, the folder, the title, the chosen model and a client label. A session with its own system prompt or source label is created over HTTP instead. The answer is then read back with `get_session`, so the interface gets the same record as for any session. |
+| `send_turn` | `session.resume` (once per connection and session), then `prompt.submit` with the composed text and a `submission_id` (the idempotency key). Pictures are handed over first with `image.attach_bytes` and named in `attachments`. The run id is `adm_<admission id>`. |
+| `set_session_model`, and the model chosen for a session at send | `session.mutate` (`model`, with the session's `revision` and `execution_generation`; one retry on a revision conflict). When the session cannot be changed right now, the next message carries `model_override` instead. The choice is also saved in `session-models.json` as for every session. |
+| `subscribe_run_events` | Releases the frames held for the run. With a `lastEventId` it also brings the run up to date (`reconcile`). No HTTP stream is opened. |
+| `get_run` | The run's state from memory, after bringing an unfinished run up to date, in the shape of `GET /v1/runs/{id}` (`status`, `output`, `usage`, `runtime`, `execution_generation`, `pending_controls`). |
+| `approve_run` | `approval.respond` with `{ session_id, execution_generation, prompt_id, choice }`. |
+| `answer_run_question` | `clarify.respond` with `{ session_id, execution_generation, prompt_id, answer }`; an empty answer skips the question. |
+| `steer_run`, `stop_run` | `session.steer` with the text; `prompt.cancel` for a message that has not started, `session.interrupt` for a running turn. |
+| `watch_session` | `session.resume` with `omit_messages`, so turns of the session in view are announced and streamed. Without a session id it only opens the connection. |
+| `list_running_sessions` | Adds the sessions an open connection reports as running (`session.list`, scope `live`); the bridge route does not count turns of this connection. |
+| `get_session_links` | For Settings and for the send button: per agent `mode` (`session` or `api`), `state` (`connected`, `idle`, `unavailable`, `off`) and the reason when unavailable. |
+
+**Events → frames (`translate_event`, `on_event`).** `message.start` → `run.started`; `message.delta` → `message.delta`; `message.interim`; `reasoning.delta` and `reasoning.available`; `tool.start` → `tool.started`; `tool.complete` → `tool.completed` or `tool.failed`; `subagent.start`, `subagent.complete`; `approval.request`, `approval.settled` → `approval.responded`; `clarify.request`, `clarify.settled`; `message.complete` → `run.completed`, `run.cancelled` or `run.failed` (`terminal_frame`). Previews are capped at 4,000 characters. The frame id is the event's `seq`, and an event at or below the session's last sequence is dropped, so a replay is never applied twice. The gateway reports token counters per session, not per turn, so a turn's `usage` is the counters at its end minus the counters at its start (`Counters::since`).
+
+**Rule: a run's frames are held until the interface follows the run.** Between the gateway accepting a message and the interface calling `subscribe_run_events`, events already arrive. They are kept (up to 5,000 per run) and sent in order at the subscription, so nothing is lost and nothing is shown for a run the interface does not know yet.
+
+**Turns Iris did not start (`iris://session-turn`).** When an event names an admission Iris has no run for, a run is created and announced with `{ agentId, sessionId, runId, origin, displayKind, displayText, text, inProgress }`:
+
+- `origin: "automation"`: the gateway started the turn. Its `message.start` carries the notice that started it (`display_kind` such as `async_delegation_complete` or `process_complete`, and the text the model was given).
+- `origin: "external"`: another client's message started it.
+- `inProgress: true`: the turn was already under way when Iris attached (a session opened in the middle of a turn, or after Iris restarted). Its open approval or question is announced with it.
+
+A turn of a message Iris itself just sent is not announced, even when its first event overtakes the receipt of `prompt.submit` (`expecting`).
+
+**Losing the connection (`on_disconnect`, `recover`).** While a run is unfinished or a session is being watched, Iris dials again (3 s after each failed attempt, up to 40 attempts, each of which runs the `hermes` command), subscribes again to what it followed and brings every unfinished run up to date: events since the last sequence (`session.events.since`), then `prompt.receipt`, whose stored result ends a run that finished in the gap. When the gateway restarted, a turn that was running is lost for good and holds the session's queue until a client acknowledges it: Iris ends the run with `run.interrupted` and calls `prompt.resolve_unknown`. If the connection does not come back, each unfinished run gets a `kind: "error"` payload and the interface's own recovery (below) keeps asking `get_run`.
+
+**A question from the gateway Iris did not offer to answer** (a server request with an `id`, such as a password prompt) is declined at once with JSON-RPC error `-32601`, so the turn does not wait for it.
+
+**Limits.**
+
+- Local gateways only. A remote gateway's agents use the HTTP API, where a finished background sub-agent does not start a turn.
+- A session created over the HTTP API stays there. It is not moved to the connection; only sessions created after the connection was in use, and the gateway's own sessions, run over it.
+- A turn followed from the middle shows its state, its approval or question and **Stop**, and its transcript is re-read as steps finish; its text does not stream.
+- Iris is told about a turn the gateway started only in sessions it is attached to (sessions it sent to or opened since the connection was made). In any other session the turn still runs, and shows as working through the running-sessions check.
+- `iris-web` opens the connection from the computer it runs on, like every other "this computer" feature.
+
+**Tests.** `src-tauri/src/session_link/tests.rs` runs the module against a scripted gateway on a loopback port: the attach answer and the loopback rule, event translation, usage, a streamed turn with held frames, an event overtaking its receipt, a turn the gateway starts, joining a running turn with an open approval, a question and its answer, the model change and its fallback, pictures, stop and steer, a turn lost to a restart, catching up after a gap, an unavailable gateway, a declined server question, and running sessions. The interface side is in `runs.test.ts`, `transcript.test.ts`, `sessions.test.ts`, `sessionStatus.test.ts` and `settings/workspace.test.ts`.
 
 ## Secrets and credentials
 
@@ -195,6 +269,7 @@ The web app is the same interface; what differs is what a browser and a headless
 - **`iris-web` has no authentication.** Anyone who can reach its address can invoke the exposed web commands, including those that write host tokens and provider API keys, read files the server can read (attachment staging and previews), restart the local gateway and apply an update. It binds to `127.0.0.1` by default; bind it to another address only on a network where every device is trusted, or behind a reverse proxy that adds authentication and TLS.
 - **Browser requests from other sites.** The server does not validate `Origin` or `Host`. A missing CORS policy is not request authorization. Enforce authenticated access and request-origin checks at the trusted boundary, including for local deployments.
 - **Desktop app:** commands are limited to the main webview (above), and tokens stay in Rust.
+- **Session connection:** the ticket from `hermes gateway attach` is used once for the WebSocket handshake and is never logged, stored or sent to the interface; only a loopback `ws://` address is dialed. Running that command needs no token: being able to run `hermes` as the gateway's user is the authorization, exactly as for Hermes's own clients.
 - **Bridge routes** accept the gateway's API key only and return no credentials. The file routes refuse credential folders and files and are read-only; the inline media route accepts any absolute path on the host outside the refused folders and `.env` files, limited to image, audio and video types.
 
 ## Build, run and test
@@ -216,6 +291,7 @@ What the tests cover:
 - `src/lib/transportResume.test.ts`: replacement after background time, a short glance kept, the silent-stream watchdog, hidden pages left alone, `online`, `resume` with a stale stream, and teardown.
 - `web_server.rs`: `static_cache_control` (all builds); `health_and_bootstrap_work_over_http` starts the router on a loopback port and checks `/api/health`, `get_app_bootstrap` and the 404 for an unknown command, but only without the `desktop` feature, so the default `cargo test` skips it.
 - `gateway.rs`: a scripted local gateway covers the session, run, control and SSE paths, including `Last-Event-ID` replay and profile prefixes.
+- `session_link/tests.rs`: a scripted gateway on a loopback WebSocket covers the session connection (see its section).
 - `secrets.rs`: the memory and file stores, and `env:` references.
 - `plugins/iris-gateway-bridge/tests/test_bridge.py`: session field enrichment, `cwd` persistence by handler name and by route table, blank `cwd` ignored, async or unusable store getters skipped. One test file per route module covers that module's routes.
 
@@ -226,6 +302,7 @@ What the tests cover:
 - `SseParser` decodes each network chunk with `from_utf8_lossy`, so a multi-byte character split across two chunks becomes `U+FFFD` in streamed text.
 - A browser client that lags more than 256 events loses them without being told; only a stream drop triggers recovery.
 - `dispatch_command` duplicates the desktop command list by hand; nothing checks that the two stay in step.
+- The session connection is opened by running the `hermes` command, so it exists only for gateways on the computer Iris runs on; remote gateways keep the HTTP API and its rule that the client owns every next turn.
 - The `cors` feature of `tower-http` is enabled but unused.
 - `secrets.json` is plain text and, on Windows, readable by anything that can read the config folder.
 - `run_id` and other path segments are interpolated into gateway URLs without escaping; ids come from the gateway, so this is safe only as long as they stay URL-safe.

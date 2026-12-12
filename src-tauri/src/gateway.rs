@@ -1436,6 +1436,14 @@ impl GatewayClient {
         Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
     }
 
+    /// Keeps a model choice for a session without telling the gateway over HTTP: a session
+    /// run over the session connection is given its model there (`session_link`).
+    pub fn remember_session_model(&self, agent_id: &str, session_id: &str, body: &Value) {
+        if let Some(choice) = SessionModelChoice::from_request_body(body) {
+            self.session_models.remember(agent_id, session_id, choice);
+        }
+    }
+
     pub async fn set_session_model(
         &self,
         cfg: &IrisConfig,
@@ -1963,7 +1971,7 @@ fn save_session_cwds(
     Ok(())
 }
 
-fn resolve_create_session_cwd(requested_cwd: Option<&str>, agent: &AgentConfig) -> Option<String> {
+pub(crate) fn resolve_create_session_cwd(requested_cwd: Option<&str>, agent: &AgentConfig) -> Option<String> {
     requested_cwd
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2316,6 +2324,7 @@ mod tests {
                     hermes_home: None,
                     gateway_restart_command: None,
                     gateway_restart_timeout_secs: None,
+                    session_connection: crate::config::SessionConnection::Auto,
                 },
                 HostConfig {
                     id: "host-offline".to_string(),
@@ -2325,6 +2334,7 @@ mod tests {
                     hermes_home: None,
                     gateway_restart_command: None,
                     gateway_restart_timeout_secs: None,
+                    session_connection: crate::config::SessionConnection::Auto,
                 },
             ],
             agents: vec![
