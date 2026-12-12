@@ -576,6 +576,13 @@ describe('reading a sent message', () => {
     expect(storedImageHash(stored)).toBe(hash);
     expect(storedImageHash(`C:\\hermes\\cache\\api_${hash}.jpg`)).toBe(hash);
     expect(storedImageHash('/srv/hermes/other/picture.png')).toBeNull();
+    // An upload over the session connection: its own name, in a folder named by its content.
+    const folder = hash + '9'.repeat(32);
+    expect(storedImageHash(`/srv/hermes/cache/documents/native-inputs/${folder}/upload_x1.png`)).toBe(hash);
+    expect(storedImageHash(`C:\\hermes\\native-inputs\\${folder}\\shot.webp`)).toBe(hash);
+    expect(storedImageHash(`/srv/${folder}/notes.txt`)).toBeNull();
+    expect(storedImageHash(`/srv/${folder.slice(0, 63)}/shot.png`)).toBeNull();
+    expect(storedImageHash(`/srv/${folder}/deeper/shot.png`)).toBeNull();
     expect(storedImageHash(`/srv/hermes/api_${hash}.exe`)).toBeNull();
   });
 

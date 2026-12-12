@@ -64,7 +64,15 @@ pub async fn fetch_running_session_keys(gateway: &GatewayClient, cfg: &IrisConfi
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn list_running_sessions(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let cfg = state.snapshot_config()?;
-    Ok(fetch_running_session_keys(&state.gateway, &cfg).await)
+    let mut keys = fetch_running_session_keys(&state.gateway, &cfg).await;
+    // Turns of a gateway's own session connection are not counted by the bridge route; an open
+    // connection reports them itself.
+    for key in state.links.running_session_keys().await {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
 }
 
 #[cfg(test)]

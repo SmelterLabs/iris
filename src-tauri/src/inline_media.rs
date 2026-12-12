@@ -882,6 +882,7 @@ mod tests {
             hermes_home: None,
             gateway_restart_command: None,
             gateway_restart_timeout_secs: None,
+            session_connection: crate::config::SessionConnection::Auto,
         }];
         cfg.agents = vec![AgentConfig {
             id: "agent-alpha".to_string(),

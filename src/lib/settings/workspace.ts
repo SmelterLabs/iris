@@ -5,7 +5,13 @@
  * these checks exist so an error shows next to its field before a round trip.
  */
 import { normalizePathKey } from '../sessions';
-import type { AgentConfig, HostHealthStatus, ProjectConfig } from '../types';
+import type {
+  AgentConfig,
+  HostHealthStatus,
+  ProjectConfig,
+  SessionConnectionMode,
+  SessionLinkStatus,
+} from '../types';
 
 // --- Types shared with the Rust commands --------------------------------------------------
 
@@ -17,6 +23,8 @@ export interface HostView {
   hermesHome: string | null;
   gatewayRestartCommand: string | null;
   gatewayRestartTimeoutSecs: number | null;
+  /** How conversations of this host's agents are run. */
+  sessionConnection: SessionConnectionMode;
   isLocal: boolean;
   tokenSet: boolean;
   /** Set when the token comes from an environment variable and cannot be edited in Iris. */
@@ -36,6 +44,7 @@ export interface HostInput {
   hermesHome: string | null;
   gatewayRestartCommand: string | null;
   gatewayRestartTimeoutSecs: number | null;
+  sessionConnection: SessionConnectionMode;
 }
 
 export interface AgentInput {
@@ -171,6 +180,7 @@ export interface HostForm {
   gatewayRestartCommand: string;
   /** Kept as text so an empty field means "use the default". */
   gatewayRestartTimeoutSecs: string;
+  sessionConnection: SessionConnectionMode;
 }
 
 export function emptyHostForm(): HostForm {
@@ -180,6 +190,7 @@ export function emptyHostForm(): HostForm {
     hermesHome: '',
     gatewayRestartCommand: '',
     gatewayRestartTimeoutSecs: '',
+    sessionConnection: 'auto',
   };
 }
 
@@ -191,13 +202,46 @@ export function hostFormFrom(host: HostView): HostForm {
     gatewayRestartCommand: host.gatewayRestartCommand ?? '',
     gatewayRestartTimeoutSecs:
       host.gatewayRestartTimeoutSecs == null ? '' : String(host.gatewayRestartTimeoutSecs),
+    sessionConnection: host.sessionConnection === 'api' ? 'api' : 'auto',
   };
 }
 
 /**
- * The Hermes home, restart command and restart timeout only mean something for a gateway on
- * this computer. They are also shown when already filled in, so they can always be seen and
- * cleared.
+ * How one host's conversations are run right now, for its card in Settings. Null for a host
+ * with no agents or none on this computer (those always use the HTTP API and need no line).
+ */
+export function describeHostSessionLink(
+  host: Pick<HostView, 'id' | 'isLocal' | 'sessionConnection'>,
+  agents: readonly Pick<AgentConfig, 'id' | 'hostId'>[],
+  links: readonly SessionLinkStatus[],
+): { text: string; detail: string | null; tone: Tone } | null {
+  if (!host.isLocal) return null;
+  const ids = new Set(agents.filter((a) => a.hostId === host.id).map((a) => a.id));
+  const own = links.filter((link) => ids.has(link.agentId));
+  if (own.length === 0) return null;
+  if (host.sessionConnection === 'api' || own.every((link) => link.state === 'off')) {
+    return { text: 'Conversations: HTTP API', detail: null, tone: 'dim' };
+  }
+  const unavailable = own.find((link) => link.state === 'unavailable');
+  if (unavailable) {
+    return {
+      text: 'Conversations: HTTP API (session connection not available)',
+      detail: unavailable.detail,
+      tone: 'warn',
+    };
+  }
+  const connected = own.some((link) => link.state === 'connected');
+  return {
+    text: connected ? 'Conversations: session connection, connected' : 'Conversations: session connection',
+    detail: null,
+    tone: connected ? 'ok' : 'dim',
+  };
+}
+
+/**
+ * The Hermes home, restart command, restart timeout and the way conversations are run only
+ * mean something for a gateway on this computer. They are also shown when already filled in,
+ * so they can always be seen and cleared.
  */
 export function showsLocalHostFields(form: HostForm): boolean {
   return (
@@ -205,7 +249,8 @@ export function showsLocalHostFields(form: HostForm): boolean {
     Boolean(
       form.hermesHome.trim() ||
         form.gatewayRestartCommand.trim() ||
-        form.gatewayRestartTimeoutSecs.trim(),
+        form.gatewayRestartTimeoutSecs.trim() ||
+        form.sessionConnection === 'api',
     )
   );
 }
@@ -271,6 +316,7 @@ export function toHostInput(form: HostForm): HostInput {
     hermesHome: orNull(form.hermesHome),
     gatewayRestartCommand: orNull(form.gatewayRestartCommand),
     gatewayRestartTimeoutSecs: parseTimeout(form.gatewayRestartTimeoutSecs).value,
+    sessionConnection: form.sessionConnection === 'api' ? 'api' : 'auto',
   };
 }
 

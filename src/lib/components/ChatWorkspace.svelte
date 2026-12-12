@@ -81,6 +81,7 @@
     describeTurnAnnouncement,
     findLiveTurnInHistory,
     highestMessageId,
+    isOwnRun,
     liveMatchContext,
     liveTurnId,
     mergeTurns,
@@ -127,6 +128,7 @@
   import SessionAgentControl from './SessionAgentControl.svelte';
   import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
+  import QuestionCard from './QuestionCard.svelte';
 
   interface Props {
     session: SessionSummary;
@@ -192,6 +194,13 @@
     onSteer: (text: string) => Promise<void>;
     onStop: () => Promise<void>;
     onApprove: (choice: string) => Promise<void>;
+    /** Answer the question the agent asked in the running turn; empty skips it. */
+    onAnswerQuestion?: (answer: string) => Promise<void>;
+    /**
+     * A message can be sent into this session as it is. When false it is forked first; when
+     * not given, only a session the HTTP API owns counts.
+     */
+    directSend?: boolean;
     onDismissRun: () => void;
     /** `null` (a new session only) means the agent's own default model. */
     onSelectModel: (selection: ModelPickerSelection | null) => Promise<void>;
@@ -243,6 +252,8 @@
     onSteer,
     onStop,
     onApprove,
+    onAnswerQuestion,
+    directSend,
     onDismissRun,
     onSelectModel,
     onRefreshModels,
@@ -272,6 +283,13 @@
   let steering = $state(false);
   let stopping = $state(false);
   let approving = $state(false);
+  let answering = $state(false);
+  /** The agent's question in the running turn; an approval, when both wait, is shown first. */
+  const openQuestion = $derived(
+    activeRun && !isRunTerminal(activeRun.status) && !activeRun.pendingApproval
+      ? (activeRun.pendingQuestion ?? null)
+      : null,
+  );
   let composerError = $state<string | null>(null);
 
   let slashIndex = $state(0);
@@ -289,7 +307,7 @@
       ? `${modelAccessibleName(modelOptions.model, { provider: modelOptions.provider })} (agent default)`
       : 'agent default';
   });
-  const needsAutoFork = $derived(!isWritableApiSession(session));
+  const needsAutoFork = $derived(!(directSend ?? isWritableApiSession(session)));
 
   // Agent and folder can be chosen until the session exists on a gateway.
   const setupEditable = $derived(Boolean(session.localOnly) && !sending);
@@ -964,6 +982,7 @@
         // turn, or from the session menu) keeps the reading position.
         const firstLoad = loadedSessionKey !== loadKey;
         loadedSessionKey = loadKey;
+        historyLoadedAtMs = Date.now();
         if (firstLoad) pinnedToBottom = true;
         onHistoryLoaded?.();
         tick().then(() => {
@@ -994,6 +1013,22 @@
   // Highest stored message id at the moment a message was sent, and the same per run. It
   // tells a stored copy of the running turn apart from an earlier, identical message.
   let sendAnchor: { sessionKey: string; id: number | null } | null = null;
+  /** When the stored messages in `messages` were read. */
+  let historyLoadedAtMs: number | null = null;
+
+  /**
+   * Highest stored message id that is certainly older than the run, or null. For a message
+   * sent from here that is the id noted at the send. A turn that was not sent from here has
+   * one only when the transcript on screen was read before the turn began.
+   */
+  function anchorFor(run: ActiveRunState): number | null {
+    if (isOwnRun(run)) {
+      return sendAnchor && sendAnchor.sessionKey === run.sessionKey ? sendAnchor.id : null;
+    }
+    const readBefore =
+      loadedSessionKey === run.sessionKey && historyLoadedAtMs !== null && historyLoadedAtMs < run.startedAt;
+    return readBefore ? highestMessageId(untrack(() => messages)) : null;
+  }
   const anchorByRun = new Map<string, number | null>();
 
   const viewKey = $derived(`${session.agentId}:${session.id}`);
@@ -1035,12 +1070,7 @@
   });
   const liveContext = $derived.by((): LiveMatchContext | null => {
     if (!activeRun) return null;
-    if (!anchorByRun.has(activeRun.runId)) {
-      anchorByRun.set(
-        activeRun.runId,
-        sendAnchor && sendAnchor.sessionKey === activeRun.sessionKey ? sendAnchor.id : null,
-      );
-    }
+    if (!anchorByRun.has(activeRun.runId)) anchorByRun.set(activeRun.runId, anchorFor(activeRun));
     return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId) ?? null, messages);
   });
   const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext));
@@ -1316,6 +1346,19 @@
       composerError = err instanceof Error ? err.message : String(err);
     } finally {
       stopping = false;
+    }
+  }
+
+  async function handleQuestionAnswer(answer: string) {
+    if (!onAnswerQuestion) return;
+    answering = true;
+    composerError = null;
+    try {
+      await onAnswerQuestion(answer);
+    } catch (err) {
+      composerError = err instanceof Error ? err.message : String(err);
+    } finally {
+      answering = false;
     }
   }
 
@@ -1815,6 +1858,8 @@
           submitting={approving}
           onRespond={handleApprovalResponse}
         />
+      {:else if openQuestion}
+        <QuestionCard question={openQuestion} submitting={answering} onAnswer={handleQuestionAnswer} />
       {/if}
       {#if showMentionPalette}
         <MentionPalette

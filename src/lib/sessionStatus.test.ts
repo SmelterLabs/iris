@@ -144,6 +144,24 @@ describe('overlayRunOnSession', () => {
     expect(session.activity).toBeUndefined();
   });
 
+  it('marks a run whose agent asked a question as waiting for the answer', () => {
+    const asked = play(event('clarify.request', { request_id: 'q1', question: 'Tea or coffee?' }));
+    const session = overlayRunOnSession(makeSession(), asked);
+    expect(session).toMatchObject({ status: 'needs_approval', awaiting: 'answer' });
+    expect(resolveSessionIndicator(session)).toEqual({
+      symbol: 'approval',
+      label: 'Waiting for your answer',
+      sweep: false,
+    });
+    // An approval keeps its own words, and a finished turn waits for nothing.
+    expect(overlayRunOnSession(makeSession(), play(event('approval.request', { command: 'rm -rf build' }))).awaiting).toBeUndefined();
+    const ended = play(
+      event('clarify.request', { request_id: 'q1', question: 'Tea or coffee?' }),
+      event('run.completed', { output: 'Tea.' }),
+    );
+    expect(overlayRunOnSession(makeSession(), ended).status).not.toBe('needs_approval');
+  });
+
   it('marks failed and interrupted runs as errors and says which', () => {
     expect(overlayRunOnSession(makeSession(), play(event('run.failed')))).toMatchObject({
       status: 'error',

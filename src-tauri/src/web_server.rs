@@ -5,7 +5,7 @@
 //! streaming. All gateway bearer tokens remain strictly inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
-use crate::{account_pool, agent_models, folders, provider_auth, running_sessions, sandboxes, session_metrics, session_seen, session_titles, switcher_settings, workspace_settings, AppState, IrisState};
+use crate::{account_pool, agent_models, folders, provider_auth, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, switcher_settings, workspace_settings, AppState, IrisState};
 use axum::extract::{Path as AxumPath, State as AxumState};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -371,6 +371,26 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "list_running_sessions" => {
             map_cmd(running_sessions::list_running_sessions(state).await)
         }
+        "watch_session" => map_cmd(
+            session_link::watch_session(
+                state,
+                req_arg(&args, "agentId")?,
+                opt_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "answer_run_question" => map_cmd(
+            session_link::answer_run_question(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "runId")?,
+                req_arg(&args, "requestId")?,
+                opt_arg(&args, "executionGeneration")?,
+                req_arg(&args, "answer")?,
+            )
+            .await,
+        ),
+        "get_session_links" => map_cmd(session_link::get_session_links(state)),
         "get_session_metrics" => map_cmd(
             session_metrics::get_session_metrics(
                 state,
