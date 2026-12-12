@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import {
     createJob,
     deleteJob,
     listAllJobs,
+    listenCronChanged,
     patchJob,
     pauseJob,
     resumeJob,
     runJobNow,
   } from '../ipc';
+  import type { UnlistenFn } from '@tauri-apps/api/event';
   import type { AgentConfig, AgentFetchError, HostConfig, JobRecord } from '../types';
   import ModelLabel from './ModelLabel.svelte';
 
@@ -199,8 +201,27 @@
     if (confirmed) await runAction(job, 'Deleted', () => deleteJob(job.agentId, job.id));
   }
 
+  let unlistenCronChanged: UnlistenFn | null = null;
+  let cronPushTimer: ReturnType<typeof setTimeout> | null = null;
+
   onMount(() => {
     void refreshJobs();
+    void Promise.resolve(
+      listenCronChanged(() => {
+        if (cronPushTimer) clearTimeout(cronPushTimer);
+        cronPushTimer = setTimeout(() => {
+          cronPushTimer = null;
+          if (!loading) void refreshJobs();
+        }, 250);
+      }),
+    ).then((unsub) => {
+      if (typeof unsub === 'function') unlistenCronChanged = unsub;
+    });
+  });
+
+  onDestroy(() => {
+    unlistenCronChanged?.();
+    if (cronPushTimer) clearTimeout(cronPushTimer);
   });
 </script>
 

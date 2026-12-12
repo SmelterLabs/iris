@@ -297,6 +297,20 @@ All three also exist under `/p/<profile>` and act on that profile.
 - Switches are recorded by listening to the agent's own status notices; the listener Hermes already installed still runs. The record is kept in memory (the last 20 per session, for the most recently active sessions) and is empty after a gateway restart.
 - The plugin never retries a turn and never changes which model a turn runs on; Hermes does the switching.
 
+## Native Gateway RPCs (`plugin-rpc-v1`)
+
+Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods over Hermes's native WebSocket (`ctx.register_rpc`, failing open on older Hermes builds without `plugin-rpc-v1`) so local native Iris clients never need `:8642` even for bridge-only features:
+
+| Method | Purpose |
+|---|---|
+| `plugin.iris_gateway_bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs. |
+| `plugin.iris_gateway_bridge.approval_respond` | Respond to a pending approval (`session_id`, `request_id`, `execution_generation`, `choice`). |
+| `plugin.iris_gateway_bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
+| `plugin.iris_gateway_bridge.account_pool_list` / `_priority` / `_reset` / `_label` / `_order` | List or edit pooled provider accounts. |
+| `plugin.iris_gateway_bridge.title_capabilities` / `title_generate` | Query custom title generation capabilities or generate a session title. |
+
+When a local gateway has not yet synced `0.9.0`, Iris falls back to native WS `approval.pending`, WS `llm.oneshot` for title generation, and `native-http GET /api/credentials/pool` for read-only account pool display.
+
 ## Tests
 
 ```powershell

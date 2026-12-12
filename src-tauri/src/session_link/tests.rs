@@ -177,13 +177,18 @@ fn bench(fake: &Fake) -> Bench {
 }
 
 impl Bench {
-    /// The next emitted event, with its name.
+    /// The next emitted event, with its name (skips `iris://host-link-ready` lifecycle pings).
     async fn next(&mut self) -> (String, Value) {
-        let got = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
-            .await
-            .expect("an event in time")
-            .expect("event channel open");
-        (got.event, got.payload)
+        loop {
+            let got = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
+                .await
+                .expect("an event in time")
+                .expect("event channel open");
+            if got.event == "iris://host-link-ready" {
+                continue;
+            }
+            return (got.event, got.payload);
+        }
     }
 
     /// The data of the next run frame.
@@ -194,8 +199,14 @@ impl Bench {
     }
 
     async fn quiet(&mut self) {
-        let got = tokio::time::timeout(Duration::from_millis(150), self.events.recv()).await;
-        assert!(got.is_err(), "nothing should have been emitted, got {:?}", got.map(|e| e.map(|e| e.event)));
+        let deadline = Instant::now() + Duration::from_millis(150);
+        while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+            match tokio::time::timeout(rem, self.events.recv()).await {
+                Err(_) => return,
+                Ok(Ok(ev)) if ev.event == "iris://host-link-ready" => continue,
+                Ok(other) => panic!("nothing should have been emitted, got {:?}", other.map(|e| e.event)),
+            }
+        }
     }
 }
 
@@ -243,19 +254,22 @@ fn only_loopback_ws_addresses_are_dialed() {
 #[test]
 fn events_are_translated_into_the_frames_the_interface_reads() {
     let frame = |kind: &str, payload: Value| translate_event(kind, &payload);
-    assert_eq!(frame("message.start", json!({})).unwrap()["event"], "run.started");
+    assert_eq!(frame("message.start", json!({})).unwrap()["event"], "message.start");
     assert_eq!(frame("message.delta", json!({ "text": "Hi" })).unwrap(), json!({ "event": "message.delta", "delta": "Hi" }));
     assert!(frame("message.delta", json!({ "text": null })).is_none());
     assert_eq!(frame("reasoning.delta", json!({ "text": "hm" })).unwrap()["event"], "reasoning.delta");
     assert!(frame("thinking.delta", json!({ "text": "(o_o) musing..." })).is_none());
 
     let started = frame("tool.start", json!({ "tool_id": "t1", "name": "terminal", "context": "echo hi", "args": { "command": "echo hi" } })).unwrap();
-    assert_eq!(started, json!({ "event": "tool.started", "tool": "terminal", "tool_call_id": "t1", "preview": "echo hi" }));
+    assert_eq!(started, json!({ "event": "tool.start", "tool": "terminal", "tool_call_id": "t1", "preview": "echo hi" }));
     let done = frame("tool.complete", json!({ "tool_id": "t1", "name": "terminal", "is_error": false, "result": "{\"output\":\"hi\"}", "duration_s": 0.5 })).unwrap();
-    assert_eq!(done["event"], "tool.completed");
+    assert_eq!(done["event"], "tool.complete");
+    assert_eq!(done["is_error"], false);
     assert_eq!(done["preview"], "{\"output\":\"hi\"}");
     assert_eq!(done["duration"], 0.5);
-    assert_eq!(frame("tool.complete", json!({ "tool_id": "t1", "name": "terminal", "is_error": true })).unwrap()["event"], "tool.failed");
+    let failed = frame("tool.complete", json!({ "tool_id": "t1", "name": "terminal", "is_error": true })).unwrap();
+    assert_eq!(failed["event"], "tool.complete");
+    assert_eq!(failed["is_error"], true);
 
     let sub = frame("subagent.complete", json!({ "subagent_id": "sa-1", "text": "done", "status": "completed" })).unwrap();
     assert_eq!(sub["summary"], "done");
@@ -266,21 +280,24 @@ fn events_are_translated_into_the_frames_the_interface_reads() {
     let question = frame("clarify.request", json!({ "prompt_id": "q1", "execution_generation": 4, "question": "Tea?", "choices": ["Tea", "Coffee"], "timeout_s": 90 })).unwrap();
     assert_eq!(question["event"], "clarify.request");
     assert_eq!(question["question"], "Tea?");
-    assert_eq!(frame("approval.settled", json!({ "prompt_id": "p1" })).unwrap()["event"], "approval.responded");
+    assert_eq!(frame("approval.settled", json!({ "prompt_id": "p1" })).unwrap()["event"], "approval.settled");
     assert!(frame("sessions.changed", json!({})).is_none());
 }
 
 #[test]
 fn the_end_of_a_turn_becomes_the_matching_run_frame() {
     let completed = terminal_frame(&json!({ "text": "All done", "status": "complete" }), Some(json!({ "output_tokens": 5 })), Some("model-a"), Some("provider-a"));
-    assert_eq!(completed["event"], "run.completed");
+    assert_eq!(completed["event"], "message.complete");
+    assert_eq!(completed["status"], "completed");
     assert_eq!(completed["output"], "All done");
     assert_eq!(completed["usage"]["output_tokens"], 5);
     assert_eq!(completed["runtime"]["model"], "model-a");
 
-    assert_eq!(terminal_frame(&json!({ "text": "", "status": "interrupted", "outcome": "cancelled" }), None, None, None)["event"], "run.cancelled");
+    let cancelled = terminal_frame(&json!({ "text": "", "status": "interrupted", "outcome": "cancelled" }), None, None, None);
+    assert_eq!(cancelled["event"], "message.complete");
+    assert_eq!(cancelled["status"], "cancelled");
     let failed = terminal_frame(&json!({ "status": "error", "error": "no credit" }), None, None, None);
-    assert_eq!(failed, json!({ "event": "run.failed", "error": "no credit" }));
+    assert_eq!(failed, json!({ "event": "message.complete", "status": "failed", "error": "no credit" }));
 }
 
 #[test]
@@ -412,19 +429,20 @@ async fn a_turn_streams_once_the_interface_follows_it() {
     bench.quiet().await;
 
     bench.link.subscribe(&run_id, false).await.expect("subscribe");
-    assert_eq!(bench.next_frame().await["event"], "run.started");
+    assert_eq!(bench.next_frame().await["event"], "message.start");
     assert_eq!(bench.next_frame().await["delta"], "Hel");
-    assert_eq!(bench.next_frame().await["event"], "tool.started");
+    assert_eq!(bench.next_frame().await["event"], "tool.start");
 
     fake.event("tool.complete", 6, Some("a1"), json!({ "tool_id": "t1", "name": "terminal", "result": "hi" }));
     fake.event("session.usage", 7, Some("a1"), json!({ "prompt_tokens": 350, "completion_tokens": 30, "total_tokens": 380, "provider": "provider-a" }));
     fake.event("message.complete", 8, Some("a1"), json!({ "text": "Hello!", "status": "complete", "usage": { "model": "model-a" } }));
-    assert_eq!(bench.next_frame().await["event"], "tool.completed");
+    assert_eq!(bench.next_frame().await["event"], "tool.complete");
     let (_, last) = bench.next().await;
     assert_eq!(last["runId"], "adm_a1");
     assert_eq!(last["frame"]["id"], "8");
     let done = &last["frame"]["json"];
-    assert_eq!(done["event"], "run.completed");
+    assert_eq!(done["event"], "message.complete");
+    assert_eq!(done["status"], "completed");
     assert_eq!(done["output"], "Hello!");
     assert_eq!(done["usage"]["input_tokens"], 250);
     assert_eq!(done["usage"]["output_tokens"], 20);
@@ -453,7 +471,7 @@ async fn the_first_event_of_a_sent_message_can_overtake_its_receipt() {
     // It is the turn of the message just sent, so it is not announced as someone else's.
     bench.quiet().await;
     bench.link.subscribe(&run_id, false).await.expect("subscribe");
-    assert_eq!(bench.next_frame().await["event"], "run.started");
+    assert_eq!(bench.next_frame().await["event"], "message.start");
     assert_eq!(bench.next_frame().await["delta"], "Early");
 }
 
@@ -483,13 +501,15 @@ async fn a_turn_the_gateway_starts_by_itself_is_announced_and_streams() {
     settle().await;
     bench.quiet().await;
     bench.link.subscribe("adm_wake-1", false).await.expect("subscribe");
-    assert_eq!(bench.next_frame().await["event"], "run.started");
+    assert_eq!(bench.next_frame().await["event"], "message.start");
     assert_eq!(bench.next_frame().await["delta"], "Carrying on");
 
     // A repeated event is not applied twice.
     fake.event("message.delta", 6, Some("wake-1"), json!({ "text": "Carrying on" }));
     fake.event("message.complete", 7, Some("wake-1"), json!({ "text": "Carrying on", "status": "complete" }));
-    assert_eq!(bench.next_frame().await["event"], "run.completed");
+    let done = bench.next_frame().await;
+    assert_eq!(done["event"], "message.complete");
+    assert_eq!(done["status"], "completed");
 }
 
 #[tokio::test]
@@ -532,7 +552,7 @@ async fn a_question_of_the_agent_is_answered_over_the_connection() {
     bench.link.subscribe(&run_id, false).await.expect("subscribe");
     fake.event("message.start", 1, Some("a1"), json!({}));
     fake.event("clarify.request", 2, Some("a1"), json!({ "kind": "clarify", "prompt_id": "q1", "execution_generation": 3, "question": "Tea or coffee?", "choices": ["Tea", "Coffee"], "timeout_s": 90 }));
-    assert_eq!(bench.next_frame().await["event"], "run.started");
+    assert_eq!(bench.next_frame().await["event"], "message.start");
     let question = bench.next_frame().await;
     assert_eq!((question["event"].as_str(), question["question"].as_str()), (Some("clarify.request"), Some("Tea or coffee?")));
     bench.link.respond(&run_id, "clarify", "q1", None, "Coffee").await.expect("answer");
@@ -608,7 +628,9 @@ async fn stopping_withdraws_a_queued_message_and_interrupts_a_running_turn() {
     bench.link.subscribe(&run_id, false).await.expect("subscribe");
     bench.link.stop(&run_id).await.expect("stop queued");
     assert_eq!(fake.calls("prompt.cancel")[0], json!({ "session_id": SID, "admission_id": "a1" }));
-    assert_eq!(bench.next_frame().await["event"], "run.cancelled");
+    let stopped = bench.next_frame().await;
+    assert_eq!(stopped["event"], "message.complete");
+    assert_eq!(stopped["status"], "cancelled");
 
     let fake = Fake::start(basic(|_, _| None)).await;
     let mut bench = self::bench(&fake);
@@ -645,12 +667,13 @@ async fn a_turn_lost_to_a_gateway_restart_ends_and_frees_the_session() {
     let (run_id, _) = bench.link.send_turn(SID, "Hello", Vec::new(), None, "sub-1").await.expect("send");
     bench.link.subscribe(&run_id, false).await.expect("subscribe");
     fake.event("message.start", 1, Some("a1"), json!({}));
-    assert_eq!(bench.next_frame().await["event"], "run.started");
+    assert_eq!(bench.next_frame().await["event"], "message.start");
 
     // The gateway goes away and comes back with the turn lost.
     let _ = fake.push.send(Push::Hangup);
     let interrupted = bench.next_frame().await;
-    assert_eq!(interrupted["event"], "run.interrupted");
+    assert_eq!(interrupted["event"], "message.complete");
+    assert_eq!(interrupted["status"], "interrupted");
     assert!(interrupted["error"].as_str().unwrap().contains("restarted"));
     settle().await;
     assert_eq!(
@@ -687,7 +710,10 @@ async fn after_a_lost_connection_a_run_is_brought_up_to_date() {
     bench.link.subscribe(&run_id, true).await.expect("catch up");
     assert_eq!(bench.next_frame().await["delta"], " world");
     let done = bench.next_frame().await;
-    assert_eq!((done["event"].as_str(), done["output"].as_str()), (Some("run.completed"), Some("Hello world")));
+    assert_eq!(
+        (done["event"].as_str(), done["status"].as_str(), done["output"].as_str()),
+        (Some("message.complete"), Some("completed"), Some("Hello world"))
+    );
     assert_eq!(fake.calls("prompt.receipt").len(), 2);
 }
 
@@ -859,8 +885,19 @@ async fn one_host_socket_serves_two_agents_with_profile_routing() {
         "params": { "type": "message.delta", "session_id": "sid-beta", "seq": 1, "admission_id": "adm-beta", "payload": { "text": "from-beta" } }
     })));
 
-    let ev1 = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
-    let ev2 = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+    async fn next_run_ev(rx: &mut broadcast::Receiver<WebEvent>) -> WebEvent {
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if ev.event == "iris://run-event" {
+                return ev;
+            }
+        }
+    }
+    let ev1 = next_run_ev(&mut events).await;
+    let ev2 = next_run_ev(&mut events).await;
     assert_eq!(ev1.payload["agentId"], "agent-alpha");
     assert_eq!(ev1.payload["frame"]["json"]["delta"], "from-alpha");
     assert_eq!(ev2.payload["agentId"], "agent-beta");
@@ -963,15 +1000,26 @@ async fn reconnect_mints_fresh_ticket_from_open_channel_without_reattaching() {
     let (run_id, _) = link.send_turn(SID, "Hello", Vec::new(), None, "sub-1").await.expect("send");
     link.subscribe(&run_id, false).await.expect("subscribe");
     fake.event("message.start", 1, Some("a1"), json!({}));
-    let started = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
-    assert_eq!(started.payload["frame"]["json"]["event"], "run.started");
+    let started = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+        if ev.event == "iris://run-event" {
+            break ev;
+        }
+    };
+    assert_eq!(started.payload["frame"]["json"]["event"], "message.start");
     assert_eq!(attach_runs.load(Ordering::SeqCst), 1);
     assert_eq!(ticket_mints.load(Ordering::SeqCst), 1);
 
     // Drop the socket mid-turn: reconnect mints a second ticket without running `attach` again.
     let _ = fake.push.send(Push::Hangup);
-    let done = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
-    assert_eq!(done.payload["frame"]["json"]["event"], "run.completed");
+    let done = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+        if ev.event == "iris://run-event" {
+            break ev;
+        }
+    };
+    assert_eq!(done.payload["frame"]["json"]["event"], "message.complete");
+    assert_eq!(done.payload["frame"]["json"]["status"], "completed");
     assert_eq!(done.payload["frame"]["json"]["output"], "Recovered reply");
     assert_eq!(attach_runs.load(Ordering::SeqCst), 1);
     assert_eq!(ticket_mints.load(Ordering::SeqCst), 2);
@@ -1134,5 +1182,246 @@ async fn contract_drift_check_surfaces_named_warning_in_settings() {
         let warn = st.contract_warning.as_deref().expect("named contract warning");
         assert!(warn.contains("v99"));
     }
+}
+
+// --- Phase 2: mid-flight turn rebuild, global push events, native-http + ETag 304 -----
+
+#[tokio::test]
+async fn opening_a_session_mid_flight_rebuilds_streamed_text_and_falls_back_to_inflight() {
+    // Case A: event ring holds earlier deltas + tool activity -> replayed on attach.
+    let running_with_ring = snapshot(json!({
+        "running": true,
+        "last_sequence": 12,
+        "pending": [{ "admission_id": "busy-ring", "status": "started", "execution_generation": 3 }],
+        "inflight": { "user": "Run checks", "assistant": "Part 1 Part 2" },
+    }));
+    let fake_a = Fake::start(basic(move |method, params| match method {
+        "session.resume" => Some(Reply::Ok(running_with_ring.clone())),
+        "session.events.since" => {
+            assert_eq!(params["last_sequence"], 0);
+            Some(Reply::Ok(json!({
+                "events": [
+                    { "type": "message.start", "session_id": SID, "seq": 10, "admission_id": "busy-ring", "payload": {} },
+                    { "type": "message.delta", "session_id": SID, "seq": 11, "admission_id": "busy-ring", "payload": { "text": "Part 1 " } },
+                    { "type": "tool.start", "session_id": SID, "seq": 12, "admission_id": "busy-ring", "payload": { "tool_id": "t9", "name": "terminal", "context": "cargo test" } },
+                ]
+            })))
+        }
+        _ => None,
+    }))
+    .await;
+    let mut bench_a = bench(&fake_a);
+    bench_a.link.watch(Some(SID)).await.expect("watch mid-flight");
+    let (name, turn) = bench_a.next().await;
+    assert_eq!(name, "iris://session-turn");
+    assert_eq!(turn["runId"], "adm_busy-ring");
+    assert_eq!(turn["inProgress"], true);
+    assert_eq!(turn["text"], "Run checks");
+
+    bench_a.link.subscribe("adm_busy-ring", false).await.expect("subscribe");
+    assert_eq!(bench_a.next_frame().await["event"], "message.start");
+    assert_eq!(bench_a.next_frame().await["delta"], "Part 1 ");
+    let tool = bench_a.next_frame().await;
+    assert_eq!(tool["event"], "tool.start");
+    assert_eq!(tool["tool"], "terminal");
+
+    // Case B: ring truncated (no message.delta returned) -> falls back to snapshot.inflight.assistant.
+    let running_truncated = snapshot(json!({
+        "running": true,
+        "last_sequence": 500,
+        "pending": [{ "admission_id": "busy-trunc", "status": "started", "execution_generation": 4 }],
+        "inflight": { "user": "Long job", "assistant": "Accumulated partial answer" },
+    }));
+    let fake_b = Fake::start(basic(move |method, _| match method {
+        "session.resume" => Some(Reply::Ok(running_truncated.clone())),
+        "session.events.since" => Some(Reply::Ok(json!({ "events": [] }))),
+        _ => None,
+    }))
+    .await;
+    let mut bench_b = bench(&fake_b);
+    bench_b.link.watch(Some(SID)).await.expect("watch truncated");
+    let (name_b, turn_b) = bench_b.next().await;
+    assert_eq!(name_b, "iris://session-turn");
+    assert_eq!(turn_b["runId"], "adm_busy-trunc");
+
+    bench_b.link.subscribe("adm_busy-trunc", false).await.expect("subscribe");
+    let hydrated = bench_b.next_frame().await;
+    assert_eq!(hydrated["event"], "message.delta");
+    assert_eq!(hydrated["delta"], "Accumulated partial answer");
+}
+
+#[tokio::test]
+async fn global_gateway_push_events_emit_iris_events_for_sessions_and_crons() {
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let (tx, mut events) = broadcast::channel(64);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+    let host = links.host_link(&cfg, "host-local").expect("host link");
+    host.ensure_connected().await.expect("connect");
+
+    let ready = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("ready event")
+        .expect("channel open");
+    assert_eq!(ready.event, "iris://host-link-ready");
+    assert_eq!(ready.payload["hostId"], "host-local");
+
+    // Gateway pushes session list mutation and cron mutation notifications.
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": { "type": "sessions.changed", "payload": { "session_id": "s-42", "reason": "title" } }
+    })));
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": { "type": "cron.changed", "payload": { "job_id": "j-1" } }
+    })));
+
+    let ev_sessions = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("sessions-changed")
+        .expect("channel open");
+    assert_eq!(ev_sessions.event, "iris://sessions-changed");
+    assert_eq!(ev_sessions.payload["hostId"], "host-local");
+    assert_eq!(ev_sessions.payload["sessionId"], "s-42");
+
+    let ev_cron = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("cron-changed")
+        .expect("channel open");
+    assert_eq!(ev_cron.event, "iris://cron-changed");
+    assert_eq!(ev_cron.payload["hostId"], "host-local");
+}
+
+#[tokio::test]
+async fn native_http_uses_single_use_ticket_omits_origin_caches_etag_304_and_retries_401() {
+    use axum::extract::State as AxumState;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use axum::Router;
+
+    #[derive(Clone)]
+    struct StubState {
+        hits: Arc<AtomicUsize>,
+        fail_next_401: Arc<AtomicBool>,
+    }
+
+    async fn sessions_handler(
+        AxumState(st): AxumState<StubState>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        // Must send single-use gateway ticket and MUST NOT send an Origin header.
+        let ticket = headers
+            .get("x-hermes-gateway-ticket")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(!ticket.is_empty(), "expected X-Hermes-Gateway-Ticket header");
+        assert!(
+            headers.get("origin").is_none(),
+            "native-http must never send an Origin header"
+        );
+        st.hits.fetch_add(1, Ordering::SeqCst);
+        if st.fail_next_401.swap(false, Ordering::SeqCst) {
+            return (StatusCode::UNAUTHORIZED, HeaderMap::new(), r#"{"detail":"expired"}"#.to_string());
+        }
+        if headers.get("if-none-match").and_then(|v| v.to_str().ok()) == Some("\"rev-1\"") {
+            let mut out_headers = HeaderMap::new();
+            out_headers.insert("etag", "\"rev-1\"".parse().unwrap());
+            return (StatusCode::NOT_MODIFIED, out_headers, String::new());
+        }
+        let mut out_headers = HeaderMap::new();
+        out_headers.insert("etag", "\"rev-1\"".parse().unwrap());
+        (
+            StatusCode::OK,
+            out_headers,
+            r#"{"sessions":[{"id":"local-1","title":"Cached chat"}],"total":1}"#.to_string(),
+        )
+    }
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let fail_next_401 = Arc::new(AtomicBool::new(false));
+    let app = Router::new()
+        .route("/api/sessions", get(sessions_handler))
+        .with_state(StubState {
+            hits: Arc::clone(&hits),
+            fail_next_401: Arc::clone(&fail_next_401),
+        });
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    struct HttpStubDialer {
+        origin: String,
+        mints: Arc<AtomicUsize>,
+        invalidations: Arc<AtomicUsize>,
+    }
+
+    impl ticket_client::HostDialer for HttpStubDialer {
+        fn dial_ws(&self) -> ticket_client::DialWsFuture {
+            Box::pin(async { Err(ticket_client::DialError::Unsupported("unused".into())) })
+        }
+        fn mint_http(&self, _profile: Option<String>) -> ticket_client::MintHttpFuture {
+            let origin = self.origin.clone();
+            let mints = Arc::clone(&self.mints);
+            Box::pin(async move {
+                let n = mints.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(ticket_client::HttpTicketGrant {
+                    api_origin: origin,
+                    ticket: format!("t-{n}"),
+                    expires_in: 30,
+                })
+            })
+        }
+        fn probe_succeeded(&self) -> bool {
+            true
+        }
+        fn invalidate_channel(&self) {
+            self.invalidations.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let mints = Arc::new(AtomicUsize::new(0));
+    let invalidations = Arc::new(AtomicUsize::new(0));
+    let dialer = Arc::new(HttpStubDialer {
+        origin,
+        mints: Arc::clone(&mints),
+        invalidations: Arc::clone(&invalidations),
+    });
+    let (tx, _rx) = broadcast::channel(8);
+    let host = Arc::new(HostLink::new("host-local", None, EventEmitter::for_channel(tx), dialer));
+
+    let http = reqwest::Client::new();
+    let timeout = Duration::from_secs(5);
+
+    // Call 1: 200 OK with ETag stored in cache.
+    let r1 = host
+        .native_http_get_cached(&http, "/api/sessions?archived=include", None, timeout)
+        .await
+        .expect("first GET");
+    assert_eq!(r1["sessions"][0]["title"], "Cached chat");
+    assert_eq!(mints.load(Ordering::SeqCst), 1);
+
+    // Call 2: sends If-None-Match -> server returns 304 -> cached JSON returned transparently.
+    let r2 = host
+        .native_http_get_cached(&http, "/api/sessions?archived=include", None, timeout)
+        .await
+        .expect("second GET 304");
+    assert_eq!(r2["sessions"][0]["title"], "Cached chat");
+    assert_eq!(mints.load(Ordering::SeqCst), 2);
+
+    // Call 3: invalidate ETag, inject a single 401 -> invalidates channel, re-mints, succeeds.
+    host.invalidate_etag_prefix("/api/sessions");
+    fail_next_401.store(true, Ordering::SeqCst);
+    let r3 = host
+        .native_http_get_cached(&http, "/api/sessions?archived=include", None, timeout)
+        .await
+        .expect("retry after 401");
+    assert_eq!(r3["sessions"][0]["title"], "Cached chat");
+    assert_eq!(invalidations.load(Ordering::SeqCst), 1);
+    assert_eq!(mints.load(Ordering::SeqCst), 4);
 }
 

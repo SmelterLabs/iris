@@ -268,6 +268,17 @@ pub async fn attachments_capabilities(
     agent_id: String,
 ) -> Result<HostCapabilities, String> {
     let cfg = state.snapshot_config()?;
+    if state.links.host_link_for_agent(&cfg, &agent_id).is_some() {
+        return Ok(HostCapabilities {
+            local: true,
+            reachable: true,
+            bridge: true,
+            uploads: false,
+            max_upload_bytes: None,
+            project_files: true,
+            vision_lookup: true,
+        });
+    }
     attachment_host::host_capabilities(&state.gateway, &cfg, &agent_id).await
 }
 
@@ -280,6 +291,15 @@ pub async fn attachments_model_vision(
     model: String,
 ) -> Result<Option<bool>, String> {
     let cfg = state.snapshot_config()?;
+    if state.links.host_link_for_agent(&cfg, &agent_id).is_some() {
+        return Ok(
+            crate::native_gateway::model_supports_vision_native(
+                &state, &cfg, &agent_id, &provider, &model,
+            )
+            .await
+            .flatten(),
+        );
+    }
     Ok(attachment_host::model_supports_vision(&state.gateway, &cfg, &agent_id, &provider, &model).await)
 }
 

@@ -242,6 +242,11 @@ pub async fn get_agent_fallback_chain(
     agent_id: String,
 ) -> Result<GatewayFallbackChain, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(chain) =
+        crate::native_gateway::get_fallback_chain_native(&state, &cfg, &agent_id).await?
+    {
+        return Ok(chain);
+    }
     fetch_fallback_chain(&state.gateway, &cfg, &agent_id)
         .await
         .map_err(|e| e.to_string())
@@ -255,6 +260,11 @@ pub async fn set_agent_fallback_chain(
 ) -> Result<GatewayFallbackChain, String> {
     let chain = clean_requested_chain(&chain)?;
     let cfg = state.snapshot_config()?;
+    if let Some(updated) =
+        crate::native_gateway::set_fallback_chain_native(&state, &cfg, &agent_id, &chain).await?
+    {
+        return Ok(updated);
+    }
     store_fallback_chain(&state.gateway, &cfg, &agent_id, &chain)
         .await
         .map_err(|e| e.to_string())
@@ -268,6 +278,12 @@ pub async fn get_session_model_events(
 ) -> Result<SessionModelEvents, String> {
     let session_id = validate_path_id("session id", &session_id)?;
     let cfg = state.snapshot_config()?;
+    if let Some(events) =
+        crate::native_gateway::get_model_events_native(&state, &cfg, &agent_id, &session_id)
+            .await?
+    {
+        return Ok(events);
+    }
     fetch_model_events(&state.gateway, &cfg, &agent_id, &session_id)
         .await
         .map_err(|e| e.to_string())

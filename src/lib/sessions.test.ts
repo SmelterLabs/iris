@@ -17,6 +17,7 @@ import {
   holdGroupOrder,
   insertionSlot,
   canSendDirectly,
+  isOlderApiChat,
   runsOverSessionConnection,
   isWritableApiSession,
   moveItem,
@@ -828,5 +829,16 @@ describe('sending into a session as it is', () => {
     expect(canSendDirectly({ source: 'cli', agentId: 'agent-alpha' }, links)).toBe(false);
     expect(canSendDirectly({ source: 'desktop', agentId: 'agent-alpha' }, links)).toBe(false);
     expect(canSendDirectly({ source: 'cron', agentId: 'agent-alpha' }, links)).toBe(false);
+  });
+
+  it('marks older api_server chats only on agents running over the native session connection', () => {
+    expect(isOlderApiChat({ source: 'api_server', agentId: 'agent-alpha' }, links)).toBe(true);
+    expect(isOlderApiChat({ source: 'api_server', agentId: 'agent-beta' }, links)).toBe(true);
+    expect(isOlderApiChat({ source: 'local', agentId: 'agent-alpha' }, links)).toBe(false);
+    expect(isOlderApiChat({ source: 'tui', agentId: 'agent-alpha' }, links)).toBe(false);
+    expect(isOlderApiChat({ source: 'telegram', agentId: 'agent-alpha' }, links)).toBe(false);
+    // Remote / HTTP-API-only agents do not mark their normal chats as older.
+    expect(isOlderApiChat({ source: 'api_server', agentId: 'agent-delta' }, links)).toBe(false);
+    expect(isOlderApiChat({ source: 'api_server', agentId: 'agent-gamma' }, links)).toBe(false);
   });
 });

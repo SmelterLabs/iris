@@ -18,6 +18,7 @@ pub mod gateway;
 pub mod gateway_contract;
 pub mod inline_media;
 pub mod local_state;
+pub mod native_gateway;
 pub mod project_files;
 pub mod provider_auth;
 pub mod sandboxes;
@@ -126,8 +127,10 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub config: RwLock<IrisConfig>,
     pub gateway: Arc<GatewayClient>,
-    /// Conversations run over a local gateway's own session connection (`session_link`).
+    /// Conversations and native host operations run over a local gateway's shared connection.
     pub links: Arc<session_link::SessionLinks>,
+    /// Startup session metadata cache (`session-cache.json` beside `config.json`, zero secrets).
+    pub session_cache: Arc<native_gateway::SessionCacheStore>,
     pub deploy: Arc<DeployManager>,
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
     pub web_events: broadcast::Sender<WebEvent>,
@@ -142,6 +145,7 @@ impl AppState {
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
+        let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
         let gateway = Arc::new(GatewayClient::with_local_stores(
             Arc::new(OsSecretStore::new()),
             session_cwds_path,
@@ -158,6 +162,7 @@ impl AppState {
             config: RwLock::new(cfg),
             gateway,
             links,
+            session_cache,
             deploy: Arc::new(DeployManager::default()),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             web_events,
@@ -173,6 +178,7 @@ impl AppState {
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
+        let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
         let secret_store: Arc<dyn secrets::SecretStore> =
             Arc::new(FileSecretStore::beside_config(&config_path));
         let gateway = Arc::new(GatewayClient::with_local_stores(
@@ -193,6 +199,7 @@ impl AppState {
             config: RwLock::new(cfg),
             gateway,
             links,
+            session_cache,
             deploy: Arc::new(DeployManager::default()),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             web_events,
@@ -448,7 +455,7 @@ fn check_host_secret(state: State<'_, AppState>, host_id: String) -> Result<bool
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_hosts_health(state: State<'_, AppState>) -> Result<Vec<HostHealthStatus>, String> {
     let cfg = state.snapshot_config()?;
-    Ok(state.gateway.all_hosts_health(&cfg).await)
+    Ok(native_gateway::all_hosts_health_hybrid(&state, &cfg).await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -457,16 +464,7 @@ async fn list_all_sessions(
     query: Option<SessionListQuery>,
 ) -> Result<AllSessionsResponse, String> {
     let cfg = state.snapshot_config()?;
-    let answer = state
-        .gateway
-        .list_all_sessions(&cfg, &query.unwrap_or_default())
-        .await;
-    for session in &answer.sessions {
-        state
-            .links
-            .note_source(&session.agent_id, &session.id, session.source.as_deref());
-    }
-    Ok(answer)
+    Ok(native_gateway::list_all_sessions_hybrid(&state, &cfg, &query.unwrap_or_default()).await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -476,9 +474,13 @@ async fn list_agent_sessions(
     query: Option<SessionListQuery>,
 ) -> Result<SessionListPage, String> {
     let cfg = state.snapshot_config()?;
+    let q = query.unwrap_or_default();
+    if let Some(page) = native_gateway::list_sessions_native(&state, &cfg, &agent_id, &q).await? {
+        return Ok(page);
+    }
     state
         .gateway
-        .list_sessions(&cfg, &agent_id, &query.unwrap_or_default())
+        .list_sessions(&cfg, &agent_id, &q)
         .await
         .map_err(|e| e.to_string())
 }
@@ -510,6 +512,11 @@ async fn get_session(
     session_id: String,
 ) -> Result<NormalizedSession, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(session) =
+        native_gateway::get_session_native(&state, &cfg, &agent_id, &session_id).await?
+    {
+        return Ok(session);
+    }
     let session = state
         .gateway
         .get_session(&cfg, &agent_id, &session_id)
@@ -529,6 +536,11 @@ async fn patch_session(
     patch: PatchSessionRequest,
 ) -> Result<NormalizedSession, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(session) =
+        native_gateway::patch_session_native(&state, &cfg, &agent_id, &session_id, &patch).await?
+    {
+        return Ok(session);
+    }
     state
         .gateway
         .patch_session(&cfg, &agent_id, &session_id, &patch)
@@ -543,6 +555,12 @@ async fn delete_session(
     session_id: String,
 ) -> Result<(), String> {
     let cfg = state.snapshot_config()?;
+    if native_gateway::delete_session_native(&state, &cfg, &agent_id, &session_id)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
     state
         .gateway
         .delete_session(&cfg, &agent_id, &session_id)
@@ -559,6 +577,12 @@ async fn fork_session(
     session_id: String,
 ) -> Result<NormalizedSession, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(session) =
+        native_gateway::fork_session_native(&state, &cfg, &agent_id, &session_id, None, None)
+            .await?
+    {
+        return Ok(session);
+    }
     state
         .gateway
         .fork_session(&cfg, &agent_id, &session_id)
@@ -576,11 +600,90 @@ async fn fork_through_message(
     request_id: String,
 ) -> Result<NormalizedSession, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(session) = native_gateway::fork_session_native(
+        &state,
+        &cfg,
+        &agent_id,
+        &session_id,
+        Some(message_id),
+        Some(&request_id),
+    )
+    .await?
+    {
+        return Ok(session);
+    }
     state
         .gateway
         .fork_through_message(&cfg, &agent_id, &session_id, message_id, &revision, &request_id)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn set_session_workspace(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    cwd: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() {
+        return Err("Working folder cannot be empty.".to_string());
+    }
+    let res = native_gateway::mutate_session_action_native(
+        &state,
+        &cfg,
+        &agent_id,
+        &session_id,
+        "workspace",
+        serde_json::json!({ "cwd": trimmed }),
+        true,
+    )
+    .await?;
+    state
+        .gateway
+        .remember_session_cwd_for_native(&agent_id, &session_id, trimmed);
+    Ok(res)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn rewind_session(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    target_message_id: u64,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::mutate_session_action_native(
+        &state,
+        &cfg,
+        &agent_id,
+        &session_id,
+        "rewind",
+        serde_json::json!({ "target_message_id": target_message_id }),
+        true,
+    )
+    .await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn compress_session(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::mutate_session_action_native(
+        &state,
+        &cfg,
+        &agent_id,
+        &session_id,
+        "compress",
+        serde_json::json!({}),
+        true,
+    )
+    .await
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -592,6 +695,18 @@ async fn get_session_messages(
     offset: Option<u32>,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(messages) = native_gateway::get_session_messages_native(
+        &state,
+        &cfg,
+        &agent_id,
+        &session_id,
+        limit,
+        offset,
+    )
+    .await?
+    {
+        return Ok(messages);
+    }
     state
         .gateway
         .get_session_messages(&cfg, &agent_id, &session_id, limit, offset)
@@ -605,6 +720,9 @@ async fn list_skills(
     agent_id: String,
 ) -> Result<Vec<SkillInfo>, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(skills) = native_gateway::list_skills_native(&state, &cfg, &agent_id).await? {
+        return Ok(skills);
+    }
     state
         .gateway
         .list_skills(&cfg, &agent_id)
@@ -618,6 +736,11 @@ async fn get_model_options(
     agent_id: String,
 ) -> Result<ModelOptionsResponse, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(opts) =
+        native_gateway::get_model_options_native(&state, &cfg, &agent_id, false).await?
+    {
+        return Ok(opts);
+    }
     state
         .gateway
         .get_model_options(&cfg, &agent_id)
@@ -777,7 +900,7 @@ fn open_local_media(
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_all_jobs(state: State<'_, AppState>) -> Result<AllJobsResponse, String> {
     let cfg = state.snapshot_config()?;
-    Ok(state.gateway.list_all_jobs(&cfg).await)
+    Ok(native_gateway::list_all_jobs_hybrid(&state, &cfg).await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -787,6 +910,12 @@ async fn create_job(
     body: Value,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(val) =
+        native_gateway::job_action_native(&state, &cfg, &agent_id, Method::POST, "", Some(&body))
+            .await?
+    {
+        return Ok(val);
+    }
     state
         .gateway
         .job_action(&cfg, &agent_id, Method::POST, "", Some(&body))
@@ -802,6 +931,18 @@ async fn patch_job(
     body: Value,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(val) = native_gateway::job_action_native(
+        &state,
+        &cfg,
+        &agent_id,
+        Method::PATCH,
+        &format!("/{job_id}"),
+        Some(&body),
+    )
+    .await?
+    {
+        return Ok(val);
+    }
     state
         .gateway
         .job_action(&cfg, &agent_id, Method::PATCH, &format!("/{job_id}"), Some(&body))
@@ -816,6 +957,18 @@ async fn delete_job(
     job_id: String,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(val) = native_gateway::job_action_native(
+        &state,
+        &cfg,
+        &agent_id,
+        Method::DELETE,
+        &format!("/{job_id}"),
+        None,
+    )
+    .await?
+    {
+        return Ok(val);
+    }
     state
         .gateway
         .job_action(&cfg, &agent_id, Method::DELETE, &format!("/{job_id}"), None)
@@ -830,6 +983,18 @@ async fn pause_job(
     job_id: String,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(val) = native_gateway::job_action_native(
+        &state,
+        &cfg,
+        &agent_id,
+        Method::POST,
+        &format!("/{job_id}/pause"),
+        None,
+    )
+    .await?
+    {
+        return Ok(val);
+    }
     state
         .gateway
         .job_action(&cfg, &agent_id, Method::POST, &format!("/{job_id}/pause"), None)
@@ -844,6 +1009,18 @@ async fn resume_job(
     job_id: String,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(val) = native_gateway::job_action_native(
+        &state,
+        &cfg,
+        &agent_id,
+        Method::POST,
+        &format!("/{job_id}/resume"),
+        None,
+    )
+    .await?
+    {
+        return Ok(val);
+    }
     state
         .gateway
         .job_action(&cfg, &agent_id, Method::POST, &format!("/{job_id}/resume"), None)
@@ -858,6 +1035,18 @@ async fn run_job_now(
     job_id: String,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(val) = native_gateway::job_action_native(
+        &state,
+        &cfg,
+        &agent_id,
+        Method::POST,
+        &format!("/{job_id}/run"),
+        None,
+    )
+    .await?
+    {
+        return Ok(val);
+    }
     state
         .gateway
         .job_action(&cfg, &agent_id, Method::POST, &format!("/{job_id}/run"), None)
@@ -1093,7 +1282,7 @@ async fn list_pending_approvals(
     state: State<'_, AppState>,
 ) -> Result<Vec<GatewayPendingApproval>, String> {
     let cfg = state.snapshot_config()?;
-    Ok(state.gateway.list_pending_approvals(&cfg).await)
+    Ok(native_gateway::list_pending_approvals_hybrid(&state, &cfg).await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1103,6 +1292,11 @@ async fn respond_pending_approval(
     body: RespondPendingApprovalRequest,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(val) =
+        native_gateway::respond_pending_approval_native(&state, &cfg, &agent_id, &body).await?
+    {
+        return Ok(val);
+    }
     state
         .gateway
         .respond_pending_approval(&cfg, &agent_id, &body)
@@ -1121,7 +1315,17 @@ fn take_pending_deep_link(
 async fn get_deploy_status(state: State<'_, AppState>) -> Result<DeployStatus, String> {
     let cfg = state.snapshot_config()?;
     let active = state.active_stream_count();
-    Ok(state.deploy.get_status(&cfg, &state.gateway, active).await)
+    let local_health = match deploy::find_local_host(&cfg) {
+        Some(host) => match native_gateway::host_health_native(&state, &cfg, &host.id).await {
+            Some(h) => Some(h),
+            None => Some(state.gateway.host_health(&cfg, &host.id).await),
+        },
+        None => None,
+    };
+    Ok(state
+        .deploy
+        .get_status_with_health(&cfg, local_health, active)
+        .await)
 }
 
 #[cfg(feature = "desktop")]
@@ -1259,9 +1463,8 @@ pub fn run() {
             browser_extensions::init(app.handle());
             if let Some(cfg) = startup_cfg {
                 tauri::async_runtime::spawn(async move {
-                    // Yield briefly so WebView2 finishes painting the initial chat list before
-                    // spawning the local Hermes CLI processes.
-                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    // Start warming local host ticket channels immediately at launch so native-http
+                    // and WS are ready as soon as possible (cached session lists paint immediately).
                     startup_links.warm_local_hosts(&cfg);
                 });
             }
@@ -1294,6 +1497,9 @@ pub fn run() {
             delete_session,
             fork_session,
             fork_through_message,
+            set_session_workspace,
+            rewind_session,
+            compress_session,
             get_session_messages,
             list_skills,
             get_model_options,

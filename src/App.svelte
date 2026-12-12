@@ -48,7 +48,9 @@
     listPendingApprovals,
     listSkills,
     listenDeepLink,
+    listenHostLinkReady,
     listenRunEvents,
+    listenSessionsChanged,
     listenSessionTurns,
     loadLocalSessionState,
     patchSession,
@@ -189,6 +191,7 @@
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
   import {
     canSendDirectly,
+    isOlderApiChat,
     parseProjectOrderMode,
     resolveProjectPathForSession,
     runsOverSessionConnection,
@@ -515,6 +518,9 @@
 
   let unlistenRunEvents: UnlistenFn | null = null;
   let unlistenSessionTurns: UnlistenFn | null = null;
+  let unlistenSessionsChanged: UnlistenFn | null = null;
+  let unlistenHostLinkReady: UnlistenFn | null = null;
+  let gatewayPushRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let unlistenStreamReconnect: (() => void) | null = null;
   /**
    * Agents whose conversations run over their gateway's own session connection (a gateway on
@@ -1613,9 +1619,13 @@
   }
 
   // Follow the session in view over its gateway's session connection, so a turn the gateway
-  // starts in it by itself (a finished sub-agent, a background process) shows live.
+  // starts in it by itself (a finished sub-agent, a background process) shows live, and so
+  // mid-flight turns on local sessions rebuild when opened.
   const watchedSession = $derived(
-    selectedSession && !selectedSession.localOnly && runsOverSessionConnection(selectedSession, connectionAgents)
+    selectedSession &&
+      !selectedSession.localOnly &&
+      (runsOverSessionConnection(selectedSession, connectionAgents) ||
+        isOlderApiChat(selectedSession, connectionAgents))
       ? { agentId: selectedSession.agentId, id: selectedSession.id }
       : null,
   );
@@ -1663,18 +1673,38 @@
    */
   async function openSessionConnections() {
     const warmedHosts = new Set<string>();
+    let anyFailed = false;
     for (const agentId of connectionAgents) {
       const hostId = bootstrap?.config.agents.find((a) => a.id === agentId)?.hostId ?? agentId;
       if (warmedHosts.has(hostId) || warmedAgents.has(agentId)) continue;
       warmedHosts.add(hostId);
       warmedAgents.add(agentId);
       try {
-        if (!(await watchSession(agentId, null))) warmedAgents.delete(agentId);
+        if (!(await watchSession(agentId, null))) {
+          warmedAgents.delete(agentId);
+          anyFailed = true;
+        }
       } catch {
         warmedAgents.delete(agentId);
+        anyFailed = true;
       }
     }
     void refreshSessionLinks();
+    if (anyFailed || hostHealth.some((h) => h.status === 'connecting')) {
+      scheduleGatewayRefresh(50);
+    }
+  }
+
+  function scheduleGatewayRefresh(delayMs = 250) {
+    if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
+    gatewayPushRefreshTimer = setTimeout(() => {
+      gatewayPushRefreshTimer = null;
+      if (loadingSessions) {
+        scheduleGatewayRefresh(300);
+        return;
+      }
+      void refreshAll();
+    }, delayMs);
   }
 
   /**
@@ -2074,6 +2104,13 @@
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
       unlistenSessionTurns = await listenSessionTurns(handleSessionTurn);
+      unlistenSessionsChanged = await listenSessionsChanged(() => {
+        scheduleGatewayRefresh(250);
+      });
+      unlistenHostLinkReady = await listenHostLinkReady(() => {
+        void refreshSessionLinks();
+        scheduleGatewayRefresh(50);
+      });
       unlistenStreamReconnect = onEventStreamReconnected(handleEventStreamReconnected);
       unlistenSandboxes = await listenSandboxesChanged((list) => (agentSandboxes = list));
       agentSandboxes = await listSandboxes();
@@ -2127,8 +2164,8 @@
       }
       seenReady = true;
       await refreshSessionLinks();
-      await refreshAll();
       void openSessionConnections();
+      await refreshAll();
       void pollRemoteRunning();
       const initialLink = await takePendingDeepLink();
       if (initialLink) {
@@ -2147,6 +2184,9 @@
     flushLocalSessionState();
     unlistenRunEvents?.();
     unlistenSessionTurns?.();
+    unlistenSessionsChanged?.();
+    unlistenHostLinkReady?.();
+    if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
     unlistenStreamReconnect?.();
     unlistenSandboxes?.();
     remoteRunningStopped = true;
@@ -3354,6 +3394,7 @@
         {projectOrderMode}
         {smartFolders}
         hasExternalApproval={(s) => Boolean(externalApprovalsBySession[sessionKey(s)])}
+        isOlderApiChat={(s) => isOlderApiChat(s, connectionAgents)}
         onToggleSmartFolder={(id) => {
           const next = smartFolders.map((f) => f.id === id ? { ...f, open: !f.open } : f);
           // handleSettingsChange reports the failure and restores the previous state.
@@ -3474,6 +3515,7 @@
           onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
           onAnswerQuestion={(answer) => handleAnswerQuestion(selectedSession, answer)}
           directSend={canSendDirectly(selectedSession, connectionAgents)}
+          olderApiChat={isOlderApiChat(selectedSession, connectionAgents)}
           onDismissRun={() => {
             const next = { ...activeRuns };
             delete next[selKey];

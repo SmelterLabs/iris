@@ -458,6 +458,70 @@ export async function listenSessionTurns(
   });
 }
 
+export interface GatewayPushEvent {
+  hostId: string;
+  sessionId?: string;
+  reason?: string;
+  kind?: string;
+}
+
+/** Session list or title mutations pushed over a local host's shared gateway socket. */
+export async function listenSessionsChanged(
+  handler: (event: GatewayPushEvent) => void,
+): Promise<UnlistenFn> {
+  if (!hasBackendRuntime()) return () => {};
+  return listenEvent<GatewayPushEvent>('iris://sessions-changed', (event) => {
+    handler(event.payload);
+  });
+}
+
+/** Scheduled-job mutations pushed over a local host's shared gateway socket. */
+export async function listenCronChanged(
+  handler: (event: GatewayPushEvent) => void,
+): Promise<UnlistenFn> {
+  if (!hasBackendRuntime()) return () => {};
+  return listenEvent<GatewayPushEvent>('iris://cron-changed', (event) => {
+    handler(event.payload);
+  });
+}
+
+/** Fired when a local host's shared native gateway socket finishes connecting. */
+export async function listenHostLinkReady(
+  handler: (event: GatewayPushEvent) => void,
+): Promise<UnlistenFn> {
+  if (!hasBackendRuntime()) return () => {};
+  return listenEvent<GatewayPushEvent>('iris://host-link-ready', (event) => {
+    handler(event.payload);
+  });
+}
+
+/** Change the working directory of an existing native gateway session. */
+export async function setSessionWorkspace(
+  agentId: string,
+  sessionId: string,
+  cwd: string,
+): Promise<void> {
+  await invokeCommand<void>('set_session_workspace', { agentId, sessionId, cwd });
+}
+
+/** Rewind a native gateway session to an earlier message boundary. */
+export async function rewindSession(
+  agentId: string,
+  sessionId: string,
+  toMessageId?: number | null,
+): Promise<void> {
+  await invokeCommand<void>('rewind_session', {
+    agentId,
+    sessionId,
+    toMessageId: toMessageId ?? null,
+  });
+}
+
+/** Ask the native gateway to compress/compact a session's context window. */
+export async function compressSession(agentId: string, sessionId: string): Promise<void> {
+  await invokeCommand<void>('compress_session', { agentId, sessionId });
+}
+
 export async function listenRunEvents(
   handler: (payload: RunStreamPayload) => void,
 ): Promise<UnlistenFn> {

@@ -373,6 +373,19 @@ pub fn platform_issues(platforms: Option<&Value>) -> Vec<String> {
     issues
 }
 
+fn deserialize_bool_or_int<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(Value::Bool(b)) => b,
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true"),
+        _ => false,
+    })
+}
+
 #[derive(Debug, Deserialize)]
 struct RawSession {
     id: String,
@@ -385,9 +398,9 @@ struct RawSession {
     preview: Option<String>,
     #[serde(default)]
     message_count: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_bool_or_int")]
     pinned: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_bool_or_int")]
     archived: bool,
     cwd: Option<String>,
     git_branch: Option<String>,
@@ -585,6 +598,131 @@ impl GatewayClient {
         session_id: &str,
     ) -> Option<SessionModelChoice> {
         self.session_models.get(agent_id, session_id)
+    }
+
+    pub(crate) fn http_client(&self) -> &Client {
+        &self.http
+    }
+
+    /// Normalize one raw session JSON object (from `native-http GET /api/sessions/{id}` or
+    /// WS `session.list`) using the exact same project/cwd/model rules as `:8642`.
+    pub(crate) fn normalize_native_session(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        raw_value: Value,
+    ) -> Result<NormalizedSession, GatewayError> {
+        let (agent, host, _) = self.resolve_agent(cfg, agent_id)?;
+        let mut raw: RawSession = serde_json::from_value(raw_value)?;
+        let local_meta = read_local_session_metadata(host, agent);
+        if let Some(meta) = local_meta.get(&raw.id) {
+            apply_local_meta(&mut raw, meta);
+        }
+        let from_fallback = self.apply_cached_cwd(&agent.id, &mut raw);
+        Ok(self.finish_session(raw, agent, cfg, from_fallback))
+    }
+
+    /// Normalize a batch of raw session JSON objects for one agent (from `native-http GET /api/sessions`).
+    pub(crate) fn normalize_native_sessions(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        raw_values: Vec<Value>,
+        prune_orphans: bool,
+    ) -> Result<Vec<NormalizedSession>, GatewayError> {
+        let (agent, host, _) = self.resolve_agent(cfg, agent_id)?;
+        let raw_list: Vec<RawSession> = raw_values
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<RawSession>(v).ok())
+            .collect();
+        if prune_orphans {
+            let live_ids: HashSet<&str> = raw_list.iter().map(|s| s.id.as_str()).collect();
+            self.prune_orphan_session_cwds(&agent.id, &live_ids);
+        }
+        let local_meta = read_local_session_metadata(host, agent);
+        Ok(raw_list
+            .into_iter()
+            .map(|mut s| {
+                if let Some(meta) = local_meta.get(&s.id) {
+                    apply_local_meta(&mut s, meta);
+                }
+                let from_fallback = self.apply_cached_cwd(&agent.id, &mut s);
+                self.finish_session(s, agent, cfg, from_fallback)
+            })
+            .collect())
+    }
+
+    pub(crate) fn parse_model_options_value(raw_value: Value) -> Result<ModelOptionsResponse, GatewayError> {
+        let raw: RawModelOptions = serde_json::from_value(raw_value)?;
+        Ok(ModelOptionsResponse {
+            model: raw.model,
+            provider: raw.provider,
+            providers: raw
+                .providers
+                .into_iter()
+                .map(|p| ModelProviderOption {
+                    slug: p.slug,
+                    name: p.name,
+                    is_current: p.is_current,
+                    is_user_defined: p.is_user_defined,
+                    authenticated: p.authenticated,
+                    models: p.models,
+                    featured_models: p.featured_models,
+                    capabilities: p.capabilities,
+                    auth_type: p.auth_type,
+                    key_env: p.key_env,
+                    warning: p.warning,
+                    total_models: p.total_models,
+                })
+                .collect(),
+        })
+    }
+
+    pub(crate) fn normalize_jobs_value(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        raw_value: Value,
+    ) -> Result<Vec<JobRecord>, GatewayError> {
+        let (agent, _, _) = self.resolve_agent(cfg, agent_id)?;
+        let raw_jobs: Vec<RawJob> = if raw_value.is_array() {
+            serde_json::from_value(raw_value)?
+        } else {
+            serde_json::from_value::<RawJobsResponse>(raw_value)?.jobs
+        };
+        Ok(raw_jobs
+            .into_iter()
+            .map(|j| JobRecord {
+                id: j.id,
+                host_id: agent.host_id.clone(),
+                agent_id: agent.id.clone(),
+                agent_name: agent.name.clone(),
+                name: j.name,
+                prompt: j.prompt,
+                schedule_display: j.schedule_display,
+                schedule: j.schedule,
+                enabled: j.enabled,
+                state: j.state,
+                model: j.model,
+                provider: j.provider,
+                next_run_at: j.next_run_at,
+                last_run_at: j.last_run_at,
+                paused_reason: j.paused_reason,
+            })
+            .collect())
+    }
+
+    pub(crate) fn forget_session_stores(&self, agent_id: &str, session_id: &str) {
+        self.forget_session_cwd(agent_id, session_id);
+        self.session_models.forget(agent_id, session_id);
+    }
+
+    pub(crate) fn copy_session_model_choice(&self, agent_id: &str, from_id: &str, to_id: &str) {
+        self.session_models.inherit(agent_id, from_id, to_id);
+    }
+
+    pub(crate) fn remember_session_cwd_for_native(&self, agent_id: &str, session_id: &str, cwd: &str) {
+        self.remember_session_cwd(agent_id, session_id, cwd);
     }
 
     fn persist_session_cwds_locked(
@@ -1601,6 +1739,48 @@ impl GatewayClient {
             .header(CONTENT_TYPE, "application/json")
             .json(body);
         Self::send_json(req).await
+    }
+
+    pub(crate) async fn list_agent_pending_approvals(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+    ) -> Vec<GatewayPendingApproval> {
+        let Ok((agent, host, base_url)) = self.resolve_agent(cfg, agent_id) else {
+            return Vec::new();
+        };
+        let host_id = agent.host_id.clone();
+        let url = format!("{base_url}/api/iris/approvals");
+        let Ok(req) = self.authed_request(&self.http, Method::GET, &url, host) else {
+            return Vec::new();
+        };
+        let Ok(env) = Self::send_json::<RawApprovalsEnvelope>(
+            req.timeout(Duration::from_secs(4)),
+        )
+        .await
+        else {
+            return Vec::new();
+        };
+        env.approvals
+            .into_iter()
+            .map(|item| GatewayPendingApproval {
+                agent_id: agent_id.to_string(),
+                host_id: host_id.clone(),
+                session_id: item.session_id,
+                run_id: item.run_id,
+                request_id: item.request_id,
+                execution_generation: item.execution_generation,
+                tool: item.tool,
+                command: item.command,
+                description: item.description,
+                reason: item.reason,
+                choices: if item.choices.is_empty() {
+                    vec!["once".to_string(), "session".to_string(), "deny".to_string()]
+                } else {
+                    item.choices
+                },
+            })
+            .collect()
     }
 
     pub async fn list_pending_approvals(&self, cfg: &IrisConfig) -> Vec<GatewayPendingApproval> {

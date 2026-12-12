@@ -345,6 +345,32 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "set_session_workspace" => map_cmd(
+            super::set_session_workspace(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "cwd")?,
+            )
+            .await,
+        ),
+        "rewind_session" => map_cmd(
+            super::rewind_session(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "targetMessageId")?,
+            )
+            .await,
+        ),
+        "compress_session" => map_cmd(
+            super::compress_session(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
         "get_session_messages" => map_cmd(
             super::get_session_messages(
                 state,
