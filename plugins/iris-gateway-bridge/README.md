@@ -303,11 +303,11 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 
 | Method | Purpose |
 |---|---|
-| `plugin.iris_gateway_bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs. |
-| `plugin.iris_gateway_bridge.approval_respond` | Respond to a pending approval (`session_id`, `request_id`, `execution_generation`, `choice`). |
-| `plugin.iris_gateway_bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
-| `plugin.iris_gateway_bridge.account_pool_list` / `_priority` / `_reset` / `_label` / `_order` | List or edit pooled provider accounts. |
-| `plugin.iris_gateway_bridge.title_capabilities` / `title_generate` | Query custom title generation capabilities or generate a session title. |
+| `plugin.iris-gateway-bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs. |
+| `plugin.iris-gateway-bridge.approval_respond` | Respond to a pending approval (`session_id`, `request_id`, `execution_generation`, `choice`). |
+| `plugin.iris-gateway-bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
+| `plugin.iris-gateway-bridge.account_pool_list` / `_priority` / `_reset` / `_label` / `_order` | List or edit pooled provider accounts. |
+| `plugin.iris-gateway-bridge.title_capabilities` / `title_generate` | Query custom title generation capabilities or generate a session title. |
 
 When a local gateway has not yet synced `0.9.0`, Iris falls back to native WS `approval.pending`, WS `llm.oneshot` for title generation, and `native-http GET /api/credentials/pool` for read-only account pool display.
 

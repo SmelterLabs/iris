@@ -147,6 +147,11 @@ fn urlencoding_simple(input: &str) -> String {
     out
 }
 
+// Hermes namespaces RPCs by plugin id, not the Python import name.
+fn bridge_method(name: &str) -> String {
+    format!("plugin.iris-gateway-bridge.{name}")
+}
+
 fn is_method_not_found(err: &LinkError) -> bool {
     match err {
         LinkError::Refused { reason, data } => {
@@ -1525,11 +1530,11 @@ pub async fn list_pending_approvals_hybrid(
                 {
                     return Vec::new();
                 }
-                // Try `plugin.iris_gateway_bridge.approvals` first (covers cron/messaging too).
+                // Try `plugin.iris-gateway-bridge.approvals` first (covers cron/messaging too).
                 return match host_link
                     .rpc_call(
                         profile.as_deref(),
-                        "plugin.iris_gateway_bridge.approvals",
+                        &bridge_method("approvals"),
                         json!({}),
                         Duration::from_secs(4),
                     )
@@ -1716,7 +1721,7 @@ pub async fn respond_pending_approval_native(
     match host_link
         .rpc_call(
             profile.as_deref(),
-            "plugin.iris_gateway_bridge.approval_respond",
+            &bridge_method("approval_respond"),
             params,
             Duration::from_secs(45),
         )
@@ -1761,7 +1766,7 @@ pub async fn get_title_capabilities_native(
     match host_link
         .rpc_call(
             profile.as_deref(),
-            "plugin.iris_gateway_bridge.title_capabilities",
+            &bridge_method("title_capabilities"),
             json!({}),
             Duration::from_secs(8),
         )
@@ -1795,7 +1800,7 @@ pub async fn generate_session_title_native(
     match host_link
         .rpc_call(
             profile.as_deref(),
-            "plugin.iris_gateway_bridge.title_generate",
+            &bridge_method("title_generate"),
             body,
             Duration::from_secs(25),
         )
@@ -1867,7 +1872,7 @@ pub async fn get_fallback_chain_native(
     match host_link
         .rpc_call(
             profile.as_deref(),
-            "plugin.iris_gateway_bridge.model_fallback_get",
+            &bridge_method("model_fallback_get"),
             json!({}),
             RPC_TIMEOUT,
         )
@@ -1891,7 +1896,7 @@ pub async fn set_fallback_chain_native(
     match host_link
         .rpc_call(
             profile.as_deref(),
-            "plugin.iris_gateway_bridge.model_fallback_set",
+            &bridge_method("model_fallback_set"),
             json!({ "chain": chain }),
             RPC_TIMEOUT,
         )
@@ -1943,7 +1948,7 @@ pub async fn get_account_pool_native(
     match host_link
         .rpc_call(
             profile.as_deref(),
-            "plugin.iris_gateway_bridge.account_pool_list",
+            &bridge_method("account_pool_list"),
             json!({}),
             RPC_TIMEOUT,
         )
@@ -2047,7 +2052,7 @@ pub async fn mutate_account_pool_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, &resolved_id) else {
         return Ok(None);
     };
-    let method = format!("plugin.iris_gateway_bridge.{rpc_name}");
+    let method = bridge_method(rpc_name);
     match host_link
         .rpc_call(profile.as_deref(), &method, params, RPC_TIMEOUT)
         .await
@@ -2165,11 +2170,12 @@ pub async fn list_session_subagents_native(
         }));
     };
     let params = json!({ "session_id": session_id });
+    let history_method = bridge_method("subagents_list");
     let (live_res, hist_res) = tokio::join!(
         host_link.rpc_call(profile.as_deref(), "subagent.list", params.clone(), RPC_TIMEOUT),
         host_link.rpc_call(
             profile.as_deref(),
-            "plugin.iris_gateway_bridge.subagents_list",
+            &history_method,
             params,
             RPC_TIMEOUT,
         )
@@ -2470,6 +2476,19 @@ pub async fn set_delegation_backend_native(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_switch_uses_the_bridge_manifest_id() {
+        let manifest = include_str!("../../plugins/iris-gateway-bridge/plugin.yaml");
+        let id = manifest
+            .lines()
+            .find_map(|line| line.strip_prefix("name: "))
+            .unwrap();
+        assert_eq!(
+            bridge_method("account_pool_priority"),
+            format!("plugin.{}.account_pool_priority", id.trim())
+        );
+    }
 
     #[test]
     fn session_cache_store_persists_and_reloads_metadata_without_secrets() {
