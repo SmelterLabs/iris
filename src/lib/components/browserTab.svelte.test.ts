@@ -25,6 +25,21 @@ const backend = vi.hoisted(() => ({
   onState: null as ((snapshot: unknown) => void) | null,
   onNotice: null as ((notice: unknown) => void) | null,
   unlistened: 0,
+  menuCalls: 0,
+  /** While set, reading the extensions menu waits for it. */
+  menuHold: null as Promise<void> | null,
+}));
+
+vi.mock('../browserExtensionsIpc', () => ({
+  browserExtensionsMenu: async () => {
+    backend.menuCalls += 1;
+    if (backend.menuHold) await backend.menuHold;
+    return {
+      entries: [{ id: 'aaaaaaaaaaaaaaaa', name: 'Demo Notes', hasPopup: true, hasOptions: false, loaded: true }],
+      loadPending: false,
+    };
+  },
+  openBrowserExtensionPage: async () => {},
 }));
 
 vi.mock('../browserPaneIpc', () => ({
@@ -119,6 +134,8 @@ beforeEach(() => {
     onState: null,
     onNotice: null,
     unlistened: 0,
+    menuCalls: 0,
+    menuHold: null,
   });
   rects.clear();
   frames = new Map();
@@ -291,6 +308,23 @@ describe('the page', () => {
     expect(action('external')?.disabled).toBe(false);
   });
 
+  it('does not offer the system browser for a page of an extension, which only this engine can open', async () => {
+    await renderWithPage();
+    for (const url of [
+      'chrome-extension://abcdefghijklmnop/popup.html',
+      'chrome-extension://abcdefghijklmnop/options.html',
+    ]) {
+      await report({ url });
+      expect(view()).toBe('page');
+      expect(action('external')?.disabled).toBe(true);
+      // The page itself can still be reloaded.
+      expect(action('reload')?.disabled).toBe(false);
+    }
+    // Back on a web page the control is there again.
+    await report({ url: PAGE });
+    expect(action('external')?.disabled).toBe(false);
+  });
+
   it('is destroyed, and its events dropped, when the rail closes', async () => {
     await renderWithPage();
     void unmount(mounted!);
@@ -313,6 +347,93 @@ describe('the page', () => {
     await settle();
     expect(backend.opens.length).toBe(2);
     expect(view()).toBe('start');
+  });
+
+  it('keeps its controls through an ordinary restart, which closes the page for a moment', async () => {
+    await renderWithPage();
+    backend.onState?.({ ...snapshot(), open: false, url: '', title: '' });
+    await settle();
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(address().disabled).toBe(false);
+    expect(backend.opens.length).toBe(1);
+    await report();
+    expect(view()).toBe('page');
+  });
+
+  it('says why and offers another try when the page was closed for good', async () => {
+    await renderWithPage();
+    expect(address().disabled).toBe(false);
+    // A restart after a change of extensions failed: the engine is closed and stays closed.
+    backend.onState?.({
+      open: false,
+      url: '',
+      title: '',
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      failure: 'The page was closed: an extension that is switched off could not be removed.',
+    });
+    await settle();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'an extension that is switched off could not be removed',
+    );
+    // Nothing looks usable, and nothing is started behind the message.
+    expect(view()).toBe('start');
+    expect(address().disabled).toBe(true);
+    expect(action('reload')?.disabled).toBe(true);
+    expect(action('extensions')?.disabled).toBe(true);
+    expect(backend.opens.length).toBe(1);
+    const retry = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Try again',
+    );
+    retry!.click();
+    await settle();
+    expect(backend.opens.length).toBe(2);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(address().disabled).toBe(false);
+  });
+});
+
+describe('the extensions menu when Settings takes over', () => {
+  const menu = () => document.querySelector('[data-browser-extensions-menu]');
+
+  it('does not open over Settings that was opened from the keyboard while its list was read', async () => {
+    const shell = document.createElement('div');
+    document.body.appendChild(shell);
+    await renderWithPage({}, shell);
+    let release = () => {};
+    backend.menuHold = new Promise<void>((resolve) => (release = resolve));
+    action('extensions')!.click();
+    await settle();
+    expect(backend.menuCalls).toBe(1);
+    expect(menu()).toBeNull();
+
+    // Ctrl+, opens Settings: no press, no loss of focus, the workspace just goes inert.
+    shell.setAttribute('inert', '');
+    await settle();
+    backend.menuHold = null;
+    release();
+    await settle();
+    expect(menu()).toBeNull();
+
+    // Settings is closed again: the button works as before.
+    shell.removeAttribute('inert');
+    await settle();
+    action('extensions')!.click();
+    await settle();
+    expect(menu()).not.toBeNull();
+  });
+
+  it('closes an open menu when Settings is opened from the keyboard', async () => {
+    const shell = document.createElement('div');
+    document.body.appendChild(shell);
+    await renderWithPage({}, shell);
+    action('extensions')!.click();
+    await settle();
+    expect(menu()).not.toBeNull();
+    shell.setAttribute('inert', '');
+    await settle();
+    expect(menu()).toBeNull();
   });
 });
 
