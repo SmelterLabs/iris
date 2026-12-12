@@ -139,7 +139,6 @@
           onSelectFolder={noop}
           activeRun={null}
           historyVersion={0}
-          lastUsage={null}
           {draft}
           attachments={[]}
           skills={GLASS_SKILLS}

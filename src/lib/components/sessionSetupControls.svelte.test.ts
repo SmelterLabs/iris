@@ -106,7 +106,6 @@ function renderChat(overrides: Record<string, unknown> = {}) {
     hostName: 'Host Local',
     activeRun: null,
     historyVersion: 0,
-    lastUsage: null,
     draft: '',
     attachments: [],
     skills: [],

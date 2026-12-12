@@ -103,7 +103,6 @@
     ProjectConfig,
     PersistedMessage,
     RunApprovalRequest,
-    RunUsage,
     SessionSummary,
     SkillInfo,
   } from '../types';
@@ -134,7 +133,6 @@
     activeRun: ActiveRunState | null;
     externalApproval?: RunApprovalRequest | null;
     historyVersion: number;
-    lastUsage: RunUsage | null;
     /** Turns of this session that ran on another model than they started on. */
     modelNotices?: readonly ModelNotice[];
     /** A run's live turn was replaced by its stored turn; the notice moves with it. */
@@ -209,7 +207,6 @@
     activeRun,
     externalApproval = null,
     historyVersion,
-    lastUsage,
     modelNotices = [],
     onNoticeAnchored,
     activityDetail = 'compact',
@@ -1115,15 +1112,6 @@
     }
   }
 
-  const displayUsage = $derived(activeRun?.usage ?? lastUsage);
-
-  function formatTokens(n?: number): string {
-    if (!n || n <= 0) return '0';
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-    return String(n);
-  }
-
   /**
    * Ctrl+V in the message: copied files and pictures become attachments, and so does long text.
    * Short text is pasted into the message as usual.
@@ -1478,18 +1466,6 @@
     </div>
 
     <div class="flex items-center gap-2 text-scaled-[11px] iris-dim">
-      {#if displayUsage && (displayUsage.total_tokens || displayUsage.input_tokens)}
-        <div
-          class="iris-pill px-2.5 py-0.5 font-mono text-scaled-[10px] iris-muted"
-          title="Last turn tokens (input / output / cache read)"
-        >
-          {formatTokens(displayUsage.input_tokens)} in · {formatTokens(displayUsage.output_tokens)} out
-          {#if displayUsage.cache_read_tokens}
-            · {formatTokens(displayUsage.cache_read_tokens)} cache
-          {/if}
-        </div>
-      {/if}
-
       {#if !session.localOnly}
         <button
           type="button"
