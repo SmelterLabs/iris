@@ -233,6 +233,14 @@ export async function forkSession(agentId: string, sessionId: string): Promise<S
   return invokeCommand<SessionSummary>('fork_session', { agentId, sessionId });
 }
 
+export function forkThroughMessage(
+  agentId: string, sessionId: string, messageId: number, revision: string, requestId: string,
+): Promise<SessionSummary> {
+  return invokeCommand<SessionSummary>('fork_through_message', {
+    agentId, sessionId, messageId, revision, requestId,
+  });
+}
+
 export async function getSessionMessages(
   agentId: string,
   sessionId: string,

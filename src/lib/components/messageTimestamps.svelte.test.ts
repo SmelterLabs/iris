@@ -156,6 +156,61 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('fork from a saved bubble', () => {
+  const revision = 'b'.repeat(64);
+  const buttons = () => [...target.querySelectorAll<HTMLButtonElement>('button[title="Fork from here"]')];
+
+  it('uses one saved id per bubble, including multipart replies and messages without times', async () => {
+    const onForkMessage = vi.fn();
+    const onForkSession = vi.fn();
+    ipc.getSessionMessages.mockResolvedValue({ session_id: SESSION.id, forkRevision: revision, data: [
+      ...MESSAGES, { id: 490, role: 'assistant', content: [{ text: 'First' }, { text: 'Second' }] },
+      { id: 491, role: 'assistant', content: '', tool_calls: [{ id: 'call-2' }] },
+      { id: 492, role: 'user', display_kind: 'hidden', content: 'unshown' },
+    ] });
+    const props = render({ onForkMessage, onForkSession });
+    await settle();
+    expect(buttons()).toHaveLength(8);
+    expect(stamps()).toHaveLength(5);
+    props.showTimestamps = false;
+    flushSync();
+    expect(stamps()).toHaveLength(0);
+    expect(buttons()).toHaveLength(8);
+    for (const button of buttons()) {
+      expect(button.getAttribute('aria-label')).toBe('Fork from here');
+      expect(button.tabIndex).toBe(0);
+      button.click();
+      await settle();
+    }
+    expect(onForkMessage.mock.calls.map((call) => call[1])).toEqual([1, 2, 4, 5, 6, 7, 8, 490]);
+    expect(onForkSession).not.toHaveBeenCalled();
+  });
+
+  it('uses the same request id after failure and blocks missing or foreign boundaries and busy sessions', async () => {
+    const onForkMessage = vi.fn().mockRejectedValue(new Error('Lost response'));
+    ipc.getSessionMessages.mockResolvedValue({ session_id: SESSION.id, forkRevision: revision, data: [
+      MESSAGES[0], { role: 'user', content: 'Unsaved' },
+      { role: 'assistant', id: 10, session_id: 'different', content: 'Foreign' },
+    ] });
+    const props = render({ onForkMessage });
+    await settle();
+    buttons()[0].click();
+    await settle();
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain('Lost response');
+    buttons()[0].click();
+    await settle();
+    expect(onForkMessage.mock.calls[1]).toEqual(onForkMessage.mock.calls[0]);
+    buttons()[1].click();
+    buttons()[2].click();
+    props.session = { ...SESSION, status: 'running' };
+    flushSync();
+    buttons()[0].click();
+    await settle();
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain('finish');
+    expect(onForkMessage).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('timestamps of stored messages', () => {
   it('puts one on every bubble that has a time, on the side of the bubble', async () => {
     render();

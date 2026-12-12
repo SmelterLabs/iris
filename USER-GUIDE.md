@@ -703,6 +703,14 @@ When an agent includes media in a reply — using Hermes `MEDIA:<path>` tags, Ma
 - **Other files** (e.g. `.pdf`, `.docx`, `.xlsx`, `.csv`) appear as compact file pills showing the filename and size; clicking a file on a local host opens it with your default application.
 - **Local and remote hosts:** For agents on this computer, Iris reads validated media files directly from disk. For agents on another computer, Iris fetches media through the optional `iris-gateway-bridge` plugin (`GET /api/iris/media`); if a remote host does not have the plugin installed, or a file has moved or been removed, Iris shows a clear unavailable badge instead of a broken image.
 
+### Fork from here
+
+Choose the branch icon beside a saved message or reply to open a separate chat that ends with that bubble. You can also press `Tab` to reach **Fork from here** and press `Enter` or `Space`. Hiding timestamps leaves the icon available.
+
+The original conversation and its draft stay in place. The new chat keeps the agent, project and model choice. It includes earlier history beyond the visible page and completed tool exchanges. If a reply introduced a tool request, the copy stops at the reply text before that request. Iris waits for you to send the next message and never runs the copied tools.
+
+This requires a compatible **Iris gateway bridge**. Wait for any active turn to finish. If the transcript changed, use **Reload transcript** in the open session’s menu and choose the message again. Iris explains when it cannot copy a precise history, including chats split across multiple stored sessions. To fork the entire chat, use `/fork` or **Fork session** in the sidebar menu.
+
 ### Controls
 
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.

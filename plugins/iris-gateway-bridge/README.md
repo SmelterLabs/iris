@@ -10,6 +10,17 @@ Hermes's SQLite `sessions` table already stores each session's working directory
 
 Installing this plugin surfaces those fields on read and persists an optional `cwd` on `POST /api/sessions`, without maintaining a Hermes core fork.
 
+## Message forks
+
+The **Fork from here** button uses an optional extension for Hermes gateways with the SQLite conversation store, transaction writer, message cloning and turn guards. Both routes use the selected profile’s bearer and store, including on `/p/<profile>`. There is no fallback to a default database.
+
+1. Send `X-Iris-Fork-Revision: 1` with `GET /api/sessions/{id}/messages`. The bridge captures the active row count, maximum id and transcript revision before the page read. The response header of the same name holds a digest bound to the profile and session. Missing support leaves normal message reads intact. A value of `lineage` indicates that the transcript spans multiple sessions and the operation is unavailable.
+2. Send `POST /api/iris/sessions/{id}/fork-through` with JSON fields `message_id` (positive saved integer id), `revision` (the 64-character digest) and `request_id` (32 random lowercase hexadecimal characters). Reuse the request id for an ambiguous retry. Success returns HTTP 201 with `session`, `through_message_id` and `revision`.
+
+The bridge checks the routed session, active runs, leases and revision before copying active rows in persisted id order within one write transaction. The copy includes all earlier pages, keeps completed tool pairs and stops before any tool requests attached to the selected reply. It has a new API session id and a branch marker. The original stays open and unchanged. No prompts are submitted and no tools execute. Malformed requests, stale or ineligible rows, incomplete exchanges and unsupported stores fail without calling the whole-chat fork route.
+
+`tests/test_message_forks.py` runs against synthetic SQLite data. When Hermes persistence is importable, it also creates a temporary Hermes store, forks past a page boundary and appends to the child.
+
 ## Provider Sign-in Routes
 
 The plugin also adds routes under `/api/iris/providers` (and `/p/<profile>/api/iris/providers`) that let Iris show provider sign-in status and sign in from its Settings screen:

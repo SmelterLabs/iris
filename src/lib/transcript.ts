@@ -154,6 +154,7 @@ export type TurnOutcome = 'running' | 'completed' | 'stopped' | 'failed';
 export interface UserBlock {
   kind: 'user';
   id: string;
+  boundary?: SavedBoundary;
   /** What the user typed, without the attachment sections Iris and the gateway add. */
   text: string;
   /** Pictures that arrived inside the message content. */
@@ -192,6 +193,7 @@ function storedUserBlock(id: string, raw: string, images: string[], atMs: number
 export interface ReplyBlock {
   kind: 'reply';
   id: string;
+  boundary?: SavedBoundary;
   text: string;
   images: string[];
   /** Label for a stored message whose role is neither user, assistant nor tool. */
@@ -620,6 +622,20 @@ function finishTurn(open: OpenTurn, endAt: number | null): Turn | null {
   return blocks.length > 0 ? turn : null;
 }
 
+/** Present only on stored bubbles. A render key can contain an index and is never a cutoff. */
+export interface SavedBoundary {
+  messageId: number | null;
+  sessionId?: string;
+}
+
+function savedBoundary(msg: PersistedMessage): SavedBoundary {
+  const id = typeof msg.id === 'string' && /^[1-9]\d*$/.test(msg.id) ? Number(msg.id) : msg.id;
+  return {
+    messageId: typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null,
+    sessionId: msg.session_id,
+  };
+}
+
 function messageKey(msg: PersistedMessage, index: number): string {
   return msg.id !== undefined && msg.id !== null ? `m${msg.id}` : `i${index}`;
 }
@@ -669,6 +685,7 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
         open.turn.blocks.push({
           kind: 'user',
           id: key,
+          boundary: savedBoundary(msg),
           text: unwrapSteer(text),
           images: parts.images,
           files: [],
@@ -699,7 +716,10 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
         });
         return;
       }
-      open.turn.blocks.push(storedUserBlock(key, text, parts.images, toTimeMs(at)));
+      open.turn.blocks.push({
+        ...storedUserBlock(key, text, parts.images, toTimeMs(at)),
+        boundary: savedBoundary(msg),
+      });
       return;
     }
 
@@ -762,6 +782,7 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
       current.turn.blocks.push({
         kind: 'reply',
         id: key,
+        boundary: role === 'assistant' ? savedBoundary(msg) : undefined,
         text,
         images: parts.images,
         roleLabel: role === 'assistant' ? null : role,
