@@ -88,6 +88,7 @@ Iris/
 │       ├── provider_auth.rs        # Provider sign-in status and actions (bridge plugin client)
 │       ├── sandboxes.rs            # Browser sandboxes: address rules, list edits, connection test, sandbox windows
 │       ├── browser.rs              # Browser tab: the page's child webview, its data folder, and the API other modules use (desktop app only)
+│       ├── browser_import.rs       # Import sign-ins: asks a Chromium browser or reads Firefox's cookie file, site list, write to the pane (desktop app only)
 │       ├── switcher.rs             # Optional local account-switcher bridge
 │       ├── switcher_settings.rs    # Account-switcher configuration: validation and save
 │       ├── workspace_files.rs      # Artifacts tab file previews; Files tab folder listing and git status; Changes tab git status, diffs and project notes
@@ -793,7 +794,7 @@ Hermes already has an ordered, unbounded fallback chain per profile (`fallback_p
 - **Persistence.** Individual controls call `onUiChange` immediately. Forms such as the Smart Folder editor call it on Save. `currentUi()` in `App.svelte` assembles the complete `ui` object for `save_ui_preferences`. Favorites and new-session defaults have their own handlers (`handleFavoriteModelsChange`, `handleNewSessionDefaultsChange`), which roll back and reject on failure so the section can show the error. Settings and sidebar controls share the same configuration fields.
 - **No secrets:** the view only receives `ui` values, the app version, build stamps and the config file path. `get_app_bootstrap` returns `buildSha` and `buildDate` from `BuildStamps::compiled()`. **Open containing folder** calls `open_config_folder`, which takes no argument from the webview: Rust opens the parent folder of its own config path in the system file manager.
 - **Appearance** holds chat width, the two text sizes (§8e), activity detail and message timestamps (`showMessageTimestamps`, §8c), session list density, menu transparency (`menuTransparency`, §8g) and the status bar switch (`statusBarVisible`, §8b).
-- **Sections today:** Appearance, Sidebar, Hosts & gateways and Agents & projects (§4), Agents (§6c), Sandboxes (§8i), Browser (§8m), New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
+- **Sections today:** Appearance, Sidebar, Hosts & gateways and Agents & projects (§4), Agents (§6c), Sandboxes (§8i), Browser (§8m, with Import sign-ins, §8n), New session defaults (§6), Models & providers and Accounts (§8a), Keyboard shortcuts (§7) and About. The Sidebar section and the sidebar's own view menu change the same config fields.
 
 ### Chat width (`src/lib/chatWidth.ts`, `ChatArea.svelte`, `app.css`)
 
@@ -1204,6 +1205,7 @@ Start a test window as described in §9 and, for an agent on this computer and o
 | Account switcher dialog | `components/AccountSwitcherPill.svelte` | modal dialog |
 | Scheduled job dialog | `components/CronsWorkspace.svelte` | modal dialog |
 | Attach from a web address dialog | `components/AttachUrlDialog.svelte` | modal dialog |
+| Import sign-ins dialog (Settings → Browser) | `components/BrowserImportDialog.svelte` | modal dialog |
 | Attachment preview dialog | `components/AttachmentPreviewDialog.svelte` | modal dialog |
 | Project file picker | `components/ProjectFilePicker.svelte` | modal dialog |
 | Screenshot picker | `components/ScreenshotPicker.svelte` | modal dialog |
@@ -1583,12 +1585,13 @@ These are the functions the planned extensions and sign-in import modules call; 
 | `restart(app, options).await` | Closes the webview, waits for its engine to exit, and creates it again with `options` on the page it was showing. With no page open it only stores the options. With `extensions_enabled`, each folder in `extension_dirs` (an unpacked extension) is added to the profile, extensions the profile remembers that are not in the list are removed, and the first page loads after that. An `Err` after the page was recreated names the folders that did not load. |
 | `navigate(app, url) -> bool` | Sends the page to `url` (any address the engine can show; the caller is trusted). `false` when the tab is not mounted: the address is then where the page starts next time. |
 | `set_cookies(app, cookies).await -> usize` | Writes cookies into the page's cookie store through the engine's cookie API. |
+| `set_cookies_each(app, cookies).await -> Result<Vec<CookieWrite>, String>` | Writes cookies one by one and does not stop at one the engine refuses. Afterwards it reads the store back and answers, per cookie, `Stored`, `NotStored`, `NeedsOpenTab` or `Expired`. The engine answers a write before the cookie is stored and drops a cookie it does not accept without an error, so the read-back is both what makes the count true and what keeps a temporary webview open until the writes have arrived. If the read-back fails the call fails, saying that some cookies may have been written: an unconfirmed write is never counted as stored. A cookie with no expiry is written only when the tab's own webview is attached (`NeedsOpenTab` otherwise): in a temporary webview it would replace a lasting cookie of the same name and then vanish with that webview, leaving the user signed out. Each cookie's expiry is checked against the clock at the moment it is written, not when the call was made: waiting for the lifecycle lock, starting a webview or a computer that slept can put minutes in between, and the engine treats a cookie past its expiry as an instruction to delete the one it has. A cookie write issued from a worker thread is queued for the main thread and carried out later, so the whole batch is run on the main thread (`run_on_main_thread`), where the runtime hands a cookie to the engine inside the call; there `write_each_now` reads the clock and writes, cookie by cookie, with nothing queued in between. A cookie within `COOKIE_EXPIRY_MARGIN_SECONDS` (60) of its expiry is `Expired` and not written. The sign-in import (§8n) uses this one. |
 | `cookies(app).await` | Reads every cookie of the store. |
 | `clear_browsing_data(app).await` | Deletes cookies, site storage and cache of the profile and reloads a page that is on screen. Other folders in the browser root are not touched. |
 
-`set_cookies`, `cookies` and `clear_browsing_data` work whether or not the tab is mounted: without a page, `with_engine` starts a hidden webview on `about:blank`, runs the task and destroys it again, also when creating it or the task failed.
+`set_cookies`, `set_cookies_each`, `cookies` and `clear_browsing_data` work whether or not the tab is mounted: without a page, `with_engine` starts a hidden webview on `about:blank`, runs the task and destroys it again, also when creating it or the task failed.
 
-**Mount points in the interface**, each marked with a `MOUNT POINT` comment: in the toolbar of `BrowserTab.svelte`, between the address field and **Open in system browser**, for an extensions menu button; in `src/lib/settings/BrowserSection.svelte`, between the description card and **Clear browsing data** for an import entry, and below **Clear browsing data** for an extensions sub-section.
+**Mount points in the interface**, each marked with a `MOUNT POINT` comment: in the toolbar of `BrowserTab.svelte`, between the address field and **Open in system browser**, for an extensions menu button; in `src/lib/settings/BrowserSection.svelte`, between the description card and **Clear browsing data** for the import entry (`BrowserImportEntry.svelte`, §8n), and below **Clear browsing data** for an extensions sub-section.
 
 ### Commands
 
@@ -1609,6 +1612,105 @@ These are the functions the planned extensions and sign-in import modules call; 
 - While the page has the keyboard focus, keys go to the page, so Iris shortcuts do not fire until the interface is clicked.
 - The page disappears while a menu, a dialog or Settings is over the rail and while the rail is resized, and comes back unchanged. The tab shows a short note in its place.
 - Hiding follows the interface by one IPC round trip, so a menu's first frame can be drawn before the page is gone.
+
+## 8n. Import Sign-ins (`src-tauri/src/browser_import.rs`, `src/lib/browserImport.ts`, `browserImportIpc.ts`, `BrowserImportDialog.svelte`)
+
+**Settings → Browser → Import sign-ins** copies cookies from another browser on the same computer into the Browser tab's cookie store (§8m), for the sites the user chooses. Windows only for now, like the Browser tab; elsewhere `browser_import_sources` answers `available: false` with a sentence. Saved passwords, history and bookmarks are not part of it.
+
+**Rules a change must keep:**
+
+- **Never decrypt another program's storage.** Chromium browsers on Windows encrypt their cookie files with a key bound to the browser itself. No code opens those files, reads that key or calls an operating system decryption function, and no route may be added that does. A test scans the module's own source for the names such a route would need.
+- **The debugging switch belongs to the user.** Iris never turns it on, never starts the user's browser, never passes it a flag, and makes one connection with one call per import. An error is shown, not retried.
+- **Filter before write.** Everything that was read is filtered to the chosen sites before one cookie is handed to the engine.
+- **Memory only.** Cookies are held in Rust (`ImportState`, Tauri managed state) between the site list and the write. Nothing is written to disk but the pane's own cookie store, and the Firefox file is never copied. What is held is dropped after the write, when the dialog closes or goes back, when a newer read starts, when a write names a list that is no longer the held one, and 10 minutes after the read (`HOLD_LIMIT`).
+- **No cookie leaves the module** except into the pane's store. The interface gets site names and counts; errors carry fixed sentences; the two log lines carry counts only (no site, no cookie name). `ImportedCookie`'s `Debug` output leaves the value out.
+- **The result says "copied", never "signed in".** Some sites tie a session to a key held by the browser that created it, and an imported cookie for such a site does not sign in.
+
+### Sources (`detect_sources`)
+
+Browsers are found by their data folder, read from `LOCALAPPDATA` and `APPDATA`: Chrome, Edge, Brave, Vivaldi, Chromium (local) and Opera (roaming) as Chromium sources, and each Firefox profile listed in `Mozilla\Firefox\profiles.ini` that has a `cookies.sqlite` as a Firefox source (named `Firefox (profile)` when there are several). A source sent to the interface is `{ id, name, kind, debuggingAddress }`; its folder stays in Rust, and a read resolves the id through detection again, so the interface can never name a path. A Chromium id is a fixed word per browser. A Firefox id is `firefox-` and 16 hex digits of a hash of the cookie file's location (`firefox_source_id`): stable between detections, and it shows neither the profile folder nor its name.
+
+### Chromium route: ask the browser (`read_chromium`, `fetch_cookies`)
+
+1. The dialog tells the user to open `<scheme>://inspect/#remote-debugging` in the browser and switch on "Allow remote debugging for this browser instance" (a setting of Chrome 144 and later, and of browsers built on it).
+2. `lockfile` in the data folder says whether the browser runs (it holds that file while it does; Windows). Missing: `not_running`.
+3. `DevToolsActivePort` in the data folder holds the port on its first line and the browser endpoint path on the second. `parse_active_port` accepts a port and a path of the form `/devtools/browser/<id>` only. Missing or not of that form: `debugging_off`.
+4. One TCP connection to `127.0.0.1:<port>`, upgraded to a WebSocket on that path with no `Origin` header, then one request, `{"id":1,"method":"Storage.getCookies"}`. The browser shows its own "Allow remote debugging?" prompt for the connection and answers after the user accepts. Other messages (events) are skipped until the message with id 1 arrives; then the socket is closed.
+5. Outcomes: nothing listens on the port (a file left over from an earlier run): `debugging_off`. The upgrade is refused, the connection drops, or the call is answered with an error: `declined`. No answer within `CONSENT_WAIT` (2 minutes): `timed_out`. An answer that is not a cookie list: `unreadable`, with a fixed sentence (the text holds cookie values and is never quoted).
+
+`Storage.getCookies` on the browser endpoint returns the cookies of the browser's default profile context. Cookies with a `partitionKey`, or with a `partitionKeyOpaque` field of either value and no key (set inside another site's frame), are left out and counted as skipped: the pane's cookie API has no way to write them, and written unpartitioned they would be a different cookie.
+
+### Firefox route: read the file (`read_firefox_file`)
+
+Firefox keeps cookies unencrypted in `cookies.sqlite` in the profile folder. The file is opened with a read-only SQLite address and never copied:
+
+Which files lie beside it decides how (`read_firefox_file`). Each is examined first, and only "not found" counts as absent: a file that cannot be examined fails the read, before and after it.
+
+| Beside the cookie file | What is done |
+|---|---|
+| A write-ahead log (`-wal`) and a shared-memory index (`-shm`): Firefox has the file open, or left both behind | Opened as a reader of the live database (`mode=ro&readonly_shm=1`), which sees the log, deletions included. With the index read-only the database library does not create, empty or rebuild it; left-over files are read through a private in-memory index. Both files are held in place during the read (`hold_in_place`: on Windows opened without sharing deletion, so an attempt to delete, rename or replace either one fails, whether by another program or by the database library; elsewhere a plain open, which does not prevent it). A failure fails the read (`unreadable`, "try again, or close Firefox"); there is no fallback to the file alone. |
+| An index without a log, or a log with content without an index | Refused: "start Firefox, close it again". The files do not belong together, the cookie file alone may be out of date, and opening them would make the database library write beside it (it creates a missing log). |
+| The cookie file is empty (zero bytes), whatever lies beside it | Refused before the database is opened. It holds no cookie, and the database library deletes the log of a database without pages. |
+| Neither, or an empty log alone | Opened with `immutable=1` (no locks, the file as it is on disk). The cookie file, the log and the index are examined again afterwards; anything that appeared or changed fails the read. |
+
+A read therefore either reflects every change Firefox has made or fails, and in no case writes or creates a file in the profile folder. Reading the main file while a log is pending would bring back cookies the user has signed out of or that were replaced since.
+
+Columns are looked up by name (`PRAGMA table_info`), so older tables without `sameSite` or `originAttributes` are read. A row with origin attributes (a container tab, a private window, a partitioned cookie) is skipped. `expiry` above 10^11 is taken as milliseconds (newer Firefox), otherwise seconds. `sameSite` 0, 1 and 2 are None, Lax and Strict; any other value is unset. The file holds lasting cookies only, so Firefox contributes no session cookies.
+
+### Sites and labels (`site_of`, `Classifier`, `list_sites`)
+
+A site is the registrable domain of a cookie's domain under the public suffix list (the `psl` crate, compiled in): `.example.co.uk` and `accounts.example.co.uk` are both `example.co.uk`, and two shops under `co.uk` are two sites. An IP address or a single-label host is its own site. Selection, filtering and the result all use this one function.
+
+`Classifier::built_in()` labels a site `banking`, `email` or `signIn` from three short built-in lists of well-known services, plus a few words (`bank`, `banco`, …) looked for in the name part of a site. Labelled sites are listed first, banking, then email, then sign-in services, each group alphabetically. A label only orders and marks a row; it never changes what is imported. Every site starts selected.
+
+### Write (`browser_import_write`, `to_engine_cookie`)
+
+`ImportState::take(token)` hands out the held cookies once; `filter_to_sites` keeps the chosen sites and drops the rest; `engine_batch` checks each remaining cookie's expiry again and converts the others, which are passed to `browser::set_cookies_each` (§8m). Each chosen cookie ends as `Written`, `Refused` (the engine did not keep it), `Expired` or `NeedsOpenTab`, and the result counts them per site and in total; a site with nothing written is not counted as copied. If the store cannot be read back the command fails with `write_failed` and a sentence saying that some cookies may have been copied. Details that matter:
+
+- **Expiry.** The site list can stay open for up to ten minutes, so a cookie that was valid when read can be expired when written, and the engine treats an expired cookie as an instruction to delete the one it has. A cookie that expires within 60 seconds is never handed to the engine. That is checked twice: when the batch is put together (`engine_batch`), and again for each cookie at the moment the engine writes it (`set_cookies_each`, §8m), because the engine can take long to be ready.
+- **Host.** `scope_of` gives the exact host a cookie is written for. A host ending in a dot (`example.com.`) is a different host from the one without, so such a cookie is left out when read rather than rewritten; `host_of`, which does strip dots, is used for grouping into sites only.
+
+- **Scope.** The engine tells a cookie for one host (`example.com`) from one also sent to subdomains (`.example.com`) by the leading dot, and `__Host-` cookies are only accepted as the former. The cookie type Tauri uses drops one leading dot when the engine reads the domain, so a domain cookie is built with two.
+- **SameSite.** `None` on a cookie that is not `Secure` is left out: the engine drops that combination, and Firefox stores it for cookies that named no rule.
+- **Lifetime.** A session cookie (Chromium route only) is written as one: it lasts until the pane's engine closes, which is when the rail closes. While the Browser tab is not open it is not written at all (see `set_cookies_each`, §8m); the result says how many were left out and to import again with the tab open.
+- A page already open in the tab is not reloaded; the result tells the user to reload.
+
+### Commands and interface
+
+`browser_import_sources` → `{ available, reason, sources }`. `browser_import_begin` → a request number. `browser_import_read { sourceId, requestId }` → `ImportListing { token, sourceName, sites: [{ site, label, cookies }], cookies, skipped, validForSeconds }`. `browser_import_write { token, sites }` → `ImportSummary { sites: [{ site, cookies, failed, skipped }], cookies, failed, sessionCookies, expired, needsOpenTab }`. `browser_import_cancel { requestId }` cancels that request. `browser_import_drop { token }` drops the cookies held for that one list.
+
+**Cancelling names a request, and a cancelled request never reads.** Before each read the dialog asks for a request number (`browser_import_begin`, `ImportState::issue_request`); the backend hands them out in order. `begin_read(request)` registers the read as the first thing the read command does, before browsers are looked for, and `cancel(request)` means that request and every older one:
+
+- its read is in progress: it is stopped;
+- its read is over and its cookies are held: they are dropped;
+- its read has not begun: it never will. The state keeps one number, `cancelled_through`, instead of a list, so no number of later requests can push a cancellation out, and a read that arrives after a newer one has begun is refused as obsolete.
+
+A later request's read and cookies are never touched, so the late leftovers of a cancelled read cannot stop or empty the read started after it. A cancel is also checked for at every point where a read is about to reach outside:
+
+- after browsers were looked for (`stoppable_read`; detection runs off the async thread);
+- after the port file was read and immediately before the one connection is made (`read_chromium_with`), with nothing awaited in between;
+- inside the queued Firefox work, immediately before the database is opened (`read_firefox_file_with`).
+
+Cookies are held only through `publish(id, cookies)`, which checks under the same lock that cancelling takes that this read is still the current one. The dialog does its half: **Cancel** returns to the first step at once; a request number that arrives after Cancel is never used for a read and never cancelled (it can be higher than the number of a read started since, and a cancel covers every lower number); an answer that arrives for a cancelled read is ignored, and its list is dropped by its own token (`browser_import_drop`). Errors are `{ kind, message }` with `kind` one of `unavailable`, `unknown_source`, `not_running`, `debugging_off`, `declined`, `timed_out`, `no_cookies`, `unreadable`, `cancelled`, `busy`, `expired`, `nothing_selected`, `write_failed`. Like the pane's commands they exist in the desktop app only and are refused for any webview but `main`.
+
+`BrowserImportEntry.svelte` is the one element mounted in `BrowserSection.svelte`: a `SettingRow` with a button, and the dialog. Nothing is asked of the backend until the button is pressed. `BrowserImportDialog.svelte` is a modal dialog rendered under `<body>` (`portal`), an `iris-float` panel in an `iris-modal-backdrop`, so the Browser tab's native page is off screen while it is open (§8m, **Hiding**; Settings being open already makes the rail `inert`). Its steps are `choose` (browsers and the instructions for the one selected), `reading` (with **Cancel**), `sites` (filter, **Select all**, **Select none**, which act on the rows shown), `writing` and `done`. Closing it at any step but `writing` cancels its own waiting read (`browser_import_cancel`) or drops its own list (`browser_import_drop`), whichever it has. Wording and selection logic are in `browserImport.ts`.
+
+### Tests and checking by hand
+
+- `src-tauri/src/browser_import.rs`: sites and the public suffix list, labels and order with invented lists, filter-before-write, the held cookies (one use, token, cancel by request, a cancel that leaves a later request alone, a cancel before the read began that still holds after a thousand later ones, a cancel during detection and while the port file is read with no connection made, a Firefox read cancelled before its database is opened, cancel while a read finishes, a new read straight after, time limit), expiry checked again at the write, session cookies with and without an open tab, hosts with a trailing dot, the port file, the answer of `Storage.getCookies`, a stand-in endpoint on a local port (one connection and one request, refusal, hang-up, silence, nothing listening), every state of a Chromium data folder, detection in a temporary folder tree, `profiles.ini`, the Firefox reader against generated databases (plain, with a live write-ahead log held by a second connection, a deletion that is only in a log left behind, an index without its log, an empty cookie file beside a log, a failed live read, a rename and a deletion attempted during the read (Windows), a log that cannot be examined, files left behind read without a byte beside them changing, an older table, not a database), that a source id shows no path, that reading leaves both kinds of folder unchanged, and that no value appears in a log line, an error, `Debug` output or anything serialised for the interface.
+- `src/lib/browserImport.test.ts`: selection, filter, the instructions per kind of browser, the result wording.
+- `src/lib/components/browserImportDialog.svelte.test.ts` (backend replaced by a stand-in): nothing is asked before opening, the dialog is found by the Browser tab's overlay rule, each error kind, cancel, a Cancel before the request number arrived, a retry that finishes before the cancelled attempt's number arrives, an answer that arrives after Cancel while a new read waits or has finished (the new one can still be written), the site list and labels, what is sent on import, dropping on Back and `Esc`, the result.
+- **By hand (Windows):** the folders browsers are looked for come from `LOCALAPPDATA` and `APPDATA`, so a test window (§9) started with both pointing at a scratch tree imports from invented browsers: a generated `cookies.sqlite` under `Mozilla\Firefox`, and a Chromium data folder whose `lockfile` and `DevToolsActivePort` point at a local WebSocket script that answers `Storage.getCookies`. The pane's own debugging port (§8m, **Tests and checking by hand**) then lists what reached its store. Accepting a real browser's consent prompt needs a person at that browser.
+
+### Known limits
+
+- Windows only.
+- A Chromium browser gives the cookies of the profile it treats as default; other profiles of the same browser are not offered.
+- Cookies tied to another site's frame, to a Firefox container or to a private window are not imported.
+- Sites that bind a session to the originating browser's device key stay signed out.
+- When Firefox's pending changes cannot be read together with its cookie file, the read fails and asks to try again or to close Firefox; nothing is imported from the file alone.
+- Session cookies are imported only while the Browser tab is open.
+- The built-in label lists are short. An unlisted bank without a telling word in its name is listed without a label.
 
 ---
 

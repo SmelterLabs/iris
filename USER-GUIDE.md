@@ -56,7 +56,7 @@ Most changes apply immediately. When a form has a **Save** button, use it to app
 - **Sidebar** includes the grouping, sorting and project order controls from the sidebar view menu. It also lets you create and edit [Smart Folders](#smart-folders).
 - **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
 - **Sandboxes:** your own remote browsers, shown in the Sandbox tab of the workspace rail: add, edit, rename, remove and test them. See [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop).
-- **Browser:** where the Browser tab of the workspace rail keeps its data, and **Clear browsing data**, which signs you out of every site there. See [Browser](#browser).
+- **Browser:** where the Browser tab of the workspace rail keeps its data, **Import sign-ins**, which copies sign-ins for sites you choose from your own browser, and **Clear browsing data**, which signs you out of every site there. See [Browser](#browser).
 - **New session defaults:** what a new session starts with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
@@ -478,7 +478,46 @@ It is not the same as the **Sandbox** tab below. The Browser tab runs on your co
 - **Keyboard:** while you type in a page, your keys go to the page, so Iris shortcuts such as `Ctrl+N` do not act until you click somewhere in Iris.
 - **Closed means off:** switching to another tab keeps the page as it is. Closing the rail closes the page and stops its browser engine entirely; reopening the rail returns to the same address. After a restart of Iris the tab starts empty, with your sign-ins intact.
 - **One page:** there are no tabs, bookmarks, history list or zoom controls in this version.
+- **Bringing sign-ins from your own browser:** see [Importing sign-ins](#importing-sign-ins) below.
 - **Signing out everywhere:** **Settings → Browser → Clear browsing data** signs you out of every site in the Browser tab and deletes its cookies, site storage and cache. Iris asks before it does. The same page shows the folder the data is kept in.
+
+#### Importing sign-ins
+
+You start signed out everywhere in the Browser tab. **Settings → Browser → Import sign-ins** copies the sign-ins (cookies) of sites you choose from another browser on this computer, so you do not have to sign in to each one again. It works with Chrome, Edge, Brave, Vivaldi, Opera, Chromium and Firefox on Windows. Saved passwords, history and bookmarks are not copied.
+
+**From Chrome, Edge or another Chromium browser.** These browsers lock their cookie files so that only the browser itself can read them. Iris does not try to open them. It asks the browser, and the browser asks you:
+
+1. In that browser, open `chrome://inspect/#remote-debugging` (in Edge, `edge://inspect/#remote-debugging`) and switch on **Allow remote debugging for this browser instance**. This switch is yours: Iris cannot turn it on and never does. It needs a recent version of the browser (Chrome 144 or later).
+2. In Iris, open **Settings → Browser → Import sign-ins**, pick the browser and choose **Read sign-ins**.
+3. The browser shows its own **Allow remote debugging?** prompt. Choose **Allow**. Iris connects once, asks for the list of cookies, and disconnects. You have two minutes to answer.
+4. Choose the sites (see below) and import.
+5. Switch the setting off again in the browser. While it is on, other programs on your computer can ask the browser the same question, and the prompt is the only thing between them and your sign-ins.
+
+**From Firefox.** There is nothing to switch on and no prompt: Firefox keeps its cookies in a plain file, and Iris reads it without changing or copying it. Firefox can stay open. If Iris cannot read the file together with the changes Firefox has not written into it yet, it imports nothing and asks you to try again or to close Firefox first, so that a site you signed out of does not come back. Cookies of container tabs and private windows are not read.
+
+**Choosing sites.** After reading, Iris lists the sites it found, with the number of cookies for each. Nothing has been copied at that point. Every site starts selected; untick what you do not want, or use the filter with **Select none** and **Select all**, which act on the rows shown. Banking, email and sign-in service sites are marked and listed first, because those are the ones to think about twice. Only the cookies of the sites you leave ticked are copied. The rest are dropped from memory when you import, go back or close the dialog, and after ten minutes at the latest. Nothing is saved to a file on the way.
+
+**The result.** Iris lists the sites whose cookies were copied. Reload a page that is already open in the Browser tab to use them.
+
+- **Copied does not always mean signed in.** Some sites tie a sign-in to the browser it was made in (a device-bound session). For those, the copied cookie is not enough and the site asks you to sign in again. Iris cannot tell which sites do this, so the result says "copied", not "signed in".
+- **Sign-ins that end when the browser closes** (session cookies, Chromium browsers only) are copied as such: they last until you close the rail. They are copied only while the Browser tab is open. With the tab closed they are left out and the result says how many: open the Browser tab and import again to copy them.
+- A cookie that has expired, or is within a minute of expiring, when the import writes it is left out, and the result says so.
+- If Iris could not confirm what reached the Browser tab, it says the import did not finish and that some cookies may have been copied. Import again.
+- Cookies that a site set inside another site's page are not copied.
+
+**If it does not work:**
+
+| Iris says | What to do |
+|---|---|
+| The browser is not running | Start it, switch on the setting, and try again. |
+| The browser is not accepting a debugging connection | The setting is off, or the browser has no such setting (it is too old). Switch it on at the address shown. |
+| The browser refused the connection | The prompt was declined or closed. Choose **Read sign-ins** again and choose **Allow**. |
+| The browser did not answer in time | The prompt was not answered within two minutes. Try again. |
+| It has no cookies that can be imported | There is nothing to copy from that browser or profile. |
+| Firefox is using its cookie file, has changes that are not in it yet, or a file beside it could not be examined | Try again. If it keeps happening, close Firefox (or start it and close it again) and try again. Iris never changes or creates a file in the Firefox profile to get around this. |
+| The import did not finish | Iris could not confirm what was copied; some cookies may have been. Import again. |
+
+Iris reads the profile the browser treats as its default. To undo an import, use **Clear browsing data**, which signs the Browser tab out of every site.
 
 ### Sandbox Tab: Your Own Browser or Desktop
 
