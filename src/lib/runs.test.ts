@@ -406,3 +406,131 @@ describe('turns over the session connection', () => {
     expect(clearAnsweredQuestion(start(), first)).toMatchObject({ pendingQuestion: null });
   });
 });
+
+describe('native gateway event reducer', () => {
+  it('handles native Hermes gateway event names directly without HTTP-API translation', () => {
+    let state = createInitialRunState({
+      runId: 'adm_native_1',
+      agentId: 'agent-alpha',
+      sessionId: 'local_1',
+      userText: 'Check build',
+      nowMs: 1000,
+    });
+
+    state = applyRunStreamPayload(state, framePayload('adm_native_1', 1, { event: 'message.start' }), 1010);
+    expect(state.status).toBe('running');
+
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_native_1', 2, {
+        event: 'tool.start',
+        tool: 'terminal',
+        tool_call_id: 'tc_n1',
+        preview: 'cargo check',
+      }),
+      1020,
+    );
+    expect(state.toolCalls).toHaveLength(1);
+    expect(state.toolCalls[0].status).toBe('running');
+
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_native_1', 3, {
+        event: 'approval.request',
+        request_id: 'p_1',
+        command: 'cargo check',
+        choices: ['once', 'deny'],
+      }),
+      1030,
+    );
+    expect(state.status).toBe('waiting_for_approval');
+
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_native_1', 4, { event: 'approval.settled', request_id: 'p_1' }),
+      1040,
+    );
+    expect(state.status).toBe('running');
+    expect(state.pendingApproval).toBeNull();
+
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_native_1', 5, {
+        event: 'tool.complete',
+        tool: 'terminal',
+        tool_call_id: 'tc_n1',
+        is_error: false,
+        duration: 0.75,
+        preview: 'Finished cleanly',
+      }),
+      1050,
+    );
+    expect(state.toolCalls[0].status).toBe('completed');
+    expect(state.toolCalls[0].duration).toBe(0.75);
+
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_native_1', 6, { event: 'message.delta', delta: 'Build is green.' }),
+      1060,
+    );
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_native_1', 7, {
+        event: 'message.complete',
+        status: 'completed',
+        output: 'Build is green.',
+        usage: { input_tokens: 120, output_tokens: 15, total_tokens: 135 },
+        runtime: { model: 'demo-model', provider: 'demo' },
+      }),
+      1070,
+    );
+
+    expect(state.status).toBe('completed');
+    expect(state.content).toBe('Build is green.');
+    expect(state.usage?.total_tokens).toBe(135);
+    expect(state.servedModel).toBe('demo-model');
+    expect(state.endedAt).toBe(1070);
+  });
+
+  it('handles native message.complete cancelled, failed, and interrupted statuses', () => {
+    const base = createInitialRunState({
+      runId: 'adm_native_2',
+      agentId: 'agent-alpha',
+      sessionId: 'local_2',
+      userText: 'Stop me',
+      nowMs: 1000,
+    });
+
+    const cancelled = applyRunStreamPayload(
+      base,
+      framePayload('adm_native_2', 1, { event: 'message.complete', status: 'cancelled' }),
+      1050,
+    );
+    expect(cancelled.status).toBe('cancelled');
+    expect(cancelled.endedAt).toBe(1050);
+
+    const failed = applyRunStreamPayload(
+      base,
+      framePayload('adm_native_2', 1, {
+        event: 'message.complete',
+        status: 'failed',
+        error: 'Rate limited',
+      }),
+      1060,
+    );
+    expect(failed.status).toBe('failed');
+    expect(failed.error).toBe('Rate limited');
+
+    const interrupted = applyRunStreamPayload(
+      base,
+      framePayload('adm_native_2', 1, {
+        event: 'message.complete',
+        status: 'interrupted',
+        error: 'Gateway restarted',
+      }),
+      1070,
+    );
+    expect(interrupted.status).toBe('interrupted');
+    expect(interrupted.error).toBe('Gateway restarted');
+  });
+});

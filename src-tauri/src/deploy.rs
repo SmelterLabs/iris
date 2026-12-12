@@ -485,17 +485,28 @@ impl DeployManager {
         gateway: &Arc<GatewayClient>,
         local_active_streams: u32,
     ) -> DeployStatus {
+        let local_host = find_local_host(cfg).cloned();
+        let local_health: Option<HostHealthStatus> = match local_host {
+            Some(ref host) => Some(gateway.host_health(cfg, &host.id).await),
+            None => None,
+        };
+        self.get_status_with_health(cfg, local_health, local_active_streams)
+            .await
+    }
+
+    /// Same as `get_status`, using a caller-supplied local gateway health probe (such as
+    /// `native-http GET /api/status` on `api_origin`) so local hosts need not hit `:8642`.
+    pub async fn get_status_with_health(
+        &self,
+        cfg: &IrisConfig,
+        local_health: Option<HostHealthStatus>,
+        local_active_streams: u32,
+    ) -> DeployStatus {
         let stamps = self.stamps.clone();
         let repo_dir = self.effective_repo_dir();
         // Baseline for "newer binary on disk": the running image's own mtime when known.
         let binary_baseline = self.running_exe_mtime.unwrap_or(self.process_started_at);
         let local_host = find_local_host(cfg).cloned();
-
-        // Check local gateway health (only if a local host is configured).
-        let local_health: Option<HostHealthStatus> = match local_host {
-            Some(ref host) => Some(gateway.host_health(cfg, &host.id).await),
-            None => None,
-        };
         let local_probe = local_health.as_ref().map(classify_gateway_health);
 
         // A restart that outlived its budget clears by itself once the gateway is healthy.
@@ -1071,7 +1082,7 @@ pub fn is_local_base_url(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
-fn find_local_host(cfg: &IrisConfig) -> Option<&HostConfig> {
+pub(crate) fn find_local_host(cfg: &IrisConfig) -> Option<&HostConfig> {
     cfg.hosts
         .iter()
         .find(|h| is_local_base_url(&h.base_url))

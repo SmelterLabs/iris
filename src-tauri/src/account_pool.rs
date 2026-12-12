@@ -115,7 +115,7 @@ fn parse_account(raw: &Value) -> Option<PooledAccount> {
     })
 }
 
-fn parse_provider(raw: &Value) -> Option<ProviderAccountPool> {
+pub(crate) fn parse_provider(raw: &Value) -> Option<ProviderAccountPool> {
     let provider = raw.get("provider")?.as_str()?.trim().to_string();
     if provider.is_empty() {
         return None;
@@ -142,7 +142,7 @@ fn parse_provider(raw: &Value) -> Option<ProviderAccountPool> {
     })
 }
 
-fn resolve_target_agent(cfg: &IrisConfig, agent_id: Option<&str>) -> Result<(String, String), String> {
+pub(crate) fn resolve_target_agent(cfg: &IrisConfig, agent_id: Option<&str>) -> Result<(String, String), String> {
     if let Some(id) = agent_id.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(agent) = cfg.agents.iter().find(|a| a.id == id) {
             let host_name = cfg
@@ -210,6 +210,11 @@ pub async fn get_account_pool(
     agent_id: Option<String>,
 ) -> Result<AccountPoolSnapshot, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(snap) =
+        crate::native_gateway::get_account_pool_native(&state, &cfg, agent_id.as_deref()).await?
+    {
+        return Ok(snap);
+    }
     fetch_account_pool(&state.gateway, &cfg, agent_id.as_deref()).await
 }
 
@@ -226,6 +231,17 @@ pub async fn set_account_pool_priority(
     let cred = credential_id.trim();
     if cred.is_empty() {
         return Err("Missing credential id.".to_string());
+    }
+    if let Some(pool) = crate::native_gateway::mutate_account_pool_native(
+        &state,
+        &cfg,
+        agent_id.as_deref(),
+        "account_pool_priority",
+        json!({ "provider": prov, "id": cred }),
+    )
+    .await?
+    {
+        return Ok(pool);
     }
     let raw = state
         .gateway
@@ -250,6 +266,17 @@ pub async fn reset_account_pool_cooldowns(
     let cfg = state.snapshot_config()?;
     let (resolved_id, _) = resolve_target_agent(&cfg, agent_id.as_deref())?;
     let prov = validate_provider_id(&provider)?;
+    if let Some(pool) = crate::native_gateway::mutate_account_pool_native(
+        &state,
+        &cfg,
+        agent_id.as_deref(),
+        "account_pool_reset",
+        json!({ "provider": prov }),
+    )
+    .await?
+    {
+        return Ok(pool);
+    }
     let raw = state
         .gateway
         .agent_json(
@@ -283,6 +310,17 @@ pub async fn rename_account_pool_credential(
     if cleaned_label.is_empty() {
         return Err("Account name cannot be empty.".to_string());
     }
+    if let Some(pool) = crate::native_gateway::mutate_account_pool_native(
+        &state,
+        &cfg,
+        agent_id.as_deref(),
+        "account_pool_label",
+        json!({ "provider": prov, "id": cred, "label": cleaned_label }),
+    )
+    .await?
+    {
+        return Ok(pool);
+    }
     let raw = state
         .gateway
         .agent_json(
@@ -309,6 +347,17 @@ pub async fn reorder_account_pool_credentials(
     let prov = validate_provider_id(&provider)?;
     if order.is_empty() {
         return Err("Order list cannot be empty.".to_string());
+    }
+    if let Some(pool) = crate::native_gateway::mutate_account_pool_native(
+        &state,
+        &cfg,
+        agent_id.as_deref(),
+        "account_pool_order",
+        json!({ "provider": prov, "order": order }),
+    )
+    .await?
+    {
+        return Ok(pool);
     }
     let raw = state
         .gateway

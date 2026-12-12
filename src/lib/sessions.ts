@@ -147,6 +147,19 @@ export function canSendDirectly(
   return isWritableApiSession(session) || runsOverSessionConnection(session, connectionAgents);
 }
 
+/**
+ * Whether a chat is an older HTTP-API (`api_server`) conversation on an agent that now
+ * runs native gateway sessions. Older chats still open and accept messages, but stay
+ * clearly marked so they can be told apart from native sessions.
+ */
+export function isOlderApiChat(
+  session: Pick<SessionSummary, 'source' | 'agentId'>,
+  connectionAgents: ReadonlySet<string>,
+): boolean {
+  const src = (session.source ?? '').trim().toLowerCase();
+  return src === 'api_server' && connectionAgents.has(session.agentId);
+}
+
 export function filterSessions(
   sessions: SessionSummary[],
   opts: SessionFilterOptions,

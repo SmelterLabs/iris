@@ -64,9 +64,22 @@ pub async fn fetch_running_session_keys(gateway: &GatewayClient, cfg: &IrisConfi
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn list_running_sessions(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let cfg = state.snapshot_config()?;
-    let mut keys = fetch_running_session_keys(&state.gateway, &cfg).await;
-    // Turns of a gateway's own session connection are not counted by the bridge route; an open
-    // connection reports them itself.
+    // Only query `:8642` for agents that are not using a local native host connection.
+    let api_only_cfg = IrisConfig {
+        agents: cfg
+            .agents
+            .iter()
+            .filter(|a| !state.links.use_native_for_host(&cfg, &a.host_id))
+            .cloned()
+            .collect(),
+        ..cfg.clone()
+    };
+    let mut keys = if api_only_cfg.agents.is_empty() {
+        Vec::new()
+    } else {
+        fetch_running_session_keys(&state.gateway, &api_only_cfg).await
+    };
+    // Turns of a local gateway's native session connection are reported directly via `session.list(scope="live")`.
     for key in state.links.running_session_keys().await {
         if !keys.contains(&key) {
             keys.push(key);

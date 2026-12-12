@@ -18,6 +18,7 @@ import SessionSidebar from './SessionSidebar.svelte';
 
 const ipc = vi.hoisted(() => ({
   listAllJobs: vi.fn(),
+  listenCronChanged: vi.fn().mockResolvedValue(() => {}),
   deleteJob: vi.fn(),
   createJob: vi.fn(),
   patchJob: vi.fn(),

@@ -130,6 +130,35 @@ fn parse_row(raw: &Value) -> Option<ProviderAuthRow> {
     })
 }
 
+/// Parse Hermes's native `GET /api/providers/oauth` answer into `ProviderAuthSnapshot`.
+pub fn parse_snapshot_from_oauth(raw: &Value) -> ProviderAuthSnapshot {
+    let providers = raw
+        .get("providers")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let mut obj = row.as_object()?.clone();
+                    let flow = obj
+                        .get("flow")
+                        .and_then(Value::as_str)
+                        .unwrap_or("external");
+                    if flow == "device_code" && !obj.contains_key("can_device_login") {
+                        obj.insert("can_device_login".into(), json!(true));
+                    }
+                    parse_row(&Value::Object(obj))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ProviderAuthSnapshot {
+        bridge_available: true,
+        device_login: true,
+        api_key_write: true,
+        providers,
+    }
+}
+
 pub fn parse_snapshot(raw: &Value) -> ProviderAuthSnapshot {
     let bridge = raw.get("bridge").unwrap_or(&Value::Null);
     ProviderAuthSnapshot {
@@ -401,6 +430,11 @@ pub async fn get_provider_auth(
     agent_id: String,
 ) -> Result<ProviderAuthSnapshot, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(snap) =
+        crate::native_gateway::get_provider_auth_native(&state, &cfg, &agent_id).await?
+    {
+        return Ok(snap);
+    }
     fetch_provider_auth(&state.gateway, &cfg, &agent_id)
         .await
         .map_err(|e| e.to_string())
@@ -413,6 +447,11 @@ pub async fn refresh_model_options(
     agent_id: String,
 ) -> Result<ModelOptionsResponse, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(opts) =
+        crate::native_gateway::get_model_options_native(&state, &cfg, &agent_id, true).await?
+    {
+        return Ok(opts);
+    }
     state
         .gateway
         .get_model_options_with(&cfg, &agent_id, true)
@@ -427,6 +466,12 @@ pub async fn start_provider_login(
     provider_id: String,
 ) -> Result<DeviceLoginStart, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(started) =
+        crate::native_gateway::start_provider_login_native(&state, &cfg, &agent_id, &provider_id)
+            .await?
+    {
+        return Ok(started);
+    }
     start_login(&state.gateway, &cfg, &agent_id, &provider_id).await
 }
 
@@ -438,6 +483,17 @@ pub async fn poll_provider_login(
     session_id: String,
 ) -> Result<DeviceLoginStatus, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(st) = crate::native_gateway::poll_provider_login_native(
+        &state,
+        &cfg,
+        &agent_id,
+        &provider_id,
+        &session_id,
+    )
+    .await?
+    {
+        return Ok(st);
+    }
     poll_login(&state.gateway, &cfg, &agent_id, &provider_id, &session_id).await
 }
 
@@ -449,6 +505,12 @@ pub async fn cancel_provider_login(
     session_id: String,
 ) -> Result<(), String> {
     let cfg = state.snapshot_config()?;
+    if crate::native_gateway::cancel_provider_login_native(&state, &cfg, &agent_id, &session_id)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
     cancel_login(&state.gateway, &cfg, &agent_id, &provider_id, &session_id).await
 }
 
@@ -460,6 +522,15 @@ pub async fn set_provider_api_key(
     api_key: String,
 ) -> Result<String, String> {
     let cfg = state.snapshot_config()?;
+    let provider = validate_path_id("provider", &provider_id)?;
+    let key = validate_api_key(&api_key)?;
+    if let Some(msg) = crate::native_gateway::set_provider_api_key_native(
+        &state, &cfg, &agent_id, &provider, &key,
+    )
+    .await?
+    {
+        return Ok(msg);
+    }
     send_api_key(&state.gateway, &cfg, &agent_id, &provider_id, &api_key).await
 }
 

@@ -20,6 +20,8 @@
     /** A cross-project folder always needs the source, even at compact density. */
     inFolder?: boolean;
     externalApproval?: boolean;
+    /** True for older HTTP-API chats on an agent that now uses native gateway sessions. */
+    olderApiChat?: boolean;
     renaming: boolean;
     /** Disambiguator for the model label, when another model in the list reads the same. */
     modelTag?: string | null;
@@ -42,6 +44,7 @@
     showProject,
     inFolder = false,
     externalApproval = false,
+    olderApiChat = false,
     renaming,
     modelTag = null,
     onSelect,
@@ -112,6 +115,7 @@
         projectBadge.label,
         session.gitBranch,
         modelName,
+        olderApiChat ? 'Older HTTP-API chat' : null,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -202,6 +206,16 @@
       {:else}
         {@render agentDetail()}
         {@render placeDetail()}
+      {/if}
+      {#if olderApiChat}
+        <span
+          class="shrink-0 rounded px-1 text-scaled-[9px] italic iris-dim"
+          style="border: 1px dashed var(--glass-hairline-strong);"
+          title="Older HTTP-API chat. Still opens and accepts messages."
+          data-detail="older-chat"
+        >
+          older
+        </span>
       {/if}
       {#if session.model}
         <span class="ml-auto max-w-[50%] shrink-0 {inFolder ? 'hidden @[16rem]:flex' : 'flex'}">
