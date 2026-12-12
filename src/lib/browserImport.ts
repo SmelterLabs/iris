@@ -223,7 +223,7 @@ export function summaryNotes(summary: ImportSummary): string[] {
   if (summary.sessionCookies > 0) {
     notes.push(
       `${plural(summary.sessionCookies, 'cookie')} ${summary.sessionCookies === 1 ? 'lasts' : 'last'} only ` +
-        'until the Browser tab is closed with the rail, as in the browser the import came from.',
+        'until the Browser tab is closed with the rail or its page is restarted by a change of its extensions, as in the browser the import came from.',
     );
   }
   if (summary.needsOpenTab > 0) {

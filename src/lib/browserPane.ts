@@ -27,6 +27,11 @@ export interface PaneSnapshot {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /**
+   * On a closed snapshot: why the page was closed for good (its engine could not be
+   * brought up as asked). A page that is closed only to be started again has none.
+   */
+  failure?: string | null;
 }
 
 /** Something the page was refused; mirrors `PaneNotice` in `browser.rs`. */

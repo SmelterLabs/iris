@@ -33,6 +33,8 @@
     type BrowserSupport,
   } from '../browserPaneIpc';
   import type { RightRailTabProps } from '../rightRailTabs';
+  import BrowserExtensionsMenu from './BrowserExtensionsMenu.svelte';
+  import { isExtensionPageUrl } from '../browserExtensions';
 
   /**
    * The Browser tab of the right rail: a toolbar, and a web page below it.
@@ -262,6 +264,15 @@
       try {
         const stops = await Promise.all([
           onBrowserState((snapshot) => {
+            if (snapshot.failure) {
+              // The page was closed for good, for instance when it could not be restarted
+              // after a change of extensions. A page that is only being restarted reports
+              // a closed snapshot without a reason and stays "opened".
+              opened = false;
+              pane = CLOSED_PANE;
+              openError = snapshot.failure;
+              return;
+            }
             if (opened || snapshot.open) pane = snapshot;
           }),
           onBrowserNotice((next) => (notice = next)),
@@ -395,13 +406,19 @@
       </form>
 
       <!--
-        MOUNT POINT (extensions menu). The extensions slice adds one element here: the
-        button of the pane's extensions menu. Keep it `shrink-0`; the address field takes
-        the remaining width. A menu it opens must carry `iris-float`, which is what takes
-        the page off screen while the menu is open.
+        The pane's extensions menu: the page has no browser toolbar, so this is where an
+        extension's pop-up and options page are opened from. Its button is `shrink-0`; the
+        address field takes the remaining width. The menu carries `iris-float`, which is
+        what takes the page off screen while it is open.
       -->
+      <BrowserExtensionsMenu
+        disabled={!opened}
+        active={active && !inert}
+        onManage={context.openSettings ? () => context.openSettings?.('browser') : undefined}
+        onError={(message) => (actionError = message)}
+      />
 
-      {@render toolButton('external', 'Open in system browser', !opened || isStartPage(pane), () =>
+      {@render toolButton('external', 'Open in system browser', !opened || isStartPage(pane) || isExtensionPageUrl(pane.url), () =>
         void run(() => browserOpenExternal(), 'The page could not be opened in the system browser.'),
       )}
     </div>

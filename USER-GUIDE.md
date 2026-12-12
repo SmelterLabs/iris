@@ -475,13 +475,45 @@ It is not the same as the **Sandbox** tab below. The Browser tab runs on your co
 - **Links that open a new window or tab** open in the Browser tab itself, in place of the page you were on. Use **Back** to return.
 - **Downloads are not saved.** When a page starts a download, Iris cancels it and tells you, with an **Open in system browser** button so you can download the file there. Nothing is ever written to your disk without you seeing it.
 - **Other kinds of links** (for example a link that wants to start another app) are not opened; a note names the link.
-- **Saving passwords:** the Browser tab does not offer to save passwords.
+- **Saving passwords:** the Browser tab does not offer to save passwords. To fill them in, add your password manager as an extension (see [Extensions in the Browser Tab](#extensions-in-the-browser-tab) below).
 - **When the page steps aside:** the page is a browser of its own, laid over the Iris window. Whenever a menu, a dialog or Settings needs that space, and while you drag the rail's edge, the page is hidden so that nothing is ever covered, and it comes back exactly as it was. A short note takes its place meanwhile.
 - **Keyboard:** while you type in a page, your keys go to the page, so Iris shortcuts such as `Ctrl+N` do not act until you click somewhere in Iris.
 - **Closed means off:** switching to another tab keeps the page as it is. Closing the rail closes the page and stops its browser engine entirely; reopening the rail returns to the same address. After a restart of Iris the tab starts empty, with your sign-ins intact.
 - **One page:** there are no tabs, bookmarks, history list or zoom controls in this version.
 - **Bringing sign-ins from your own browser:** see [Importing sign-ins](#importing-sign-ins) below.
 - **Signing out everywhere:** **Settings → Browser → Clear browsing data** signs you out of every site in the Browser tab and deletes its cookies, site storage and cache. Iris asks before it does. The same page shows the folder the data is kept in.
+
+#### Extensions in the Browser Tab
+
+The Browser tab starts without any extension, and Iris never downloads or installs one for you. You can add your own, for example your password manager.
+
+**What you need:** the extension as an *unpacked* folder (the folder that has a file named `manifest.json` directly inside it) or as a `.zip` file of that folder. Many publishers offer one for download, often called the "Chrome" or "Chromium" build; Bitwarden, for example, publishes its browser extension as a `.zip` on its releases page. An extension store page or a `.crx` file is not what is needed.
+
+**Adding one:**
+
+1. Open **Settings → Browser** and find **Extensions**.
+2. Click **Add extension from folder** and choose the unpacked folder, or **Add from .zip** and choose the archive.
+3. Iris checks it, copies it into its own data folder and lists it with its name and version. The folder or archive you chose is not changed and is not needed afterwards.
+
+The page that is open in the Browser tab **restarts** when you add, remove or switch an extension, because the browser engine can only load extensions when it starts. This closes the Browser tab's browser for a moment, so sign-ins that only last until the browser closes end with it; that includes [imported sign-ins](#importing-sign-ins) of that kind. Sign-ins that a site keeps for longer are not affected. Settings says so before you click and tells you afterwards what happened. If the Browser tab is closed, the extension loads the next time you open it. Some extensions open a welcome page of their own right after they are added; it appears in the Browser tab in place of the page you were on.
+
+**Using one:** a normal browser shows a button for each extension in its toolbar. The Browser tab has one button for all of them instead: **Extensions**, the puzzle piece beside the address field. Its menu lists every extension that is switched on. Click the extension's name to open its pop-up, which opens as a page in the Browser tab (use **Back** to return to where you were), or **Options** for its settings page when it has one. Sign in to a password manager there once, so that it can fill sign-in forms on the pages you open. Badges on a toolbar button and side panels are not shown. While the browser engine is still loading an extension, the menu says so and fills in by itself. **Open in system browser** is not available on an extension's own page, because no other browser has that page.
+
+**Switching off and removing:** the **On** / **Off** switch beside an extension stops it from loading without deleting it. Depending on the extension, it may have to be signed in to again when you switch it back on. **Remove** asks first, then removes the extension and deletes Iris's copy of its files. What the extension itself saved inside the Browser tab, such as its settings or a sign-in, is not cleaned out and may stay in the Browser tab's data. To move to a newer version of an extension, remove it and add the new one. Some extensions carry a fixed identity of their own (a `key` in their `manifest.json`). Such an extension cannot be added a second time while a copy of it is on the list: Iris says which one it is, and you remove that one first. An extension without one is not recognised as the same: adding it again lists it twice, as two separate extensions.
+
+**Clear browsing data** signs you out of every site but leaves your extensions in place.
+
+If Iris refuses a folder or an archive, it says why: most often there is no `manifest.json` at the top level (choose the folder one level further in), or the file is not a `.zip` of an extension. A `manifest.json` that names a pop-up or options page in a way a browser cannot read is refused the same way, with the name of the field. If an extension is listed but the browser engine did not load it, Settings and the **Extensions** menu say so; the engine does not accept every extension.
+
+If the browser engine takes unusually long to load the extensions after a change, Settings says that it is not known yet whether each one loaded, and keeps saying so, also when you close Settings and open it again, until the engine has answered or the Browser tab is closed. The list then updates by itself and marks any extension the engine did not load. If the list cannot be read in the meantime, the note says so and Iris keeps trying.
+
+Before opening a site, Iris checks that extensions you switched off or removed cannot run. An address you type during the check opens once the check succeeds. If the check fails, the Browser tab explains why and disables its controls. **Try again** reopens the last site once the check succeeds. If you clear browsing data or import sign-ins while the tab is closed or waiting for you to retry, Iris uses a temporary blank page, closes it when the task finishes and keeps your address for the next time you open the tab.
+
+If Iris was about to load extensions and their list disappears or becomes unreadable, the Browser tab stops before loading them. Check **Settings** and restore the list if needed, then select **Try again**.
+
+If Iris's list of your extensions is lost (after restoring files from a backup, for example) while its copies of them are still there, the extensions are shown again, all switched off: switch on the ones you want. If the list is there but damaged, even in a single entry, Settings says so and nothing is loaded, changed or deleted.
+
+If the page in the Browser tab cannot start again after a change, Settings says so and still shows the list as it now is: the change itself is saved. Close the workspace rail and open it again to start the page.
 
 #### Importing sign-ins
 
@@ -502,7 +534,7 @@ You start signed out everywhere in the Browser tab. **Settings → Browser → I
 **The result.** Iris lists the sites whose cookies were copied. Reload a page that is already open in the Browser tab to use them.
 
 - **Copied does not always mean signed in.** Some sites tie a sign-in to the browser it was made in (a device-bound session). For those, the copied cookie is not enough and the site asks you to sign in again. Iris cannot tell which sites do this, so the result says "copied", not "signed in".
-- **Sign-ins that end when the browser closes** (session cookies, Chromium browsers only) are copied as such: they last until you close the rail. They are copied only while the Browser tab is open. With the tab closed they are left out and the result says how many: open the Browser tab and import again to copy them.
+- **Sign-ins that end when the browser closes** (session cookies, Chromium browsers only) are copied as such: they last until you close the rail, or until you add, remove or switch an extension, which restarts the Browser tab's page. They are copied only while the Browser tab is open. With the tab closed they are left out and the result says how many: open the Browser tab and import again to copy them.
 - A cookie that has expired, or is within a minute of expiring, when the import writes it is left out, and the result says so.
 - If Iris could not confirm what reached the Browser tab, it says the import did not finish and that some cookies may have been copied. Import again.
 - Cookies that a site set inside another site's page are not copied.
