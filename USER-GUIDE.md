@@ -32,7 +32,7 @@ The full path of the config file on your computer is shown in **Settings → Abo
 
 Click the gear button at the right end of the top bar, or press `Ctrl+,` (`Cmd+,` on macOS), to open Settings. Settings fills the window below the top bar, with the sections on the left. Press `Esc`, click **Close**, or click the gear again to return to exactly where you were: the open session and your place in its transcript are kept, and a running agent keeps streaming while Settings is open.
 
-Every change applies at once and is saved to your config file. There is no Save button.
+Most changes apply immediately. When a form has a **Save** button, use it to apply your edits.
 
 - **Appearance**
   - **Chat width:** how wide the transcript and the message box are. They always share one width.
@@ -53,7 +53,7 @@ Every change applies at once and is saved to your config file. There is no Save 
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Menu transparency:** how see-through popup menus, the model picker, the command list of the message box and dialogs are. **Glass** (the default) is frosted glass: what is behind a menu shows only as soft, blurred colour, never as readable text. **More solid** lets just a hint through. **Solid** is fully opaque with no blur, which is also the lightest on the graphics card. If your system is set to reduce transparency effects or to increase contrast, menus and dialogs are always solid, whatever is chosen here. While a dialog is open, the rest of the window is dimmed and slightly blurred.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
-- **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Project order** (Manual or Most recent first). These are the same preferences the sidebar's view menu changes; use whichever is closer.
+- **Sidebar** includes the grouping, sorting and project order controls from the sidebar view menu. It also lets you create and edit [Smart Folders](#smart-folders).
 - **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
 - **Sandboxes:** your own remote browsers, shown in the Sandbox tab of the workspace rail: add, edit, rename, remove and test them. See [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop).
 - **Browser:** where the Browser tab of the workspace rail keeps its data, and **Clear browsing data**, which signs you out of every site there. See [Browser](#browser).
@@ -157,26 +157,28 @@ If a default points at a host, agent or project that has since been removed, the
 
 Open **Settings** and choose **Agents**. This page decides which model a new session starts on and which models stand in when that model cannot answer. (**Agents & projects** is a different page: it is where you add and remove agents.)
 
-**All agents** at the top holds the values every agent uses unless it has its own:
+**All agents** at the top holds the global settings.
 
 - **Default model:** the model new sessions start on. **Each agent's own default**, the first row of the picker, clears it; the host then decides, as before.
-- **Fallback models:** an ordered list of models to try when the current model is unavailable. It starts as one empty picker labelled **Fallback**. **+ Add fallback** adds another (**Fallback 2**, **Fallback 3**, up to ten). Remove an entry with **Remove**; reorder by dragging the handle, with the **↑** and **↓** buttons, or with the arrow keys while the handle is focused. An empty list means no fallback.
+- **Fallback models:** an ordered list of models to try when the current model is unavailable. It starts as one empty picker labelled **Fallback**. **+ Add fallback** adds another (**Fallback 2**, **Fallback 3**, up to ten). Remove an entry with **Remove**; reorder by dragging the handle, with the **↑** and **↓** buttons, or with the arrow keys while the handle is focused. Changes here update agents that already use the global list and whose hosts can accept the change. Keyboard focus follows the model as you move it. An empty global list can coexist with backups configured on individual hosts.
 
 Below that is one card per agent, grouped by host when you have more than one host. Each card has the same two settings:
 
-- **Without a value of its own** an agent shows what it inherits in muted text, for example **Opus 5.5 · inherited**, or **host default** when nothing is set for all agents either.
-- **Pick a model** to give the agent its own default. **Use global** removes it again.
-- **Fallback models** are overridden as a whole list: **Set for this agent** starts from a copy of the global list, which the agent's list then replaces (the two are never combined). **No fallback** turns fallback off for that agent only, which is different from inheriting. **Use global** goes back to the global list.
-- The default model and the fallback list are independent: an agent can have its own default and still inherit the list, or the other way round.
+- **Default model** shows the inherited model or the host default until you pick one for this agent. **Use global** removes the override. Changing a default leaves all fallback lists alone.
+- **Fallback models** shows the order Hermes reports for this profile. A compact numbered list marked **inherited** follows **All agents**. **Set for this agent** makes the current list editable just for this agent. **Clear fallbacks** turns off backups for this agent only.
+- **Configured directly on the host** means the host has a different list. It already applies. **Edit this list** starts with those models in order and saves each change for this agent. **Keep host list** records them in Iris without changing the host. Lists longer than ten models are shown in full as returned by the bridge and must be edited on the host.
+- **Use global** replaces this agent's list with the global models available here. The button shows how many models that gives you or says when it will clear the list. An agent with its own empty list stays separate until you choose **Use global**.
+- **Before clearing fallbacks**, Iris names the affected agents and the models they will lose. This includes removing the last entry and changes that leave no global models available on a particular host. **Cancel** leaves the settings and the hosts unchanged.
 
 **Which model a new session gets:** the agent's own default, otherwise the default for all agents, otherwise the model the host is configured to use. A new session shows the result in the model picker beside the composer as soon as its agent's model list has loaded, and follows when you choose another agent there; you can still pick another model, or **Agent default**, before the first message, and what you pick is never replaced. A change on this page applies to the next session you start, without a restart; sessions that already exist keep their model.
 
-**Models a host does not offer.** Each agent's pickers list the models of that agent's host; the pickers under **All agents** list the models of all your hosts together. If a model chosen for all agents is not offered on an agent's host, that agent's card shows a small **Not offered** note and the model is skipped for that agent. The same happens when a saved model is later removed from a host: your choice is kept, marked, and skipped until the host offers it again. A model that is already the default, or already earlier in the list, is greyed out in the later pickers with the reason next to it.
+**Models a host does not offer.** Each agent's pickers list that host's models. The global pickers combine all reachable hosts. A saved default that is unavailable is marked and skipped. Iris filters new entries for each host and preserves existing custom entries when editing a list. The picker prevents adding the default or the same model twice.
 
 **What a fallback does.** The switching is done by the agent's host (Hermes), in the middle of a turn: when the model in use is rate limited, out of quota, overloaded or no longer available, the host moves to the next model in the list and continues the same turn, without running any tool a second time. Entries it cannot use are skipped, and it never goes back to a model it already tried. When the list is used up the turn ends with an error. The next turn starts on the session's own model again.
 
-- **The list is stored on the host.** Iris writes an agent's list to its host when you change it. That needs the optional `iris-gateway-bridge` plugin on that host; without it the card says that the host keeps its own fallback configuration, and everything else on this page still works. Because the list lives on the host, it also applies to that agent's turns started outside Iris.
-- **A list that was set up on the host by hand is not overwritten** by opening this page. The card shows what the host currently uses, with **Apply this list** (use what this page shows) and **Keep the host's list** (take the host's list over as this agent's own; nothing is changed on the host). A host list longer than 10 models is taken over up to the first 10.
+- **The list is stored on the host.** It also applies to turns started outside Iris. The optional `iris-gateway-bridge` plugin lets Iris read the list. A read-only host still shows its list. When Iris cannot verify it, the card says so and you can still set defaults.
+- **Opening Settings and reconnecting only read lists.** During an update the card shows the last confirmed list. If a save reaches Iris but the host update fails, check the host list and choose the retry action to try again. Clearing still requires confirmation. Offline agents can use **Use global** after reconnecting if their lists differ.
+
 - **You are always told.** A turn that moved to another model gets a quiet line under it in the chat, naming the models that could not answer and the one that was used, or every model that was tried when none could answer. Iris never switches silently.
 
 **Agents that are gone.** Settings saved for an agent you later removed are kept under **No longer available** at the bottom, and apply again if the agent comes back. **Remove** deletes them.
@@ -213,6 +215,7 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent. Iris opens on **All** unless you choose an agent under **Settings → New session defaults → Agent shown at startup**. The chips stay on one row. When they do not all fit, the row scrolls sideways: turn the mouse wheel over it, click the small arrow that appears at an edge with more chips beyond it, or drag the slim scrollbar that appears while the pointer is on the row. The selected chip is always brought into view.
 3. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click any session to pin or unpin it, or use **Pin** in its menu.
 4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**, which starts a new session, or opens the **New project** dialog when grouped by project (see [Adding a Project](#adding-a-project)); the filter button next to it opens the view menu.
+5. **Smart Folders** appears once you create your first folder.
 
 **Choosing a host.** The host pills at the right of the top bar decide whose agents and sessions the sidebar shows. **All**, the first pill, shows every host and is the starting choice. Click a host pill to show only that host; its first agent is selected, unless the agent you had selected is on that host, in which case it stays selected. Click the selected host pill again, or **All**, to return to every host. Exactly one of the pills is highlighted at any time.
 
@@ -234,7 +237,7 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
   - **Manual:** the order you arranged by dragging. It never changes on its own. A project you have not placed yet is listed after the ones you have.
   - **Most recent first:** the project with the most recently updated session is on top, then the next, and so on. While **Ordering** is **Name** or **Project** the projects are listed by name instead, and the choice reads **By name**.
   - Switching to **Most recent first** keeps your manual order; switching back to **Manual** restores it exactly. The first time you choose **Manual**, it starts from the order on screen.
-- **Compact rows:** one line per session instead of two.
+- **Compact rows** puts regular sessions on one line. Smart Folder rows keep a second line for the project and agent.
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all** and **Refresh all hosts**.
 
@@ -287,6 +290,20 @@ When more than one applies, the one higher in the table is shown. While a sessio
 **A list that holds still.** With **Project order** set to **Most recent first**, a project moves up when one of its sessions is updated. Project rows never move while the pointer is over the sidebar, while you are moving through it with the keyboard, or during a drag; the new order is applied when you move away, with a brief slide (no slide when your system is set to reduce motion). The sessions inside a project still update at once. Opening or selecting a session does not count as an update.
 
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
+
+### Smart Folders
+
+Use a Smart Folder to keep recurring work out of a project's three-session preview. Iris starts with no rules.
+
+1. Open **Settings → Sidebar → Smart Folders** and choose **Add folder**.
+2. Enter a **Folder name**, such as **Nightly checks**, and fill in **Session title starts with**, for example `[Nightly]`. Both fields are required. Iris ignores capitalization and surrounding spaces. Brackets are literal, so `[nightly] Links` matches and `Discuss [Nightly] results` does not.
+3. Leave **Also show in regular sessions** off to keep matching sessions out of regular lists, counts, unread dots and project activity order. Turn it on to keep them in both places. Choose **Save**.
+
+Look below the regular list for the new folder. The count follows your host, agent, archive and automation filters. If scheduled jobs are missing, enable **Bot and cron sessions** in the view menu. A closed folder still tells you how many sessions need approval. Click its name or press `Enter` to expand it in the current sort order. Iris remembers your choice and leaves the folder closed when new activity arrives.
+
+Each row shows the original project and agent. Open it to read, reply or approve as usual. A pin takes priority until you unpin it. A session can appear in several folders, and stays out of regular sessions if any matching folder keeps it separate. Search finds each eligible session once, including pins.
+
+Choose **Edit** to change a rule or **Remove** to drop it. Iris immediately applies the remaining rules to existing and new sessions, including renamed conversations. Your open chat stays in place. Removing a folder leaves the conversations and their projects untouched.
 
 ### Session Names
 
@@ -650,7 +667,7 @@ When an agent includes media in a reply — using Hermes `MEDIA:<path>` tags, Ma
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
 - **Inline approvals:** When an agent pauses for tool consent, an amber approval card appears above the composer (and a badge lights up in the header & sidebar) with one-click **Approve Once**, **Allow Session**, **Always Allow**, and **Deny** actions.
-- **Writing a longer message** — Drag the lower-right corner of the message box to make it taller or shorter, down to one full line. When text wraps, you paste text or you press `Shift+Enter`, the box scrolls just enough to show the line you're editing. You can scroll back to edit an earlier line without jumping to the end of the draft.
+- **Writing a longer message** — Press `Shift+Enter` to start a new line without sending. Drag the lower-right corner of the message box to adjust its height, down to one full line. When text wraps, you paste text or you start a new line, the box keeps its height and scrolls just enough to show the line you're editing, even in the middle of a long draft.
 - **Lists continue by themselves:** When you press `Shift+Enter` in a list item, the new line starts with the next marker, so you can keep typing the list.
   - **Numbered lists:** a line starting with a number, `.` or `)` and a space (`1. ` or `3) `) is followed by the next number with the same punctuation.
   - **Bulleted lists:** a line starting with `- `, `* ` or `+ ` is followed by the same bullet. A task item (`- [ ] ` or `- [x] `) is followed by an unchecked `- [ ] `.

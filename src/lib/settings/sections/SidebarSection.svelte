@@ -8,6 +8,7 @@
     PROJECT_ORDER_MODE_OPTIONS,
   } from '../options';
   import SettingRow from '../SettingRow.svelte';
+  import SmartFoldersEditor from '../SmartFoldersEditor.svelte';
   import type { SettingsSectionProps } from '../types';
 
   let { ui, onUiChange }: SettingsSectionProps = $props();
@@ -70,3 +71,5 @@
     onChange={(projectOrderMode) => onUiChange({ projectOrderMode })}
   />
 </SettingRow>
+
+<SmartFoldersEditor folders={ui.smartFolders} onSave={(smartFolders) => onUiChange({ smartFolders })} />

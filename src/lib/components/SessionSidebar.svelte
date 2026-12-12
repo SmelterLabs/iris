@@ -23,6 +23,8 @@
   } from '../sessions';
   import { agentFilterForHost, layoutAgentChips, validAgentFilter } from '../hostFilter';
   import { labelModelIds } from '../modelDisplay';
+  import { sessionKeyOf as sessionKey } from '../pendingSessions';
+  import { deriveSmartFolders } from '../smartFolders';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import { textScaleStyle } from '../textZoom';
   import { pullToRefresh } from '../pullToRefresh';
@@ -44,6 +46,7 @@
     SessionDensity,
     SessionGroup,
     SessionSummary,
+    SmartFolderRule,
   } from '../types';
 
   interface Props {
@@ -51,6 +54,9 @@
     agents: AgentConfig[];
     projects: ProjectConfig[];
     sessions: SessionSummary[];
+    smartFolders?: SmartFolderRule[];
+    onToggleSmartFolder?: (id: string) => void;
+    hasExternalApproval?: (session: SessionSummary) => boolean;
     errors: AgentFetchError[];
     loading: boolean;
     selectedSessionKey: string | null;
@@ -111,6 +117,9 @@
     agents,
     projects,
     sessions,
+    smartFolders = [],
+    onToggleSmartFolder,
+    hasExternalApproval = () => false,
     errors,
     loading,
     selectedSessionKey,
@@ -182,9 +191,10 @@
   let lastRevealSeq = -1;
 
   let expandedGroups = $state<Record<string, boolean>>({});
-  let renamingKey = $state<string | null>(null);
+  // The same session may have several rows. Only the one that opened the menu edits.
+  let renaming = $state<{ key: string; folderId?: string } | null>(null);
   let busyKey = $state<string | null>(null);
-  let contextMenu = $state<{ x: number; y: number; session: SessionSummary } | null>(null);
+  let contextMenu = $state<{ x: number; y: number; session: SessionSummary; folderId?: string } | null>(null);
   let contextMenuEl = $state<HTMLDivElement | null>(null);
 
   // The chips in display order: by host, each host introduced by its name, in the All
@@ -198,11 +208,10 @@
     labelModelIds([...new Set(sessions.map((s) => s.model).filter((m): m is string => !!m))]),
   );
 
-  const filtered = $derived(
+  const eligible = $derived(
     filterSessions(sessions, {
       hostId: hostFilter,
       agentId: agentFilter,
-      search,
       showArchived,
       hideAutomated,
     }),
@@ -210,19 +219,9 @@
 
   const searching = $derived(search.trim().length > 0);
 
-  function inCurrentOrder(list: SessionSummary[]): SessionSummary[] {
-    return (
-      organizeSessions(list, { groupBy: 'none', orderBy, direction: orderDirection })[0]?.sessions ??
-      []
-    );
-  }
-
-  // A search replaces the sections with one flat list of matches.
-  const searchResults = $derived(searching ? inCurrentOrder(filtered) : []);
-
-  // Pinned sessions get their own section at the top and leave their group.
-  const pinnedSessions = $derived(inCurrentOrder(filtered.filter((s) => s.pinned)));
-  const remainingSessions = $derived(filtered.filter((s) => !s.pinned));
+  const sort = $derived({ orderBy, direction: orderDirection });
+  const view = $derived(deriveSmartFolders(eligible, smartFolders, sort));
+  const searchResults = $derived(filterSessions(view.search, { search, showArchived, hideAutomated }));
 
   const projectOrderMode = $derived(
     projectOrderModeProp ?? parseProjectOrderMode(null, projectOrder),
@@ -317,7 +316,7 @@
   );
 
   function automaticGroups(): SessionGroup[] {
-    const base = organizeSessions(remainingSessions, {
+    const base = organizeSessions(view.regular, {
       groupBy,
       orderBy,
       direction: orderDirection,
@@ -409,10 +408,12 @@
   // hidden at that moment still gets a place and does not drift once it is shown again.
   const allProjectKeys = $derived.by(() => {
     if (groupBy !== 'project') return [];
-    const everything = filterSessions(sessions, { showArchived, hideAutomated }).filter(
-      (s) => !s.pinned,
-    );
-    const keys = organizeSessions(everything, {
+    const regular = hostFilter || agentFilter
+      ? deriveSmartFolders(
+          filterSessions(sessions, { showArchived, hideAutomated }), smartFolders, sort,
+        ).regular
+      : view.regular;
+    const keys = organizeSessions(regular, {
       groupBy: 'project',
       orderBy,
       direction: orderDirection,
@@ -611,10 +612,6 @@
     if (orderNoticeTimer) clearTimeout(orderNoticeTimer);
   });
 
-  function sessionKey(s: SessionSummary): string {
-    return `${s.agentId}:${s.id}`;
-  }
-
   function updateView(partial: Partial<{
     groupBy: GroupByDial;
     orderBy: OrderByDial;
@@ -666,13 +663,13 @@
   }
 
   function beginRename(session: SessionSummary) {
+    renaming = { key: sessionKey(session), folderId: contextMenu?.folderId };
     contextMenu = null;
-    renamingKey = sessionKey(session);
   }
 
   async function commitRename(session: SessionSummary, title: string) {
     const trimmed = title.trim();
-    renamingKey = null;
+    renaming = null;
     if (!trimmed || trimmed === session.title) return;
     busyKey = sessionKey(session);
     try {
@@ -735,6 +732,7 @@
     session: SessionSummary,
     at: { x: number; y: number },
     viaKeyboard: boolean,
+    folderId?: string,
   ) {
     const active = document.activeElement;
     contextMenuOpener = active instanceof HTMLElement && active !== document.body ? active : null;
@@ -744,6 +742,7 @@
         height: window.innerHeight,
       }),
       session,
+      folderId,
     };
     if (viaKeyboard) {
       await tick();
@@ -756,6 +755,7 @@
     if (e.key === 'Escape' || e.key === 'Tab') {
       e.preventDefault();
       e.stopPropagation();
+      if (contextMenu?.folderId) contextMenuOpener?.focus();
       contextMenu = null;
       return;
     }
@@ -844,7 +844,7 @@
   }}
 />
 
-{#snippet sessionRow(s: SessionSummary, underGroupHeader: boolean)}
+{#snippet sessionRow(s: SessionSummary, underGroupHeader: boolean, folderId?: string)}
   {@const key = sessionKey(s)}
   <SidebarSessionRow
     session={s}
@@ -853,16 +853,18 @@
     {density}
     showAgent={!(underGroupHeader && groupBy === 'agent')}
     showProject={!(underGroupHeader && groupBy === 'project')}
-    renaming={renamingKey === key}
+    inFolder={folderId !== undefined}
+    externalApproval={folderId !== undefined && hasExternalApproval(s)}
+    renaming={renaming?.key === key && renaming.folderId === folderId}
     modelTag={s.model ? (modelLabels.get(s.model)?.tag ?? null) : null}
     onSelect={() => {
       selectedProjectKey = null;
       onSelectSession(s);
     }}
     onPinToggle={() => runAction(s, onPinToggle)}
-    onOpenMenu={(at, viaKeyboard) => openContextMenu(s, at, viaKeyboard)}
+    onOpenMenu={(at, viaKeyboard) => openContextMenu(s, at, viaKeyboard, folderId)}
     onCommitRename={(title) => commitRename(s, title)}
-    onCancelRename={() => (renamingKey = null)}
+    onCancelRename={() => (renaming = null)}
     onNeedsTitle={onTitleWanted}
   />
 {/snippet}
@@ -1242,7 +1244,7 @@
       {@render sectionHeader(PINNED_SECTION_ID, 'Pinned')}
       {#if !collapsedSet.has(PINNED_SECTION_ID)}
         <div class="grid grid-cols-[minmax(0,1fr)] gap-px pb-1">
-          {#each pinnedSessions as s (sessionKey(s))}
+          {#each view.pinned as s (sessionKey(s))}
             {@render sessionRow(s, false)}
           {:else}
             <div class="flex min-h-7 items-center gap-1.5 pl-2 text-xs iris-dim">
@@ -1262,13 +1264,15 @@
         sessionsHeaderActions,
       )}
       {#if !collapsedSet.has(SESSIONS_SECTION_ID)}
-        {#if groups.every((g) => g.sessions.length === 0) && (groupBy !== 'project' || groups.length === 0)}
+        {#if !view.regular.length && (groupBy !== 'project' || groups.length === 0)}
           {@render emptyNote(
-            agentFilter || hostFilter
-              ? 'No sessions match these filters'
-              : pinnedSessions.length > 0
-                ? 'Everything here is pinned. Unpin a session to show it here.'
-                : 'No sessions yet',
+            view.search.length > view.pinned.length
+              ? 'Matching sessions are in Smart Folders below.'
+              : agentFilter || hostFilter
+                ? 'No sessions match these filters'
+                : view.pinned.length > 0
+                  ? 'Everything here is pinned. Unpin a session to show it here.'
+                  : 'No sessions yet',
           )}
         {:else}
           <div class="grid grid-cols-[minmax(0,1fr)] gap-px">
@@ -1361,6 +1365,41 @@
             {/if}
           </div>
         {/if}
+      {/if}
+
+      {#if smartFolders.length}
+        <section aria-label="Smart Folders" class="pt-2">
+          <h2 class="pb-1 pl-2 text-scaled-[11px] font-medium iris-dim">Smart Folders</h2>
+          {#each smartFolders as folder (folder.id)}
+            {@const rows = view.byFolderId.get(folder.id) ?? []}
+            {@const approvals = rows.filter((s) => s.status === 'needs_approval' || hasExternalApproval(s)).length}
+            <button
+              type="button"
+              class="iris-row iris-focus-ring flex min-h-7 w-full flex-wrap items-center gap-x-1.5 px-2 py-1 text-left"
+              aria-expanded={folder.open}
+              title={folder.name}
+              onclick={() => onToggleSmartFolder?.(folder.id)}
+            >
+              <SidebarIcon name="chevron" size={11} class="iris-dim transition {folder.open ? 'rotate-90' : ''}" />
+              <span class="min-w-0 flex-1 basis-20 truncate text-scaled-[13px]">{folder.name}</span>
+              <span class="text-scaled-[11px] iris-dim">({rows.length})</span>
+              {#if approvals}
+                <span class="ml-auto text-scaled-[11px] text-[var(--warn-ink)]">
+                  {approvals} {approvals === 1 ? 'needs' : 'need'} approval
+                </span>
+              {/if}
+            </button>
+            {#if folder.open}
+              <div class="grid grid-cols-[minmax(0,1fr)] gap-px pb-1 pl-2">
+                {#each rows as s (sessionKey(s))}
+                  {@render sessionRow(s, false, folder.id)}
+                {:else}
+                  <p class="py-1 pl-5 text-xs iris-dim">No matching sessions</p>
+                {/each}
+              </div>
+            {/if}
+          {/each}
+        </section>
       {/if}
     {/if}
   </div>

@@ -570,7 +570,7 @@
   }
 
   // A list command can fire several input events before restoring the intended caret.
-  // Measure once after the draft renders, and only in response to an edit.
+  // Coalesce native input events and let the list handler finish its own edit.
   let revealFrame: number | undefined;
   function cancelReveal() {
     if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
@@ -1388,6 +1388,10 @@
     ) {
       e.preventDefault();
       caret = textareaEl.selectionStart;
+      // The list command has restored both the selection and the pre-edit viewport.
+      // Reveal it now, replacing any frame queued by the intermediate input events.
+      cancelReveal();
+      revealComposerLine(textareaEl);
       return;
     }
 
