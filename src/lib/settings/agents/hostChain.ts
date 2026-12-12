@@ -1,27 +1,55 @@
-import type { FavoriteModel } from '../../types';
+import {
+  applicableChain,
+  chainsEqual,
+  findAgentOverride,
+  gatewayChainFor,
+  type AgentRef,
+  type ModelSource,
+} from '../../agentModels';
+import { modelDisplayName } from '../../modelDisplay';
+import type { AgentSettings, FavoriteModel, GatewayFallbackChain, ModelOptionsResponse } from '../../types';
 
-/** What Settings → Agents knows about the fallback chain stored on one agent's gateway. */
+/** Only a successful bridge response, including a read-only one, establishes a list. */
 export interface HostChainView {
-  /**
-   * `ready`: the chain was read. `absent`: the gateway has no bridge plugin, so it keeps
-   * its own configuration. `unknown`: not read yet, or the host cannot be reached.
-   */
-  status: 'ready' | 'absent' | 'unknown';
+  status: 'loading' | 'ready' | 'absent' | 'unavailable';
   chain: FavoriteModel[];
   writable: boolean;
-  /** A write is on its way. */
   pushing: boolean;
-  /** Why the last write failed, when it did. */
   pushError: string | null;
-  /** A write is waiting for the host to be reachable. */
-  queued: boolean;
 }
 
 export const UNKNOWN_HOST_CHAIN: HostChainView = {
-  status: 'unknown',
+  status: 'loading',
   chain: [],
   writable: false,
   pushing: false,
   pushError: null,
-  queued: false,
 };
+
+export function hostResult(answer: GatewayFallbackChain): HostChainView {
+  return answer.bridgeAvailable
+    ? { ...UNKNOWN_HOST_CHAIN, status: 'ready', chain: answer.chain, writable: answer.writable }
+    : { ...UNKNOWN_HOST_CHAIN, status: 'absent' };
+}
+
+/** Compare in order. A matching prefix of a longer host list is never a match. */
+export function chainSource(
+  settings: AgentSettings,
+  agent: AgentRef,
+  options: ModelOptionsResponse | null,
+  host: HostChainView,
+): ModelSource | null {
+  if (host.status !== 'ready') return null;
+  const filtered = gatewayChainFor(settings, agent, options, host.chain);
+  if (chainsEqual(host.chain, applicableChain(settings, agent)) ||
+      (filtered && chainsEqual(host.chain, filtered))) {
+    return findAgentOverride(settings, agent)?.fallbackModels ? 'agent' : 'global';
+  }
+  return 'host';
+}
+
+export function chainNames(chain: FavoriteModel[]): string {
+  return chain.map(({ model, provider }) =>
+    `${modelDisplayName(model, { provider })} (${provider})`,
+  ).join(' → ');
+}
