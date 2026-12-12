@@ -207,7 +207,6 @@
         hostName="host-local"
         {activeRun}
         {historyVersion}
-        lastUsage={null}
         activityDetail={mode}
         {draft}
         attachments={[]}

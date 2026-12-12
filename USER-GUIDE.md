@@ -32,7 +32,7 @@ The full path of the config file on your computer is shown in **Settings → Abo
 
 Click the gear button at the right end of the top bar, or press `Ctrl+,` (`Cmd+,` on macOS), to open Settings. Settings fills the window below the top bar, with the sections on the left. Press `Esc`, click **Close**, or click the gear again to return to exactly where you were: the open session and your place in its transcript are kept, and a running agent keeps streaming while Settings is open.
 
-Every change applies at once and is saved to your config file. There is no Save button.
+Most changes apply immediately. When a form has a **Save** button, use it to apply your edits.
 
 - **Appearance**
   - **Chat width:** how wide the transcript and the message box are. They always share one width.
@@ -53,10 +53,10 @@ Every change applies at once and is saved to your config file. There is no Save 
   - **Session list density:** Comfortable shows two lines for each session, Compact shows one. Compact also makes the status bar slightly shorter.
   - **Menu transparency:** how see-through popup menus, the model picker, the command list of the message box and dialogs are. **Glass** (the default) is frosted glass: what is behind a menu shows only as soft, blurred colour, never as readable text. **More solid** lets just a hint through. **Solid** is fully opaque with no blur, which is also the lightest on the graphics card. If your system is set to reduce transparency effects or to increase contrast, menus and dialogs are always solid, whatever is chosen here. While a dialog is open, the rest of the window is dimmed and slightly blurred.
   - **Status bar:** Show or Hide the line along the bottom of the window (shown by default). See **Status Bar** below.
-- **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Project order** (Manual or Most recent first). These are the same preferences the sidebar's view menu changes; use whichever is closer.
+- **Sidebar** includes the grouping, sorting and project order controls from the sidebar view menu. It also lets you create and edit [Smart Folders](#smart-folders).
 - **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
 - **Sandboxes:** your own remote browsers, shown in the Sandbox tab of the workspace rail: add, edit, rename, remove and test them. See [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop).
-- **Browser:** where the Browser tab of the workspace rail keeps its data, and **Clear browsing data**, which signs you out of every site there. See [Browser](#browser).
+- **Browser:** where the Browser tab of the workspace rail keeps its data, **Import sign-ins**, which copies sign-ins for sites you choose from your own browser, and **Clear browsing data**, which signs you out of every site there. See [Browser](#browser).
 - **New session defaults:** what a new session starts with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
@@ -128,7 +128,7 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 - **Agent, folder and model sit in one row under the composer**, next to the **+** (Attach) button. Each is a button showing the current choice; click it (or press `Tab` from the composer, then `Enter`) to change it.
   - **Agent:** lists every agent under its host. Choosing another agent moves the session there. A folder you did not choose yourself follows the new agent's default folder; a folder you chose stays.
   - **Project folder:** shows the project or folder name, or **No folder**. The chooser lists **Agent default** (or **No folder** when the agent has no default folder), your configured projects, **Recent folders** (folders of your latest sessions on that host that are not a project), and **Another folder** with the same **Choose folder** control as everywhere else: the system folder dialog for a host on this computer, the folder browser for a host on another computer, and **Enter path manually**. A folder you browse to is checked first and is only used when it exists.
-  - **Model:** the model picker described under **One model picker everywhere**. In a new session its first row is **Agent default**.
+  - **Model:** the button shows the model’s logo and name, even when you use the agent’s default. It reads **Model** until the name is known. Open the picker in a new session to see whether **Agent default** is selected in the first row.
 - **Keyboard:** `Tab` from the composer reaches the **+** (Attach) button, then agent, folder and model. In an open chooser `↑`/`↓` or `Tab` move between rows, `Enter` picks the focused row, and `Esc` closes the chooser. After a pick the cursor returns to the composer.
 - **Until the first message, everything can be changed.** Sending the first message creates the session on the gateway with the agent, folder and model shown.
 - **After the first message, agent and folder are fixed.** A gateway keeps a session with the agent it was created on and has no way to move it to another folder, so both are then shown as plain labels with a small lock on the folder. Rest the pointer on one to read why. To work in another folder or with another agent, start a new session. The model can still be changed at any time.
@@ -144,7 +144,7 @@ The same **Choose folder** control is used wherever Iris needs a folder: an agen
 - **Agent shown at startup:** the agent whose chip is selected in the sidebar when Iris opens, so the session list starts filtered to that agent. **All agents**, the default, opens on every agent as before. This is a fixed choice, not a memory of the last chip you clicked: you can switch to another agent or to **All** at any time, and the next start opens on the chosen agent again. If the host you last had selected in the header does not have this agent, Iris opens on **All** hosts so the agent's chip is on screen. If the agent is later removed, Iris opens on all agents and this setting shows **No longer available** until you pick another agent or clear it.
 - **Default model:** this setting has moved to **Settings → Agents**, where it can be set for all agents and for each agent (see **Agents: Default Model and Fallback Models** below). A default model you had saved here is carried over as the default for all agents.
 
-- **Auto-name sessions:** on by default. Iris gives each new session a short name written by a model from your first message (see [Session Names](#session-names)). When it is off, a session shows the start of its first message until you rename it or the gateway names it.
+- **Auto-name sessions:** on by default. Iris gives each new session a short name written by a model from your first message (see [Session Names](#session-names)). When it is off, a session shows the start of its first message and Iris makes no automatic naming request.
 - **Naming model:** the model that writes those names, chosen with the same model picker. **Automatic**, the first row, lets Iris pick a small, fast model from what each agent's gateway offers; the line under the button says which one that currently is. Naming uses a small number of tokens per session, so a small model is the best fit. A chosen model is used on every gateway that offers it; the others use the automatic choice.
 
 The first four defaults only decide what a new session starts with; you can still change agent, folder and model beside the composer before sending the first message. Starting a session from a place that already implies an agent or project (the **+** on a sidebar group, an agent filter, or `/new` inside a chat) uses that agent or project instead of the default.
@@ -157,26 +157,28 @@ If a default points at a host, agent or project that has since been removed, the
 
 Open **Settings** and choose **Agents**. This page decides which model a new session starts on and which models stand in when that model cannot answer. (**Agents & projects** is a different page: it is where you add and remove agents.)
 
-**All agents** at the top holds the values every agent uses unless it has its own:
+**All agents** at the top holds the global settings.
 
 - **Default model:** the model new sessions start on. **Each agent's own default**, the first row of the picker, clears it; the host then decides, as before.
-- **Fallback models:** an ordered list of models to try when the current model is unavailable. It starts as one empty picker labelled **Fallback**. **+ Add fallback** adds another (**Fallback 2**, **Fallback 3**, up to ten). Remove an entry with **Remove**; reorder by dragging the handle, with the **↑** and **↓** buttons, or with the arrow keys while the handle is focused. An empty list means no fallback.
+- **Fallback models:** an ordered list of models to try when the current model is unavailable. It starts as one empty picker labelled **Fallback**. **+ Add fallback** adds another (**Fallback 2**, **Fallback 3**, up to ten). Remove an entry with **Remove**; reorder by dragging the handle, with the **↑** and **↓** buttons, or with the arrow keys while the handle is focused. Changes here update agents that already use the global list and whose hosts can accept the change. Keyboard focus follows the model as you move it. An empty global list can coexist with backups configured on individual hosts.
 
 Below that is one card per agent, grouped by host when you have more than one host. Each card has the same two settings:
 
-- **Without a value of its own** an agent shows what it inherits in muted text, for example **Opus 5.5 · inherited**, or **host default** when nothing is set for all agents either.
-- **Pick a model** to give the agent its own default. **Use global** removes it again.
-- **Fallback models** are overridden as a whole list: **Set for this agent** starts from a copy of the global list, which the agent's list then replaces (the two are never combined). **No fallback** turns fallback off for that agent only, which is different from inheriting. **Use global** goes back to the global list.
-- The default model and the fallback list are independent: an agent can have its own default and still inherit the list, or the other way round.
+- **Default model** shows the inherited model or the host default until you pick one for this agent. **Use global** removes the override. Changing a default leaves all fallback lists alone.
+- **Fallback models** shows the order Hermes reports for this profile. A compact numbered list marked **inherited** follows **All agents**. **Set for this agent** makes the current list editable just for this agent. **Clear fallbacks** turns off backups for this agent only.
+- **Configured directly on the host** means the host has a different list. It already applies. **Edit this list** starts with those models in order and saves each change for this agent. **Keep host list** records them in Iris without changing the host. Lists longer than ten models are shown in full as returned by the bridge and must be edited on the host.
+- **Use global** replaces this agent's list with the global models available here. The button shows how many models that gives you or says when it will clear the list. An agent with its own empty list stays separate until you choose **Use global**.
+- **Before clearing fallbacks**, Iris names the affected agents and the models they will lose. This includes removing the last entry and changes that leave no global models available on a particular host. **Cancel** leaves the settings and the hosts unchanged.
 
 **Which model a new session gets:** the agent's own default, otherwise the default for all agents, otherwise the model the host is configured to use. A new session shows the result in the model picker beside the composer as soon as its agent's model list has loaded, and follows when you choose another agent there; you can still pick another model, or **Agent default**, before the first message, and what you pick is never replaced. A change on this page applies to the next session you start, without a restart; sessions that already exist keep their model.
 
-**Models a host does not offer.** Each agent's pickers list the models of that agent's host; the pickers under **All agents** list the models of all your hosts together. If a model chosen for all agents is not offered on an agent's host, that agent's card shows a small **Not offered** note and the model is skipped for that agent. The same happens when a saved model is later removed from a host: your choice is kept, marked, and skipped until the host offers it again. A model that is already the default, or already earlier in the list, is greyed out in the later pickers with the reason next to it.
+**Models a host does not offer.** Each agent's pickers list that host's models. The global pickers combine all reachable hosts. A saved default that is unavailable is marked and skipped. Iris filters new entries for each host and preserves existing custom entries when editing a list. The picker prevents adding the default or the same model twice.
 
 **What a fallback does.** The switching is done by the agent's host (Hermes), in the middle of a turn: when the model in use is rate limited, out of quota, overloaded or no longer available, the host moves to the next model in the list and continues the same turn, without running any tool a second time. Entries it cannot use are skipped, and it never goes back to a model it already tried. When the list is used up the turn ends with an error. The next turn starts on the session's own model again.
 
-- **The list is stored on the host.** Iris writes an agent's list to its host when you change it. That needs the optional `iris-gateway-bridge` plugin on that host; without it the card says that the host keeps its own fallback configuration, and everything else on this page still works. Because the list lives on the host, it also applies to that agent's turns started outside Iris.
-- **A list that was set up on the host by hand is not overwritten** by opening this page. The card shows what the host currently uses, with **Apply this list** (use what this page shows) and **Keep the host's list** (take the host's list over as this agent's own; nothing is changed on the host). A host list longer than 10 models is taken over up to the first 10.
+- **The list is stored on the host.** It also applies to turns started outside Iris. The optional `iris-gateway-bridge` plugin lets Iris read the list. A read-only host still shows its list. When Iris cannot verify it, the card says so and you can still set defaults.
+- **Opening Settings and reconnecting only read lists.** During an update the card shows the last confirmed list. If a save reaches Iris but the host update fails, check the host list and choose the retry action to try again. Clearing still requires confirmation. Offline agents can use **Use global** after reconnecting if their lists differ.
+
 - **You are always told.** A turn that moved to another model gets a quiet line under it in the chat, naming the models that could not answer and the one that was used, or every model that was tried when none could answer. Iris never switches silently.
 
 **Agents that are gone.** Settings saved for an agent you later removed are kept under **No longer available** at the bottom, and apply again if the agent comes back. **Remove** deletes them.
@@ -205,12 +207,15 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 
 ## Session Sidebar
 
+Internal tool calls and delegated workers never appear as separate conversations, even when automated sessions are visible. Their records are not deleted.
+
 The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 1. **Search** (`Ctrl+K`) with **+ New** beside it. Typing replaces the list with one flat **Results** list of matching sessions; `Esc` or **×** clears it.
 2. **Agent chips.** Click an agent to show only its sessions; click **All** to show every agent. Iris opens on **All** unless you choose an agent under **Settings → New session defaults → Agent shown at startup**. The chips stay on one row. When they do not all fit, the row scrolls sideways: turn the mouse wheel over it, click the small arrow that appears at an edge with more chips beyond it, or drag the slim scrollbar that appears while the pointer is on the row. The selected chip is always brought into view.
 3. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click any session to pin or unpin it, or use **Pin** in its menu.
 4. **Sessions** (titled **Projects** when grouped by project). Hover the header for **+**, which starts a new session, or opens the **New project** dialog when grouped by project (see [Adding a Project](#adding-a-project)); the filter button next to it opens the view menu.
+5. **Smart Folders** appears once you create your first folder.
 
 **Choosing a host.** The host pills at the right of the top bar decide whose agents and sessions the sidebar shows. **All**, the first pill, shows every host and is the starting choice. Click a host pill to show only that host; its first agent is selected, unless the agent you had selected is on that host, in which case it stays selected. Click the selected host pill again, or **All**, to return to every host. Exactly one of the pills is highlighted at any time.
 
@@ -232,7 +237,7 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
   - **Manual:** the order you arranged by dragging. It never changes on its own. A project you have not placed yet is listed after the ones you have.
   - **Most recent first:** the project with the most recently updated session is on top, then the next, and so on. While **Ordering** is **Name** or **Project** the projects are listed by name instead, and the choice reads **By name**.
   - Switching to **Most recent first** keeps your manual order; switching back to **Manual** restores it exactly. The first time you choose **Manual**, it starts from the order on screen.
-- **Compact rows:** one line per session instead of two.
+- **Compact rows** puts regular sessions on one line. Smart Folder rows keep a second line for the project and agent.
 - **Filters:** show **Archived** sessions and **Bot and cron sessions**, which are hidden by default. **Reset to defaults** appears once anything differs from the starting view.
 - **Collapse all / Expand all** and **Refresh all hosts**.
 
@@ -286,19 +291,33 @@ When more than one applies, the one higher in the table is shown. While a sessio
 
 **Resizing and hiding.** Drag the right edge of the sidebar to resize it between 240 and 560 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width. With the edge focused, `←` and `→` resize in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default. The button at the left of the top bar, or `Ctrl+B`, hides and shows the sidebar. Width and hidden state are remembered.
 
+### Smart Folders
+
+Use a Smart Folder to keep recurring work out of a project's three-session preview. Iris starts with no rules.
+
+1. Open **Settings → Sidebar → Smart Folders** and choose **Add folder**.
+2. Enter a **Folder name**, such as **Nightly checks**, and fill in **Session title starts with**, for example `[Nightly]`. Both fields are required. Iris ignores capitalization and surrounding spaces. Brackets are literal, so `[nightly] Links` matches and `Discuss [Nightly] results` does not.
+3. Leave **Also show in regular sessions** off to keep matching sessions out of regular lists, counts, unread dots and project activity order. Turn it on to keep them in both places. Choose **Save**.
+
+Look below the regular list for the new folder. The count follows your host, agent, archive and automation filters. If scheduled jobs are missing, enable **Bot and cron sessions** in the view menu. A closed folder still tells you how many sessions need approval. Click its name or press `Enter` to expand it in the current sort order. Iris remembers your choice and leaves the folder closed when new activity arrives.
+
+Each row shows the original project and agent. Open it to read, reply or approve as usual. A pin takes priority until you unpin it. A session can appear in several folders, and stays out of regular sessions if any matching folder keeps it separate. Search finds each eligible session once, including pins.
+
+Choose **Edit** to change a rule or **Remove** to drop it. Iris immediately applies the remaining rules to existing and new sessions, including renamed conversations. Your open chat stays in place. Removing a folder leaves the conversations and their projects untouched.
+
 ### Session Names
 
 Iris names each session for you. A few seconds after you send the first message, a model reads that message (and the names of any attached files) and writes a short title that says what the session is about, for example **Upgrade the app server to the latest release**. The title is in the language you wrote in.
 
-- **While the name is being written** the row and the chat header show **Naming…**, dimmed. Your message is not held up: naming runs beside the turn and is never part of the conversation.
-- **A first message that says very little**, such as a single word or a greeting, is named once more after the first reply, when there is more to go on.
-- **Your own name always wins.** Rename a session at any time, also while it is being named, and Iris never changes it again.
-- **A name is written once.** It does not change as the conversation goes on. To get a new one, right-click the session and choose **Regenerate title**; it is written from the conversation so far. If that fails, the old name stays.
-- **If no name can be written** (the gateway is unreachable, the request takes longer than about 20 seconds, or the gateway cannot name sessions), the session shows the start of your first message instead. Iris tries once more when the first reply is complete, and again after a lost connection returns. No error is shown.
-- **Older sessions without a name** are named one at a time as you scroll to them or open them, slowly, so starting Iris never triggers a burst of requests.
+- **While the name is being written**, the row and chat header show **Naming…**. Iris keeps waiting if the gateway sends a temporary name such as **Friendly greeting #2**. Naming runs alongside your message without delaying it.
+- **Even a greeting gets just one name.** If the reply finishes while **Naming…** is still showing, the first name can still arrive. Iris never uses the reply or later turns to replace the name you saw.
+- **To choose your own name**, use **Rename** in the sidebar or type `/title Your title`. Iris also picks up renames that the gateway identifies as user changes.
+- **To ask for a different name**, wait for **Naming…** to finish, then right-click the session and choose **Regenerate title**. This uses the conversation so far. If it fails, the old name stays.
+- **If naming fails or times out**, Iris keeps the start of your first message as the title on this device. The sidebar and chat header keep that same text through completion, refreshes and restarts.
+- **Older sessions with no name or usable first-message preview** can receive a first name when you open them or scroll them into view.
 - **The message count and the time of last activity** in the header and the sidebar now follow a running turn instead of waiting for it to end.
 
-Naming is done by the agent's Hermes gateway, with the providers that gateway is signed in to; Iris never contacts a model provider itself. Each name costs a small number of tokens: usually under 1,000 in and about 15 out, more for a very long first message. Choosing the model and switching naming off are under **Settings → New session defaults**. **Regenerate title** and the naming model need the `iris-gateway-bridge` plugin on the gateway; without it, Iris shows the name Hermes writes on its own.
+Naming is done by the agent's Hermes gateway, with the providers that gateway is signed in to; Iris never contacts a model provider itself. Each name costs a small number of tokens: usually under 1,000 in and about 15 out, more for a very long first message. Choosing the model and switching naming off are under **Settings → New session defaults**. **Regenerate title** and the naming model need the `iris-gateway-bridge` plugin on the gateway; without it, Iris can still show a first name from Hermes. If the gateway does not say who changed a name, Iris keeps the one already displayed.
 
 ## Workspace Rail
 
@@ -459,6 +478,7 @@ It is not the same as the **Sandbox** tab below. The Browser tab runs on your co
 - **Keyboard:** while you type in a page, your keys go to the page, so Iris shortcuts such as `Ctrl+N` do not act until you click somewhere in Iris.
 - **Closed means off:** switching to another tab keeps the page as it is. Closing the rail closes the page and stops its browser engine entirely; reopening the rail returns to the same address. After a restart of Iris the tab starts empty, with your sign-ins intact.
 - **One page:** there are no tabs, bookmarks, history list or zoom controls in this version.
+- **Bringing sign-ins from your own browser:** see [Importing sign-ins](#importing-sign-ins) below.
 - **Signing out everywhere:** **Settings → Browser → Clear browsing data** signs you out of every site in the Browser tab and deletes its cookies, site storage and cache. Iris asks before it does. The same page shows the folder the data is kept in.
 
 #### Extensions in the Browser Tab
@@ -486,6 +506,44 @@ If Iris refuses a folder or an archive, it says why: most often there is no `man
 If the browser engine takes unusually long to load the extensions after a change, Settings says that it is not known yet whether each one loaded, and keeps saying so, also when you close Settings and open it again, until the engine has answered or the Browser tab is closed. The list then updates by itself and marks any extension the engine did not load. If the list cannot be read in the meantime, the note says so and Iris keeps trying.
 
 If the page in the Browser tab cannot start again after a change, Settings says so and still shows the list as it now is: the change itself is saved. Close the workspace rail and open it again to start the page.
+
+#### Importing sign-ins
+
+You start signed out everywhere in the Browser tab. **Settings → Browser → Import sign-ins** copies the sign-ins (cookies) of sites you choose from another browser on this computer, so you do not have to sign in to each one again. It works with Chrome, Edge, Brave, Vivaldi, Opera, Chromium and Firefox on Windows. Saved passwords, history and bookmarks are not copied.
+
+**From Chrome, Edge or another Chromium browser.** These browsers lock their cookie files so that only the browser itself can read them. Iris does not try to open them. It asks the browser, and the browser asks you:
+
+1. In that browser, open `chrome://inspect/#remote-debugging` (in Edge, `edge://inspect/#remote-debugging`) and switch on **Allow remote debugging for this browser instance**. This switch is yours: Iris cannot turn it on and never does. It needs a recent version of the browser (Chrome 144 or later).
+2. In Iris, open **Settings → Browser → Import sign-ins**, pick the browser and choose **Read sign-ins**.
+3. The browser shows its own **Allow remote debugging?** prompt. Choose **Allow**. Iris connects once, asks for the list of cookies, and disconnects. You have two minutes to answer.
+4. Choose the sites (see below) and import.
+5. Switch the setting off again in the browser. While it is on, other programs on your computer can ask the browser the same question, and the prompt is the only thing between them and your sign-ins.
+
+**From Firefox.** There is nothing to switch on and no prompt: Firefox keeps its cookies in a plain file, and Iris reads it without changing or copying it. Firefox can stay open. If Iris cannot read the file together with the changes Firefox has not written into it yet, it imports nothing and asks you to try again or to close Firefox first, so that a site you signed out of does not come back. Cookies of container tabs and private windows are not read.
+
+**Choosing sites.** After reading, Iris lists the sites it found, with the number of cookies for each. Nothing has been copied at that point. Every site starts selected; untick what you do not want, or use the filter with **Select none** and **Select all**, which act on the rows shown. Banking, email and sign-in service sites are marked and listed first, because those are the ones to think about twice. Only the cookies of the sites you leave ticked are copied. The rest are dropped from memory when you import, go back or close the dialog, and after ten minutes at the latest. Nothing is saved to a file on the way.
+
+**The result.** Iris lists the sites whose cookies were copied. Reload a page that is already open in the Browser tab to use them.
+
+- **Copied does not always mean signed in.** Some sites tie a sign-in to the browser it was made in (a device-bound session). For those, the copied cookie is not enough and the site asks you to sign in again. Iris cannot tell which sites do this, so the result says "copied", not "signed in".
+- **Sign-ins that end when the browser closes** (session cookies, Chromium browsers only) are copied as such: they last until you close the rail. They are copied only while the Browser tab is open. With the tab closed they are left out and the result says how many: open the Browser tab and import again to copy them.
+- A cookie that has expired, or is within a minute of expiring, when the import writes it is left out, and the result says so.
+- If Iris could not confirm what reached the Browser tab, it says the import did not finish and that some cookies may have been copied. Import again.
+- Cookies that a site set inside another site's page are not copied.
+
+**If it does not work:**
+
+| Iris says | What to do |
+|---|---|
+| The browser is not running | Start it, switch on the setting, and try again. |
+| The browser is not accepting a debugging connection | The setting is off, or the browser has no such setting (it is too old). Switch it on at the address shown. |
+| The browser refused the connection | The prompt was declined or closed. Choose **Read sign-ins** again and choose **Allow**. |
+| The browser did not answer in time | The prompt was not answered within two minutes. Try again. |
+| It has no cookies that can be imported | There is nothing to copy from that browser or profile. |
+| Firefox is using its cookie file, has changes that are not in it yet, or a file beside it could not be examined | Try again. If it keeps happening, close Firefox (or start it and close it again) and try again. Iris never changes or creates a file in the Firefox profile to get around this. |
+| The import did not finish | Iris could not confirm what was copied; some cookies may have been. Import again. |
+
+Iris reads the profile the browser treats as its default. To undo an import, use **Clear browsing data**, which signs the Browser tab out of every site.
 
 ### Sandbox Tab: Your Own Browser or Desktop
 
@@ -674,6 +732,7 @@ When an agent includes media in a reply — using Hermes `MEDIA:<path>` tags, Ma
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
 - **Inline approvals:** When an agent pauses for tool consent, an amber approval card appears above the composer (and a badge lights up in the header & sidebar) with one-click **Approve Once**, **Allow Session**, **Always Allow**, and **Deny** actions.
+- **Writing a longer message** — Press `Shift+Enter` to start a new line without sending. Drag the lower-right corner of the message box to adjust its height, down to one full line. When text wraps, you paste text or you start a new line, the box keeps its height and scrolls just enough to show the line you're editing, even in the middle of a long draft.
 - **Lists continue by themselves:** When you press `Shift+Enter` in a list item, the new line starts with the next marker, so you can keep typing the list.
   - **Numbered lists:** a line starting with a number, `.` or `)` and a space (`1. ` or `3) `) is followed by the next number with the same punctuation.
   - **Bulleted lists:** a line starting with `- `, `* ` or `+ ` is followed by the same bullet. A task item (`- [ ] ` or `- [x] `) is followed by an unchecked `- [ ] `.
@@ -770,12 +829,13 @@ A single line along the very bottom of the window. The left side describes the s
 
 **Session items (left).** Shown while a session is open. They follow the session you select, and are hidden on the Crons tab, in Settings and when no session is selected.
 
-- **Context window** — a small ring that fills clockwise from the top as the session uses up the model's context window, with the percent beside it, for example `42%`. The ring and the percent turn amber from 70% and red from 90%. In a narrow window the percent goes first and the ring stays. Hover for the exact figures: tokens used, the model's limit, the model, and the last turn's input, output, cached and reasoning tokens.
+- **Context window** — a small ring that fills clockwise from the top as the session uses up the model's context window, with the percent beside it, for example `42%`. The ring and the percent turn amber from 70% and red from 90%. In a narrow window the percent goes first and the ring stays. Hover for the exact figures: tokens used, the model's limit, the model, and a token breakdown labeled by turn or whole session.
   - *What the number is:* the provider's own token count for the session's most recent model request (new input, cached input and cache writes together), against the context window the gateway holds for the model that answered. It is not a running total. It follows the latest request during a turn (refreshed each time a tool finishes), drops after the gateway compresses the conversation, and its limit changes when you switch models.
   - *A leading `~`* means the percent is approximate, and the tooltip says which side: the provider reported no token count so the size is the gateway's estimate, or no context window is declared for the model so the limit is the gateway's default.
   - *An empty ring with a dash* means the figure is not known, and the tooltip says what is needed: the bridge plugin on the gateway, or one more turn in this session (the gateway keeps the figure in memory, so it starts again after a gateway restart).
   - If the provider counts more tokens than the limit, the ring is full and the tooltip shows both figures as reported.
-- **Prompt cache** — `Cache warm · 4m` while your next message can reuse the provider's cached prompt (cheaper and faster), with the time left counting down: minutes, then seconds in the last minute. It switches to `Cache cold` when the time runs out. The time comes from the gateway's own cache clock for that session. `Cache —` means the expiry is not known, and the tooltip says why: the model or provider used no prompt caching on the last turn, or it publishes no cache lifetime. Iris does not guess one. The tooltip also shows the cached tokens read and written on the last turn.
+- **Prompt cache** — `Cache warm · 4m` while your next message can reuse the provider's cached prompt (cheaper and faster), with the time left counting down: minutes, then seconds in the last minute. It switches to `Cache cold` when the time runs out. The time comes from the gateway's own cache clock for that session. `Cache —` means the expiry is not known, and the tooltip says why: the model or provider used no prompt caching on the last turn, or it publishes no cache lifetime. Iris does not guess one. The tooltip also labels cached tokens read and written by turn or whole session.
+- **Turn tokens** — `12.4k in · 830 out` shows the input and output counts for one turn in the open chat. While a reply is in progress, Iris keeps the last reported turn on screen until the gateway supplies usage for the new one. Hover over the counts or focus them with Tab to see which turn they describe, the exact figures and any cache reads and writes. Press Esc to dismiss the tooltip. Hiding the status bar also hides these counts.
 - **Tokens per second** — while a reply is streaming, an estimate such as `~37 t/s`; when the turn ends it is replaced by the measured rate of that turn, such as `42 t/s`. The rate is output tokens divided by the time the model spent generating. The wait for the first token, tool runs and time waiting for your approval are not counted. The tooltip shows the time to first token.
 
 A dash (`—`) means Iris does not have the figure, never that it is zero. Context usage and cache expiry need the optional **iris-gateway-bridge** plugin on the gateway (see `plugins/iris-gateway-bridge/README.md`); without it both show a dash and the tooltip says so. Tokens per second works with any gateway. After a gateway restart the bar keeps the last figures it had and refreshes them when the gateway is back; you do not need to restart Iris.
@@ -786,7 +846,7 @@ A dash (`—`) means Iris does not have the figure, never that it is zero. Conte
 - **N behind** — how many commits the build you are running is behind the latest in its source checkout, for example `3 behind`. Shown only when the count is above zero.
 - **Version** — the Iris version and the short commit of the build, for example `v0.4.1 · 678bce9`. The tooltip shows when the build you are running was made, the latest available version and commit, and when Iris last checked. A copy of Iris installed without its source checkout has nothing to compare with and says so.
 
-**Narrow windows.** The bar always stays on one line. As the window gets narrower, items give way in this order: the version drops its commit, the cache item becomes an icon, **N behind** hides, tokens per second hides, context usage shrinks to its percentage, the update marker becomes an icon, then the cache item and context usage hide. The version is never hidden.
+**Narrow windows.** The bar stays on one line. First the Iris version drops its commit, the Hermes version hides and the cache label shortens. Then **N behind**, tokens per second and the pair of turn counts hide in that order. If space gets tighter, the context ring and the update icon lose their labels, then cache and context hide. The Iris version stays visible.
 
 ## Keyboard Shortcuts
 

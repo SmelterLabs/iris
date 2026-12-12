@@ -12,8 +12,8 @@ export interface SessionListContext {
   isLive: (key: string) => boolean;
   /** When Iris created a session, by session key. */
   createdAtMs: ReadonlyMap<string, number>;
-  /** When the user last renamed a session, by session key. */
-  renamedAtMs: ReadonlyMap<string, number>;
+  /** Reconcile the title with the row on screen, just as for a single-session read. */
+  reviewTitle: (previous: SessionSummary | undefined, fresh: SessionSummary) => SessionSummary;
 }
 
 /**
@@ -32,11 +32,8 @@ export function mergeSessionList(
   const listed = fresh.map((item) => {
     const key = sessionKeyOf(item);
     const existing = known.get(key);
-    if (!existing) return item;
-    const merged = ctx.isLive(key) ? mergeLiveSummary(existing, item) : item;
-    return (ctx.renamedAtMs.get(key) ?? -Infinity) >= ctx.requestedAtMs
-      ? withFields(merged, existing, TITLE_FIELDS)
-      : merged;
+    const merged = existing && ctx.isLive(key) ? mergeLiveSummary(existing, item) : item;
+    return ctx.reviewTitle(existing, merged);
   });
   const listedKeys = new Set(listed.map(sessionKeyOf));
   const createdMeanwhile = previous.filter((s) => {

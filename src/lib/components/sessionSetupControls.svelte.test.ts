@@ -7,6 +7,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FolderCheck } from '../projectFolder';
+import { createInitialRunState } from '../runs';
 import { AGENT_FIXED_NOTE, FOLDER_FIXED_NOTE, type FolderChoice } from '../sessionSetup';
 import type {
   AgentConfig,
@@ -105,7 +106,6 @@ function renderChat(overrides: Record<string, unknown> = {}) {
     hostName: 'Host Local',
     activeRun: null,
     historyVersion: 0,
-    lastUsage: null,
     draft: '',
     attachments: [],
     skills: [],
@@ -406,12 +406,34 @@ describe('a new session before its first message', () => {
     expect(document.querySelectorAll('[data-setup-popover]').length).toBe(1);
   });
 
+  it('shows only the resolved model on the button while keeping the default row selected', async () => {
+    const props = renderChat({ modelOptions: null, loadingModelOptions: true });
+    const trigger = modelTrigger();
+    expect(clean(trigger)).toMatch(/^Model\s*▴$/);
+    expect(trigger.getAttribute('aria-label')).toContain('Change model');
+
+    props.modelOptions = OPTIONS;
+    props.loadingModelOptions = false;
+    await settle();
+    expect(clean(trigger)).toMatch(/^Alpha Large\s*▴$/);
+    expect(trigger.querySelector('.iris-model-label-dense [data-lab-icon]')).not.toBeNull();
+    expect(trigger.getAttribute('aria-label')).toContain('Alpha Large');
+    trigger.click();
+    await settle();
+    const row = document.querySelector('[data-picker-default]')!;
+    expect(clean(row)).toMatch(/Agent default.*Alpha Large/);
+    expect(row.getAttribute('aria-pressed')).toBe('true');
+    expect(props.onSelectModel).not.toHaveBeenCalled();
+  });
+
   it('offers the agent default model in the model picker and reports that choice', async () => {
     const props = renderChat({ session: session({ model: 'alpha-small', provider: 'provider-alpha' }) });
+    expect(clean(modelTrigger())).toMatch(/^Alpha Small\s*▴$/);
     modelTrigger().click();
     await settle();
     const row = document.querySelector<HTMLElement>('[data-picker-default]')!;
     expect(clean(row)).toContain('Agent default');
+    expect(row.getAttribute('aria-pressed')).toBe('false');
     row.click();
     await settle();
     expect(props.onSelectModel).toHaveBeenCalledWith(null);
@@ -419,6 +441,30 @@ describe('a new session before its first message', () => {
 });
 
 describe('a session that exists on a gateway', () => {
+  it('uses the neutral placeholder until the session model is known', async () => {
+    const props = renderChat({ session: { ...EXISTING, model: null, provider: null }, modelOptions: null });
+    expect(clean(modelTrigger())).toMatch(/^Model\s*▴$/);
+    props.session = EXISTING;
+    await settle();
+    expect(clean(modelTrigger())).toMatch(/^Alpha Large\s*▴$/);
+  });
+
+  it('shows the model serving a run ahead of the session model', async () => {
+    const run = createInitialRunState({
+      runId: 'run-1',
+      agentId: EXISTING.agentId,
+      sessionId: EXISTING.id,
+      userText: 'Review the project.',
+    });
+    renderChat({
+      session: EXISTING,
+      activeRun: { ...run, status: 'running', servedModel: 'alpha-small', servedProvider: 'provider-alpha' },
+    });
+    await settle();
+    expect(clean(modelTrigger())).toMatch(/^Alpha Small\s*▴$/);
+    expect(modelTrigger().getAttribute('aria-label')).toContain('Alpha Small');
+  });
+
   it('shows agent and folder as fixed, with the reason on hover', async () => {
     renderChat({ session: EXISTING, folderAuto: false });
     await settle();

@@ -341,6 +341,22 @@ describe('organizeSessions ordering', () => {
 });
 
 describe('filterSessions and formatting helpers', () => {
+  it('excludes internal work even when automation, pins and archives are visible', () => {
+    const chat = makeSession({ id: 'chat', source: 'api_server', title: 'Tool review' });
+    const workers = ['tool', ' SUBAGENT ', 'delegate'].map((source, i) =>
+      makeSession({ id: `worker-${i}`, agentId: `agent-${i}`, source, title: 'Internal review',
+        pinned: true, unread: true, archived: i === 2 }),
+    );
+    const items = [chat, ...workers];
+    for (const hideAutomated of [true, false]) {
+      const options = { hideAutomated, showArchived: true };
+      expect(filterSessions(items, options)).toEqual([chat]);
+      expect(filterSessions(items, { ...options, search: 'Internal' })).toEqual([]);
+      expect(filterSessions(items, { ...options, pinnedOnly: true })).toEqual([]);
+    }
+    expect(items).toEqual([chat, ...workers]);
+  });
+
   it('filters by host, agent, project, search, archived, pinned, and automated flags', () => {
     const items = [
       makeSession({ id: '1', hostId: 'h1', agentId: 'a1', projectName: 'Core', title: 'Build API' }),

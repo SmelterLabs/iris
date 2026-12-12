@@ -8,6 +8,8 @@ pub mod attachments;
 pub mod browser;
 #[cfg(feature = "desktop")]
 pub mod browser_extensions;
+#[cfg(feature = "desktop")]
+pub mod browser_import;
 pub mod config;
 pub mod deep_link;
 pub mod deploy;
@@ -252,8 +254,11 @@ fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String>
 #[cfg_attr(feature = "desktop", tauri::command)]
 fn save_ui_preferences(
     state: State<'_, AppState>,
-    ui: UiPreferences,
+    mut ui: UiPreferences,
 ) -> Result<UiPreferences, String> {
+    if ui.normalize_smart_folders() != 0 {
+        return Err("Each Smart Folder needs a unique ID, a name and a title prefix.".into());
+    }
     let mut cfg = state.snapshot_config()?;
     let ui = ui.carrying_over(&cfg.ui);
     cfg.ui = ui.clone();
@@ -1151,6 +1156,7 @@ pub fn run() {
         .manage(attachment_state)
         .manage(terminal::TerminalManager::new())
         .manage(browser_pane)
+        .manage(browser_import::ImportState::default())
         .invoke_handler(main_webview_only(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
@@ -1300,6 +1306,12 @@ pub fn run() {
             browser_extensions::browser_extensions_remove,
             browser_extensions::browser_extensions_menu,
             browser_extensions::browser_extensions_open,
+            browser_import::browser_import_sources,
+            browser_import::browser_import_begin,
+            browser_import::browser_import_read,
+            browser_import::browser_import_write,
+            browser_import::browser_import_cancel,
+            browser_import::browser_import_drop,
         ]))
         .build(tauri::generate_context!())
         .expect("error while running Iris application")

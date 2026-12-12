@@ -14,6 +14,7 @@ import {
   describeContext,
   describeHermesVersion,
   describeRate,
+  describeTurnTokens,
   describeUpdate,
   describeVersion,
   formatCompactTokens,
@@ -625,6 +626,29 @@ describe('version, commits behind and update marker', () => {
   });
 });
 
+describe('turn tokens', () => {
+  const last = { input_tokens: 12_432, output_tokens: 830, cache_read_tokens: 8_123, cache_write_tokens: 0 };
+
+  it('keeps the last report while streaming until the run supplies its own figures', () => {
+    const waiting = describeTurnTokens(null, last, true);
+    expect(waiting.text).toBe('12.4k in · 830 out');
+    expect(waiting.tooltip).toContain('Last reported turn');
+    expect(waiting.tooltip).toContain('Input: 12,432 · Output: 830');
+    expect(waiting.tooltip).toContain('Cache read: 8,123');
+    expect(waiting.tooltip).toContain('Cache write: 0');
+    const live = describeTurnTokens({ output_tokens: 0 }, last, true);
+    expect(live.text).toBe('— in · 0 out');
+    expect(live.tooltip).toContain('This turn');
+    expect(live.tooltip).not.toMatch(/Cache|12,432/);
+  });
+
+  it('does not infer counts from a total, missing data or invalid values', () => {
+    for (const usage of [null, { total_tokens: 1000 }, { input_tokens: -1, output_tokens: NaN }]) {
+      expect(describeTurnTokens(null, usage, false).text).toBe('— in · — out');
+    }
+  });
+});
+
 describe('narrow windows', () => {
   const session = { metrics: view(), lastUsage: null, sessionModel: null };
   const rate: TurnRate = { tokensPerSecond: 42, approximate: false, timeToFirstTokenMs: 900, outputTokens: 600, generationMs: 14_000 };
@@ -632,6 +656,7 @@ describe('narrow windows', () => {
   const all: StatusSegment[] = [
     describeContext(session),
     describeCache(session, NOW),
+    describeTurnTokens(null, { input_tokens: 12_432, output_tokens: 830 }, false),
     describeRate({ live: null, last: rate, streaming: false }),
     describeUpdate(status) as StatusSegment,
     describeBehind(status) as StatusSegment,
@@ -692,12 +717,13 @@ describe('narrow windows', () => {
     expect(modes.context).toBe('hidden');
     expect(modes.cache).toBe('hidden');
     expect(modes.rate).toBe('hidden');
+    expect(modes['turn-tokens']).toBe('hidden');
     expect(modes.behind).toBe('hidden');
     expect(modes.update).toBe('compact');
   });
 
   it('skips steps for segments that are not on the bar', () => {
-    const versionOnly = [all[6]];
+    const versionOnly = all.filter((s) => s.id === 'version');
     expect(resolveSegmentModes(versionOnly, 400)).toEqual({ version: 'full' });
     expect(resolveSegmentModes(versionOnly, 60)).toEqual({ version: 'compact' });
   });

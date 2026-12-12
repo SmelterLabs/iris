@@ -36,6 +36,10 @@ desktop = [
     "dep:webview2-com",
     "dep:windows-core",
     "dep:zip",
+    # Sign-in import of the Browser tab: one WebSocket call to a browser the user opened
+    # for debugging, and the public suffix list that tells one site from another.
+    "dep:tokio-tungstenite",
+    "dep:psl",
 ]
 web = [
     "dep:axum",
@@ -55,7 +59,7 @@ tower-http = { version = "0.6", features = ["fs", "cors"], optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net"] }
 tokio-util = { version = "0.7", features = ["io"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
@@ -73,6 +77,9 @@ sha2 = "0.10"
 portable-pty = { version = "0.9", optional = true }
 # Browser tab extensions: reading a `.zip` of an unpacked extension
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
+# Sign-in import of the Browser tab (loopback only, so no TLS)
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
+psl = { version = "2", optional = true }
 
 # Browser tab: the engine's own interfaces for history, settings, browsing data and
 # extensions. The same versions Tauri's runtime already builds with.

@@ -7,10 +7,10 @@
     describeContext,
     describeHermesVersion,
     describeRate,
+    describeTurnTokens,
     describeUpdate,
     describeVersion,
     resolveSegmentModes,
-    type SegmentAction,
     type SessionMetricsView,
     type StatusSegment,
   } from '../statusBar';
@@ -38,6 +38,7 @@
     /** Session figures are shown only while a session is in view. */
     sessionActive: boolean;
     metrics: SessionMetricsView | null;
+    runUsage?: RunUsage | null;
     lastUsage: RunUsage | null;
     sessionModel: string | null;
     liveRate: TurnRate | null;
@@ -60,6 +61,7 @@
     density,
     sessionActive,
     metrics,
+    runUsage = null,
     lastUsage,
     sessionModel,
     liveRate,
@@ -119,6 +121,7 @@
       list.push(
         describeContext(session),
         describeCache(session, now),
+        describeTurnTokens(runUsage, lastUsage, streaming),
         describeRate({ live: liveRate, last: lastRate, streaming }),
       );
     }
@@ -145,8 +148,14 @@
   const leftSegments = $derived(visible.filter((segment) => segment.side === 'left'));
   const rightSegments = $derived(visible.filter((segment) => segment.side === 'right'));
 
-  function runAction(action: SegmentAction | null) {
-    if (action === 'open-update') onOpenUpdate();
+  const tooltipId = $props.id();
+  let hovered = $state(false);
+  let focused = $state(false);
+  let dismissed = $state(false);
+  const showDetails = $derived((hovered || focused) && !dismissed);
+
+  function dismissOnEscape(event: KeyboardEvent) {
+    if (event.key === 'Escape' && showDetails) dismissed = true;
   }
 
   function shownText(segment: StatusSegment): string {
@@ -175,14 +184,41 @@
 {/snippet}
 
 {#snippet segmentItem(segment: StatusSegment)}
-  {#if segment.action}
+  {#if segment.action === 'show-details'}
+    <span
+      role="presentation"
+      class="inline-flex shrink-0"
+      onpointerenter={() => { hovered = true; dismissed = false; }}
+      onpointerleave={() => { hovered = false; }}
+    >
+      <button
+        type="button"
+        class="iris-status-segment details-trigger {TONE_CLASS[segment.tone]}"
+        aria-describedby={tooltipId}
+        data-segment={segment.id}
+        data-mode={modes[segment.id]}
+        onfocus={() => { focused = true; dismissed = false; }}
+        onblur={() => { focused = false; }}
+        onclick={() => { dismissed = false; }}
+      >
+        {@render segmentBody(segment)}
+      </button>
+      <span
+        id={tooltipId}
+        role="tooltip"
+        hidden={!showDetails}
+        class:iris-float={showDetails}
+        class="details-tip"
+      >{segment.tooltip}</span>
+    </span>
+  {:else if segment.action === 'open-update'}
     <button
       type="button"
       class="iris-status-segment iris-status-action {TONE_CLASS[segment.tone]}"
       title={segment.tooltip}
       data-segment={segment.id}
       data-mode={modes[segment.id] ?? 'full'}
-      onclick={() => runAction(segment.action)}
+      onclick={onOpenUpdate}
     >
       {@render segmentBody(segment)}
     </button>
@@ -197,6 +233,8 @@
     </span>
   {/if}
 {/snippet}
+
+<svelte:window onkeydown={dismissOnEscape} />
 
 <footer
   class="iris-statusbar {density === 'compact' ? 'iris-statusbar-compact' : ''}"
@@ -214,3 +252,35 @@
     {/each}
   </div>
 </footer>
+
+<style>
+  /* The two sides still clip independently. Let the tooltip extend above the bar. */
+  .iris-statusbar {
+    position: relative;
+    overflow: visible;
+  }
+
+  .details-trigger:focus-visible {
+    outline: 2px solid var(--glass-input-focus);
+    outline-offset: -1px;
+  }
+
+  .details-tip {
+    position: absolute;
+    bottom: 100%;
+    left: min(10rem, 25%);
+    max-width: 72%;
+    padding: 0.5rem 0.75rem;
+    white-space: pre-line;
+    line-height: 1.5;
+    color: var(--text);
+  }
+
+  /* Keep the tooltip open across the few pixels between the button and the bar edge. */
+  .details-tip::after {
+    content: '';
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 0.25rem;
+  }
+</style>

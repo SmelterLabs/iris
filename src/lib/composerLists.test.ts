@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { continueList, minimalEdit } from './composerLists';
+import { continueList, continueListInTextarea, minimalEdit } from './composerLists';
 
 /**
  * Run `continueList` on a text in which `|` marks the caret (or two of them the selection),
@@ -128,6 +129,26 @@ describe('continueList', () => {
       text: '1. hello\n2. world',
       caret: 12,
     });
+  });
+});
+
+describe('continueListInTextarea', () => {
+  it('restores the insertion point and viewport after renumbering moves them', () => {
+    const box = document.createElement('textarea');
+    box.value = '1. first\n2. second\n3. third\n4. fourth';
+    const end = box.value.indexOf('\n3.');
+    box.setSelectionRange(end, end);
+    box.scrollTop = 20;
+    box.addEventListener('input', () => {
+      // Simulate the scroll position being clamped during the replacement.
+      box.scrollTop = 0;
+    });
+
+    expect(continueListInTextarea(box)).toBe(true);
+    expect(box.value).toBe('1. first\n2. second\n3. \n4. third\n5. fourth');
+    expect(box.selectionStart).toBe(box.value.indexOf('\n4.'));
+    expect(box.selectionEnd).toBe(box.selectionStart);
+    expect(box.scrollTop).toBe(20);
   });
 });
 

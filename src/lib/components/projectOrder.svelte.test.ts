@@ -221,6 +221,27 @@ describe('Project order choice in the view menu', () => {
     );
   });
 
+  it('seeds hidden projects from regular activity and keeps empty configured projects movable', () => {
+    const { root, onProjectOrderChange } = renderSidebar({
+      projects: [{ id: 'builds', name: 'Builds', path: '/workspace/builds' }],
+      sessions: [
+        ...SESSIONS,
+        { ...session('run1', 'Docs Site', NOW, 'agent-beta'), title: 'Check docs' },
+        { ...session('run2', 'Builds', NOW + 1), title: 'Check builds' },
+      ],
+      smartFolders: [{ id: 'a', name: 'Checks', titlePrefix: 'Check ', open: false, alsoShowInRegular: false }],
+    });
+    expect(order(root)).toEqual(['demo app', 'docs site', 'api server', 'builds']);
+    expect(header(root, 'builds').ariaLabel).toContain('empty, 0 sessions');
+    click(agentChip(root, 'Alpha'));
+    expect(order(root)).toEqual(['demo app', 'api server']);
+    expect(root.querySelector('section[aria-label="Smart Folders"]')?.textContent).toContain('(1)');
+    press(header(root, 'api server'), 'ArrowUp', { altKey: true });
+    expect(onProjectOrderChange).toHaveBeenCalledExactlyOnceWith(
+      ['api server', 'builds', 'demo app', 'docs site'], 'manual',
+    );
+  });
+
   it('names the automatic order By name while the ordering lists projects by name', () => {
     const { root } = renderSidebar({ orderBy: 'title' });
     expect(openProjectOrder(root).options.map((o) => o.textContent?.trim())).toEqual(['Manual', 'By name']);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import {
     addChips,
     applyUploadProgress,
@@ -59,6 +59,7 @@
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import { continueListInTextarea } from '../composerLists';
+  import { revealComposerLine } from '../composerScroll';
   import { modelAccessibleName } from '../modelDisplay';
   import {
     formatRelativeTime,
@@ -102,7 +103,6 @@
     ProjectConfig,
     PersistedMessage,
     RunApprovalRequest,
-    RunUsage,
     SessionSummary,
     SkillInfo,
   } from '../types';
@@ -133,7 +133,6 @@
     activeRun: ActiveRunState | null;
     externalApproval?: RunApprovalRequest | null;
     historyVersion: number;
-    lastUsage: RunUsage | null;
     /** Turns of this session that ran on another model than they started on. */
     modelNotices?: readonly ModelNotice[];
     /** A run's live turn was replaced by its stored turn; the notice moves with it. */
@@ -208,7 +207,6 @@
     activeRun,
     externalApproval = null,
     historyVersion,
-    lastUsage,
     modelNotices = [],
     onNoticeAnchored,
     activityDetail = 'compact',
@@ -279,8 +277,11 @@
   /** The session's model as assistive technology reads it on the composer's model button. */
   const composerModelName = $derived.by(() => {
     const model = activeRun?.servedModel ?? session.model;
-    if (!model) return 'default';
-    return modelAccessibleName(model, { provider: activeRun?.servedProvider ?? session.provider });
+    if (model) return modelAccessibleName(model, { provider: activeRun?.servedProvider ?? session.provider });
+    if (!session.localOnly) return 'default';
+    return modelOptions?.model
+      ? `${modelAccessibleName(modelOptions.model, { provider: modelOptions.provider })} (agent default)`
+      : 'agent default';
   });
   const needsAutoFork = $derived(!isWritableApiSession(session));
 
@@ -565,16 +566,42 @@
     }
   }
 
+  // A list command can fire several input events before restoring the intended caret.
+  // Coalesce native input events and let the list handler finish its own edit.
+  let revealFrame: number | undefined;
+  function cancelReveal() {
+    if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
+    revealFrame = undefined;
+  }
+  onDestroy(cancelReveal);
+
+  function requestReveal() {
+    if (revealFrame !== undefined) return;
+    const key = viewKey;
+    revealFrame = requestAnimationFrame(() => {
+      revealFrame = undefined;
+      if (key === viewKey && textareaEl && document.activeElement === textareaEl) {
+        revealComposerLine(textareaEl);
+      }
+    });
+  }
+
+  async function restoreCaret(pos: number) {
+    const key = viewKey;
+    await tick();
+    if (!textareaEl || key !== viewKey) return;
+    textareaEl.focus({ preventScroll: true });
+    textareaEl.setSelectionRange(pos, pos);
+    requestReveal();
+  }
+
   function insertAtCaret(text: string) {
     const el = textareaEl;
     const start = el?.selectionStart ?? draft.length;
     const end = el?.selectionEnd ?? draft.length;
     onDraftChange(`${draft.slice(0, start)}${text}${draft.slice(end)}`);
     caret = start + text.length;
-    void tick().then(() => {
-      el?.focus();
-      el?.setSelectionRange(start + text.length, start + text.length);
-    });
+    void restoreCaret(caret);
   }
 
   /** Attach what the system clipboard holds: copied files, a picture, or text. */
@@ -806,10 +833,7 @@
     const next = insertMention(draft, mentionQuery, caret, mention);
     onDraftChange(next.text);
     caret = next.caret;
-    void tick().then(() => {
-      textareaEl?.focus();
-      textareaEl?.setSelectionRange(next.caret, next.caret);
-    });
+    void restoreCaret(caret);
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
@@ -1088,15 +1112,6 @@
     }
   }
 
-  const displayUsage = $derived(activeRun?.usage ?? lastUsage);
-
-  function formatTokens(n?: number): string {
-    if (!n || n <= 0) return '0';
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-    return String(n);
-  }
-
   /**
    * Ctrl+V in the message: copied files and pictures become attachments, and so does long text.
    * Short text is pasted into the message as usual.
@@ -1295,6 +1310,7 @@
     'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted';
 
   function handleComposerKeydown(e: KeyboardEvent) {
+    if (e.isComposing) return;
     if (showMentionPalette) {
       if (mentionItems.length > 0) {
         if (matchesShortcut(e, 'mention.next')) {
@@ -1355,12 +1371,15 @@
     // box's own. Never during IME composition.
     if (
       matchesShortcut(e, 'composer.newline') &&
-      !e.isComposing &&
       textareaEl &&
       continueListInTextarea(textareaEl)
     ) {
       e.preventDefault();
       caret = textareaEl.selectionStart;
+      // The list command has restored both the selection and the pre-edit viewport.
+      // Reveal it now, replacing any frame queued by the intermediate input events.
+      cancelReveal();
+      revealComposerLine(textareaEl);
       return;
     }
 
@@ -1447,18 +1466,6 @@
     </div>
 
     <div class="flex items-center gap-2 text-scaled-[11px] iris-dim">
-      {#if displayUsage && (displayUsage.total_tokens || displayUsage.input_tokens)}
-        <div
-          class="iris-pill px-2.5 py-0.5 font-mono text-scaled-[10px] iris-muted"
-          title="Last turn tokens (input / output / cache read)"
-        >
-          {formatTokens(displayUsage.input_tokens)} in · {formatTokens(displayUsage.output_tokens)} out
-          {#if displayUsage.cache_read_tokens}
-            · {formatTokens(displayUsage.cache_read_tokens)} cache
-          {/if}
-        </div>
-      {/if}
-
       {#if !session.localOnly}
         <button
           type="button"
@@ -1825,7 +1832,13 @@
             const el = e.currentTarget as HTMLTextAreaElement;
             caret = el.selectionStart;
             onDraftChange(el.value);
+            if (!(e instanceof InputEvent && e.isComposing)) requestReveal();
           }}
+          oncompositionstart={cancelReveal}
+          oncompositionend={requestReveal}
+          onblur={cancelReveal}
+          onpointerdown={cancelReveal}
+          onwheel={cancelReveal}
           onkeydown={handleComposerKeydown}
           onkeyup={trackCaret}
           onclick={trackCaret}
@@ -1835,7 +1848,7 @@
           placeholder={isRunning
             ? 'Type course-correction and press Enter to steer this run…'
             : `Message ${session.agentName}… (type / for skills & commands, @ for project files, paste or drop files)`}
-          class="max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
+          class="min-h-[calc(1lh+2*var(--spacing))] max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
         ></textarea>
 
         <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5">
@@ -1897,6 +1910,7 @@
               defaultOption={session.localOnly
                 ? {
                     label: 'Agent default',
+                    triggerOrder: 'model-only',
                     hint: 'Start on the model the agent is configured to use.',
                     model: modelOptions?.model ?? null,
                     provider: modelOptions?.provider ?? null,
@@ -1909,14 +1923,12 @@
               loading={loadingModelOptions}
               saving={savingModel}
               error={modelError}
-              placeholder="Default model"
+              placeholder="Model"
               triggerSize="dense"
               showProvider={false}
               triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
               triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
-              triggerAriaLabel="Session model: {session.localOnly && !session.model
-                ? 'agent default'
-                : composerModelName}. Change model"
+              triggerAriaLabel="Session model: {composerModelName}. Change model"
               triggerTitle="Change model or reasoning effort for this session (/model)"
               focusOnClose={() => textareaEl}
               onClose={() => (modelError = null)}

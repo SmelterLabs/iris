@@ -53,6 +53,15 @@ export interface FavoriteModel {
   model: string;
 }
 
+/** A sidebar view. Keep the same id across renames, rule edits and open/close changes. */
+export interface SmartFolderRule {
+  id: string;
+  name: string;
+  titlePrefix: string;
+  alsoShowInRegular: boolean;
+  open: boolean;
+}
+
 export interface UiPreferences {
   groupBy: GroupByDial;
   orderBy: OrderByDial;
@@ -62,6 +71,8 @@ export interface UiPreferences {
   projectOrder: string[];
   /** `manual` or `recent`; missing in config files written before the setting existed (`parseProjectOrderMode`). */
   projectOrderMode?: string | null;
+  /** Omit to keep the saved rules. Send [] to remove the last folder. */
+  smartFolders?: SmartFolderRule[];
   favoriteModels?: FavoriteModel[];
   /** Chat column width; missing in config files written before the setting existed. */
   chatWidth?: ChatWidthMode;
@@ -301,7 +312,7 @@ export interface LocalSessionState {
   orphanedSessions: SessionRef[];
   /** Agents whose one-time cleanup of old empty sessions has finished. */
   leftoverCleanupAgents: string[];
-  /** Sessions whose name is not final yet (see `sessionTitles.ts`), by session key. */
+  /** Pending requests and stable names (see `sessionTitles.ts`), by session key. */
   titleRecords?: TitleRecords;
   /**
    * Reasoning effort chosen per gateway session, keyed by `<agentId>:<sessionId>`. Only
@@ -394,35 +405,16 @@ export interface TitleResult {
   outputTokens: number | null;
 }
 
-/**
- * Iris's own note about a session whose name is not final. A session without a record is
- * settled: whatever title its gateway holds stays.
- */
-export interface TitleRecord {
-  /** `first`: named from its first message. `backfill`: an older session. `regenerate`: asked for by the user. */
-  kind: 'first' | 'backfill' | 'regenerate';
-  /**
-   * `pending`: a name is being written. `provisional`: `title` is a stand-in cut from the
-   * first message. `named`: a model named it from a thin first message, and it is named once
-   * more after the first reply.
-   */
-  phase: 'pending' | 'provisional' | 'named';
-  /** The stand-in shown while `provisional`. */
-  title: string | null;
-  /** The title Iris last stored on the gateway for this session, if any. */
-  written: string | null;
-  /** The first message, shortened; what a later attempt names the session from. */
-  prompt: string;
-  attachments: string[];
-  /** The first message says too little to name the session well. */
-  thin: boolean;
-  /** The one retry at the end of the first turn has been used. */
-  retried: boolean;
-  /** The gateway could not be reached; try again when it answers. */
-  retryWhenOnline: boolean;
-  /** Milliseconds. */
-  startedAt: number;
-}
+/** Only the displayed name needs to survive once automatic naming has ended. */
+export type TitleRecord =
+  | { phase: 'settled'; title: string }
+  | {
+      phase: 'pending';
+      kind: 'first' | 'backfill';
+      prompt: string;
+      attachments: string[];
+      startedAt: number;
+    };
 
 export type TitleRecords = Record<string, TitleRecord>;
 
