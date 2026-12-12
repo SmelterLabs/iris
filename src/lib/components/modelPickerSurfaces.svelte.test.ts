@@ -50,13 +50,24 @@ const ALPHA_OPTIONS: ModelOptionsResponse = {
       authenticated: false,
       models: ['offline-one'],
     }),
+    // alpha-large: nothing said, so the full range. alpha-small: no reasoning control.
     provider({
       slug: 'provider-alpha',
       name: 'Provider Alpha',
       isCurrent: true,
       models: ['alpha-large', 'alpha-small'],
+      capabilities: { 'alpha-small': { reasoning: false } },
     }),
-    provider({ slug: 'provider-beta', name: 'Provider Beta', models: ['beta-one', 'beta-two'] }),
+    // The gateway names the levels of both models itself.
+    provider({
+      slug: 'provider-beta',
+      name: 'Provider Beta',
+      models: ['beta-one', 'beta-two'],
+      capabilities: {
+        'beta-one': { reasoning_efforts: ['low', 'medium', 'high'] },
+        'beta-two': { reasoning_efforts: ['none', 'low', 'high', 'max'] },
+      },
+    }),
   ],
 };
 
@@ -175,7 +186,7 @@ describe('shared model picker', () => {
     expect(popover()).toBeNull();
   });
 
-  it('opens outside any clipping parent, with providers collapsed and unconnected ones last', async () => {
+  it('opens outside any clipping parent, with providers collapsed and unconnected ones folded away', async () => {
     renderPicker();
     const panel = await openPicker();
     expect(panel.parentElement).toBe(document.body);
@@ -184,20 +195,85 @@ describe('shared model picker', () => {
 
     const groups = [...panel.querySelectorAll<HTMLElement>('button[aria-expanded]')];
     expect(groups.map((g) => g.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false']);
-    expect(groups.map((g) => g.textContent!.includes('not connected'))).toEqual([false, false, true]);
-    expect(groups[2].textContent).toContain('Provider Offline');
+    expect(groups.map((g) => g.textContent!.replace(/\s+/g, ' ').trim())).toEqual([
+      'Provider Alpha default 2',
+      'Provider Beta 2',
+      'Not connected 1',
+    ]);
+    expect(panel.textContent).not.toContain('Provider Offline');
     expect(modelRows(panel)).toEqual([]);
+
+    // Nothing the gateway lists is hidden for good: the fold opens.
+    groups[2].click();
+    flushSync();
+    buttonByText(panel, 'Provider Offline').click();
+    flushSync();
+    expect(modelRows(panel)).toEqual(['offline-one']);
   });
 
-  it('expands a provider on click and auto-expands search matches', async () => {
+  it('opens on the provider of the chosen model, unless that model is among the favorites', async () => {
+    renderPicker({ defaultOption: null, currentModel: 'beta-two', currentProvider: 'provider-beta' });
+    let panel = await openPicker();
+    expect(modelRows(panel)).toEqual(['beta-one', 'beta-two']);
+    expect(panel.querySelector('[data-current="true"] [data-model-id]')!.getAttribute('data-model-id')).toBe(
+      'beta-two',
+    );
+    press('Escape');
+    for (const component of mounted.splice(0)) unmount(component);
+    document.body.innerHTML = '';
+
+    renderPicker({
+      defaultOption: null,
+      currentModel: 'beta-two',
+      currentProvider: 'provider-beta',
+      favorites: [{ provider: 'provider-beta', model: 'beta-two' }],
+    });
+    panel = await openPicker();
+    expect(modelRows(panel)).toEqual(['beta-two']);
+    expect(panel.querySelector('button[aria-expanded="true"]')).toBeNull();
+  });
+
+  it('expands a provider on click', async () => {
     renderPicker();
     const panel = await openPicker();
     buttonByText(panel, 'Provider Beta').click();
     flushSync();
     expect(modelRows(panel)).toEqual(['beta-one', 'beta-two']);
+  });
 
+  it('lists the matches of a search in one list, favorites first, each with its provider', async () => {
+    renderPicker({ favorites: [{ provider: 'provider-beta', model: 'beta-two' }] });
+    const panel = await openPicker();
     type(panel.querySelector('input')!, 'small');
     expect(modelRows(panel)).toEqual(['alpha-small']);
+    expect(panel.querySelector('button[aria-expanded]')).toBeNull();
+    expect(panel.querySelector('[data-picker-default]')).toBeNull();
+    expect(panel.querySelector('[data-picker-matches]')!.textContent).toContain('Provider Alpha');
+
+    // A provider's name matches all of its models; the favorite leads and is listed once.
+    type(panel.querySelector('input')!, 'provider');
+    expect(modelRows(panel)).toEqual(['beta-two', 'alpha-large', 'alpha-small', 'beta-one', 'offline-one']);
+    expect(panel.querySelector('[data-picker-matches]')!.textContent).toContain('Provider Offline · not connected');
+
+    type(panel.querySelector('input')!, 'nothing like this');
+    expect(panel.textContent).toContain('No matching models found.');
+  });
+
+  it('picks the first match with Enter in the search box', async () => {
+    const props = renderPicker();
+    const panel = await openPicker();
+    press('Enter');
+    expect(props.onSelect).not.toHaveBeenCalled();
+
+    type(panel.querySelector('input')!, 'two');
+    press('Enter');
+    await settle();
+    expect(props.onSelect).toHaveBeenCalledWith({
+      provider: 'provider-beta',
+      model: 'beta-two',
+      reasoningEffort: undefined,
+    });
+    expect(popover()).toBeNull();
   });
 
   it('offers the no-selection choice as the first row and reports it as null', async () => {
@@ -312,85 +388,234 @@ describe('shared model picker', () => {
     expect(panel.textContent).toContain('The gateway returned no providers.');
   });
 
-  const effortGroup = (panel: HTMLElement) => panel.querySelector<HTMLElement>('[aria-label="Reasoning effort"]')!;
+  const effortControl = (panel: HTMLElement) => panel.querySelector<HTMLElement>('[data-picker-effort]')!;
   const effortLabels = (panel: HTMLElement) =>
-    [...effortGroup(panel).querySelectorAll('button')].map((b) => b.textContent!.trim());
+    [...effortControl(panel).querySelectorAll('button')].map((b) => b.textContent!.trim());
   const pressedEffort = (panel: HTMLElement) =>
-    [...effortGroup(panel).querySelectorAll('button[aria-pressed="true"]')].map((b) => b.textContent!.trim());
+    [...effortControl(panel).querySelectorAll('button[aria-pressed="true"]')].map((b) => b.textContent!.trim());
+  const rowOf = (panel: HTMLElement, model: string) =>
+    panel.querySelector(`[data-model-row] [data-model-id="${model}"]`)!.closest<HTMLElement>('[data-picker-row]')!;
+  const rowLevels = (panel: HTMLElement, model: string) =>
+    [...rowOf(panel, model).querySelectorAll<HTMLElement>('[data-level]')].map((b) => b.textContent!.trim());
 
-  async function pickBetaTwo(panel: HTMLElement) {
-    buttonByText(panel, 'Provider Beta').click();
-    flushSync();
-    buttonByText(panel, 'Beta Two').click();
-    await settle();
+  /** The composer's picker on a session that runs Beta Two. */
+  function renderSessionPicker(overrides: Record<string, unknown> = {}) {
+    return renderPicker({
+      showReasoning: true,
+      defaultOption: null,
+      currentModel: 'beta-two',
+      currentProvider: 'provider-beta',
+      ...overrides,
+    });
   }
 
-  it('offers the reasoning levels without a Default choice and starts on Medium', async () => {
-    const props = renderPicker({ showReasoning: true });
-    const panel = await openPicker();
-    expect(effortLabels(panel)).toEqual(['Off', 'Low', 'Med', 'High']);
-    expect(pressedEffort(panel)).toEqual(['Med']);
+  function reset() {
+    press('Escape');
+    for (const component of mounted.splice(0)) unmount(component);
+    document.body.innerHTML = '';
+  }
 
-    await pickBetaTwo(panel);
-    expect(props.onSelect).toHaveBeenCalledWith({
+  it('offers the levels of the model in use and marks none while no level was sent', async () => {
+    renderSessionPicker();
+    const panel = await openPicker();
+    expect(effortControl(panel).querySelector('[role="group"]')!.getAttribute('aria-label')).toBe(
+      'Reasoning effort for Beta Two',
+    );
+    expect(effortLabels(panel)).toEqual(['Off', 'Low', 'High', 'Max']);
+    expect(pressedEffort(panel)).toEqual([]);
+    expect(trigger().querySelector('[data-picker-trigger-effort]')).toBeNull();
+  });
+
+  it('offers every level to a model nothing is known about', async () => {
+    renderSessionPicker({ currentModel: 'alpha-large', currentProvider: 'provider-alpha', reasoningEffort: 'max' });
+    const panel = await openPicker();
+    expect(effortLabels(panel)).toEqual(['Off', 'Low', 'Med', 'High', 'XHigh', 'Max']);
+    expect(pressedEffort(panel)).toEqual(['Max']);
+  });
+
+  it('marks the level in effect, fitted to the model, and shows it on the trigger', async () => {
+    for (const [reasoningEffort, shown] of [
+      ['max', 'Max'],
+      ['none', 'Off'],
+      // Beta Two has no Medium and no XHigh: the nearest weaker level runs.
+      ['medium', 'Low'],
+      ['xhigh', 'High'],
+      // A value that names no level reads as Medium.
+      ['', 'Low'],
+      ['default', 'Low'],
+    ]) {
+      renderSessionPicker({ reasoningEffort });
+      expect(trigger().querySelector('[data-picker-trigger-effort]')!.textContent).toContain(shown);
+      expect(trigger().getAttribute('aria-label')).toContain('reasoning effort:');
+      expect(pressedEffort(await openPicker())).toEqual([shown]);
+      reset();
+    }
+  });
+
+  it('applies a level to the model in use at once and closes', async () => {
+    const props = renderSessionPicker({ reasoningEffort: 'low' });
+    const panel = await openPicker();
+    buttonByText(effortControl(panel), 'Max').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenCalledExactlyOnceWith({
       provider: 'provider-beta',
       model: 'beta-two',
+      reasoningEffort: 'max',
+    });
+    expect(popover()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+
+    // The surface owns the level, as it owns the model.
+    props.reasoningEffort = 'max';
+    flushSync();
+    expect(pressedEffort(await openPicker())).toEqual(['Max']);
+  });
+
+  it('sends the level in use with a picked model, fitted to that model', async () => {
+    const props = renderSessionPicker({ reasoningEffort: 'max' });
+    let panel = await openPicker();
+    // Beta One stops at High.
+    buttonByText(rowOf(panel, 'beta-one'), 'Beta One').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenLastCalledWith({
+      provider: 'provider-beta',
+      model: 'beta-one',
+      reasoningEffort: 'high',
+    });
+
+    // A model without a reasoning control is sent no level.
+    panel = await openPicker();
+    buttonByText(panel, 'Provider Alpha').click();
+    flushSync();
+    buttonByText(rowOf(panel, 'alpha-small'), 'Alpha Small').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenLastCalledWith({
+      provider: 'provider-alpha',
+      model: 'alpha-small',
+      reasoningEffort: undefined,
+    });
+  });
+
+  it('sends Medium, fitted, with a picked model while no level was sent before', async () => {
+    const props = renderSessionPicker();
+    const panel = await openPicker();
+    buttonByText(rowOf(panel, 'beta-one'), 'Beta One').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenLastCalledWith({
+      provider: 'provider-beta',
+      model: 'beta-one',
       reasoningEffort: 'medium',
     });
   });
 
-  it('reads a missing, empty or unknown reasoning effort as Medium', async () => {
-    for (const reasoningEffort of [null, '', 'default']) {
-      renderPicker({ showReasoning: true, reasoningEffort });
-      expect(pressedEffort(await openPicker())).toEqual(['Med']);
-      press('Escape');
-      for (const component of mounted.splice(0)) unmount(component);
-      document.body.innerHTML = '';
-    }
+  it('offers on every row the levels of that model, and picks model and level with one click', async () => {
+    const props = renderSessionPicker({ reasoningEffort: 'max' });
+    const panel = await openPicker();
+    buttonByText(panel, 'Provider Alpha').click();
+    flushSync();
+    expect(rowLevels(panel, 'beta-one')).toEqual(['Low', 'Med', 'High']);
+    expect(rowLevels(panel, 'beta-two')).toEqual(['Off', 'Low', 'High', 'Max']);
+    expect(rowLevels(panel, 'alpha-large')).toEqual(['Off', 'Low', 'Med', 'High', 'XHigh', 'Max']);
+    expect(rowLevels(panel, 'alpha-small')).toEqual([]);
+    // Marked: the level in effect on the row in use, the level a click would send elsewhere.
+    const marked = (model: string) =>
+      [...rowOf(panel, model).querySelectorAll('[data-level][data-marked="true"]')].map((b) => b.textContent!.trim());
+    expect(marked('beta-two')).toEqual(['Max']);
+    expect(marked('beta-one')).toEqual(['High']);
+
+    buttonByText(rowOf(panel, 'beta-one'), 'Low').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenCalledExactlyOnceWith({
+      provider: 'provider-beta',
+      model: 'beta-one',
+      reasoningEffort: 'low',
+    });
+    expect(popover()).toBeNull();
   });
 
-  it('reports the level picked before the model', async () => {
-    const props = renderPicker({ showReasoning: true });
+  it('moves along the levels of a row with Right and Left', async () => {
+    renderSessionPicker({ reasoningEffort: 'high' });
     const panel = await openPicker();
-    buttonByText(effortGroup(panel), 'High').click();
-    flushSync();
-    expect(pressedEffort(panel)).toEqual(['High']);
-    await pickBetaTwo(panel);
-    expect(props.onSelect).toHaveBeenCalledWith({
-      provider: 'provider-beta',
-      model: 'beta-two',
-      reasoningEffort: 'high',
+    const row = rowOf(panel, 'beta-one');
+    const main = row.querySelector<HTMLElement>('[data-model-row]')!;
+    const level = (name: string) => row.querySelector<HTMLElement>(`[data-level="${name}"]`)!;
+    main.focus();
+    // Right lands on the level a click on the row would send, then moves on; it stops at the last.
+    press('ArrowRight');
+    expect(document.activeElement).toBe(level('high'));
+    press('ArrowRight');
+    expect(document.activeElement).toBe(level('high'));
+    press('ArrowLeft');
+    press('ArrowLeft');
+    expect(document.activeElement).toBe(level('low'));
+    press('ArrowLeft');
+    expect(document.activeElement).toBe(main);
+    // Down from a level continues from its row.
+    press('ArrowRight');
+    press('ArrowDown');
+    expect(document.activeElement).toBe(rowOf(panel, 'beta-two').querySelector('[data-model-row]'));
+  });
+
+  it('reaches the effort control with the arrow keys', async () => {
+    renderSessionPicker({ reasoningEffort: 'high' });
+    const panel = await openPicker();
+    const stops = [...panel.querySelectorAll<HTMLElement>('[data-nav]')];
+    const last = stops[stops.length - 1];
+    expect(last.getAttribute('data-effort')).toBe('high');
+    stops[stops.length - 2].focus();
+    press('ArrowDown');
+    expect(document.activeElement).toBe(last);
+    press('ArrowRight');
+    expect((document.activeElement as HTMLElement).getAttribute('data-effort')).toBe('max');
+    press('ArrowLeft');
+    press('ArrowLeft');
+    expect((document.activeElement as HTMLElement).getAttribute('data-effort')).toBe('low');
+  });
+
+  it('says so when the model in use has no effort setting', async () => {
+    renderSessionPicker({ currentModel: 'alpha-small', currentProvider: 'provider-alpha', reasoningEffort: 'high' });
+    const panel = await openPicker();
+    expect(effortLabels(panel)).toEqual([]);
+    expect(effortControl(panel).textContent).toContain('This model has no effort setting.');
+    expect(trigger().querySelector('[data-picker-trigger-effort]')).toBeNull();
+  });
+
+  it('offers, on the no-selection choice, the levels of the model it stands for', async () => {
+    const props = renderPicker({
+      showReasoning: true,
+      defaultOption: { label: 'Agent default', model: 'alpha-large', provider: 'provider-alpha' },
+    });
+    const panel = await openPicker();
+    expect(effortLabels(panel)).toEqual(['Off', 'Low', 'Med', 'High', 'XHigh', 'Max']);
+    expect(pressedEffort(panel)).toEqual([]);
+
+    // Choosing a level is choosing that model with it.
+    buttonByText(effortControl(panel), 'XHigh').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenCalledExactlyOnceWith({
+      provider: 'provider-alpha',
+      model: 'alpha-large',
+      reasoningEffort: 'xhigh',
     });
   });
 
-  it('reopens on the level the session already has', async () => {
-    const props = renderPicker({ showReasoning: true, reasoningEffort: 'low' });
-    let panel = await openPicker();
-    expect(pressedEffort(panel)).toEqual(['Low']);
-
-    // A level clicked without picking a model is not a choice: the next open shows what is in effect.
-    buttonByText(effortGroup(panel), 'High').click();
-    flushSync();
-    press('Escape');
-    panel = await openPicker();
-    expect(pressedEffort(panel)).toEqual(['Low']);
-    press('Escape');
-
-    // The surface owns the level, as it owns the model.
-    props.reasoningEffort = 'high';
-    flushSync();
-    expect(pressedEffort(await openPicker())).toEqual(['High']);
+  it('asks for a model when there is none to set a level for', async () => {
+    renderPicker({ showReasoning: true, options: null, loading: true });
+    const panel = await openPicker();
+    expect(effortLabels(panel)).toEqual([]);
+    expect(effortControl(panel).textContent).toContain('Pick a model to set its effort.');
   });
 
   it('shows the reasoning control only where the surface asks for it', async () => {
-    renderPicker({ showReasoning: true });
-    expect((await openPicker()).querySelector('[aria-label="Reasoning effort"]')).not.toBeNull();
-    press('Escape');
-    for (const component of mounted.splice(0)) unmount(component);
-    document.body.innerHTML = '';
+    renderSessionPicker({ reasoningEffort: 'high' });
+    expect((await openPicker()).querySelector('[data-picker-effort]')).not.toBeNull();
+    reset();
 
-    renderPicker();
-    expect((await openPicker()).querySelector('[aria-label="Reasoning effort"]')).toBeNull();
+    renderPicker({ defaultOption: null, currentModel: 'beta-two', currentProvider: 'provider-beta' });
+    const panel = await openPicker();
+    expect(panel.querySelector('[data-picker-effort]')).toBeNull();
+    expect(panel.querySelector('[data-level]')).toBeNull();
+    expect(trigger().querySelector('[data-picker-trigger-effort]')).toBeNull();
   });
 });
 
@@ -529,8 +754,7 @@ describe('favorites shared between surfaces', () => {
     expect(shared.favorites).toEqual([]);
     press('Escape');
     const again = await openPicker(sectionTarget);
-    expect(again.querySelector('section[aria-label="Favorites"]')!.textContent).toContain(
-      'Star a model to pin it here.',
-    );
+    expect(again.querySelector('section[aria-label="Favorites"]')).toBeNull();
+    expect(again.textContent).toContain('Star a model to keep it at the top.');
   });
 });

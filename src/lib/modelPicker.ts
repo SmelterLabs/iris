@@ -1,4 +1,10 @@
 import { modelMatchesSearch } from './modelDisplay';
+import {
+  effortInEffect,
+  effortLevelsFor,
+  type ModelEfforts,
+  type ReasoningEffort,
+} from './reasoningEffort';
 import type { FavoriteModel, ModelOptionsResponse, ModelProviderOption } from './types';
 
 /** One provider row in the picker, with the models currently visible under it. */
@@ -66,7 +72,16 @@ export function mergeSameHostModelOptions(
     const additions = peerModels.filter((m) => !seen.has(m));
     if (additions.length === 0) return p;
     changed = true;
-    return { ...p, models: [...current, ...additions] };
+    // What a peer says about a model it added comes along; the profile's own word wins.
+    const peerCapabilities = Object.assign(
+      {},
+      ...peers.map((peer) => peer.providers.find((pp) => pp.slug === p.slug)?.capabilities ?? {}),
+    );
+    return {
+      ...p,
+      models: [...current, ...additions],
+      capabilities: { ...peerCapabilities, ...(p.capabilities ?? {}) },
+    };
   });
   return changed ? { ...target, providers: mergedProviders } : target;
 }
@@ -147,6 +162,66 @@ export function buildProviderGroups(
     }
   }
   return groups;
+}
+
+/**
+ * The providers a picker shows opened when it opens: the one holding the chosen model, unless
+ * that model is already in view among the favorites. Everything else starts collapsed.
+ */
+export function initiallyExpanded(
+  options: ModelOptionsResponse | null,
+  active: ActiveModel,
+  favorites: FavoriteModel[],
+): Set<string> {
+  const { model } = active;
+  if (!options || !model) return new Set();
+  const holder = active.provider
+    ? options.providers.find((p) => p.slug === active.provider)
+    : sortProviders(options.providers).find((p) => providerModels(p).includes(model));
+  if (!holder || !providerModels(holder).includes(model)) return new Set();
+  return isFavorite(favorites, holder.slug, model) ? new Set() : new Set([holder.slug]);
+}
+
+/** The levels a model offers through a provider, by what its gateway says about it. */
+export function providerModelEfforts(
+  provider: ModelProviderOption | null | undefined,
+  model: string,
+): ModelEfforts {
+  return effortLevelsFor(model, provider?.capabilities?.[model]);
+}
+
+/** The model a picker's reasoning effort control applies to, with its levels. */
+export interface PickerEffort extends ModelEfforts {
+  provider: string;
+  model: string;
+  /** The level in effect, fitted to this model; null when no level was sent for it. */
+  current: ReasoningEffort | null;
+}
+
+/**
+ * What the reasoning effort control of a picker shows: the levels of `target` and the one in
+ * effect. Null when there is no model to set a level for, or no provider to send it through
+ * (a model the gateway reports without one, missing from every list).
+ */
+export function resolvePickerEffort(
+  options: ModelOptionsResponse | null,
+  target: ActiveModel,
+  wanted: string | null,
+): PickerEffort | null {
+  const { model } = target;
+  if (!model) return null;
+  const holder = target.provider
+    ? options?.providers.find((p) => p.slug === target.provider)
+    : sortProviders(options?.providers ?? []).find((p) => providerModels(p).includes(model));
+  const provider = target.provider ?? holder?.slug;
+  if (!provider) return null;
+  const efforts = providerModelEfforts(holder, model);
+  return {
+    ...efforts,
+    provider,
+    model,
+    current: wanted === null ? null : effortInEffect(efforts.levels, wanted),
+  };
 }
 
 export function favoriteKey(fav: FavoriteModel): string {

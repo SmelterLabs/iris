@@ -413,11 +413,14 @@ Hermes on each host owns your model providers, logins, API keys and fallback mod
 
 ### Choosing a model for a session
 
-The model button sits in the row under the message box, next to the **+** (Attach), agent and folder buttons. It shows the model's logo and name. Click it, or type `/model` in the message box, to open the model picker above the message box.
+The model button sits in the row under the message box, next to the **+** (Attach), agent and folder buttons. It shows the model's logo and name, followed by the reasoning effort in use (for example **Fable 5.2 · High**). Click it, or type `/model` in the message box, to open the model picker above the message box.
 
 - **Pick a model:** click it. The picker closes and your next message uses that model.
-- **Reasoning effort:** the **Reasoning** row offers **Off**, **Low**, **Med** and **High**. Click a level first, then click a model; to change only the level, click the level and then the model you are already on. **Med** is used until you choose another level. The level is remembered for that session. **Fork from here** copies it. After a whole-chat fork, the picker can show **Med** even though the copied model still uses the original level.
-- **A new session:** until you send the first message, the first row is **Agent default**, the model the agent is set to start on. The button then shows that model's name (it reads **Model** until the name is known). A new session that has a model set starts on **Med**; one left on **Agent default** gets a level when you first pick a model for it.
+- **Reasoning effort:** the **Effort** row at the bottom of the picker shows the levels of the model you are on, from **Off** through **Low**, **Med**, **High** and **XHigh** to **Max**. Each model has its own set: one may stop at **High**, another may add **XHigh** and **Max**, some cannot be turned **Off**, and a model that only switches reasoning shows **Off** and **On**. Click a level and it applies at once; the picker closes and the button shows the new level.
+- **Model and effort in one click:** point at any model (or move to it with the arrow keys) and its own levels appear on its row. Click one to switch to that model at that level. Clicking the model's name instead keeps the level you are on; if the new model does not have that level, the nearest lower one is used, and the outlined level on the row shows which.
+- **The level is remembered** for that session, with the model: across refreshes, restarts of Iris and forks. A session Iris never set a level for shows none; it runs on whatever the agent is configured to use.
+- **When Iris does not know a model's levels,** it offers the whole range. A level the model does not have runs at the nearest lower one.
+- **A new session:** until you send the first message, the first row is **Agent default**, the model the agent is set to start on. The button then shows that model's name (it reads **Model** until the name is known). A new session that has a model set starts on **Med** (or the nearest level that model has); one left on **Agent default** has no level until you pick one, which also sets the session to that model.
 - **The choice sticks.** Iris remembers the model you picked and sends it with every message of that session, so it holds across refreshes, gateway restarts, account switches, restarts of Iris and forks. The sidebar, the button and the status bar show the model your next message will use. A session you never picked a model for uses the agent's default. The choice belongs to this Iris installation, not every computer that connects to the gateway.
 - **If the provider of your chosen model is no longer signed in,** the message fails with the gateway's error instead of quietly going to another model.
 - **While a turn is running,** the button shows the model that is answering it.
@@ -426,12 +429,13 @@ The model button sits in the row under the message box, next to the **+** (Attac
 
 Every place where you choose a model uses this same picker: the model button in the chat, the default and fallback models in **Settings → Agents**, and the naming model in **Settings → New session defaults**.
 
-- **Providers:** every provider the gateway reports is listed, collapsed, with its logo, name, model count and badges: **connected**, **custom** or **not connected**, **default** for the gateway's default provider, and **active** (or **selected**) for the provider that holds the current model. Providers that are not connected come last and their logo is grey. Click a provider to show its models.
-- **Search:** type in **Search models or providers…**. Every word must match the readable name (`fable 5.2`), the model's id (`claude-fable-5-2`), the lab (`anthropic`) or the provider. Matching providers open by themselves; clear the search to collapse them again.
-- **Favorites:** click **☆** next to any model to pin it to **Favorites** at the top of every picker; click **★** to remove it. A favorite your gateway no longer offers stays listed, crossed out and marked **unavailable**, until you unstar it.
-- **Reload:** **↻** reloads the model list of the agent the picker is about (named under the title). If the gateway cannot be reached, the picker shows the reason and **Try again**; favorites and the first row stay usable.
-- **Keyboard:** the search box has the focus when the picker opens. `↓` and `↑` move through the rows, `Tab` also reaches the stars, `Enter` picks, and `Esc` closes only the picker (a Settings page underneath stays open). After a pick or `Esc` the cursor goes back to the message box, or to the button you opened the picker from.
-- **The picker closes** after a pick, on `Esc`, on **×**, or when you click outside it.
+- **Favorites** come first: click **☆** on any model's row to keep it at the top of every picker; click **★** to remove it. The star shows when you point at a row. A favorite your gateway no longer offers stays listed, crossed out and marked **unavailable**, until you unstar it.
+- **All models:** the providers your gateway is signed in to, each with its logo, name and model count; **default** marks the gateway's default provider and **custom** a custom endpoint. Click a provider to show its models. The provider of the model you are on is open when the picker opens, unless that model is one of your favorites. Providers the gateway is not signed in to are folded under **Not connected** at the end.
+- **The current model** has a check mark.
+- **Search:** just type. Every word must match the readable name (`fable 5.2`), the model's id (`claude-fable-5-2`), the lab (`anthropic`) or the provider. The matches are one list, favorites first, each with the provider that offers it. `Enter` picks the first match.
+- **Reload:** **↻** in the search box reloads the model list of the agent the picker is about (in Settings it is named under the search box). If the gateway cannot be reached, the picker shows the reason and **Try again**; favorites and the first row stay usable.
+- **Keyboard:** the search box has the focus when the picker opens. `↓` and `↑` move through the rows and down to the **Effort** row, `→` and `←` move along the effort levels of the row you are on, `Tab` also reaches the stars, `Enter` picks, and `Esc` closes only the picker (a Settings page underneath stays open). After a pick or `Esc` the cursor goes back to the message box, or to the button you opened the picker from.
+- **The picker closes** after a pick, on `Esc`, or when you click outside it.
 
 ### How models are named
 

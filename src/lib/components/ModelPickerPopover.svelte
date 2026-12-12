@@ -5,32 +5,48 @@
     buildProviderGroups,
     computePopoverPlacement,
     findDisabledModel,
+    initiallyExpanded,
     isActiveModel,
     isFavorite,
+    isProviderConnected,
+    providerModelEfforts,
     providerModels,
     resolveFavorites,
+    resolvePickerEffort,
     resolvePickerSelection,
     type ModelPickerSelection,
     type PickerDefaultOption,
     type PickerDisabledModel,
     type PopoverPlacement,
     type PopoverSide,
+    type ProviderGroup,
   } from '../modelPicker';
   import {
     describeProvider,
     labelModelIds,
     labelModels,
     modelAccessibleName,
+    modelMatchesSearch,
   } from '../modelDisplay';
-  import { REASONING_EFFORT_LEVELS, resolveReasoningEffort } from '../reasoningEffort';
+  import {
+    DEFAULT_REASONING_EFFORT,
+    effortInEffect,
+    effortText,
+    type ReasoningEffort,
+  } from '../reasoningEffort';
   import { matchesShortcut } from '../shortcuts';
-  import type { FavoriteModel, ModelOptionsResponse } from '../types';
+  import type { FavoriteModel, ModelOptionsResponse, ModelProviderOption } from '../types';
   import LabIcon from './LabIcon.svelte';
   import ModelLabel from './ModelLabel.svelte';
+  import SidebarIcon from './SidebarIcon.svelte';
 
   /**
    * The popover half of the shared model picker. Surfaces do not use it directly: they
    * render `ModelPicker.svelte`, which pairs it with its trigger button.
+   *
+   * Top to bottom: the search box, favorites, the providers with their models, and (where a
+   * choice can carry one) the reasoning effort of the model in use. Every click applies at
+   * once and closes the picker; nothing is staged.
    */
   interface Props {
     open: boolean;
@@ -38,13 +54,14 @@
     anchor: HTMLElement | null;
     /** Side of the trigger to open on when both sides have room. */
     prefer: PopoverSide;
+    /** What is being chosen, read out as the heading of the dialog. */
     title: string;
     /** Word that marks the chosen model: "active" for a session, "selected" elsewhere. */
     activeLabel: string;
-    /** One line under the title saying whose models are listed. */
+    /** One line under the search box saying whose models are listed. */
     sourceNote: string | null;
     showReasoning: boolean;
-    /** The level already chosen for what is being picked for; none reads as the default level. */
+    /** The level sent for what is being picked for; null when none was sent. */
     reasoningEffort: string | null;
     /** First row for "no specific model"; null when a model must be chosen. */
     defaultOption: PickerDefaultOption | null;
@@ -96,10 +113,23 @@
     onSelect,
   }: Props = $props();
 
+  /** One model row: where it is offered and how it is labelled in its list. */
+  interface Row {
+    provider: ModelProviderOption | undefined;
+    providerSlug: string;
+    providerName: string;
+    model: string;
+    tag: string | null;
+    /** False for a favorite the gateway no longer offers. */
+    available: boolean;
+    starred: boolean;
+    /** A starred row outside Favorites keeps its star in view, as the sign that it is one. */
+    showStar: boolean;
+  }
+
   let search = $state('');
-  // Always one of the levels: the one already chosen, else the default level.
-  let effort = $state(untrack(() => resolveReasoningEffort(reasoningEffort)));
   let expanded = $state<Set<string>>(new Set());
+  let showUnconnected = $state(false);
   let panelEl = $state<HTMLDivElement | null>(null);
   let searchEl = $state<HTMLInputElement | null>(null);
   let placement = $state<PopoverPlacement>(
@@ -112,16 +142,93 @@
       : resolvePickerSelection(currentModel, currentProvider, options, defaultOption !== null),
   );
   const noSelection = $derived(defaultOption !== null && !active.model);
-  const searching = $derived(search.trim().length > 0);
+  const query = $derived(search.trim().toLowerCase());
+  const searching = $derived(query.length > 0);
   const groups = $derived(buildProviderGroups(options, search, expanded, active));
-  const resolvedFavorites = $derived(resolveFavorites(favorites, options));
+  const connectedGroups = $derived(groups.filter((g) => g.connected));
+  const otherGroups = $derived(groups.filter((g) => !g.connected));
+  const providerBySlug = $derived(new Map((options?.providers ?? []).map((p) => [p.slug, p])));
   // Favorites mix providers, so the same model can be listed twice; the labels tell them apart.
-  const favoriteLabels = $derived(labelModels(resolvedFavorites));
-  const activeProviderName = $derived(
-    active.provider
-      ? (options?.providers.find((p) => p.slug === active.provider)?.name ?? active.provider)
+  const favoriteRows = $derived.by(() => {
+    const resolved = resolveFavorites(favorites, options);
+    const labels = labelModels(resolved);
+    return resolved.map(
+      (fav, i): Row => ({
+        provider: providerBySlug.get(fav.provider),
+        providerSlug: fav.provider,
+        providerName: fav.providerName,
+        model: fav.model,
+        tag: labels[i]?.tag ?? null,
+        available: fav.available,
+        starred: true,
+        showStar: false,
+      }),
+    );
+  });
+  /**
+   * While searching: every match in one list, favorites first, each row saying which
+   * provider offers it. A favorite is listed once, in its place among the favorites.
+   */
+  const searchRows = $derived.by(() => {
+    if (!searching) return [];
+    const withProvider = (row: Row, connected: boolean): Row => {
+      const offeredBy = connected ? row.providerName : `${row.providerName} · not connected`;
+      return {
+        ...row,
+        tag: row.tag && row.tag !== row.providerName ? `${row.tag} · ${offeredBy}` : offeredBy,
+        showStar: row.starred,
+      };
+    };
+    const rows = favoriteRows
+      .filter(
+        (row) =>
+          row.providerName.toLowerCase().includes(query) ||
+          modelMatchesSearch(row.model, query, { provider: row.providerSlug }),
+      )
+      .map((row) => withProvider(row, !row.provider || isProviderConnected(row.provider)));
+    for (const group of groups) {
+      // Labelled over the provider's whole list, so a search never changes a name.
+      const labels = labelModelIds(providerModels(group.provider), group.provider.slug);
+      for (const model of group.models) {
+        if (isFavorite(favorites, group.provider.slug, model)) continue;
+        rows.push(
+          withProvider(
+            {
+              provider: group.provider,
+              providerSlug: group.provider.slug,
+              providerName: group.provider.name,
+              model,
+              tag: labels.get(model)?.tag ?? null,
+              available: true,
+              starred: false,
+              showStar: false,
+            },
+            group.connected,
+          ),
+        );
+      }
+    }
+    return rows;
+  });
+  /** The level a click on a model row asks for: the one in use, fitted to that model. */
+  const carried = $derived(reasoningEffort ?? DEFAULT_REASONING_EFFORT);
+  /** What the effort control applies to: the model in use, or the one the default stands for. */
+  const effort = $derived(
+    showReasoning
+      ? resolvePickerEffort(
+          options,
+          active.model
+            ? active
+            : { model: defaultOption?.model ?? null, provider: defaultOption?.provider ?? null },
+          reasoningEffort,
+        )
       : null,
   );
+  /** The one level of the effort control the arrow keys land on. */
+  const effortStop = $derived(
+    effort ? (effort.current ?? effortInEffect(effort.levels, DEFAULT_REASONING_EFFORT)) : null,
+  );
+  const listKnown = $derived(options !== null);
 
   /** Keep the popover inside the window: beside the trigger, flipped and clamped as needed. */
   function reposition() {
@@ -132,17 +239,28 @@
     );
   }
 
-  // Every open starts from a clean slate: no search, all providers collapsed, search focused,
-  // and the reasoning effort back on the level that is in effect.
+  // Every open starts with an empty search and the search box focused.
   $effect(() => {
     if (!open) return;
     untrack(() => {
       search = '';
-      effort = resolveReasoningEffort(reasoningEffort);
-      expanded = new Set();
       reposition();
     });
     void tick().then(() => searchEl?.focus());
+  });
+
+  // Every open (and a model list that arrives while open) shows where the chosen model is:
+  // its provider opened unless the model is among the favorites, everything else collapsed.
+  $effect(() => {
+    if (!open || !listKnown) return;
+    untrack(() => {
+      expanded = initiallyExpanded(options, active, favorites);
+      const holder = [...expanded].map((slug) => providerBySlug.get(slug))[0];
+      showUnconnected = holder !== undefined && !isProviderConnected(holder);
+    });
+    void tick().then(() =>
+      panelEl?.querySelector('[data-current="true"]')?.scrollIntoView?.({ block: 'nearest' }),
+    );
   });
 
   $effect(() => {
@@ -188,8 +306,11 @@
     expanded = next;
   }
 
-  /** Choose a model, or the no-selection row when called without one. */
-  async function pick(providerSlug?: string, modelId?: string) {
+  /**
+   * Choose a model (with a level, where the choice carries one), or the no-selection row
+   * when called without a model.
+   */
+  async function pick(providerSlug?: string, modelId?: string, level?: ReasoningEffort | null) {
     if (saving) return;
     try {
       await onSelect(
@@ -197,7 +318,7 @@
           ? {
               provider: providerSlug,
               model: modelId,
-              reasoningEffort: showReasoning ? effort : undefined,
+              reasoningEffort: showReasoning ? (level ?? undefined) : undefined,
             }
           : null,
       );
@@ -208,42 +329,210 @@
     onClose(true);
   }
 
-  /** Arrow keys walk the search box, provider rows, model rows and stars in visual order. */
+  function levelTitle(level: ReasoningEffort, levels: readonly ReasoningEffort[]): string {
+    if (level === 'none') return 'Reasoning off';
+    const { name } = effortText(level, levels);
+    return name === 'On' ? 'Reasoning on' : `${name} effort`;
+  }
+
+  /**
+   * Up and Down walk the search box, the rows and the effort control in visual order. Right
+   * and Left move along the effort levels of the focused row or of the effort control. Enter
+   * in the search box picks the first match.
+   */
   function handlePanelKeydown(e: KeyboardEvent) {
+    // A key that belongs to an input method composing text in the search box is not ours.
+    if (!panelEl || e.isComposing) return;
+    const target = e.target as HTMLElement;
+
+    if (target === searchEl) {
+      if (searching && matchesShortcut(e, 'modelPicker.pickFirst')) {
+        e.preventDefault();
+        panelEl.querySelector<HTMLElement>('[data-model-row]:not(:disabled)')?.click();
+        return;
+      }
+    } else {
+      const forward = matchesShortcut(e, 'modelPicker.levelNext');
+      if (forward || matchesShortcut(e, 'modelPicker.levelPrevious')) {
+        const set = target.closest<HTMLElement>('[data-picker-row], [data-picker-effort]');
+        if (!set) return;
+        const main = set.querySelector<HTMLElement>('[data-model-row]');
+        const levels = Array.from(set.querySelectorAll<HTMLElement>('[data-level]:not(:disabled)'));
+        const at = levels.indexOf(target);
+        const next =
+          at === -1
+            ? forward
+              ? (levels.find((el) => el.dataset.marked === 'true') ?? levels[0])
+              : undefined
+            : forward
+              ? levels[at + 1]
+              : (levels[at - 1] ?? main);
+        if (next) {
+          e.preventDefault();
+          next.focus();
+        }
+        return;
+      }
+    }
+
     const down = matchesShortcut(e, 'modelPicker.next');
     if (!down && !matchesShortcut(e, 'modelPicker.previous')) return;
-    if (!panelEl) return;
     const stops = Array.from(panelEl.querySelectorAll<HTMLElement>('[data-nav]:not(:disabled)'));
     if (stops.length === 0) return;
-    const idx = stops.indexOf(document.activeElement as HTMLElement);
-    const nextIdx =
-      down
-        ? Math.min(stops.length - 1, idx + 1)
-        : idx <= 0
-          ? 0
-          : idx - 1;
+    // From a level, the walk continues from the row or the control the level belongs to.
+    const from =
+      target.closest('[data-picker-row], [data-picker-effort]')?.querySelector<HTMLElement>('[data-nav]') ??
+      target;
+    const idx = stops.indexOf(from);
+    const nextIdx = down ? Math.min(stops.length - 1, idx + 1) : idx <= 0 ? 0 : idx - 1;
     e.preventDefault();
     stops[nextIdx].focus();
   }
 </script>
 
-{#snippet star(provider: string, model: string, starred: boolean)}
-  {@const starName = modelAccessibleName(model, { provider })}
-  <button
-    type="button"
-    class="iris-wash-hover shrink-0 rounded px-1.5 py-1 text-xs leading-none iris-focus-ring focus:outline-none {starred
-      ? ''
-      : 'iris-dim'}"
-    style={starred ? 'color: var(--warn);' : ''}
-    aria-pressed={starred}
-    aria-label={starred
-      ? `Remove ${starName} (${provider}) from favorites`
-      : `Add ${starName} (${provider}) to favorites`}
-    title={starred ? 'Remove from favorites' : 'Add to favorites'}
-    onclick={() => onToggleFavorite({ provider, model })}
+{#snippet modelRow(row: Row)}
+  {@const isActive = row.available && isActiveModel(active, row.providerSlug, row.model)}
+  {@const blocked = isActive ? null : findDisabledModel(disabledModels, row.providerSlug, row.model)}
+  {@const selectable = row.available && blocked === null}
+  {@const name = modelAccessibleName(row.model, { provider: row.providerSlug })}
+  {@const levels =
+    showReasoning && selectable ? providerModelEfforts(row.provider, row.model).levels : []}
+  {@const wanted = effortInEffect(levels, carried)}
+  {@const marked = isActive ? (effort?.current ?? null) : wanted}
+  <div
+    class="iris-picker-row {isActive ? 'iris-row-selected' : row.available ? 'iris-row' : ''}"
+    data-picker-row
   >
-    {starred ? '★' : '☆'}
-  </button>
+    <button
+      type="button"
+      data-nav
+      data-model-row
+      data-current={isActive}
+      disabled={saving || !selectable}
+      title={!row.available ? 'No longer offered by the gateway' : (blocked?.reason ?? undefined)}
+      class="iris-picker-row-main iris-focus-ring"
+      onclick={() => pick(row.providerSlug, row.model, wanted)}
+    >
+      <ModelLabel
+        model={row.model}
+        provider={row.providerSlug}
+        providerName={row.providerName}
+        tag={row.tag}
+        class={isActive ? 'iris-ink' : row.available ? '' : 'iris-dim line-through'}
+      />
+      {#if !row.available}
+        <span class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim">unavailable</span>
+      {:else if blocked}
+        <span class="shrink-0 text-[10px]" data-picker-disabled-reason>{blocked.reason}</span>
+      {:else if isActive}
+        <span class="iris-picker-check" data-picker-check title={activeLabel}>
+          <SidebarIcon name="check" size={13} /><span class="sr-only">{activeLabel}</span>
+        </span>
+      {/if}
+    </button>
+    {#if levels.length > 0}
+      <div class="iris-picker-row-levels" role="group" aria-label="Reasoning effort for {name}">
+        {#each levels as level (level)}
+          <button
+            type="button"
+            tabindex="-1"
+            data-level={level}
+            data-marked={level === marked}
+            disabled={saving}
+            aria-label="{name}: {levelTitle(level, levels)}"
+            title={level !== marked
+              ? levelTitle(level, levels)
+              : isActive
+                ? `${levelTitle(level, levels)}, in use`
+                : `${levelTitle(level, levels)}: what a click on the model's name uses`}
+            onclick={() => pick(row.providerSlug, row.model, level)}
+          >
+            {effortText(level, levels).label}
+          </button>
+        {/each}
+      </div>
+    {/if}
+    <button
+      type="button"
+      class="iris-picker-star iris-focus-ring"
+      data-starred={row.starred}
+      data-shown={row.showStar}
+      aria-pressed={row.starred}
+      aria-label={row.starred
+        ? `Remove ${name} (${row.providerSlug}) from favorites`
+        : `Add ${name} (${row.providerSlug}) to favorites`}
+      title={row.starred ? 'Remove from favorites' : 'Add to favorites'}
+      onclick={() => onToggleFavorite({ provider: row.providerSlug, model: row.model })}
+    >
+      <SidebarIcon name="star" size={13} />
+    </button>
+  </div>
+{/snippet}
+
+{#snippet providerGroup(group: ProviderGroup)}
+  {@const listId = `iris-model-group-${group.provider.slug}`}
+  {@const brand = describeProvider(group.provider.slug, providerModels(group.provider))}
+  <div data-picker-provider={group.provider.slug}>
+    <button
+      type="button"
+      data-nav
+      aria-expanded={group.expanded}
+      aria-controls={listId}
+      class="iris-picker-provider iris-wash-hover iris-focus-ring"
+      onclick={() => toggleProvider(group.provider.slug)}
+      title={group.provider.slug !== group.provider.name ? group.provider.slug : undefined}
+    >
+      <span class="iris-picker-chevron" data-open={group.expanded}>
+        <SidebarIcon name="chevron" size={10} />
+      </span>
+      <LabIcon
+        icon={brand.icon}
+        label={brand.iconLabel}
+        muted={!group.connected}
+        class="text-[11px] iris-ink"
+      />
+      <span class="min-w-0 truncate {group.connected ? '' : 'iris-muted'}">{group.provider.name}</span>
+      <span class="ml-auto flex shrink-0 items-center gap-2 pl-2 text-[10px] font-normal iris-dim">
+        {#if group.containsActive && !group.expanded}
+          <span
+            class="iris-dot-accent h-1.5 w-1.5 rounded-full"
+            title="The {activeLabel} model is in this provider"
+          ></span>
+        {/if}
+        {#if group.provider.isCurrent}
+          <span title="The gateway's default provider">default</span>
+        {/if}
+        {#if group.provider.isUserDefined}
+          <span title="A custom endpoint">custom</span>
+        {/if}
+        <span class="iris-picker-count" title="{group.totalCount} models">
+          {group.totalCount}
+        </span>
+      </span>
+    </button>
+
+    {#if group.expanded}
+      {@const rowLabels = labelModelIds(providerModels(group.provider), group.provider.slug)}
+      <div id={listId} class="iris-picker-models">
+        {#if group.models.length === 0}
+          <p class="px-2 py-1 text-[11px] iris-dim">This provider lists no models.</p>
+        {/if}
+        {#each group.models as modelId (modelId)}
+          {@const starred = isFavorite(favorites, group.provider.slug, modelId)}
+          {@render modelRow({
+            provider: group.provider,
+            providerSlug: group.provider.slug,
+            providerName: group.provider.name,
+            model: modelId,
+            tag: rowLabels.get(modelId)?.tag ?? null,
+            available: true,
+            starred,
+            showStar: starred,
+          })}
+        {/each}
+      </div>
+    {/if}
+  </div>
 {/snippet}
 
 {#if open}
@@ -255,94 +544,67 @@
     tabindex="-1"
     use:portal
     data-side={placement.side}
-    class="iris-float fixed z-[60] flex flex-col"
+    class="iris-float iris-picker fixed z-[60] flex flex-col overflow-hidden"
     style="left: {placement.left}px; {placement.top === null
       ? `bottom: ${placement.bottom}px`
       : `top: ${placement.top}px`}; width: {placement.width}px; max-height: {placement.maxHeight}px;"
     onkeydown={handlePanelKeydown}
   >
-    <!-- Header -->
-    <div class="iris-hairline-b flex shrink-0 items-center justify-between gap-2 px-3 py-2">
-      <div class="min-w-0">
-        <h3 class="text-xs font-semibold iris-ink">{title}</h3>
-        <p class="flex min-w-0 items-center gap-1 text-[11px] iris-dim" data-picker-current>
-          {#if !unset}
-            <span class="shrink-0 capitalize">{activeLabel}:</span>
-          {/if}
-          {#if unset}
-            <span class="truncate" data-picker-none>None {activeLabel}</span>
-          {:else if noSelection}
-            <span class="truncate iris-text">{defaultOption?.label}</span>
-          {:else if active.model}
-            <ModelLabel
-              model={active.model}
-              provider={active.provider}
-              providerName={activeProviderName}
-              size="dense"
-              class="iris-text"
-            />
-          {:else}
-            <span class="truncate iris-text">default</span>
-          {/if}
-        </p>
-        {#if sourceNote}
-          <p class="truncate text-[10px] iris-dim" title={sourceNote}>{sourceNote}</p>
+    <!-- Read out, not shown: the trigger beside the popover already shows the choice. -->
+    <h3 class="sr-only">{title}</h3>
+    <p class="sr-only" data-picker-current>
+      {#if unset}
+        <span data-picker-none>None {activeLabel}</span>
+      {:else}
+        <span>{activeLabel}:</span>
+        {#if noSelection}
+          <span>{defaultOption?.label}</span>
+        {:else if active.model}
+          <ModelLabel
+            model={active.model}
+            provider={active.provider}
+            providerName={active.provider
+              ? (providerBySlug.get(active.provider)?.name ?? active.provider)
+              : null}
+            size="dense"
+          />
+        {:else}
+          <span>default</span>
         {/if}
-      </div>
-      <div class="flex shrink-0 items-center gap-1.5">
+      {/if}
+    </p>
+    <!-- Search -->
+    <div class="iris-hairline-b shrink-0 px-2 py-2">
+      <div class="iris-picker-search">
+        <SidebarIcon name="search" size={13} class="iris-dim" />
+        <input
+          bind:this={searchEl}
+          bind:value={search}
+          data-nav
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Search models"
+          aria-label="Search models or providers"
+        />
         {#if onRefresh}
           <button
             type="button"
-            class="iris-control px-2 py-1 text-[11px] disabled:opacity-50"
+            class="iris-picker-refresh iris-wash-hover iris-focus-ring"
             onclick={onRefresh}
             disabled={loading}
             aria-label="Refresh providers and models"
-            title="Refresh providers and models"
+            title="Reload the model list"
+            data-loading={loading}
           >
-            {loading ? '…' : '↻'}
+            <SidebarIcon name="refresh" size={13} />
           </button>
         {/if}
-        <button
-          type="button"
-          class="iris-wash-hover rounded px-1.5 py-0.5 text-sm iris-dim"
-          onclick={() => onClose(true)}
-          aria-label="Close model picker"
-          title="Close (Esc)"
-        >
-          ×
-        </button>
       </div>
-    </div>
-
-    <!-- Search + Reasoning Effort -->
-    <div class="iris-hairline-b shrink-0 space-y-2 px-3 py-2">
-      <input
-        bind:this={searchEl}
-        bind:value={search}
-        data-nav
-        type="text"
-        placeholder="Search models or providers…"
-        aria-label="Search models or providers"
-        class="iris-input w-full px-2.5 py-1.5 text-xs"
-      />
-
-      {#if showReasoning}
-        <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Reasoning effort">
-          <span class="text-[10px] uppercase tracking-wider iris-dim">Reasoning:</span>
-          {#each REASONING_EFFORT_LEVELS as lvl (lvl.value)}
-            <button
-              type="button"
-              data-effort={lvl.value}
-              aria-pressed={effort === lvl.value}
-              class="px-2 py-0.5 text-[10px] {effort === lvl.value
-                ? 'iris-pill-active font-medium'
-                : 'iris-pill'}"
-              onclick={() => (effort = lvl.value)}
-            >
-              {lvl.label}
-            </button>
-          {/each}
-        </div>
+      {#if sourceNote}
+        <p class="truncate px-1 pt-1.5 text-[10px] iris-dim" title={sourceNote} data-picker-source>
+          {sourceNote}
+        </p>
       {/if}
     </div>
 
@@ -352,239 +614,456 @@
       </div>
     {/if}
 
-    <!-- Favorites + Provider list (scrolls internally) -->
-    <div class="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-      {#if defaultOption}
-        <div class="iris-hairline-b mb-2 pb-2">
-          <div class={noSelection ? 'iris-row-selected' : 'iris-row'}>
-            <button
-              type="button"
-              data-nav
-              data-picker-default
-              disabled={saving}
-              aria-pressed={noSelection}
-              class="flex w-full min-w-0 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:opacity-50"
-              onclick={() => pick()}
-            >
-              <span class="min-w-0">
-                <span class="flex min-w-0 items-center gap-1.5 text-[11px] font-medium {noSelection ? 'iris-ink' : 'iris-text'}">
-                  <span class="truncate">{defaultOption.label}</span>
-                  {#if defaultOption.model}
-                    <ModelLabel
-                      model={defaultOption.model}
-                      provider={defaultOption.provider ?? null}
-                      size="dense"
-                      class="font-normal iris-dim"
-                    />
-                  {/if}
-                </span>
-                {#if defaultOption.hint}
-                  <span class="block truncate text-[10px] iris-dim">{defaultOption.hint}</span>
+    <!-- Default choice, favorites and providers (scrolls internally) -->
+    <div class="iris-picker-list">
+      {#if defaultOption && !searching}
+        <div class={noSelection ? 'iris-row-selected' : 'iris-row'}>
+          <button
+            type="button"
+            data-nav
+            data-picker-default
+            data-current={noSelection}
+            disabled={saving}
+            aria-pressed={noSelection}
+            class="iris-picker-row-main iris-focus-ring w-full"
+            onclick={() => pick()}
+          >
+            <span class="min-w-0">
+              <span class="flex min-w-0 items-center gap-1.5 {noSelection ? 'iris-ink' : ''}">
+                <span class="truncate">{defaultOption.label}</span>
+                {#if defaultOption.model}
+                  <ModelLabel
+                    model={defaultOption.model}
+                    provider={defaultOption.provider ?? null}
+                    size="dense"
+                    class="text-[11px] iris-dim"
+                  />
                 {/if}
               </span>
-              {#if noSelection}
-                <span class="shrink-0 text-[10px] iris-accent-ink">{activeLabel}</span>
+              {#if defaultOption.hint}
+                <span class="block truncate pt-0.5 text-[10px] iris-dim">{defaultOption.hint}</span>
               {/if}
-            </button>
-          </div>
+            </span>
+            {#if noSelection}
+              <span class="iris-picker-check" data-picker-check title={activeLabel}>
+                <SidebarIcon name="check" size={13} /><span class="sr-only">{activeLabel}</span>
+              </span>
+            {/if}
+          </button>
         </div>
       {/if}
 
-      <section aria-label="Favorites" class="iris-hairline-b mb-2 pb-2">
-        <div class="mb-1 flex items-center gap-1.5 px-1.5 text-[10px] font-semibold uppercase tracking-wider iris-dim">
-          <span style="color: var(--warn);">★</span>
-          <span>Favorites</span>
-        </div>
-        {#if resolvedFavorites.length === 0}
-          <p class="px-1.5 py-1 text-[11px] iris-dim">Star a model to pin it here.</p>
-        {:else}
-          <div class="space-y-0.5">
-            {#each resolvedFavorites as fav, favIdx (fav.provider + ':' + fav.model)}
-              {@const favActive = fav.available && isActiveModel(active, fav.provider, fav.model)}
-              {@const favBlocked = favActive ? null : findDisabledModel(disabledModels, fav.provider, fav.model)}
-              <div
-                class="flex items-center {favActive
-                  ? 'iris-row-selected'
-                  : fav.available
-                    ? 'iris-row'
-                    : ''}"
-              >
-                <button
-                  type="button"
-                  data-nav
-                  disabled={saving || !fav.available || favBlocked !== null}
-                  class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:cursor-not-allowed {fav.available
-                    ? 'disabled:opacity-50'
-                    : ''}"
-                  title={!fav.available
-                    ? 'No longer offered by the gateway'
-                    : (favBlocked?.reason ?? undefined)}
-                  onclick={() => pick(fav.provider, fav.model)}
-                >
-                  <ModelLabel
-                    model={fav.model}
-                    provider={fav.provider}
-                    providerName={fav.providerName}
-                    tag={favoriteLabels[favIdx]?.tag ?? null}
-                    class="text-[11.5px] {favActive
-                      ? 'iris-ink'
-                      : fav.available
-                        ? 'iris-text'
-                        : 'iris-dim line-through'}"
-                  />
-                  {#if !fav.available}
-                    <span class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim">
-                      unavailable
-                    </span>
-                  {:else if favBlocked}
-                    <span class="shrink-0 text-[10px]" data-picker-disabled-reason>{favBlocked.reason}</span>
-                  {:else if favActive}
-                    <span class="shrink-0 text-[10px] iris-accent-ink">{activeLabel}</span>
-                  {/if}
-                </button>
-                {@render star(fav.provider, fav.model, true)}
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </section>
+      {#if searching}
+        <section aria-label="Matches" data-picker-matches>
+          {#each searchRows as row (row.providerSlug + ':' + row.model)}
+            {@render modelRow(row)}
+          {/each}
+        </section>
+      {:else if favoriteRows.length > 0}
+        <section aria-label="Favorites">
+          <h4 class="iris-picker-heading">Favorites</h4>
+          {#each favoriteRows as row (row.providerSlug + ':' + row.model)}
+            {@render modelRow(row)}
+          {/each}
+        </section>
+      {/if}
 
       {#if loading && !options}
         <p class="p-4 text-center text-xs iris-dim" role="status">Loading available providers…</p>
       {:else if !options}
         <div class="space-y-2 p-4 text-center text-xs iris-dim" role="status">
           <p class="select-text">
-            {loadError ?? `Providers could not be loaded.${onRefresh ? ' Use ↻ to try again.' : ''}`}
+            {loadError ?? `Providers could not be loaded.${onRefresh ? ' Reload the list to try again.' : ''}`}
           </p>
           {#if loadError && onRefresh}
-            <button type="button" data-nav class="iris-control iris-focus-ring px-2.5 py-1 text-[11px]" onclick={onRefresh}>
+            <button
+              type="button"
+              data-nav
+              class="iris-control iris-focus-ring px-2.5 py-1 text-[11px]"
+              onclick={onRefresh}
+            >
               Try again
             </button>
           {/if}
         </div>
+      {:else if searching}
+        {#if searchRows.length === 0}
+          <p class="p-4 text-center text-xs iris-dim">No matching models found.</p>
+        {/if}
       {:else if groups.length === 0}
-        <p class="p-4 text-center text-xs iris-dim">
-          {searching ? 'No matching models found.' : 'The gateway returned no providers.'}
-        </p>
+        <p class="p-4 text-center text-xs iris-dim">The gateway returned no providers.</p>
       {:else}
-        <div class="space-y-0.5">
-          {#each groups as group, groupIdx (group.provider.slug)}
-            {@const listId = `iris-model-group-${groupIdx}`}
-            {@const brand = describeProvider(group.provider.slug, providerModels(group.provider))}
-            <div>
-              <button
-                type="button"
-                data-nav
-                aria-expanded={group.expanded}
-                aria-controls={listId}
-                class="iris-wash-hover flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left iris-focus-ring focus:outline-none disabled:cursor-default"
-                onclick={() => toggleProvider(group.provider.slug)}
-                disabled={searching}
-                title={searching ? 'Clear the search to collapse providers' : undefined}
-              >
-                <span class="flex min-w-0 items-center gap-1.5">
-                  <span class="w-3 shrink-0 text-center text-[10px] iris-dim" aria-hidden="true">
-                    {group.expanded ? '▾' : '▸'}
-                  </span>
-                  <LabIcon
-                    icon={brand.icon}
-                    label={brand.iconLabel}
-                    muted={!group.connected}
-                    class="text-[11px] iris-ink"
-                  />
-                  <span class="truncate text-[11px] font-semibold {group.connected ? 'iris-ink' : 'iris-muted'}">
-                    {group.provider.name}
-                  </span>
-                  {#if group.provider.slug !== group.provider.name}
-                    <span class="truncate font-mono text-[10px] iris-dim">{group.provider.slug}</span>
-                  {/if}
-                </span>
-                <span class="flex shrink-0 items-center gap-1 text-[10px]">
-                  {#if group.containsActive}
-                    <span
-                      class="iris-tint-accent inline-flex items-center gap-1 rounded-full px-1.5 py-0.5"
-                      title="The {activeLabel} model is in this provider"
-                    >
-                      <span class="iris-dot-accent h-1.5 w-1.5 rounded-full"></span>
-                      {activeLabel}
-                    </span>
-                  {/if}
-                  {#if group.provider.isCurrent}
-                    <span class="iris-tint-accent rounded-full px-1.5 py-0.5">default</span>
-                  {/if}
-                  {#if group.provider.authenticated === true}
-                    <span class="iris-tint-ok rounded-full px-1.5 py-0.5">connected</span>
-                  {:else if group.provider.isUserDefined}
-                    <span class="iris-tint-info rounded-full px-1.5 py-0.5">custom</span>
-                  {:else}
-                    <span class="iris-pill px-1.5 py-0.5 iris-dim">not connected</span>
-                  {/if}
-                  <span
-                    class="min-w-6 text-right font-mono iris-dim"
-                    title={searching
-                      ? `${group.models.length} of ${group.totalCount} models match`
-                      : `${group.totalCount} models`}
-                  >
-                    {searching && group.models.length !== group.totalCount
-                      ? `${group.models.length}/${group.totalCount}`
-                      : group.totalCount}
-                  </span>
-                </span>
-              </button>
-
-              {#if group.expanded}
-                <!-- Labelled over the provider's whole list, so a search never changes a name. -->
-                {@const rowLabels = labelModelIds(providerModels(group.provider), group.provider.slug)}
-                <div
-                  id={listId}
-                  class="mb-1 ml-3 space-y-0.5 pl-1.5"
-                  style="border-left: 1px solid var(--glass-hairline);"
-                >
-                  {#if group.models.length === 0}
-                    <p class="px-2 py-1 text-[11px] iris-dim">This provider lists no models.</p>
-                  {/if}
-                  {#each group.models as modelId (modelId)}
-                    {@const isActive = isActiveModel(active, group.provider.slug, modelId)}
-                    {@const blocked = isActive ? null : findDisabledModel(disabledModels, group.provider.slug, modelId)}
-                    <div
-                      class="flex items-center {isActive
-                        ? 'iris-row-selected'
-                        : 'iris-row'}"
-                    >
-                      <button
-                        type="button"
-                        data-nav
-                        disabled={saving || blocked !== null}
-                        title={blocked?.reason ?? undefined}
-                        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left iris-focus-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-                        onclick={() => pick(group.provider.slug, modelId)}
-                      >
-                        <ModelLabel
-                          model={modelId}
-                          provider={group.provider.slug}
-                          providerName={group.provider.name}
-                          tag={rowLabels.get(modelId)?.tag ?? null}
-                          class="text-[11.5px]"
-                        />
-                        {#if blocked}
-                          <span class="shrink-0 text-[10px]" data-picker-disabled-reason>{blocked.reason}</span>
-                        {:else if isActive}
-                          <span class="shrink-0 text-[10px] iris-accent-ink">{activeLabel}</span>
-                        {/if}
-                      </button>
-                      {@render star(
-                        group.provider.slug,
-                        modelId,
-                        isFavorite(favorites, group.provider.slug, modelId),
-                      )}
-                    </div>
-                  {/each}
-                </div>
-              {/if}
-            </div>
+        <section aria-label="All models">
+          <h4 class="iris-picker-heading">All models</h4>
+          {#each connectedGroups as group (group.provider.slug)}
+            {@render providerGroup(group)}
           {/each}
-        </div>
+          {#if otherGroups.length > 0}
+            <button
+              type="button"
+              data-nav
+              data-picker-unconnected
+              aria-expanded={showUnconnected}
+              class="iris-picker-provider iris-wash-hover iris-focus-ring iris-muted"
+              title="Providers this gateway is not signed in to"
+              onclick={() => (showUnconnected = !showUnconnected)}
+            >
+              <span class="iris-picker-chevron" data-open={showUnconnected}>
+                <SidebarIcon name="chevron" size={10} />
+              </span>
+              <span class="min-w-0 truncate">Not connected</span>
+              <span class="iris-picker-count ml-auto pl-2 text-[10px] font-normal iris-dim">
+                {otherGroups.length}
+              </span>
+            </button>
+          {/if}
+          {#if showUnconnected}
+            <div class="iris-picker-models">
+              {#each otherGroups as group (group.provider.slug)}
+                {@render providerGroup(group)}
+              {/each}
+            </div>
+          {/if}
+        </section>
+        {#if favorites.length === 0}
+          <p class="px-2 pb-1 pt-2 text-[10px] iris-dim">Star a model to keep it at the top.</p>
+        {/if}
       {/if}
     </div>
+
+    <!-- Reasoning effort of the model in use; a click applies it. -->
+    {#if showReasoning}
+      <div class="iris-picker-effort iris-hairline-t" data-picker-effort>
+        <span class="iris-picker-effort-label">Effort</span>
+        {#if effort && effort.levels.length > 0}
+          {@const name = modelAccessibleName(effort.model, { provider: effort.provider })}
+          <div
+            class="iris-picker-segmented"
+            role="group"
+            aria-label="Reasoning effort for {name}"
+            title={effort.source === 'generic'
+              ? 'The gateway does not say which levels this model has. A level it lacks runs at the nearest lower one.'
+              : undefined}
+          >
+            {#each effort.levels as level (level)}
+              <button
+                type="button"
+                data-level={level}
+                data-effort={level}
+                data-nav={level === effortStop ? '' : undefined}
+                tabindex={level === effortStop ? 0 : -1}
+                aria-pressed={level === effort.current}
+                disabled={saving}
+                title={levelTitle(level, effort.levels)}
+                onclick={() => pick(effort.provider, effort.model, level)}
+              >
+                {effortText(level, effort.levels).label}
+              </button>
+            {/each}
+          </div>
+        {:else if effort}
+          <span class="text-[11px] iris-dim" data-picker-effort-note>This model has no effort setting.</span>
+        {:else}
+          <span class="text-[11px] iris-dim" data-picker-effort-note>Pick a model to set its effort.</span>
+        {/if}
+      </div>
+    {/if}
   </div>
 {/if}
+
+<style>
+  .iris-picker {
+    font-size: 12px;
+    color: var(--text);
+    animation: iris-picker-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  /* It arrives from the side of its trigger. */
+  .iris-picker[data-side='above'] {
+    --iris-picker-from: 6px;
+  }
+  .iris-picker[data-side='below'] {
+    --iris-picker-from: -6px;
+  }
+  @keyframes iris-picker-in {
+    from {
+      opacity: 0;
+      transform: translateY(var(--iris-picker-from, 0));
+    }
+  }
+
+  .iris-picker-search {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 3px 0 9px;
+    border-radius: var(--g-radius-row);
+    background: var(--glass-input);
+    box-shadow: inset 0 0 0 1px var(--glass-hairline-strong);
+    transition: box-shadow var(--g-ease);
+  }
+  .iris-picker-search:focus-within {
+    box-shadow: inset 0 0 0 1px var(--glass-input-focus);
+  }
+  .iris-picker-search input {
+    min-width: 0;
+    flex: 1;
+    background: transparent;
+    color: var(--ink);
+    outline: none;
+  }
+  .iris-picker-search input::placeholder {
+    color: var(--text-dim);
+  }
+  .iris-picker-refresh {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    color: var(--text-dim);
+  }
+  /* While the list is loading the arrow turns; without motion it only dims. */
+  .iris-picker-refresh[data-loading='true'] {
+    opacity: 0.6;
+  }
+  .iris-picker-refresh[data-loading='true'] :global(svg) {
+    animation: iris-picker-turn 900ms linear infinite;
+  }
+  @keyframes iris-picker-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .iris-picker-list {
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 6px 6px;
+  }
+
+  .iris-picker-heading {
+    padding: 8px 8px 4px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+  }
+
+  .iris-picker-effort-label {
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+  }
+
+  .iris-picker-row {
+    display: flex;
+    align-items: center;
+    border-radius: var(--g-radius-row);
+  }
+  .iris-picker-row-main {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: var(--g-radius-row);
+    text-align: left;
+  }
+  .iris-picker-row-main:disabled {
+    cursor: not-allowed;
+  }
+  .iris-picker-row-main:disabled:not([data-current='true']) {
+    opacity: 0.55;
+  }
+  .iris-picker-check {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--accent-ink);
+  }
+  .iris-picker-count {
+    min-width: 1rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The levels of a row appear while the pointer or the keyboard is on it. */
+  .iris-picker-row-levels {
+    display: none;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 2px;
+    padding: 0 4px;
+  }
+  .iris-picker-row:hover .iris-picker-row-levels,
+  .iris-picker-row:focus-within .iris-picker-row-levels {
+    display: flex;
+  }
+  /* The levels take the place of the provider or date beside the name, so the name stays whole. */
+  .iris-picker-row:hover:has(.iris-picker-row-levels) :global(.iris-model-label-tag),
+  .iris-picker-row:focus-within:has(.iris-picker-row-levels) :global(.iris-model-label-tag) {
+    display: none;
+  }
+  .iris-picker-row-levels button {
+    padding: 6px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 1;
+    color: var(--text-dim);
+    transition:
+      background var(--g-ease),
+      color var(--g-ease);
+  }
+  .iris-picker-row-levels button:hover:not(:disabled),
+  .iris-picker-row-levels button:focus-visible {
+    outline: none;
+    background: var(--glass-wash-active);
+    color: var(--ink);
+  }
+  .iris-picker-row-levels button[data-marked='true'] {
+    color: var(--accent-ink);
+    box-shadow: inset 0 0 0 1px var(--glass-selected-edge);
+  }
+
+  .iris-picker-star {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    color: var(--text-dim);
+    opacity: 0;
+    transition:
+      opacity var(--g-ease),
+      color var(--g-ease);
+  }
+  .iris-picker-row:hover .iris-picker-star,
+  .iris-picker-row:focus-within .iris-picker-star,
+  .iris-picker-star[data-shown='true'] {
+    opacity: 1;
+  }
+  .iris-picker-star:hover {
+    color: var(--ink);
+  }
+  .iris-picker-star[data-starred='true'] {
+    color: var(--warn);
+  }
+  .iris-picker-star[data-starred='true'] :global(svg) {
+    fill: currentColor;
+  }
+  /* Without a pointer that hovers, the stars are always there to tap. */
+  @media (hover: none) {
+    .iris-picker-star {
+      opacity: 1;
+    }
+  }
+
+  .iris-picker-provider {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px;
+    border-radius: var(--g-radius-row);
+    text-align: left;
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  .iris-picker-provider:disabled {
+    cursor: default;
+  }
+  .iris-picker-chevron {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--text-dim);
+    transition: transform var(--g-ease);
+  }
+  .iris-picker-chevron[data-open='true'] {
+    transform: rotate(90deg);
+  }
+  .iris-picker-models {
+    margin: 1px 0 4px 12px;
+    padding-left: 5px;
+    border-left: 1px solid var(--glass-hairline);
+  }
+
+  .iris-picker-effort {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 8px 10px;
+  }
+  .iris-picker-segmented {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 9px;
+    background: var(--glass-input);
+    box-shadow: inset 0 0 0 1px var(--glass-hairline);
+  }
+  .iris-picker-segmented button {
+    min-width: 0;
+    flex: 1;
+    padding: 6px 2px;
+    border-radius: 7px;
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+    color: var(--text-muted);
+    transition:
+      background var(--g-ease),
+      box-shadow var(--g-ease),
+      color var(--g-ease);
+  }
+  .iris-picker-segmented button:hover:not(:disabled) {
+    background: var(--glass-wash-hover);
+    color: var(--ink);
+  }
+  .iris-picker-segmented button[aria-pressed='true'] {
+    background: var(--glass-selected);
+    box-shadow: var(--g-selected-shadow);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .iris-picker-segmented button:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+  }
+  .iris-picker-segmented button:disabled {
+    opacity: 0.6;
+  }
+
+  @media (forced-colors: active) {
+    .iris-picker-segmented button[aria-pressed='true'],
+    .iris-picker-row-levels button[data-marked='true'] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .iris-picker {
+      animation: none;
+    }
+    .iris-picker-chevron {
+      transition: none;
+    }
+    .iris-picker-refresh[data-loading='true'] :global(svg) {
+      animation: none;
+    }
+  }
+</style>
