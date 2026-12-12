@@ -650,6 +650,7 @@ When an agent includes media in a reply — using Hermes `MEDIA:<path>` tags, Ma
 - **Durable streaming:** Runs execute via Hermes `/v1/runs` and continue streaming in the background even when you switch to another session. Reconnecting replays missed frames automatically via `Last-Event-ID`.
 - **Mid-turn controls:** While an agent is running, type guidance and click **Steer** (or press `Enter`) to course-correct mid-turn, or click **Stop** (`/stop`) to cancel cleanly.
 - **Inline approvals:** When an agent pauses for tool consent, an amber approval card appears above the composer (and a badge lights up in the header & sidebar) with one-click **Approve Once**, **Allow Session**, **Always Allow**, and **Deny** actions.
+- **Writing a longer message** — Drag the lower-right corner of the message box to make it taller or shorter, down to one full line. When text wraps, you paste text or you press `Shift+Enter`, the box scrolls just enough to show the line you're editing. You can scroll back to edit an earlier line without jumping to the end of the draft.
 - **Lists continue by themselves:** When you press `Shift+Enter` in a list item, the new line starts with the next marker, so you can keep typing the list.
   - **Numbered lists:** a line starting with a number, `.` or `)` and a space (`1. ` or `3) `) is followed by the next number with the same punctuation.
   - **Bulleted lists:** a line starting with `- `, `* ` or `+ ` is followed by the same bullet. A task item (`- [ ] ` or `- [x] `) is followed by an unchecked `- [ ] `.

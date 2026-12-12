@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import {
     addChips,
     applyUploadProgress,
@@ -59,6 +59,7 @@
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import { continueListInTextarea } from '../composerLists';
+  import { revealComposerLine } from '../composerScroll';
   import { modelAccessibleName } from '../modelDisplay';
   import {
     formatRelativeTime,
@@ -568,16 +569,42 @@
     }
   }
 
+  // A list command can fire several input events before restoring the intended caret.
+  // Measure once after the draft renders, and only in response to an edit.
+  let revealFrame: number | undefined;
+  function cancelReveal() {
+    if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
+    revealFrame = undefined;
+  }
+  onDestroy(cancelReveal);
+
+  function requestReveal() {
+    if (revealFrame !== undefined) return;
+    const key = viewKey;
+    revealFrame = requestAnimationFrame(() => {
+      revealFrame = undefined;
+      if (key === viewKey && textareaEl && document.activeElement === textareaEl) {
+        revealComposerLine(textareaEl);
+      }
+    });
+  }
+
+  async function restoreCaret(pos: number) {
+    const key = viewKey;
+    await tick();
+    if (!textareaEl || key !== viewKey) return;
+    textareaEl.focus({ preventScroll: true });
+    textareaEl.setSelectionRange(pos, pos);
+    requestReveal();
+  }
+
   function insertAtCaret(text: string) {
     const el = textareaEl;
     const start = el?.selectionStart ?? draft.length;
     const end = el?.selectionEnd ?? draft.length;
     onDraftChange(`${draft.slice(0, start)}${text}${draft.slice(end)}`);
     caret = start + text.length;
-    void tick().then(() => {
-      el?.focus();
-      el?.setSelectionRange(start + text.length, start + text.length);
-    });
+    void restoreCaret(caret);
   }
 
   /** Attach what the system clipboard holds: copied files, a picture, or text. */
@@ -809,10 +836,7 @@
     const next = insertMention(draft, mentionQuery, caret, mention);
     onDraftChange(next.text);
     caret = next.caret;
-    void tick().then(() => {
-      textareaEl?.focus();
-      textareaEl?.setSelectionRange(next.caret, next.caret);
-    });
+    void restoreCaret(caret);
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
@@ -1298,6 +1322,7 @@
     'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted';
 
   function handleComposerKeydown(e: KeyboardEvent) {
+    if (e.isComposing) return;
     if (showMentionPalette) {
       if (mentionItems.length > 0) {
         if (matchesShortcut(e, 'mention.next')) {
@@ -1358,7 +1383,6 @@
     // box's own. Never during IME composition.
     if (
       matchesShortcut(e, 'composer.newline') &&
-      !e.isComposing &&
       textareaEl &&
       continueListInTextarea(textareaEl)
     ) {
@@ -1828,7 +1852,13 @@
             const el = e.currentTarget as HTMLTextAreaElement;
             caret = el.selectionStart;
             onDraftChange(el.value);
+            if (!(e instanceof InputEvent && e.isComposing)) requestReveal();
           }}
+          oncompositionstart={cancelReveal}
+          oncompositionend={requestReveal}
+          onblur={cancelReveal}
+          onpointerdown={cancelReveal}
+          onwheel={cancelReveal}
           onkeydown={handleComposerKeydown}
           onkeyup={trackCaret}
           onclick={trackCaret}
@@ -1838,7 +1868,7 @@
           placeholder={isRunning
             ? 'Type course-correction and press Enter to steer this run…'
             : `Message ${session.agentName}… (type / for skills & commands, @ for project files, paste or drop files)`}
-          class="max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
+          class="min-h-[calc(1lh+2*var(--spacing))] max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
         ></textarea>
 
         <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5">
