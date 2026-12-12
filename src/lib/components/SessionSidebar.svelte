@@ -87,6 +87,8 @@
     folderDropHover?: boolean;
     /** Reload hosts and sessions. A returned promise settles when the attempt is over. */
     onRefresh: () => void | Promise<void>;
+    onReloadTranscript?: (session: SessionSummary) => void;
+    loadingHistory?: boolean;
     onHostFilterChange: (hostId: string | null) => void;
     onAgentFilterChange?: (agentId: string | null) => void;
     onDialsChange: (next: {
@@ -141,6 +143,8 @@
     revealProject = null,
     folderDropHover = false,
     onRefresh,
+    onReloadTranscript,
+    loadingHistory = false,
     onHostFilterChange,
     onAgentFilterChange,
     onDialsChange,
@@ -712,11 +716,11 @@
 
   const CONTEXT_MENU_SIZE = { width: 160, height: 250 };
 
-  /** The read state is local and changes at once: no busy state on the row. */
-  function toggleUnread(session: SessionSummary) {
+  /** These actions don't block the row while the menu closes. */
+  function runMenuAction(session: SessionSummary, action: (session: SessionSummary) => void) {
     const returnFocus = contextMenuOpener;
     contextMenu = null;
-    onUnreadToggle?.(session);
+    action(session);
     if (returnFocus?.isConnected) returnFocus.focus();
   }
 
@@ -1412,7 +1416,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div
     bind:this={contextMenuEl}
-    class="iris-float fixed z-50 w-40 p-1 text-xs"
+    class="iris-float fixed z-50 max-h-[calc(100vh-16px)] w-40 overflow-y-auto p-1 text-xs"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
     role="menu"
     aria-label="Session actions"
@@ -1435,7 +1439,7 @@
         type="button"
         role="menuitem"
         class="iris-menu-item justify-between"
-        onclick={() => toggleUnread(s)}
+        onclick={() => runMenuAction(s, onUnreadToggle)}
       >
         <span>{s.unread ? 'Mark as read' : 'Mark as unread'}</span>
         <SidebarIcon name="unread" size={12} class="iris-dim" />
@@ -1447,6 +1451,18 @@
     </button>
     <!-- A new session without a first message has nothing to name, fork or archive. -->
     {#if !s.localOnly}
+      {#if onReloadTranscript && sessionKey(s) === selectedSessionKey}
+        <button
+          type="button"
+          role="menuitem"
+          class="iris-menu-item justify-between disabled:opacity-50"
+          disabled={loadingHistory}
+          onclick={() => runMenuAction(s, onReloadTranscript)}
+        >
+          <span>Reload transcript</span>
+          <SidebarIcon name="text" size={12} class="iris-dim" />
+        </button>
+      {/if}
       {#if onRegenerateTitle}
         {@const canName = canRegenerateTitle(s)}
         <button
