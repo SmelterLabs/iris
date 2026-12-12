@@ -53,6 +53,8 @@
     listenRunEvents,
     listenSessionsChanged,
     listenSessionTurns,
+    listenSubagentEvents,
+    listSessionSubagents,
     loadLocalSessionState,
     patchSession,
     respondPendingApproval,
@@ -68,6 +70,13 @@
     takePendingDeepLink,
     watchSession,
   } from './lib/ipc';
+  import {
+    applySubagentEvent,
+    reconcileSubagentRoster,
+    subagentSessionKey,
+    type SessionSubagentRoster,
+    type SubagentEventEnvelope,
+  } from './lib/subagents';
   import {
     appendRunSteer,
     applyPolledRunStatus,
@@ -528,8 +537,11 @@
   let modelOptionsByAgent = $state<Record<string, ModelOptionsResponse>>({});
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
+  let subagentsBySession = $state<Record<string, SessionSubagentRoster>>({});
+
   let unlistenRunEvents: UnlistenFn | null = null;
   let unlistenSessionTurns: UnlistenFn | null = null;
+  let unlistenSubagentEvents: UnlistenFn | null = null;
   let unlistenSessionsChanged: UnlistenFn | null = null;
   let unlistenHostLinkReady: UnlistenFn | null = null;
   let gatewayPushRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1642,6 +1654,27 @@
       : null,
   );
   const watchedSessionKey = $derived(watchedSession ? sessionKey(watchedSession) : null);
+  function handleSubagentEvent(envelope: SubagentEventEnvelope) {
+    const key = subagentSessionKey(envelope.agentId, envelope.sessionId);
+    const next = applySubagentEvent(subagentsBySession[key], envelope.event);
+    if (next !== subagentsBySession[key]) {
+      subagentsBySession = { ...subagentsBySession, [key]: next };
+    }
+  }
+
+  async function refreshSessionSubagents(agentId: string, sessionId: string) {
+    try {
+      const response = await listSessionSubagents(agentId, sessionId);
+      const key = subagentSessionKey(agentId, sessionId);
+      subagentsBySession = {
+        ...subagentsBySession,
+        [key]: reconcileSubagentRoster(subagentsBySession[key], response),
+      };
+    } catch {
+      // Sub-agent roster is supplementary; never block chat rendering.
+    }
+  }
+
   $effect(() => {
     if (!watchedSessionKey) return;
     const target = untrack(() => watchedSession);
@@ -1649,7 +1682,11 @@
     void watchSession(target.agentId, target.id)
       .then((followed) => {
         // A gateway that turned out not to offer the connection changes how its sessions are sent to.
-        if (!followed) void refreshSessionLinks();
+        if (!followed) {
+          void refreshSessionLinks();
+        } else {
+          void refreshSessionSubagents(target.agentId, target.id);
+        }
       })
       .catch(() => {
         // The session is still shown from its stored transcript.
@@ -2116,12 +2153,16 @@
     try {
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
       unlistenSessionTurns = await listenSessionTurns(handleSessionTurn);
+      unlistenSubagentEvents = await listenSubagentEvents(handleSubagentEvent);
       unlistenSessionsChanged = await listenSessionsChanged(() => {
         scheduleGatewayRefresh(250);
       });
       unlistenHostLinkReady = await listenHostLinkReady(() => {
         void refreshSessionLinks();
         scheduleGatewayRefresh(50);
+        if (watchedSession) {
+          void refreshSessionSubagents(watchedSession.agentId, watchedSession.id);
+        }
       });
       unlistenStreamReconnect = onEventStreamReconnected(handleEventStreamReconnected);
       unlistenSandboxes = await listenSandboxesChanged((list) => (agentSandboxes = list));
@@ -2196,6 +2237,7 @@
     flushLocalSessionState();
     unlistenRunEvents?.();
     unlistenSessionTurns?.();
+    unlistenSubagentEvents?.();
     unlistenSessionsChanged?.();
     unlistenHostLinkReady?.();
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);

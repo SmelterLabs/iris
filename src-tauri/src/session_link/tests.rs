@@ -1909,3 +1909,120 @@ async fn gateway_update_draining_refusal_and_contract_drift_recover_cleanly() {
     );
 }
 
+#[test]
+fn translate_subagent_event_preserves_all_six_kinds_and_rich_fields() {
+    let start = translate_subagent_event(
+        "subagent.start",
+        &json!({
+            "subagent_id": "sub-1",
+            "parent_id": "parent-0",
+            "child_session_id": "sess-child-1",
+            "delegation_id": "del-1",
+            "depth": 1,
+            "task_count": 2,
+            "task_index": 0,
+            "goal": "Inspect transport layer",
+            "model": "model-alpha",
+            "provider": "prov-a",
+        }),
+    )
+    .expect("subagent.start translated");
+    assert_eq!(start["event"], "subagent.start");
+    assert_eq!(start["subagent_id"], "sub-1");
+    assert_eq!(start["model"], "model-alpha");
+    assert_eq!(start["provider"], "prov-a");
+    assert_eq!(start["child_session_id"], "sess-child-1");
+    assert_eq!(start["task_count"], 2);
+
+    let tool = translate_subagent_event(
+        "subagent.tool",
+        &json!({
+            "subagent_id": "sub-1",
+            "tool_name": "read_file",
+            "tool_preview": "src/lib/runs.ts",
+            "tool_count": 4,
+            "files_read": ["src/lib/runs.ts"],
+        }),
+    )
+    .expect("subagent.tool translated");
+    assert_eq!(tool["event"], "subagent.tool");
+    assert_eq!(tool["tool_name"], "read_file");
+    assert_eq!(tool["tool_preview"], "src/lib/runs.ts");
+    assert_eq!(tool["tool_count"], 4);
+    assert_eq!(tool["files_read"][0], "src/lib/runs.ts");
+
+    for kind in [
+        "subagent.spawn_requested",
+        "subagent.thinking",
+        "subagent.progress",
+        "subagent.complete",
+    ] {
+        let ev = translate_subagent_event(
+            kind,
+            &json!({
+                "subagent_id": "sub-1",
+                "status": "completed",
+                "summary": "All checks passed",
+                "input_tokens": 1200,
+                "output_tokens": 340,
+                "duration_seconds": 4.2,
+            }),
+        )
+        .expect("translated");
+        assert_eq!(ev["event"], kind);
+        assert_eq!(ev["input_tokens"], 1200);
+        assert_eq!(ev["duration_seconds"], 4.2);
+    }
+
+    assert!(translate_subagent_event("tool.start", &json!({})).is_none());
+}
+
+#[tokio::test]
+async fn post_turn_background_subagent_events_emit_without_admission_id() {
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let mut bench = bench(&fake);
+    bench.link.watch(Some(SID)).await.expect("watch");
+
+    // Simulate a background child emitting subagent.tool and subagent.complete AFTER the
+    // spawning parent turn finished (execution={}, admission_id absent).
+    fake.event(
+        "subagent.tool",
+        7,
+        None,
+        json!({
+            "subagent_id": "sub-bg-1",
+            "model": "model-fast",
+            "tool_name": "search_files",
+            "tool_preview": "pattern=foo",
+            "tool_count": 2
+        }),
+    );
+    fake.event(
+        "subagent.complete",
+        8,
+        None,
+        json!({
+            "subagent_id": "sub-bg-1",
+            "model": "model-fast",
+            "status": "completed",
+            "summary": "Found 3 matches",
+            "duration_seconds": 3.5
+        }),
+    );
+
+    let (name1, ev1) = bench.next().await;
+    assert_eq!(name1, "iris://subagent-event");
+    assert_eq!(ev1["sessionId"], SID);
+    assert_eq!(ev1["event"]["event"], "subagent.tool");
+    assert_eq!(ev1["event"]["subagent_id"], "sub-bg-1");
+    assert_eq!(ev1["event"]["model"], "model-fast");
+    assert_eq!(ev1["event"]["tool_name"], "search_files");
+
+    let (name2, ev2) = bench.next().await;
+    assert_eq!(name2, "iris://subagent-event");
+    assert_eq!(ev2["event"]["event"], "subagent.complete");
+    assert_eq!(ev2["event"]["summary"], "Found 3 matches");
+    assert_eq!(ev2["event"]["duration_seconds"], 3.5);
+}
+
+

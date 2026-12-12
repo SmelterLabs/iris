@@ -1356,6 +1356,74 @@ async fn restart_local_gateway(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+async fn list_session_subagents(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::list_session_subagents_native(&state, &cfg, &agent_id, &session_id).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn get_subagent_tail(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    subagent_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::get_subagent_tail_native(&state, &cfg, &agent_id, &session_id, &subagent_id)
+        .await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn get_subagent_transcript(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    subagent_id: String,
+    limit: Option<usize>,
+    cursor: Option<String>,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::get_subagent_transcript_native(
+        &state,
+        &cfg,
+        &agent_id,
+        &session_id,
+        &subagent_id,
+        limit,
+        cursor.as_deref(),
+    )
+    .await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn steer_subagent(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    subagent_id: String,
+    text: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::steer_subagent_native(&state, &cfg, &agent_id, &session_id, &subagent_id, &text)
+        .await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn stop_subagent(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    subagent_id: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::stop_subagent_native(&state, &cfg, &agent_id, &session_id, &subagent_id).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
     state.deploy.dismiss_error();
     Ok(())
@@ -1550,6 +1618,11 @@ pub fn run() {
             session_link::watch_session,
             session_link::answer_run_question,
             session_link::get_session_links,
+            list_session_subagents,
+            get_subagent_tail,
+            get_subagent_transcript,
+            steer_subagent,
+            stop_subagent,
             agent_models::get_agent_fallback_chain,
             agent_models::set_agent_fallback_chain,
             agent_models::get_session_model_events,

@@ -2063,6 +2063,296 @@ pub async fn mutate_account_pool_native(
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// Sub-agents: live WS (`subagent.*` + `session.transcript`) & historical bridge RPC
+// ---------------------------------------------------------------------------------------
+
+fn normalize_subagent_row(raw: &Value, is_live: bool) -> Option<Value> {
+    let obj = raw.as_object()?;
+    let subagent_id = obj
+        .get("subagent_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let mut out = Map::new();
+    out.insert("subagentId".into(), json!(subagent_id));
+    for (src, dst) in [
+        ("parent_id", "parentId"),
+        ("child_session_id", "childSessionId"),
+        ("delegation_id", "delegationId"),
+        ("goal", "goal"),
+        ("model", "model"),
+        ("provider", "provider"),
+        ("status", "status"),
+        ("last_tool", "lastTool"),
+        ("summary", "summary"),
+    ] {
+        if let Some(val) = obj.get(src).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            out.insert(dst.into(), json!(val));
+        }
+    }
+    for (src, dst) in [
+        ("depth", "depth"),
+        ("tool_count", "toolCount"),
+        ("input_tokens", "inputTokens"),
+        ("output_tokens", "outputTokens"),
+        ("reasoning_tokens", "reasoningTokens"),
+        ("api_calls", "apiCalls"),
+    ] {
+        if let Some(val) = obj.get(src).and_then(Value::as_i64) {
+            out.insert(dst.into(), json!(val));
+        }
+    }
+    for (src, dst) in [
+        ("started_at", "startedAt"),
+        ("ended_at", "endedAt"),
+        ("duration_seconds", "durationSeconds"),
+    ] {
+        if let Some(val) = obj.get(src).and_then(Value::as_f64) {
+            out.insert(dst.into(), json!(val));
+        }
+    }
+    if let Some(accepting) = obj.get("accepting_steer").and_then(Value::as_bool) {
+        out.insert("acceptingSteer".into(), json!(accepting));
+    }
+    out.insert("live".into(), json!(is_live));
+    Some(Value::Object(out))
+}
+
+fn merge_subagent_rosters(historical: &[Value], active: &[Value]) -> Vec<Value> {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_id: std::collections::HashMap<String, Map<String, Value>> =
+        std::collections::HashMap::new();
+
+    for raw in historical {
+        if let Some(Value::Object(map)) = normalize_subagent_row(raw, false) {
+            if let Some(id) = map.get("subagentId").and_then(Value::as_str) {
+                order.push(id.to_string());
+                by_id.insert(id.to_string(), map);
+            }
+        }
+    }
+    for raw in active {
+        if let Some(Value::Object(live_map)) = normalize_subagent_row(raw, true) {
+            if let Some(id) = live_map.get("subagentId").and_then(Value::as_str) {
+                if let Some(existing) = by_id.get_mut(id) {
+                    for (k, v) in live_map {
+                        existing.insert(k, v);
+                    }
+                } else {
+                    order.push(id.to_string());
+                    by_id.insert(id.to_string(), live_map);
+                }
+            }
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|id| by_id.remove(&id).map(Value::Object))
+        .collect()
+}
+
+pub async fn list_session_subagents_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(json!({
+            "supported": false,
+            "sessionId": session_id,
+            "subagents": [],
+        }));
+    };
+    let params = json!({ "session_id": session_id });
+    let (live_res, hist_res) = tokio::join!(
+        host_link.rpc_call(profile.as_deref(), "subagent.list", params.clone(), RPC_TIMEOUT),
+        host_link.rpc_call(
+            profile.as_deref(),
+            "plugin.iris_gateway_bridge.subagents_list",
+            params,
+            RPC_TIMEOUT,
+        )
+    );
+    let active_rows = match live_res {
+        Ok(val) => val
+            .get("subagents")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        Err(LinkError::Refused { ref reason, .. }) if reason == "not_found" => Vec::new(),
+        Err(err) if is_method_not_found(&err) => Vec::new(),
+        Err(err) => return Err(map_native_err(err)),
+    };
+    let historical_rows = match hist_res {
+        Ok(val) => val
+            .get("subagents")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let merged = merge_subagent_rosters(&historical_rows, &active_rows);
+    Ok(json!({
+        "supported": true,
+        "sessionId": session_id,
+        "subagents": merged,
+    }))
+}
+
+pub async fn get_subagent_tail_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+    subagent_id: &str,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(json!({
+            "subagentId": subagent_id,
+            "available": false,
+            "text": "",
+            "truncated": false,
+        }));
+    };
+    let params = json!({
+        "session_id": session_id,
+        "subagent_id": subagent_id,
+    });
+    let val = host_link
+        .rpc_call(profile.as_deref(), "subagent.tail", params, RPC_TIMEOUT)
+        .await
+        .map_err(map_native_err)?;
+    Ok(json!({
+        "subagentId": val.get("subagent_id").and_then(Value::as_str).unwrap_or(subagent_id),
+        "available": val.get("available").and_then(Value::as_bool).unwrap_or(false),
+        "text": val.get("text").and_then(Value::as_str).unwrap_or(""),
+        "truncated": val.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+    }))
+}
+
+pub async fn get_subagent_transcript_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+    subagent_id: &str,
+    limit: Option<usize>,
+    cursor: Option<&str>,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(json!({
+            "sessionId": session_id,
+            "subagentId": subagent_id,
+            "childSessionId": null,
+            "available": false,
+            "running": false,
+            "nextCursor": null,
+            "messages": [],
+        }));
+    };
+    let mut params = Map::new();
+    params.insert("session_id".into(), json!(session_id));
+    params.insert("subagent_id".into(), json!(subagent_id));
+    params.insert("limit".into(), json!(limit.unwrap_or(200)));
+    if let Some(c) = cursor.filter(|s| !s.is_empty()) {
+        params.insert("cursor".into(), json!(c));
+    }
+    let val = host_link
+        .rpc_call(
+            profile.as_deref(),
+            "session.transcript",
+            Value::Object(params),
+            RPC_TIMEOUT,
+        )
+        .await
+        .map_err(map_native_err)?;
+    let rows = val
+        .get("rows")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let messages: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let role = row
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("assistant");
+            json!({
+                "id": row.get("row_id"),
+                "role": role,
+                "content": row.get("text").or_else(|| row.get("content")).cloned().unwrap_or(Value::String(String::new())),
+                "tool_name": row.get("name"),
+                "tool_call_id": row.get("tool_call_id"),
+                "timestamp": row.get("timestamp"),
+                "display_kind": row.get("display_kind"),
+                "display_metadata": row.get("display_metadata"),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "sessionId": session_id,
+        "subagentId": val.get("subagent_id").and_then(Value::as_str).unwrap_or(subagent_id),
+        "childSessionId": val.get("child_session_id").cloned().unwrap_or(Value::Null),
+        "available": val.get("available").and_then(Value::as_bool).unwrap_or(false),
+        "running": val.get("running").and_then(Value::as_bool).unwrap_or(false),
+        "nextCursor": val.get("next_cursor").cloned().unwrap_or(Value::Null),
+        "messages": messages,
+    }))
+}
+
+pub async fn steer_subagent_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+    subagent_id: &str,
+    text: &str,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Err("Steering sub-agents requires a native gateway session connection.".into());
+    };
+    let params = json!({
+        "session_id": session_id,
+        "subagent_id": subagent_id,
+        "text": text,
+    });
+    let val = host_link
+        .rpc_call(profile.as_deref(), "subagent.steer", params, RPC_TIMEOUT)
+        .await
+        .map_err(map_native_err)?;
+    Ok(json!({
+        "status": val.get("status").and_then(Value::as_str).unwrap_or("rejected"),
+        "subagentId": val.get("subagent_id").and_then(Value::as_str).unwrap_or(subagent_id),
+        "text": val.get("text").and_then(Value::as_str).unwrap_or(text),
+    }))
+}
+
+pub async fn stop_subagent_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+    subagent_id: &str,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Err("Stopping sub-agents requires a native gateway session connection.".into());
+    };
+    let params = json!({
+        "session_id": session_id,
+        "subagent_id": subagent_id,
+    });
+    let val = host_link
+        .rpc_call(profile.as_deref(), "subagent.interrupt", params, RPC_TIMEOUT)
+        .await
+        .map_err(map_native_err)?;
+    Ok(json!({
+        "found": val.get("found").and_then(Value::as_bool).unwrap_or(false),
+        "subagentId": val.get("subagent_id").and_then(Value::as_str).unwrap_or(subagent_id),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2179,5 +2469,58 @@ mod tests {
             build_session_messages_path("local-1", Some("worker"), Some(50), Some(200)),
             "/api/sessions/local-1/messages?order=latest&profile=worker&limit=50&offset=200"
         );
+    }
+
+    #[test]
+    fn merge_subagent_rosters_overlays_live_state_and_preserves_order() {
+        let historical = vec![
+            json!({
+                "subagent_id": "sub-1",
+                "child_session_id": "child-1",
+                "goal": "Check API",
+                "model": "model-a",
+                "provider": "prov-a",
+                "status": "completed",
+                "tool_count": 4,
+                "input_tokens": 500
+            }),
+            json!({
+                "subagent_id": "sub-2",
+                "child_session_id": "child-2",
+                "goal": "Check UI",
+                "model": "model-b",
+                "provider": "prov-b",
+                "status": "running",
+                "tool_count": 1
+            }),
+        ];
+        let active = vec![
+            json!({
+                "subagent_id": "sub-2",
+                "status": "running",
+                "tool_count": 5,
+                "last_tool": "read_file",
+                "accepting_steer": true
+            }),
+            json!({
+                "subagent_id": "sub-3",
+                "goal": "Brand new worker",
+                "model": "model-c",
+                "status": "queued",
+                "accepting_steer": false
+            }),
+        ];
+        let merged = merge_subagent_rosters(&historical, &active);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0]["subagentId"], "sub-1");
+        assert_eq!(merged[0]["live"], false);
+        assert_eq!(merged[1]["subagentId"], "sub-2");
+        assert_eq!(merged[1]["live"], true);
+        assert_eq!(merged[1]["toolCount"], 5);
+        assert_eq!(merged[1]["lastTool"], "read_file");
+        assert_eq!(merged[1]["provider"], "prov-b");
+        assert_eq!(merged[1]["acceptingSteer"], true);
+        assert_eq!(merged[2]["subagentId"], "sub-3");
+        assert_eq!(merged[2]["live"], true);
     }
 }
