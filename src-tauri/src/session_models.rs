@@ -52,6 +52,17 @@ impl SessionModelChoice {
         })
     }
 
+    /// The reasoning effort the choice is sent with, when it carries one.
+    pub fn reasoning_effort(&self) -> Option<String> {
+        self.model_options
+            .as_ref()?
+            .get("reasoning_effort")?
+            .as_str()
+            .map(str::trim)
+            .filter(|level| !level.is_empty())
+            .map(ToString::to_string)
+    }
+
     /// Reads a choice from the body of a model selection request
     /// (`{ provider, model, model_options }`).
     pub fn from_request_body(body: &Value) -> Option<Self> {
@@ -273,6 +284,21 @@ mod tests {
         std::env::temp_dir()
             .join(format!("iris-session-models-{name}-{nanos}"))
             .join("session-models.json")
+    }
+
+    #[test]
+    fn a_choice_names_the_reasoning_effort_it_is_sent_with() {
+        let with = |options: Value| {
+            SessionModelChoice::new("alpha-small", Some("provider-alpha"), Some(&options))
+                .expect("choice")
+                .reasoning_effort()
+        };
+        assert_eq!(with(json!({ "reasoning_effort": " xhigh " })).as_deref(), Some("xhigh"));
+        assert_eq!(with(json!({ "reasoning_effort": "" })), None);
+        assert_eq!(with(json!({ "reasoning_effort": 3 })), None);
+        assert_eq!(with(json!({ "fast": true })), None);
+        let plain = SessionModelChoice::new("alpha-small", None, None).expect("choice");
+        assert_eq!(plain.reasoning_effort(), None);
     }
 
     #[test]

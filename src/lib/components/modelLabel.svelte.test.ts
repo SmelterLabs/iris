@@ -187,10 +187,8 @@ describe('no raw model id as visible text', () => {
     trigger.click();
     await settle();
     const panel = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Model picker"]')!;
-    const search = panel.querySelector('input')!;
-    // A search expands every matching provider; "a" is in every readable name here.
-    search.value = 'a';
-    search.dispatchEvent(new Event('input', { bubbles: true }));
+    // The provider of the chosen model is open already; open the others too.
+    for (const header of panel.querySelectorAll<HTMLElement>('button[aria-expanded="false"]')) header.click();
     flushSync();
 
     expectNoRawIds(panel);
@@ -203,7 +201,7 @@ describe('no raw model id as visible text', () => {
     ).toEqual(['Fable 5.2 Anthropic', 'Fable 5.2 OpenRouter']);
 
     // Provider group headers carry a logo; a custom endpoint takes its models' lab.
-    const headerIcons = [...panel.querySelectorAll('button[aria-expanded] svg')].map((el) =>
+    const headerIcons = [...panel.querySelectorAll('button[aria-expanded] svg[data-lab-icon]')].map((el) =>
       el.getAttribute('data-lab-icon'),
     );
     expect(headerIcons).toEqual(['claude', 'qwen', 'openrouter']);
@@ -216,6 +214,19 @@ describe('no raw model id as visible text', () => {
     expect(byId.get('openai/gpt-6.2-sol')).toBe('GPT-6.2 Sol');
     expect(byId.get('stealth/tinsel-alpha')).toBe('Tinsel Alpha');
     for (const el of rows) expect(el.getAttribute('title')).toContain(el.getAttribute('data-model-id'));
+
+    // A search lists its matches in one list, each with the provider that offers it.
+    const search = panel.querySelector('input')!;
+    search.value = 'haiku';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expectNoRawIds(panel);
+    expect(
+      [...panel.querySelectorAll('[data-picker-matches] .iris-model-label')].map((el) => visibleText(el)),
+    ).toEqual(['Haiku 4.5 Anthropic', 'Haiku 4.5 2025-10-01 · Anthropic']);
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
 
     expect(
       panel.querySelector('[aria-label="Add Anthropic Haiku 4.5 (anthropic) to favorites"]'),

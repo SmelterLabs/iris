@@ -125,6 +125,7 @@ Vitest uses [the shared setup](src/testSetup.ts) and browser resolution under te
 | [Activity](dev-checks/activity-stream.html) | Running and stored turns, following, long tool output, keyboard access and errors. |
 | [Session status](dev-checks/session-status.html) | Row states, density, labels and contrast. |
 | [Settings](dev-checks/settings-sections.html) | Defaults and shortcuts; try `?missing=1` and `?agents=1` for stale choices. |
+| [Model picker](dev-checks/model-picker.html) | Search, favorites, provider groups, each model's effort levels, keyboard; `?default=1`, `?favorites=0` and `?list=error` for the other states. |
 | [Model logos](dev-checks/model-logos.html) | Provider versus model identity, fallback marks and [asset rules](src/assets/lab-icons/README.md). |
 | [Glass](dev-checks/glass-surfaces.html) | Dialogs, menus, light backdrops and opaque accessibility overrides. |
 | [Status](dev-checks/status-bar.html) | Missing metrics, countdowns, update state and narrow widths. |
