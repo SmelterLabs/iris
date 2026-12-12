@@ -6,7 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
+- **Browse beside a chat on Windows.** Open a site in the workspace rail’s Browser tab and keep its sign-ins separate from your everyday browser. Import sign-ins for selected sites, add your own extensions from a folder or ZIP file, and open their pop-ups from the toolbar. Changing extensions keeps sign-in cookies. Clearing browsing data signs you out and leaves extensions installed.
+- **A workspace rail for project work.** Read artifacts, browse files, run terminal sessions, review changes, keep project notes and connect to a remote browser sandbox without leaving the conversation.
+- **Iris on the web.** Run the web server and install the responsive web app on a phone or tablet. Pull to refresh, reconnect after resuming and update the server from Iris.
+- **More ways to organize sessions.** Use Smart Folders across projects, mark chats read or unread, choose the starting agent, and fork a conversation at a saved message.
+- **More context while you work.** See message times, work started in other clients, the active fallback model, context usage and turn token counts. Reload the open transcript from the session menu.
 - **Agents carry on by themselves when background work finishes:** For a gateway on the same computer, Iris now runs conversations over the gateway's own session connection (the one Hermes's terminal and desktop apps use) instead of the HTTP API. When an agent hands work to a background sub-agent or starts a background process and ends its reply, the gateway starts the next reply by itself as soon as that work is done: it appears in the chat under a gray line saying what finished (for example **Subagent Task Completed: …**), with nothing sent from your side, and it also happens while Iris is closed. Over the HTTP API the result waited, unseen, for your next message. Gateways on other computers keep the HTTP API. **Settings → Hosts & gateways** shows which way each local host uses, and **Edit → Conversations run over** can switch a host back to the HTTP API.
 - **Continue Hermes's own chats without forking:** Sessions started in Hermes's terminal or desktop app on this computer take a message from Iris as they are; **Fork & Send** remains for sessions from messaging apps and for remote gateways.
 - **Replies started elsewhere show live:** A reply the gateway or another app starts in a session you have open (or sent to earlier) streams in the chat like one you started, with **Stop**, steering and approvals. A reply that was already running when you opened its session shows its status and fills in as its steps finish.
@@ -28,6 +35,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A steadier project list:** In **Most recent first**, project rows do not move while the pointer is over the sidebar or while you are using it from the keyboard. The new order is applied when you move away, with a brief slide that respects the system's reduced-motion setting.
 
 ### Fixed
+- Keep session titles stable as replies finish, keep the composer caret visible during list edits, and clear answered approval cards promptly.
+- Recover runs after a web connection drops, refresh stale web app windows, and avoid unnecessary gateway restart prompts.
+- Restore the frosted background on floating menus in production builds, keep internal worker sessions out of the sidebar, and keep agent filters visible as the session list scrolls.
 - **The effort shown is the effort sent:** The level of a session now comes from the same record Iris sends with every message. A fork, or a long session the gateway continued under a new id, used to show **Med** while it was still sent the original level.
 - **Dragging a project did nothing with an agent or host selected:** Project rows could only be dragged (or moved with `Alt+Up` / `Alt+Down`) with no agent chip selected, and selecting a host always selects one of its agents, so in those views a drag was silently ignored. Projects can now be moved in every project view; the projects a selection hides keep their place.
 - **Short project drags:** A project dropped on the sessions of the project next to it now lands on the other side of that project. Before, the pointer had to pass the middle of the neighbour's header row, so a short drag over an expanded project changed nothing.

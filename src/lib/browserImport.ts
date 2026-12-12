@@ -171,8 +171,8 @@ export function sourceSteps(source: ImportSource): string[] {
   return [
     `In ${source.name}, open ${address} and switch on "Allow remote debugging for this browser instance". ` +
       'This switch is yours: Iris does not turn it on.',
-    'Come back here and choose Read sign-ins.',
-    `${source.name} asks "Allow remote debugging?". Choose Allow. Iris connects once, asks for the cookie list and disconnects.`,
+    `Read sign-ins requests all cookies before you choose sites. ${source.name} may respond without another prompt.`,
+    'Choose Allow if the browser asks "Allow remote debugging?". Iris connects once and disconnects after reading.',
     `Afterwards, switch the setting off again in ${source.name}.`,
   ];
 }
@@ -181,7 +181,7 @@ export function sourceSteps(source: ImportSource): string[] {
 export function waitingText(source: ImportSource): string {
   return source.kind === 'firefox'
     ? `Reading the cookie file of ${source.name}…`
-    : `Waiting for ${source.name}. Accept its "Allow remote debugging?" prompt; Iris waits up to two minutes.`;
+    : `Waiting for ${source.name}. Choose Allow if the browser asks "Allow remote debugging?". Iris waits up to two minutes.`;
 }
 
 /** A rejected import command as `{ kind, message }`, whatever shape it arrived in. */
@@ -223,7 +223,7 @@ export function summaryNotes(summary: ImportSummary): string[] {
   if (summary.sessionCookies > 0) {
     notes.push(
       `${plural(summary.sessionCookies, 'cookie')} ${summary.sessionCookies === 1 ? 'lasts' : 'last'} only ` +
-        'until the Browser tab is closed with the rail or its page is restarted by a change of its extensions, as in the browser the import came from.',
+        'until the Browser tab is closed with the rail or you quit Iris.',
     );
   }
   if (summary.needsOpenTab > 0) {

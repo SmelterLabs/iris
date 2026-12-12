@@ -664,15 +664,15 @@ A real terminal on your computer. It is part of the desktop app only; Iris in a 
 A web browser inside the Iris window: open a page, sign in, and it stays signed in. It is part of the desktop app for Windows. On macOS, on Linux and in a browser, the tab shows a note instead. It is separate from the **Sandbox** tab, which shows a browser you run elsewhere.
 
 - **Opening a page:** type in the address field (**Enter an address or search**) and press `Enter`. `example.com` is enough; Iris adds `https://`. Addresses on your own computer and private network, such as `localhost:3000` or `192.168.1.20`, open with `http://`. Anything else is searched for on DuckDuckGo. Enter web addresses here; open extension pages from **Extensions**. `Esc` in the field puts back the current address.
-- **Toolbar:** **Back**, **Forward**, **Reload** (it becomes **Stop loading** while a page loads), the address field, and **Open in system browser**, which opens the current page in your normal browser.
-- **Sign-ins stay.** The Browser tab keeps its own cookies, site storage and cache in a folder of its own. A site you sign in to stays signed in after you close the rail and restart Iris. Nothing is shared with your normal browser in either direction. Sign-in methods that rely on your normal browser or a security key may not work; use **Open in system browser** for those.
+- **Toolbar:** **Back**, **Forward**, **Reload** (it becomes **Stop loading** while a page loads), the address field, **Extensions**, and **Open in system browser**, which opens the current page in your normal browser.
+- **Sign-ins stay.** The Browser tab keeps its own cookies, site storage and cache in a folder of its own. Sites that remember you stay signed in after you close the rail or restart Iris. Session-only sign-ins end when you close the rail or quit Iris. Your usual browser stays separate, even if you import sign-ins. Sign-in methods that rely on your normal browser or a security key may not work; use **Open in system browser** for those.
 - **New windows** open in the Browser tab itself, replacing the current page. Use **Back** to return.
 - **Downloads are not saved.** Iris cancels a download and offers **Open in system browser** so you can download it there.
 - **Other kinds of links** (for example, one that wants to start another app) are not opened; a note names the link. **Dismiss** closes the note.
 - **Passwords:** the Browser tab does not offer to save passwords.
 - **When the page steps aside:** whenever a menu, dialog or Settings needs the space, and while you drag the rail's edge, the page is hidden and then comes back exactly as it was. A short note takes its place meanwhile.
 - **Keyboard:** while you type in a page, keys go to the page; click somewhere in Iris to use Iris shortcuts again.
-- **Closed means off:** switching tabs keeps the page. Closing the rail stops the browser engine, and reopening returns to the same address. After a restart of Iris the tab starts empty, with your sign-ins intact.
+- **Closed means off:** switching tabs keeps the page. Closing the rail stops the browser engine, and reopening returns to the same address. After a restart of Iris the tab starts empty.
 - **One page:** no tabs, bookmarks, history list or zoom controls.
 - **Settings → Browser** shows the folder the data is kept in, has **Import sign-ins…** (below), and has **Clear browsing data**. Clearing signs you out of every site in the Browser tab and deletes its cookies, site storage and cache. Iris asks first, and it cannot be undone.
 
@@ -684,20 +684,20 @@ Select **Extensions** (puzzle piece) beside the address field. Choose a name to 
 
 **On** or **Off** changes what loads. **Remove** asks first, then removes Iris's copy, not the original or necessarily the extension's saved data. To update, remove the old version and add the new one. **Clear browsing data** signs you out of sites but keeps the extensions.
 
-Changing the active extensions restarts an open Browser page and ends session-only sign-ins. If the page was closed, the change applies when it next opens. If a restart fails, the change may already be saved: check the list before adding again. Close and reopen the rail. During startup, Iris holds navigation until it can check the enabled list. If that check fails, look in Settings and use **Try again**. A lost list can leave recovered copies switched off; a damaged list stops loading until restored.
+Changing the active extensions reloads the open page. Save unfinished work first. The Browser tab keeps your sign-in cookies during the reload, including imported ones. If the page was closed, the change applies when it next opens. If a restart fails, the change may already be saved: check the list before adding again. Close and reopen the rail. During startup, Iris holds navigation until it can check the enabled list. If that check fails, look in Settings and use **Try again**. A lost list can leave recovered copies switched off; a damaged list stops loading until restored.
 
 ### Importing sign-ins
 
 You start signed out everywhere in the Browser tab. **Settings → Browser → Import sign-ins…** copies the sign-ins (cookies) of the sites you choose from another browser on this computer, so you need not sign in again. It works with Chrome, Edge, Brave, Vivaldi, Opera, Chromium and Firefox on Windows. Saved passwords, history and bookmarks are never copied.
 
-**Use only your own browser profile.** Choose the source in the import dialog. For Chromium browsers, follow the browser’s consent prompts. You can cancel before copying; if you do not want to grant access, sign in directly in the Browser tab instead. Firefox uses a read-only check and may ask you to close Firefox first. Private and container sessions are not supported.
+**Use only your own browser profile.** Choose the source in the import dialog. For Chromium browsers, **Read sign-ins** requests the full cookie list before you choose sites. The browser may respond without another prompt. If it asks for permission, choose **Allow** to continue. Turn remote debugging off again when you finish. You can cancel before copying or sign in directly in the Browser tab instead. Firefox uses a read-only check and may ask you to close Firefox first. Private and container sessions are not supported.
 
 **Choosing sites.** After reading, Iris lists the sites it found with each one's cookie count. Nothing has been copied yet. Every site starts selected. Untick what you do not want, or use **Filter sites** with **Select all** and **Select none**, which act on the rows shown. Banking, email and sign-in service sites are marked and listed first, because those deserve a second thought. Only the ticked sites are copied. The rest are dropped from memory when you import, click **Back** or close the dialog, and after ten minutes at the latest. Nothing is saved to a file on the way.
 
 **The result** lists each site with how many cookies were copied. Reload a page already open in the Browser tab to use them.
 
 - **Copied does not always mean signed in.** Some sites tie a sign-in to the browser it was made in, and will ask you to sign in again.
-- **Session cookies** (Chromium browsers only) last until you close the rail or change active extensions, and are copied only while the Browser tab is open. With the tab closed they are left out and the result says how many; open the Browser tab and import again.
+- **Session cookies** (Chromium browsers only) last until you close the rail or quit Iris, and are copied only while the Browser tab is open. With the tab closed they are left out and the result says how many; open the Browser tab and import again.
 - Cookies that have expired, or are within a minute of expiring, are left out.
 - If Iris could not confirm what reached the Browser tab, it says the import did not finish and some cookies may have been copied. Import again.
 - Cookies a site set inside another site's page are not copied.

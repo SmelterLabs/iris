@@ -38,6 +38,10 @@ vi.mock('../confirmDialog.svelte', () => ({
   },
 }));
 
+vi.mock('../browserExtensionsIpc', () => ({
+  listBrowserExtensions: async () => ({ extensions: [], loadPending: false }),
+}));
+
 import BrowserSection from './BrowserSection.svelte';
 
 let mounted: Record<string, unknown> | null = null;
@@ -76,6 +80,19 @@ const clearButton = () => document.querySelector<HTMLButtonElement>('[data-brows
 const result = () => document.querySelector<HTMLElement>('[data-browser-clear-result]');
 
 describe('Settings → Browser', () => {
+  it('keeps import, clear and extension controls together after clearing site data', async () => {
+    await render();
+    const selectors = ['[data-browser-import-open]', '[data-browser-clear]', '[data-browser-extensions]'];
+    const controls = () => Array.from(document.querySelectorAll(selectors.join(', ')));
+    const before = selectors.map((selector) => document.querySelector(selector));
+    expect(controls()).toEqual(before);
+    clearButton()!.click();
+    await settle();
+    expect(backend.clears).toBe(1);
+    expect(controls()).toEqual(before);
+    expect(document.querySelector('[data-browser-extension-add="folder"]')).not.toBeNull();
+  });
+
   it('shows where the Browser tab keeps its data', async () => {
     await render();
     expect(document.querySelector('[data-browser-data-dir]')?.textContent?.trim()).toBe(

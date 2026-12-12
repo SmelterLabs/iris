@@ -270,7 +270,7 @@ describe('reading', () => {
     await settle();
     expect(phase()).toBe('reading');
     expect(backend.reads).toEqual(['demo']);
-    expect(find('[data-import-waiting]')!.textContent).toContain('Accept its "Allow remote debugging?" prompt');
+    expect(find('[data-import-waiting]')!.textContent).toContain('Choose Allow if the browser asks');
 
     find('[data-import-cancel-read]')!.click();
     await settle();

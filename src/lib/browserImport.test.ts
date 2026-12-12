@@ -101,6 +101,8 @@ describe('what the dialog says', () => {
     expect(steps[0]).toContain('demo://inspect/#remote-debugging');
     expect(steps[0]).toContain('Allow remote debugging');
     expect(steps[0]).toContain('Iris does not turn it on');
+    expect(steps[1]).toContain('all cookies before you choose sites');
+    expect(steps[1]).toContain('without another prompt');
     expect(steps[2]).toContain('Choose Allow');
     expect(steps[2]).toContain('connects once');
     expect(steps[3]).toContain('switch the setting off again');
@@ -113,7 +115,7 @@ describe('what the dialog says', () => {
   });
 
   it('says what it waits for', () => {
-    expect(waitingText(CHROMIUM)).toContain('Accept its "Allow remote debugging?" prompt');
+    expect(waitingText(CHROMIUM)).toContain('Choose Allow if the browser asks');
     expect(waitingText(FIREFOX)).toBe('Reading the cookie file of Firefox…');
   });
 
