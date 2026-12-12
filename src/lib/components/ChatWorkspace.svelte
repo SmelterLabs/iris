@@ -87,6 +87,7 @@
     type ActivityBlock,
     type LiveMatchContext,
     type LiveStatus,
+    type SavedBoundary,
     type Turn,
   } from '../transcript';
   import { describeSessionFolder, type FolderChoice } from '../sessionSetup';
@@ -133,6 +134,8 @@
     activeRun: ActiveRunState | null;
     externalApproval?: RunApprovalRequest | null;
     historyVersion: number;
+    loadingHistory?: boolean;
+    onReloadTranscript?: (session: SessionSummary) => void;
     /** Turns of this session that ran on another model than they started on. */
     modelNotices?: readonly ModelNotice[];
     /** A run's live turn was replaced by its stored turn; the notice moves with it. */
@@ -197,6 +200,7 @@
     onToggleFavoriteModel: (fav: FavoriteModel) => Promise<void>;
     onNewSession: () => void;
     onForkSession: () => Promise<void>;
+    onForkMessage?: (source: SessionSummary, messageId: number, revision: string, requestId: string) => Promise<void>;
     onRenameSession: (title: string) => Promise<void>;
     onHistoryLoaded?: () => void;
   }
@@ -207,6 +211,8 @@
     activeRun,
     externalApproval = null,
     historyVersion,
+    loadingHistory = $bindable(false),
+    onReloadTranscript,
     modelNotices = [],
     onNoticeAnchored,
     activityDetail = 'compact',
@@ -243,12 +249,12 @@
     onToggleFavoriteModel,
     onNewSession,
     onForkSession,
+    onForkMessage,
     onRenameSession,
     onHistoryLoaded,
   }: Props = $props();
 
   let messages = $state<PersistedMessage[]>([]);
-  let loadingHistory = $state(false);
   let historyError = $state<string | null>(null);
 
   let modelPickerOpen = $state(false);
@@ -262,7 +268,6 @@
     attachments: ChatAttachment[];
     startedAtMs: number;
   } | null>(null);
-  let manualRefreshTick = $state(0);
   let steering = $state(false);
   let stopping = $state(false);
   let approving = $state(false);
@@ -883,16 +888,63 @@
   const historyAgentId = $derived(session.agentId);
   const historySessionId = $derived(session.id);
   const historyLocalOnly = $derived(Boolean(session.localOnly));
+  let forkRevision = $state<string | null>(null);
+  let forkError = $state<string | null>(null);
+  let forking = $state(false);
+  let retryFork: { key: string; requestId: string } | null = null;
+
+  function forkReason(boundary: SavedBoundary): string | null {
+    if (loadingHistory || historyError) return 'Wait for the transcript to load or reload it from the session menu.';
+    if (sending || isRunning || externalApproval || session.status === 'running' || session.status === 'needs_approval') {
+      return 'Wait for this turn to finish before forking from a message.';
+    }
+    if (forkRevision === 'lineage' || (boundary.sessionId && boundary.sessionId !== session.id)) {
+      return 'Fork from here is unavailable across continued transcripts. Use /fork for the entire chat.';
+    }
+    if (!boundary.messageId) return 'This message has no stable saved ID. Reload the transcript and try again.';
+    if (!forkRevision || !/^[0-9a-f]{64}$/.test(forkRevision)) {
+      return 'Fork from here needs a compatible Iris gateway bridge. Use /fork for the entire chat.';
+    }
+    return null;
+  }
+
+  async function forkHere(boundary: SavedBoundary) {
+    if (!onForkMessage || forking || session.localOnly) return;
+    forkError = forkReason(boundary);
+    if (forkError || !boundary.messageId || !forkRevision) return;
+    const origin = viewKey;
+    const key = JSON.stringify([origin, forkRevision, boundary.messageId]);
+    forking = true;
+    try {
+      // Retrying an ambiguous network failure asks for the same child.
+      if (retryFork?.key !== key) {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        retryFork = { key, requestId: Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') };
+      }
+      await onForkMessage(session, boundary.messageId, forkRevision, retryFork.requestId);
+      retryFork = null;
+    } catch (err) {
+      if (origin === viewKey) forkError = err instanceof Error ? err.message : String(err);
+    } finally {
+      forking = false;
+    }
+  }
 
   // Load persisted messages whenever session or historyVersion changes
   $effect(() => {
     const aid = historyAgentId;
     const sid = historySessionId;
     const _ver = historyVersion;
-    const _manual = manualRefreshTick;
+    const loadKey = `${aid}:${sid}`;
+    forkError = null;
+    forkRevision = null;
+    // Keep the last good transcript during a reload, never across sessions.
+    if (loadedSessionKey !== loadKey || historyLocalOnly) {
+      messages = [];
+      loadedSessionKey = null;
+    }
     // A new session that has not been created on the gateway yet has no history to load.
     if (historyLocalOnly) {
-      messages = [];
       loadingHistory = false;
       historyError = null;
       return;
@@ -900,20 +952,22 @@
     let cancelled = false;
     loadingHistory = true;
     historyError = null;
-    const loadKey = `${aid}:${sid}`;
 
     getSessionMessages(aid, sid, 200)
       .then((res) => {
         if (cancelled) return;
-        const raw = res as { data?: PersistedMessage[]; messages?: PersistedMessage[] };
+        const raw = res as { data?: PersistedMessage[]; messages?: PersistedMessage[]; session_id?: string; forkRevision?: string };
         messages = raw?.data ?? raw?.messages ?? [];
+        forkRevision = raw?.session_id === sid ? raw.forkRevision ?? null : raw?.session_id ? 'lineage' : null;
         // Opening a session starts at its end. Reloading the session in view (after a
-        // turn, or with Refresh) keeps the reading position.
+        // turn, or from the session menu) keeps the reading position.
         const firstLoad = loadedSessionKey !== loadKey;
         loadedSessionKey = loadKey;
         if (firstLoad) pinnedToBottom = true;
         onHistoryLoaded?.();
-        tick().then(() => scrollToBottom(firstLoad));
+        tick().then(() => {
+          if (!cancelled) scrollToBottom(firstLoad);
+        });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -1466,33 +1520,30 @@
     </div>
 
     <div class="flex items-center gap-2 text-scaled-[11px] iris-dim">
-      {#if !session.localOnly}
-        <button
-          type="button"
-          class="iris-control px-2.5 py-1 text-scaled-[11px]"
-          disabled={loadingHistory}
-          onclick={() => {
-            manualRefreshTick += 1;
-          }}
-          title="Reload session transcript"
-        >
-          {loadingHistory ? 'Refreshing…' : 'Refresh'}
-        </button>
-        <button
-          type="button"
-          class="iris-control px-2.5 py-1 text-scaled-[11px]"
-          onclick={() => void onForkSession()}
-          title="Fork session (/fork)"
-        >
-          Fork
-        </button>
-      {/if}
       <div class="text-right font-mono text-scaled-[10px] iris-dim">
         <div>{session.messageCount} msgs</div>
         <div>{formatRelativeTime(session.updatedAt)}</div>
       </div>
     </div>
   </div>
+
+  {#if historyError !== null}
+    <div class="iris-tint-err mx-4 mt-2 flex items-center justify-between gap-2 rounded-xl p-3 text-xs" role="alert">
+      <span class="min-w-0 break-words">Failed to load messages: {historyError}</span>
+      {#if onReloadTranscript}
+        <button type="button" class="iris-control shrink-0 px-2.5 py-1" onclick={() => onReloadTranscript(session)}>
+          Retry
+        </button>
+      {/if}
+    </div>
+  {/if}
+
+  {#if forkError}
+    <div class="iris-tint-err mx-4 mt-2 flex items-center justify-between gap-2 rounded-xl p-3 text-xs" role="alert">
+      <span class="min-w-0 break-words">{forkError}</span>
+      <button type="button" class="iris-control px-2 py-1" onclick={() => (forkError = null)}>Dismiss</button>
+    </div>
+  {/if}
 
   <!-- Transcript Scroll Container -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -1511,11 +1562,7 @@
           <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>
         {/each}
       </div>
-    {:else if historyError}
-      <div class="iris-tint-err iris-chat-column rounded-xl p-3 text-xs">
-        Failed to load messages: {historyError}
-      </div>
-    {:else if turns.length === 0}
+    {:else if turns.length === 0 && historyError === null}
       <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
         <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
         <p class="mt-1.5 leading-relaxed iris-dim">
@@ -1530,11 +1577,13 @@
           {@const tail = tailBlock(turn)}
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
             {#each turn.blocks as block, blockIndex (block.id)}
+              {@const boundary = block.kind !== 'activity' && onForkMessage && !session.localOnly ? block.boundary : undefined}
               {#if block.kind === 'user'}
                 {@const userTimeMs = showTimestamps ? block.atMs : null}
                 <div
                   class="iris-card-user {bubbleClass('user')} px-4 py-3 text-scaled-[13px] iris-ink"
-                  class:iris-bubble-timed={userTimeMs !== null}
+                  class:iris-bubble-timed={userTimeMs !== null || !!boundary}
+                  class:iris-bubble-fork={!!boundary}
                   data-block="user"
                 >
                   <div class="mb-1 text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
@@ -1612,9 +1661,8 @@
                   {#if block.text}
                     <div class="whitespace-pre-wrap break-words leading-relaxed">{block.text}</div>
                   {/if}
-                  {#if userTimeMs !== null}
-                    <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user" />
-                  {/if}
+                  <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user"
+                    {boundary} {forking} onFork={forkHere} reason={boundary && forkReason(boundary)} />
                 </div>
               {:else if block.kind === 'reply'}
                 {@const bubbleWidth = assistantBubbleWidth({
@@ -1625,7 +1673,8 @@
                 {@const replyTimeMs = showTimestamps ? block.atMs : null}
                 <div
                   class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-scaled-[13px] iris-text"
-                  class:iris-bubble-timed={replyTimeMs !== null}
+                  class:iris-bubble-timed={replyTimeMs !== null || !!boundary}
+                  class:iris-bubble-fork={!!boundary}
                   data-block="reply"
                 >
                   {#if isFirstReply(turn, blockIndex) || block.roleLabel}
@@ -1670,9 +1719,8 @@
                       {/each}
                     </div>
                   {/if}
-                  {#if replyTimeMs !== null}
-                    <MessageTime atMs={replyTimeMs} nowMs={clockMs} side="assistant" />
-                  {/if}
+                  <MessageTime atMs={replyTimeMs} nowMs={clockMs} side="assistant"
+                    {boundary} {forking} onFork={forkHere} reason={boundary && forkReason(boundary)} />
                 </div>
               {:else}
                 <ActivityStream

@@ -29,6 +29,7 @@
     createSession,
     deleteSession,
     forkSession,
+    forkThroughMessage,
     generateSessionTitle,
     getAppBootstrap,
     getHostsHealth,
@@ -481,6 +482,7 @@
   let activeRuns = $state<Record<string, ActiveRunState>>({});
   let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
   let historyVersions = $state<Record<string, number>>({});
+  let loadingHistory = $state(false);
   let lastUsageBySession = $state<Record<string, RunUsage>>({});
   let draftsBySession = $state<Record<string, string>>({});
   let attachmentsBySession = $state<Record<string, ChatAttachment[]>>({});
@@ -1601,10 +1603,7 @@
           (nextSelected.updatedAt > prevSelected.updatedAt ||
             nextSelected.messageCount > prevSelected.messageCount)
         ) {
-          historyVersions = {
-            ...historyVersions,
-            [prevKey]: (historyVersions[prevKey] ?? 0) + 1,
-          };
+          invalidateHistory(prevKey);
         }
       }
     } catch (err) {
@@ -1645,7 +1644,7 @@
     }
     void refreshSessionMetrics(run.agentId, run.sessionId);
     void refreshModelNotice(key, run);
-    historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
+    invalidateHistory(key);
 
     rememberVisibleTitle(key);
     const revision = titleRevision;
@@ -1718,6 +1717,17 @@
     if (!list) return;
     const next = anchorModelNotice(list, runId, turnId);
     if (next !== list) modelNoticesBySession = { ...modelNoticesBySession, [key]: next };
+  }
+
+  function invalidateHistory(key: string) {
+    historyVersions[key] = (historyVersions[key] ?? 0) + 1;
+  }
+
+  function reloadTranscript(session: SessionSummary) {
+    const key = sessionKey(session);
+    // A menu can outlive its selection. Automatic updates may still supersede a manual read.
+    if (key !== sessionInView || !selectedSession || selectedSession.localOnly || loadingHistory) return;
+    invalidateHistory(key);
   }
 
   function handleHistoryLoaded(key: string) {
@@ -2355,6 +2365,20 @@
     }
   }
 
+  async function handleMessageFork(source: SessionSummary, messageId: number, revision: string, requestId: string) {
+    const key = sessionKey(source);
+    if (source.localOnly || selectedSessionKey !== key || hasLiveRun(key) || remoteRunning.has(key)) {
+      throw new Error('Choose a saved message in an idle conversation.');
+    }
+    const child = await forkThroughMessage(source.agentId, source.id, messageId, revision, requestId);
+    const childKey = sessionKey(child);
+    createdHereAtMs.set(childKey, Date.now());
+    sessions = [child, ...sessions.filter((s) => sessionKey(s) !== childKey)];
+    sessionEfforts = rememberSessionEffort(sessionEfforts, childKey, sessionEfforts[key]);
+    // A slow response must not take the reader away from a different chat.
+    if (selectedSessionKey === key) selectedSessionKey = childKey;
+  }
+
   async function handleArchiveToggle(s: SessionSummary) {
     actionError = null;
     if (s.localOnly) return;
@@ -2856,7 +2880,7 @@
     gatewayApprovals = gatewayApprovals.filter(
       (item) => !(item.agentId === ext.agentId && item.sessionId === ext.sessionId && item.requestId === ext.requestId),
     );
-    historyVersions = { ...historyVersions, [key]: (historyVersions[key] ?? 0) + 1 };
+    invalidateHistory(key);
   }
 
   async function handleSelectModel(
@@ -3154,6 +3178,8 @@
         revealProject={projectReveal}
         folderDropHover={folderDropZone === 'projects'}
         onRefresh={refreshAll}
+        onReloadTranscript={sessionInView ? reloadTranscript : undefined}
+        {loadingHistory}
         onHostFilterChange={setHostFilter}
         initialAgentFilter={sidebarAgentFilter}
         onAgentFilterChange={(id) => (sidebarAgentFilter = id)}
@@ -3213,6 +3239,8 @@
               } satisfies RunApprovalRequest)
             : null}
           historyVersion={historyVersions[selKey] ?? 0}
+          bind:loadingHistory
+          onReloadTranscript={reloadTranscript}
           modelNotices={modelNoticesBySession[selKey] ?? []}
           onNoticeAnchored={(runId, turnId) => handleNoticeAnchored(selKey, runId, turnId)}
           {activityDetail}
@@ -3267,6 +3295,7 @@
               projectInferred: Boolean(selectedSession.projectInferred),
             })}
           onForkSession={() => handleFork(selectedSession)}
+          onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}
           onHistoryLoaded={() => handleHistoryLoaded(selKey)}
         />

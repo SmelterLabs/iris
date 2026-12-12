@@ -194,7 +194,7 @@ A new session is only kept once it has content. Until you send its first message
 - **A draft keeps the session.** A new session with unsent text stays in the sidebar with the text intact, and is still there after a restart. If you delete the text again, the session is empty and is removed when you leave it.
 - **Attachments keep the session.** A new session that holds only attachments stays in the sidebar and is still there, with its attachments, after a restart.
 - **Pinned sessions are never removed.** Pinning a new session keeps it, also across restarts.
-- **Until the first message,** a new session shows **0 msgs** and has no **Refresh**, **Fork** or **Archive**. If the first message cannot be sent, the text returns to the composer and nothing is left on the gateway.
+- **Until the first message,** a new session shows **0 msgs** and has no **Reload transcript**, **Fork** or **Archive**. If the first message cannot be sent, the text returns to the composer and nothing is left on the gateway.
 - **Empty sessions from earlier versions** (untitled, no messages, not pinned or archived) are removed once per agent when Iris starts. Iris first loads each session's message history and deletes it only if that history is confirmed empty; if the host cannot be reached, the session is left alone and checked again at the next launch. Only the 100 most recent sessions of each agent are examined.
 
 Host tokens are normally set in **Settings → Hosts & gateways**. To store one from a terminal instead, without writing it to shell history or disk:
@@ -243,7 +243,9 @@ The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 **Offline agents.** When an agent's sessions could not be loaded, a banner above the list names it, for example **1 offline (Alpha)**; the sessions of the other agents stay usable. Click **Retry** to try again: the button shows a spinner and **Retrying…** and cannot be clicked again until the attempt is over. The banner disappears when every agent answers; otherwise the button returns to **Retry**. With the system setting for reduced motion switched on, the spinner is a still dot.
 
-**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line starts with a small folder icon and the project the session works in (with **inferred** when it was not recorded) and its git branch, then names the agent in its color, and ends with the model on the right, shown as its logo and a readable name (see **How models are named** below). A session with no project has no folder icon and starts with the agent. Under a project group header the project is left out, and under an agent group header the agent is; long names are shortened with an ellipsis so that project, agent and model all stay in view. Hover a row to read all of it when the pane is narrow. Hovering or focusing a row swaps the time for an actions button; right-click opens the same menu (Pin, Rename, Regenerate title, Fork, Archive, Delete).
+**Session rows.** The first line has a status symbol, the title and the time since the last activity. The second line starts with a small folder icon and the project the session works in (with **inferred** when it was not recorded) and its git branch, then names the agent in its color, and ends with the model on the right, shown as its logo and a readable name (see **How models are named** below). A session with no project has no folder icon and starts with the agent. Under a project group header the project is left out, and under an agent group header the agent is; long names are shortened with an ellipsis so that project, agent and model all stay in view. Hover a row to read all of it when the pane is narrow. Hover or focus a row to reveal **Session actions** in place of the time. Right-clicking the row opens the same menu.
+
+**Reload transcript.** To check for messages saved elsewhere, right-click the open chat in the sidebar and choose **Reload transcript**. With the keyboard, Tab to **Session actions**, press Enter, then use the arrow keys and Enter. This action is available only for the open saved chat. Iris keeps your draft and reading position. If the load fails, choose **Retry** above the conversation. `Ctrl+R` still refreshes hosts and the session list.
 
 **Names.** Sessions are named automatically from your first message; see [Session Names](#session-names) below.
 
@@ -704,7 +706,7 @@ Each bubble is only as wide as its content, so a short message is a small bubble
 - **Errors stay visible.** A failed tool call, or the reason a turn failed, stays on screen in red under the summary line even when everything else is folded. In an open list that scrolls, a failed line that is out of view is counted at that edge in red (**↑ 1 error above**, **↓ 2 errors below**); click the count to scroll to it.
 - **Details on demand.** Click a tool line to see its arguments and its result underneath, in plain monospace text; click again to close. Long reasoning opens the same way. Inside a list the details are part of the list and scroll with it, so there is never a second scroll bar inside the window; a long result is read by scrolling the list. While the agent works, opening details stops the list from following until you scroll back to its end. Details of a failed line shown under a folded summary keep their own scroll bar.
 - **Anything that needs your answer is a card,** never a gray line: an approval request appears as the amber card above the message box.
-- **The same after a reload.** A turn looks the same while it streams, after it has finished, after **Refresh**, and after restarting Iris. Durations of a reloaded turn come from the times the gateway stored, so they can differ from the live figure by a second or so. While a tool is running Iris shows the gateway's short preview of it; the full arguments and result are available once the turn has been stored.
+- **The same after a reload.** A turn looks the same while it streams, after it has finished, after **Reload transcript**, and after restarting Iris. Durations of a reloaded turn come from the times the gateway stored, so they can differ from the live figure by a second or so. While a tool is running Iris shows the gateway's short preview of it; the full arguments and result are available once the turn has been stored.
 - **Your choice wins.** Open or fold a summary line and it stays that way. **Settings → Appearance → Activity detail** sets what happens when you have not chosen: Compact, Expanded or Hidden.
 
 Mid-turn steering messages appear as your own bubbles, labelled **You · steer**, at the point in the turn where you sent them.
@@ -732,6 +734,14 @@ When an agent includes media in a reply — using Hermes `MEDIA:<path>` tags, Ma
 - **Audio** (`.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.flac`) and **video** (`.mp4`, `.mov`, `.webm`, `.mkv`, `.m4v`, `.ogv`) render with native inline playback controls.
 - **Other files** (e.g. `.pdf`, `.docx`, `.xlsx`, `.csv`) appear as compact file pills showing the filename and size; clicking a file on a local host opens it with your default application.
 - **Local and remote hosts:** For agents on this computer, Iris reads validated media files directly from disk. For agents on another computer, Iris fetches media through the optional `iris-gateway-bridge` plugin (`GET /api/iris/media`); if a remote host does not have the plugin installed, or a file has moved or been removed, Iris shows a clear unavailable badge instead of a broken image.
+
+### Fork from here
+
+Choose the branch icon beside a saved message or reply to open a separate chat that ends with that bubble. You can also press `Tab` to reach **Fork from here** and press `Enter` or `Space`. Hiding timestamps leaves the icon available.
+
+The original conversation and its draft stay in place. The new chat keeps the agent, project and model choice. It includes earlier history beyond the visible page and completed tool exchanges. If a reply introduced a tool request, the copy stops at the reply text before that request. Iris waits for you to send the next message and never runs the copied tools.
+
+This requires a compatible **Iris gateway bridge**. Wait for any active turn to finish. If the transcript changed, use **Reload transcript** in the open session’s menu and choose the message again. Iris explains when it cannot copy a precise history, including chats split across multiple stored sessions. To fork the entire chat, use `/fork` or **Fork session** in the sidebar menu.
 
 ### Controls
 
@@ -877,7 +887,7 @@ Sessions sidebar:
 - `Alt+Up` / `Alt+Down` — Move the focused project group (grouped by project, with no search)
 - `Esc` — Cancel dragging a project group
 - `Enter` / `Esc` — Save or cancel while renaming a session
-- `Right-click` on any session row — Pin/Unpin, Mark as unread/read, Rename, Fork, Archive/Unarchive, or Delete
+- `Right-click` on any session row — Pin/Unpin, Mark as unread/read, Rename, Fork, Archive/Unarchive, or Delete. The open saved chat also offers **Reload transcript**.
 - `Shift+click` on any session row — Pin or unpin it
 
 Confirmation dialogs (Iris asks before it deletes a session or a scheduled job):
