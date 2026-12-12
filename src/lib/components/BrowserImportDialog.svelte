@@ -62,6 +62,8 @@
   let panel = $state<HTMLDivElement | null>(null);
   /** Counts openings, so an answer that arrives after the dialog closed is ignored. */
   let run = 0;
+  /** Counts reads and their cancellations, so the answer of a cancelled read is ignored. */
+  let readRun = 0;
 
   const source = $derived(sources.find((entry) => entry.id === sourceId) ?? null);
   const shown = $derived(listing ? filterSites(listing.sites, filter) : []);
@@ -168,18 +170,23 @@
     const from = source;
     if (!from || phase !== 'choose') return;
     const current = run;
+    const thisRead = ++readRun;
     failure = null;
     phase = 'reading';
     void focusFirst();
     try {
       const answer = await browserImportRead(from.id);
-      if (current !== run) return;
+      if (current !== run || thisRead !== readRun) {
+        // Cancelled, and the answer came anyway: nothing of it is used or kept.
+        void browserImportCancel().catch(() => {});
+        return;
+      }
       listing = answer;
       selection = allSites(answer.sites);
       filter = '';
       phase = 'sites';
     } catch (err) {
-      if (current !== run) return;
+      if (current !== run || thisRead !== readRun) return;
       const problem = importFailure(err, `The sign-ins of ${from.name} could not be read.`);
       // Cancelling is the person's own doing and needs no message.
       failure = problem.kind === 'cancelled' ? null : problem;
@@ -188,7 +195,13 @@
     void focusFirst();
   }
 
+  /** Stop waiting at once; whatever the read still answers is ignored. */
   async function cancelRead() {
+    if (phase !== 'reading') return;
+    readRun += 1;
+    failure = null;
+    phase = 'choose';
+    void focusFirst();
     await browserImportCancel().catch(() => {});
   }
 

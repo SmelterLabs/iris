@@ -9,7 +9,7 @@
 //!   `Storage.getCookies` call. The browser shows its own consent prompt for that connection
 //!   and answers only when the user accepts.
 //! - **Firefox's cookie file is read.** It is an unencrypted SQLite file. It is opened
-//!   read-only and never copied.
+//!   read-only and never copied, and only when a consistent read is possible.
 //!
 //! Rules a change must keep:
 //!
@@ -172,13 +172,31 @@ impl ImportedCookie {
     /// Whether the engine can take this cookie at all at `now` (seconds since 1970).
     fn usable(&self, now: i64) -> bool {
         !self.name.trim().is_empty()
-            && !host_of(&self.domain).is_empty()
+            && scope_of(&self.domain).is_some()
             && self.expires.map(|at| at > now).unwrap_or(true)
     }
 }
 
+/// The host of a cookie domain for grouping into sites: lower case, without the dots around it.
 fn host_of(domain: &str) -> String {
     domain.trim().trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// The exact scope of a cookie domain: whether the cookie is also sent to subdomains (a
+/// leading dot), and its host. `None` for a domain the import does not write: an empty one,
+/// and a host with a trailing dot. Browsers treat `portal.example.com.` and
+/// `portal.example.com` as two hosts, and a cookie of the first must not end up on the
+/// second, so it is left out rather than rewritten.
+fn scope_of(domain: &str) -> Option<(bool, String)> {
+    let text = domain.trim().to_ascii_lowercase();
+    let (wide, host) = match text.strip_prefix('.') {
+        Some(rest) => (true, rest),
+        None => (false, text.as_str()),
+    };
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') {
+        return None;
+    }
+    Some((wide, host.to_string()))
 }
 
 /// The site a cookie domain belongs to: the registrable domain under the public suffix list
@@ -450,6 +468,16 @@ pub fn parse_firefox_profiles(ini: &str) -> Vec<FirefoxProfile> {
 
 const FIREFOX_COOKIE_FILE: &str = "cookies.sqlite";
 
+/// The id of a Firefox profile as the interface sees it. It is the same for the same cookie
+/// file every time and says nothing about where the file is: a read finds the profile again
+/// by detecting and comparing ids.
+fn firefox_source_id(cookie_file: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(cookie_file.to_string_lossy().as_bytes());
+    let short: String = digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
+    format!("firefox-{short}")
+}
+
 fn firefox_sources(roaming: &Path) -> Vec<Source> {
     let root = roaming.join("Mozilla").join("Firefox");
     let Ok(ini) = std::fs::read_to_string(root.join("profiles.ini")) else {
@@ -471,7 +499,7 @@ fn firefox_sources(roaming: &Path) -> Vec<Source> {
     found
         .into_iter()
         .map(|(profile, file)| Source {
-            id: format!("firefox:{}", profile.path),
+            id: firefox_source_id(&file),
             name: if several && !profile.name.is_empty() {
                 format!("Firefox ({})", profile.name)
             } else {
@@ -560,6 +588,9 @@ struct CdpCookie {
     same_site: Option<String>,
     /// Present on a cookie that exists only inside another site's frame.
     partition_key: Option<serde_json::Value>,
+    /// Present, true or false, on a cookie whose partition the browser cannot spell out.
+    /// Such a cookie is partitioned too, whatever the value says.
+    partition_key_opaque: Option<serde_json::Value>,
 }
 
 /// The one request Iris sends.
@@ -590,7 +621,7 @@ fn parse_cdp_message(text: &str) -> Result<CdpMessage, ()> {
     let total = found.len();
     let cookies: Vec<ImportedCookie> = found
         .into_iter()
-        .filter(|cookie| cookie.partition_key.is_none())
+        .filter(|cookie| cookie.partition_key.is_none() && cookie.partition_key_opaque.is_none())
         .map(|cookie| ImportedCookie {
             expires: (!cookie.session && cookie.expires > 0.0).then_some(cookie.expires as i64),
             same_site: match cookie.same_site.as_deref() {
@@ -679,8 +710,6 @@ struct ReadOutcome {
     cookies: Vec<ImportedCookie>,
     /// Cookies left out: partitioned, tied to a browser container, expired or unusable.
     skipped: usize,
-    /// Whether the newest cookies may be missing (Firefox was writing while Iris read).
-    partial: bool,
 }
 
 /// Ask the Chromium browser whose data folder is `user_data` for its cookies.
@@ -699,7 +728,7 @@ async fn read_chromium(source: &Source, wait: Duration) -> Result<ReadOutcome, I
         return Err(ImportError::debugging_off(name, address));
     };
     match fetch_cookies(port, &path, wait).await {
-        Ok((cookies, partitioned)) => Ok(ReadOutcome { cookies, skipped: partitioned, partial: false }),
+        Ok((cookies, partitioned)) => Ok(ReadOutcome { cookies, skipped: partitioned }),
         // A port file nothing listens behind is left over from an earlier run of the browser.
         Err(FetchFailure::NoListener) => Err(ImportError::debugging_off(name, address)),
         Err(FetchFailure::Refused) => Err(ImportError::declined(name)),
@@ -802,29 +831,55 @@ fn query_firefox(uri: &str, now: i64) -> rusqlite::Result<(Vec<ImportedCookie>, 
     Ok((cookies, skipped))
 }
 
-/// Read Firefox's cookie file without copying it and without changing it.
+/// Length and last change of a file, to notice that it changed during a read.
+fn file_stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    std::fs::metadata(path).ok().map(|file| (file.len(), file.modified().ok()))
+}
+
+fn has_content(path: &Path) -> bool {
+    std::fs::metadata(path).map(|file| file.len() > 0).unwrap_or(false)
+}
+
+/// Read Firefox's cookie file without copying it and without changing it, and only as one
+/// consistent state. A read that could show a cookie Firefox has since deleted or replaced
+/// is refused: importing it would put an old sign-in over a current one.
 ///
-/// While Firefox runs, its newest cookies are in a write-ahead log beside the file. The file
-/// is then opened the way a second reader of a live database is (read-only, with Firefox's
-/// own shared-memory index), which sees the log. When that is not possible, or Firefox is
-/// not running, the file is read as it is on disk; a log that still holds changes then makes
-/// the result `partial`.
+/// - **Firefox has the file open** (its shared-memory index exists). Its latest changes,
+///   deletions included, are in a write-ahead log beside the file. The file is opened as a
+///   second reader of the live database, which sees the log and is protected from changes
+///   during the read. If that fails, the read fails.
+/// - **A log with changes but no index** (Firefox did not close cleanly). The file alone is
+///   out of date and the log cannot be read without writing beside it, so the read fails.
+/// - **Neither.** Nobody is writing. The file is read as it is on disk, without locks and
+///   without creating anything beside it, and the read fails if the file, a log or an index
+///   appeared or changed meanwhile.
 fn read_firefox_file(file: &Path, now: i64) -> Result<ReadOutcome, String> {
     if !file.is_file() {
         return Err("its cookie file was not found.".to_string());
     }
-    let log_has_changes = std::fs::metadata(sibling(file, "-wal")).map(|log| log.len() > 0).unwrap_or(false);
-    let live = log_has_changes && sibling(file, "-shm").is_file();
-    if live {
-        if let Ok((cookies, skipped)) = query_firefox(&sqlite_read_only_uri(file, false), now) {
-            return Ok(ReadOutcome { cookies, skipped, partial: false });
-        }
+    let log = sibling(file, "-wal");
+    let index = sibling(file, "-shm");
+    if index.is_file() {
+        return match query_firefox(&sqlite_read_only_uri(file, false), now) {
+            Ok((cookies, skipped)) => Ok(ReadOutcome { cookies, skipped }),
+            Err(_) => Err("Firefox is using its cookie file and it could not be read alongside. \
+                           Try again, or close Firefox and try again."
+                .to_string()),
+        };
     }
-    match query_firefox(&sqlite_read_only_uri(file, true), now) {
-        Ok((cookies, skipped)) => Ok(ReadOutcome { cookies, skipped, partial: log_has_changes }),
-        // The error text of the database library names the file at most, never its content.
-        Err(_) => Err("its cookie file could not be opened. Close Firefox and try again.".to_string()),
+    if has_content(&log) {
+        return Err("Firefox has changes that are not in its cookie file yet. Start Firefox, \
+                    close it again, and try again."
+            .to_string());
     }
+    let before = file_stamp(file);
+    // The error text of the database library names the file at most, never its content.
+    let (cookies, skipped) = query_firefox(&sqlite_read_only_uri(file, true), now)
+        .map_err(|_| "its cookie file could not be opened. Close Firefox and try again.".to_string())?;
+    if index.is_file() || has_content(&log) || file_stamp(file) != before {
+        return Err("Firefox changed its cookie file while it was read. Try again.".to_string());
+    }
+    Ok(ReadOutcome { cookies, skipped })
 }
 
 async fn read_firefox(source: &Source) -> Result<ReadOutcome, ImportError> {
@@ -840,13 +895,14 @@ async fn read_firefox(source: &Source) -> Result<ReadOutcome, ImportError> {
 
 // --- Writing --------------------------------------------------------------------------------
 
-/// The cookie as the engine's cookie API takes it.
+/// The cookie as the engine's cookie API takes it, with the scope it had in the browser it
+/// was read from.
 fn to_engine_cookie(cookie: &ImportedCookie) -> tauri::webview::Cookie<'static> {
-    let host = host_of(&cookie.domain);
+    let (wide, host) = scope_of(&cookie.domain).unwrap_or_else(|| (false, host_of(&cookie.domain)));
     // The cookie type drops one leading dot from a domain when it is read back, and the
     // engine tells a cookie for one host (`example.com`) from a cookie that is also sent to
     // subdomains (`.example.com`) by that dot. A second dot keeps the first one.
-    let domain = if cookie.domain.trim().starts_with('.') { format!("..{host}") } else { host };
+    let domain = if wide { format!("..{host}") } else { host };
     let mut builder = tauri::webview::Cookie::build((cookie.name.clone(), cookie.value.clone()))
         .domain(domain)
         .path(cookie.path.clone())
@@ -865,6 +921,56 @@ fn to_engine_cookie(cookie: &ImportedCookie) -> tauri::webview::Cookie<'static> 
     builder.build()
 }
 
+/// A cookie that expires this soon is not written. The site list can stay open for minutes,
+/// and a cookie handed to the engine at or past its expiry is not stored: it deletes the
+/// cookie of the same name the pane already has.
+const EXPIRY_MARGIN_SECONDS: i64 = 60;
+
+/// What became of one chosen cookie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// It is in the pane's cookie store.
+    Written,
+    /// The engine did not take it.
+    Refused,
+    /// It expired, or was about to, between the read and the write. Not handed to the engine.
+    Expired,
+    /// A session cookie, and the Browser tab is not open. Not written.
+    NeedsOpenTab,
+}
+
+/// The cookies that may still be handed to the engine at `now`: for each chosen cookie
+/// whether it goes, and the engine's form of those that do, in the same order.
+fn engine_batch(
+    chosen: &[ImportedCookie],
+    now: i64,
+) -> (Vec<bool>, Vec<tauri::webview::Cookie<'static>>) {
+    let goes: Vec<bool> =
+        chosen.iter().map(|cookie| cookie.usable(now + EXPIRY_MARGIN_SECONDS)).collect();
+    let batch = chosen
+        .iter()
+        .zip(&goes)
+        .filter(|(_, goes)| **goes)
+        .map(|(cookie, _)| to_engine_cookie(cookie))
+        .collect();
+    (goes, batch)
+}
+
+/// One outcome per chosen cookie: `goes` from [`engine_batch`], `written` the engine's answer
+/// for the cookies that went.
+fn outcomes(goes: &[bool], written: &[crate::browser::CookieWrite]) -> Vec<Outcome> {
+    use crate::browser::CookieWrite;
+    let mut written = written.iter();
+    goes.iter()
+        .map(|goes| match (goes, goes.then(|| written.next()).flatten()) {
+            (false, _) => Outcome::Expired,
+            (true, Some(CookieWrite::Stored)) => Outcome::Written,
+            (true, Some(CookieWrite::NeedsOpenTab)) => Outcome::NeedsOpenTab,
+            (true, Some(CookieWrite::NotStored)) | (true, None) => Outcome::Refused,
+        })
+        .collect()
+}
+
 /// What was imported for one site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SiteResult {
@@ -873,6 +979,9 @@ pub struct SiteResult {
     pub cookies: usize,
     /// Cookies the engine did not take.
     pub failed: usize,
+    /// Cookies Iris did not write: expired meanwhile, or session cookies while the Browser
+    /// tab was closed.
+    pub skipped: usize,
 }
 
 /// What an import did. It says which sites' cookies were copied, not that a site is signed
@@ -885,29 +994,44 @@ pub struct ImportSummary {
     pub failed: usize,
     /// How many of the written cookies last only until the pane's engine closes.
     pub session_cookies: usize,
+    /// Cookies that expired between the read and the write and were not written.
+    pub expired: usize,
+    /// Session cookies that were not written because the Browser tab was not open.
+    pub needs_open_tab: usize,
 }
 
-/// Count what was written, per site. `written[i]` says whether `cookies[i]` was taken.
-fn summarize(cookies: &[ImportedCookie], written: &[bool]) -> ImportSummary {
-    let mut per_site: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+/// Count what became of the chosen cookies, per site. `outcomes[i]` belongs to `cookies[i]`.
+fn summarize(cookies: &[ImportedCookie], outcomes: &[Outcome]) -> ImportSummary {
+    let mut per_site: BTreeMap<String, SiteResult> = BTreeMap::new();
     let mut summary = ImportSummary::default();
     for (index, cookie) in cookies.iter().enumerate() {
-        let entry = per_site.entry(site_of(&cookie.domain)).or_default();
-        if written.get(index).copied().unwrap_or(false) {
-            entry.0 += 1;
-            summary.cookies += 1;
-            if cookie.expires.is_none() {
-                summary.session_cookies += 1;
+        let site = site_of(&cookie.domain);
+        let entry = per_site
+            .entry(site.clone())
+            .or_insert(SiteResult { site, cookies: 0, failed: 0, skipped: 0 });
+        match outcomes.get(index).copied().unwrap_or(Outcome::Refused) {
+            Outcome::Written => {
+                entry.cookies += 1;
+                summary.cookies += 1;
+                if cookie.expires.is_none() {
+                    summary.session_cookies += 1;
+                }
             }
-        } else {
-            entry.1 += 1;
-            summary.failed += 1;
+            Outcome::Refused => {
+                entry.failed += 1;
+                summary.failed += 1;
+            }
+            Outcome::Expired => {
+                entry.skipped += 1;
+                summary.expired += 1;
+            }
+            Outcome::NeedsOpenTab => {
+                entry.skipped += 1;
+                summary.needs_open_tab += 1;
+            }
         }
     }
-    summary.sites = per_site
-        .into_iter()
-        .map(|(site, (cookies, failed))| SiteResult { site, cookies, failed })
-        .collect();
+    summary.sites = per_site.into_values().collect();
     summary
 }
 
@@ -924,13 +1048,17 @@ fn read_log_line(kind: SourceKind, cookies: usize, sites: usize, skipped: usize)
 
 /// The log line of a write: counts only.
 fn write_log_line(summary: &ImportSummary, held: usize) -> String {
+    let chosen = summary.cookies + summary.failed + summary.expired + summary.needs_open_tab;
     format!(
-        "[browser-import] wrote {} of {} cookies for {} sites ({} refused by the engine, {} not chosen and dropped)",
+        "[browser-import] wrote {} of {} cookies for {} sites ({} refused by the engine, {} expired, \
+         {} held back for an open tab, {} not chosen and dropped)",
         summary.cookies,
-        summary.cookies + summary.failed,
+        chosen,
         summary.sites.len(),
         summary.failed,
-        held - (summary.cookies + summary.failed),
+        summary.expired,
+        summary.needs_open_tab,
+        held - chosen,
     )
 }
 
@@ -941,14 +1069,23 @@ struct Held {
     cookies: Vec<ImportedCookie>,
 }
 
+/// The read that is waiting for a browser.
+struct Reading {
+    id: u64,
+    stop: CancellationToken,
+}
+
 /// What one import holds between its steps. Kept as Tauri managed state.
+///
+/// Where both locks are taken, `reading` is taken first.
 #[derive(Default)]
 pub struct ImportState {
-    next_token: AtomicU64,
+    /// Numbers reads and held lists.
+    next_id: AtomicU64,
     /// The cookies of the last read, until they are written or dropped.
     held: Mutex<Option<Held>>,
-    /// Stops the read that is waiting for the browser.
-    reading: Mutex<Option<CancellationToken>>,
+    /// The read in progress, if any.
+    reading: Mutex<Option<Reading>>,
 }
 
 impl ImportState {
@@ -956,15 +1093,49 @@ impl ImportState {
         self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn reading(&self) -> std::sync::MutexGuard<'_, Option<CancellationToken>> {
+    fn reading(&self) -> std::sync::MutexGuard<'_, Option<Reading>> {
         self.reading.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Keep `cookies` for the write step and return the token that names them.
-    fn hold(&self, cookies: Vec<ImportedCookie>) -> u64 {
-        let token = self.next_token.fetch_add(1, Ordering::Relaxed) + 1;
+    fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Start a read: `None` while another one is waiting. Whatever an earlier read left is
+    /// dropped. Returns the read's id and what stops it.
+    fn begin_read(&self) -> Option<(u64, CancellationToken)> {
+        let mut reading = self.reading();
+        if reading.is_some() {
+            return None;
+        }
+        let id = self.next_id();
+        let stop = CancellationToken::new();
+        *reading = Some(Reading { id, stop: stop.clone() });
+        *self.held() = None;
+        Some((id, stop))
+    }
+
+    /// The read `id` is over. A newer read's mark is left alone.
+    fn end_read(&self, id: u64) {
+        let mut reading = self.reading();
+        if reading.as_ref().is_some_and(|current| current.id == id) {
+            *reading = None;
+        }
+    }
+
+    /// Keep the cookies read `id` produced and return the token that names them, or drop
+    /// them and return `None` when that read was cancelled or is no longer the current one.
+    /// Checked and stored in one step, so a cancel can never be followed by a hold.
+    fn publish(&self, id: u64, cookies: Vec<ImportedCookie>) -> Option<u64> {
+        let mut reading = self.reading();
+        let current = reading.as_ref().is_some_and(|read| read.id == id && !read.stop.is_cancelled());
+        if !current {
+            return None;
+        }
+        *reading = None;
+        let token = self.next_id();
         *self.held() = Some(Held { token, cookies });
-        token
+        Some(token)
     }
 
     /// Hand out the held cookies when `token` names them. Whatever was held is gone
@@ -983,8 +1154,9 @@ impl ImportState {
 
     /// Stop a waiting read and drop whatever is held.
     fn cancel(&self) {
-        if let Some(reading) = self.reading().take() {
-            reading.cancel();
+        let mut reading = self.reading();
+        if let Some(read) = reading.take() {
+            read.stop.cancel();
         }
         *self.held() = None;
     }
@@ -993,14 +1165,22 @@ impl ImportState {
     fn holds(&self) -> usize {
         self.held().as_ref().map(|held| held.cookies.len()).unwrap_or(0)
     }
+
+    #[cfg(test)]
+    fn is_reading(&self) -> bool {
+        self.reading().is_some()
+    }
 }
 
-/// Clears the "a read is running" mark when the read ends, however it ends.
-struct ReadingGuard<'a>(&'a ImportState);
+/// Ends its read when the command returns, however it returns.
+struct ReadingGuard<'a> {
+    state: &'a ImportState,
+    id: u64,
+}
 
 impl Drop for ReadingGuard<'_> {
     fn drop(&mut self) {
-        self.0.reading().take();
+        self.state.end_read(self.id);
     }
 }
 
@@ -1026,7 +1206,6 @@ pub struct ImportListing {
     pub sites: Vec<SiteEntry>,
     pub cookies: usize,
     pub skipped: usize,
-    pub partial: bool,
     /// Seconds the list stays valid before the held cookies are dropped.
     pub valid_for_seconds: u64,
 }
@@ -1062,17 +1241,10 @@ pub async fn browser_import_read(
         .find(|source| source.id == source_id)
         .ok_or_else(|| ImportError::new("unknown_source", "That browser was not found on this computer."))?;
 
-    let cancel = CancellationToken::new();
-    {
-        let mut reading = state.reading();
-        if reading.is_some() {
-            return Err(ImportError::new("busy", "An import is already waiting for a browser."));
-        }
-        *reading = Some(cancel.clone());
-    }
-    let _reading = ReadingGuard(&state);
-    // A new read replaces whatever an earlier one left.
-    *state.held() = None;
+    let Some((read_id, cancel)) = state.begin_read() else {
+        return Err(ImportError::new("busy", "An import is already waiting for a browser."));
+    };
+    let _reading = ReadingGuard { state: &state, id: read_id };
 
     let read = async {
         match source.kind {
@@ -1095,9 +1267,12 @@ pub async fn browser_import_read(
     }
     let sites = list_sites(&cookies, &Classifier::built_in());
     let count = cookies.len();
+    // A cancel that arrived while the answer was being worked on wins: nothing is held.
+    let Some(token) = state.publish(read_id, cookies) else {
+        return Err(ImportError::cancelled());
+    };
     eprintln!("{}", read_log_line(source.kind, count, sites.len(), skipped));
 
-    let token = state.hold(cookies);
     // The list does not wait for ever: what is not written in time is dropped.
     let expiry_app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -1113,7 +1288,6 @@ pub async fn browser_import_read(
         sites,
         cookies: count,
         skipped,
-        partial: outcome.partial,
         valid_for_seconds: HOLD_LIMIT.as_secs(),
     })
 }
@@ -1142,11 +1316,16 @@ pub async fn browser_import_write(
     if selected.is_empty() {
         return Err(ImportError::new("nothing_selected", "No site was selected. Nothing was imported."));
     }
-    let engine_cookies = selected.iter().map(to_engine_cookie).collect();
-    let written = crate::browser::set_cookies_each(&app, engine_cookies)
-        .await
-        .map_err(|err| ImportError::new("write_failed", format!("The sign-ins could not be imported: {err}")))?;
-    let summary = summarize(&selected, &written);
+    // Checked again now: the list may have been open for minutes.
+    let (goes, engine_cookies) = engine_batch(&selected, now_seconds());
+    let written = if engine_cookies.is_empty() {
+        Vec::new()
+    } else {
+        crate::browser::set_cookies_each(&app, engine_cookies).await.map_err(|err| {
+            ImportError::new("write_failed", format!("The import did not finish. {err}"))
+        })?
+    };
+    let summary = summarize(&selected, &outcomes(&goes, &written));
     eprintln!("{}", write_log_line(&summary, held_count));
     Ok(summary)
 }
@@ -1255,7 +1434,6 @@ mod tests {
             sites: list_sites(&cookies, &invented_classifier()),
             cookies: 2,
             skipped: 0,
-            partial: false,
             valid_for_seconds: 600,
         };
         let json = serde_json::to_string(&listing).expect("serialize");
@@ -1292,18 +1470,31 @@ mod tests {
         assert!(filter_to_sites(cookies, &chosen(&[])).is_empty());
     }
 
+    /// A read that ran to its end and was kept, as the read command does it.
+    fn hold(state: &ImportState, cookies: Vec<ImportedCookie>) -> u64 {
+        let (id, _stop) = state.begin_read().expect("no read is waiting");
+        let token = state.publish(id, cookies).expect("the read is current");
+        state.end_read(id);
+        token
+    }
+
     #[test]
     fn held_cookies_are_handed_out_once_and_only_for_their_token() {
         let state = ImportState::default();
-        let first = state.hold(vec![cookie(".maple-forum.example", "a")]);
-        let second = state.hold(vec![cookie(".maple-forum.example", "a"), cookie("harbor-bank.example", "b")]);
+        let first = hold(&state, vec![cookie(".maple-forum.example", "a")]);
+        // A newer read replaces what the earlier one left, already when it starts.
+        let (id, _stop) = state.begin_read().expect("no read is waiting");
+        assert_eq!(state.holds(), 0);
+        let second = state
+            .publish(id, vec![cookie(".maple-forum.example", "a"), cookie("harbor-bank.example", "b")])
+            .expect("the read is current");
         assert_ne!(first, second);
         assert_eq!(state.holds(), 2);
         // A stale list gets nothing, and what was held is dropped rather than kept around.
         assert!(state.take(first).is_none());
         assert_eq!(state.holds(), 0);
 
-        let token = state.hold(vec![cookie(".maple-forum.example", "a")]);
+        let token = hold(&state, vec![cookie(".maple-forum.example", "a")]);
         assert_eq!(state.take(token).map(|cookies| cookies.len()), Some(1));
         assert!(state.take(token).is_none());
     }
@@ -1311,18 +1502,52 @@ mod tests {
     #[test]
     fn cancelling_and_the_time_limit_drop_what_is_held() {
         let state = ImportState::default();
-        let token = state.hold(vec![cookie(".maple-forum.example", "a")]);
+        let token = hold(&state, vec![cookie(".maple-forum.example", "a")]);
         state.drop_if(token + 1);
         assert_eq!(state.holds(), 1, "another list's time limit leaves this one alone");
         state.drop_if(token);
         assert_eq!(state.holds(), 0);
 
-        let reading = CancellationToken::new();
-        *state.reading() = Some(reading.clone());
-        state.hold(vec![cookie(".maple-forum.example", "a")]);
+        hold(&state, vec![cookie(".maple-forum.example", "a")]);
+        let (_id, stop) = state.begin_read().expect("no read is waiting");
+        assert!(state.begin_read().is_none(), "one read at a time");
         state.cancel();
-        assert!(reading.is_cancelled());
+        assert!(stop.is_cancelled());
+        assert!(!state.is_reading());
         assert_eq!(state.holds(), 0);
+    }
+
+    #[test]
+    fn a_read_cancelled_while_it_finishes_holds_nothing() {
+        let state = ImportState::default();
+        // The browser has answered; the dialog is closed before the answer is kept.
+        let (id, _stop) = state.begin_read().expect("no read is waiting");
+        state.cancel();
+        assert_eq!(state.publish(id, vec![cookie(".maple-forum.example", "a")]), None);
+        assert_eq!(state.holds(), 0, "a cancel is never followed by a hold");
+        state.end_read(id);
+        assert_eq!(state.holds(), 0);
+    }
+
+    #[test]
+    fn a_cancelled_read_cannot_disturb_the_read_started_after_it() {
+        let state = ImportState::default();
+        let (old, _old_stop) = state.begin_read().expect("no read is waiting");
+        state.cancel();
+        // Reopened at once: a new read waits while the old one is still winding down.
+        let (new, new_stop) = state.begin_read().expect("the cancelled read no longer blocks");
+        assert_ne!(old, new);
+        // The old read finishing late keeps nothing and leaves the new read's mark alone.
+        assert_eq!(state.publish(old, vec![cookie("harbor-bank.example", "stale")]), None);
+        state.end_read(old);
+        assert!(state.is_reading(), "the new read is still the one waiting");
+        assert!(!new_stop.is_cancelled());
+        assert_eq!(state.holds(), 0);
+        assert!(state.begin_read().is_none(), "and still one read at a time");
+
+        let token = state.publish(new, vec![cookie(".maple-forum.example", "a")]).expect("current");
+        assert!(!state.is_reading());
+        assert_eq!(state.take(token).map(|cookies| cookies.len()), Some(1));
     }
 
     // --- Engine cookies ---
@@ -1358,22 +1583,102 @@ mod tests {
     }
 
     #[test]
+    fn a_host_with_a_trailing_dot_is_left_out_and_never_rewritten() {
+        // Two different hosts to a browser.
+        assert_eq!(scope_of("portal.maple-forum.example"), Some((false, "portal.maple-forum.example".to_string())));
+        assert_eq!(scope_of("portal.maple-forum.example."), None);
+        assert_eq!(scope_of(".maple-forum.example."), None);
+        assert_eq!(scope_of(".Maple-Forum.example"), Some((true, "maple-forum.example".to_string())));
+        assert_eq!(scope_of("..maple-forum.example"), None);
+        assert_eq!(scope_of(" "), None);
+
+        let dotted = cookie("portal.maple-forum.example.", "a");
+        let plain = cookie("portal.maple-forum.example", "a");
+        assert!(!dotted.usable(NOW), "not written at all, rather than written to the other host");
+        assert!(plain.usable(NOW));
+        // The undotted host is written exactly as it is.
+        assert_eq!(to_engine_cookie(&plain).domain(), Some("portal.maple-forum.example"));
+        // Both still belong to the same site for the list.
+        assert_eq!(site_of(&dotted.domain), site_of(&plain.domain));
+        // The dotted one never reaches the engine, also when it was somehow held.
+        let (goes, batch) = engine_batch(&[dotted, plain], NOW);
+        assert_eq!(goes, vec![false, true]);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].domain(), Some("portal.maple-forum.example"));
+    }
+
+    #[test]
+    fn a_cookie_that_expired_while_the_list_was_open_is_not_handed_to_the_engine() {
+        let mut brief = cookie(".maple-forum.example", "brief");
+        brief.expires = Some(NOW + 30);
+        let mut session = cookie("www.maple-forum.example", "tab");
+        session.expires = None;
+        let chosen = vec![brief, cookie(".maple-forum.example", "lasting"), session];
+
+        // Read at NOW: all three are good.
+        assert!(chosen.iter().all(|cookie| cookie.usable(NOW)));
+        // Written a minute later: the first one is past its expiry and stays out.
+        let (goes, batch) = engine_batch(&chosen, NOW + 60);
+        assert_eq!(goes, vec![false, true, true]);
+        let names: Vec<&str> = batch.iter().map(|cookie| cookie.name()).collect();
+        assert_eq!(names, vec!["lasting", "tab"]);
+        // One that is about to expire stays out too: it could pass its expiry on the way.
+        let (goes, _) = engine_batch(&chosen, NOW);
+        assert_eq!(goes, vec![false, true, true]);
+        let (goes, _) = engine_batch(&chosen, NOW - 31);
+        assert_eq!(goes, vec![true, true, true]);
+    }
+
+    #[test]
+    fn each_chosen_cookie_gets_the_outcome_of_its_own_write() {
+        use crate::browser::CookieWrite;
+        let goes = [true, false, true, true, false];
+        let written = [CookieWrite::Stored, CookieWrite::NeedsOpenTab, CookieWrite::NotStored];
+        assert_eq!(
+            outcomes(&goes, &written),
+            vec![Outcome::Written, Outcome::Expired, Outcome::NeedsOpenTab, Outcome::Refused, Outcome::Expired]
+        );
+        // An answer that is too short never counts a cookie as written.
+        assert_eq!(outcomes(&[true, true], &[CookieWrite::Stored]), vec![Outcome::Written, Outcome::Refused]);
+        assert_eq!(outcomes(&[false], &[]), vec![Outcome::Expired]);
+    }
+
+    #[test]
     fn the_summary_names_sites_and_counts_what_the_engine_took() {
         let mut session = cookie("www.maple-forum.example", "b");
         session.expires = None;
         let cookies = vec![cookie(".maple-forum.example", "a"), session, cookie("harbor-bank.example", "c")];
-        let summary = summarize(&cookies, &[true, true, false]);
+        let summary = summarize(&cookies, &[Outcome::Written, Outcome::Written, Outcome::Refused]);
         assert_eq!(
             summary.sites,
             vec![
-                SiteResult { site: "harbor-bank.example".to_string(), cookies: 0, failed: 1 },
-                SiteResult { site: "maple-forum.example".to_string(), cookies: 2, failed: 0 },
+                SiteResult { site: "harbor-bank.example".to_string(), cookies: 0, failed: 1, skipped: 0 },
+                SiteResult { site: "maple-forum.example".to_string(), cookies: 2, failed: 0, skipped: 0 },
             ]
         );
         assert_eq!((summary.cookies, summary.failed, summary.session_cookies), (2, 1, 1));
         let json = serde_json::to_string(&summary).expect("serialize");
         assert!(json.contains("\"sessionCookies\":1"));
         assert!(!json.contains(SECRET));
+    }
+
+    #[test]
+    fn a_site_whose_cookies_were_all_held_back_is_not_reported_as_copied() {
+        let mut tab_only = cookie("www.zebra-news.example", "tab");
+        tab_only.expires = None;
+        let cookies = vec![tab_only, cookie(".maple-forum.example", "gone"), cookie(".maple-forum.example", "kept")];
+        let summary = summarize(&cookies, &[Outcome::NeedsOpenTab, Outcome::Expired, Outcome::Written]);
+        assert_eq!(
+            summary.sites,
+            vec![
+                SiteResult { site: "maple-forum.example".to_string(), cookies: 1, failed: 0, skipped: 1 },
+                SiteResult { site: "zebra-news.example".to_string(), cookies: 0, failed: 0, skipped: 1 },
+            ]
+        );
+        assert_eq!((summary.cookies, summary.expired, summary.needs_open_tab), (1, 1, 1));
+        assert_eq!(summary.session_cookies, 0, "a session cookie that was not written is not counted as written");
+        let json = serde_json::to_string(&summary).expect("serialize");
+        assert!(json.contains("\"needsOpenTab\":1") && json.contains("\"expired\":1"));
     }
 
     // --- Nothing secret in logs, errors or debug output ---
@@ -1385,7 +1690,7 @@ mod tests {
         assert!(!debug.contains(SECRET), "{debug}");
         assert!(debug.contains("maple-forum.example"));
 
-        let summary = summarize(&held, &[true, false]);
+        let summary = summarize(&held, &[Outcome::Written, Outcome::Refused]);
         let lines = [
             read_log_line(SourceKind::Chromium, 2, 2, 1),
             read_log_line(SourceKind::Firefox, 2, 2, 0),
@@ -1399,7 +1704,8 @@ mod tests {
         }
         assert_eq!(
             lines[2],
-            "[browser-import] wrote 1 of 2 cookies for 2 sites (1 refused by the engine, 3 not chosen and dropped)"
+            "[browser-import] wrote 1 of 2 cookies for 2 sites (1 refused by the engine, 0 expired, \
+             0 held back for an open tab, 3 not chosen and dropped)"
         );
 
         for error in [
@@ -1520,6 +1826,36 @@ mod tests {
         assert_eq!(cookies[1].domain, "www.maple-forum.example");
         assert_eq!(cookies[1].expires, None, "a session cookie has no expiry");
         assert_eq!(cookies[1].same_site, None);
+    }
+
+    #[test]
+    fn a_cookie_with_a_partition_the_browser_cannot_spell_out_is_left_out_too() {
+        let plain = |name: &str| {
+            serde_json::json!({
+                "name": name, "value": SECRET, "domain": ".widgets.example", "path": "/",
+                "expires": 1_900_000_000, "session": false, "secure": true
+            })
+        };
+        let with = |name: &str, key: &str, value: serde_json::Value| {
+            let mut cookie = plain(name);
+            cookie[key] = value;
+            cookie
+        };
+        let reply = serde_json::json!({ "id": 1, "result": { "cookies": [
+            plain("ordinary"),
+            with("opaque-true", "partitionKeyOpaque", serde_json::json!(true)),
+            // The marker is there and false: still a partitioned cookie.
+            with("opaque-false", "partitionKeyOpaque", serde_json::json!(false)),
+            with("keyed", "partitionKey", serde_json::json!({ "topLevelSite": "https://maple-forum.example" })),
+            with("keyed-text", "partitionKey", serde_json::json!("https://maple-forum.example")),
+        ]}})
+        .to_string();
+        let Ok(CdpMessage::Cookies(cookies, partitioned)) = parse_cdp_message(&reply) else {
+            panic!("the answer should parse");
+        };
+        let names: Vec<&str> = cookies.iter().map(|cookie| cookie.name.as_str()).collect();
+        assert_eq!(names, vec!["ordinary"], "only the unpartitioned cookie may reach the ordinary store");
+        assert_eq!(partitioned, 4);
     }
 
     #[test]
@@ -1700,7 +2036,7 @@ mod tests {
         let browser = fake_browser(Endpoint::Answers).await;
         std::fs::write(folder.path().join(ACTIVE_PORT_FILE), format!("{}\n{ENDPOINT}\n", browser.port)).expect("port file");
         let outcome = read_chromium(&source, wait).await.expect("cookies");
-        assert_eq!((outcome.cookies.len(), outcome.skipped, outcome.partial), (2, 1, false));
+        assert_eq!((outcome.cookies.len(), outcome.skipped), (2, 1));
         // Reading changed nothing in the browser's folder.
         let mut names: Vec<String> = std::fs::read_dir(folder.path())
             .expect("list")
@@ -1725,36 +2061,64 @@ mod tests {
         std::fs::create_dir_all(&profile).expect("folder");
         std::fs::create_dir_all(firefox.join("Profiles").join("efgh5678.empty")).expect("folder");
         std::fs::write(profile.join(FIREFOX_COOKIE_FILE), b"").expect("cookie file");
+        // A profile kept somewhere else, named by its full path.
+        let elsewhere = home.path().join("other-disk").join("wxyz9876.elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("folder");
+        std::fs::write(elsewhere.join(FIREFOX_COOKIE_FILE), b"").expect("cookie file");
         std::fs::write(
             firefox.join("profiles.ini"),
-            "[Install0123456789ABCDEF]\nDefault=Profiles/abcd1234.default-release\nLocked=1\n\n\
-             [Profile1]\nName=empty\nIsRelative=1\nPath=Profiles/efgh5678.empty\n\n\
-             [Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/abcd1234.default-release\nDefault=1\n\n\
-             [General]\nStartWithLastProfile=1\nVersion=2\n",
+            format!(
+                "[Install0123456789ABCDEF]\nDefault=Profiles/abcd1234.default-release\nLocked=1\n\n\
+                 [Profile1]\nName=empty\nIsRelative=1\nPath=Profiles/efgh5678.empty\n\n\
+                 [Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/abcd1234.default-release\nDefault=1\n\n\
+                 [Profile2]\nName=elsewhere\nIsRelative=0\nPath={}\n\n\
+                 [General]\nStartWithLastProfile=1\nVersion=2\n",
+                elsewhere.display()
+            ),
         )
         .expect("profiles.ini");
 
-        let sources = detect_sources(&Roots { local: Some(local), roaming: Some(roaming) });
-        let found: Vec<(&str, &str, SourceKind)> =
-            sources.iter().map(|source| (source.id.as_str(), source.name.as_str(), source.kind)).collect();
+        let roots = Roots { local: Some(local), roaming: Some(roaming) };
+        let sources = detect_sources(&roots);
+        let found: Vec<(&str, SourceKind)> =
+            sources.iter().map(|source| (source.name.as_str(), source.kind)).collect();
         assert_eq!(
             found,
             vec![
-                ("chrome", "Google Chrome", SourceKind::Chromium),
-                ("edge", "Microsoft Edge", SourceKind::Chromium),
-                ("opera", "Opera", SourceKind::Chromium),
+                ("Google Chrome", SourceKind::Chromium),
+                ("Microsoft Edge", SourceKind::Chromium),
+                ("Opera", SourceKind::Chromium),
                 // The profile without a cookie file is not offered.
-                ("firefox:Profiles/abcd1234.default-release", "Firefox", SourceKind::Firefox),
+                ("Firefox (default-release)", SourceKind::Firefox),
+                ("Firefox (elsewhere)", SourceKind::Firefox),
             ]
         );
+        assert_eq!(sources[0].id, "chrome");
         assert_eq!(sources[0].debugging_address.as_deref(), Some("chrome://inspect/#remote-debugging"));
         assert_eq!(sources[1].debugging_address.as_deref(), Some("edge://inspect/#remote-debugging"));
         assert_eq!(sources[3].debugging_address, None);
         assert_eq!(sources[3].location, profile.join(FIREFOX_COOKIE_FILE));
+        assert_eq!(sources[4].location, elsewhere.join(FIREFOX_COOKIE_FILE));
 
-        // What the interface is sent names no folder.
+        // A Firefox id is opaque, differs per profile, and is the same on the next detection,
+        // which is how a read finds the profile again.
+        for source in &sources[3..] {
+            let digits = source.id.strip_prefix("firefox-").expect("prefix");
+            assert!(digits.len() == 16 && digits.chars().all(|c| c.is_ascii_hexdigit()), "{}", source.id);
+        }
+        assert_ne!(sources[3].id, sources[4].id);
+        let again = detect_sources(&roots);
+        assert_eq!(again[3].id, sources[3].id);
+        assert_eq!(again[4].id, sources[4].id);
+
+        // What the interface is sent names no folder: not a browser's, and not a Firefox
+        // profile's, whether the profile list gives it as a relative or as a full path.
         let json = serde_json::to_string(&sources).expect("serialize");
-        assert!(!json.contains("location") && !json.contains("User Data") && !json.contains("abcd1234.default-release\\\\"));
+        for private in ["location", "User Data", "Profiles", "abcd1234", "other-disk", "wxyz9876", "cookies.sqlite"] {
+            assert!(!json.contains(private), "{private} must not be sent to the interface: {json}");
+        }
+        let home_text = home.path().to_string_lossy().replace('\\', "\\\\");
+        assert!(!json.contains(home_text.as_str()));
         assert!(json.contains("\"debuggingAddress\":\"chrome://inspect/#remote-debugging\""));
         assert!(json.contains("\"kind\":\"firefox\""));
 
@@ -1853,7 +2217,6 @@ mod tests {
         let before = folder_listing(folder.path());
 
         let outcome = read_firefox_file(&file, NOW).expect("read");
-        assert!(!outcome.partial);
         assert_eq!(outcome.skipped, 3, "expired, container and partitioned cookies are left out");
         let rows: Vec<(&str, &str, Option<i64>, bool, bool, Option<SameSite>)> = outcome
             .cookies
@@ -1887,7 +2250,6 @@ mod tests {
         assert!(std::fs::metadata(sibling(&file, "-wal")).expect("log").len() > 0);
 
         let outcome = read_firefox_file(&file, NOW).expect("read");
-        assert!(!outcome.partial);
         assert!(
             outcome.cookies.iter().any(|cookie| cookie.name == "fresh"),
             "a cookie that is only in the log is read too"
@@ -1895,6 +2257,72 @@ mod tests {
         assert_eq!(outcome.cookies.len(), 5);
         // The other program still writes afterwards.
         add_row(&db, "", "later", "new-site.example", NOW + 3600, true, true, 1);
+    }
+
+    /// A cookie file as Firefox holds it while it runs: in write-ahead mode, with a sign-out
+    /// (a deleted cookie) and a replaced value that are only in the log so far.
+    fn firefox_file_with_changes_in_the_log(folder: &Path) -> (PathBuf, rusqlite::Connection) {
+        let (file, db) = firefox_file(folder);
+        let mode: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)).expect("mode");
+        assert_eq!(mode, "wal");
+        db.execute_batch("PRAGMA wal_autocheckpoint = 0").expect("no checkpoints");
+        db.execute("DELETE FROM moz_cookies WHERE name = 'session'", []).expect("delete");
+        db.execute("UPDATE moz_cookies SET value = 'replaced' WHERE name = 'strict'", []).expect("update");
+        assert!(has_content(&sibling(&file, "-wal")));
+        (file, db)
+    }
+
+    #[test]
+    fn a_cookie_firefox_deleted_or_replaced_in_its_log_is_not_offered() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (file, _firefox) = firefox_file_with_changes_in_the_log(folder.path());
+        // The main file alone still holds the old rows.
+        let stale = query_firefox(&sqlite_read_only_uri(&file, true), NOW).expect("the file as it is on disk").0;
+        assert!(stale.iter().any(|cookie| cookie.name == "session"));
+
+        let outcome = read_firefox_file(&file, NOW).expect("read");
+        assert!(
+            outcome.cookies.iter().all(|cookie| cookie.name != "session"),
+            "a sign-in Firefox has deleted must not come back"
+        );
+        let strict = outcome.cookies.iter().find(|cookie| cookie.name == "strict").expect("still there");
+        assert_eq!(strict.value, "replaced", "the current value, not the superseded one");
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_read_consistently_is_an_error_not_an_old_answer() {
+        let source = tempfile::tempdir().expect("folder");
+        let (file, _firefox) = firefox_file_with_changes_in_the_log(source.path());
+        // The file and its log without the shared-memory index: Firefox did not close cleanly.
+        let folder = tempfile::tempdir().expect("folder");
+        let copy = folder.path().join(FIREFOX_COOKIE_FILE);
+        std::fs::copy(&file, &copy).expect("copy file");
+        std::fs::copy(sibling(&file, "-wal"), sibling(&copy, "-wal")).expect("copy log");
+        let before = folder_listing(folder.path());
+
+        let error = read_firefox_file(&copy, NOW).unwrap_err();
+        assert!(error.contains("not in its cookie file yet"), "{error}");
+        assert!(error.contains("try again"));
+        assert!(!error.contains(SECRET));
+        // Nothing was created beside the file to get at the log.
+        assert_eq!(folder_listing(folder.path()), before);
+    }
+
+    #[test]
+    fn a_live_cookie_file_that_cannot_be_joined_is_an_error_not_an_old_answer() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (file, db) = firefox_file(folder.path());
+        drop(db);
+        // An index beside the file says a browser has it open, but this one is no index.
+        std::fs::write(sibling(&file, "-shm"), b"not an index").expect("index");
+        std::fs::write(sibling(&file, "-wal"), b"not a log either").expect("log");
+        match read_firefox_file(&file, NOW) {
+            // Unreadable alongside: refused, with the way out.
+            Err(error) => assert!(error.contains("close Firefox and try again"), "{error}"),
+            // Or the database library saw through the stray files and read the live state,
+            // which is consistent as well. What must not happen is a silent read past them.
+            Ok(outcome) => assert_eq!(outcome.cookies.len(), 4),
+        }
     }
 
     #[test]
@@ -1952,6 +2380,7 @@ mod tests {
         assert!(cookie(".maple-forum.example", "a").usable(NOW));
         assert!(!cookie(".maple-forum.example", "").usable(NOW));
         assert!(!cookie(".", "a").usable(NOW));
+        assert!(!cookie("www.maple-forum.example.", "a").usable(NOW));
         let mut expired = cookie(".maple-forum.example", "a");
         expired.expires = Some(NOW);
         assert!(!expired.usable(NOW));

@@ -43,16 +43,18 @@ export interface ImportListing {
   cookies: number;
   /** Cookies left out: expired, or tied to a container or to another site's frame. */
   skipped: number;
-  /** Whether the newest cookies may be missing. */
-  partial: boolean;
   /** Seconds the list stays valid before the held cookies are dropped. */
   validForSeconds: number;
 }
 
 export interface ImportSiteResult {
   site: string;
+  /** Cookies that are in the Browser tab's store. */
   cookies: number;
+  /** Cookies the Browser tab did not accept. */
   failed: number;
+  /** Cookies Iris did not write: expired meanwhile, or session cookies with the tab closed. */
+  skipped: number;
 }
 
 /** What an import did; mirrors `ImportSummary`. */
@@ -62,6 +64,10 @@ export interface ImportSummary {
   failed: number;
   /** Written cookies that last only until the Browser tab's page closes. */
   sessionCookies: number;
+  /** Cookies that expired while the site list was open and were not written. */
+  expired: number;
+  /** Session cookies that were not written because the Browser tab was not open. */
+  needsOpenTab: number;
 }
 
 /** A rejected import command; mirrors `ImportError`. */
@@ -150,11 +156,6 @@ export function listingNotes(listing: ImportListing): string[] {
         "or tied to a container, a private window or another site's frame.",
     );
   }
-  if (listing.partial) {
-    notes.push(
-      `${listing.sourceName} was writing its cookie file while Iris read it, so its newest cookies may be missing.`,
-    );
-  }
   return notes;
 }
 
@@ -206,8 +207,10 @@ export function summaryHeadline(summary: ImportSummary): string {
 }
 
 export function siteResultText(result: ImportSiteResult): string {
-  const copied = `${plural(result.cookies, 'cookie')} copied`;
-  return result.failed > 0 ? `${copied}, ${result.failed} not accepted` : copied;
+  const parts = [result.cookies > 0 ? `${plural(result.cookies, 'cookie')} copied` : 'Nothing copied'];
+  if (result.failed > 0) parts.push(`${result.failed} not accepted`);
+  if (result.skipped > 0) parts.push(`${result.skipped} left out`);
+  return parts.join(', ');
 }
 
 /** What the person should know after an import. The first note is always shown. */
@@ -220,8 +223,21 @@ export function summaryNotes(summary: ImportSummary): string[] {
   if (summary.sessionCookies > 0) {
     notes.push(
       `${plural(summary.sessionCookies, 'cookie')} ${summary.sessionCookies === 1 ? 'lasts' : 'last'} only ` +
-        'until the Browser tab is closed with the rail, as in the browser it was read from. ' +
-        'Such a cookie is kept only if the Browser tab was open during the import.',
+        'until the Browser tab is closed with the rail, as in the browser the import came from.',
+    );
+  }
+  if (summary.needsOpenTab > 0) {
+    notes.push(
+      `${plural(summary.needsOpenTab, 'cookie')} that ${summary.needsOpenTab === 1 ? 'lasts' : 'last'} only ` +
+        `until the browser closes ${summary.needsOpenTab === 1 ? 'was' : 'were'} left out, because the ` +
+        `Browser tab is not open: there ${summary.needsOpenTab === 1 ? 'it' : 'they'} would be gone at once. ` +
+        `Open the Browser tab and import again to copy ${summary.needsOpenTab === 1 ? 'it' : 'them'}.`,
+    );
+  }
+  if (summary.expired > 0) {
+    notes.push(
+      `${plural(summary.expired, 'cookie')} expired while the site list was open and ` +
+        `${summary.expired === 1 ? 'was' : 'were'} left out.`,
     );
   }
   if (summary.failed > 0) {

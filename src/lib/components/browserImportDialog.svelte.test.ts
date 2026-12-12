@@ -14,7 +14,7 @@ const SOURCES: ImportSources = {
   reason: null,
   sources: [
     { id: 'demo', name: 'Demo Browser', kind: 'chromium', debuggingAddress: 'demo://inspect/#remote-debugging' },
-    { id: 'firefox:Profiles/a', name: 'Firefox', kind: 'firefox', debuggingAddress: null },
+    { id: 'firefox-0a1b2c3d4e5f6071', name: 'Firefox', kind: 'firefox', debuggingAddress: null },
   ],
 };
 
@@ -30,7 +30,6 @@ const LISTING: ImportListing = {
   ],
   cookies: 17,
   skipped: 2,
-  partial: false,
   validForSeconds: 600,
 };
 
@@ -44,6 +43,8 @@ const backend = vi.hoisted(() => ({
   writeAnswer: null as unknown,
   writeFailure: null as unknown,
   cancels: 0,
+  /** A backend whose read still answers after it was cancelled. */
+  answersLate: false,
 }));
 
 vi.mock('../browserImportIpc', () => ({
@@ -64,6 +65,7 @@ vi.mock('../browserImportIpc', () => ({
   },
   browserImportCancel: async () => {
     backend.cancels += 1;
+    if (backend.answersLate) return;
     // As the backend does: a waiting read ends as cancelled.
     backend.settleRead?.reject({ kind: 'cancelled', message: 'The import was cancelled. Nothing was read.' });
     backend.settleRead = null;
@@ -83,15 +85,18 @@ beforeEach(() => {
     writes: [],
     writeAnswer: {
       sites: [
-        { site: 'maple-forum.example', cookies: 7, failed: 0 },
-        { site: 'zebra-news.example', cookies: 2, failed: 1 },
+        { site: 'maple-forum.example', cookies: 7, failed: 0, skipped: 0 },
+        { site: 'zebra-news.example', cookies: 2, failed: 1, skipped: 0 },
       ],
       cookies: 9,
       failed: 1,
       sessionCookies: 1,
+      expired: 0,
+      needsOpenTab: 0,
     } satisfies ImportSummary,
     writeFailure: null,
     cancels: 0,
+    answersLate: false,
   });
 });
 
@@ -172,7 +177,7 @@ describe('the Import sign-ins entry', () => {
     expect(steps()).toContain('Iris does not turn it on');
     expect(steps()).toContain('Choose Allow');
 
-    find('[data-import-source="firefox:Profiles/a"]')!.click();
+    find('[data-import-source="firefox-0a1b2c3d4e5f6071"]')!.click();
     await settle();
     expect(steps()).toContain('nothing to switch on');
     expect(steps()).not.toContain('remote debugging');
@@ -214,6 +219,45 @@ describe('reading', () => {
     expect(find('[data-import-error]')).toBeNull();
     // One read was asked for: nothing connects again on its own.
     expect(backend.reads).toEqual(['demo']);
+  });
+
+  it('ignores an answer that arrives after Cancel, and has it dropped', async () => {
+    backend.answersLate = true;
+    await openDialog();
+    find('[data-import-read]')!.click();
+    await settle();
+    find('[data-import-cancel-read]')!.click();
+    await settle();
+    expect(phase()).toBe('choose');
+    expect(backend.cancels).toBe(1);
+
+    // The browser answered just as the person cancelled.
+    backend.settleRead!.resolve(LISTING);
+    backend.settleRead = null;
+    await settle();
+    expect(phase()).toBe('choose');
+    expect(find('[data-import-sites]')).toBeNull();
+    expect(find('[data-import-error]')).toBeNull();
+    expect(backend.cancels).toBe(2);
+    expect(backend.writes).toEqual([]);
+  });
+
+  it('ignores the late answer of a cancelled read when a new read is already waiting', async () => {
+    backend.answersLate = true;
+    await openDialog();
+    find('[data-import-read]')!.click();
+    await settle();
+    const first = backend.settleRead!;
+    press('Escape');
+    await settle();
+    expect(phase()).toBe('choose');
+    find('[data-import-read]')!.click();
+    await settle();
+    expect(phase()).toBe('reading');
+    first.resolve(LISTING);
+    await settle();
+    expect(phase()).toBe('reading');
+    expect(find('[data-import-sites]')).toBeNull();
   });
 
   it.each([

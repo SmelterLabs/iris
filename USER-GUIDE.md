@@ -474,14 +474,16 @@ You start signed out everywhere in the Browser tab. **Settings → Browser → I
 4. Choose the sites (see below) and import.
 5. Switch the setting off again in the browser. While it is on, other programs on your computer can ask the browser the same question, and the prompt is the only thing between them and your sign-ins.
 
-**From Firefox.** There is nothing to switch on and no prompt: Firefox keeps its cookies in a plain file, and Iris reads it without changing or copying it. Firefox can stay open. Cookies of container tabs and private windows are not read.
+**From Firefox.** There is nothing to switch on and no prompt: Firefox keeps its cookies in a plain file, and Iris reads it without changing or copying it. Firefox can stay open. If Iris cannot read the file together with the changes Firefox has not written into it yet, it imports nothing and asks you to try again or to close Firefox first, so that a site you signed out of does not come back. Cookies of container tabs and private windows are not read.
 
 **Choosing sites.** After reading, Iris lists the sites it found, with the number of cookies for each. Nothing has been copied at that point. Every site starts selected; untick what you do not want, or use the filter with **Select none** and **Select all**, which act on the rows shown. Banking, email and sign-in service sites are marked and listed first, because those are the ones to think about twice. Only the cookies of the sites you leave ticked are copied. The rest are dropped from memory when you import, go back or close the dialog, and after ten minutes at the latest. Nothing is saved to a file on the way.
 
 **The result.** Iris lists the sites whose cookies were copied. Reload a page that is already open in the Browser tab to use them.
 
 - **Copied does not always mean signed in.** Some sites tie a sign-in to the browser it was made in (a device-bound session). For those, the copied cookie is not enough and the site asks you to sign in again. Iris cannot tell which sites do this, so the result says "copied", not "signed in".
-- **Sign-ins that end when the browser closes** (session cookies, Chromium browsers only) are copied as such: they last until you close the rail. Open the Browser tab before importing if you need them; imported with the tab closed, they are gone at once.
+- **Sign-ins that end when the browser closes** (session cookies, Chromium browsers only) are copied as such: they last until you close the rail. They are copied only while the Browser tab is open. With the tab closed they are left out and the result says how many: open the Browser tab and import again to copy them.
+- A cookie that expired while the site list was open is left out, and the result says so.
+- If Iris could not confirm what reached the Browser tab, it says the import did not finish and that some cookies may have been copied. Import again.
 - Cookies that a site set inside another site's page are not copied.
 
 **If it does not work:**
@@ -493,6 +495,8 @@ You start signed out everywhere in the Browser tab. **Settings → Browser → I
 | The browser refused the connection | The prompt was declined or closed. Choose **Read sign-ins** again and choose **Allow**. |
 | The browser did not answer in time | The prompt was not answered within two minutes. Try again. |
 | It has no cookies that can be imported | There is nothing to copy from that browser or profile. |
+| Firefox is using its cookie file, or has changes that are not in it yet | Try again. If it keeps happening, close Firefox (or start it and close it again) and try again. |
+| The import did not finish | Iris could not confirm what was copied; some cookies may have been. Import again. |
 
 Iris reads the profile the browser treats as its default. To undo an import, use **Clear browsing data**, which signs the Browser tab out of every site.
 

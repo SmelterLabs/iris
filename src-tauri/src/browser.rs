@@ -1104,30 +1104,70 @@ pub async fn set_cookies(
     .await
 }
 
+/// What became of one cookie handed to [`set_cookies_each`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CookieWrite {
+    /// The cookie is in the store.
+    Stored,
+    /// The engine did not take it.
+    NotStored,
+    /// A session cookie, and the Browser tab is not open. It was not written.
+    NeedsOpenTab,
+}
+
 /// Like [`set_cookies`], but a cookie the engine does not take does not stop the rest.
-/// Returns, for each cookie in the order given, whether it is in the store afterwards.
+/// Returns what became of each cookie, in the order given.
 ///
-/// The engine answers a write before it has stored the cookie, and drops a cookie it does
-/// not accept without an error. So the store is read back: that waits until the writes have
-/// arrived (a webview that exists only for this task is otherwise closed too early and the
-/// cookies are lost), and it is what decides which cookies count as written.
+/// - **The store is read back.** The engine answers a write before it has stored the cookie,
+///   and drops a cookie it does not accept without an error. Reading the store waits until
+///   the writes have arrived (a webview that exists only for this task is otherwise closed
+///   too early and the cookies are lost), and it alone decides which cookies count as
+///   stored. When the store cannot be read the call fails: some cookies may have been
+///   written, and none is reported as stored.
+/// - **A session cookie is written only into the open Browser tab.** It lasts until the
+///   engine closes. Written through a webview that exists only for this task it would be
+///   gone a moment later, after having replaced a lasting cookie of the same name.
 pub async fn set_cookies_each(
     app: &AppHandle,
     cookies: Vec<tauri::webview::Cookie<'static>>,
-) -> Result<Vec<bool>, String> {
+) -> Result<Vec<CookieWrite>, String> {
     with_engine(app, |webview| async move {
-        let taken: Vec<bool> =
-            cookies.iter().map(|cookie| webview.set_cookie(cookie.clone()).is_ok()).collect();
-        let Ok(stored) = webview.cookies() else {
-            return Ok(taken);
-        };
+        // The lifecycle lock is held, so this cannot change while the task runs: a webview
+        // the tab does not own is closed when the task ends.
+        let lasting_engine = pane(app)?.lock().attached;
+        let attempted: Vec<Option<bool>> = cookies
+            .iter()
+            .map(|cookie| {
+                if is_session_cookie(cookie) && !lasting_engine {
+                    None
+                } else {
+                    Some(webview.set_cookie(cookie.clone()).is_ok())
+                }
+            })
+            .collect();
+        let stored = webview.cookies().map_err(|err| {
+            format!(
+                "The Browser tab's cookie store could not be read back ({err}), so what was                  stored is not known. Some cookies may have been written."
+            )
+        })?;
         Ok(cookies
             .iter()
-            .zip(taken)
-            .map(|(cookie, taken)| taken && stored.iter().any(|kept| same_cookie(kept, cookie)))
+            .zip(attempted)
+            .map(|(cookie, attempted)| match attempted {
+                None => CookieWrite::NeedsOpenTab,
+                Some(true) if stored.iter().any(|kept| same_cookie(kept, cookie)) => {
+                    CookieWrite::Stored
+                }
+                Some(_) => CookieWrite::NotStored,
+            })
             .collect())
     })
     .await
+}
+
+/// Whether the cookie lasts only until the engine closes: it names no expiry and no age.
+fn is_session_cookie(cookie: &tauri::webview::Cookie<'_>) -> bool {
+    cookie.expires_datetime().is_none() && cookie.max_age().is_none()
 }
 
 /// Whether `stored` is the cookie `wanted` was written as: same name, value, host and path.
@@ -1510,6 +1550,17 @@ mod tests {
         ] {
             assert!(!same_cookie(&other, &wanted), "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_cookie_without_an_expiry_is_a_session_cookie() {
+        use tauri::webview::cookie::time::{Duration, OffsetDateTime};
+        use tauri::webview::Cookie;
+        assert!(is_session_cookie(&Cookie::build(("session", "abc")).domain("example.com").build()));
+        let dated = Cookie::build(("session", "abc")).expires(OffsetDateTime::now_utc()).build();
+        assert!(!is_session_cookie(&dated));
+        let aged = Cookie::build(("session", "abc")).max_age(Duration::hours(1)).build();
+        assert!(!is_session_cookie(&aged));
     }
 
     #[test]

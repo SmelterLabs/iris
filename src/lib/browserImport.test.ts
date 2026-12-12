@@ -34,7 +34,6 @@ const LISTING: ImportListing = {
   sites: SITES,
   cookies: 17,
   skipped: 0,
-  partial: false,
   validForSeconds: 600,
 };
 
@@ -44,7 +43,7 @@ const CHROMIUM: ImportSource = {
   kind: 'chromium',
   debuggingAddress: 'demo://inspect/#remote-debugging',
 };
-const FIREFOX: ImportSource = { id: 'firefox:Profiles/a', name: 'Firefox', kind: 'firefox', debuggingAddress: null };
+const FIREFOX: ImportSource = { id: 'firefox-0a1b2c3d4e5f6071', name: 'Firefox', kind: 'firefox', debuggingAddress: null };
 
 describe('the site selection', () => {
   it('starts with every site selected', () => {
@@ -127,11 +126,11 @@ describe('what the dialog says', () => {
     );
   });
 
-  it('mentions cookies that were left out and a read that may be incomplete', () => {
+  it('mentions cookies that were left out of the list', () => {
     expect(listingNotes(LISTING)).toEqual([]);
-    const notes = listingNotes({ ...LISTING, skipped: 3, partial: true });
+    const notes = listingNotes({ ...LISTING, skipped: 3 });
+    expect(notes).toHaveLength(1);
     expect(notes[0]).toContain('3 cookies were left out');
-    expect(notes[1]).toContain('newest cookies may be missing');
   });
 
   it('reads a rejected command in any shape', () => {
@@ -148,12 +147,14 @@ describe('what the dialog says', () => {
 describe('the result', () => {
   const summary = {
     sites: [
-      { site: 'maple-forum.example', cookies: 7, failed: 0 },
-      { site: 'harbor-bank.example', cookies: 3, failed: 1 },
+      { site: 'maple-forum.example', cookies: 7, failed: 0, skipped: 0 },
+      { site: 'harbor-bank.example', cookies: 3, failed: 1, skipped: 0 },
     ],
     cookies: 10,
     failed: 1,
     sessionCookies: 2,
+    expired: 0,
+    needsOpenTab: 0,
   };
 
   it('says which sites were copied, not that they are signed in', () => {
@@ -173,13 +174,48 @@ describe('the result', () => {
   });
 
   it('keeps the notes short when there is nothing special to say', () => {
-    const plain = { sites: [{ site: 'maple-forum.example', cookies: 1, failed: 0 }], cookies: 1, failed: 0, sessionCookies: 0 };
+    const plain = {
+      sites: [{ site: 'maple-forum.example', cookies: 1, failed: 0, skipped: 0 }],
+      cookies: 1,
+      failed: 0,
+      sessionCookies: 0,
+      expired: 0,
+      needsOpenTab: 0,
+    };
     expect(summaryHeadline(plain)).toBe('1 cookie of 1 site was copied into the Browser tab.');
     expect(summaryNotes(plain)).toHaveLength(2);
   });
 
   it('says so when nothing was copied', () => {
-    const none = { sites: [{ site: 'maple-forum.example', cookies: 0, failed: 2 }], cookies: 0, failed: 2, sessionCookies: 0 };
+    const none = {
+      sites: [{ site: 'maple-forum.example', cookies: 0, failed: 2, skipped: 0 }],
+      cookies: 0,
+      failed: 2,
+      sessionCookies: 0,
+      expired: 0,
+      needsOpenTab: 0,
+    };
     expect(summaryHeadline(none)).toBe('No cookies were copied.');
+  });
+
+  it('does not count a site as copied when all its cookies were left out', () => {
+    const held = {
+      sites: [
+        { site: 'maple-forum.example', cookies: 2, failed: 0, skipped: 1 },
+        { site: 'zebra-news.example', cookies: 0, failed: 0, skipped: 2 },
+      ],
+      cookies: 2,
+      failed: 0,
+      sessionCookies: 0,
+      expired: 1,
+      needsOpenTab: 2,
+    };
+    expect(summaryHeadline(held)).toBe('2 cookies of 1 site were copied into the Browser tab.');
+    expect(siteResultText(held.sites[0])).toBe('2 cookies copied, 1 left out');
+    expect(siteResultText(held.sites[1])).toBe('Nothing copied, 2 left out');
+    const notes = summaryNotes(held);
+    expect(notes.some((note) => note.includes('2 cookies that last only until the browser closes were left out'))).toBe(true);
+    expect(notes.some((note) => note.includes('Open the Browser tab and import again'))).toBe(true);
+    expect(notes.some((note) => note.includes('1 cookie expired while the site list was open and was left out'))).toBe(true);
   });
 });
