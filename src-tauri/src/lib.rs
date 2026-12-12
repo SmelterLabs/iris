@@ -4,6 +4,8 @@ pub mod attachment_commands;
 pub mod attachment_host;
 pub mod attachment_send;
 pub mod attachments;
+#[cfg(feature = "desktop")]
+pub mod browser;
 pub mod config;
 pub mod deep_link;
 pub mod deploy;
@@ -1068,6 +1070,29 @@ async fn apply_app_update(
     updater::apply_update(app, resolved, &state.deploy, &cfg, &state.gateway, active).await
 }
 
+/// Wrap the command handler so that only the Iris interface can call a command.
+///
+/// Tauri checks the capability files for plugin commands and for every call from a remote
+/// page, but an app command called from a page it counts as local is let through. Iris shows
+/// other pages in webviews of their own (the Browser tab's pane, a sandbox window); none of
+/// them may ever reach a command, whatever address they manage to load, so every webview
+/// but `main` is refused here before a command runs.
+#[cfg(feature = "desktop")]
+fn main_webview_only<F>(handler: F) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
+where
+    F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+{
+    move |invoke| {
+        if invoke.message.webview_ref().label() != browser::MAIN_LABEL {
+            invoke
+                .resolver
+                .reject("Iris commands are not available to this page.");
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -1088,6 +1113,7 @@ pub fn run() {
         .unwrap_or(false);
 
     let attachment_state = attachment_commands::AttachmentState::beside_config(&state.config_path);
+    let browser_pane = browser::BrowserPane::beside_config(&state.config_path);
 
     let mut builder = tauri::Builder::default();
     if !allow_multi {
@@ -1121,7 +1147,8 @@ pub fn run() {
         .manage(pending_deep_link)
         .manage(attachment_state)
         .manage(terminal::TerminalManager::new())
-        .invoke_handler(tauri::generate_handler![
+        .manage(browser_pane)
+        .invoke_handler(main_webview_only(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
             open_config_folder,
@@ -1253,7 +1280,18 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_kill,
-        ])
+            browser::browser_support,
+            browser::browser_open,
+            browser::browser_close,
+            browser::browser_place,
+            browser::browser_navigate,
+            browser::browser_back,
+            browser::browser_forward,
+            browser::browser_stop,
+            browser::browser_reload,
+            browser::browser_open_external,
+            browser::browser_clear_data,
+        ]))
         .build(tauri::generate_context!())
         .expect("error while running Iris application")
         .run(|app, event| {

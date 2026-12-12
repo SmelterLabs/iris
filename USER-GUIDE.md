@@ -56,6 +56,7 @@ Every change applies at once and is saved to your config file. There is no Save 
 - **Sidebar:** Group sessions by, Sort sessions by, Sort direction, and **Project order** (Manual or Most recent first). These are the same preferences the sidebar's view menu changes; use whichever is closer.
 - **Agents:** the default model and the fallback models, for all agents and for each agent. See **Agents: Default Model and Fallback Models** below.
 - **Sandboxes:** your own remote browsers, shown in the Sandbox tab of the workspace rail: add, edit, rename, remove and test them. See [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop).
+- **Browser:** where the Browser tab of the workspace rail keeps its data, and **Clear browsing data**, which signs you out of every site there. See [Browser](#browser).
 - **New session defaults:** what a new session starts with, and your favorite models (described below).
 - **Models & providers:** which model providers each host is signed in to, and how to sign in. See **Settings: Models & Providers** below.
 - **Accounts:** the optional account switcher. See **Settings: Accounts** below.
@@ -301,10 +302,10 @@ Naming is done by the agent's Hermes gateway, with the providers that gateway is
 
 ## Workspace Rail
 
-The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has five tabs: **Artifacts**, **Files**, **Terminal**, **Sandbox** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below), **Files** is the file tree of your session's folder (see [Files](#files) below), **Terminal** is a shell on your computer (see [Terminal](#terminal) below), **Sandbox** shows your own browser sandbox (see [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop)), and **Changes** lists what a session changed and keeps your notes for the project (see [Changes](#changes) below).
+The workspace rail is a panel on the right of the chat for the things you work on beside a conversation. It has six tabs: **Artifacts**, **Files**, **Terminal**, **Browser**, **Sandbox** and **Changes**. **Artifacts** is a reader for files (see [Artifacts](#artifacts) below), **Files** is the file tree of your session's folder (see [Files](#files) below), **Terminal** is a shell on your computer (see [Terminal](#terminal) below), **Browser** is a web browser inside Iris with its own sign-ins (see [Browser](#browser) below), **Sandbox** shows your own browser sandbox (see [Sandbox Tab: Your Own Browser or Desktop](#sandbox-tab-your-own-browser-or-desktop)), and **Changes** lists what a session changed and keeps your notes for the project (see [Changes](#changes) below).
 
 - **Opening and closing:** click the panel button next to the Settings gear at the right of the top bar, or press `Ctrl+Shift+R`. The **×** at the top right of the rail closes it too. The chat makes room and takes the space back; nothing in the chat or the status bar moves otherwise.
-- **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than its default width of 420 pixels the tabs show their icons only; point at one to see its name.
+- **Tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than 496 pixels, which includes its default width, the tabs show their icons only; point at one to see its name. Widen the rail or switch to **Wide** to see the names.
 - **Resizing:** drag the left edge of the rail to any width between 320 and 900 pixels; in a narrow window the upper limit is lower so the chat always keeps room. Double-click the edge to return to the default width of 420 pixels. With the edge focused, `←` widens and `→` narrows the rail in small steps, `Home` and `End` jump to the narrowest and widest size, and `Enter` restores the default.
 - **Normal and Wide:** the button left of the **×** switches the rail to **Wide**, half the window, which suits reading a document beside the chat. Click it again for **Normal**, the default width.
 - **Narrow windows:** in a window narrower than 768 pixels the rail covers the chat instead of sitting beside it, and cannot be resized there. Close it to get back to the chat. Your saved width applies again in a wider window.
@@ -440,6 +441,25 @@ The **Terminal** tab is a real terminal on your computer, beside the chat. It is
 - **Colors and resizing:** the terminal uses the colors and the monospace font of the Iris theme, and re-wraps to the rail's width when you resize it.
 - **Sessions on another computer:** when the session's agent runs on a remote host, its project folder is not on your computer. The tab says so, and shells opened there start in your home folder on your own computer. Opening a shell on the remote host over SSH is not available in this version.
 - **If a shell does not start:** the sub-tab says why, for example that the session's folder no longer exists on this computer, with a **Try again** button.
+
+### Browser
+
+The **Browser** tab is a web browser inside the Iris window, beside the chat: open a page, sign in, and it stays signed in. It is part of the desktop app for Windows. Iris on macOS or Linux, and Iris opened in a browser, show a note in the tab instead.
+
+It is not the same as the **Sandbox** tab below. The Browser tab runs on your computer, inside Iris, with nothing to set up. A sandbox is a browser or desktop you run yourself somewhere else.
+
+- **Opening a page:** type an address in the field at the top and press `Enter`. `example.com` is enough; Iris adds `https://`. Addresses on your own computer and network, such as `localhost:3000`, open with `http://`. Anything that is not an address is searched for on the web. Only web pages (`http://` and `https://`) open here.
+- **Toolbar:** **Back**, **Forward**, **Reload** (it becomes **Stop** while a page loads), the address field, and **Open in system browser**, which opens the page you are looking at in your normal browser. Press `Esc` in the address field to put back the address of the page on screen.
+- **Sign-ins stay:** the Browser tab keeps its own cookies, site storage and cache in a folder of its own. A site you sign in to is still signed in after you close the rail and after you restart Iris. Nothing is shared with your normal browser in either direction: you start signed out everywhere, and what you do here does not appear there. Some sign-in methods that depend on your normal browser or on a security key may not work here; use **Open in system browser** for those.
+- **Links that open a new window or tab** open in the Browser tab itself, in place of the page you were on. Use **Back** to return.
+- **Downloads are not saved.** When a page starts a download, Iris cancels it and tells you, with an **Open in system browser** button so you can download the file there. Nothing is ever written to your disk without you seeing it.
+- **Other kinds of links** (for example a link that wants to start another app) are not opened; a note names the link.
+- **Saving passwords:** the Browser tab does not offer to save passwords.
+- **When the page steps aside:** the page is a browser of its own, laid over the Iris window. Whenever a menu, a dialog or Settings needs that space, and while you drag the rail's edge, the page is hidden so that nothing is ever covered, and it comes back exactly as it was. A short note takes its place meanwhile.
+- **Keyboard:** while you type in a page, your keys go to the page, so Iris shortcuts such as `Ctrl+N` do not act until you click somewhere in Iris.
+- **Closed means off:** switching to another tab keeps the page as it is. Closing the rail closes the page and stops its browser engine entirely; reopening the rail returns to the same address. After a restart of Iris the tab starts empty, with your sign-ins intact.
+- **One page:** there are no tabs, bookmarks, history list or zoom controls in this version.
+- **Signing out everywhere:** **Settings → Browser → Clear browsing data** signs you out of every site in the Browser tab and deletes its cookies, site storage and cache. Iris asks before it does. The same page shows the folder the data is kept in.
 
 ### Sandbox Tab: Your Own Browser or Desktop
 

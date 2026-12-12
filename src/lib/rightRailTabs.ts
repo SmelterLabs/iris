@@ -77,6 +77,11 @@ export interface RightRailTabProps {
   context: RightRailContext;
   /** Null while the rail covers the window and has no width of its own. */
   rail?: RightRailWidthControl | null;
+  /**
+   * Whether the rail's width is being dragged. A body that shows something the interface
+   * cannot draw over (the Browser tab's page) takes it off screen meanwhile.
+   */
+  resizing?: boolean;
 }
 
 export type RightRailTabLoader = () => Promise<{ default: Component<RightRailTabProps> }>;
@@ -87,6 +92,7 @@ export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
   artifacts: () => import('./components/ArtifactViewerTab.svelte'),
   files: () => import('./components/FileExplorerTab.svelte'),
   terminal: () => import('./components/TerminalTab.svelte'),
+  web: () => import('./components/BrowserTab.svelte'),
   browser: () => import('./components/SandboxBrowserTab.svelte'),
   changes: () => import('./components/ChangesTab.svelte'),
 };

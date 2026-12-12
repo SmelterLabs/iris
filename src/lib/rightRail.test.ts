@@ -22,11 +22,12 @@ import { RIGHT_RAIL_TAB_BODIES } from './rightRailTabs';
 import { MAIN_PANE_MIN_WIDTH } from './sidebarLayout';
 
 describe('right rail tabs', () => {
-  it('lists the five tabs in display order', () => {
+  it('lists the six tabs in display order', () => {
     expect(RIGHT_RAIL_TABS.map((tab) => tab.id)).toEqual([
       'artifacts',
       'files',
       'terminal',
+      'web',
       'browser',
       'changes',
     ]);
@@ -53,6 +54,17 @@ describe('right rail tabs', () => {
     expect(adjacentRightRailTab('files', -1)).toBe('artifacts');
     expect(adjacentRightRailTab('changes', 1)).toBe('artifacts');
     expect(adjacentRightRailTab('artifacts', -1)).toBe('changes');
+  });
+
+  it('keeps the Browser tab and the Sandbox tab apart', () => {
+    // The Sandbox tab came first and keeps the id `browser`; the built-in browser is `web`.
+    expect(rightRailTab('web').label).toBe('Browser');
+    expect(rightRailTab('browser').label).toBe('Sandbox');
+    expect(parseRightRailTab('web')).toBe('web');
+    expect(adjacentRightRailTab('terminal', 1)).toBe('web');
+    expect(adjacentRightRailTab('web', 1)).toBe('browser');
+    expect(Object.keys(RIGHT_RAIL_TAB_BODIES)).toContain('web');
+    expect(RIGHT_RAIL_TAB_BODIES.web).not.toBe(RIGHT_RAIL_TAB_BODIES.browser);
   });
 
   it('registers bodies only for known tabs', () => {
@@ -175,9 +187,12 @@ describe('right rail in a narrow window', () => {
 
 describe('right rail tab labels', () => {
   it('shows labels from the threshold up and icons only below it', () => {
-    expect(rightRailShowsLabels(RIGHT_RAIL_DEFAULT_WIDTH)).toBe(true);
     expect(rightRailShowsLabels(RIGHT_RAIL_LABELS_MIN_WIDTH)).toBe(true);
+    expect(rightRailShowsLabels(RIGHT_RAIL_MAX_WIDTH)).toBe(true);
     expect(rightRailShowsLabels(RIGHT_RAIL_LABELS_MIN_WIDTH - 1)).toBe(false);
     expect(rightRailShowsLabels(RIGHT_RAIL_MIN_WIDTH)).toBe(false);
+    // Six labels do not fit at the default width.
+    expect(RIGHT_RAIL_LABELS_MIN_WIDTH).toBeGreaterThan(RIGHT_RAIL_DEFAULT_WIDTH);
+    expect(rightRailShowsLabels(RIGHT_RAIL_DEFAULT_WIDTH)).toBe(false);
   });
 });
