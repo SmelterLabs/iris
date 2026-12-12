@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **One shared session connection per local host:** Iris now opens a single multiplexed session connection per local gateway at startup via Hermes's persistent ticket channel (`hermes gateway tickets --serve`) instead of one separate connection per agent. Every agent on a local host connects together in one startup step, reconnects mint fresh tickets in milliseconds without re-running the CLI, and heartbeats, wake-from-sleep grace probes, stall probes, and jittered backoff keep long sessions resilient. **Settings → Hosts & gateways** now reports the single shared connection count, surfaces gateway refusals without silently falling back to the HTTP API, and displays a **Gateway contract warning** if the installed Hermes contract drifts from the version Iris was built against.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

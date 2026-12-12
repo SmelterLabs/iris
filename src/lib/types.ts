@@ -38,14 +38,19 @@ export interface HostConfig {
  */
 export type SessionConnectionMode = 'auto' | 'api';
 
-/** How one agent's conversations are run right now. */
+/** How one agent's conversations are run right now (backed by its host's shared connection). */
 export interface SessionLinkStatus {
   agentId: string;
-  /** `session`: over the gateway's session connection. `api`: over the HTTP API. */
+  hostId?: string;
+  /** `session`: over the gateway's shared session connection. `api`: over the HTTP API. */
   mode: 'session' | 'api';
-  /** `connected`, `idle` (not opened yet), `unavailable` or `off`. */
-  state: 'connected' | 'idle' | 'unavailable' | 'off';
+  /** `connected`, `connecting`, `idle` (not opened yet), `refused`, `unavailable`, or `off`. */
+  state: 'connected' | 'connecting' | 'idle' | 'refused' | 'unavailable' | 'off';
   detail: string | null;
+  /** True when `tickets --probe` succeeded and the gateway refused (never falls back to HTTP API). */
+  refused?: boolean;
+  /** Named warning when the installed Hermes gateway contract differs from what Iris expects. */
+  contractWarning?: string | null;
 }
 
 /**

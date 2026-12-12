@@ -10,7 +10,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Connection test** — separate reachability, authorization and degraded service before saving.
 - **Token management** — set, replace or clear stored access; environment references are read-only.
 - **Local gateway settings** — point to a Hermes home and configure the restart command and time budget.
-- **Session connection for local gateways** — conversations of a gateway on this computer run over its own session connection; a host can be set back to the HTTP API, and its card says which is in use. [Details](docs/transport.md#session-connection-gateways-on-this-computer)
+- **Session connection for local gateways** — one shared session connection per local host (opened via Hermes's ticket channel at startup) carries conversations for all agents on that host; a host can be set back to the HTTP API, and its card shows the shared connection status, any refusal, and any gateway contract drift warning. [Details](docs/transport.md#session-connection-gateways-on-this-computer)
 - **Agent roster** — assign a host, root or named profile, label, color and optional default folder.
 - **Profile suggestions** — discover local profiles or enter an existing remote profile manually.
 - **Dependent agents** — move or remove a host’s agents with profile conflict checks, not data migration.

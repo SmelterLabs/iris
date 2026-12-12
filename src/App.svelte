@@ -1657,13 +1657,16 @@
   });
 
   /**
-   * Open the session connection of every agent that has one, one after another. A session
-   * working on such an agent shows as working only through an open connection, and a first
-   * message then does not wait for the connection either. Run once the agents are known.
+   * Open the single shared session connection for each local host that has one. Every agent on
+   * that host shares the same socket, so warming one agent per host opens the connection for all
+   * of them without running `hermes` per agent.
    */
   async function openSessionConnections() {
+    const warmedHosts = new Set<string>();
     for (const agentId of connectionAgents) {
-      if (warmedAgents.has(agentId)) continue;
+      const hostId = bootstrap?.config.agents.find((a) => a.id === agentId)?.hostId ?? agentId;
+      if (warmedHosts.has(hostId) || warmedAgents.has(agentId)) continue;
+      warmedHosts.add(hostId);
       warmedAgents.add(agentId);
       try {
         if (!(await watchSession(agentId, null))) warmedAgents.delete(agentId);

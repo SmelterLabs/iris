@@ -214,13 +214,23 @@ export function describeHostSessionLink(
   host: Pick<HostView, 'id' | 'isLocal' | 'sessionConnection'>,
   agents: readonly Pick<AgentConfig, 'id' | 'hostId'>[],
   links: readonly SessionLinkStatus[],
-): { text: string; detail: string | null; tone: Tone } | null {
+): { text: string; detail: string | null; tone: Tone; contractWarning: string | null } | null {
   if (!host.isLocal) return null;
   const ids = new Set(agents.filter((a) => a.hostId === host.id).map((a) => a.id));
   const own = links.filter((link) => ids.has(link.agentId));
   if (own.length === 0) return null;
+  const contractWarning = own.find((link) => link.contractWarning)?.contractWarning ?? null;
   if (host.sessionConnection === 'api' || own.every((link) => link.state === 'off')) {
-    return { text: 'Conversations: HTTP API', detail: null, tone: 'dim' };
+    return { text: 'Conversations: HTTP API', detail: null, tone: 'dim', contractWarning: null };
+  }
+  const refused = own.find((link) => link.state === 'refused' || link.refused);
+  if (refused) {
+    return {
+      text: 'Session connection: refused by gateway',
+      detail: refused.detail,
+      tone: 'err',
+      contractWarning,
+    };
   }
   const unavailable = own.find((link) => link.state === 'unavailable');
   if (unavailable) {
@@ -228,13 +238,31 @@ export function describeHostSessionLink(
       text: 'Conversations: HTTP API (session connection not available)',
       detail: unavailable.detail,
       tone: 'warn',
+      contractWarning,
     };
   }
-  const connected = own.some((link) => link.state === 'connected');
+  const shared = `1 shared connection for ${countLabel(ids.size, 'agent')}`;
+  if (own.some((link) => link.state === 'connected')) {
+    return {
+      text: `Session connection: connected (${shared})`,
+      detail: null,
+      tone: 'ok',
+      contractWarning,
+    };
+  }
+  if (own.some((link) => link.state === 'connecting')) {
+    return {
+      text: `Session connection: connecting… (${shared})`,
+      detail: null,
+      tone: 'dim',
+      contractWarning,
+    };
+  }
   return {
-    text: connected ? 'Conversations: session connection, connected' : 'Conversations: session connection',
+    text: `Session connection: ready (${shared})`,
     detail: null,
-    tone: connected ? 'ok' : 'dim',
+    tone: 'dim',
+    contractWarning,
   };
 }
 
