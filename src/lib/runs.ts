@@ -316,8 +316,14 @@ export function appendRunSteer(
   };
 }
 
-const PAUSE_EVENTS = new Set(['tool.started', 'subagent.start', 'approval.request']);
-const END_EVENTS = new Set(['run.completed', 'run.cancelled', 'run.failed', 'run.interrupted']);
+const PAUSE_EVENTS = new Set(['tool.started', 'tool.start', 'subagent.start', 'approval.request']);
+const END_EVENTS = new Set([
+  'run.completed',
+  'run.cancelled',
+  'run.failed',
+  'run.interrupted',
+  'message.complete',
+]);
 
 /** Characters of answer or reasoning text an event streamed; 0 for every other event. */
 function streamedTextLength(eventName: string, data: Record<string, unknown>): number {
@@ -397,7 +403,8 @@ export function applyRunStreamPayload(
       return next;
     }
 
-    case 'run.started': {
+    case 'run.started':
+    case 'message.start': {
       next.status = 'running';
       return next;
     }
@@ -446,7 +453,8 @@ export function applyRunStreamPayload(
       return next;
     }
 
-    case 'tool.started': {
+    case 'tool.started':
+    case 'tool.start': {
       if (next.status === 'queued') next.status = 'running';
       const tool = asString(data.tool) ?? asString(data.tool_name) ?? 'tool';
       const preview = typeof data.preview === 'string' ? capDetail(data.preview) : '';
@@ -467,6 +475,7 @@ export function applyRunStreamPayload(
     }
 
     case 'tool.completed':
+    case 'tool.complete':
     case 'tool.failed': {
       const tool = asString(data.tool) ?? asString(data.tool_name) ?? 'tool';
       const callId = asString(data.tool_call_id);
@@ -565,7 +574,8 @@ export function applyRunStreamPayload(
       return next;
     }
 
-    case 'approval.responded': {
+    case 'approval.responded':
+    case 'approval.settled': {
       next.status = 'running';
       next.pendingApproval = null;
       return next;
@@ -585,6 +595,44 @@ export function applyRunStreamPayload(
 
     case 'run.steered': {
       next.status = 'running';
+      return next;
+    }
+
+    case 'message.complete': {
+      const outcome = asString(data.status) ?? 'completed';
+      next.endedAt = nowMs;
+      next.pendingApproval = null;
+      next.pendingQuestion = null;
+      next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
+      if (outcome === 'cancelled') {
+        next.status = 'cancelled';
+        return next;
+      }
+      if (outcome === 'failed' || outcome === 'error' || outcome === 'interrupted') {
+        next.status = outcome === 'interrupted' ? 'interrupted' : 'failed';
+        next.error =
+          asString(data.error) ??
+          asString(data.turn_exit_reason) ??
+          (outcome === 'interrupted' ? 'Run interrupted by gateway restart.' : 'Run failed.');
+        return next;
+      }
+      next.status = 'completed';
+      const finalOutput = typeof data.output === 'string' ? data.output : null;
+      if (finalOutput && (!prev.content || finalOutput.length >= prev.content.length)) {
+        next.content = finalOutput;
+      }
+      if (finalOutput) next.parts = reconcileFinalOutput(prev.parts, finalOutput, nowMs);
+      const usage = parseUsage(data.usage);
+      if (usage) next.usage = usage;
+      const runtime = asRecord(data.runtime);
+      if (runtime) {
+        next.servedModel = asString(runtime.model) ?? prev.servedModel;
+        next.servedProvider = asString(runtime.provider) ?? prev.servedProvider;
+        const requested = asRecord(runtime.requested);
+        next.requestedModel = asString(requested?.model) ?? prev.requestedModel ?? null;
+        next.requestedProvider = asString(requested?.provider) ?? prev.requestedProvider ?? null;
+      }
+      next.error = null;
       return next;
     }
 

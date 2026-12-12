@@ -509,3 +509,10 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         account_pool.install_routes(getattr(api_server, "APIServerAdapter", None))
     except Exception as exc:
         logger.warning("iris-gateway-bridge: account pool routes unavailable: %s", exc)
+    try:
+        # Native WS plugin-rpc-v1 handlers for approvals, fallback chain, account pool, and titles.
+        from . import plugin_rpc
+
+        plugin_rpc.install_rpc(ctx)
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: plugin RPC handlers unavailable: %s", exc)

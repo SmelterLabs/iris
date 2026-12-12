@@ -201,6 +201,8 @@
      * not given, only a session the HTTP API owns counts.
      */
     directSend?: boolean;
+    /** True for older HTTP-API chats on an agent that now uses native gateway sessions. */
+    olderApiChat?: boolean;
     onDismissRun: () => void;
     /** `null` (a new session only) means the agent's own default model. */
     onSelectModel: (selection: ModelPickerSelection | null) => Promise<void>;
@@ -254,6 +256,7 @@
     onApprove,
     onAnswerQuestion,
     directSend,
+    olderApiChat = false,
     onDismissRun,
     onSelectModel,
     onRefreshModels,
@@ -1558,6 +1561,16 @@
         {#if session.gitBranch}
           <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10.5px] iris-muted">
             {session.gitBranch}
+          </span>
+        {/if}
+        {#if olderApiChat}
+          <span
+            class="iris-pill inline-flex items-center px-2 py-0.5 text-scaled-[10px] italic iris-dim"
+            style="border: 1px dashed var(--glass-hairline-strong);"
+            title="Older HTTP-API chat. Still opens and accepts messages; background sub-agents wait for your next message."
+            data-older-api-chat
+          >
+            Older chat
           </span>
         {/if}
       </div>

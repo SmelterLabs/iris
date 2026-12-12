@@ -57,6 +57,7 @@
     smartFolders?: SmartFolderRule[];
     onToggleSmartFolder?: (id: string) => void;
     hasExternalApproval?: (session: SessionSummary) => boolean;
+    isOlderApiChat?: (session: SessionSummary) => boolean;
     errors: AgentFetchError[];
     loading: boolean;
     selectedSessionKey: string | null;
@@ -122,6 +123,7 @@
     smartFolders = [],
     onToggleSmartFolder,
     hasExternalApproval = () => false,
+    isOlderApiChat = () => false,
     errors,
     loading,
     selectedSessionKey,
@@ -859,6 +861,7 @@
     showProject={!(underGroupHeader && groupBy === 'project')}
     inFolder={folderId !== undefined}
     externalApproval={folderId !== undefined && hasExternalApproval(s)}
+    olderApiChat={isOlderApiChat(s)}
     renaming={renaming?.key === key && renaming.folderId === folderId}
     modelTag={s.model ? (modelLabels.get(s.model)?.tag ?? null) : null}
     onSelect={() => {

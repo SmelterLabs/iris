@@ -198,6 +198,12 @@ pub async fn get_session_metrics(
 ) -> Result<SessionMetrics, String> {
     let session_id = validate_path_id("session id", &session_id)?;
     let cfg = state.snapshot_config()?;
+    if let Some(metrics) =
+        crate::native_gateway::get_session_metrics_native(&state, &cfg, &agent_id, &session_id)
+            .await?
+    {
+        return Ok(metrics);
+    }
     fetch_session_metrics(&state.gateway, &cfg, &agent_id, &session_id)
         .await
         .map_err(|e| e.to_string())

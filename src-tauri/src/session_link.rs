@@ -345,11 +345,14 @@ pub fn run_end(payload: &Value) -> RunEnd {
 
 /// Translates one event of the session connection into the data of an `iris://run-event`
 /// frame (the vocabulary of `/v1/runs` events, which the interface already reads).
+/// Normalizes one gateway event into the compact native event payload Iris's frontend turn reducer
+/// consumes directly (keeping Hermes's own event names and field semantics without translating into
+/// HTTP-API SSE frame names).
 pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
     let get = |key: &str| payload.get(key);
     let s = |key: &str| get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
     match kind {
-        "message.start" => Some(json!({ "event": "run.started" })),
+        "message.start" => Some(json!({ "event": "message.start" })),
         "message.delta" => s("text").map(|text| json!({ "event": "message.delta", "delta": text })),
         "message.interim" => s("text").map(|text| {
             json!({
@@ -376,7 +379,7 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
                 })
                 .unwrap_or_default();
             Some(json!({
-                "event": "tool.started",
+                "event": "tool.start",
                 "tool": name,
                 "tool_call_id": s("tool_id").or_else(|| s("tool_call_id")),
                 "preview": cap(&preview),
@@ -391,9 +394,10 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
                 .or_else(|| s("summary").map(str::to_string))
                 .unwrap_or_default();
             Some(json!({
-                "event": if failed { "tool.failed" } else { "tool.completed" },
+                "event": "tool.complete",
                 "tool": name,
                 "tool_call_id": s("tool_id").or_else(|| s("tool_call_id")),
+                "is_error": failed,
                 "duration": get("duration_s").and_then(Value::as_f64),
                 "preview": cap(&preview),
             }))
@@ -419,7 +423,7 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
             "choices": get("choices").cloned().unwrap_or(Value::Null),
         })),
         "approval.settled" => Some(json!({
-            "event": "approval.responded",
+            "event": "approval.settled",
             "request_id": s("prompt_id"),
         })),
         "clarify.request" => Some(json!({
@@ -439,7 +443,8 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
     }
 }
 
-/// The terminal frame of a turn, from its `message.complete` payload.
+/// The native terminal `message.complete` frame of a turn, keeping Hermes's own event name and
+/// status while attaching computed per-turn usage and runtime model metadata.
 pub fn terminal_frame(
     payload: &Value,
     usage: Option<Value>,
@@ -447,10 +452,11 @@ pub fn terminal_frame(
     provider: Option<&str>,
 ) -> Value {
     let text = text_of(payload.get("text")).unwrap_or_default();
+    let mut data = Map::new();
+    data.insert("event".into(), json!("message.complete"));
     match run_end(payload) {
         RunEnd::Completed => {
-            let mut data = Map::new();
-            data.insert("event".into(), json!("run.completed"));
+            data.insert("status".into(), json!("completed"));
             data.insert("output".into(), json!(text));
             if let Some(usage) = usage {
                 data.insert("usage".into(), usage);
@@ -458,17 +464,20 @@ pub fn terminal_frame(
             if model.is_some() || provider.is_some() {
                 data.insert("runtime".into(), json!({ "model": model, "provider": provider }));
             }
-            Value::Object(data)
         }
-        RunEnd::Cancelled => json!({ "event": "run.cancelled" }),
+        RunEnd::Cancelled => {
+            data.insert("status".into(), json!("cancelled"));
+        }
         RunEnd::Failed => {
             let error = text_of(payload.get("error"))
                 .or_else(|| text_of(payload.get("failure_reason")))
                 .or_else(|| (!text.is_empty()).then_some(text))
                 .unwrap_or_else(|| "The turn failed.".to_string());
-            json!({ "event": "run.failed", "error": error })
+            data.insert("status".into(), json!("failed"));
+            data.insert("error".into(), json!(error));
         }
     }
+    Value::Object(data)
 }
 
 pub fn run_id_of(admission_id: &str) -> String {
@@ -809,9 +818,19 @@ pub struct LinkStatus {
     pub contract_warning: Option<String>,
 }
 
+/// Response from a single-use ticketed `native-http` call to the local gateway's `api_origin`.
+#[derive(Debug, Clone)]
+pub struct NativeHttpResponse {
+    pub status: u16,
+    pub etag: Option<String>,
+    pub body: String,
+}
+
 enum Out {
     Frame(RunStreamPayload),
     Turn(SessionTurn),
+    SessionsChanged(Value),
+    CronChanged(Value),
 }
 
 // ---------------------------------------------------------------------------------------
@@ -819,6 +838,7 @@ enum Out {
 // ---------------------------------------------------------------------------------------
 
 pub struct HostLink {
+    host_id: String,
     hermes_home: Option<String>,
     emitter: EventEmitter,
     dialer: Arc<dyn HostDialer>,
@@ -831,16 +851,22 @@ pub struct HostLink {
     conn_ids: AtomicU64,
     /// Optional test override for the installed Hermes OpenRPC contract JSON text.
     contract_override: Mutex<Option<Option<String>>>,
+    /// Per-query ETag cache for `native-http` GET requests (e.g. `/api/sessions` 304 fast path).
+    etag_cache: Mutex<HashMap<String, (String, Value)>>,
+    /// Live fallback model switch notices captured from WS `status.update` / `notice` events.
+    model_events: Mutex<HashMap<String, Vec<Value>>>,
+    model_event_seq: AtomicU64,
 }
 
 impl HostLink {
     pub fn new(
-        _host_id: &str,
+        host_id: &str,
         hermes_home: Option<String>,
         emitter: EventEmitter,
         dialer: Arc<dyn HostDialer>,
     ) -> Self {
         Self {
+            host_id: host_id.to_string(),
             hermes_home,
             emitter,
             dialer,
@@ -856,6 +882,9 @@ impl HostLink {
             ids: AtomicU64::new(1),
             conn_ids: AtomicU64::new(1),
             contract_override: Mutex::new(None),
+            etag_cache: Mutex::new(HashMap::new()),
+            model_events: Mutex::new(HashMap::new()),
+            model_event_seq: AtomicU64::new(0),
         }
     }
 
@@ -901,6 +930,208 @@ impl HostLink {
             match item {
                 Out::Frame(payload) => self.emitter.emit("iris://run-event", &payload),
                 Out::Turn(turn) => self.emitter.emit("iris://session-turn", &turn),
+                Out::SessionsChanged(payload) => {
+                    self.invalidate_etag_prefix("/api/sessions");
+                    self.emitter.emit("iris://sessions-changed", &payload);
+                }
+                Out::CronChanged(payload) => {
+                    self.emitter.emit("iris://cron-changed", &payload);
+                }
+            }
+        }
+    }
+
+    pub fn host_id(&self) -> &str {
+        &self.host_id
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.lock().connected
+    }
+
+    pub fn probe_succeeded(&self) -> bool {
+        self.dialer.probe_succeeded() || self.lock().probe_succeeded
+    }
+
+    pub fn invalidate_etag_prefix(&self, prefix: &str) {
+        if let Ok(mut cache) = self.etag_cache.lock() {
+            cache.retain(|k, _| !k.starts_with(prefix));
+        }
+    }
+
+    /// Executes any JSON-RPC method on this host's single shared WS connection.
+    /// Attaches `"profile"` when `profile` is `Some(name)` (root/`default` omits it, and
+    /// gateway-wide methods never carry `profile`).
+    pub async fn rpc_call(
+        self: &Arc<Self>,
+        profile: Option<&str>,
+        method: &str,
+        mut params: Value,
+        timeout: Duration,
+    ) -> Result<Value, LinkError> {
+        let conn = self.connection().await?;
+        let gateway_wide = matches!(
+            method,
+            "runtime.describe" | "client.capabilities" | "gateway.ping" | "ping"
+        );
+        if !gateway_wide {
+            if let Some(p) = profile
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("default"))
+            {
+                if let Some(obj) = params.as_object_mut() {
+                    obj.entry("profile".to_string())
+                        .or_insert_with(|| Value::String(p.to_string()));
+                }
+            }
+        }
+        conn.call(method, params, timeout).await
+    }
+
+    /// Sends one ticket-authenticated `native-http` request directly to this local gateway's
+    /// loopback `api_origin` (`X-Hermes-Gateway-Ticket`, NO `Origin` header, never port `:8642`).
+    /// Retries once on HTTP 401 by refreshing the `tickets --serve` channel.
+    pub async fn native_http(
+        self: &Arc<Self>,
+        http: &reqwest::Client,
+        method: reqwest::Method,
+        path_and_query: &str,
+        profile: Option<&str>,
+        body: Option<&Value>,
+        if_none_match: Option<&str>,
+        timeout: Duration,
+    ) -> Result<NativeHttpResponse, LinkError> {
+        for attempt in 0..2 {
+            let grant = self.mint_http_ticket(profile).await?;
+            let origin = grant.api_origin.trim_end_matches('/');
+            let url = format!("{origin}{path_and_query}");
+            let mut req = http
+                .request(method.clone(), &url)
+                .header("X-Hermes-Gateway-Ticket", &grant.ticket)
+                .timeout(timeout);
+            if let Some(etag) = if_none_match {
+                req = req.header("If-None-Match", etag);
+            }
+            if let Some(payload) = body {
+                req = req
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .json(payload);
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|_| LinkError::Other(format!("native gateway request failed ({path_and_query})")))?;
+            let status = resp.status().as_u16();
+            if status == 401 && attempt == 0 {
+                self.dialer.invalidate_channel();
+                continue;
+            }
+            let etag = resp
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let text = resp.text().await.unwrap_or_default();
+            return Ok(NativeHttpResponse {
+                status,
+                etag,
+                body: text,
+            });
+        }
+        Err(LinkError::Other(format!(
+            "native gateway request unauthorized ({path_and_query})"
+        )))
+    }
+
+    /// Cached `native-http` GET using `ETag` / `If-None-Match` (`304 Not Modified` returns the
+    /// cached parsed JSON immediately with zero payload parsing).
+    pub async fn native_http_get_cached(
+        self: &Arc<Self>,
+        http: &reqwest::Client,
+        path_and_query: &str,
+        profile: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Value, LinkError> {
+        let cache_key = format!("{path_and_query}|{}", profile.unwrap_or("default"));
+        let prev_etag = self
+            .etag_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&cache_key).map(|(etag, _)| etag.clone()));
+        let resp = self
+            .native_http(
+                http,
+                reqwest::Method::GET,
+                path_and_query,
+                profile,
+                None,
+                prev_etag.as_deref(),
+                timeout,
+            )
+            .await?;
+        if resp.status == 304 {
+            if let Ok(cache) = self.etag_cache.lock() {
+                if let Some((_, cached)) = cache.get(&cache_key) {
+                    return Ok(cached.clone());
+                }
+            }
+            // Cache evicted between check and 304; fetch uncached once.
+            let fresh = self
+                .native_http(
+                    http,
+                    reqwest::Method::GET,
+                    path_and_query,
+                    profile,
+                    None,
+                    None,
+                    timeout,
+                )
+                .await?;
+            return parse_native_http_json(&fresh, path_and_query);
+        }
+        let parsed = parse_native_http_json(&resp, path_and_query)?;
+        if let Some(etag) = resp.etag {
+            if let Ok(mut cache) = self.etag_cache.lock() {
+                if cache.len() > 128 {
+                    cache.clear();
+                }
+                cache.insert(cache_key, (etag, parsed.clone()));
+            }
+        }
+        Ok(parsed)
+    }
+
+    pub fn model_events_for(&self, session_id: &str) -> Vec<Value> {
+        self.model_events
+            .lock()
+            .ok()
+            .and_then(|m| m.get(session_id).cloned())
+            .unwrap_or_default()
+    }
+
+    fn record_fallback_notice(&self, session_id: &str, from_model: Option<&str>, from_provider: Option<&str>, to_model: Option<&str>, to_provider: Option<&str>, reason: Option<&str>) {
+        let seq = self.model_event_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let event = json!({
+            "seq": seq,
+            "at": now,
+            "kind": "fallback",
+            "from": { "provider": from_provider, "model": from_model },
+            "to": { "provider": to_provider, "model": to_model },
+            "reason": reason,
+        });
+        if let Ok(mut map) = self.model_events.lock() {
+            if map.len() > 256 && !map.contains_key(session_id) {
+                map.clear();
+            }
+            let list = map.entry(session_id.to_string()).or_default();
+            list.push(event);
+            if list.len() > 20 {
+                let drop_n = list.len() - 20;
+                list.drain(0..drop_n);
             }
         }
     }
@@ -977,6 +1208,11 @@ impl HostLink {
                 state.refusal = None;
                 state.connected = true;
                 state.connected_at = Some(Instant::now());
+                drop(state);
+                self.emitter.emit(
+                    "iris://host-link-ready",
+                    &json!({ "hostId": self.host_id }),
+                );
                 Ok(conn)
             }
             Err(err) => {
@@ -1363,6 +1599,25 @@ impl HostLink {
             return out;
         }
 
+        if matches!(kind, "sessions.changed" | "session.title") {
+            let sid = params
+                .get("session_id")
+                .and_then(Value::as_str)
+                .or_else(|| payload.get("session_id").and_then(Value::as_str));
+            let title = payload.get("title").and_then(Value::as_str);
+            out.push(Out::SessionsChanged(json!({
+                "hostId": self.host_id,
+                "type": kind,
+                "sessionId": sid,
+                "title": title,
+            })));
+            return out;
+        }
+        if kind == "cron.changed" {
+            out.push(Out::CronChanged(json!({ "hostId": self.host_id })));
+            return out;
+        }
+
         let Some(session_id) = params.get("session_id").and_then(Value::as_str) else {
             return out;
         };
@@ -1431,6 +1686,37 @@ impl HostLink {
                     track.revision = track.revision.max(revision);
                 }
             }
+            "status.update" | "notice" => {
+                let status_kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
+                let msg = payload
+                    .get("message")
+                    .or_else(|| payload.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if status_kind == "fallback" || msg.contains("could not respond (") {
+                    let from_model = track.model.clone();
+                    let from_provider = track.provider.clone();
+                    let to_model = payload
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| track.model.clone());
+                    let to_provider = payload
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| track.provider.clone());
+                    let reason = (!msg.trim().is_empty()).then(|| cap(msg.trim()));
+                    self.record_fallback_notice(
+                        session_id,
+                        from_model.as_deref(),
+                        from_provider.as_deref(),
+                        to_model.as_deref(),
+                        to_provider.as_deref(),
+                        reason.as_deref(),
+                    );
+                }
+            }
             _ => {}
         }
 
@@ -1449,7 +1735,7 @@ impl HostLink {
                                     &agent_id,
                                     &run_id_of(&active),
                                     None,
-                                    json!({ "event": "run.failed", "error": message }),
+                                    json!({ "event": "message.complete", "status": "failed", "error": message }),
                                 );
                                 Self::deliver(state, &active, frame, &mut out);
                             }
@@ -1723,8 +2009,9 @@ impl HostLink {
         profile: Option<&str>,
         session_id: &str,
         snapshot: &Value,
-    ) -> Vec<Out> {
+    ) -> (Vec<Out>, Option<(String, Option<String>, i64)>) {
         let mut out = Vec::new();
+        let mut inflight_replay: Option<(String, Option<String>, i64)> = None;
         let key = SessionKey::new(agent_id, session_id);
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -1742,14 +2029,12 @@ impl HostLink {
                 .map(str::to_string)
         };
         let fresh = track.conn != conn_id;
+        let snap_last_seq = int("last_sequence").unwrap_or(0);
         track.conn = conn_id;
         track.replay_epoch = snapshot
             .get("replay_epoch")
             .and_then(Value::as_str)
             .map(str::to_string);
-        if fresh {
-            track.last_seq = track.last_seq.max(int("last_sequence").unwrap_or(0));
-        }
         track.generation = track.generation.max(int("execution_generation").unwrap_or(0));
         track.revision = track.revision.max(int("revision").unwrap_or(0));
         track.running = snapshot
@@ -1780,29 +2065,82 @@ impl HostLink {
                 started = Some(admission.to_string());
             }
         }
+        let inflight = snapshot.get("inflight").filter(|v| v.is_object());
+        let mut discovered_new_inflight = false;
+        let replay_epoch_for_inflight = track.replay_epoch.clone();
         if let Some(admission) = &started {
             track.active = Some(admission.clone());
+        }
+        // Release mutable borrow of `state.sessions` before calling `state.add_run`.
+        let _ = track;
+        if let Some(admission) = &started {
             if !state.runs.contains_key(admission) {
+                discovered_new_inflight = true;
                 let mut run = RunTrack::new(agent_id, session_id, RunStatus::Running);
                 run.baseline = None;
                 state.add_run(admission, run);
+                let display_kind = inflight
+                    .and_then(|inf| inf.get("display_kind"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let display_text = inflight
+                    .and_then(|inf| inf.pointer("/display_metadata/display_text"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let user_text = inflight
+                    .and_then(|inf| inf.get("user"))
+                    .and_then(Value::as_str)
+                    .map(cap);
+                let origin = if display_kind.is_some() {
+                    "automation"
+                } else {
+                    "external"
+                };
                 out.push(Out::Turn(SessionTurn {
                     agent_id: agent_id.to_string(),
                     session_id: session_id.to_string(),
                     run_id: run_id_of(admission),
-                    origin: "external".to_string(),
-                    display_kind: None,
-                    display_text: None,
-                    text: None,
+                    origin: origin.to_string(),
+                    display_kind,
+                    display_text,
+                    text: user_text,
                     in_progress: true,
                 }));
             }
         }
-        let prompts = snapshot
+        if fresh {
+            if let Some(track) = state.sessions.get_mut(&key) {
+                if discovered_new_inflight && snap_last_seq > 0 {
+                    // Keep `last_seq = 0` so `attach_session` can replay the running turn's event ring
+                    // via `session.events.since(last_sequence: 0)` and rebuild accumulated text/tools.
+                    track.last_seq = 0;
+                    if let Some(admission) = started.clone() {
+                        inflight_replay = Some((admission, replay_epoch_for_inflight, snap_last_seq));
+                    }
+                } else {
+                    track.last_seq = track.last_seq.max(snap_last_seq);
+                }
+            }
+        }
+        let mut prompts = snapshot
             .get("prompts")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        if let Some(open_reqs) = snapshot.get("open_requests").and_then(Value::as_array) {
+            for req in open_reqs {
+                let kind_name = match req.get("method").and_then(Value::as_str) {
+                    Some("approval") => "approval",
+                    Some("clarify") => "clarify",
+                    _ => continue,
+                };
+                if let Some(p) = req.get("params").and_then(Value::as_object) {
+                    let mut normalized = p.clone();
+                    normalized.insert("kind".into(), json!(kind_name));
+                    prompts.push(Value::Object(normalized));
+                }
+            }
+        }
         if let Some(admission) = &started {
             for prompt in &prompts {
                 let kind = match prompt.get("kind").and_then(Value::as_str) {
@@ -1839,7 +2177,7 @@ impl HostLink {
                 }
             }
         }
-        out
+        (out, inflight_replay)
     }
 
     async fn attach_session(
@@ -1876,14 +2214,87 @@ impl HostLink {
         let params = serde_json::to_value(resume_req)
             .unwrap_or_else(|_| json!({ "session_id": session_id, "omit_messages": true }));
         let result = conn.call("session.resume", params, CALL_TIMEOUT).await;
+        let snapshot = match result {
+            Ok(snap) => snap,
+            Err(err) => {
+                let _ = self.lock().attach_holds.remove(&key);
+                return Err(err);
+            }
+        };
+        let (out, inflight_replay) =
+            self.apply_snapshot(conn.id, agent_id, profile, session_id, &snapshot);
+        self.send_out(out);
+
+        // If the session already had a turn in progress when opened, rebuild its accumulated text,
+        // reasoning, and tool activity from the live event ring before releasing parked live frames.
+        if let Some((admission, replay_epoch, snap_last_seq)) = inflight_replay {
+            let since_req = SessionEventsSinceParams {
+                profile: profile.map(str::to_string),
+                session_id: session_id.to_string(),
+                last_sequence: Some(0),
+                last_seen: Some(0),
+                replay_epoch,
+            };
+            let mut replayed_any_delta = false;
+            if let Ok(replay) = conn
+                .call(
+                    "session.events.since",
+                    serde_json::to_value(since_req)
+                        .unwrap_or_else(|_| json!({ "session_id": session_id, "last_sequence": 0 })),
+                    CALL_TIMEOUT,
+                )
+                .await
+            {
+                if let Some(events) = replay.get("events").and_then(Value::as_array) {
+                    for ev in events {
+                        let ev_adm = ev
+                            .get("admission_id")
+                            .and_then(Value::as_str)
+                            .or_else(|| ev.pointer("/payload/admission_id").and_then(Value::as_str));
+                        if ev_adm.is_some() && ev_adm != Some(admission.as_str()) {
+                            continue;
+                        }
+                        if ev.get("type").and_then(Value::as_str) == Some("message.delta") {
+                            replayed_any_delta = true;
+                        }
+                        let flushed = self.on_event(conn.id, Some(agent_id), ev, true);
+                        self.send_out(flushed);
+                    }
+                }
+            }
+            // If the ring was truncated and did not hold earlier deltas, hydrate accumulated
+            // assistant text directly from `snapshot.inflight.assistant`.
+            if !replayed_any_delta {
+                if let Some(assistant_text) = snapshot
+                    .pointer("/inflight/assistant")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty())
+                {
+                    let mut hydrate_out = Vec::new();
+                    {
+                        let mut guard = self.lock();
+                        let frame = Self::frame(
+                            agent_id,
+                            &run_id_of(&admission),
+                            None,
+                            json!({ "event": "message.delta", "delta": assistant_text }),
+                        );
+                        Self::deliver(&mut guard, &admission, frame, &mut hydrate_out);
+                    }
+                    self.send_out(hydrate_out);
+                }
+            }
+            // Advance watermark at least to the resume snapshot's sequence so live frames continue cleanly.
+            if let Some(track) = self.lock().sessions.get_mut(&key) {
+                track.last_seq = track.last_seq.max(snap_last_seq);
+            }
+        }
+
         let parked = self
             .lock()
             .attach_holds
             .remove(&key)
             .unwrap_or_default();
-        let snapshot = result?;
-        let out = self.apply_snapshot(conn.id, agent_id, profile, session_id, &snapshot);
-        self.send_out(out);
         for ev in parked {
             let flushed = self.on_event(conn.id, Some(agent_id), &ev, true);
             self.send_out(flushed);
@@ -1931,7 +2342,7 @@ impl HostLink {
                             agent_id,
                             &run_id_of(admission),
                             None,
-                            json!({ "event": "run.interrupted", "error": message }),
+                            json!({ "event": "message.complete", "status": "interrupted", "error": message }),
                         );
                         Self::deliver(state, admission, frame, &mut out);
                     }
@@ -2032,7 +2443,7 @@ impl HostLink {
             .and_then(Value::as_str)
             .ok_or_else(|| LinkError::Other("The gateway created a session without an id.".into()))?
             .to_string();
-        let out = self.apply_snapshot(conn.id, agent_id, profile, &session_id, &snapshot);
+        let (out, _) = self.apply_snapshot(conn.id, agent_id, profile, &session_id, &snapshot);
         self.send_out(out);
         Ok(session_id)
     }
@@ -2679,7 +3090,12 @@ impl HostLink {
                         && answer.get("status").and_then(Value::as_str) == Some("terminal")
                     {
                         run.status = RunStatus::Cancelled;
-                        let frame = Self::frame(agent_id, run_id, None, json!({ "event": "run.cancelled" }));
+                        let frame = Self::frame(
+                    agent_id,
+                    run_id,
+                    None,
+                    json!({ "event": "message.complete", "status": "cancelled" }),
+                );
                         Self::deliver(state, &admission, frame, &mut out);
                     }
                 }
@@ -2754,7 +3170,7 @@ impl HostLink {
     }
 
     /// Returns `(state_word, detail, refused, contract_warning)`.
-    fn host_status(&self) -> (String, Option<String>, bool, Option<String>) {
+    pub(crate) fn host_status(&self) -> (String, Option<String>, bool, Option<String>) {
         let state = self.lock();
         let warning = state
             .contract_report
@@ -3161,6 +3577,34 @@ impl SessionLinks {
         keys
     }
 
+    /// Returns the shared `HostLink` and optional named profile for a local agent.
+    pub fn host_link_for_agent(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+    ) -> Option<(Arc<HostLink>, Option<String>)> {
+        let target = Self::target(cfg, agent_id)?;
+        let (agent, host) = cfg.host_for_agent(agent_id)?;
+        let host_link = self.host_link_for(&host.id, target.hermes_home);
+        if let Ok(mut reg) = self.agents.lock() {
+            reg.insert(
+                agent.id.clone(),
+                (host.id.clone(), target.profile.clone()),
+            );
+        }
+        Some((host_link, target.profile))
+    }
+
+    /// True when `host_id` is configured for native session-connection transport and has not
+    /// been marked unavailable (older Hermes without `tickets`).
+    pub fn use_native_for_host(&self, cfg: &IrisConfig, host_id: &str) -> bool {
+        let Some(host) = self.host_link(cfg, host_id) else {
+            return false;
+        };
+        let (state, _, _, _) = host.host_status();
+        state != "unavailable"
+    }
+
     /// One status record per configured agent (reflecting its host's single shared connection).
     pub fn statuses(&self, cfg: &IrisConfig) -> Vec<LinkStatus> {
         cfg.agents
@@ -3238,8 +3682,35 @@ pub fn pick_from_body(body: &Value) -> Option<ModelPick> {
     })
 }
 
-/// Whether a session is run over the session connection. The gateway is asked once for the
-/// session's `source`; the answer is remembered.
+/// Parses a `NativeHttpResponse` body as JSON or returns an informative `LinkError` (never
+/// echoing tickets).
+pub(crate) fn parse_native_http_json(
+    resp: &NativeHttpResponse,
+    path_and_query: &str,
+) -> Result<Value, LinkError> {
+    if !(200..300).contains(&resp.status) {
+        let detail = serde_json::from_str::<Value>(&resp.body)
+            .ok()
+            .and_then(|v| {
+                v.get("detail")
+                    .or_else(|| v.pointer("/error/message"))
+                    .or_else(|| v.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| format!("HTTP {}", resp.status));
+        return Err(LinkError::Refused {
+            reason: format!("{detail} ({path_and_query})"),
+            data: json!({ "status": resp.status }),
+        });
+    }
+    serde_json::from_str::<Value>(&resp.body)
+        .map_err(|_| LinkError::Other(format!("invalid JSON from native gateway ({path_and_query})")))
+}
+
+/// Whether a session is run over the session connection. On a local native host, every session
+/// (including older `api_server` chats) runs over the host's native socket so port `:8642` is
+/// never required; older chats retain their `source: "api_server"` marker and Hermes behavior.
 pub async fn session_uses_link(
     state: &AppState,
     cfg: &IrisConfig,
@@ -3249,8 +3720,22 @@ pub async fn session_uses_link(
     if SessionLinks::target(cfg, agent_id).is_none() {
         return false;
     }
+    if let Some((host_link, _)) = state.links.host_link_for_agent(cfg, agent_id) {
+        let (st, _, _, _) = host_link.host_status();
+        if st != "unavailable" {
+            return true;
+        }
+    }
     if let Some(known) = state.links.route(agent_id, session_id) {
         return known;
+    }
+    if let Ok(Some(session)) =
+        crate::native_gateway::get_session_native(state, cfg, agent_id, session_id).await
+    {
+        state
+            .links
+            .note_source(agent_id, session_id, session.source.as_deref());
+        return is_link_source(session.source.as_deref());
     }
     match state.gateway.get_session(cfg, agent_id, session_id).await {
         Ok(session) => {
@@ -3293,15 +3778,42 @@ pub async fn create_session(
             state
                 .links
                 .note_source(agent_id, &session_id, Some(LOCAL_SOURCE));
+            if let Some(ref c) = cwd {
+                state
+                    .gateway
+                    .remember_session_cwd_for_native(agent_id, &session_id, c);
+            }
             if pick.is_some() {
                 state
                     .gateway
                     .remember_session_model(agent_id, &session_id, &choice);
             }
+            // Read back through native-http on `api_origin` (never port `:8642`).
+            if let Ok(Some(session)) =
+                crate::native_gateway::get_session_native(state, cfg, agent_id, &session_id).await
+            {
+                return Ok(Some(session));
+            }
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let fallback = json!({
+                "id": session_id,
+                "source": LOCAL_SOURCE,
+                "title": request.title,
+                "model": request.model,
+                "cwd": cwd,
+                "started_at": now,
+                "last_active": now,
+                "last_activity_at": now,
+                "message_count": 0,
+                "pinned": false,
+                "archived": false,
+            });
             state
                 .gateway
-                .get_session(cfg, agent_id, &session_id)
-                .await
+                .normalize_native_session(cfg, agent_id, fallback)
                 .map(Some)
                 .map_err(|e| e.to_string())
         }

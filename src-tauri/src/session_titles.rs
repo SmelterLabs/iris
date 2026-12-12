@@ -93,7 +93,7 @@ pub struct TitleResult {
 }
 
 impl TitleResult {
-    fn without_title(outcome: &str, reason: Option<String>) -> Self {
+    pub(crate) fn without_title(outcome: &str, reason: Option<String>) -> Self {
         Self {
             outcome: outcome.to_string(),
             title: None,
@@ -271,6 +271,11 @@ pub async fn get_title_capabilities(
     agent_id: String,
 ) -> Result<TitleCapabilities, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(caps) =
+        crate::native_gateway::get_title_capabilities_native(&state, &cfg, &agent_id).await?
+    {
+        return Ok(caps);
+    }
     fetch_capabilities(&state.gateway, &cfg, &agent_id)
         .await
         .map_err(|e| e.to_string())
@@ -284,6 +289,12 @@ pub async fn generate_session_title(
     request: TitleRequest,
 ) -> Result<TitleResult, String> {
     let cfg = state.snapshot_config()?;
+    if let Some(res) =
+        crate::native_gateway::generate_session_title_native(&state, &cfg, &agent_id, &request)
+            .await
+    {
+        return Ok(res);
+    }
     Ok(request_title(&state.gateway, &cfg, &agent_id, &request).await)
 }
 
