@@ -419,18 +419,12 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
                 "preview": cap(&preview),
             }))
         }
-        "subagent.start" => Some(json!({
-            "event": "subagent.start",
-            "subagent_id": s("subagent_id"),
-            "goal": s("goal").or_else(|| s("text")).map(cap),
-        })),
-        "subagent.complete" => Some(json!({
-            "event": "subagent.complete",
-            "subagent_id": s("subagent_id"),
-            "summary": s("summary").or_else(|| s("text")).map(cap),
-            "status": s("status"),
-            "duration_seconds": get("duration_seconds").and_then(Value::as_f64),
-        })),
+        "subagent.spawn_requested"
+        | "subagent.start"
+        | "subagent.tool"
+        | "subagent.thinking"
+        | "subagent.progress"
+        | "subagent.complete" => translate_subagent_event(kind, payload),
         "approval.request" => Some(json!({
             "event": "approval.request",
             "request_id": s("prompt_id"),
@@ -458,6 +452,88 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
         })),
         _ => None,
     }
+}
+
+/// Translates any of the six Hermes `subagent.*` lifecycle events into a structured payload
+/// preserving identity, model, tool activity, token usage, and outcome fields.
+pub fn translate_subagent_event(kind: &str, payload: &Value) -> Option<Value> {
+    if !matches!(
+        kind,
+        "subagent.spawn_requested"
+            | "subagent.start"
+            | "subagent.tool"
+            | "subagent.thinking"
+            | "subagent.progress"
+            | "subagent.complete"
+    ) {
+        return None;
+    }
+    let s = |k: &str| payload.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let i = |k: &str| payload.get(k).and_then(Value::as_i64);
+    let f = |k: &str| payload.get(k).and_then(Value::as_f64);
+    let str_list = |k: &str| -> Option<Value> {
+        let items: Vec<Value> = payload
+            .get(k)
+            .and_then(Value::as_array)?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(|v| Value::String(cap(v)))
+            .collect();
+        (!items.is_empty()).then_some(Value::Array(items))
+    };
+
+    let mut data = Map::new();
+    data.insert("event".into(), json!(kind));
+    for key in [
+        "subagent_id",
+        "parent_id",
+        "child_session_id",
+        "delegation_id",
+        "model",
+        "provider",
+        "tool_name",
+        "status",
+    ] {
+        if let Some(val) = s(key) {
+            data.insert(key.into(), json!(val));
+        }
+    }
+    if let Some(goal) = s("goal").or_else(|| (kind == "subagent.start").then(|| s("text")).flatten()) {
+        data.insert("goal".into(), json!(cap(goal)));
+    }
+    if let Some(summary) = s("summary").or_else(|| (kind == "subagent.complete").then(|| s("text")).flatten()) {
+        data.insert("summary".into(), json!(cap(summary)));
+    }
+    if let Some(preview) = s("tool_preview") {
+        data.insert("tool_preview".into(), json!(cap(preview)));
+    }
+    if let Some(text) = s("text") {
+        data.insert("text".into(), json!(cap(text)));
+    }
+    for key in [
+        "depth",
+        "task_count",
+        "task_index",
+        "tool_count",
+        "input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "api_calls",
+    ] {
+        if let Some(val) = i(key) {
+            data.insert(key.into(), json!(val));
+        }
+    }
+    if let Some(dur) = f("duration_seconds") {
+        data.insert("duration_seconds".into(), json!(dur));
+    }
+    for key in ["files_read", "files_written"] {
+        if let Some(list) = str_list(key) {
+            data.insert(key.into(), list);
+        }
+    }
+    Some(Value::Object(data))
 }
 
 /// The native terminal `message.complete` frame of a turn, keeping Hermes's own event name and
@@ -843,9 +919,22 @@ pub struct NativeHttpResponse {
     pub body: String,
 }
 
+/// A session-scoped sub-agent lifecycle event, announced with `iris://subagent-event`.
+/// Emitted whether or not an active parent `admission_id` is present so post-turn background
+/// sub-agent progress is never dropped.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSubagentEvent {
+    pub agent_id: String,
+    pub session_id: String,
+    pub seq: Option<i64>,
+    pub event: Value,
+}
+
 enum Out {
     Frame(RunStreamPayload),
     Turn(SessionTurn),
+    SubagentEvent(SessionSubagentEvent),
     SessionsChanged(Value),
     CronChanged(Value),
 }
@@ -947,6 +1036,7 @@ impl HostLink {
             match item {
                 Out::Frame(payload) => self.emitter.emit("iris://run-event", &payload),
                 Out::Turn(turn) => self.emitter.emit("iris://session-turn", &turn),
+                Out::SubagentEvent(ev) => self.emitter.emit("iris://subagent-event", &ev),
                 Out::SessionsChanged(payload) => {
                     self.invalidate_etag_prefix("/api/sessions");
                     self.emitter.emit("iris://sessions-changed", &payload);
@@ -1811,6 +1901,20 @@ impl HostLink {
                 }
             }
             _ => {}
+        }
+
+        // Sub-agent lifecycle events are session-scoped: background children continue emitting
+        // `subagent.*` with `execution={}` (`admission == None`) after the spawning parent turn
+        // finishes, so publish them before gating on an active admission.
+        if kind.starts_with("subagent.") {
+            if let Some(data) = translate_subagent_event(kind, payload) {
+                out.push(Out::SubagentEvent(SessionSubagentEvent {
+                    agent_id: agent_id.clone(),
+                    session_id: session_id.to_string(),
+                    seq,
+                    event: data,
+                }));
+            }
         }
 
         let admission = match admission {

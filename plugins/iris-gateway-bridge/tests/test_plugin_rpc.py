@@ -119,3 +119,94 @@ def test_model_fallback_rpc_round_trips(monkeypatch):
         {"chain": [{"provider": "provider-beta", "model": "model-b"}]}
     )
     assert updated["chain"] == [{"provider": "provider-beta", "model": "model-b"}]
+
+
+def test_subagents_list_rpc_reads_lineage_and_merges_compression_segments(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            source TEXT,
+            model TEXT,
+            model_config TEXT,
+            title TEXT,
+            started_at REAL,
+            ended_at REAL,
+            end_reason TEXT,
+            parent_session_id TEXT,
+            message_count INTEGER DEFAULT 0,
+            tool_call_count INTEGER DEFAULT 0,
+            input_tokens INTEGER DEFAULT 0,
+            output_tokens INTEGER DEFAULT 0
+        );
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT,
+            role TEXT,
+            content TEXT
+        );
+        """
+    )
+    # Parent conversation compressed from root-1 -> root-2.
+    conn.execute(
+        "INSERT INTO sessions VALUES (?, 'local', 'model-parent', '{}', 'Main', 100.0, 150.0, 'compression', NULL, 10, 2, 100, 50)",
+        ("root-1",),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES (?, 'local', 'model-parent', '{}', 'Main', 150.0, NULL, NULL, 'root-1', 4, 1, 50, 20)",
+        ("root-2",),
+    )
+    # Subagent A spawned from root-1, rotated by compression across two segments.
+    conn.execute(
+        "INSERT INTO sessions VALUES (?, 'subagent', 'model-alpha', ?, '', 110.0, 130.0, 'compression', 'root-1', 3, 2, 200, 80)",
+        ("child-a-1", json.dumps({"_delegate_from": "root-1", "_subagent_id": "sub-a", "provider": "prov-a"})),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES (?, 'subagent', 'model-alpha', ?, '', 130.0, 145.0, 'completed', 'child-a-1', 2, 1, 100, 40)",
+        ("child-a-2", json.dumps({"_delegate_from": "root-1", "_subagent_id": "sub-a", "provider": "prov-a"})),
+    )
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content) VALUES (?, 'user', ?)",
+        ("child-a-1", "Audit the transport layer"),
+    )
+    # Subagent B spawned from root-2 and interrupted.
+    conn.execute(
+        "INSERT INTO sessions VALUES (?, 'subagent', 'model-beta', ?, 'Check tests', 160.0, 170.0, 'interrupted', 'root-2', 1, 0, 50, 10)",
+        ("child-b", json.dumps({"_delegate_from": "root-2", "_subagent_id": "sub-b"})),
+    )
+    # Unrelated session's subagent must not leak.
+    conn.execute(
+        "INSERT INTO sessions VALUES (?, 'local', 'model-parent', '{}', 'Other', 200.0, NULL, NULL, NULL, 1, 0, 0, 0)",
+        ("other-1",),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES (?, 'subagent', 'model-gamma', ?, 'Secret', 210.0, 220.0, 'completed', 'other-1', 1, 0, 0, 0)",
+        ("child-other", json.dumps({"_delegate_from": "other-1", "_subagent_id": "sub-other"})),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    result = plugin_rpc.rpc_subagents_list({"session_id": "root-2"})
+    assert result["session_id"] == "root-2"
+    subs = result["subagents"]
+    assert [s["subagent_id"] for s in subs] == ["sub-a", "sub-b"]
+    assert subs[0]["child_session_id"] == "child-a-2"
+    assert subs[0]["goal"] == "Audit the transport layer"
+    assert subs[0]["model"] == "model-alpha"
+    assert subs[0]["provider"] == "prov-a"
+    assert subs[0]["status"] == "completed"
+    assert subs[0]["tool_count"] == 3
+    assert subs[0]["input_tokens"] == 300
+    assert subs[0]["output_tokens"] == 120
+    assert subs[1]["status"] == "interrupted"
+    assert subs[1]["goal"] == "Check tests"
+
+    with pytest.raises(ValueError):
+        plugin_rpc.rpc_subagents_list({})

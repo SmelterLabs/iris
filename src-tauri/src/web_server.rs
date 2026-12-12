@@ -417,6 +417,53 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             .await,
         ),
         "get_session_links" => map_cmd(session_link::get_session_links(state)),
+        "list_session_subagents" => map_cmd(
+            super::list_session_subagents(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "get_subagent_tail" => map_cmd(
+            super::get_subagent_tail(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "subagentId")?,
+            )
+            .await,
+        ),
+        "get_subagent_transcript" => map_cmd(
+            super::get_subagent_transcript(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "subagentId")?,
+                opt_arg(&args, "limit")?,
+                opt_arg(&args, "cursor")?,
+            )
+            .await,
+        ),
+        "steer_subagent" => map_cmd(
+            super::steer_subagent(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "subagentId")?,
+                req_arg(&args, "text")?,
+            )
+            .await,
+        ),
+        "stop_subagent" => map_cmd(
+            super::stop_subagent(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "subagentId")?,
+            )
+            .await,
+        ),
         "get_session_metrics" => map_cmd(
             session_metrics::get_session_metrics(
                 state,

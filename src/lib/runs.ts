@@ -546,16 +546,9 @@ export function applyRunStreamPayload(
       const summary = capDetail(asString(data.summary) ?? asString(data.preview) ?? '');
       const duration = typeof data.duration_seconds === 'number' ? data.duration_seconds : undefined;
       const isError = asString(data.status) === 'failed' || asString(data.status) === 'error';
+      if (!subId) return next;
       const updated = [...prev.toolCalls];
-      let idx = subId ? updated.findIndex((t) => t.id === subId) : -1;
-      if (idx === -1) {
-        for (let i = updated.length - 1; i >= 0; i -= 1) {
-          if (updated[i].tool === 'subagent' && updated[i].status === 'running') {
-            idx = i;
-            break;
-          }
-        }
-      }
+      const idx = updated.findIndex((t) => t.id === subId);
       if (idx >= 0) {
         updated[idx] = {
           ...updated[idx],
