@@ -519,7 +519,7 @@ Open **Settings → Models & providers**. Each host has a card listing every pro
 
 Hermes can hold several accounts for one provider and moves to the next one when an account hits a rate limit. Iris lets you choose which account is tried first, without restarting the gateway. This needs the `iris-gateway-bridge` plugin on the host.
 
-- **Accounts menu in the top bar:** appears when the selected session's host has a provider with more than one account, and shows the account in use. Click it to see each provider's accounts and their status, then click an account to use it first. **Reset cooldowns** clears a rate-limit or quota mark; **Refresh** reloads the list.
+- **Accounts menu in the top bar:** appears when the selected session's host has a provider with more than one account, and shows the account in use. Click it to see each provider's accounts and their status, then click an account to use it first. On a native connection, the list can load without the bridge, but switching accounts requires the Iris bridge. **Reset cooldowns** clears a rate-limit or quota mark; **Refresh** reloads the list.
 - **Settings → Accounts:** one card per host. For each provider with several accounts, drag **⋮⋮** to set the order they are tried in, **Rename** an account (`Enter` saves, `Esc` cancels), choose **Use now** to put one first (the first one is marked **Active**), and **Reset cooldowns**. Providers with one account are folded under **Single-account providers**. To add an account, run `hermes auth add` on the host. If the host's plugin is missing or older, the card says so, offers **Copy setup note**, and lists the connected providers.
 
 ## Workspace rail
