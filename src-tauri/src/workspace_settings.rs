@@ -4,7 +4,7 @@
 //! running app. The Tauri commands at the bottom only load, apply, save and announce the change.
 //! Access tokens are written to the OS credential store here and are never returned to the webview.
 
-use crate::config::{save_config, AgentConfig, HostConfig, IrisConfig, ProjectConfig};
+use crate::config::{save_config, AgentConfig, HostConfig, IrisConfig, ProjectConfig, SessionConnection};
 use crate::deploy::{is_local_base_url, resolve_hermes_home};
 use crate::secrets::SecretStore;
 use crate::AppState;
@@ -90,6 +90,9 @@ pub struct HostInput {
     pub gateway_restart_command: Option<String>,
     #[serde(default)]
     pub gateway_restart_timeout_secs: Option<u64>,
+    /// `auto` or `api`; anything else is `auto`.
+    #[serde(default)]
+    pub session_connection: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -258,6 +261,7 @@ struct CleanHost {
     hermes_home: Option<String>,
     gateway_restart_command: Option<String>,
     gateway_restart_timeout_secs: Option<u64>,
+    session_connection: SessionConnection,
 }
 
 fn clean_host_input(
@@ -307,6 +311,10 @@ fn clean_host_input(
         hermes_home: clean_optional(input.hermes_home.as_deref()),
         gateway_restart_command: clean_optional(input.gateway_restart_command.as_deref()),
         gateway_restart_timeout_secs: input.gateway_restart_timeout_secs,
+        session_connection: match input.session_connection.as_deref().map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("api") => SessionConnection::Api,
+            _ => SessionConnection::Auto,
+        },
     })
 }
 
@@ -323,6 +331,7 @@ pub fn create_host(cfg: &mut IrisConfig, input: &HostInput) -> Result<String, Se
         hermes_home: clean.hermes_home,
         gateway_restart_command: clean.gateway_restart_command,
         gateway_restart_timeout_secs: clean.gateway_restart_timeout_secs,
+        session_connection: clean.session_connection,
     });
     Ok(id)
 }
@@ -347,6 +356,7 @@ pub fn update_host(
     host.hermes_home = clean.hermes_home;
     host.gateway_restart_command = clean.gateway_restart_command;
     host.gateway_restart_timeout_secs = clean.gateway_restart_timeout_secs;
+    host.session_connection = clean.session_connection;
     Ok(())
 }
 
@@ -769,6 +779,8 @@ pub struct HostView {
     pub hermes_home: Option<String>,
     pub gateway_restart_command: Option<String>,
     pub gateway_restart_timeout_secs: Option<u64>,
+    /// How conversations of this host's agents are run: `auto` or `api`.
+    pub session_connection: SessionConnection,
     /// The address is a loopback address, so the gateway runs on this computer.
     pub is_local: bool,
     /// Whether an access token is stored. The token itself is never sent to the webview.
@@ -810,6 +822,7 @@ pub fn build_snapshot(cfg: &IrisConfig, secrets: &dyn SecretStore) -> WorkspaceS
                 hermes_home: h.hermes_home.clone(),
                 gateway_restart_command: h.gateway_restart_command.clone(),
                 gateway_restart_timeout_secs: h.gateway_restart_timeout_secs,
+                session_connection: h.session_connection,
                 is_local: is_local_base_url(&h.base_url),
                 token_set,
                 token_env_var: env_var_of(&h.secret_ref),

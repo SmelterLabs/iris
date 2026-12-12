@@ -30,6 +30,35 @@ pub enum ConfigError {
     },
 }
 
+/// How the conversations of a host's agents are run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionConnection {
+    /// Over the gateway's own session connection when the gateway runs on this computer,
+    /// otherwise over the HTTP API.
+    #[default]
+    Auto,
+    /// Always over the HTTP API.
+    Api,
+}
+
+impl SessionConnection {
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+/// Reads `sessionConnection` without ever failing the whole config: anything but `api` is `auto`.
+fn lenient_session_connection<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SessionConnection, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(match raw.as_ref().and_then(Value::as_str).map(str::trim) {
+        Some(value) if value.eq_ignore_ascii_case("api") => SessionConnection::Api,
+        _ => SessionConnection::Auto,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HostConfig {
@@ -44,6 +73,13 @@ pub struct HostConfig {
     /// Overall time allowed for a local gateway restart, in seconds (default 300).
     #[serde(default)]
     pub gateway_restart_timeout_secs: Option<u64>,
+    /// How conversations of this host's agents are run. Written only when it is not `auto`.
+    #[serde(
+        default,
+        deserialize_with = "lenient_session_connection",
+        skip_serializing_if = "SessionConnection::is_auto"
+    )]
+    pub session_connection: SessionConnection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -547,6 +583,7 @@ impl Default for IrisConfig {
                 hermes_home: None,
                 gateway_restart_command: None,
                 gateway_restart_timeout_secs: None,
+                session_connection: SessionConnection::Auto,
             }],
             agents: vec![AgentConfig {
                 id: "local-root".to_string(),
