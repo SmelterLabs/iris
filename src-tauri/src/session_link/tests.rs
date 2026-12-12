@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::config::{AgentConfig, HostConfig, SessionConnection};
+use crate::session_link::ticket_client::{DialGrant, DialWsFuture, MintHttpFuture};
 use crate::WebEvent;
 use std::sync::atomic::AtomicUsize;
 use tokio::net::TcpListener;
@@ -1507,5 +1508,404 @@ async fn unavailable_native_host_never_flips_mode_to_api() {
     let msg = format_native_unavailable_error("tickets missing");
     assert!(msg.contains("HTTP API (older mode)"));
     assert!(msg.contains("Settings"));
+}
+
+#[test]
+fn detect_tick_or_wall_wake_catches_both_modern_standby_and_s3_hibernate() {
+    let threshold = LATE_TICK_THRESHOLD;
+    // Normal 15 s heartbeat tick: neither clock jumped.
+    assert!(!detect_tick_or_wall_wake(
+        Duration::from_secs(15),
+        Duration::from_secs(15),
+        threshold,
+    ));
+    // Modern Standby (S0): monotonic Instant jumped forward across sleep.
+    assert!(detect_tick_or_wall_wake(
+        Duration::from_secs(600),
+        Duration::from_secs(600),
+        threshold,
+    ));
+    // S3 / Hibernate: monotonic Instant paused (15 s) while SystemTime wall clock jumped.
+    assert!(detect_tick_or_wall_wake(
+        Duration::from_secs(15),
+        Duration::from_secs(3600),
+        threshold,
+    ));
+}
+
+#[tokio::test]
+async fn sustained_multi_subagent_staggered_completions_stay_bounded_and_clean() {
+    let fake = Fake::start(basic(|method, _| {
+        if method == "session.resume" {
+            return Some(Reply::Ok(snapshot(json!({ "last_sequence": 0 }))));
+        }
+        None
+    }))
+    .await;
+    let mut b = bench(&fake);
+    b.link.watch(Some(SID)).await.expect("watch");
+
+    // Simulate 12 staggered background sub-agent turns finishing over a sustained session.
+    let mut seq = 1i64;
+    for idx in 1..=12 {
+        let adm = format!("subagent-{idx}");
+        fake.event(
+            "message.start",
+            seq,
+            Some(&adm),
+            json!({
+                "display_kind": "automation",
+                "display_text": format!("Subagent Task Completed: Worker #{idx}"),
+            }),
+        );
+        seq += 1;
+        fake.event(
+            "message.delta",
+            seq,
+            Some(&adm),
+            json!({ "delta": format!("Result from worker #{idx}") }),
+        );
+        seq += 1;
+        fake.event(
+            "message.complete",
+            seq,
+            Some(&adm),
+            json!({ "outcome": "completed", "final_text": format!("Result from worker #{idx}") }),
+        );
+        seq += 1;
+
+        let (ev_name, turn) = b.next().await;
+        assert_eq!(ev_name, "iris://session-turn");
+        assert_eq!(turn["origin"], "automation");
+        assert_eq!(
+            turn["displayText"],
+            format!("Subagent Task Completed: Worker #{idx}")
+        );
+
+        let run_id = turn["runId"].as_str().expect("runId").to_string();
+        b.link.subscribe(&run_id, false).await.expect("subscribe");
+
+        // Drain start, delta, and terminal message.complete frames.
+        let mut saw_complete = false;
+        for _ in 0..5 {
+            let f = b.next_frame().await;
+            if f["event"] == "message.complete" {
+                assert_eq!(f["status"], "completed");
+                saw_complete = true;
+                break;
+            }
+        }
+        assert!(saw_complete, "subagent turn #{idx} must reach message.complete");
+    }
+
+    // After all 12 background completions finish (even without a trailing `session.info`),
+    // `working_session_count()` must return to 0 and `runs` stays bounded.
+    assert_eq!(b.link.host.lock().working_session_count(), 0);
+    assert!(b.link.host.lock().runs.len() <= MAX_RUNS);
+}
+
+#[tokio::test]
+async fn gateway_restart_on_new_port_invalidates_stale_ticket_channel_and_recovers() {
+    use std::sync::atomic::AtomicBool;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Gateway #1 accepts one turn and then hangs up mid-turn; its listener is dropped when replaced.
+    let fake1 = Fake::start(basic(|method, _| {
+        if method == "prompt.submit" {
+            return Some(Reply::Ok(json!({ "admission_id": "lost-mid-turn", "status": "queued" })));
+        }
+        None
+    }))
+    .await;
+
+    // Gateway #2 listens on a brand-new loopback port (simulating restart onto a new port/instance)
+    // and reports the mid-turn admission as `unknown` on `session.resume` so Iris reconciles and
+    // frees the session cleanly.
+    let fake2 = Fake::start(basic(|method, _params| match method {
+        "session.resume" => Some(Reply::Ok(snapshot(json!({
+            "execution_generation": 2,
+            "pending": [{ "admission_id": "lost-mid-turn", "status": "unknown", "execution_generation": 2 }]
+        })))),
+        "prompt.submit" => {
+            Some(Reply::Ok(json!({ "admission_id": "after-restart", "status": "queued" })))
+        }
+        _ => None,
+    }))
+    .await;
+
+    // Also spin up a fresh HTTP server for Gateway #2 so we can test `native_http` port migration.
+    let http_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind http2");
+    let http2_addr = http_listener.local_addr().expect("http2 addr");
+    let http2_origin = format!("http://{http2_addr}");
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = http_listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"ok":true,"status":"healthy"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    // Reserve a guaranteed-closed port for Gateway #1's dead HTTP origin once restarted.
+    let closed_sock = TcpListener::bind("127.0.0.1:0").await.expect("ephemeral");
+    let closed_port = closed_sock.local_addr().expect("addr").port();
+    drop(closed_sock);
+    let dead_http_origin = format!("http://127.0.0.1:{closed_port}");
+    let dead_ws_url = format!("ws://127.0.0.1:{closed_port}/api/ws");
+
+    let restarted = Arc::new(AtomicBool::new(false));
+    let invalidated = Arc::new(AtomicUsize::new(0));
+
+    struct RestartDialer {
+        url1: String,
+        dead_ws_url: String,
+        url2: String,
+        dead_http_origin: String,
+        http2_origin: String,
+        restarted: Arc<AtomicBool>,
+        invalidated: Arc<AtomicUsize>,
+    }
+
+    impl HostDialer for RestartDialer {
+        fn dial_ws(&self) -> DialWsFuture {
+            // Before `invalidate_channel()` is called after restart, simulate stale `tickets --serve`
+            // still handing out the old dead port; after invalidation, hand out Gateway #2's port!
+            let url = if !self.restarted.load(Ordering::SeqCst) {
+                self.url1.clone()
+            } else if self.invalidated.load(Ordering::SeqCst) == 0 {
+                self.dead_ws_url.clone()
+            } else {
+                self.url2.clone()
+            };
+            Box::pin(async move {
+                Ok(DialGrant {
+                    url,
+                    protocols: vec![PROTOCOL.to_string(), "hermes-ticket.fresh".to_string()],
+                    api_origin: None,
+                    instance_id: None,
+                    code_sha: None,
+                    probe_succeeded: true,
+                    multiplexed: true,
+                })
+            })
+        }
+
+        fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
+            let origin = if self.invalidated.load(Ordering::SeqCst) < 2 {
+                self.dead_http_origin.clone()
+            } else {
+                self.http2_origin.clone()
+            };
+            Box::pin(async move {
+                Ok(HttpTicketGrant {
+                    api_origin: origin,
+                    ticket: "http-ticket-restart".to_string(),
+                    expires_in: 60,
+                })
+            })
+        }
+
+        fn probe_succeeded(&self) -> bool {
+            true
+        }
+
+        fn invalidate_channel(&self) {
+            self.invalidated.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let (tx, mut rx) = broadcast::channel(256);
+    let host = Arc::new(HostLink::new(
+        "host-restart",
+        None,
+        EventEmitter::for_channel(tx),
+        Arc::new(RestartDialer {
+            url1: fake1.url.clone(),
+            dead_ws_url,
+            url2: fake2.url.clone(),
+            dead_http_origin,
+            http2_origin,
+            restarted: Arc::clone(&restarted),
+            invalidated: Arc::clone(&invalidated),
+        }),
+    ));
+    let link = Arc::new(AgentLink::over_host("agent-alpha", None, Arc::clone(&host)));
+
+    // 1. Send a turn on Gateway #1 and stream a partial delta.
+    let (run_id, _) = link
+        .send_turn(SID, "Start work", Vec::new(), None, "sub-before")
+        .await
+        .expect("send before restart");
+    link.subscribe(&run_id, false).await.expect("subscribe");
+    fake1.event("message.start", 1, Some("lost-mid-turn"), json!({}));
+    fake1.event(
+        "message.delta",
+        2,
+        Some("lost-mid-turn"),
+        json!({ "delta": "Partial before crash..." }),
+    );
+    settle().await;
+
+    // 2. Crash Gateway #1 mid-turn and flip `restarted` (first reconnect attempt hits dead port ->
+    //    `HostLink::dial` MUST invalidate the stale ticket channel -> next attempt hits Gateway #2!).
+    restarted.store(true, Ordering::SeqCst);
+    let _ = fake1.push.send(Push::Hangup);
+
+    // Wait until Gateway #2 receives `runtime.describe` and reconciles the lost turn.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if !fake2.calls("runtime.describe").is_empty() && invalidated.load(Ordering::SeqCst) >= 1 {
+            if let Ok(run) = link.get_run(&run_id).await {
+                if run["status"] == "interrupted" {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    assert!(
+        invalidated.load(Ordering::SeqCst) >= 1,
+        "stale ticket channel must be invalidated when old port refuses connection"
+    );
+    assert!(
+        !fake2.calls("runtime.describe").is_empty(),
+        "HostLink must reconnect to Gateway #2 on the new port"
+    );
+    let lost_state = link.get_run(&run_id).await.expect("get lost run");
+    assert_eq!(lost_state["status"], "interrupted");
+
+    // Verify `host.reconnected` sessions-changed event is emitted once `recover()` finishes.
+    let mut saw_reconnected = false;
+    let ev_deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < ev_deadline {
+        let rem = ev_deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(rem, rx.recv()).await {
+            Ok(Ok(ev))
+                if ev.event == "iris://sessions-changed"
+                    && ev.payload["type"] == "host.reconnected" =>
+            {
+                saw_reconnected = true;
+                break;
+            }
+            Ok(Ok(_)) => continue,
+            _ => break,
+        }
+    }
+    assert!(saw_reconnected, "recover must emit host.reconnected sessions-changed event");
+
+    // 3. Verify `native_http` ALSO invalidates stale channel on connection refused and retries onto Gateway #2.
+    let http = reqwest::Client::new();
+    let resp = host
+        .native_http(
+            &http,
+            reqwest::Method::GET,
+            "/api/status",
+            None,
+            None,
+            None,
+            Duration::from_secs(4),
+        )
+        .await
+        .expect("native_http retries on new port after transport error");
+    assert_eq!(resp.status, 200);
+    assert!(invalidated.load(Ordering::SeqCst) >= 2);
+
+    // 4. Verify a new turn succeeds cleanly on Gateway #2 on the SAME session without restarting Iris.
+    let (run2, _) = link
+        .send_turn(SID, "After restart", Vec::new(), None, "sub-after")
+        .await
+        .expect("send after restart");
+    assert_eq!(run2, "adm_after-restart");
+}
+
+#[tokio::test]
+async fn gateway_update_draining_refusal_and_contract_drift_recover_cleanly() {
+    let fake_after = Fake::start(basic(|_, _| None)).await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+
+    struct UpdatingDialer {
+        url: String,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    impl HostDialer for UpdatingDialer {
+        fn dial_ws(&self) -> DialWsFuture {
+            let n = self.attempts.fetch_add(1, Ordering::SeqCst);
+            let url = self.url.clone();
+            Box::pin(async move {
+                if n < 2 {
+                    return Err(DialError::Refused(
+                        "Gateway draining (update_paused)".to_string(),
+                    ));
+                }
+                Ok(DialGrant {
+                    url,
+                    protocols: vec![PROTOCOL.to_string(), "hermes-ticket.updated".to_string()],
+                    api_origin: None,
+                    instance_id: None,
+                    code_sha: None,
+                    probe_succeeded: true,
+                    multiplexed: true,
+                })
+            })
+        }
+
+        fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
+            Box::pin(async { Err(DialError::Refused("draining".into())) })
+        }
+
+        fn probe_succeeded(&self) -> bool {
+            true
+        }
+
+        fn invalidate_channel(&self) {}
+    }
+
+    let (tx, _rx) = broadcast::channel(64);
+    let host = Arc::new(HostLink::new(
+        "host-updating",
+        None,
+        EventEmitter::for_channel(tx),
+        Arc::new(UpdatingDialer {
+            url: fake_after.url.clone(),
+            attempts: Arc::clone(&attempts),
+        }),
+    ));
+    // Simulate a deliberately wrong / newer contract version installed by a Hermes update.
+    host.set_contract_override(Some(
+        r#"{"info":{"version":"99"},"methods":[]}"#.to_string(),
+    ));
+
+    // Attempts 1 & 2: gateway is draining for an update -> explicit refusal (never silent fallback).
+    let err1 = host.ensure_connected().await.expect_err("draining refusal");
+    assert!(matches!(err1, LinkError::Refused { .. }));
+    let (st1, detail1, refused1, _) = host.host_status();
+    assert_eq!(st1, "refused");
+    assert!(refused1);
+    assert!(detail1.unwrap_or_default().contains("update_paused"));
+
+    // Wait past the short refusal coalesce window and retry (attempt 2 still draining).
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let _ = host.ensure_connected().await;
+    // Wait past the short refusal coalesce window again: attempt 3 succeeds after update completes!
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    host.ensure_connected()
+        .await
+        .expect("recovers after update completes");
+    let (st2, _, refused2, warning) = host.host_status();
+    assert_eq!(st2, "connected");
+    assert!(!refused2);
+    assert!(
+        warning.as_deref().unwrap_or("").contains("v99"),
+        "expected contract drift warning mentioning v99, got: {warning:?}"
+    );
 }
 
