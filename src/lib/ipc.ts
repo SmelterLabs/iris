@@ -32,10 +32,12 @@ import type {
   RespondPendingApprovalRequest,
   RunStreamPayload,
   SeenMarkers,
+  SessionLinkStatus,
   SessionListQuery,
   SessionMetrics,
   SessionModelEvents,
   SessionSummary,
+  SessionTurnEvent,
   SkillInfo,
   SwitchAccepted,
   SwitchAccountsRequest,
@@ -411,6 +413,49 @@ export async function subscribeRunEvents(
 
 export async function unsubscribeRunEvents(agentId: string, runId: string): Promise<void> {
   return invokeCommand<void>('unsubscribe_run_events', { agentId, runId });
+}
+
+/**
+ * Follow a session over its gateway's session connection, so a turn the gateway starts in
+ * it (a finished sub-agent, a background process) shows live. Without a session id only the
+ * agent's connection is opened. False when the session is not run over that connection.
+ */
+export async function watchSession(agentId: string, sessionId: string | null): Promise<boolean> {
+  if (!hasBackendRuntime()) return false;
+  return invokeCommand<boolean>('watch_session', { agentId, sessionId });
+}
+
+/** Answer a question the agent asked during a turn. An empty answer skips the question. */
+export async function answerRunQuestion(
+  agentId: string,
+  runId: string,
+  requestId: string,
+  executionGeneration: number | null,
+  answer: string,
+): Promise<unknown> {
+  return invokeCommand<unknown>('answer_run_question', {
+    agentId,
+    runId,
+    requestId,
+    executionGeneration,
+    answer,
+  });
+}
+
+/** How each agent's conversations are run right now. */
+export async function getSessionLinks(): Promise<SessionLinkStatus[]> {
+  if (!hasBackendRuntime()) return [];
+  return invokeCommand<SessionLinkStatus[]>('get_session_links');
+}
+
+/** Turns that were not started from this window. */
+export async function listenSessionTurns(
+  handler: (turn: SessionTurnEvent) => void,
+): Promise<UnlistenFn> {
+  if (!hasBackendRuntime()) return () => {};
+  return listenEvent<SessionTurnEvent>('iris://session-turn', (event) => {
+    handler(event.payload);
+  });
 }
 
 export async function listenRunEvents(

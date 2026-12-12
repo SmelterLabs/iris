@@ -7,6 +7,7 @@ import type {
   ProjectConfig,
   ProjectOrderMode,
   SessionGroup,
+  SessionLinkStatus,
   SessionStatus,
   SessionSummary,
 } from './types';
@@ -101,11 +102,36 @@ export function isAutomatedSession(session: SessionSummary): boolean {
 /**
  * Hermes `:8642` `/v1/runs` only admits turns to sessions owned by `api_server` or `bot_room`.
  * Sessions created on other surfaces (`local`, `cli`, `telegram`, `discord`, etc.) must be
- * forked into an `api_server` branch before sending new turns.
+ * forked into an `api_server` branch before sending new turns over the HTTP API. Whether a
+ * message can be sent as it is, by either way, is `canSendDirectly`.
  */
 export function isWritableApiSession(session: Pick<SessionSummary, 'source'>): boolean {
   const src = (session.source ?? '').trim().toLowerCase();
   return src === '' || src === 'api_server' || src === 'bot_room';
+}
+
+/**
+ * Agents whose conversations run over their gateway's session connection, from the answer
+ * of `get_session_links`. An agent whose gateway does not offer the connection is left out.
+ */
+export function sessionConnectionAgents(links: readonly SessionLinkStatus[]): ReadonlySet<string> {
+  return new Set(
+    links.filter((link) => link.mode === 'session' && link.state !== 'unavailable').map((link) => link.agentId),
+  );
+}
+
+/**
+ * Whether a message can be sent into the session as it is. A session the HTTP API owns
+ * always can. One the gateway's own clients created (`local`) can when its agent runs over
+ * the session connection. Anything else is forked first.
+ */
+export function canSendDirectly(
+  session: Pick<SessionSummary, 'source' | 'agentId'>,
+  connectionAgents: ReadonlySet<string>,
+): boolean {
+  if (isWritableApiSession(session)) return true;
+  const src = (session.source ?? '').trim().toLowerCase();
+  return src === 'local' && connectionAgents.has(session.agentId);
 }
 
 export function filterSessions(

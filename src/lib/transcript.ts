@@ -65,6 +65,11 @@ const SUMMARY_LIMIT = 200;
  * moment the run was started.
  */
 const LIVE_MATCH_CLOCK_SLACK_SEC = 600;
+/**
+ * The same allowance for a turn that was not sent from this window. Such a turn is only
+ * followed on a gateway on this computer, so both times come from one clock.
+ */
+const FOREIGN_MATCH_SLACK_SEC = 15;
 
 // ---------------------------------------------------------------------------------------
 // Activity detail setting
@@ -231,6 +236,13 @@ export interface Turn {
    * an activity block, so it cannot be folded away: the UI shows it as a card.
    */
   needsInput: RunApprovalRequest | null;
+  /** A live turn waits for the user's answer to a question of the agent. */
+  needsAnswer?: boolean;
+  /**
+   * The stored kind of the gateway notice that started the turn (a finished sub-agent, a
+   * background process); absent on a turn a message started.
+   */
+  noticeKind?: string;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -704,16 +716,10 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
       open.boundary = at;
       open.lastAt = at;
       const statusLabel = kind ? STATUS_DISPLAY_KINDS[kind] : undefined;
-      if (statusLabel) {
+      if (kind && statusLabel) {
         // A notice from the gateway, not something the user typed: a gray line.
-        const summary = clip(oneLine(text), SUMMARY_LIMIT);
-        openActivity(open).items.push({
-          kind: 'status',
-          id: `${key}/s`,
-          text: summary ? `${statusLabel}: ${summary}` : statusLabel,
-          detail: text.length > SUMMARY_LIMIT || text.includes('\n') ? text : null,
-          tone: 'info',
-        });
+        open.turn.noticeKind = kind;
+        openActivity(open).items.push(noticeItem(`${key}/s`, statusLabel, text));
         return;
       }
       open.turn.blocks.push({
@@ -860,6 +866,28 @@ function orderLikeStored(parts: RunPart[]): RunPart[] {
   return ordered;
 }
 
+/** The gray line of a gateway notice that starts a turn. */
+function noticeItem(id: string, label: string, text: string): ActivityItem {
+  const summary = clip(oneLine(text), SUMMARY_LIMIT);
+  return {
+    kind: 'status',
+    id,
+    text: summary ? `${label}: ${summary}` : label,
+    detail: text.length > SUMMARY_LIMIT || text.includes('\n') ? text : null,
+    tone: 'info',
+  };
+}
+
+/** Whether the run was started by a message sent from this window. */
+export function isOwnRun(run: Pick<ActiveRunState, 'origin'>): boolean {
+  return (run.origin ?? 'user') === 'user';
+}
+
+/** The notice kind of a run the gateway started, when it is one shown as a gray line. */
+function runNoticeKind(run: ActiveRunState): string | null {
+  return run.noticeKind && STATUS_DISPLAY_KINDS[run.noticeKind] ? run.noticeKind : null;
+}
+
 /** Id of the turn a run is shown as. */
 export function liveTurnId(runId: string): string {
   return `run:${runId}`;
@@ -916,12 +944,27 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
   turn.startedAtMs = run.startedAt;
   turn.outcome = runOutcome(run);
   turn.needsInput = run.pendingApproval;
+  turn.needsAnswer = Boolean(run.pendingQuestion) && !isRunTerminal(run.status);
 
   const startSec = run.startedAt / 1000;
   open.startAt = startSec;
   open.boundary = startSec;
   open.lastAt = startSec;
-  turn.blocks.push(liveUserBlock(`${turn.id}/user`, run));
+  const noticeKind = runNoticeKind(run);
+  if (isOwnRun(run)) {
+    turn.blocks.push(liveUserBlock(`${turn.id}/user`, run));
+  } else if (run.joined) {
+    // Followed from the middle: the stored transcript has what the turn did so far and is
+    // reloaded as the turn goes on, so only the state of the turn is shown here.
+    return turn;
+  } else if (noticeKind) {
+    turn.noticeKind = noticeKind;
+    openActivity(open).items.push(
+      noticeItem(`${turn.id}/notice`, STATUS_DISPLAY_KINDS[noticeKind], run.noticeText ?? ''),
+    );
+  }
+  // Any other turn started elsewhere has its message in the stored transcript only;
+  // `mergeTurns` puts that message in front once it is loaded.
 
   const tools = new Map(run.toolCalls.map((call) => [call.id, call]));
   // Text that may still grow: the newest part of a run that has not ended.
@@ -1043,6 +1086,13 @@ export interface LiveStatus {
 
 /** The single status line of a running turn. */
 export function describeLiveStatus(run: ActiveRunState): LiveStatus {
+  if (run.pendingQuestion && !run.pendingApproval) {
+    return {
+      label: 'Waiting for your answer',
+      detail: oneLine(run.pendingQuestion.question),
+      needsInput: true,
+    };
+  }
   if (run.pendingApproval) {
     const what = run.pendingApproval.command ?? run.pendingApproval.tool ?? run.pendingApproval.description;
     return {
@@ -1074,6 +1124,7 @@ export function describeLiveStatus(run: ActiveRunState): LiveStatus {
 export function describeTurnAnnouncement(turn: Turn | null): string {
   if (!turn) return '';
   if (turn.needsInput) return 'The agent is waiting for your approval.';
+  if (turn.needsAnswer) return 'The agent is waiting for your answer.';
   if (turn.outcome === 'running') return 'The agent is working.';
   let last: ActivityBlock | null = null;
   for (const block of turn.blocks) if (block.kind === 'activity') last = block;
@@ -1105,6 +1156,14 @@ function numericMessageId(turnId: string): number | null {
 export interface LiveMatchContext {
   /** Text of the run's message as it was sent. */
   inputText: string;
+  /**
+   * Set for a turn that was not sent from this window. There is no sent text to compare, so
+   * its stored copy is told by what opens it (the same kind of gateway notice, or a message)
+   * and by when it was written.
+   */
+  foreign?: { noticeKind: string | null };
+  /** The run is shown by its state only, so no stored turn is replaced by it. */
+  unmatched?: boolean;
   /** Local start time of the run in milliseconds. */
   startedAtMs: number;
   /**
@@ -1126,17 +1185,27 @@ export interface LiveMatchContext {
  */
 export function findLiveTurnInHistory(history: Turn[], context: LiveMatchContext): number {
   const index = history.length - 1;
-  if (index < 0) return -1;
+  if (index < 0 || context.unmatched) return -1;
   const turn = history[index];
-  const user = firstUserBlock(turn);
-  if (!user) return -1;
-  if (normalizeForMatch(user.matchText) !== normalizeForMatch(sentMatchKey(context.inputText))) return -1;
+  if (context.foreign) {
+    if ((turn.noticeKind ?? null) !== context.foreign.noticeKind) return -1;
+    if (!turn.noticeKind && !firstUserBlock(turn)) return -1;
+  } else {
+    const user = firstUserBlock(turn);
+    if (!user) return -1;
+    if (normalizeForMatch(user.matchText) !== normalizeForMatch(sentMatchKey(context.inputText))) return -1;
+  }
 
   const storedId = numericMessageId(turn.id);
   if (context.historyAnchorId !== null && storedId !== null) {
     return storedId > context.historyAnchorId ? index : -1;
   }
   const startedAt = context.turnStartedAt?.[turn.id] ?? null;
+  if (context.foreign) {
+    // Nothing but the time tells this turn from an earlier one of the same kind.
+    if (startedAt === null) return -1;
+    return startedAt >= context.startedAtMs / 1000 - FOREIGN_MATCH_SLACK_SEC ? index : -1;
+  }
   if (startedAt !== null && startedAt < context.startedAtMs / 1000 - LIVE_MATCH_CLOCK_SLACK_SEC) {
     return -1;
   }
@@ -1170,7 +1239,11 @@ export function mergeTurns(history: Turn[], live: Turn | null, context: LiveMatc
   if (!live) return history;
   if (!context) return [...history, live];
   const duplicate = findLiveTurnInHistory(history, context);
-  return duplicate === -1 ? [...history, live] : [...history.slice(0, duplicate), live];
+  if (duplicate === -1) return [...history, live];
+  // A turn another client started streams without its message: keep the stored one in front.
+  const message = context.foreign && !live.noticeKind ? firstUserBlock(history[duplicate]) : null;
+  const shown = message && live.blocks[0]?.kind !== 'user' ? { ...live, blocks: [message, ...live.blocks] } : live;
+  return [...history.slice(0, duplicate), shown];
 }
 
 /** Match context of a run, for `mergeTurns`. */
@@ -1179,8 +1252,11 @@ export function liveMatchContext(
   historyAnchorId: number | null,
   messages: PersistedMessage[],
 ): LiveMatchContext {
+  const own = isOwnRun(run);
   return {
-    inputText: run.sentText ?? run.userText,
+    inputText: own ? (run.sentText ?? run.userText) : '',
+    foreign: own ? undefined : { noticeKind: runNoticeKind(run) },
+    unmatched: !own && run.joined === true,
     startedAtMs: run.startedAt,
     historyAnchorId,
     turnStartedAt: historyTurnTimes(messages),
