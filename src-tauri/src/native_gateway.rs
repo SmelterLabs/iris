@@ -593,6 +593,30 @@ pub async fn get_session_native(
 // Session history (`native-http /api/sessions/{id}/messages` + WS `session.transcript`)
 // ---------------------------------------------------------------------------------------
 
+fn build_session_messages_path(
+    session_id: &str,
+    profile: Option<&str>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> String {
+    let mut parts: Vec<String> = vec!["order=latest".to_string()];
+    let pq = profile_query(profile);
+    if !pq.is_empty() {
+        parts.push(pq);
+    }
+    if let Some(lim) = limit {
+        parts.push(format!("limit={lim}"));
+    }
+    if let Some(off) = offset.filter(|&o| o > 0) {
+        parts.push(format!("offset={off}"));
+    }
+    format!(
+        "/api/sessions/{}/messages?{}",
+        urlencoding_simple(session_id),
+        parts.join("&")
+    )
+}
+
 pub async fn get_session_messages_native(
     state: &AppState,
     cfg: &IrisConfig,
@@ -604,26 +628,7 @@ pub async fn get_session_messages_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let mut parts: Vec<String> = Vec::new();
-    let pq = profile_query(profile.as_deref());
-    if !pq.is_empty() {
-        parts.push(pq);
-    }
-    if let Some(lim) = limit {
-        parts.push(format!("limit={lim}"));
-    }
-    if let Some(off) = offset {
-        parts.push(format!("offset={off}"));
-    }
-    let path = if parts.is_empty() {
-        format!("/api/sessions/{}/messages", urlencoding_simple(session_id))
-    } else {
-        format!(
-            "/api/sessions/{}/messages?{}",
-            urlencoding_simple(session_id),
-            parts.join("&")
-        )
-    };
+    let path = build_session_messages_path(session_id, profile.as_deref(), limit, offset);
     match host_link
         .native_http(
             state.gateway.http_client(),
@@ -647,6 +652,7 @@ pub async fn get_session_messages_native(
     // Fallback to WS `session.transcript` (e.g. compaction lineage or subagent transcript).
     let params = json!({
         "session_id": session_id,
+        "order": "latest",
         "limit": limit.unwrap_or(200),
     });
     match host_link
@@ -670,6 +676,7 @@ pub async fn get_session_messages_native(
                         "id": row.get("row_id"),
                         "role": role,
                         "content": row.get("text").or_else(|| row.get("content")).cloned().unwrap_or(Value::String(String::new())),
+                        "display_content": row.get("display_content"),
                         "tool_name": row.get("name"),
                         "tool_call_id": row.get("tool_call_id"),
                         "timestamp": row.get("timestamp"),
@@ -2155,6 +2162,22 @@ mod tests {
                 .contains("HTTP API (older mode)"),
             "expected actionable native-unavailable health error, got: {:?}",
             health.error
+        );
+    }
+
+    #[test]
+    fn session_messages_path_always_requests_latest_order() {
+        assert_eq!(
+            build_session_messages_path("local-1", None, Some(200), None),
+            "/api/sessions/local-1/messages?order=latest&limit=200"
+        );
+        assert_eq!(
+            build_session_messages_path("local-1", Some("worker"), Some(200), Some(0)),
+            "/api/sessions/local-1/messages?order=latest&profile=worker&limit=200"
+        );
+        assert_eq!(
+            build_session_messages_path("local-1", Some("worker"), Some(50), Some(200)),
+            "/api/sessions/local-1/messages?order=latest&profile=worker&limit=50&offset=200"
         );
     }
 }
