@@ -277,7 +277,35 @@ User configuration is stored outside the repository at the OS app-config directo
 
 `ui.newSessionDefaults` holds what a new session starts with (see §6). The object and each of its three fields are optional, so older config files load unchanged and a config that never used the feature does not gain the key.
 
-**Unknown `ui` keys are preserved.** `UiPreferences` collects any `ui` key it does not define into `extra` (`#[serde(flatten)]`) and writes it back on save, and `save_ui_preferences` carries those keys over when the webview replaces the section (`UiPreferences::carrying_over`). An Iris build that predates a setting therefore does not delete it from the file. This covers the `ui` section only; unknown keys elsewhere in the file (top level, hosts, agents, projects) are still dropped on save.
+**Unknown `ui` keys are preserved.** `UiPreferences` and each Smart Folder rule collect unknown fields in `extra` (`#[serde(flatten)]`). `UiPreferences::carrying_over` keeps them when the webview replaces the section, matching rules by id. Separately, `save_config` merges missing keys from the file on disk for the top level, `ui`, `accountSwitcher` and existing hosts, agents, projects and sandboxes.
+
+### Smart Folder preferences and membership
+
+The data contract is available without an editor or sidebar filtering. `App.svelte` reads `ui.smartFolders` into `smartFolders` at bootstrap and on configuration changes. `currentUi()` includes the array in the complete preferences sent through `saveUiPreferences`. There are no built-in rules. An older file starts with no folders. Omitting the key in a save keeps the stored array. **Send `[]` to delete the final rule** so the disk merge cannot restore it.
+
+`UiPreferences.smartFolders?: SmartFolderRule[]` in `src/lib/types.ts` mirrors the Rust config. Each entry has this shape.
+
+```ts
+{ id: string, name: string, titlePrefix: string, alsoShowInRegular: boolean, open: boolean }
+```
+
+Generate a unique id once on creation. Both flags start false. Edit by id, preserving other fields, and change `open` only on an explicit toggle. Use `normalizeSmartFolder(rule)` from `src/lib/smartFolders.ts` before saving. It trims the id, name and prefix and returns `null` if any is blank. Rust rejects invalid saves, including duplicate ids, and skips blank or repeated entries on file load. Names and prefixes can repeat.
+
+For sidebar integration, derive the view whenever the filtered rows, titles, pins, order or rules change.
+
+```ts
+const eligible = filterSessions(sessions, {
+  hostId: hostFilter, agentId: agentFilter, showArchived, hideAutomated,
+});
+const { search, pinned, regular, byFolderId } = deriveSmartFolders(
+  eligible, smartFolders, { orderBy, direction: orderDirection },
+);
+const searchResults = filterSessions(search, { search: query, showArchived, hideAutomated });
+```
+
+- All lists contain the original `SessionSummary` objects in `compareSessions` order. `search` includes every eligible `sessionKeyOf` (agent id and session id) once, including pins. Search replaces all sections. Keep the full session store for selection, opening and actions.
+- `pinned` holds the pins exclusively outside search. Feed `regular` into `organizeSessions` for **every** grouping, including flat mode, before computing preview rows, counts, unread state and recency. Apply the same separation to the wider filtered input used by `allProjectKeys` when seeding project order.
+- `byFolderId: Map<string, SessionSummary[]>` includes empty folders in rule order. Matching uses the trimmed title and literal prefix, lowercased. Each unpinned match appears in every matching folder. Any match with `alsoShowInRegular: false` excludes it from `regular`. Count rows and `status === 'needs_approval'` directly from each folder's array even when closed. Membership is never saved on a session or sent to a gateway.
 
 ### Session Sidebar Structure
 

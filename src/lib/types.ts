@@ -53,6 +53,15 @@ export interface FavoriteModel {
   model: string;
 }
 
+/** A sidebar view. Keep the same id across renames, rule edits and open/close changes. */
+export interface SmartFolderRule {
+  id: string;
+  name: string;
+  titlePrefix: string;
+  alsoShowInRegular: boolean;
+  open: boolean;
+}
+
 export interface UiPreferences {
   groupBy: GroupByDial;
   orderBy: OrderByDial;
@@ -62,6 +71,8 @@ export interface UiPreferences {
   projectOrder: string[];
   /** `manual` or `recent`; missing in config files written before the setting existed (`parseProjectOrderMode`). */
   projectOrderMode?: string | null;
+  /** Omit to keep the saved rules. Send [] to remove the last folder. */
+  smartFolders?: SmartFolderRule[];
   favoriteModels?: FavoriteModel[];
   /** Chat column width; missing in config files written before the setting existed. */
   chatWidth?: ChatWidthMode;
