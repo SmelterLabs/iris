@@ -1,6 +1,7 @@
 use crate::config::IrisConfig;
 use crate::deploy::DeployManager;
 use crate::gateway::GatewayClient;
+use crate::session_link::SessionLinks;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -215,12 +216,15 @@ pub async fn check_for_updates(
     deploy: &Arc<DeployManager>,
     cfg: &IrisConfig,
     gateway: &Arc<GatewayClient>,
+    links: &Arc<SessionLinks>,
     local_active_streams: u32,
 ) -> Result<UpdateCheckResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     let current_sha = deploy.running_build_sha().to_string();
     let repo_dir = deploy.effective_repo_dir();
-    let deploy_status = deploy.get_status(cfg, gateway, local_active_streams).await;
+    let deploy_status = deploy
+        .get_status(cfg, gateway, links, local_active_streams)
+        .await;
     let base_gateway_needed =
         deploy_status.local_gateway_host_id.is_some() && (deploy_status.plugin_stale || deploy_status.gateway_needs_restart);
     let checked_at_secs = now_epoch_secs();
@@ -551,9 +555,10 @@ pub async fn apply_update(
     deploy: &Arc<DeployManager>,
     cfg: &IrisConfig,
     gateway: &Arc<GatewayClient>,
+    links: &Arc<SessionLinks>,
     local_active_streams: u32,
 ) -> Result<UpdateApplyResult, String> {
-    let check = check_for_updates(channel, deploy, cfg, gateway, local_active_streams).await?;
+    let check = check_for_updates(channel, deploy, cfg, gateway, links, local_active_streams).await?;
     if !check.update_available {
         return Ok(UpdateApplyResult {
             action: "up_to_date".to_string(),
@@ -580,7 +585,9 @@ pub async fn apply_update(
         let repo_dir = deploy
             .effective_repo_dir()
             .ok_or_else(|| "Local source checkout is not available.".to_string())?;
-        let deploy_status = deploy.get_status(cfg, gateway, local_active_streams).await;
+        let deploy_status = deploy
+            .get_status(cfg, gateway, links, local_active_streams)
+            .await;
 
         // If only the local gateway plugin changed (and the app binary itself is already current),
         // sync the plugin and restart the local gateway directly.
@@ -591,7 +598,7 @@ pub async fn apply_update(
             && deploy_status.local_gateway_host_id.is_some()
         {
             let res = deploy
-                .restart_local_gateway(cfg, gateway)
+                .restart_local_gateway(cfg, gateway, links)
                 .await?;
             return Ok(UpdateApplyResult {
                 action: "gateway_restarted".to_string(),
@@ -617,7 +624,7 @@ pub async fn apply_update(
         if (check.plugin_changed || deploy_status.plugin_stale)
             && deploy_status.local_gateway_host_id.is_some()
         {
-            let _ = deploy.restart_local_gateway(cfg, gateway).await;
+            let _ = deploy.restart_local_gateway(cfg, gateway, links).await;
         }
 
         let stage = match (channel, check.latest_version.as_deref()) {
@@ -652,9 +659,10 @@ pub async fn apply_web_update(
     deploy: &Arc<DeployManager>,
     cfg: &IrisConfig,
     gateway: &Arc<GatewayClient>,
+    links: &Arc<SessionLinks>,
     local_active_streams: u32,
 ) -> Result<UpdateApplyResult, String> {
-    let check = check_for_updates(channel, deploy, cfg, gateway, local_active_streams).await?;
+    let check = check_for_updates(channel, deploy, cfg, gateway, links, local_active_streams).await?;
     if !check.update_available {
         return Ok(UpdateApplyResult {
             action: "up_to_date".to_string(),
@@ -677,12 +685,12 @@ pub async fn apply_web_update(
         .map_err(|e| format!("Git update task failed: {e}"))??;
 
         let plugin_changed = deploy
-            .get_status(cfg, gateway, local_active_streams)
+            .get_status(cfg, gateway, links, local_active_streams)
             .await
             .plugin_stale;
         let mut gateway_note = String::new();
         if check.gateway_restart_needed || plugin_changed {
-            match deploy.restart_local_gateway(cfg, gateway).await {
+            match deploy.restart_local_gateway(cfg, gateway, links).await {
                 Ok(gw) => {
                     gateway_note = format!(" {}", gw.message);
                 }

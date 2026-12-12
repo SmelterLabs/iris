@@ -64,12 +64,12 @@ pub async fn fetch_running_session_keys(gateway: &GatewayClient, cfg: &IrisConfi
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn list_running_sessions(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let cfg = state.snapshot_config()?;
-    // Only query `:8642` for agents that are not using a local native host connection.
+    // Only query `:8642` for agents whose host is explicitly in legacy HTTP API mode.
     let api_only_cfg = IrisConfig {
         agents: cfg
             .agents
             .iter()
-            .filter(|a| !state.links.use_native_for_host(&cfg, &a.host_id))
+            .filter(|a| cfg.agent_uses_legacy_http_api(&a.id))
             .cloned()
             .collect(),
         ..cfg.clone()

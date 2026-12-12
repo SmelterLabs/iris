@@ -958,6 +958,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
                     &state.deploy,
                     &cfg,
                     &state.gateway,
+                    &state.links,
                     active,
                 )
                 .await,

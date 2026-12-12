@@ -165,7 +165,7 @@ describe('host form', () => {
       contractWarning: string | null = null,
     ) => ({
       agentId,
-      mode: state === 'off' || state === 'unavailable' ? ('api' as const) : ('session' as const),
+      mode: state === 'off' ? ('api' as const) : ('session' as const),
       state,
       detail,
       refused: state === 'refused',
@@ -174,7 +174,7 @@ describe('host form', () => {
     expect(describeHostSessionLink(hostRemote, agents, [link('agent-alpha', 'connected')])).toBeNull();
     expect(describeHostSessionLink(hostLocal, [], [])).toBeNull();
     expect(describeHostSessionLink(hostLocal, agents, [link('agent-alpha', 'idle'), link('agent-beta', 'idle')])).toEqual({
-      text: 'Session connection: ready (1 shared connection for 2 agents)',
+      text: 'Native connection: ready (1 shared connection for 2 agents)',
       detail: null,
       tone: 'dim',
       contractWarning: null,
@@ -182,7 +182,7 @@ describe('host form', () => {
     expect(
       describeHostSessionLink(hostLocal, agents, [link('agent-alpha', 'connecting'), link('agent-beta', 'connecting')]),
     ).toEqual({
-      text: 'Session connection: connecting… (1 shared connection for 2 agents)',
+      text: 'Native connection: connecting… (1 shared connection for 2 agents)',
       detail: null,
       tone: 'dim',
       contractWarning: null,
@@ -193,7 +193,7 @@ describe('host form', () => {
         link('agent-beta', 'connected'),
       ]),
     ).toEqual({
-      text: 'Session connection: connected (1 shared connection for 2 agents)',
+      text: 'Native connection: connected (1 shared connection for 2 agents)',
       detail: null,
       tone: 'ok',
       contractWarning: 'Hermes gateway contract version mismatch: Iris expects v1, installed Hermes reports v2.',
@@ -204,7 +204,7 @@ describe('host form', () => {
         link('agent-beta', 'refused', 'Gateway draining (update_paused)'),
       ]),
     ).toEqual({
-      text: 'Session connection: refused by gateway',
+      text: 'Native connection: refused by gateway',
       detail: 'Gateway draining (update_paused)',
       tone: 'err',
       contractWarning: null,
@@ -215,14 +215,14 @@ describe('host form', () => {
         link('agent-beta', 'idle'),
       ]),
     ).toEqual({
-      text: 'Conversations: HTTP API (session connection not available)',
-      detail: 'the gateway is not ready',
+      text: 'Native connection: unavailable',
+      detail: 'the gateway is not ready Switch this host to HTTP API — older mode (:8642) in Edit if the gateway does not support native ticket connections.',
       tone: 'warn',
       contractWarning: null,
     });
     expect(
       describeHostSessionLink({ ...hostLocal, sessionConnection: 'api' }, agents, [link('agent-alpha', 'off')]),
-    ).toEqual({ text: 'Conversations: HTTP API', detail: null, tone: 'dim', contractWarning: null });
+    ).toEqual({ text: 'Connection: HTTP API (older mode)', detail: null, tone: 'dim', contractWarning: null });
   });
 
   it('sends empty optional fields as null', () => {

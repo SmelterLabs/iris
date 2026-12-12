@@ -161,6 +161,15 @@ fn is_method_not_found(err: &LinkError) -> bool {
     }
 }
 
+fn map_native_err(err: LinkError) -> String {
+    match err {
+        LinkError::Unavailable(reason) => {
+            crate::session_link::format_native_unavailable_error(&reason)
+        }
+        other => other.to_string(),
+    }
+}
+
 fn unique_request_id(prefix: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -181,9 +190,6 @@ pub async fn host_health_native(
     let host = cfg.hosts.iter().find(|h| h.id == host_id)?;
     let host_link = state.links.host_link(cfg, host_id)?;
     let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return None;
-    }
     let has_secret = state
         .gateway
         .secret_store()
@@ -211,10 +217,38 @@ pub async fn host_health_native(
             issues: Vec::new(),
         });
     }
+    Some(probe_native_host_health_inner(&host_link, &state.gateway, host).await)
+}
+
+/// Live health probe for deploy/updater checks without touching `session-cache.json`.
+/// Uses native-http `/api/status` for `Native` hosts and `:8642` ONLY for `LegacyHttpApi` hosts.
+pub async fn probe_host_health_live(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    cfg: &IrisConfig,
+    host_id: &str,
+) -> HostHealthStatus {
+    if let Some(host) = cfg.hosts.iter().find(|h| h.id == host_id) {
+        if let Some(host_link) = links.host_link(cfg, host_id) {
+            return probe_native_host_health_inner(&host_link, gateway, host).await;
+        }
+    }
+    gateway.host_health(cfg, host_id).await
+}
+
+async fn probe_native_host_health_inner(
+    host_link: &std::sync::Arc<HostLink>,
+    gateway: &crate::gateway::GatewayClient,
+    host: &crate::config::HostConfig,
+) -> HostHealthStatus {
+    let has_secret = gateway
+        .secret_store()
+        .has_secret(&host.secret_ref)
+        .unwrap_or(false);
     let started = Instant::now();
     match host_link
         .native_http(
-            state.gateway.http_client(),
+            gateway.http_client(),
             Method::GET,
             "/api/status",
             None,
@@ -252,7 +286,7 @@ pub async fn host_health_native(
                         .and_then(Value::as_u64)
                         .unwrap_or(0);
                     let issues = platform_issues(val.get("gateway_platforms"));
-                    Some(HostHealthStatus {
+                    HostHealthStatus {
                         host_id: host.id.clone(),
                         name: host.name.clone(),
                         base_url: host.base_url.clone(),
@@ -272,9 +306,9 @@ pub async fn host_health_native(
                         has_secret,
                         error: None,
                         issues,
-                    })
+                    }
                 }
-                Err(err) => Some(HostHealthStatus {
+                Err(err) => HostHealthStatus {
                     host_id: host.id.clone(),
                     name: host.name.clone(),
                     base_url: host.base_url.clone(),
@@ -287,11 +321,10 @@ pub async fn host_health_native(
                     has_secret,
                     error: Some(err.to_string()),
                     issues: Vec::new(),
-                }),
+                },
             }
         }
-        Err(LinkError::Unavailable(_)) => None,
-        Err(err) => Some(HostHealthStatus {
+        Err(err) => HostHealthStatus {
             host_id: host.id.clone(),
             name: host.name.clone(),
             base_url: host.base_url.clone(),
@@ -302,9 +335,9 @@ pub async fn host_health_native(
             active_runs: 0,
             latency_ms: started.elapsed().as_millis() as u64,
             has_secret,
-            error: Some(err.to_string()),
+            error: Some(map_native_err(err)),
             issues: Vec::new(),
-        }),
+        },
     }
 }
 
@@ -360,10 +393,6 @@ pub async fn list_sessions_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let path = build_sessions_query(profile.as_deref(), query);
     let raw = match host_link
         .native_http_get_cached(
@@ -375,8 +404,7 @@ pub async fn list_sessions_native(
         .await
     {
         Ok(val) => val,
-        Err(LinkError::Unavailable(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(map_native_err(err)),
     };
     let rows = raw
         .get("sessions")
@@ -528,10 +556,6 @@ pub async fn get_session_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let pq = profile_query(profile.as_deref());
     let path = if pq.is_empty() {
         format!("/api/sessions/{}", urlencoding_simple(session_id))
@@ -551,8 +575,7 @@ pub async fn get_session_native(
         .await
     {
         Ok(r) => r,
-        Err(LinkError::Unavailable(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(map_native_err(err)),
     };
     let raw = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
     let row = raw.get("session").cloned().unwrap_or(raw);
@@ -581,10 +604,6 @@ pub async fn get_session_messages_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let mut parts: Vec<String> = Vec::new();
     let pq = profile_query(profile.as_deref());
     if !pq.is_empty() {
@@ -621,7 +640,7 @@ pub async fn get_session_messages_native(
             let parsed = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
             return Ok(Some(parsed));
         }
-        Err(LinkError::Unavailable(_)) => return Ok(None),
+        Err(err @ LinkError::Unavailable(_)) => return Err(map_native_err(err)),
         _ => {}
     }
 
@@ -665,8 +684,7 @@ pub async fn get_session_messages_native(
                 "next_cursor": val.get("next_cursor"),
             })))
         }
-        Err(LinkError::Unavailable(_)) => Ok(None),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -775,10 +793,6 @@ pub async fn patch_session_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let mut payload = Map::new();
     if let Some(title) = &patch.title {
         payload.insert("title".into(), json!(title));
@@ -803,8 +817,7 @@ pub async fn patch_session_native(
         .await
         {
             Ok(_) => {}
-            Err(LinkError::Unavailable(_)) => return Ok(None),
-            Err(err) => return Err(err.to_string()),
+            Err(err) => return Err(map_native_err(err)),
         }
     }
     get_session_native(state, cfg, agent_id, session_id).await
@@ -819,10 +832,6 @@ pub async fn delete_session_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     match mutate_with_fence_retry(
         &host_link,
         state.gateway.http_client(),
@@ -843,8 +852,7 @@ pub async fn delete_session_native(
                 .remove_session(host_link.host_id(), agent_id, session_id);
             Ok(Some(()))
         }
-        Err(LinkError::Unavailable(_)) => Ok(None),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -859,10 +867,6 @@ pub async fn fork_session_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let mut payload = Map::new();
     if let Some(mid) = through_message_id {
         payload.insert("through_message_id".into(), json!(mid));
@@ -880,8 +884,7 @@ pub async fn fork_session_native(
     .await
     {
         Ok(res) => res,
-        Err(LinkError::Unavailable(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(map_native_err(err)),
     };
     let child_id = result
         .get("branched_session_id")
@@ -941,10 +944,6 @@ pub async fn get_model_options_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let timeout = if refresh {
         MODEL_REFRESH_TIMEOUT
     } else {
@@ -962,8 +961,7 @@ pub async fn get_model_options_native(
         Ok(val) => crate::gateway::GatewayClient::parse_model_options_value(val)
             .map(Some)
             .map_err(|e| e.to_string()),
-        Err(LinkError::Unavailable(_)) => Ok(None),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -975,10 +973,6 @@ pub async fn list_skills_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let pq = profile_query(profile.as_deref());
     let path = if pq.is_empty() {
         "/api/skills".to_string()
@@ -1026,7 +1020,7 @@ pub async fn list_skills_native(
                 return Ok(Some(skills));
             }
         }
-        Err(LinkError::Unavailable(_)) => return Ok(None),
+        Err(err @ LinkError::Unavailable(_)) => return Err(map_native_err(err)),
         _ => {}
     }
 
@@ -1057,8 +1051,7 @@ pub async fn list_skills_native(
             }
             Ok(Some(skills))
         }
-        Err(LinkError::Unavailable(_)) => Ok(None),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -1105,10 +1098,6 @@ pub async fn get_session_metrics_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let stats_fut = host_link.rpc_call(
         profile.as_deref(),
         "session.stats",
@@ -1124,8 +1113,7 @@ pub async fn get_session_metrics_native(
     let (stats_res, ctx_res) = tokio::join!(stats_fut, ctx_fut);
     let stats = match stats_res {
         Ok(v) => v,
-        Err(LinkError::Unavailable(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(map_native_err(err)),
     };
     let ctx = ctx_res.ok().unwrap_or(Value::Null);
     let now = SystemTime::now()
@@ -1211,10 +1199,6 @@ pub async fn list_jobs_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let path = format!("/api/cron/jobs?{}", profile_query_required(profile.as_deref()));
     let resp = match host_link
         .native_http(
@@ -1229,8 +1213,7 @@ pub async fn list_jobs_native(
         .await
     {
         Ok(r) => r,
-        Err(LinkError::Unavailable(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(map_native_err(err)),
     };
     let raw = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
     state
@@ -1288,10 +1271,6 @@ pub async fn job_action_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let (native_method, native_suffix) = if method == Method::PATCH {
         (Method::PUT, suffix.to_string())
     } else if let Some(prefix) = suffix.strip_suffix("/run") {
@@ -1316,8 +1295,7 @@ pub async fn job_action_native(
         .await
     {
         Ok(r) => r,
-        Err(LinkError::Unavailable(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(map_native_err(err)),
     };
     parse_native_http_json(&resp, &path)
         .map(Some)
@@ -1336,10 +1314,6 @@ pub async fn get_provider_auth_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let pq = profile_query(profile.as_deref());
     let path = if pq.is_empty() {
         "/api/providers/oauth".to_string()
@@ -1359,8 +1333,7 @@ pub async fn get_provider_auth_native(
         .await
     {
         Ok(r) => r,
-        Err(LinkError::Unavailable(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(map_native_err(err)),
     };
     let raw = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
     Ok(Some(crate::provider_auth::parse_snapshot_from_oauth(&raw)))
@@ -1375,10 +1348,6 @@ pub async fn start_provider_login_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let pq = profile_query(profile.as_deref());
     let path = if pq.is_empty() {
         format!("/api/providers/oauth/{}/start", urlencoding_simple(provider_id))
@@ -1401,8 +1370,7 @@ pub async fn start_provider_login_native(
         .await
     {
         Ok(r) => r,
-        Err(LinkError::Unavailable(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(map_native_err(err)),
     };
     let raw = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
     crate::provider_auth::parse_login_start(&raw).map(Some)
@@ -1418,10 +1386,6 @@ pub async fn poll_provider_login_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let pq = profile_query(profile.as_deref());
     let path = if pq.is_empty() {
         format!(
@@ -1449,8 +1413,7 @@ pub async fn poll_provider_login_native(
         .await
     {
         Ok(r) => r,
-        Err(LinkError::Unavailable(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(map_native_err(err)),
     };
     if resp.status == 404 {
         return Ok(Some(DeviceLoginStatus {
@@ -1474,10 +1437,6 @@ pub async fn cancel_provider_login_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let pq = profile_query(profile.as_deref());
     let path = if pq.is_empty() {
         format!(
@@ -1503,8 +1462,7 @@ pub async fn cancel_provider_login_native(
         .await
     {
         Ok(_) => Ok(Some(())),
-        Err(LinkError::Unavailable(_)) => Ok(None),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -1518,10 +1476,6 @@ pub async fn set_provider_api_key_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     match host_link
         .rpc_call(
             profile.as_deref(),
@@ -1539,8 +1493,7 @@ pub async fn set_provider_api_key_native(
                 .to_string();
             Ok(Some(msg))
         }
-        Err(LinkError::Unavailable(_)) => Ok(None),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -1559,40 +1512,38 @@ pub async fn list_pending_approvals_hybrid(
         async move {
             if let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, &agent_id) {
                 let (link_state, _, _, _) = host_link.host_status();
-                if link_state != "unavailable" {
-                    if !host_link.is_connected()
-                        && matches!(link_state.as_str(), "idle" | "connecting")
-                        && state.session_cache.get_host(&host_id).is_some()
-                    {
-                        return Vec::new();
-                    }
-                    // Try `plugin.iris_gateway_bridge.approvals` first (covers cron/messaging too).
-                    match host_link
-                        .rpc_call(
+                if !host_link.is_connected()
+                    && matches!(link_state.as_str(), "idle" | "connecting")
+                    && state.session_cache.get_host(&host_id).is_some()
+                {
+                    return Vec::new();
+                }
+                // Try `plugin.iris_gateway_bridge.approvals` first (covers cron/messaging too).
+                return match host_link
+                    .rpc_call(
+                        profile.as_deref(),
+                        "plugin.iris_gateway_bridge.approvals",
+                        json!({}),
+                        Duration::from_secs(4),
+                    )
+                    .await
+                {
+                    Ok(val) => parse_pending_approvals(&agent_id, &host_id, &val),
+                    Err(err) if is_method_not_found(&err) => {
+                        // Native WS fallback: inspect live sessions via `session.list(scope="live")`
+                        // -> `approval.pending` for each running session.
+                        collect_ws_pending_approvals(
+                            &host_link,
                             profile.as_deref(),
-                            "plugin.iris_gateway_bridge.approvals",
-                            json!({}),
-                            Duration::from_secs(4),
+                            &agent_id,
+                            &host_id,
                         )
                         .await
-                    {
-                        Ok(val) => return parse_pending_approvals(&agent_id, &host_id, &val),
-                        Err(err) if is_method_not_found(&err) => {
-                            // Native WS fallback: inspect live sessions via `session.list(scope="live")`
-                            // -> `approval.pending` for each running session.
-                            return collect_ws_pending_approvals(
-                                &host_link,
-                                profile.as_deref(),
-                                &agent_id,
-                                &host_id,
-                            )
-                            .await;
-                        }
-                        Err(_) => return Vec::new(),
                     }
-                }
+                    Err(_) => Vec::new(),
+                };
             }
-            // Remote or explicit HTTP-API host: use existing `:8642` bridge route.
+            // Explicit LegacyHttpApi host (remote or switched to older mode): use `:8642` bridge route.
             state
                 .gateway
                 .list_agent_pending_approvals(cfg, &agent_id)
@@ -1749,10 +1700,6 @@ pub async fn respond_pending_approval_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let params = json!({
         "session_id": body.session_id,
         "request_id": body.request_id,
@@ -1769,7 +1716,6 @@ pub async fn respond_pending_approval_native(
         .await
     {
         Ok(val) => Ok(Some(val)),
-        Err(LinkError::Unavailable(_)) => Ok(None),
         Err(err) if is_method_not_found(&err) => {
             // Fall back to direct WS `approval.respond`.
             let ws_params = json!({
@@ -1787,9 +1733,9 @@ pub async fn respond_pending_approval_native(
                 )
                 .await
                 .map(Some)
-                .map_err(|e| e.to_string())
+                .map_err(map_native_err)
         }
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -1805,10 +1751,6 @@ pub async fn get_title_capabilities_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     match host_link
         .rpc_call(
             profile.as_deref(),
@@ -1819,14 +1761,13 @@ pub async fn get_title_capabilities_native(
         .await
     {
         Ok(raw) => Ok(Some(crate::session_titles::parse_capabilities(&raw))),
-        Err(LinkError::Unavailable(_)) => Ok(None),
         Err(err) if is_method_not_found(&err) => Ok(Some(TitleCapabilities {
             bridge_available: true,
             available: true,
             native_enabled: Some(true),
             native_model: Some(true),
         })),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -1837,10 +1778,6 @@ pub async fn generate_session_title_native(
     request: &TitleRequest,
 ) -> Option<TitleResult> {
     let (host_link, profile) = state.links.host_link_for_agent(cfg, agent_id)?;
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return None;
-    }
     if !crate::session_titles::has_user_content(request) {
         return Some(TitleResult::without_title(
             "no_title",
@@ -1858,7 +1795,6 @@ pub async fn generate_session_title_native(
         .await
     {
         Ok(raw) => Some(crate::session_titles::parse_result(&raw)),
-        Err(LinkError::Unavailable(_)) => None,
         Err(err) if is_method_not_found(&err) => {
             // Native Hermes WS `llm.oneshot` fallback when bridge plugin isn't installed.
             let excerpt: String = request
@@ -1921,10 +1857,6 @@ pub async fn get_fallback_chain_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     match host_link
         .rpc_call(
             profile.as_deref(),
@@ -1935,9 +1867,8 @@ pub async fn get_fallback_chain_native(
         .await
     {
         Ok(raw) => Ok(Some(crate::agent_models::parse_chain(&raw))),
-        Err(LinkError::Unavailable(_)) => Ok(None),
         Err(err) if is_method_not_found(&err) => Ok(Some(GatewayFallbackChain::bridge_absent())),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -1950,10 +1881,6 @@ pub async fn set_fallback_chain_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     match host_link
         .rpc_call(
             profile.as_deref(),
@@ -1964,12 +1891,11 @@ pub async fn set_fallback_chain_native(
         .await
     {
         Ok(raw) => Ok(Some(crate::agent_models::parse_chain(&raw))),
-        Err(LinkError::Unavailable(_)) => Ok(None),
         Err(err) if is_method_not_found(&err) => Err(
             "Fallback chain editing requires syncing the Iris bridge plugin to this gateway."
                 .to_string(),
         ),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -1982,10 +1908,6 @@ pub async fn get_model_events_native(
     let Some((host_link, _)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let events = host_link.model_events_for(session_id);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2011,10 +1933,6 @@ pub async fn get_account_pool_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, &resolved_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     match host_link
         .rpc_call(
             profile.as_deref(),
@@ -2041,7 +1959,6 @@ pub async fn get_account_pool_native(
                 providers,
             }))
         }
-        Err(LinkError::Unavailable(_)) => Ok(None),
         Err(err) if is_method_not_found(&err) => {
             // Read-only fallback via `native-http GET /api/credentials/pool`.
             let pq = profile_query(profile.as_deref());
@@ -2108,7 +2025,7 @@ pub async fn get_account_pool_native(
                 ))),
             }
         }
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -2123,10 +2040,6 @@ pub async fn mutate_account_pool_native(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, &resolved_id) else {
         return Ok(None);
     };
-    let (link_state, _, _, _) = host_link.host_status();
-    if link_state == "unavailable" {
-        return Ok(None);
-    }
     let method = format!("plugin.iris_gateway_bridge.{rpc_name}");
     match host_link
         .rpc_call(profile.as_deref(), &method, params, RPC_TIMEOUT)
@@ -2135,12 +2048,11 @@ pub async fn mutate_account_pool_native(
         Ok(raw) => crate::account_pool::parse_provider(&raw)
             .map(Some)
             .ok_or_else(|| "Unexpected response from gateway account pool.".to_string()),
-        Err(LinkError::Unavailable(_)) => Ok(None),
         Err(err) if is_method_not_found(&err) => Err(
             "Account pool editing requires syncing the Iris bridge plugin to this gateway."
                 .to_string(),
         ),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(map_native_err(err)),
     }
 }
 
@@ -2195,5 +2107,54 @@ mod tests {
         reloaded.set_host("host-local", &[]);
         let after_clear = SessionCacheStore::beside_config(&config_path);
         assert!(after_clear.get_host("host-local").is_none());
+    }
+
+    #[test]
+    fn map_native_err_formats_unavailable_with_explicit_older_mode_guidance() {
+        let msg = map_native_err(LinkError::Unavailable("old hermes".into()));
+        assert!(msg.contains("HTTP API (older mode)"));
+        assert!(msg.contains("old hermes"));
+    }
+
+    #[tokio::test]
+    async fn probe_host_health_live_never_falls_back_to_http_api_for_unavailable_native_host() {
+        use crate::config::{HostConfig, IrisConfig, SessionConnection};
+        use crate::secrets::MemorySecretStore;
+        use crate::session_link::SessionLinks;
+        use crate::EventEmitter;
+        use std::sync::Arc;
+        use tokio::sync::broadcast;
+
+        let mut cfg = IrisConfig::default();
+        cfg.hosts = vec![HostConfig {
+            id: "host-native".to_string(),
+            name: "Local Native".to_string(),
+            base_url: "http://127.0.0.1:1".to_string(),
+            secret_ref: "iris-host:host-native".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Auto,
+        }];
+        let (tx, _rx) = broadcast::channel(16);
+        let links = Arc::new(SessionLinks::with_attach(
+            EventEmitter::for_channel(tx),
+            Arc::new(|_| Box::pin(async { Err("no native tickets".to_string()) })),
+        ));
+        let gateway = Arc::new(crate::gateway::GatewayClient::new(Arc::new(
+            MemorySecretStore::default(),
+        )));
+
+        let health = probe_host_health_live(&links, &gateway, &cfg, "host-native").await;
+        assert_eq!(health.status, "offline");
+        assert!(
+            health
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("HTTP API (older mode)"),
+            "expected actionable native-unavailable health error, got: {:?}",
+            health.error
+        );
     }
 }
