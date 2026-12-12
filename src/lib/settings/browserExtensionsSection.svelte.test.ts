@@ -30,6 +30,7 @@ const backend = vi.hoisted(() => ({
   pane: 'reloaded' as string,
   notLoaded: [] as string[],
   folderLeft: false,
+  paneError: null as string | null,
   failure: null as string | null,
   adds: [] as string[],
   toggles: [] as Array<{ id: string; enabled: boolean }>,
@@ -45,6 +46,7 @@ function changed(subject: BrowserExtension | null): BrowserExtensionChange {
     subject,
     notLoaded: backend.notLoaded,
     folderLeft: backend.folderLeft,
+    paneError: backend.paneError,
   };
 }
 
@@ -106,6 +108,7 @@ beforeEach(() => {
     pane: 'reloaded',
     notLoaded: [],
     folderLeft: false,
+    paneError: null,
     failure: null,
     adds: [],
     toggles: [],
@@ -241,7 +244,10 @@ describe('Settings → Browser → Extensions', () => {
     expect(backend.asked.length).toBe(1);
     expect(backend.asked[0]).toMatchObject({ title: 'Remove extension?', destructive: true });
     expect(backend.asked[0].message).toContain('“Demo Notes”');
-    expect(backend.asked[0].detail).toContain('folder in the Iris data directory is deleted');
+    expect(backend.asked[0].detail).toContain('copy of it in the Iris data directory is deleted');
+    // What the extension saved in the pane's profile is not promised to be gone.
+    expect(backend.asked[0].detail).toContain('may stay there');
+    expect(backend.asked[0].detail).not.toContain('anything the extension stored');
     expect(backend.asked[0].detail).toContain('reloads');
     expect(backend.removes).toEqual([]);
     expect(rows().length).toBe(1);
@@ -253,7 +259,7 @@ describe('Settings → Browser → Extensions', () => {
     await render();
     removeOf(NOTES.id).click();
     await settle();
-    expect(backend.asked[0].detail).toContain('folder in the Iris data directory is deleted');
+    expect(backend.asked[0].detail).toContain('copy of it in the Iris data directory is deleted');
     expect(backend.asked[0].detail).not.toContain('reloads');
   });
 
@@ -292,6 +298,28 @@ describe('Settings → Browser → Extensions', () => {
     await settle();
     expect(result()?.dataset.browserExtensionsResult).toBe('warn');
     expect(result()?.textContent).toContain('deleted the next time Iris starts');
+  });
+
+  it('shows the saved list when the page could not be started again after a change', async () => {
+    backend.picked = NOTES;
+    backend.pane = 'failed';
+    backend.paneError = 'The browser engine did not start';
+    await render();
+    addButton('folder').click();
+    await settle();
+    // The extension is on the list, so a second click would not add another copy unseen.
+    expect(rows().map((item) => item.dataset.browserExtension)).toEqual([NOTES.id]);
+    expect(result()?.dataset.browserExtensionsResult).toBe('warn');
+    expect(result()?.textContent).toContain('Added “Demo Notes”.');
+    expect(result()?.textContent).toContain(
+      'could not start its page again: The browser engine did not start. Close the workspace rail',
+    );
+
+    removeOf(NOTES.id).click();
+    await settle();
+    expect(rows()).toEqual([]);
+    expect(result()?.dataset.browserExtensionsResult).toBe('warn');
+    expect(result()?.textContent).toContain('Removed “Demo Notes”');
   });
 
   it('marks a damaged extension and still lets it be removed', async () => {

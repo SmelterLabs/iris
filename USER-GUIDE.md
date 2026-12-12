@@ -477,11 +477,13 @@ The page that is open in the Browser tab **reloads** when you add, remove or swi
 
 **Using one:** a normal browser shows a button for each extension in its toolbar. The Browser tab has one button for all of them instead: **Extensions**, the puzzle piece beside the address field. Its menu lists every extension that is switched on. Click the extension's name to open its pop-up, which opens as a page in the Browser tab (use **Back** to return to where you were), or **Options** for its settings page when it has one. Sign in to a password manager there once, so that it can fill sign-in forms on the pages you open. Badges on a toolbar button and side panels are not shown.
 
-**Switching off and removing:** the **On** / **Off** switch beside an extension stops it from loading without deleting it. Depending on the extension, it may have to be signed in to again when you switch it back on. **Remove** asks first, then removes the extension and deletes Iris's copy of it, with anything the extension stored. To move to a newer version of an extension, remove it and add the new one.
+**Switching off and removing:** the **On** / **Off** switch beside an extension stops it from loading without deleting it. Depending on the extension, it may have to be signed in to again when you switch it back on. **Remove** asks first, then removes the extension and deletes Iris's copy of its files. What the extension itself saved inside the Browser tab, such as its settings or a sign-in, is not cleaned out and may stay in the Browser tab's data. To move to a newer version of an extension, remove it and add the new one. An extension that is already on the list cannot be added a second time while the first copy is there: Iris says which one it is, and you remove that one first.
 
 **Clear browsing data** signs you out of every site but leaves your extensions in place.
 
-If Iris refuses a folder or an archive, it says why: most often there is no `manifest.json` at the top level (choose the folder one level further in), or the file is not a `.zip` of an extension. If an extension is listed but the browser engine did not load it, Settings and the **Extensions** menu say so; the engine does not accept every extension.
+If Iris refuses a folder or an archive, it says why: most often there is no `manifest.json` at the top level (choose the folder one level further in), or the file is not a `.zip` of an extension. A `manifest.json` that names a pop-up or options page in a way a browser cannot read is refused the same way, with the name of the field. If an extension is listed but the browser engine did not load it, Settings and the **Extensions** menu say so; the engine does not accept every extension.
+
+If the page in the Browser tab cannot start again after a change, Settings says so and still shows the list as it now is: the change itself is saved. Close the workspace rail and open it again to start the page.
 
 ### Sandbox Tab: Your Own Browser or Desktop
 

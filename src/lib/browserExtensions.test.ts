@@ -24,7 +24,7 @@ function extension(overrides: Partial<BrowserExtension> = {}): BrowserExtension 
 
 function change(overrides: Partial<BrowserExtensionChange> = {}): BrowserExtensionChange {
   const subject = extension();
-  return { extensions: [subject], pane: 'reloaded', subject, notLoaded: [], folderLeft: false, ...overrides };
+  return { extensions: [subject], pane: 'reloaded', subject, notLoaded: [], folderLeft: false, paneError: null, ...overrides };
 }
 
 describe('what Settings says after a change of the extensions', () => {
@@ -72,6 +72,24 @@ describe('what Settings says after a change of the extensions', () => {
     expect(left.tone).toBe('warn');
     expect(left.text).toContain('Its folder is still in use and is deleted the next time Iris starts.');
     expect(left.text).not.toContain('deleted its folder');
+  });
+
+  it('says the change is saved when the page could not be started again, and how to retry', () => {
+    const failed = describeExtensionChange(
+      'added',
+      change({ pane: 'failed', paneError: 'The browser engine did not start.' }),
+    );
+    expect(failed.tone).toBe('warn');
+    expect(failed.text).toBe(
+      'Added “Demo Notes”. The change is saved, but the Browser tab could not start its page again: ' +
+        'The browser engine did not start. Close the workspace rail and open it again to retry.',
+    );
+    // Nothing claims a reload that did not happen.
+    expect(failed.text).not.toContain('was reloaded');
+
+    const bare = describeExtensionChange('removed', change({ pane: 'failed' }));
+    expect(bare.tone).toBe('warn');
+    expect(bare.text).toContain('could not start its page again. Close the workspace rail');
   });
 
   it('copes with a change that names no extension', () => {

@@ -29,7 +29,9 @@ export type ExtensionPaneOutcome =
   /** The page was closed and opened again with the new set of extensions. */
   | 'reloaded'
   /** No page is open; the change applies the next time the Browser tab is shown. */
-  | 'next_open';
+  | 'next_open'
+  /** The change is saved, but the page could not be started again. */
+  | 'failed';
 
 /** The list after a change; mirrors `ExtensionChange` in `browser_extensions.rs`. */
 export interface BrowserExtensionChange {
@@ -41,6 +43,8 @@ export interface BrowserExtensionChange {
   notLoaded: string[];
   /** Set after a removal whose folder could not be deleted yet. */
   folderLeft: boolean;
+  /** Why the page could not be started again, when `pane` is `failed`. */
+  paneError: string | null;
 }
 
 /** One entry of the pane's extensions menu; mirrors `ExtensionMenuEntry`. */
@@ -84,7 +88,10 @@ function paneSentence(action: ExtensionAction, pane: ExtensionPaneOutcome): stri
 }
 
 export interface ExtensionChangeSummary {
-  /** `warn` when something did not go all the way: an extension the engine refused, a folder left. */
+  /**
+   * `warn` when something did not go all the way: an extension the engine refused, a folder
+   * left, a page that did not start again.
+   */
   tone: 'ok' | 'warn';
   text: string;
 }
@@ -110,6 +117,16 @@ export function describeExtensionChange(
 
   const pane = paneSentence(action, change.pane);
   if (pane) parts.push(pane);
+
+  if (change.pane === 'failed') {
+    // The change itself is saved; only the page is missing, and opening the tab again starts it.
+    tone = 'warn';
+    const reason = change.paneError?.replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '');
+    parts.push(
+      `The change is saved, but the Browser tab could not start its page again${reason ? `: ${reason}` : ''}.` +
+        ' Close the workspace rail and open it again to retry.',
+    );
+  }
 
   if (change.notLoaded.length > 0) {
     tone = 'warn';

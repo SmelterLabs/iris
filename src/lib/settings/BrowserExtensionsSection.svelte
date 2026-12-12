@@ -87,7 +87,8 @@
       title: 'Remove extension?',
       message: `Remove ${quoteSubject(extension.name, 'this extension')} from the Browser tab?`,
       detail:
-        'Its folder in the Iris data directory is deleted, with anything the extension stored. ' +
+        'The copy of it in the Iris data directory is deleted. Anything it saved in the Browser tab’s ' +
+        'own data, such as its settings or a sign-in, may stay there. ' +
         // Only an extension that is switched on is loaded, so only its removal reloads the page.
         (extension.enabled ? 'The page that is open in the Browser tab reloads. ' : '') +
         'The folder or archive you added it from is not touched.',

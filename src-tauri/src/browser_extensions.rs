@@ -29,7 +29,7 @@
 use crate::browser::{self, EngineOptions};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -65,6 +65,29 @@ pub struct ManifestInfo {
     pub popup: Option<String>,
     /// Its options page, relative to the extension's folder.
     pub options: Option<String>,
+    /// The id the engine gives it wherever it is loaded from, for a manifest that carries a
+    /// public key. `None` without one: the engine then makes the id from the folder's path.
+    pub identity: Option<String>,
+}
+
+/// The id the engine derives from a manifest's `key` (a base64 public key): the first half of
+/// its SHA-256 hash, written with the letters `a` to `p`. Two folders with the same key are
+/// the same extension to the engine, which keeps only one of them.
+pub fn identity_from_key(key: &str) -> Option<String> {
+    use base64::Engine;
+    let compact: String = key.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(compact).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(
+        Sha256::digest(&bytes)
+            .iter()
+            .take(16)
+            .flat_map(|byte| [byte >> 4, byte & 0x0f])
+            .map(|nibble| char::from(b'a' + nibble))
+            .collect(),
+    )
 }
 
 /// A version as extensions write it: one to four whole numbers separated by dots.
@@ -81,6 +104,9 @@ fn is_extension_version(text: &str) -> bool {
 
 /// A page inside the extension, as the manifest names it, or `None` when it is not one: an
 /// address with a scheme, a path that climbs out of the folder, or nothing at all.
+///
+/// A relative path is written out the way the engine resolves it: `./popup.html` and
+/// `pages/../popup.html` are both `popup.html`.
 pub fn extension_page_path(value: &str) -> Option<String> {
     let trimmed = value.trim();
     let trimmed = trimmed.strip_prefix('/').unwrap_or(trimmed);
@@ -90,14 +116,59 @@ pub fn extension_page_path(value: &str) -> Option<String> {
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
     }
-    let file_part = trimmed.split(['?', '#']).next().unwrap_or_default();
+    let cut = trimmed.find(['?', '#']).unwrap_or(trimmed.len());
+    let (file_part, rest) = trimmed.split_at(cut);
     if file_part.is_empty() || file_part.contains(':') {
         return None;
     }
-    if file_part.split('/').any(|segment| segment.is_empty() || segment == "." || segment == "..") {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in file_part.split('/') {
+        match segment {
+            "" => return None,
+            "." => {}
+            // A step up is fine inside the folder and refused at its top.
+            ".." => {
+                segments.pop()?;
+            }
+            segment => segments.push(segment),
+        }
+    }
+    if segments.is_empty() {
         return None;
     }
-    Some(trimmed.to_string())
+    Some(format!("{}{rest}", segments.join("/")))
+}
+
+/// A page a manifest declares, at `section.key` or at `key` itself. A field that is there
+/// but is not text makes the manifest invalid, as it does for the engine; a field that is
+/// text but names no page inside the extension is treated as no page.
+fn declared_page(
+    manifest: &serde_json::Map<String, serde_json::Value>,
+    section: Option<&str>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let holder = match section {
+        None => manifest,
+        Some(section) => match manifest.get(section) {
+            None => return Ok(None),
+            Some(serde_json::Value::Object(holder)) => holder,
+            Some(_) => {
+                return Err(format!(
+                    "This is not a valid extension: \"{section}\" in its manifest.json is not an object."
+                ))
+            }
+        },
+    };
+    match holder.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(extension_page_path(text)),
+        Some(_) => {
+            let field = section.map_or_else(|| key.to_string(), |section| format!("{section}.{key}"));
+            Err(format!(
+                "This is not a valid extension: \"{field}\" in its manifest.json is not text."
+            ))
+        }
+    }
 }
 
 /// The file a page path points at, without its query and fragment.
@@ -172,18 +243,22 @@ pub fn parse_manifest(
         .and_then(shown)
         .map(|text| text.chars().take(300).collect());
 
-    let nested = |section: &str, key: &str| {
-        manifest
-            .get(section)
-            .and_then(|value| value.get(key))
-            .and_then(serde_json::Value::as_str)
-            .and_then(extension_page_path)
+    // Every declared page is checked, also one that another one takes precedence over.
+    let action = declared_page(manifest, Some("action"), "default_popup")?;
+    let browser_action = declared_page(manifest, Some("browser_action"), "default_popup")?;
+    let page_action = declared_page(manifest, Some("page_action"), "default_popup")?;
+    let popup = action.or(browser_action).or(page_action);
+    let options_ui = declared_page(manifest, Some("options_ui"), "page")?;
+    let options_page = declared_page(manifest, None, "options_page")?;
+    let options = options_ui.or(options_page);
+
+    let identity = match manifest.get("key") {
+        None => None,
+        Some(key) => Some(key.as_str().and_then(identity_from_key).ok_or_else(|| {
+            "This is not a valid extension: the key in its manifest.json is not a valid public key."
+                .to_string()
+        })?),
     };
-    let popup = nested("action", "default_popup")
-        .or_else(|| nested("browser_action", "default_popup"))
-        .or_else(|| nested("page_action", "default_popup"));
-    let options = nested("options_ui", "page")
-        .or_else(|| text_of("options_page").and_then(extension_page_path));
 
     Ok(ManifestInfo {
         name,
@@ -191,6 +266,7 @@ pub fn parse_manifest(
         description,
         popup,
         options,
+        identity,
     })
 }
 
@@ -584,8 +660,24 @@ impl ExtensionStore {
 
     /// Keep the checked extension in `root` (inside the staging folder of `id`) as `id`.
     fn keep(&self, id: &str, root: &Path) -> Result<ExtensionInfo, String> {
-        read_manifest(root)?;
+        let manifest = read_manifest(root)?;
         let mut entries = self.load_index()?;
+        // The engine knows an extension with a key by that key, wherever it is loaded from:
+        // of two folders with the same key it keeps one, and both would open its pages.
+        if let Some(identity) = &manifest.identity {
+            let twin = entries.iter().find_map(|entry| {
+                read_manifest(&self.folder(&entry.id))
+                    .ok()
+                    .filter(|other| other.identity.as_ref() == Some(identity))
+            });
+            if let Some(twin) = twin {
+                return Err(format!(
+                    "This extension is already added as \u{201c}{}\u{201d} (version {}). Remove that one \
+                     first to add this copy.",
+                    twin.name, twin.version
+                ));
+            }
+        }
         let folder = self.folder(id);
         fs::rename(root, &folder).map_err(|err| copy_error(&err))?;
         let entry = IndexEntry { id: id.to_string(), enabled: true };
@@ -767,6 +859,9 @@ pub fn page_survives(url: &Url, loaded: &[browser::LoadedExtension], after: &Eng
 pub struct BrowserExtensions {
     store: ExtensionStore,
     changes: tokio::sync::Mutex<()>,
+    /// Extensions the engine refused the last time it was seen starting, by folder name.
+    /// Kept for this run of the app only.
+    refused: std::sync::Mutex<HashSet<String>>,
 }
 
 /// Read the list at startup: clear leftovers and tell the pane what to load the first time
@@ -778,7 +873,11 @@ pub fn init(app: &AppHandle) {
     let store = ExtensionStore::new(&root);
     store.sweep();
     let _ = browser::set_engine_options(app, engine_options_for(store.enabled_dirs()));
-    app.manage(BrowserExtensions { store, changes: tokio::sync::Mutex::new(()) });
+    app.manage(BrowserExtensions {
+        store,
+        changes: tokio::sync::Mutex::new(()),
+        refused: std::sync::Mutex::new(HashSet::new()),
+    });
 }
 
 fn extensions(app: &AppHandle) -> Result<tauri::State<'_, BrowserExtensions>, String> {
@@ -796,6 +895,8 @@ pub enum PaneOutcome {
     Reloaded,
     /// No page is open; the change applies the next time the Browser tab is shown.
     NextOpen,
+    /// The change is saved, but the page could not be started again.
+    Failed,
 }
 
 /// The list after a change, and what the change did.
@@ -810,28 +911,81 @@ pub struct ExtensionChange {
     pub not_loaded: Vec<String>,
     /// Set after a removal whose folder could not be deleted yet.
     pub folder_left: bool,
+    /// Why the page could not be started again, when `pane` is `failed`.
+    pub pane_error: Option<String>,
 }
 
-/// Bring the pane in line with the list, restarting it when what it loads changed.
-async fn apply(app: &AppHandle, store: &ExtensionStore) -> Result<(PaneOutcome, Vec<String>), String> {
-    let after = engine_options_for(store.enabled_dirs());
-    let before = browser::engine_options(app)?;
-    if pane_effect(&before, &after) == PaneEffect::Unchanged {
-        return Ok((PaneOutcome::Unchanged, Vec::new()));
+/// What [`apply`] did to the pane.
+struct Applied {
+    pane: PaneOutcome,
+    not_loaded: Vec<String>,
+    error: Option<String>,
+}
+
+impl Applied {
+    fn quiet(pane: PaneOutcome) -> Self {
+        Self { pane, not_loaded: Vec::new(), error: None }
     }
-    let was_open = app.get_webview(browser::PANE_LABEL).is_some();
+}
+
+/// The folders the engine loaded, each with the id the engine gave it. An id that more than
+/// one folder was given names one installation only, and nothing says which folder it is, so
+/// none of those folders counts as loaded.
+pub fn usable_engine_ids(loaded: Vec<browser::LoadedExtension>) -> HashMap<PathBuf, String> {
+    let mut claims: HashMap<String, usize> = HashMap::new();
+    for extension in &loaded {
+        *claims.entry(extension.id.clone()).or_default() += 1;
+    }
+    loaded
+        .into_iter()
+        .filter(|extension| claims.get(&extension.id) == Some(&1))
+        .map(|extension| (extension.dir, extension.id))
+        .collect()
+}
+
+/// Said in Settings for an extension the engine refused the last time it was asked.
+const REFUSED_BY_ENGINE: &str = "The browser engine did not load this extension the last time \
+    the Browser tab started. It may not be supported.";
+
+/// Mark the extensions the engine is known to have refused.
+pub fn mark_refused(mut extensions: Vec<ExtensionInfo>, refused: &HashSet<String>) -> Vec<ExtensionInfo> {
+    for extension in &mut extensions {
+        if extension.enabled && extension.problem.is_none() && refused.contains(&extension.id) {
+            extension.problem = Some(REFUSED_BY_ENGINE.to_string());
+        }
+    }
+    extensions
+}
+
+/// Bring the pane in line with the list, restarting it when what it loads changed. The list
+/// is already saved when this runs, so it never fails: what went wrong is part of the answer.
+async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
+    let after = engine_options_for(state.store.enabled_dirs());
+    let before = match browser::engine_options(app) {
+        Ok(before) => before,
+        Err(err) => return Applied { error: Some(err), ..Applied::quiet(PaneOutcome::Failed) },
+    };
+    if pane_effect(&before, &after) == PaneEffect::Unchanged {
+        return Applied::quiet(PaneOutcome::Unchanged);
+    }
+    let had_webview = app.get_webview(browser::PANE_LABEL).is_some();
     leave_page_of_unloaded_extension(app, &after).await;
     let restarted = browser::restart(app, after.clone()).await;
-    if !was_open {
-        forget_page_of_unloaded_extension(app, &after);
-        return Ok((PaneOutcome::NextOpen, Vec::new()));
-    }
+    // Whatever the pane was doing (open, closed, or briefly running hidden for another task
+    // that has ended by now), it must not remember a page of an extension that is gone.
+    forget_page_of_unloaded_extension(app, &after);
     if app.get_webview(browser::PANE_LABEL).is_none() {
-        // The page did not come back at all.
-        restarted?;
-        return Ok((PaneOutcome::NextOpen, Vec::new()));
+        return match (had_webview, restarted) {
+            // A page was open and did not come back.
+            (true, Err(err)) => Applied { error: Some(err), ..Applied::quiet(PaneOutcome::Failed) },
+            _ => Applied::quiet(PaneOutcome::NextOpen),
+        };
     }
-    Ok((PaneOutcome::Reloaded, not_loaded(app, &after)))
+    Applied {
+        pane: PaneOutcome::Reloaded,
+        not_loaded: observe_engine(app, state, &after),
+        error: None,
+    }
 }
 
 /// The pane comes back from a restart on the page it was showing. When that is a page of an
@@ -875,7 +1029,8 @@ fn forget_page_of_unloaded_extension(app: &AppHandle, after: &EngineOptions) {
     let Ok(Some(remembered)) = browser::remembered_address(app) else {
         return;
     };
-    if page_survives(&remembered, &browser::loaded_extensions(app).unwrap_or_default(), after) {
+    let loaded = browser::loaded_extensions(app).unwrap_or_default();
+    if remembered.as_str() == browser::BLANK_URL || page_survives(&remembered, &loaded, after) {
         return;
     }
     if let Ok(blank) = Url::parse(browser::BLANK_URL) {
@@ -884,22 +1039,37 @@ fn forget_page_of_unloaded_extension(app: &AppHandle, after: &EngineOptions) {
     }
 }
 
-/// Names of the extensions the running engine was asked to load and did not.
-fn not_loaded(app: &AppHandle, options: &EngineOptions) -> Vec<String> {
-    let loaded: HashSet<PathBuf> = browser::loaded_extensions(app)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|extension| extension.dir)
-        .collect();
-    options
-        .extension_dirs
-        .iter()
-        .filter(|dir| !loaded.contains(*dir))
-        .map(|dir| match read_manifest(dir) {
-            Ok(manifest) => manifest.name,
-            Err(_) => "An extension".to_string(),
-        })
-        .collect()
+/// Look at what the running engine loaded of `options`, remember which extensions it
+/// refused, and name them. Only call this once the engine has finished starting.
+fn observe_engine(app: &AppHandle, state: &BrowserExtensions, options: &EngineOptions) -> Vec<String> {
+    let loaded = usable_engine_ids(browser::loaded_extensions(app).unwrap_or_default());
+    let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut names = Vec::new();
+    for dir in &options.extension_dirs {
+        let Some(id) = dir.file_name().map(|name| name.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if loaded.contains_key(dir) {
+            refused.remove(&id);
+        } else {
+            refused.insert(id);
+            names.push(match read_manifest(dir) {
+                Ok(manifest) => manifest.name,
+                Err(_) => "An extension".to_string(),
+            });
+        }
+    }
+    names
+}
+
+/// The list as Settings shows it: what is on disk, with what is known about the engine.
+fn listed(state: &BrowserExtensions) -> Result<Vec<ExtensionInfo>, String> {
+    let refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(mark_refused(state.store.list()?, &refused))
+}
+
+fn forget_refusal(state: &BrowserExtensions, id: &str) {
+    state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(id);
 }
 
 /// Run file work off the async runtime's threads.
@@ -915,7 +1085,7 @@ async fn blocking<T: Send + 'static>(
 pub async fn browser_extensions_list(app: AppHandle) -> Result<Vec<ExtensionInfo>, String> {
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
-    state.store.list()
+    listed(&state)
 }
 
 /// Where an extension is added from.
@@ -973,13 +1143,16 @@ pub async fn browser_extensions_add(
         AddSource::Zip => store.add_zip(&path),
     })
     .await?;
-    let (pane, not_loaded) = apply(&app, &state.store).await?;
+    // The extension is on the list from here on, so the answer is the list, whatever
+    // happens to the pane.
+    let applied = apply(&app, &state).await;
     Ok(Some(ExtensionChange {
-        extensions: state.store.list()?,
-        pane,
+        extensions: listed(&state)?,
+        pane: applied.pane,
         subject: Some(added),
-        not_loaded,
+        not_loaded: applied.not_loaded,
         folder_left: false,
+        pane_error: applied.error,
     }))
 }
 
@@ -992,14 +1165,18 @@ pub async fn browser_extensions_set_enabled(
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
     state.store.set_enabled(&id, enabled)?;
-    let (pane, not_loaded) = apply(&app, &state.store).await?;
-    let extensions = state.store.list()?;
+    if !enabled {
+        forget_refusal(&state, &id);
+    }
+    let applied = apply(&app, &state).await;
+    let extensions = listed(&state)?;
     Ok(ExtensionChange {
         subject: extensions.iter().find(|extension| extension.id == id).cloned(),
         extensions,
-        pane,
-        not_loaded,
+        pane: applied.pane,
+        not_loaded: applied.not_loaded,
         folder_left: false,
+        pane_error: applied.error,
     })
 }
 
@@ -1011,7 +1188,8 @@ pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<Ext
     let removed = state.store.forget(&id)?;
     // The engine that has the folder open exits during the restart; only then can the
     // folder be deleted.
-    let applied = apply(&app, &state.store).await;
+    forget_refusal(&state, &id);
+    let applied = apply(&app, &state).await;
     let mut deleted = state.store.delete_folder(&id);
     for _ in 0..10 {
         if deleted {
@@ -1020,13 +1198,13 @@ pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<Ext
         tokio::time::sleep(Duration::from_millis(200)).await;
         deleted = state.store.delete_folder(&id);
     }
-    let (pane, not_loaded) = applied?;
     Ok(ExtensionChange {
-        extensions: state.store.list()?,
-        pane,
+        extensions: listed(&state)?,
+        pane: applied.pane,
         subject: Some(removed),
-        not_loaded,
+        not_loaded: applied.not_loaded,
         folder_left: !deleted,
+        pane_error: applied.error,
     })
 }
 
@@ -1066,9 +1244,12 @@ pub fn menu_entries(
 pub async fn browser_extensions_menu(app: AppHandle) -> Result<Vec<ExtensionMenuEntry>, String> {
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
-    let loaded: HashSet<PathBuf> = browser::loaded_extensions(&app)?
-        .into_iter()
-        .map(|extension| extension.dir)
+    // The menu can only be opened once the page exists, so the engine has finished starting.
+    if app.get_webview(browser::PANE_LABEL).is_some() {
+        observe_engine(&app, &state, &browser::engine_options(&app)?);
+    }
+    let loaded: HashSet<PathBuf> = usable_engine_ids(browser::loaded_extensions(&app)?)
+        .into_keys()
         .collect();
     Ok(menu_entries(&state.store, &state.store.list()?, &loaded))
 }
@@ -1108,10 +1289,8 @@ pub async fn browser_extensions_open(
     }
     .ok_or_else(|| "This extension has no such page.".to_string())?;
     let folder = state.store.folder(&id);
-    let engine_id = browser::loaded_extensions(&app)?
-        .into_iter()
-        .find(|extension| extension.dir == folder)
-        .map(|extension| extension.id)
+    let engine_id = usable_engine_ids(browser::loaded_extensions(&app)?)
+        .remove(&folder)
         .ok_or_else(|| {
             "The browser engine did not load this extension, so its pages cannot be opened.".to_string()
         })?;
@@ -1214,6 +1393,187 @@ mod tests {
             parse_manifest(r#"{ "manifest_version": 3, "name": "Bare", "version": "0.1" }"#, no_messages)
                 .unwrap();
         assert_eq!((minimal.popup, minimal.options, minimal.description), (None, None, None));
+        assert_eq!(minimal.identity, None);
+    }
+
+    #[test]
+    fn relative_page_paths_are_resolved_inside_the_extension() {
+        let info = parse_manifest(
+            r#"{ "manifest_version": 3, "name": "Dots", "version": "1",
+                 "action": { "default_popup": "./popup.html" },
+                 "options_ui": { "page": "./options.html" } }"#,
+            no_messages,
+        )
+        .unwrap();
+        assert_eq!(info.popup.as_deref(), Some("popup.html"));
+        assert_eq!(info.options.as_deref(), Some("options.html"));
+
+        // The files are found, so both pages are offered, and they open at the resolved address.
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join(MANIFEST_FILE),
+            r#"{ "manifest_version": 2, "name": "Dots", "version": "1",
+                 "browser_action": { "default_popup": "./ui/../popup.html?from=button" },
+                 "options_page": "./settings/./index.html#general" }"#,
+        )
+        .unwrap();
+        fs::create_dir_all(temp.path().join("settings")).unwrap();
+        fs::write(temp.path().join("popup.html"), "pop-up").unwrap();
+        fs::write(temp.path().join("settings/index.html"), "options").unwrap();
+        let read = read_manifest(temp.path()).unwrap();
+        assert_eq!(read.popup.as_deref(), Some("popup.html?from=button"));
+        assert_eq!(read.options.as_deref(), Some("settings/index.html#general"));
+        assert_eq!(
+            extension_page_url("abcdefghijklmnop", "./popup.html").unwrap().as_str(),
+            "chrome-extension://abcdefghijklmnop/popup.html"
+        );
+    }
+
+    #[test]
+    fn a_declared_page_that_is_not_text_makes_the_manifest_invalid() {
+        let with = |fields: &str| {
+            format!(r#"{{ "manifest_version": 3, "name": "A", "version": "1", {fields} }}"#)
+        };
+        for (fields, reason) in [
+            (r#""action": { "default_popup": 42 }"#, "\"action.default_popup\" in its manifest.json is not text"),
+            (r#""action": { "default_popup": null }"#, "action.default_popup"),
+            (r#""browser_action": { "default_popup": ["popup.html"] }"#, "browser_action.default_popup"),
+            (r#""page_action": { "default_popup": true }"#, "page_action.default_popup"),
+            (r#""options_ui": { "page": {} }"#, "options_ui.page"),
+            (r#""options_page": 7"#, "\"options_page\" in its manifest.json is not text"),
+            (r#""action": "popup.html""#, "\"action\" in its manifest.json is not an object"),
+            (r#""options_ui": []"#, "\"options_ui\" in its manifest.json is not an object"),
+            // A malformed page is an error also where another declaration would be used.
+            (
+                r#""action": { "default_popup": "popup.html" }, "browser_action": { "default_popup": 1 }"#,
+                "browser_action.default_popup",
+            ),
+        ] {
+            let err = parse_manifest(&with(fields), no_messages).unwrap_err();
+            assert!(err.contains(reason), "{fields} gave {err}");
+        }
+        // An action without a pop-up, and an empty pop-up, are simply no pop-up.
+        assert_eq!(parse_manifest(&with(r#""action": {}"#), no_messages).unwrap().popup, None);
+        assert_eq!(
+            parse_manifest(&with(r#""action": { "default_popup": "" }"#), no_messages).unwrap().popup,
+            None
+        );
+
+        // Such an extension is refused before anything is kept.
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        fs::write(source.path().join(MANIFEST_FILE), with(r#""action": { "default_popup": 42 }"#)).unwrap();
+        let store = ExtensionStore::new(root.path());
+        assert!(store.add_folder(source.path()).unwrap_err().contains("action.default_popup"));
+        assert!(store.list().unwrap().is_empty());
+    }
+
+    /// A manifest with a public key, as an extension has that keeps its id wherever it is
+    /// loaded from. The key is invented.
+    fn keyed_manifest(version: &str, popup: &str) -> String {
+        format!(
+            r#"{{ "manifest_version": 3, "name": "Keyed", "version": "{version}",
+                 "key": "ZGVtby1wdWJsaWMta2V5LWZvci10ZXN0cw==",
+                 "action": {{ "default_popup": "{popup}" }} }}"#
+        )
+    }
+
+    #[test]
+    fn a_manifest_key_gives_the_id_the_engine_uses() {
+        // SHA-256 of the three bytes "abc" starts ba 78 16 bf ...; each hex digit becomes a letter.
+        assert_eq!(
+            identity_from_key("YWJj").as_deref(),
+            Some("lkhibglpipabmpokebebeanofnkocccd")
+        );
+        // Line breaks inside the key do not change it.
+        assert_eq!(identity_from_key("YW\n Jj"), identity_from_key("YWJj"));
+        assert_eq!(identity_from_key("not base64 !"), None);
+        assert_eq!(identity_from_key(""), None);
+
+        let info = parse_manifest(&keyed_manifest("1.0", "popup.html"), no_messages).unwrap();
+        assert_eq!(info.identity, identity_from_key("ZGVtby1wdWJsaWMta2V5LWZvci10ZXN0cw=="));
+        for bad in [r#""key": 5"#, r#""key": "%%%""#] {
+            let text = format!(r#"{{ "manifest_version": 3, "name": "A", "version": "1", {bad} }}"#);
+            assert!(parse_manifest(&text, no_messages).unwrap_err().contains("not a valid public key"));
+        }
+    }
+
+    #[test]
+    fn a_second_copy_of_an_extension_with_the_same_key_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ExtensionStore::new(root.path());
+        let first = tempfile::tempdir().unwrap();
+        fs::write(first.path().join(MANIFEST_FILE), keyed_manifest("1.0", "first.html")).unwrap();
+        fs::write(first.path().join("first.html"), "first pop-up").unwrap();
+        let second = tempfile::tempdir().unwrap();
+        fs::write(second.path().join(MANIFEST_FILE), keyed_manifest("2.0", "second.html")).unwrap();
+        fs::write(second.path().join("second.html"), "second pop-up").unwrap();
+
+        let kept = store.add_folder(first.path()).unwrap();
+        let err = store.add_folder(second.path()).unwrap_err();
+        assert!(err.contains("already added as \u{201c}Keyed\u{201d} (version 1.0)"), "{err}");
+        // Nothing of the second copy is kept, and the first one still opens its own pop-up.
+        assert_eq!(store.list().unwrap(), vec![kept.clone()]);
+        assert_eq!(read_manifest(&store.folder(&kept.id)).unwrap().popup.as_deref(), Some("first.html"));
+        // It is refused also while the first copy is switched off: switching that one on
+        // again would bring the clash back.
+        store.set_enabled(&kept.id, false).unwrap();
+        assert!(store.add_folder(second.path()).is_err());
+        assert_eq!(store.list().unwrap().len(), 1);
+
+        // After the first one is removed the other copy can be added.
+        store.forget(&kept.id).unwrap();
+        assert!(store.delete_folder(&kept.id));
+        let replaced = store.add_folder(second.path()).unwrap();
+        assert_eq!(replaced.version, "2.0");
+        assert_eq!(
+            read_manifest(&store.folder(&replaced.id)).unwrap().popup.as_deref(),
+            Some("second.html")
+        );
+        // Extensions without a key never collide: the engine tells them apart by folder.
+        let plain = tempfile::tempdir().unwrap();
+        demo_extension(plain.path());
+        store.add_folder(plain.path()).unwrap();
+        store.add_folder(plain.path()).unwrap();
+        assert_eq!(store.list().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn folders_the_engine_gave_one_id_do_not_count_as_loaded() {
+        let loaded =
+            |dir: &str, id: &str| browser::LoadedExtension { dir: PathBuf::from(dir), id: id.to_string() };
+        let usable = usable_engine_ids(vec![
+            loaded("/data/browser/extensions/a", "aaaa"),
+            loaded("/data/browser/extensions/b", "shared"),
+            loaded("/data/browser/extensions/c", "shared"),
+        ]);
+        assert_eq!(usable.len(), 1);
+        assert_eq!(
+            usable.get(Path::new("/data/browser/extensions/a")).map(String::as_str),
+            Some("aaaa")
+        );
+        assert!(usable_engine_ids(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn an_extension_the_engine_refused_is_marked_in_the_list() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let refused = store.add_folder(source.path()).unwrap();
+        let fine = store.add_folder(source.path()).unwrap();
+        let off = store.add_folder(source.path()).unwrap();
+        store.set_enabled(&off.id, false).unwrap();
+
+        let known: HashSet<String> = [refused.id.clone(), off.id.clone()].into_iter().collect();
+        let listed = mark_refused(store.list().unwrap(), &known);
+        let problem_of = |id: &str| listed.iter().find(|e| e.id == id).unwrap().problem.clone();
+        assert!(problem_of(&refused.id).unwrap().contains("did not load this extension"));
+        assert_eq!(problem_of(&fine.id), None);
+        // One that is switched off is not loaded at all, so nothing is said about it.
+        assert_eq!(problem_of(&off.id), None);
+        assert_eq!(mark_refused(store.list().unwrap(), &HashSet::new()), store.list().unwrap());
     }
 
     #[test]
@@ -1242,6 +1602,9 @@ mod tests {
     fn a_page_must_be_a_file_inside_the_extension() {
         assert_eq!(extension_page_path("/popup/index.html").as_deref(), Some("popup/index.html"));
         assert_eq!(extension_page_path("popup.html?x=1#top").as_deref(), Some("popup.html?x=1#top"));
+        assert_eq!(extension_page_path("./popup.html").as_deref(), Some("popup.html"));
+        assert_eq!(extension_page_path("/./ui/./popup.html").as_deref(), Some("ui/popup.html"));
+        assert_eq!(extension_page_path("ui/../popup.html#a/../b").as_deref(), Some("popup.html#a/../b"));
         for refused in [
             "",
             "   ",
@@ -1250,7 +1613,12 @@ mod tests {
             "//example.com/popup.html",
             "javascript:alert(1)",
             "../outside.html",
+            "./../outside.html",
             "popup/../../outside.html",
+            "popup//index.html",
+            "popup/",
+            ".",
+            "./",
             "popup\\index.html",
             "C:/demo/popup.html",
             "popup page.html",
@@ -1798,9 +2166,12 @@ mod tests {
             subject: Some(info),
             not_loaded: vec!["Second".to_string()],
             folder_left: true,
+            pane_error: Some("The page could not be started".to_string()),
         })
         .unwrap();
         assert_eq!(change["pane"], "next_open");
+        assert_eq!(change["paneError"], "The page could not be started");
+        assert_eq!(serde_json::to_value(PaneOutcome::Failed).unwrap(), "failed");
         assert_eq!(change["extensions"][0]["hasPopup"], true);
         assert_eq!(change["notLoaded"][0], "Second");
         assert_eq!(change["folderLeft"], true);
