@@ -12,13 +12,13 @@ Installing this plugin surfaces those fields on read and persists an optional `c
 
 ## Installation
 
-Install it on every gateway host whose agents you use from Iris. One installation serves every profile of that gateway.
+Install it on every gateway host whose agents you use from Iris. HTTP routes mounted on the root gateway also serve `/p/<profile>`, while native WebSocket `plugin-rpc-v1` methods load from each named profile's own plugins directory (`<HERMES_HOME>/profiles/<name>/plugins/iris-gateway-bridge`) and `config.yaml`.
 
-1. Copy or link this directory to `<HERMES_HOME>/plugins/iris-gateway-bridge` on the gateway host (the default Hermes home is `~/.hermes`).
-2. Enable it: `hermes plugins enable iris-gateway-bridge`, or add `iris-gateway-bridge` to `plugins.enabled` in the Hermes `config.yaml`. Hermes finds user plugins on its own but loads none until they are enabled.
+1. Copy or link this directory to `<HERMES_HOME>/plugins/iris-gateway-bridge` on the gateway host (the default Hermes home is `~/.hermes`), and to `<HERMES_HOME>/profiles/<name>/plugins/iris-gateway-bridge` for any named profiles.
+2. Enable it: `hermes plugins enable iris-gateway-bridge` (and `hermes -p <name> plugins enable iris-gateway-bridge` for named profiles), or add `iris-gateway-bridge` to `plugins.enabled` in each profile's `config.yaml`. Hermes finds user plugins on its own but loads none until they are enabled.
 3. Restart the gateway: `hermes gateway restart`.
 
-For a gateway on the same computer as an Iris checkout, Iris notices when the installed files differ from its own copy and offers **Sync & Restart Gateway**, which copies the top-level files (never `tests/`) and restarts the gateway. That sync does not enable the plugin and does not remove files that were deleted from the checkout.
+For a gateway on the same computer as an Iris checkout, Iris checks the root Hermes home and every non-disabled named profile under `<HERMES_HOME>/profiles/`. When files differ or a profile is missing or hasn't enabled the bridge yet, Iris offers **Sync & Restart Gateway**, which copies the top-level files (never `tests/`), adds `iris-gateway-bridge` to `plugins.enabled` when unlisted (respecting `plugins.disabled`), and restarts the gateway. That sync does not remove files that were deleted from the checkout.
 
 The plugin needs nothing beyond Hermes itself. It is a standard directory plugin (`plugin.yaml` plus `register(ctx)` in `__init__.py`); `plugin.yaml` carries its version.
 

@@ -257,13 +257,13 @@ For agents on the computer Iris runs on, several of these features read the disk
 
 ## Installing and syncing the bridge
 
-The plugin is a directory plugin for the gateway's Hermes home:
+The plugin is a directory plugin for the gateway's Hermes home (and each named profile under `<HERMES_HOME>/profiles/<name>` for native WebSocket `plugin-rpc-v1` methods):
 
-1. Copy (or link) `plugins/iris-gateway-bridge` to `<HERMES_HOME>/plugins/iris-gateway-bridge` on the gateway host. Hermes's default home is `~/.hermes`.
-2. Enable it: `hermes plugins enable iris-gateway-bridge` (or add it to `plugins.enabled` in the Hermes `config.yaml`). Hermes discovers user plugins but loads none until enabled.
+1. Copy (or link) `plugins/iris-gateway-bridge` to `<HERMES_HOME>/plugins/iris-gateway-bridge` (and `<HERMES_HOME>/profiles/<name>/plugins/iris-gateway-bridge` for named profiles) on the gateway host. Hermes's default home is `~/.hermes`.
+2. Enable it: `hermes plugins enable iris-gateway-bridge` (and `hermes -p <name> plugins enable iris-gateway-bridge` for named profiles), or add it to `plugins.enabled` in each profile's `config.yaml`. Hermes discovers user plugins but loads none until enabled.
 3. Restart the gateway (`hermes gateway restart`).
 
-**From Iris, for the gateway on the same computer** (`deploy.rs`): the local host is the first configured host whose address is `127.0.0.1`, `localhost` or `::1`, and its Hermes home is the host's `hermesHome`, else `~/.hermes`. Iris compares the installed copy with its checkout byte for byte over the files a sync copies (top-level, non-hidden files; `tests/` is never copied). A difference raises the gateway-restart prompt; **Sync & Restart Gateway** copies the files and runs the host's `gatewayRestartCommand` (default `hermes gateway restart`), then waits for `/health`. The sync does not enable the plugin, does not delete files removed from the checkout, and does nothing for gateways on other computers; install those by hand.
+**From Iris, for the gateway on the same computer** (`deploy.rs`): the local host is the first configured host whose address is `127.0.0.1`, `localhost` or `::1`, and its Hermes home is the host's `hermesHome`, else `~/.hermes`. Iris compares the installed copy with its checkout byte for byte over the files a sync copies (top-level, non-hidden files; `tests/` is never copied) across the root Hermes home and every non-disabled named profile under `<HERMES_HOME>/profiles/`, and checks that `iris-gateway-bridge` is enabled in each synced profile's `config.yaml`. A difference, missing profile copy, or unlisted config raises the gateway-restart prompt; **Sync & Restart Gateway** copies the files to the root home and all non-disabled named profiles, adds `iris-gateway-bridge` to `plugins.enabled` when unlisted (respecting `plugins.disabled`), runs the host's `gatewayRestartCommand` (default `hermes gateway restart`), and waits for `/health`. The sync does not delete files removed from the checkout, and does nothing for gateways on other computers; install those by hand.
 
 ## Web and PWA limitations
 
