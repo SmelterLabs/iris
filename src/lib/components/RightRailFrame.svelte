@@ -62,6 +62,9 @@
   let viewportWidth = $state(0);
   // Width while a drag is in progress; null when the saved width applies.
   let dragWidth = $state<number | null>(null);
+  // Whether the handle is held, from the press on: a body may need to know before the
+  // first move (see `RightRailTabProps.resizing`).
+  let resizing = $state(false);
 
   const maxWidth = $derived(rightRailMaxWidthFor(viewportWidth, reservedWidth));
   const shownWidth = $derived(
@@ -123,6 +126,7 @@
     if (!drag) return;
     const finished = drag;
     drag = null;
+    resizing = false;
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
     dragWidth = null;
@@ -139,6 +143,7 @@
     // Capture keeps moves and the release coming even when the pointer leaves the handle.
     handle.setPointerCapture(e.pointerId);
     drag = { pointerId: e.pointerId, startX: e.clientX, startWidth: shownWidth, pending: shownWidth };
+    resizing = true;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
   }
@@ -313,6 +318,7 @@
               <Body
                 active={selected}
                 {context}
+                {resizing}
                 rail={overlay
                   ? null
                   : {

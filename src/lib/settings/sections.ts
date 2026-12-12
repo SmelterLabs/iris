@@ -9,6 +9,7 @@ import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte
 import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
 import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
+import BrowserSection from './BrowserSection.svelte';
 import SandboxesSection from './SandboxesSection.svelte';
 import type { SettingsSectionProps } from './types';
 
@@ -66,6 +67,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     summary: 'Your own remote browsers, shown in the Sandbox tab of the workspace rail.',
     // Reads and writes through its own commands; the shared section props are unused.
     component: SandboxesSection as unknown as Component<SettingsSectionProps>,
+  },
+  {
+    id: 'browser',
+    label: 'Browser',
+    summary: 'The Browser tab of the workspace rail: its sign-ins and browsing data.',
+    // Reads and writes through its own commands; the shared section props are unused.
+    component: BrowserSection as unknown as Component<SettingsSectionProps>,
   },
   {
     id: 'new-session',

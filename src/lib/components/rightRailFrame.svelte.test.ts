@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   RIGHT_RAIL_DEFAULT_WIDTH,
   RIGHT_RAIL_KEYBOARD_STEP,
+  RIGHT_RAIL_LABELS_MIN_WIDTH,
   RIGHT_RAIL_MIN_WIDTH,
   RIGHT_RAIL_TABS,
   type RightRailTabId,
@@ -159,7 +160,7 @@ describe('material', () => {
 });
 
 describe('tab strip', () => {
-  it('lists the five tabs with the saved one selected', () => {
+  it('lists the six tabs with the saved one selected', () => {
     render({ tab: 'terminal' });
     expect(tabs().map((el) => el.getAttribute('aria-label'))).toEqual(
       RIGHT_RAIL_TABS.map((item) => item.label),
@@ -208,7 +209,7 @@ describe('tab strip', () => {
   });
 
   it('shows labels on a wide rail and icons only on a narrow one', () => {
-    const { props } = render();
+    const { props } = render({ width: RIGHT_RAIL_LABELS_MIN_WIDTH });
     expect(rail()?.dataset.labels).toBe('shown');
     expect(tab('artifacts').textContent?.trim()).toBe('Artifacts');
     expect(tab('artifacts').title).toBe('');
@@ -219,6 +220,11 @@ describe('tab strip', () => {
     // The name is still there for a tooltip and for assistive technology.
     expect(tab('artifacts').title).toBe('Artifacts');
     expect(tab('artifacts').getAttribute('aria-label')).toBe('Artifacts');
+  });
+
+  it('shows icons only at the default width, where six labels do not fit', () => {
+    render();
+    expect(rail()?.dataset.labels).toBe('icons');
   });
 });
 
@@ -411,6 +417,29 @@ describe('tab bodies', () => {
     await settle();
     expect(document.querySelectorAll('[data-fixture-body]').length).toBe(1);
     expect(fixtureCounts().mounts).toBe(3);
+  });
+
+  it('tells a body that the width is being dragged, from the press to the release', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    render({ tab: 'files', bodies: { files: fixture } });
+    await settle();
+    const body = () => document.querySelector<HTMLElement>('[data-fixture-body]');
+    expect(body()?.dataset.resizing).toBe('false');
+    handle().setPointerCapture = vi.fn();
+    const pointer = (type: string, clientX: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      handle().dispatchEvent(event);
+      flushSync();
+    };
+    pointer('pointerdown', 1000);
+    // Before the pointer has moved at all.
+    expect(body()?.dataset.resizing).toBe('true');
+    pointer('pointermove', 960);
+    expect(body()?.dataset.resizing).toBe('true');
+    pointer('pointerup', 960);
+    expect(body()?.dataset.resizing).toBe('false');
   });
 
   it('offers another try when a body fails to load', async () => {

@@ -1,0 +1,1472 @@
+//! The Browser tab of the workspace rail: one web page shown in a native webview that is a
+//! child of the main window.
+//!
+//! The page is not part of the Iris interface. It runs in a webview of its own (label
+//! [`PANE_LABEL`]) with its own engine and its own data folder, so sign-ins made there persist
+//! across restarts and never touch the main window's profile or the user's own browser. The
+//! webview exists only while the Browser tab is mounted: the tab creates it when it is first
+//! shown and destroys it when the rail closes, and with it the engine's processes.
+//!
+//! Rules a change must keep:
+//!
+//! - **The page gets no Iris commands.** The webview is listed in no capability, the command
+//!   handler in `lib.rs` refuses every webview but `main`, and the pane is not allowed to
+//!   navigate to the address the Iris interface itself is served from.
+//! - **Only `http://` and `https://` pages.** A page that asks for a new window is shown in the
+//!   pane instead; a download is cancelled and reported, never saved silently.
+//! - **Engine options are fixed when the engine starts.** Changing them means closing the
+//!   webview, waiting for its engine to exit and creating it again ([`restart`]).
+//!
+//! The functions in the "API for other modules" section are what the extension and sign-in
+//! import modules call; they do not need to touch anything else in this file.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, Url};
+
+/// Label of the main window and of its own webview.
+pub const MAIN_LABEL: &str = "main";
+/// Label of the pane's webview. It appears in no capability file.
+pub const PANE_LABEL: &str = "web-pane";
+/// Sent to the main webview whenever the page, its title or its history changes.
+pub const STATE_EVENT: &str = "iris://browser-state";
+/// Sent to the main webview when the pane refused something the user should know about.
+pub const NOTICE_EVENT: &str = "iris://browser-notice";
+/// What the pane shows before an address was entered.
+pub const BLANK_URL: &str = "about:blank";
+
+/// Folder below the browser root that holds everything the engine stores for sites.
+const PROFILE_DIR: &str = "profile";
+/// Folder name of the browser root inside the Iris data directory.
+const ROOT_DIR: &str = "browser";
+
+// --- Engine options -------------------------------------------------------------------------
+
+/// What the engine is started with. Fixed for the lifetime of one webview.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EngineOptions {
+    /// Whether the engine starts with extension support. Off unless an extension was added.
+    pub extensions_enabled: bool,
+    /// Unpacked extension folders to load, each holding a `manifest.json`. Ignored while
+    /// `extensions_enabled` is false. An extension the profile still remembers from an
+    /// earlier start that is not in this list is removed from the profile.
+    pub extension_dirs: Vec<PathBuf>,
+}
+
+// --- Geometry -------------------------------------------------------------------------------
+
+/// Where the pane sits inside the main window's client area, in logical (CSS) pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+pub struct Bounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Bounds {
+    /// Largest edge a pane is given; a guard against nonsense from a broken layout.
+    const MAX_EDGE: f64 = 20_000.0;
+
+    /// Whole, finite, non-negative pixels. A pane is never smaller than one pixel, because
+    /// an engine given an empty rectangle keeps its previous size.
+    pub fn sanitized(self) -> Bounds {
+        let clean = |value: f64, min: f64| {
+            if value.is_finite() {
+                value.round().clamp(min, Self::MAX_EDGE)
+            } else {
+                min
+            }
+        };
+        Bounds {
+            x: clean(self.x, 0.0),
+            y: clean(self.y, 0.0),
+            width: clean(self.width, 1.0),
+            height: clean(self.height, 1.0),
+        }
+    }
+
+    fn hidden() -> Bounds {
+        Bounds { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }
+    }
+}
+
+// --- What the interface is told -------------------------------------------------------------
+
+/// The state of the pane as the toolbar shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneSnapshot {
+    /// Whether a webview exists.
+    pub open: bool,
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+
+/// Something the pane refused, shown above the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneNotice {
+    /// `download_blocked`, `scheme_blocked` or `own_address_blocked`.
+    pub kind: &'static str,
+    /// The address the notice is about. For a download it can be opened in the system browser.
+    pub url: String,
+}
+
+/// Whether this build can show a page at all, and where it keeps the page's data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserSupport {
+    pub available: bool,
+    /// Why not, in a sentence, when `available` is false.
+    pub reason: Option<String>,
+    /// Folder that holds cookies, storage and cache of the pane.
+    pub data_dir: String,
+}
+
+// --- Address rules --------------------------------------------------------------------------
+
+/// What happens to an address a page, or the user, wants the pane to go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Destination {
+    /// Shown in the pane.
+    Pane,
+    /// Handed to the operating system (a mail or telephone link).
+    System,
+    /// Refused.
+    Refused,
+}
+
+/// The origins the Iris interface itself is served from. The pane never goes there: a page
+/// loaded from them would count as part of Iris.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppOrigins {
+    /// Development server origin (scheme, host, port), when running against one.
+    pub dev: Option<(String, String, Option<u16>)>,
+}
+
+impl AppOrigins {
+    pub fn of(app: &AppHandle) -> Self {
+        let dev = if tauri::is_dev() {
+            app.config().build.dev_url.as_ref().and_then(origin_parts)
+        } else {
+            None
+        };
+        Self { dev }
+    }
+
+    /// Whether `url` is served by Iris itself: the app's own `*.localhost` protocol hosts,
+    /// or the development server.
+    pub fn contains(&self, url: &Url) -> bool {
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        if host == "tauri.localhost" || host == "ipc.localhost" || host == "asset.localhost" {
+            return true;
+        }
+        if matches!(url.scheme(), "tauri" | "ipc" | "asset") {
+            return true;
+        }
+        match (&self.dev, origin_parts(url)) {
+            (Some(dev), Some(candidate)) => *dev == candidate,
+            _ => false,
+        }
+    }
+}
+
+fn origin_parts(url: &Url) -> Option<(String, String, Option<u16>)> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    // `localhost` and the loopback addresses name the same server.
+    let host = match host.as_str() {
+        "127.0.0.1" | "[::1]" => "localhost".to_string(),
+        _ => host,
+    };
+    Some((url.scheme().to_string(), host, url.port_or_known_default()))
+}
+
+/// Where an address goes. `extensions` allows the engine's own extension pages, which exist
+/// only while extension support is on.
+pub fn destination_for(url: &Url, origins: &AppOrigins, extensions: bool) -> Destination {
+    match url.scheme() {
+        "http" | "https" => {
+            if origins.contains(url) {
+                Destination::Refused
+            } else {
+                Destination::Pane
+            }
+        }
+        "about" if url.as_str() == BLANK_URL => Destination::Pane,
+        "chrome-extension" | "extension" if extensions => Destination::Pane,
+        "mailto" | "tel" => Destination::System,
+        _ => Destination::Refused,
+    }
+}
+
+/// Where the address of a new-window request goes, or `None` when there is nothing to show.
+/// A page that opens an empty window (`window.open('')`, `about:blank`) means to fill it
+/// itself; showing that in the pane would replace the page the user is on with nothing.
+pub fn new_window_destination(
+    url: &Url,
+    origins: &AppOrigins,
+    extensions: bool,
+) -> Option<Destination> {
+    if url.as_str() == BLANK_URL {
+        return None;
+    }
+    Some(destination_for(url, origins, extensions))
+}
+
+/// Check an address typed into the address field. The interface has already added a scheme;
+/// this is the gate that decides, whatever the interface sent.
+pub fn parse_address(input: &str, origins: &AppOrigins) -> Result<Url, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a web address.".to_string());
+    }
+    if trimmed.len() > 8192 {
+        return Err("That address is too long.".to_string());
+    }
+    let url = Url::parse(trimmed).map_err(|_| "That is not a web address.".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("The Browser tab opens http:// and https:// addresses only.".to_string());
+    }
+    if url.host_str().unwrap_or_default().is_empty() {
+        return Err("That address has no site name.".to_string());
+    }
+    if origins.contains(&url) {
+        return Err("That address belongs to Iris itself and cannot be opened here.".to_string());
+    }
+    Ok(url)
+}
+
+// --- Data folder ----------------------------------------------------------------------------
+
+/// The browser root: `browser/` beside the config file when a config path was given by hand
+/// (a test window with `IRIS_CONFIG_PATH` then keeps its own sign-ins), otherwise `browser/`
+/// in the machine-local Iris data directory, so a large cache is never part of a roaming
+/// profile.
+pub fn browser_root_for(
+    config_path: &Path,
+    config_path_overridden: bool,
+    local_data_dir: Option<PathBuf>,
+) -> PathBuf {
+    let beside_config = || {
+        config_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
+            .join(ROOT_DIR)
+    };
+    if config_path_overridden {
+        return beside_config();
+    }
+    match local_data_dir {
+        Some(dir) => dir.join(ROOT_DIR),
+        None => beside_config(),
+    }
+}
+
+fn default_browser_root(config_path: &Path) -> PathBuf {
+    let overridden = std::env::var(crate::config::CONFIG_PATH_ENV)
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
+    let local = directories::ProjectDirs::from("dev", "iris", "Iris")
+        .map(|dirs| dirs.data_local_dir().to_path_buf());
+    browser_root_for(config_path, overridden, local)
+}
+
+// --- State ----------------------------------------------------------------------------------
+
+struct Inner {
+    webview: Option<tauri::Webview>,
+    /// Whether the Browser tab is mounted and owns the webview. A webview that exists
+    /// without it was created for one task (clearing data, writing cookies) and is closed
+    /// when that task ends.
+    attached: bool,
+    options: EngineOptions,
+    bounds: Bounds,
+    visible: bool,
+    /// Whether keyboard focus is inside the page.
+    focused: bool,
+    /// Where the pane is, or where it goes the next time it is created.
+    target: Option<Url>,
+    snapshot: PaneSnapshot,
+}
+
+/// The pane's state, kept as Tauri managed state.
+pub struct BrowserPane {
+    root: PathBuf,
+    /// Serialises creating and destroying the webview, so an engine is never started while
+    /// the previous one on the same data folder is still shutting down.
+    lifecycle: tokio::sync::Mutex<()>,
+    inner: Mutex<Inner>,
+}
+
+impl BrowserPane {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            lifecycle: tokio::sync::Mutex::new(()),
+            inner: Mutex::new(Inner {
+                webview: None,
+                attached: false,
+                options: EngineOptions::default(),
+                bounds: Bounds::hidden(),
+                visible: false,
+                focused: false,
+                target: None,
+                snapshot: PaneSnapshot::default(),
+            }),
+        }
+    }
+
+    /// The pane's state for an Iris whose config file is at `config_path`.
+    pub fn beside_config(config_path: &Path) -> Self {
+        Self::new(default_browser_root(config_path))
+    }
+
+    /// Folder that holds everything Iris keeps for the Browser tab. The engine's own data is
+    /// in [`Self::data_dir`] below it; anything else in it is left alone by Clear browsing data.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The engine's data folder: cookies, site storage, cache.
+    pub fn data_dir(&self) -> PathBuf {
+        self.root.join(PROFILE_DIR)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn snapshot(&self) -> PaneSnapshot {
+        self.lock().snapshot.clone()
+    }
+
+    fn webview(&self) -> Option<tauri::Webview> {
+        self.lock().webview.clone()
+    }
+}
+
+fn pane(app: &AppHandle) -> Result<tauri::State<'_, BrowserPane>, String> {
+    app.try_state::<BrowserPane>()
+        .ok_or_else(|| "The Browser tab is not available in this build.".to_string())
+}
+
+fn emit_state(app: &AppHandle, snapshot: &PaneSnapshot) {
+    let _ = app.emit_to(MAIN_LABEL, STATE_EVENT, snapshot);
+}
+
+/// The notice for an address the pane refused to go to.
+fn refusal_kind(url: &Url, origins: &AppOrigins) -> &'static str {
+    if origins.contains(url) {
+        "own_address_blocked"
+    } else {
+        "scheme_blocked"
+    }
+}
+
+fn emit_notice(app: &AppHandle, kind: &'static str, url: &str) {
+    let notice = PaneNotice { kind, url: url.to_string() };
+    let _ = app.emit_to(MAIN_LABEL, NOTICE_EVENT, notice);
+}
+
+/// Why this build has no Browser tab, or `None` when it has one.
+pub fn unavailable_reason() -> Option<String> {
+    if cfg!(windows) {
+        None
+    } else {
+        Some(
+            "The Browser tab is available in Iris for Windows. It is not available on macOS \
+             and Linux yet."
+                .to_string(),
+        )
+    }
+}
+
+// --- Engine (Windows) -----------------------------------------------------------------------
+
+#[cfg(windows)]
+mod engine {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::rc::Rc;
+    use std::time::Duration;
+    use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewBuilder};
+    use tauri::{LogicalPosition, LogicalSize, WebviewUrl};
+    use tokio::sync::oneshot;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2BrowserExtension, ICoreWebView2Environment,
+        ICoreWebView2Environment5, ICoreWebView2Profile2, ICoreWebView2Profile7,
+        ICoreWebView2Settings4, ICoreWebView2_13,
+    };
+    use webview2_com::{
+        take_pwstr, BrowserExtensionRemoveCompletedHandler, BrowserProcessExitedEventHandler,
+        ClearBrowsingDataCompletedHandler, DocumentTitleChangedEventHandler,
+        FocusChangedEventHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
+        NavigationStartingEventHandler, ProfileAddBrowserExtensionCompletedHandler,
+        ProfileGetBrowserExtensionsCompletedHandler, SourceChangedEventHandler,
+    };
+    use windows_core::{Interface, BOOL, HSTRING, PWSTR};
+
+    /// How long a closed engine is given to exit before the next one may start.
+    const ENGINE_EXIT_WAIT: Duration = Duration::from_secs(5);
+    /// How long one engine task (clearing data, loading extensions) may take.
+    const ENGINE_TASK_WAIT: Duration = Duration::from_secs(20);
+
+    thread_local! {
+        // Environments of closed webviews, kept until their engine has exited: the exit
+        // event is only delivered while the environment object is alive. Main thread only.
+        static CLOSING: RefCell<Vec<ICoreWebView2Environment>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// `WEBVIEW2_USER_DATA_FOLDER` makes every webview of the process use one data folder,
+    /// whatever folder it asked for. It is set for some test windows. The pane must never
+    /// share a folder with the Iris window, so the variable is taken away while the pane's
+    /// engine is created and put back afterwards. `add_child` returns once the engine
+    /// exists, so nothing else is created in between.
+    struct DataFolderOverride(Option<std::ffi::OsString>);
+
+    impl DataFolderOverride {
+        const NAME: &'static str = "WEBVIEW2_USER_DATA_FOLDER";
+
+        fn lift() -> Self {
+            let saved = std::env::var_os(Self::NAME);
+            if saved.is_some() {
+                std::env::remove_var(Self::NAME);
+            }
+            Self(saved)
+        }
+    }
+
+    impl Drop for DataFolderOverride {
+        fn drop(&mut self) {
+            if let Some(saved) = self.0.take() {
+                std::env::set_var(Self::NAME, saved);
+            }
+        }
+    }
+
+    fn engine_error(what: &str, err: impl std::fmt::Display) -> String {
+        format!("{what}: {err}")
+    }
+
+    unsafe fn read_text(read: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> String {
+        let mut text = PWSTR::null();
+        match read(&mut text) {
+            Ok(()) => take_pwstr(text),
+            Err(_) => String::new(),
+        }
+    }
+
+    unsafe fn read_flag(read: impl FnOnce(*mut BOOL) -> windows_core::Result<()>) -> bool {
+        let mut flag = BOOL::default();
+        read(&mut flag).is_ok() && flag.as_bool()
+    }
+
+    /// Read the page's address, title and history from the engine and tell the interface.
+    /// `loading` is set by the navigation events and kept otherwise. Main thread only.
+    fn publish(app: &AppHandle, core: &ICoreWebView2, loading: Option<bool>) {
+        let Some(pane) = app.try_state::<BrowserPane>() else {
+            return;
+        };
+        let (url, title, back, forward) = unsafe {
+            (
+                read_text(|out| core.Source(out)),
+                read_text(|out| core.DocumentTitle(out)),
+                read_flag(|out| core.CanGoBack(out)),
+                read_flag(|out| core.CanGoForward(out)),
+            )
+        };
+        let snapshot = {
+            let mut inner = pane.lock();
+            if inner.webview.is_none() {
+                return;
+            }
+            if let Ok(parsed) = Url::parse(&url) {
+                if parsed.as_str() != BLANK_URL {
+                    inner.target = Some(parsed);
+                }
+            }
+            let next = PaneSnapshot {
+                open: true,
+                url,
+                title,
+                loading: loading.unwrap_or(inner.snapshot.loading),
+                can_go_back: back,
+                can_go_forward: forward,
+            };
+            if next == inner.snapshot {
+                return;
+            }
+            inner.snapshot = next.clone();
+            next
+        };
+        emit_state(app, &snapshot);
+    }
+
+    /// Settings and event handlers of a new webview. Runs on the main thread.
+    unsafe fn configure(app: &AppHandle, platform: &tauri::webview::PlatformWebview) {
+        let controller = platform.controller();
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+
+        // The engine's own "save password?" prompt stays off: Iris has no place to manage
+        // what it would store.
+        if let Ok(settings) = core.Settings().and_then(|s| s.cast::<ICoreWebView2Settings4>()) {
+            let _ = settings.SetIsPasswordAutosaveEnabled(false);
+        }
+
+        let mut token = 0i64;
+
+        let handle = app.clone();
+        let _ = core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |core, args| {
+                // The navigation rules ran before this handler and may have cancelled the
+                // navigation (a link to another app, a refused address). A cancelled
+                // navigation never completes, so it must not be reported as loading.
+                let mut cancelled = BOOL::default();
+                if let Some(args) = args {
+                    let _ = args.Cancel(&mut cancelled);
+                }
+                if let (Some(core), false) = (core, cancelled.as_bool()) {
+                    publish(&handle, &core, Some(true));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        let handle = app.clone();
+        let _ = core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |core, _| {
+                if let Some(core) = core {
+                    publish(&handle, &core, Some(false));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        let handle = app.clone();
+        let _ = core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |core, _| {
+                if let Some(core) = core {
+                    publish(&handle, &core, None);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        let handle = app.clone();
+        let _ = core.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |core, _| {
+                if let Some(core) = core {
+                    publish(&handle, &core, None);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        let handle = app.clone();
+        let _ = core.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(Box::new(move |core, _| {
+                if let Some(core) = core {
+                    publish(&handle, &core, None);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        for focused in [true, false] {
+            let handle = app.clone();
+            let handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+                if let Some(pane) = handle.try_state::<BrowserPane>() {
+                    pane.lock().focused = focused;
+                }
+                Ok(())
+            }));
+            let _ = if focused {
+                controller.add_GotFocus(&handler, &mut token)
+            } else {
+                controller.add_LostFocus(&handler, &mut token)
+            };
+        }
+    }
+
+    /// Make the profile hold exactly the extensions of `dirs`: add each folder, then remove
+    /// whatever else the profile still remembers. Reports once everything has settled.
+    /// Runs on the main thread; every callback arrives there too.
+    unsafe fn sync_extensions(
+        platform: &tauri::webview::PlatformWebview,
+        dirs: Vec<PathBuf>,
+        done: oneshot::Sender<Result<(), String>>,
+    ) {
+        let profile = platform
+            .controller()
+            .CoreWebView2()
+            .and_then(|core| core.cast::<ICoreWebView2_13>())
+            .and_then(|core| core.Profile())
+            .and_then(|profile| profile.cast::<ICoreWebView2Profile7>());
+        let profile = match profile {
+            Ok(profile) => profile,
+            Err(err) => {
+                let _ = done.send(Err(engine_error("Extensions are not supported by this engine", err)));
+                return;
+            }
+        };
+
+        struct Progress {
+            pending: usize,
+            wanted: HashSet<String>,
+            failures: Vec<String>,
+            done: Option<oneshot::Sender<Result<(), String>>>,
+        }
+        let progress = Rc::new(RefCell::new(Progress {
+            pending: dirs.len(),
+            wanted: HashSet::new(),
+            failures: Vec::new(),
+            done: Some(done),
+        }));
+
+        // Called when every folder was answered: drop what is not wanted any more.
+        fn finish(profile: &ICoreWebView2Profile7, progress: &Rc<RefCell<Progress>>) {
+            let report = |progress: &Rc<RefCell<Progress>>| {
+                let mut state = progress.borrow_mut();
+                let outcome = if state.failures.is_empty() {
+                    Ok(())
+                } else {
+                    Err(state.failures.join("; "))
+                };
+                if let Some(done) = state.done.take() {
+                    let _ = done.send(outcome);
+                }
+            };
+            let shared = Rc::clone(progress);
+            let listed = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+                move |result, list| {
+                    if let (Ok(()), Some(list)) = (result, list) {
+                        let mut count = 0u32;
+                        let _ = unsafe { list.Count(&mut count) };
+                        for index in 0..count {
+                            let Ok(extension) = (unsafe { list.GetValueAtIndex(index) }) else {
+                                continue;
+                            };
+                            let id = unsafe { read_text(|out| extension.Id(out)) };
+                            if !shared.borrow().wanted.contains(&id) {
+                                let removed =
+                                    BrowserExtensionRemoveCompletedHandler::create(Box::new(|_| Ok(())));
+                                let _ = unsafe { extension.Remove(&removed) };
+                            }
+                        }
+                    }
+                    report(&shared);
+                    Ok(())
+                },
+            ));
+            if unsafe { profile.GetBrowserExtensions(&listed) }.is_err() {
+                report(progress);
+            }
+        }
+
+        if dirs.is_empty() {
+            finish(&profile, &progress);
+            return;
+        }
+        for dir in dirs {
+            let shared = Rc::clone(&progress);
+            let owner = profile.clone();
+            let label = dir.display().to_string();
+            let failed_label = label.clone();
+            let added = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
+                move |result, extension: Option<ICoreWebView2BrowserExtension>| {
+                    {
+                        let mut state = shared.borrow_mut();
+                        match (result, extension) {
+                            (Ok(()), Some(extension)) => {
+                                let id = unsafe { read_text(|out| extension.Id(out)) };
+                                state.wanted.insert(id);
+                            }
+                            (Err(err), _) => state.failures.push(format!("{label}: {err}")),
+                            (Ok(()), None) => state.failures.push(format!("{label}: not loaded")),
+                        }
+                        state.pending -= 1;
+                        if state.pending > 0 {
+                            return Ok(());
+                        }
+                    }
+                    finish(&owner, &shared);
+                    Ok(())
+                },
+            ));
+            if let Err(err) = profile.AddBrowserExtension(&HSTRING::from(dir.as_path()), &added) {
+                let all_answered = {
+                    let mut state = progress.borrow_mut();
+                    state.failures.push(format!("{failed_label}: {err}"));
+                    state.pending -= 1;
+                    state.pending == 0
+                };
+                if all_answered {
+                    finish(&profile, &progress);
+                }
+            }
+        }
+    }
+
+    /// Wait for something that answers from the main thread.
+    async fn answered<T>(rx: oneshot::Receiver<T>, wait: Duration, what: &str) -> Result<T, String> {
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(_)) => Err(format!("{what} was interrupted.")),
+            Err(_) => Err(format!("{what} took too long.")),
+        }
+    }
+
+    /// Create the webview. The caller holds the lifecycle lock and has checked that none exists.
+    pub(super) async fn create(
+        app: &AppHandle,
+        bounds: Bounds,
+        visible: bool,
+        url: Url,
+    ) -> Result<(), String> {
+        let pane = pane(app)?;
+        let window = app
+            .get_window(MAIN_LABEL)
+            .ok_or_else(|| "The Iris window is not open.".to_string())?;
+        let options = pane.lock().options.clone();
+        let data_dir = pane.data_dir();
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|err| engine_error("The browser's data folder could not be created", err))?;
+
+        let origins = AppOrigins::of(app);
+        let extensions = options.extensions_enabled;
+        // With extensions the first page waits until they are loaded, so their content
+        // scripts see it.
+        let first_url = if extensions { Url::parse(BLANK_URL).expect("valid") } else { url.clone() };
+
+        let nav_app = app.clone();
+        let nav_origins = origins.clone();
+        let window_app = app.clone();
+        let window_origins = origins.clone();
+        let download_app = app.clone();
+        let builder = WebviewBuilder::new(PANE_LABEL, WebviewUrl::External(first_url))
+            .data_directory(data_dir)
+            .browser_extensions_enabled(extensions)
+            .on_navigation(move |target| match destination_for(target, &nav_origins, extensions) {
+                Destination::Pane => true,
+                Destination::System => {
+                    let _ = crate::provider_auth::open_in_system_browser(target.as_str());
+                    false
+                }
+                Destination::Refused => {
+                    emit_notice(&nav_app, refusal_kind(target, &nav_origins), target.as_str());
+                    false
+                }
+            })
+            // A page never gets a second window: what it wanted to open is shown in the pane.
+            .on_new_window(move |target, _features| {
+                match new_window_destination(&target, &window_origins, extensions) {
+                    // An empty window the page means to fill itself: nothing to show.
+                    None => {}
+                    Some(Destination::Pane) => {
+                        if let Some(webview) = window_app.get_webview(PANE_LABEL) {
+                            let _ = webview.navigate(target);
+                        }
+                    }
+                    Some(Destination::System) => {
+                        let _ = crate::provider_auth::open_in_system_browser(target.as_str());
+                    }
+                    Some(Destination::Refused) => {
+                        let kind = refusal_kind(&target, &window_origins);
+                        emit_notice(&window_app, kind, target.as_str());
+                    }
+                }
+                NewWindowResponse::Deny
+            })
+            // Downloads are cancelled and reported; nothing is written to disk.
+            .on_download(move |_webview, event| {
+                if let DownloadEvent::Requested { url, .. } = event {
+                    emit_notice(&download_app, "download_blocked", url.as_str());
+                }
+                false
+            });
+
+        let placed = if visible { bounds.sanitized() } else { Bounds::hidden() };
+        let webview = {
+            let _own_folder = DataFolderOverride::lift();
+            window
+                .add_child(
+                    builder,
+                    LogicalPosition::new(placed.x, placed.y),
+                    LogicalSize::new(placed.width, placed.height),
+                )
+                .map_err(|err| engine_error("The page could not be started", err))?
+        };
+        if !visible {
+            let _ = webview.hide();
+        }
+
+        {
+            let mut inner = pane.lock();
+            inner.webview = Some(webview.clone());
+            inner.bounds = bounds;
+            inner.visible = visible;
+            inner.focused = false;
+            inner.snapshot = PaneSnapshot {
+                open: true,
+                url: url.to_string(),
+                loading: url.as_str() != BLANK_URL,
+                ..PaneSnapshot::default()
+            };
+        }
+
+        let configure_app = app.clone();
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
+        let dirs = options.extension_dirs.clone();
+        webview
+            .with_webview(move |platform| unsafe {
+                configure(&configure_app, &platform);
+                if extensions {
+                    sync_extensions(&platform, dirs, ready_tx);
+                } else {
+                    let _ = ready_tx.send(Ok(()));
+                }
+            })
+            .map_err(|err| engine_error("The page could not be set up", err))?;
+        let loaded = answered(ready_rx, ENGINE_TASK_WAIT, "Loading extensions").await;
+        if extensions && url.as_str() != BLANK_URL {
+            let _ = webview.navigate(url);
+        }
+        emit_state(app, &pane.snapshot());
+        // A folder that failed to load does not stop the pane; the caller is told.
+        loaded.and_then(|result| result)
+    }
+
+    /// Close the webview and wait until its engine has exited. The caller holds the
+    /// lifecycle lock.
+    pub(super) async fn destroy(app: &AppHandle) {
+        let Ok(pane) = pane(app) else {
+            return;
+        };
+        let webview = {
+            let mut inner = pane.lock();
+            inner.visible = false;
+            inner.focused = false;
+            inner.snapshot = PaneSnapshot::default();
+            inner.webview.take()
+        };
+        let Some(webview) = webview else {
+            return;
+        };
+        let (exit_tx, exit_rx) = oneshot::channel::<()>();
+        let registered = webview.with_webview(move |platform| unsafe {
+            let environment = platform.environment();
+            let Ok(watcher) = environment.cast::<ICoreWebView2Environment5>() else {
+                return;
+            };
+            let mut exit_tx = Some(exit_tx);
+            let mut token = 0i64;
+            let handler = BrowserProcessExitedEventHandler::create(Box::new(move |environment, _| {
+                if let Some(environment) = environment {
+                    CLOSING.with(|closing| {
+                        closing.borrow_mut().retain(|kept| kept.as_raw() != environment.as_raw());
+                    });
+                }
+                if let Some(tx) = exit_tx.take() {
+                    let _ = tx.send(());
+                }
+                Ok(())
+            }));
+            if watcher.add_BrowserProcessExited(&handler, &mut token).is_ok() {
+                CLOSING.with(|closing| closing.borrow_mut().push(environment));
+            }
+        });
+        let _ = webview.close();
+        if registered.is_ok() {
+            let _ = tokio::time::timeout(ENGINE_EXIT_WAIT, exit_rx).await;
+        }
+        emit_state(app, &PaneSnapshot::default());
+    }
+
+    pub(super) fn history(webview: &tauri::Webview, step: HistoryStep) -> Result<(), String> {
+        webview
+            .with_webview(move |platform| unsafe {
+                let Ok(core) = platform.controller().CoreWebView2() else {
+                    return;
+                };
+                let _ = match step {
+                    HistoryStep::Back => core.GoBack(),
+                    HistoryStep::Forward => core.GoForward(),
+                    HistoryStep::Stop => core.Stop(),
+                };
+            })
+            .map_err(|err| engine_error("The page did not respond", err))
+    }
+
+    /// Delete everything the engine stored for sites, and wait until it has.
+    pub(super) async fn clear_data(webview: &tauri::Webview) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel::<Result<(), String>>();
+        webview
+            .with_webview(move |platform| unsafe {
+                let mut tx = Some(tx);
+                let profile = platform
+                    .controller()
+                    .CoreWebView2()
+                    .and_then(|core| core.cast::<ICoreWebView2_13>())
+                    .and_then(|core| core.Profile())
+                    .and_then(|profile| profile.cast::<ICoreWebView2Profile2>());
+                let started = profile.and_then(|profile| {
+                    let mut reply = tx.take();
+                    profile.ClearBrowsingDataAll(&ClearBrowsingDataCompletedHandler::create(
+                        Box::new(move |result| {
+                            if let Some(reply) = reply.take() {
+                                let _ = reply.send(
+                                    result.map_err(|err| engine_error("Clearing failed", err)),
+                                );
+                            }
+                            Ok(())
+                        }),
+                    ))
+                });
+                if let (Err(err), Some(tx)) = (started, tx.take()) {
+                    let _ = tx.send(Err(engine_error("Browsing data could not be cleared", err)));
+                }
+            })
+            .map_err(|err| engine_error("The page did not respond", err))?;
+        answered(rx, ENGINE_TASK_WAIT, "Clearing browsing data").await?
+    }
+}
+
+#[cfg(not(windows))]
+mod engine {
+    use super::*;
+
+    fn unavailable() -> String {
+        unavailable_reason().unwrap_or_else(|| "The Browser tab is not available.".to_string())
+    }
+
+    pub(super) async fn create(
+        _app: &AppHandle,
+        _bounds: Bounds,
+        _visible: bool,
+        _url: Url,
+    ) -> Result<(), String> {
+        Err(unavailable())
+    }
+
+    pub(super) async fn destroy(_app: &AppHandle) {}
+
+    pub(super) fn history(_webview: &tauri::Webview, _step: HistoryStep) -> Result<(), String> {
+        Err(unavailable())
+    }
+
+    pub(super) async fn clear_data(_webview: &tauri::Webview) -> Result<(), String> {
+        Err(unavailable())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HistoryStep {
+    Back,
+    Forward,
+    Stop,
+}
+
+fn blank() -> Url {
+    Url::parse(BLANK_URL).expect("about:blank is a valid address")
+}
+
+/// Run `task` against a live webview. When the Browser tab is not mounted, a hidden webview
+/// on the same data folder and with the same engine options is created for the task and
+/// closed after it, so the engine is not left running.
+async fn with_engine<T, F, Fut>(app: &AppHandle, task: F) -> Result<T, String>
+where
+    F: FnOnce(tauri::Webview) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    if let Some(reason) = unavailable_reason() {
+        return Err(reason);
+    }
+    let pane = pane(app)?;
+    let _guard = pane.lifecycle.lock().await;
+    let temporary = pane.webview().is_none();
+    // An error from `create` can come after the webview exists (an extension folder that
+    // did not load, a setup step that failed). The task still runs against that webview,
+    // and the temporary webview is closed below whatever happened.
+    let created = if temporary {
+        engine::create(app, Bounds::hidden(), false, blank()).await
+    } else {
+        Ok(())
+    };
+    let outcome = match (pane.webview(), created) {
+        (Some(webview), _) => task(webview).await,
+        (None, Err(err)) => Err(err),
+        (None, Ok(())) => Err("The page could not be started.".to_string()),
+    };
+    if temporary && !pane.lock().attached {
+        engine::destroy(app).await;
+    }
+    outcome
+}
+
+// --- API for other modules ------------------------------------------------------------------
+
+/// Folder that holds everything Iris keeps for the Browser tab. A module that stores its own
+/// files for the pane (unpacked extensions, for example) puts them in a folder of its own
+/// here, beside `profile/`: Clear browsing data empties the engine's profile only.
+pub fn browser_root(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(pane(app)?.root().to_path_buf())
+}
+
+/// The pane's data folder (cookies, site storage, cache).
+pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(pane(app)?.data_dir())
+}
+
+/// The options the engine is, or will next be, started with.
+pub fn engine_options(app: &AppHandle) -> Result<EngineOptions, String> {
+    Ok(pane(app)?.lock().options.clone())
+}
+
+/// Set the options for the next engine start without touching a running pane. Call this at
+/// startup; use [`restart`] when the options change while Iris runs.
+pub fn set_engine_options(app: &AppHandle, options: EngineOptions) -> Result<(), String> {
+    pane(app)?.lock().options = options;
+    Ok(())
+}
+
+/// Send the pane to `url`. Unlike the address field, this accepts any address the engine can
+/// show, including an extension's own pages; the caller is trusted. Returns `false` when no
+/// pane is open: the address is then where the pane starts the next time it is shown.
+pub fn navigate(app: &AppHandle, url: Url) -> Result<bool, String> {
+    let pane = pane(app)?;
+    let webview = {
+        let mut inner = pane.lock();
+        inner.target = Some(url.clone());
+        if inner.attached { inner.webview.clone() } else { None }
+    };
+    match webview {
+        Some(webview) => webview
+            .navigate(url)
+            .map(|()| true)
+            .map_err(|err| format!("The page could not be opened: {err}")),
+        None => Ok(false),
+    }
+}
+
+/// Close the pane's webview, wait for its engine to exit, and create it again with
+/// `options`, on the page it was showing. With no pane open the options are only stored.
+/// An `Err` after the pane was recreated names the extension folders that did not load.
+pub async fn restart(app: &AppHandle, options: EngineOptions) -> Result<(), String> {
+    let pane = pane(app)?;
+    let _guard = pane.lifecycle.lock().await;
+    let (was_open, attached, bounds, visible, target) = {
+        let mut inner = pane.lock();
+        inner.options = options;
+        (
+            inner.webview.is_some(),
+            inner.attached,
+            inner.bounds,
+            inner.visible,
+            inner.target.clone(),
+        )
+    };
+    if !was_open {
+        return Ok(());
+    }
+    engine::destroy(app).await;
+    if !attached {
+        return Ok(());
+    }
+    engine::create(app, bounds, visible, target.unwrap_or_else(blank)).await
+}
+
+/// Write cookies into the pane's cookie store through the engine's own cookie API. Works
+/// whether or not the Browser tab is open. Returns how many were written.
+pub async fn set_cookies(
+    app: &AppHandle,
+    cookies: Vec<tauri::webview::Cookie<'static>>,
+) -> Result<usize, String> {
+    with_engine(app, |webview| async move {
+        let mut written = 0;
+        for cookie in cookies {
+            webview
+                .set_cookie(cookie)
+                .map_err(|err| format!("A cookie could not be written: {err}"))?;
+            written += 1;
+        }
+        Ok(written)
+    })
+    .await
+}
+
+/// Every cookie in the pane's cookie store. Works whether or not the Browser tab is open.
+pub async fn cookies(app: &AppHandle) -> Result<Vec<tauri::webview::Cookie<'static>>, String> {
+    with_engine(app, |webview| async move {
+        webview
+            .cookies()
+            .map_err(|err| format!("The cookies could not be read: {err}"))
+    })
+    .await
+}
+
+/// Delete everything the engine stored for sites: cookies, site storage, cache. Every site is
+/// signed out. Only the engine's profile is touched; other folders in [`browser_root`] stay.
+pub async fn clear_browsing_data(app: &AppHandle) -> Result<(), String> {
+    with_engine(app, |webview| async move {
+        engine::clear_data(&webview).await?;
+        // A page on screen would keep showing its signed-in state until it is loaded again.
+        let _ = webview.reload();
+        Ok(())
+    })
+    .await
+}
+
+// --- Commands (main window only) ------------------------------------------------------------
+
+#[tauri::command]
+pub fn browser_support(app: AppHandle) -> Result<BrowserSupport, String> {
+    let pane = pane(&app)?;
+    let reason = unavailable_reason();
+    Ok(BrowserSupport {
+        available: reason.is_none(),
+        reason,
+        data_dir: pane.data_dir().display().to_string(),
+    })
+}
+
+/// The Browser tab was mounted: create the page, or take over one that exists.
+#[tauri::command]
+pub async fn browser_open(
+    app: AppHandle,
+    bounds: Bounds,
+    visible: bool,
+) -> Result<PaneSnapshot, String> {
+    if let Some(reason) = unavailable_reason() {
+        return Err(reason);
+    }
+    let pane = pane(&app)?;
+    let _guard = pane.lifecycle.lock().await;
+    let (exists, target) = {
+        let mut inner = pane.lock();
+        inner.attached = true;
+        (inner.webview.is_some(), inner.target.clone())
+    };
+    if exists {
+        place(&pane, Some(bounds), visible);
+    } else if let Err(err) = engine::create(&app, bounds, visible, target.unwrap_or_else(blank)).await {
+        if pane.webview().is_none() {
+            pane.lock().attached = false;
+            return Err(err);
+        }
+        // The page runs; only an extension folder failed to load.
+    }
+    Ok(pane.snapshot())
+}
+
+/// The Browser tab was unmounted (the rail closed): destroy the page and its engine.
+#[tauri::command]
+pub async fn browser_close(app: AppHandle) -> Result<(), String> {
+    let pane = pane(&app)?;
+    let _guard = pane.lifecycle.lock().await;
+    pane.lock().attached = false;
+    engine::destroy(&app).await;
+    Ok(())
+}
+
+fn place(pane: &BrowserPane, bounds: Option<Bounds>, visible: bool) {
+    let (webview, bounds, was_visible, had_focus) = {
+        let mut inner = pane.lock();
+        if !inner.attached {
+            return;
+        }
+        if let Some(bounds) = bounds {
+            inner.bounds = bounds;
+        }
+        let was_visible = inner.visible;
+        inner.visible = visible;
+        let had_focus = inner.focused;
+        if !visible {
+            inner.focused = false;
+        }
+        (inner.webview.clone(), inner.bounds, was_visible, had_focus)
+    };
+    let Some(webview) = webview else {
+        return;
+    };
+    if visible {
+        let rect = bounds.sanitized();
+        let _ = webview.set_bounds(tauri::Rect {
+            position: tauri::LogicalPosition::new(rect.x, rect.y).into(),
+            size: tauri::LogicalSize::new(rect.width, rect.height).into(),
+        });
+        if !was_visible {
+            let _ = webview.show();
+        }
+    } else if was_visible {
+        let _ = webview.hide();
+        // A hidden page must not keep the keyboard: hand it back to the Iris interface.
+        if had_focus {
+            if let Some(main) = webview.app_handle().get_webview(MAIN_LABEL) {
+                let _ = main.set_focus();
+            }
+        }
+    }
+}
+
+/// Move, show or hide the page. `bounds` is the placeholder's rectangle in the window.
+#[tauri::command]
+pub async fn browser_place(
+    app: AppHandle,
+    bounds: Option<Bounds>,
+    visible: bool,
+) -> Result<(), String> {
+    let pane = pane(&app)?;
+    place(&pane, bounds, visible);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn browser_navigate(app: AppHandle, url: String) -> Result<(), String> {
+    let address = parse_address(&url, &AppOrigins::of(&app))?;
+    if navigate(&app, address)? {
+        Ok(())
+    } else {
+        Err("The Browser tab is not open.".to_string())
+    }
+}
+
+fn attached_webview(app: &AppHandle) -> Result<tauri::Webview, String> {
+    let pane = pane(app)?;
+    let inner = pane.lock();
+    match (&inner.webview, inner.attached) {
+        (Some(webview), true) => Ok(webview.clone()),
+        _ => Err("The Browser tab is not open.".to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn browser_back(app: AppHandle) -> Result<(), String> {
+    engine::history(&attached_webview(&app)?, HistoryStep::Back)
+}
+
+#[tauri::command]
+pub async fn browser_forward(app: AppHandle) -> Result<(), String> {
+    engine::history(&attached_webview(&app)?, HistoryStep::Forward)
+}
+
+#[tauri::command]
+pub async fn browser_stop(app: AppHandle) -> Result<(), String> {
+    engine::history(&attached_webview(&app)?, HistoryStep::Stop)
+}
+
+#[tauri::command]
+pub async fn browser_reload(app: AppHandle) -> Result<(), String> {
+    attached_webview(&app)?
+        .reload()
+        .map_err(|err| format!("The page could not be reloaded: {err}"))
+}
+
+/// Open an address in the system browser: the page on screen, or the address of a notice.
+#[tauri::command]
+pub async fn browser_open_external(app: AppHandle, url: Option<String>) -> Result<(), String> {
+    let address = match url {
+        Some(url) => url,
+        None => pane(&app)?.snapshot().url,
+    };
+    let address = parse_address(&address, &AppOrigins::of(&app))
+        .map_err(|_| "There is no page to open in the system browser.".to_string())?;
+    crate::provider_auth::open_in_system_browser(address.as_str())
+}
+
+#[tauri::command]
+pub async fn browser_clear_data(app: AppHandle) -> Result<(), String> {
+    clear_browsing_data(&app).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).expect("test address parses")
+    }
+
+    fn dev_origins() -> AppOrigins {
+        AppOrigins { dev: Some(("http".to_string(), "localhost".to_string(), Some(1420))) }
+    }
+
+    #[test]
+    fn the_address_field_opens_web_pages_only() {
+        let origins = AppOrigins::default();
+        assert_eq!(
+            parse_address("  https://example.com/docs?q=1  ", &origins).unwrap().as_str(),
+            "https://example.com/docs?q=1"
+        );
+        assert!(parse_address("http://localhost:6901/", &origins).is_ok());
+        for refused in [
+            "",
+            "   ",
+            "example.com",
+            "file:///workspace/demo-app/notes.txt",
+            "javascript:alert(1)",
+            "data:text/html,<p>hello</p>",
+            "about:blank",
+            "chrome-extension://abcdefghijklmnop/popup.html",
+            "ftp://example.com/file",
+            "https://",
+        ] {
+            assert!(parse_address(refused, &origins).is_err(), "{refused} should be refused");
+        }
+        assert!(parse_address(&format!("https://example.com/{}", "a".repeat(9000)), &origins).is_err());
+    }
+
+    #[test]
+    fn the_pane_never_opens_the_address_iris_is_served_from() {
+        let origins = dev_origins();
+        for own in [
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+            "http://ipc.localhost/get_app_bootstrap",
+            "http://localhost:1420/",
+            "http://127.0.0.1:1420/dev-checks/chat-width.html",
+        ] {
+            assert!(parse_address(own, &origins).is_err(), "{own} should be refused");
+            assert_eq!(destination_for(&url(own), &origins, false), Destination::Refused);
+        }
+        // Another port on this computer is an ordinary site.
+        assert!(parse_address("http://localhost:6901/", &origins).is_ok());
+        assert_eq!(
+            destination_for(&url("http://localhost:1421/"), &origins, false),
+            Destination::Pane
+        );
+        // Without a development server only the app's own hosts are refused.
+        assert!(parse_address("http://localhost:1420/", &AppOrigins::default()).is_ok());
+    }
+
+    #[test]
+    fn a_page_can_only_send_the_pane_to_web_pages() {
+        let origins = AppOrigins::default();
+        let go = |text: &str, extensions: bool| destination_for(&url(text), &origins, extensions);
+        assert_eq!(go("https://example.com/", false), Destination::Pane);
+        assert_eq!(go("http://example.com/", false), Destination::Pane);
+        assert_eq!(go("about:blank", false), Destination::Pane);
+        assert_eq!(go("mailto:someone@example.com", false), Destination::System);
+        assert_eq!(go("tel:+15550100", false), Destination::System);
+        for refused in [
+            "file:///workspace/demo-app/notes.txt",
+            "javascript:alert(1)",
+            "data:text/html,<p>hello</p>",
+            "about:srcdoc",
+            "demo-app://open",
+            "edge://settings",
+        ] {
+            assert_eq!(go(refused, false), Destination::Refused, "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_empty_new_window_leaves_the_page_where_it_is() {
+        let origins = AppOrigins::default();
+        let open = |text: &str| new_window_destination(&url(text), &origins, false);
+        assert_eq!(open("about:blank"), None);
+        assert_eq!(open("https://example.com/next"), Some(Destination::Pane));
+        assert_eq!(open("mailto:someone@example.com"), Some(Destination::System));
+        assert_eq!(open("demo-app://open"), Some(Destination::Refused));
+        // A navigation of the page itself to the blank page is still allowed.
+        assert_eq!(
+            destination_for(&url("about:blank"), &origins, false),
+            Destination::Pane
+        );
+    }
+
+    #[test]
+    fn extension_pages_open_only_while_extension_support_is_on() {
+        let origins = AppOrigins::default();
+        let page = url("chrome-extension://abcdefghijklmnop/popup/index.html");
+        assert_eq!(destination_for(&page, &origins, false), Destination::Refused);
+        assert_eq!(destination_for(&page, &origins, true), Destination::Pane);
+    }
+
+    #[test]
+    fn bounds_are_whole_pixels_inside_sane_limits() {
+        let clean = Bounds { x: 10.4, y: 20.6, width: 300.5, height: 0.0 }.sanitized();
+        assert_eq!(clean, Bounds { x: 10.0, y: 21.0, width: 301.0, height: 1.0 });
+        let broken = Bounds { x: f64::NAN, y: -5.0, width: f64::INFINITY, height: 1e9 }.sanitized();
+        assert_eq!(broken, Bounds { x: 0.0, y: 0.0, width: 1.0, height: 20_000.0 });
+    }
+
+    #[test]
+    fn the_data_folder_is_local_by_default_and_beside_a_config_given_by_hand() {
+        let config = Path::new("/workspace/iris-config/config.json");
+        let local = Some(PathBuf::from("/workspace/local-data"));
+        assert_eq!(
+            browser_root_for(config, false, local.clone()),
+            Path::new("/workspace/local-data").join("browser")
+        );
+        assert_eq!(
+            browser_root_for(config, true, local),
+            Path::new("/workspace/iris-config").join("browser")
+        );
+        assert_eq!(
+            browser_root_for(config, false, None),
+            Path::new("/workspace/iris-config").join("browser")
+        );
+    }
+
+    #[test]
+    fn the_engine_profile_is_one_folder_inside_the_browser_root() {
+        let pane = BrowserPane::new(PathBuf::from("/workspace/local-data/browser"));
+        assert_eq!(pane.root(), Path::new("/workspace/local-data/browser"));
+        assert_eq!(pane.data_dir(), Path::new("/workspace/local-data/browser").join("profile"));
+        assert!(pane.data_dir().starts_with(pane.root()));
+        assert_ne!(pane.data_dir(), pane.root());
+    }
+
+    #[test]
+    fn a_new_pane_is_closed_and_starts_without_extension_support() {
+        let pane = BrowserPane::new(PathBuf::from("/workspace/local-data/browser"));
+        assert_eq!(pane.snapshot(), PaneSnapshot::default());
+        assert!(!pane.snapshot().open);
+        let options = pane.lock().options.clone();
+        assert!(!options.extensions_enabled);
+        assert!(options.extension_dirs.is_empty());
+    }
+
+    #[test]
+    fn the_state_sent_to_the_interface_is_camel_case() {
+        let json = serde_json::to_value(PaneSnapshot {
+            open: true,
+            url: "https://example.com/".to_string(),
+            title: "Example".to_string(),
+            loading: false,
+            can_go_back: true,
+            can_go_forward: false,
+        })
+        .expect("serialize");
+        assert_eq!(json["canGoBack"], true);
+        assert_eq!(json["canGoForward"], false);
+        let support = serde_json::to_value(BrowserSupport {
+            available: false,
+            reason: Some("Not here".to_string()),
+            data_dir: "/workspace/local-data/browser/profile".to_string(),
+        })
+        .expect("serialize");
+        assert_eq!(support["dataDir"], "/workspace/local-data/browser/profile");
+    }
+
+    #[test]
+    fn the_pane_webview_is_not_the_main_webview() {
+        assert_ne!(PANE_LABEL, MAIN_LABEL);
+        // The capability file grants to the main webview by label and names nothing else.
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).expect("capability");
+        assert_eq!(capability["webviews"], serde_json::json!([MAIN_LABEL]));
+        assert!(capability.get("windows").is_none());
+        assert!(capability.get("remote").is_none());
+    }
+}

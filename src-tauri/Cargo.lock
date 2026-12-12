@@ -2259,6 +2259,8 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tower-http",
+ "webview2-com",
+ "windows-core",
  "xcap",
 ]
 
