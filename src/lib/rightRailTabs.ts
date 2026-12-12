@@ -37,6 +37,9 @@ export interface RightRailContext {
   project?: ScratchpadProject | null;
   /** Open the Settings view on the section with this id. Absent where there is no Settings. */
   openSettings?: (sectionId: string) => void;
+  /** One-shot navigation from a link; consumed only after the native pane opens. */
+  pendingBrowserUrl?: string | null;
+  onBrowserUrlTaken?: () => void;
   /**
    * The folder of the project the session belongs to, for a session that has no working
    * folder of its own. Null when it has neither.

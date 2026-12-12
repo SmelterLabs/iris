@@ -355,7 +355,7 @@ Only what was written to be read sits in a bubble: your message on the right, th
 
 ### Replies: formatting, files and media
 
-- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. Links open in your browser.
+- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. On Windows, right-click and choose **Open in Browser pane** to see the page alongside your chat, or **Open in external browser** to use your default browser.
 - **Files in replies:** a file path or a link to a file that the Artifacts tab can show opens there when clicked.
 - **Media from the agent:** when an agent includes media (a Hermes `MEDIA:<path>` tag, a Markdown image pointing at a file or an `https://` address, or an image part), Iris shows it in the reply:
   - **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.avif`, `.svg`, `.ico`) appear where they are mentioned; large ones are scaled down. Click an image for the full-size preview with its dimensions, size and path.
