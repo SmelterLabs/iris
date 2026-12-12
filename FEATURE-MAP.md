@@ -312,6 +312,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Agent default in a new session** — Leave a new session on the model its agent is set to start on, before the first message.
 - **Reasoning effort per model** — Each model offers its own levels, from Off to Max; a click on the Effort row applies one at once, and the model button shows the level in use.
 - **Model and effort in one click** — Every model row offers that model's levels.
+- **Usual effort level** — New sessions start on the level you last chose.
 - **Sticky session model** — The picked model is sent with every turn and survives refreshes, restarts and forks.
 - **Served model shown live** — The model button shows the model answering a running turn.
 - **Provider groups and search** — Browse the connected providers, with the rest folded under Not connected, or search by name, id, lab or provider and pick the first match with Enter.

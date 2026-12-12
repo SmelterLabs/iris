@@ -481,8 +481,26 @@ describe('a session that exists on a gateway', () => {
       provider: 'provider-alpha',
       model: 'alpha-large',
       reasoningEffort: 'max',
+      effortChosen: true,
     });
     expect(document.querySelector('[data-picker-effort]')).toBeNull();
+  });
+
+  it('gives a model picked for a session without a level the level the user last chose', async () => {
+    const props = renderChat({ session: EXISTING, reasoningEffort: null, usualEffort: 'xhigh', folderAuto: false });
+    await settle();
+    modelTrigger().click();
+    await settle();
+    const small = [...document.querySelectorAll<HTMLElement>('[data-model-row]')].find((row) =>
+      row.textContent!.includes('Alpha Small'),
+    )!;
+    small.click();
+    await settle();
+    expect(props.onSelectModel).toHaveBeenCalledExactlyOnceWith({
+      provider: 'provider-alpha',
+      model: 'alpha-small',
+      reasoningEffort: 'xhigh',
+    });
   });
 
   it('shows no level for a session Iris sent none for', async () => {

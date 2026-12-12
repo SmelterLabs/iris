@@ -63,6 +63,8 @@
     showReasoning: boolean;
     /** The level sent for what is being picked for; null when none was sent. */
     reasoningEffort: string | null;
+    /** The level a picked model gets while none was sent: the one the user last chose. */
+    usualEffort: string | null;
     /** First row for "no specific model"; null when a model must be chosen. */
     defaultOption: PickerDefaultOption | null;
     /** Models that are listed but cannot be chosen, each with a visible reason. */
@@ -96,6 +98,7 @@
     sourceNote,
     showReasoning,
     reasoningEffort,
+    usualEffort,
     defaultOption,
     disabledModels = [],
     unset = false,
@@ -210,8 +213,11 @@
     }
     return rows;
   });
-  /** The level a click on a model row asks for: the one in use, fitted to that model. */
-  const carried = $derived(reasoningEffort ?? DEFAULT_REASONING_EFFORT);
+  /**
+   * The level a click on a model row asks for, fitted to that model: the one in use, else
+   * the one the user last chose, else the default level.
+   */
+  const carried = $derived(reasoningEffort ?? (usualEffort || DEFAULT_REASONING_EFFORT));
   /** What the effort control applies to: the model in use, or the one the default stands for. */
   const effort = $derived(
     showReasoning
@@ -226,7 +232,7 @@
   );
   /** The one level of the effort control the arrow keys land on. */
   const effortStop = $derived(
-    effort ? (effort.current ?? effortInEffect(effort.levels, DEFAULT_REASONING_EFFORT)) : null,
+    effort ? (effort.current ?? effortInEffect(effort.levels, carried)) : null,
   );
   const listKnown = $derived(options !== null);
 
@@ -308,9 +314,14 @@
 
   /**
    * Choose a model (with a level, where the choice carries one), or the no-selection row
-   * when called without a model.
+   * when called without a model. `levelChosen` says the level itself was clicked.
    */
-  async function pick(providerSlug?: string, modelId?: string, level?: ReasoningEffort | null) {
+  async function pick(
+    providerSlug?: string,
+    modelId?: string,
+    level?: ReasoningEffort | null,
+    levelChosen = false,
+  ) {
     if (saving) return;
     try {
       await onSelect(
@@ -319,6 +330,7 @@
               provider: providerSlug,
               model: modelId,
               reasoningEffort: showReasoning ? (level ?? undefined) : undefined,
+              ...(showReasoning && level && levelChosen ? { effortChosen: true as const } : {}),
             }
           : null,
       );
@@ -445,7 +457,7 @@
               : isActive
                 ? `${levelTitle(level, levels)}, in use`
                 : `${levelTitle(level, levels)}: what a click on the model's name uses`}
-            onclick={() => pick(row.providerSlug, row.model, level)}
+            onclick={() => pick(row.providerSlug, row.model, level, true)}
           >
             {effortText(level, levels).label}
           </button>
@@ -755,7 +767,7 @@
                 aria-pressed={level === effort.current}
                 disabled={saving}
                 title={levelTitle(level, effort.levels)}
-                onclick={() => pick(effort.provider, effort.model, level)}
+                onclick={() => pick(effort.provider, effort.model, level, true)}
               >
                 {effortText(level, effort.levels).label}
               </button>

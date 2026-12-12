@@ -152,6 +152,8 @@
     loadingModelOptions: boolean;
     /** The reasoning effort sent for this session; null when Iris sent none. */
     reasoningEffort?: string | null;
+    /** The reasoning effort level the user last chose, in any session. */
+    usualEffort?: string | null;
     /** The roster the agent and folder controls beside the composer choose from. */
     hosts: HostConfig[];
     agents: AgentConfig[];
@@ -192,9 +194,7 @@
     onApprove: (choice: string) => Promise<void>;
     onDismissRun: () => void;
     /** `null` (a new session only) means the agent's own default model. */
-    onSelectModel: (
-      selection: { provider: string; model: string; reasoningEffort?: string } | null,
-    ) => Promise<void>;
+    onSelectModel: (selection: ModelPickerSelection | null) => Promise<void>;
     onRefreshModels: () => void;
     favoriteModels: FavoriteModel[];
     onToggleFavoriteModel: (fav: FavoriteModel) => Promise<void>;
@@ -224,6 +224,7 @@
     modelOptions,
     loadingModelOptions,
     reasoningEffort = null,
+    usualEffort = null,
     hosts,
     agents,
     projects,
@@ -1954,6 +1955,7 @@
               activeLabel="active"
               showReasoning
               {reasoningEffort}
+              {usualEffort}
               prefer="above"
               defaultOption={session.localOnly
                 ? {

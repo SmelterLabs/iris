@@ -391,6 +391,14 @@ describe('what survives a restart', () => {
     expect('reasoningEffort' in stored.pendingSessions[0]).toBe(false);
   });
 
+  it('keeps the usual reasoning effort level when it names a level', () => {
+    expect(parseLocalSessionState({ usualReasoningEffort: 'xhigh' }).usualReasoningEffort).toBe('xhigh');
+    for (const value of ['', 'extreme', 3, null]) {
+      expect('usualReasoningEffort' in parseLocalSessionState({ usualReasoningEffort: value })).toBe(false);
+    }
+    expect('usualReasoningEffort' in parseLocalSessionState({ version: 1 })).toBe(false);
+  });
+
   it('drops the per-session levels an earlier version kept here: the session reports its own', () => {
     const stored = parseLocalSessionState({ sessionEfforts: { 'agent-alpha:sess-1': 'high' } });
     expect('sessionEfforts' in stored).toBe(false);
