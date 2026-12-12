@@ -215,9 +215,12 @@ export function hasGatewayTitle(session: SessionSummary): boolean {
 /** Only while Naming… is visible, recognize Hermes's instant titles even without the bridge. */
 export function isDerivedGatewayTitle(session: SessionSummary, prompt: string): boolean {
   if (session.titleSource) return session.titleSource === 'derived';
-  const title = collapse(session.title).toLowerCase();
-  if (/^[^\p{L}\p{N}]*friendly greeting(?: in chat)?[^\p{L}\p{N}]*$/u.test(title)) return true;
+  const original = collapse(session.title).toLowerCase();
   const line = collapse(firstLine(prompt)).toLowerCase();
+  if (original === line) return true; // The prompt itself may end in an issue number.
+  // Hermes appends " #N" on collisions. Ignore it only for placeholder detection.
+  const title = original.replace(/ #\d+$/, '');
+  if (/^[^\p{L}\p{N}]*friendly greeting(?: in chat)?[^\p{L}\p{N}]*$/u.test(title)) return true;
   const cut = title.replace(/(?:…|\.{3})$/, '').trimEnd();
   return title === line || (cut !== title && cut.length > 0 && line.startsWith(cut));
 }

@@ -163,6 +163,11 @@ it.each([
     'investigate slow startup when loading a large…', 'Project startup performance'],
   ['hello', 'hello', 'Welcome'],
   ['hello', 'Friendly greeting', 'Opening conversation'],
+  ['hello', 'Friendly greeting #2', 'Opening conversation #2'],
+  ['hello', 'hello #2', 'Welcome'],
+  ['investigate slow startup when loading a large project after an upgrade',
+    'investigate slow startup when loading a large… #12', 'Project startup performance'],
+  ['Review issue #42', 'Review issue #42', 'Issue triage #42'],
 ])('waits for the first name after an unmarked native placeholder (case %#)', async (prompt, cut, name) => {
   vi.mocked(ipc.getTitleCapabilities).mockResolvedValue(noBridge);
   await open();
@@ -196,11 +201,11 @@ it.each(['llm', 'user'] as const)('trusts an explicit %s source even for a promp
   expect(ipc.patchSession).not.toHaveBeenCalled();
 });
 
-it('settles on the first-message fallback if an unmarked cut never improves', async () => {
+it.each(['hello', 'Friendly greeting #2'])('uses the fallback if "%s" never improves', async (title) => {
   vi.mocked(ipc.getTitleCapabilities).mockResolvedValue(noBridge);
   await open();
   await send('hello');
-  row = { ...row, title: 'hello', titleOrigin: 'gateway' };
+  row = { ...row, title, titleOrigin: 'gateway' };
   await vi.advanceTimersByTimeAsync(20_000);
   expectTitle('Hello');
   row = { ...row, title: 'Late model result' };

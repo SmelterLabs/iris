@@ -292,7 +292,7 @@ When more than one applies, the one higher in the table is shown. While a sessio
 
 Iris names each session for you. A few seconds after you send the first message, a model reads that message (and the names of any attached files) and writes a short title that says what the session is about, for example **Upgrade the app server to the latest release**. The title is in the language you wrote in.
 
-- **While the name is being written** the row and the chat header show **Naming…**, dimmed. Your message is not held up: naming runs beside the turn and is never part of the conversation.
+- **While the name is being written**, the row and chat header show **Naming…**. Iris keeps waiting if the gateway sends a temporary name such as **Friendly greeting #2**. Naming runs alongside your message without delaying it.
 - **Even a greeting gets just one name.** If the reply finishes while **Naming…** is still showing, the first name can still arrive. Iris never uses the reply or later turns to replace the name you saw.
 - **To choose your own name**, use **Rename** in the sidebar or type `/title Your title`. Iris also picks up renames that the gateway identifies as user changes.
 - **To ask for a different name**, wait for **Naming…** to finish, then right-click the session and choose **Regenerate title**. This uses the conversation so far. If it fails, the old name stays.
