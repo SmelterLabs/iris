@@ -40,6 +40,11 @@
    */
   let loadPending = $state(false);
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Why the last read of the list while pending failed; the reads go on. */
+  let refreshError = $state<string | null>(null);
+  let failedReads = 0;
+  /** Set when Settings is closed: nothing that is still answering may start a timer then. */
+  let gone = false;
   let loadError = $state<string | null>(null);
   /** What is running: adding from a source, or a change of one extension. */
   let busy = $state<{ kind: 'add'; source: ExtensionSource } | { kind: 'row'; id: string } | null>(null);
@@ -48,28 +53,42 @@
   const list = $derived(extensions ?? []);
 
   function watch(pending: boolean) {
-    loadPending = pending;
     if (pollTimer) clearTimeout(pollTimer);
-    pollTimer = pending ? setTimeout(readAgain, pollMs) : null;
+    pollTimer = null;
+    if (gone) return;
+    loadPending = pending;
+    if (!pending) {
+      failedReads = 0;
+      refreshError = null;
+      return;
+    }
+    // Reads that fail are spaced out, up to sixteen times the usual wait.
+    pollTimer = setTimeout(readAgain, pollMs * 2 ** Math.min(failedReads, 4));
   }
 
   async function readAgain() {
     pollTimer = null;
+    if (gone) return;
     // A change that is running answers with its own list.
     if (busy) return watch(true);
     try {
       const found = await listBrowserExtensions();
+      if (gone) return;
       if (busy) return watch(true);
+      failedReads = 0;
+      refreshError = null;
       extensions = found.extensions;
       watch(found.loadPending);
-    } catch {
-      // Nothing more is known; the next change or opening of Settings reads again.
-      watch(false);
+    } catch (err) {
+      if (gone) return;
+      // The engine's answer is still out: keep the note, say what happened, try again.
+      failedReads += 1;
+      refreshError = browserErrorText(err, 'The list could not be read.');
+      watch(true);
     }
   }
 
   onMount(() => {
-    let gone = false;
     listBrowserExtensions()
       .then((found) => {
         if (gone) return;
@@ -77,6 +96,7 @@
         watch(found.loadPending);
       })
       .catch((err) => {
+        if (gone) return;
         loadError = browserErrorText(err, 'The extensions could not be loaded.');
       });
     return () => {
@@ -87,7 +107,10 @@
   });
 
   function finish(action: ExtensionAction, change: BrowserExtensionChange) {
+    if (gone) return;
     extensions = change.extensions;
+    failedReads = 0;
+    refreshError = null;
     watch(change.loadUnconfirmed);
     loadError = null;
     result = describeExtensionChange(action, change);
@@ -261,6 +284,11 @@
   {#if loadPending}
     <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs leading-relaxed" role="status" data-browser-extensions-loading>
       {EXTENSIONS_LOADING_NOTE}
+      {#if refreshError}
+        <span data-browser-extensions-loading-error>
+          Reading the list again failed ({refreshError.replace(/[.\s]+$/, '')}). Iris keeps trying.
+        </span>
+      {/if}
     </p>
   {/if}
 

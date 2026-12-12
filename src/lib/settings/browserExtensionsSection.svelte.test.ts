@@ -35,6 +35,10 @@ const backend = vi.hoisted(() => ({
   /** What reading the list says about the engine's answer. */
   loadPending: false,
   lists: 0,
+  /** Reads of the list that fail before one succeeds again. */
+  listFailsNext: 0,
+  /** While set, reads of the list and additions wait for it. */
+  hold: null as Promise<void> | null,
   failure: null as string | null,
   adds: [] as string[],
   toggles: [] as Array<{ id: string; enabled: boolean }>,
@@ -51,18 +55,25 @@ function changed(subject: BrowserExtension | null): BrowserExtensionChange {
     notLoaded: backend.notLoaded,
     folderLeft: backend.folderLeft,
     paneError: backend.paneError,
-    loadUnconfirmed: backend.loadUnconfirmed,
+    // As the backend does: the engine's state when the change answers.
+    loadUnconfirmed: backend.loadUnconfirmed || backend.loadPending,
   };
 }
 
 vi.mock('../browserExtensionsIpc', () => ({
   listBrowserExtensions: async () => {
     backend.lists += 1;
+    if (backend.hold) await backend.hold;
+    if (backend.listFailsNext > 0) {
+      backend.listFailsNext -= 1;
+      throw 'The list of extensions could not be read.';
+    }
     if (backend.listFailure) throw backend.listFailure;
     return { extensions: backend.list, loadPending: backend.loadPending };
   },
   addBrowserExtension: async (source: string) => {
     backend.adds.push(source);
+    if (backend.hold) await backend.hold;
     if (backend.failure) throw backend.failure;
     if (!backend.picked) return null;
     const added = backend.picked as BrowserExtension;
@@ -118,6 +129,8 @@ beforeEach(() => {
     loadUnconfirmed: false,
     loadPending: false,
     lists: 0,
+    listFailsNext: 0,
+    hold: null,
     failure: null,
     adds: [],
     toggles: [],
@@ -366,6 +379,118 @@ describe('Settings → Browser → Extensions', () => {
     expect(loadingNote()).toBeNull();
     expect(row(NOTES.id).textContent).toContain('did not load this extension');
     expect(backend.lists).toBe(reads + 1);
+  });
+
+  const REFUSED = { ...NOTES, problem: 'The browser engine did not load this extension.' };
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const openPolling = async (pollMs = 15) => {
+    mounted = mount(BrowserExtensionsSection, { target: document.body, props: { pollMs } });
+    await settle();
+  };
+
+  it('keeps the loading warning when an extension that is switched off is removed', async () => {
+    // The engine still answers for the extension that is on; the other one is not loaded,
+    // so removing it leaves the engine alone.
+    backend.list = [NOTES, { ...VAULT, enabled: false }];
+    backend.loadPending = true;
+    backend.pane = 'unchanged';
+    await openPolling();
+    expect(loadingNote()).not.toBeNull();
+
+    removeOf(VAULT.id).click();
+    await settle();
+    expect(backend.removes).toEqual([VAULT.id]);
+    expect(rows().map((item) => item.dataset.browserExtension)).toEqual([NOTES.id]);
+    expect(loadingNote()).not.toBeNull();
+
+    // The delayed refusal still reaches the row that stayed.
+    backend.list = [REFUSED];
+    backend.loadPending = false;
+    await pause(80);
+    await settle();
+    expect(loadingNote()).toBeNull();
+    expect(row(NOTES.id).textContent).toContain('did not load this extension');
+  });
+
+  it('keeps the warning and reads again after a read of the list failed', async () => {
+    backend.list = [NOTES];
+    backend.loadPending = true;
+    // Reads 200 ms apart, and 400 ms after one that failed: wide enough to look in between.
+    await openPolling(200);
+    const before = backend.lists;
+
+    // The next read fails. The warning stays, says so, and the reads go on.
+    backend.listFailsNext = 1;
+    backend.list = [REFUSED];
+    backend.loadPending = false;
+    await pause(250);
+    await settle();
+    expect(backend.lists).toBe(before + 1);
+    expect(loadingNote()).not.toBeNull();
+    expect(
+      document.querySelector('[data-browser-extensions-loading-error]')?.textContent?.replace(/\s+/g, ' '),
+    ).toContain('Reading the list again failed (The list of extensions could not be read). Iris keeps trying.');
+    expect(rows().length).toBe(1);
+
+    // The read after that succeeds and has the refusal.
+    await pause(450);
+    await settle();
+    expect(backend.lists).toBe(before + 2);
+    expect(loadingNote()).toBeNull();
+    expect(row(NOTES.id).textContent).toContain('did not load this extension');
+  });
+
+  it('spaces out the reads while they keep failing', async () => {
+    backend.list = [NOTES];
+    backend.loadPending = true;
+    await openPolling();
+    const before = backend.lists;
+    backend.listFailsNext = 1000;
+    // Fifteen, thirty, sixty, a hundred and twenty milliseconds apart: four reads at most.
+    await pause(200);
+    await settle();
+    expect(backend.lists - before).toBeGreaterThanOrEqual(2);
+    expect(backend.lists - before).toBeLessThanOrEqual(4);
+    expect(loadingNote()).not.toBeNull();
+  });
+
+  it('starts no further reads when Settings is closed while a read is still answering', async () => {
+    backend.list = [NOTES];
+    backend.loadPending = true;
+    await openPolling();
+    // The next read is under way and does not answer yet.
+    let release = () => {};
+    backend.hold = new Promise<void>((resolve) => (release = resolve));
+    const before = backend.lists;
+    await pause(40);
+    expect(backend.lists).toBe(before + 1);
+
+    await unmount(mounted!);
+    mounted = null;
+    backend.hold = null;
+    release();
+    await pause(250);
+    expect(backend.lists).toBe(before + 1);
+  });
+
+  it('starts no reads when Settings is closed while a change is still answering', async () => {
+    await openPolling();
+    let release = () => {};
+    backend.hold = new Promise<void>((resolve) => (release = resolve));
+    backend.picked = NOTES;
+    backend.loadUnconfirmed = true;
+    backend.loadPending = true;
+    addButton('folder').click();
+    await settle();
+    expect(backend.adds).toEqual(['folder']);
+    const before = backend.lists;
+
+    await unmount(mounted!);
+    mounted = null;
+    backend.hold = null;
+    release();
+    await pause(250);
+    expect(backend.lists).toBe(before);
   });
 
   it('stops reading the list when Settings is closed while the engine still loads', async () => {

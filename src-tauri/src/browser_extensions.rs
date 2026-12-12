@@ -913,8 +913,10 @@ pub struct ExtensionChange {
     pub folder_left: bool,
     /// Why the page could not be started again, when `pane` is `failed`.
     pub pane_error: Option<String>,
-    /// The page is back, but the engine had not answered for every extension when the wait
-    /// for it ended: `not_loaded` and the list say nothing yet about what it refused.
+    /// An engine is running and has not answered for every extension: `not_loaded` and the
+    /// list say nothing yet about what it refused. This is the engine's state when the
+    /// change answers, whatever the change did to the pane: a change that leaves the engine
+    /// alone (removing an extension that is switched off) does not end a load that is out.
     pub load_unconfirmed: bool,
 }
 
@@ -923,12 +925,11 @@ struct Applied {
     pane: PaneOutcome,
     not_loaded: Vec<String>,
     error: Option<String>,
-    load_unconfirmed: bool,
 }
 
 impl Applied {
     fn quiet(pane: PaneOutcome) -> Self {
-        Self { pane, not_loaded: Vec::new(), error: None, load_unconfirmed: false }
+        Self { pane, not_loaded: Vec::new(), error: None }
     }
 }
 
@@ -957,12 +958,6 @@ fn load_pending_now(app: &AppHandle) -> bool {
     )
 }
 
-/// Whether a change must say that the engine's answer about the extensions is still out:
-/// the page was started again, and no finished load result is there yet. Without this a
-/// wait that ran out would look like a load in which nothing was refused.
-pub fn load_is_unconfirmed(pane: &PaneOutcome, load_finished: bool) -> bool {
-    matches!(pane, PaneOutcome::Reloaded) && !load_finished
-}
 
 /// The folders the engine loaded, each with the id the engine gave it. An id that more than
 /// one folder was given names one installation only, and nothing says which folder it is, so
@@ -1011,13 +1006,7 @@ async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
     forget_page_of_unloaded_extension(app, &after);
     let (pane, error) =
         outcome_of_restart(app.get_webview(browser::PANE_LABEL).is_some(), restarted);
-    let load_finished = browser::extension_load(app).ok().flatten().is_some();
-    Applied {
-        load_unconfirmed: load_is_unconfirmed(&pane, load_finished),
-        pane,
-        not_loaded: observe_engine(app, state),
-        error,
-    }
+    Applied { pane, not_loaded: observe_engine(app, state), error }
 }
 
 /// What a restart did, from what is there once it has returned. Whether a page existed
@@ -1219,6 +1208,8 @@ pub async fn browser_extensions_add(
     // The extension is on the list from here on, so the answer is the list, whatever
     // happens to the pane.
     let applied = apply(&app, &state).await;
+    // Asked before the list is read, as in `browser_extensions_list`.
+    let load_unconfirmed = load_pending_now(&app);
     Ok(Some(ExtensionChange {
         extensions: listed(&app, &state)?,
         pane: applied.pane,
@@ -1226,7 +1217,7 @@ pub async fn browser_extensions_add(
         not_loaded: applied.not_loaded,
         folder_left: false,
         pane_error: applied.error,
-        load_unconfirmed: applied.load_unconfirmed,
+        load_unconfirmed,
     }))
 }
 
@@ -1243,6 +1234,7 @@ pub async fn browser_extensions_set_enabled(
         forget_refusal(&state, &id);
     }
     let applied = apply(&app, &state).await;
+    let load_unconfirmed = load_pending_now(&app);
     let extensions = listed(&app, &state)?;
     Ok(ExtensionChange {
         subject: extensions.iter().find(|extension| extension.id == id).cloned(),
@@ -1251,7 +1243,7 @@ pub async fn browser_extensions_set_enabled(
         not_loaded: applied.not_loaded,
         folder_left: false,
         pane_error: applied.error,
-        load_unconfirmed: applied.load_unconfirmed,
+        load_unconfirmed,
     })
 }
 
@@ -1273,6 +1265,7 @@ pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<Ext
         tokio::time::sleep(Duration::from_millis(200)).await;
         deleted = state.store.delete_folder(&id);
     }
+    let load_unconfirmed = load_pending_now(&app);
     Ok(ExtensionChange {
         extensions: listed(&app, &state)?,
         pane: applied.pane,
@@ -1280,7 +1273,7 @@ pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<Ext
         not_loaded: applied.not_loaded,
         folder_left: !deleted,
         pane_error: applied.error,
-        load_unconfirmed: applied.load_unconfirmed,
+        load_unconfirmed,
     })
 }
 
@@ -1672,12 +1665,10 @@ mod tests {
     #[test]
     fn a_load_the_engine_has_not_finished_is_said_and_its_late_result_is_used() {
         // The page is back but the wait for the engine ran out: that is said, and nothing is
-        // concluded about any extension.
-        assert!(load_is_unconfirmed(&PaneOutcome::Reloaded, false));
-        assert!(!load_is_unconfirmed(&PaneOutcome::Reloaded, true));
-        for pane in [PaneOutcome::Unchanged, PaneOutcome::NextOpen, PaneOutcome::Failed] {
-            assert!(!load_is_unconfirmed(&pane, false));
-        }
+        // concluded about any extension. It is the engine's state that is said, with every
+        // change, so one that leaves the engine alone does not end a load that is still out.
+        assert!(load_is_pending(true, false));
+        assert!(!load_is_pending(true, true));
         let rejected = PathBuf::from("/data/browser/extensions/aaaa");
         let slow = PathBuf::from("/data/browser/extensions/bbbb");
         let mut refused = HashSet::new();

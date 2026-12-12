@@ -46,8 +46,9 @@ export interface BrowserExtensionChange {
   /** Why the page could not be started again, when `pane` is `failed`. */
   paneError: string | null;
   /**
-   * The page is back, but the engine had not answered for every extension when the wait for
-   * it ended, so nothing is known yet about what it refused.
+   * An engine is running and has not answered for every extension, so nothing is known yet
+   * about what it refused. The engine's state when the change answered, whatever the change
+   * did to the page.
    */
   loadUnconfirmed: boolean;
 }
