@@ -418,6 +418,28 @@ const SHORTCUT_LIST = [
     scope: 'model-picker',
     keys: [{ key: 'ArrowUp' }],
   },
+  {
+    id: 'modelPicker.levelNext',
+    description: 'Move to the effort levels of the focused model, then to the next level',
+    area: 'Model picker',
+    scope: 'model-picker',
+    keys: [{ key: 'ArrowRight' }],
+  },
+  {
+    id: 'modelPicker.levelPrevious',
+    description: 'Move to the previous effort level, then back to the model',
+    area: 'Model picker',
+    scope: 'model-picker',
+    keys: [{ key: 'ArrowLeft' }],
+  },
+  {
+    id: 'modelPicker.pickFirst',
+    description: 'Pick the first match',
+    area: 'Model picker',
+    scope: 'model-picker',
+    when: 'while searching',
+    keys: [{ key: 'Enter' }],
+  },
 ] as const satisfies readonly ShortcutSpec[];
 
 export type ShortcutId = (typeof SHORTCUT_LIST)[number]['id'];

@@ -281,6 +281,11 @@ export interface SessionSummary {
   gitRepoRoot?: string | null;
   model: string | null;
   provider: string | null;
+  /**
+   * The reasoning effort Iris sends with every run of the session, as chosen with its model.
+   * Absent or null for a session Iris sends no level for.
+   */
+  reasoningEffort?: string | null;
   status: SessionStatus;
   pinned: boolean;
   archived: boolean;
@@ -350,11 +355,8 @@ export interface LocalSessionState {
   leftoverCleanupAgents: string[];
   /** Pending requests and stable names (see `sessionTitles.ts`), by session key. */
   titleRecords?: TitleRecords;
-  /**
-   * Reasoning effort chosen per gateway session, keyed by `<agentId>:<sessionId>`. Only
-   * levels other than the default are listed.
-   */
-  sessionEfforts: Record<string, string>;
+  /** The reasoning effort level the user last chose; new sessions start on it. */
+  usualReasoningEffort?: string;
 }
 
 /** The fallback chain a gateway profile uses now (optional `iris-gateway-bridge` route). */

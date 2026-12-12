@@ -49,7 +49,7 @@ Session state is keyed by `<agentId>:<sessionId>` (`sessionKey` in `App.svelte`)
 
 1. If no model was chosen and the agent's model list is not loaded yet, it is fetched once so the first message goes out on the default model the Agents settings name (`withDefaultModel`, `startModelFor`). A model or effort picked during that wait is kept.
 2. `POST /api/sessions` creates the session (`createSession`). For an agent on a gateway on this computer the Rust command creates it over the session connection instead (`session.create`) and falls back to this route when the connection is not available.
-3. If a model is chosen, `POST /api/sessions/{id}/model` sets it with `model_options.reasoning_effort`. An effort the user picked must succeed before the message goes out; the default level never blocks a first message.
+3. If a model is chosen, `POST /api/sessions/{id}/model` sets it with `model_options.reasoning_effort`: the level picked, else the level the user last chose, else Medium, fitted to the levels that model offers, and nothing for a model without a reasoning control. An effort the user picked must succeed before the message goes out; the default level never blocks a first message.
 4. `requestRun`. On any failure the just-created gateway session is removed again (`removeUnusedGatewaySession`), the placeholder stays, and if the user has moved to another session the text and chips are kept as that placeholder's draft.
 5. On success the placeholder is replaced by the real session; anything typed or attached meanwhile moves with it; a pin set on the placeholder is applied with `PATCH`; naming starts; `trackRun` follows the run.
 
@@ -245,7 +245,7 @@ For message forks, Rust opts into `X-Iris-Fork-Revision: 1` on the existing late
 
 `buildHistoryTurns` carries the saved row id and owning session on each user or assistant bubble. A multipart row has one boundary. Live blocks, tool lines and notices have none. `MessageTime` places a 14px icon in a 28px button beside the bubble, reserving 36px plus the scaled label width. With no time it reserves just 36px. The focused date hint opens towards available space inside the scroll area.
 
-Desktop and web dispatch `fork_through_message` to the same authenticated profile route. A retry of the same cut after an error reuses the request id. Rust checks the echoed cutoff, revision, parent and writable child before inheriting the source folder fallback and model choice. The app copies reasoning effort, keeps the source and its draft, and selects the child only if the source is still selected. The handler never enters the send path. Coverage includes the mounted chat and app, the Rust scripted gateway and the bridge’s SQLite fixtures.
+Desktop and web dispatch `fork_through_message` to the same authenticated profile route. A retry of the same cut after an error reuses the request id. Rust checks the echoed cutoff, revision, parent and writable child before inheriting the source folder fallback and model choice, reasoning effort included. The app keeps the source and its draft, and selects the child only if the source is still selected. The handler never enters the send path. Coverage includes the mounted chat and app, the Rust scripted gateway and the bridge’s SQLite fixtures.
 
 ## Message times and bubbles
 

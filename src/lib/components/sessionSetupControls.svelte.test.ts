@@ -465,6 +465,53 @@ describe('a session that exists on a gateway', () => {
     expect(modelTrigger().getAttribute('aria-label')).toContain('Alpha Small');
   });
 
+  it('shows the reasoning effort in effect beside the model and applies another level at once', async () => {
+    const props = renderChat({ session: EXISTING, reasoningEffort: 'high', folderAuto: false });
+    await settle();
+    expect(clean(modelTrigger())).toMatch(/^Alpha Large\s*·\s*High\s*▴$/);
+    expect(modelTrigger().getAttribute('aria-label')).toContain('reasoning effort: High');
+
+    modelTrigger().click();
+    await settle();
+    const control = document.querySelector<HTMLElement>('[data-picker-effort]')!;
+    expect(control.querySelector('[aria-pressed="true"]')!.textContent!.trim()).toBe('High');
+    control.querySelector<HTMLElement>('[data-effort="max"]')!.click();
+    await settle();
+    expect(props.onSelectModel).toHaveBeenCalledExactlyOnceWith({
+      provider: 'provider-alpha',
+      model: 'alpha-large',
+      reasoningEffort: 'max',
+      effortChosen: true,
+    });
+    expect(document.querySelector('[data-picker-effort]')).toBeNull();
+  });
+
+  it('gives a model picked for a session without a level the level the user last chose', async () => {
+    const props = renderChat({ session: EXISTING, reasoningEffort: null, usualEffort: 'xhigh', folderAuto: false });
+    await settle();
+    modelTrigger().click();
+    await settle();
+    const small = [...document.querySelectorAll<HTMLElement>('[data-model-row]')].find((row) =>
+      row.textContent!.includes('Alpha Small'),
+    )!;
+    small.click();
+    await settle();
+    expect(props.onSelectModel).toHaveBeenCalledExactlyOnceWith({
+      provider: 'provider-alpha',
+      model: 'alpha-small',
+      reasoningEffort: 'xhigh',
+    });
+  });
+
+  it('shows no level for a session Iris sent none for', async () => {
+    renderChat({ session: EXISTING, reasoningEffort: null, folderAuto: false });
+    await settle();
+    expect(clean(modelTrigger())).toMatch(/^Alpha Large\s*▴$/);
+    modelTrigger().click();
+    await settle();
+    expect(document.querySelector('[data-picker-effort] [aria-pressed="true"]')).toBeNull();
+  });
+
   it('shows agent and folder as fixed, with the reason on hover', async () => {
     renderChat({ session: EXISTING, folderAuto: false });
     await settle();
