@@ -1,6 +1,6 @@
 """WS ``plugin-rpc-v1`` handlers for Iris's native gateway connection.
 
-Registers ``plugin.iris_gateway_bridge.*`` methods via ``ctx.register_rpc`` so
+Registers ``plugin.iris-gateway-bridge.*`` methods via ``ctx.register_rpc`` so
 Iris can access gateway-wide approvals, fallback model chain editing, credential
 pool priority/cooldown/rename/reorder, and auxiliary title generation directly
 over the native WebSocket session connection without using port ``:8642``.
