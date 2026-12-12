@@ -427,9 +427,20 @@
     }, ZOOM_SAVE_DELAY_MS);
   }
 
+  // Every write replaces the whole section. A slow expand/collapse save must not
+  // overwrite a later edit or restore a removed folder.
+  let uiWrites = Promise.resolve();
+  function saveCurrentUi() {
+    const write = uiWrites.then(async () => {
+      await saveUiPreferences(currentUi());
+    });
+    uiWrites = write.catch(() => {});
+    return write;
+  }
+
   async function persistUiQuietly() {
     try {
-      await saveUiPreferences(currentUi());
+      await saveCurrentUi();
     } catch {
       // Non-fatal UI pref write error
     }
@@ -2033,6 +2044,12 @@
 
   /** Apply a change from the Settings view (or a shortcut) at once and persist it. */
   async function handleSettingsChange(patch: Partial<SettingsUiState>) {
+    const previousFolders = smartFolders;
+    if (patch.smartFolders !== undefined) {
+      actionError = null;
+      smartFolders = patch.smartFolders;
+    }
+    const appliedFolders = smartFolders;
     if (patch.chatWidth !== undefined) chatWidth = patch.chatWidth;
     if (patch.chatTextSize !== undefined) {
       setTextZoom('chat', { kind: 'set', percent: patch.chatTextSize }, false);
@@ -2063,10 +2080,15 @@
       } else if (
         Object.keys(patch).some((key) => key !== 'newSessionDefaults' && key !== 'agentSettings')
       ) {
-        await saveUiPreferences(currentUi());
+        await saveCurrentUi();
       }
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
+      if (patch.smartFolders !== undefined) {
+        if (smartFolders === appliedFolders) smartFolders = previousFolders;
+        if (!settingsOpen) actionError = `Could not save Smart Folders: ${reason}`;
+        throw err;
+      }
       actionError = `Could not save settings: ${reason}`;
       if (patch.favoriteModels !== undefined) throw err;
     }
@@ -2213,7 +2235,7 @@
     const previous = favoriteModels;
     favoriteModels = toggleFavorite(previous, fav);
     try {
-      await saveUiPreferences(currentUi());
+      await saveCurrentUi();
     } catch (err) {
       favoriteModels = previous;
       throw err;
@@ -2225,7 +2247,7 @@
     const previous = favoriteModels;
     favoriteModels = next;
     try {
-      await saveUiPreferences(currentUi());
+      await saveCurrentUi();
     } catch (err) {
       favoriteModels = previous;
       throw err;
@@ -3109,6 +3131,13 @@
         textSize={sidebarTextSize}
         {projectOrder}
         {projectOrderMode}
+        {smartFolders}
+        hasExternalApproval={(s) => Boolean(externalApprovalsBySession[sessionKey(s)])}
+        onToggleSmartFolder={(id) => {
+          const next = smartFolders.map((f) => f.id === id ? { ...f, open: !f.open } : f);
+          // handleSettingsChange reports the failure and restores the previous state.
+          void handleSettingsChange({ smartFolders: next }).catch(() => {});
+        }}
         {collapsedGroups}
         onCollapsedGroupsChange={handleCollapsedGroupsChange}
         bind:searchInput
@@ -3301,6 +3330,7 @@
             orderDirection,
             projectOrder,
             projectOrderMode,
+            smartFolders,
             favoriteModels,
             newSessionDefaults,
             startupAgentId,
