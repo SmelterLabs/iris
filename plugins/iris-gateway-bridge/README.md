@@ -1,6 +1,6 @@
 # iris-gateway-bridge
 
-Optional companion plugin for **Hermes Agent** gateways (`:8642`).
+Optional companion plugin for **Hermes Agent** gateways (`:8642`). It gives Iris what the stock API server does not expose (each session's project folder, live context figures, turns started by other clients, approvals from any caller, remote files and folders, uploads, provider sign-in) without patching Hermes core. Iris works without it and tells you what each missing route costs.
 
 ## Why It Exists
 
@@ -8,7 +8,59 @@ Hermes's SQLite `sessions` table already stores each session's working directory
 1. `GET /api/sessions` omits those columns from its JSON payload.
 2. `POST /api/sessions` ignores any `cwd` supplied in the request body, leaving newly created API sessions with `cwd = NULL` until a terminal tool runs.
 
-Installing this plugin surfaces those fields on read and persists an optional `cwd` on `POST /api/sessions`, without maintaining a Hermes core fork.
+Installing this plugin surfaces those fields on read and persists an optional `cwd` on `POST /api/sessions`, without maintaining a Hermes core fork. The other routes below grew from the same rule: when Iris needs something only the gateway host knows, it is served here, read-only wherever possible, behind the gateway's own API key.
+
+## Installation
+
+Install it on every gateway host whose agents you use from Iris. One installation serves every profile of that gateway.
+
+1. Copy or link this directory to `<HERMES_HOME>/plugins/iris-gateway-bridge` on the gateway host (the default Hermes home is `~/.hermes`).
+2. Enable it: `hermes plugins enable iris-gateway-bridge`, or add `iris-gateway-bridge` to `plugins.enabled` in the Hermes `config.yaml`. Hermes finds user plugins on its own but loads none until they are enabled.
+3. Restart the gateway: `hermes gateway restart`.
+
+For a gateway on the same computer as an Iris checkout, Iris notices when the installed files differ from its own copy and offers **Sync & Restart Gateway**, which copies the top-level files (never `tests/`) and restarts the gateway. That sync does not enable the plugin and does not remove files that were deleted from the checkout.
+
+The plugin needs nothing beyond Hermes itself. It is a standard directory plugin (`plugin.yaml` plus `register(ctx)` in `__init__.py`); `plugin.yaml` carries its version.
+
+## Without the Plugin
+
+Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second, and for an agent on another computer it sends pictures and small text files inside the message while leaving out the project file picker and refusing other files with an explanation, and sessions keep the name Hermes writes on its own (or the start of the first message), without **Regenerate title** or a choice of naming model. Approvals of turns Iris did not start are not listed, the **Accounts** menu shows connected providers only, inline media from another computer shows an unavailable badge, and the Files, Artifacts and Changes tabs explain that the host cannot serve them yet.
+
+## How It Attaches to the Gateway
+
+- **No fork.** At load time the plugin wraps two session helpers of the API server and the adapter's route table (`_http_route_table`). Each new route is a `(method, path, handler)` row appended to that table; the gateway registers every row at the root and under `/p/<profile>`, so all routes below also exist as `/p/<profile>/api/iris/...` and act on that profile.
+- **Additive.** A route whose method and path the gateway already serves is not added, so a future Hermes route of the same name wins.
+- **Idempotent.** Every wrapper marks itself; loading the plugin twice changes nothing.
+- **Degrades per module.** Each group of routes is installed on its own. If a Hermes version renames an internal the plugin relies on, that group logs `iris-gateway-bridge: ... unavailable` and is skipped while the rest keeps working; Iris sees a 404 for the missing routes and falls back.
+- **Authentication.** Every route calls the gateway's own API-key check, so it accepts exactly the key the rest of `:8642` accepts. All routes except the approval routes refuse with 503 when the gateway offers no such check.
+- **Answers.** Most routes include `"bridge": { "version": 1 }` and report errors as `{ "error": { "message", "type": "iris_bridge_error", "code" } }`. The `type` is how Iris tells a real "not found" from a gateway without the route. The account pool routes report `bridge_api_version: 1` instead, and the account pool and approval routes send errors without `type`.
+
+## Route Index
+
+All routes also exist under `/p/<profile>`.
+
+| Method and path | Section |
+|---|---|
+| `GET /api/sessions/{id}/messages` (revision header), `POST /api/iris/sessions/{id}/fork-through` | [Message forks](#message-forks) |
+| `GET /api/sessions` (added fields), `POST /api/sessions` (`cwd`) | [Session Fields](#session-fields) |
+| `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET` / `DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | [Provider Sign-in Routes](#provider-sign-in-routes) |
+| `GET /api/iris/auth/pool`, `POST /api/iris/auth/pool/{provider}/priority`, `/reset`, `/label`, `/order` | [Account Pool Routes](#account-pool-routes) |
+| `GET /api/iris/approvals`, `POST /api/iris/approvals/respond` | [Approval Routes](#approval-routes) |
+| `GET /api/iris/sessions/running` | [Running Sessions Route](#running-sessions-route) |
+| `GET /api/iris/sessions/{id}/metrics` | [Session Metrics Route](#session-metrics-route) |
+| `GET /api/iris/fs/dirs` | [Folder Listing Route](#folder-listing-route) |
+| `GET /api/iris/fs/tree`, `GET /api/iris/fs/git-status` | [File Tree Routes](#file-tree-routes) |
+| `GET /api/iris/fs/read` | [File Preview Route](#file-preview-route) |
+| `GET /api/iris/git/changes`, `GET /api/iris/git/diff` | [Git Changes Routes](#git-changes-routes) |
+| `GET` / `POST /api/iris/titles` | [Session Titles Route](#session-titles-route) |
+| `GET /api/iris/attachments/capabilities`, `PUT` / `DELETE /api/iris/attachments/uploads`, `GET /api/iris/fs/files`, `GET /api/iris/models/vision`, `GET /api/iris/media` | [Attachment Routes](#attachment-routes) |
+| `GET` / `PUT /api/iris/model/fallback`, `GET /api/iris/sessions/{id}/model-events` | [Fallback Model Chain Routes](#fallback-model-chain-routes) |
+
+## Session Fields
+
+- Session rows and single-session answers gain `cwd`, `git_branch`, `git_repo_root`, `billing_provider`, `last_activity_at` and `title_source` (`derived`, `llm` or `user`) when the stored session has them.
+- `POST /api/sessions` accepts an optional `cwd`. After the gateway creates the session, the trimmed folder is written to the session store, whatever the gateway's create handler is called. Writes made directly to the table only fill a session whose `cwd` is still empty.
+- The created session in the answer carries `cwd` only when it was actually stored. A client that does not see it can keep its own record of the folder until the gateway reports one.
 
 ## Message forks
 
@@ -37,6 +89,38 @@ The plugin also adds routes under `/api/iris/providers` (and `/p/<profile>/api/i
 - Responses never contain a token, a key, or a key preview. Tokens from a sign-in are saved by Hermes on the gateway host.
 - A key can only be written to the variable Hermes's provider registry names for that provider.
 - Sign-ins that Hermes marks as terminal-only are refused; Iris shows the command to run instead.
+
+## Account Pool Routes
+
+Hermes can keep several signed-in accounts per provider (its credential pool) and uses the one with the lowest priority number first. These routes let Iris list the accounts and choose which one is used, without a gateway restart.
+
+| Route | Body | Purpose |
+|---|---|---|
+| `GET /api/iris/auth/pool` | | Every provider with pooled accounts, providers with more than one account first. |
+| `POST /api/iris/auth/pool/{provider}/priority` | `{ "id" }` | Use this account first; the others keep their order behind it. |
+| `POST /api/iris/auth/pool/{provider}/reset` | | Clear the cooldown and exhaustion status of every account of the provider. |
+| `POST /api/iris/auth/pool/{provider}/label` | `{ "id", "label" }` | Rename an account (at most 120 characters). |
+| `POST /api/iris/auth/pool/{provider}/order` | `{ "order": [ids] }` | Set the full order; ids not named keep their place after the named ones. |
+
+Each answer is `{ "bridge_api_version": 1, ... }` with, per provider, `provider`, a display `name`, and `accounts`: `id`, `label`, `auth_type`, `priority`, `active` (the account used first), `status` (`ready`, `cooldown`, `exhausted` or `error`), a short `status_detail` and `request_count`.
+
+- Every route requires the gateway's API key, checked by the gateway's own code, and refuses to answer if that check is missing.
+- Reading and writing go through Hermes's own credential pool helpers. Without them the list answers `501` (`pool_unavailable`).
+- Answers are rebuilt from display fields only: tokens, keys and raw error payloads are never returned. When an account's stored label is generic, the label shown is the email address read from the sign-in token's claims, if it has one.
+- An unknown provider or account answers `404` (`not_found`).
+
+## Approval Routes
+
+Lets Iris act as one approval center for every turn that waits for a tool approval on the profile, whoever started it: Iris, another client, a scheduled job, another agent.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/iris/approvals` | `{ "approvals": [...] }`: each pending approval with `session_id`, `run_id` (when the API server knows the run), `request_id`, `execution_generation`, `tool`, `command`, `description`, `reason` and `choices` (default `once`, `session`, `deny`). |
+| `POST /api/iris/approvals/respond` | Answer one: `{ "session_id", "request_id", "execution_generation": <integer>, "choice": "once" \| "session" \| "always" \| "deny" }`. Answers `{ "ok": true, ... }`. |
+
+- The list comes from the profile's live session authority. A gateway without one lists nothing, and answering returns `503` (`authority_unavailable`).
+- An answer is checked against what is still pending first: one that was already answered returns `409` (`approval_not_pending`). Other failures return `400` (`invalid_json`, `invalid_params`) or `409` (`attach_failed`, `approval_respond_failed`).
+- Both routes use the gateway's API-key check when the gateway provides one. Unlike the other routes they do not refuse when it is missing.
 
 ## Running Sessions Route
 
@@ -153,15 +237,16 @@ The plugin also adds `title_source` (`derived`, `llm` or `user`) to session rows
 
 ## Attachment Routes
 
-These routes (also under `/p/<profile>`) let Iris attach files to a message for an agent that runs on another computer: the file is copied to the gateway host and the agent is given its path there.
+These routes (also under `/p/<profile>`) let Iris attach files to a message for an agent that runs on another computer: the file is copied to the gateway host and the agent is given its path there. They also deliver pictures, audio and video that a reply names on that host.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/iris/attachments/capabilities` | What this gateway offers: whether uploads are available and their size limit, the file search, whether the vision lookup exists, and the host's path separator. |
+| `GET /api/iris/attachments/capabilities` | What this gateway offers: whether uploads are available and their size limit, the file search, whether the vision lookup exists, inline media (`media`), and the host's path separator. |
 | `PUT /api/iris/attachments/uploads?name=<file name>` | Store one file. The request body is the raw file. Answers `201` with the file's `path` on the host, its cleaned `name` and its `size`. |
 | `DELETE /api/iris/attachments/uploads?path=<absolute path>` | Remove a file stored by the route above. Answers `{"deleted": true}`, or `false` when it was already gone. |
 | `GET /api/iris/fs/files?root=<absolute folder>&q=<text>&limit=<n>&hidden=0\|1` | Files and folders under a project folder, for a file picker. |
 | `GET /api/iris/models/vision?provider=<slug>&model=<id>` | Whether a model accepts images: `{"supports_vision": true \| false \| null}`. |
+| `GET /api/iris/media?path=<absolute path>[&meta=1]` | One image, audio or video file on the host, streamed with its media type and `X-Iris-Media-Name` / `X-Iris-Media-Size` headers. With `meta=1`: `{ "kind", "name", "size", "mime" }` without reading the file. |
 
 Uploads:
 
@@ -185,9 +270,14 @@ Vision lookup:
 
 - The answer comes from Hermes's own model capability lookup and configuration. `null` means unknown: the helper is missing in your Hermes version, the lookup failed, or the provider or model was left blank. Nothing is guessed.
 
-Every route requires the gateway's API key, checked by the gateway's own code, and refuses to answer if that check is missing. Error answers never quote host paths the caller did not send.
+Inline media:
 
-Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second, and for an agent on another computer it sends pictures and small text files inside the message while leaving out the project file picker and refusing other files with an explanation, and sessions keep the name Hermes writes on its own (or the start of the first message), without **Regenerate title** or a choice of naming model.
+- Only absolute paths are accepted (`~` is expanded), and every check is made on the resolved path. Anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, and `.env` files, answer 403 (`path_denied`).
+- Only image (`png`, `jpg`, `gif`, `webp`, `bmp`, `avif`, `ico`, `svg`), audio (`mp3`, `wav`, `ogg`, `opus`, `m4a`, `aac`, `flac`) and video (`mp4`, `mov`, `webm`, `mkv`, `m4v`, `ogv`) files are served; anything else answers 415. The limit is 25 MB (413 above it), checked on the opened file and while streaming.
+- The path is not limited to a project folder: any readable file of those types outside the refused folders can be fetched by a caller holding the gateway's API key.
+- Answers are marked `Cache-Control: private, max-age=300`.
+
+Every route requires the gateway's API key, checked by the gateway's own code, and refuses to answer if that check is missing. Error answers never quote host paths the caller did not send.
 
 ## Fallback Model Chain Routes
 
@@ -207,12 +297,10 @@ All three also exist under `/p/<profile>` and act on that profile.
 - Switches are recorded by listening to the agent's own status notices; the listener Hermes already installed still runs. The record is kept in memory (the last 20 per session, for the most recently active sessions) and is empty after a gateway restart.
 - The plugin never retries a turn and never changes which model a turn runs on; Hermes does the switching.
 
-## Installation
-
-Copy or symlink `plugins/iris-gateway-bridge` into your Hermes home's `plugins/` directory, enable it, and restart the headless Hermes gateway.
-
 ## Tests
 
 ```powershell
 python -m pytest plugins/iris-gateway-bridge/tests
 ```
+
+The tests run against invented stand-ins for the gateway adapter, so no Hermes installation is needed. There is one test file per route module, and `test_bridge.py` covers the session fields and `cwd` persistence.
