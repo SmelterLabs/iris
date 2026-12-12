@@ -158,22 +158,57 @@ describe('host form', () => {
       { id: 'agent-alpha', hostId: 'host-local' },
       { id: 'agent-beta', hostId: 'host-local' },
     ];
-    const link = (agentId: string, state: 'connected' | 'idle' | 'unavailable' | 'off', detail: string | null = null) => ({
+    const link = (
+      agentId: string,
+      state: 'connected' | 'connecting' | 'idle' | 'refused' | 'unavailable' | 'off',
+      detail: string | null = null,
+      contractWarning: string | null = null,
+    ) => ({
       agentId,
       mode: state === 'off' || state === 'unavailable' ? ('api' as const) : ('session' as const),
       state,
       detail,
+      refused: state === 'refused',
+      contractWarning,
     });
     expect(describeHostSessionLink(hostRemote, agents, [link('agent-alpha', 'connected')])).toBeNull();
     expect(describeHostSessionLink(hostLocal, [], [])).toBeNull();
     expect(describeHostSessionLink(hostLocal, agents, [link('agent-alpha', 'idle'), link('agent-beta', 'idle')])).toEqual({
-      text: 'Conversations: session connection',
+      text: 'Session connection: ready (1 shared connection for 2 agents)',
       detail: null,
       tone: 'dim',
+      contractWarning: null,
     });
     expect(
-      describeHostSessionLink(hostLocal, agents, [link('agent-alpha', 'connected'), link('agent-beta', 'idle')]),
-    ).toMatchObject({ text: 'Conversations: session connection, connected', tone: 'ok' });
+      describeHostSessionLink(hostLocal, agents, [link('agent-alpha', 'connecting'), link('agent-beta', 'connecting')]),
+    ).toEqual({
+      text: 'Session connection: connecting… (1 shared connection for 2 agents)',
+      detail: null,
+      tone: 'dim',
+      contractWarning: null,
+    });
+    expect(
+      describeHostSessionLink(hostLocal, agents, [
+        link('agent-alpha', 'connected', null, 'Hermes gateway contract version mismatch: Iris expects v1, installed Hermes reports v2.'),
+        link('agent-beta', 'connected'),
+      ]),
+    ).toEqual({
+      text: 'Session connection: connected (1 shared connection for 2 agents)',
+      detail: null,
+      tone: 'ok',
+      contractWarning: 'Hermes gateway contract version mismatch: Iris expects v1, installed Hermes reports v2.',
+    });
+    expect(
+      describeHostSessionLink(hostLocal, agents, [
+        link('agent-alpha', 'refused', 'Gateway draining (update_paused)'),
+        link('agent-beta', 'refused', 'Gateway draining (update_paused)'),
+      ]),
+    ).toEqual({
+      text: 'Session connection: refused by gateway',
+      detail: 'Gateway draining (update_paused)',
+      tone: 'err',
+      contractWarning: null,
+    });
     expect(
       describeHostSessionLink(hostLocal, agents, [
         link('agent-alpha', 'unavailable', 'the gateway is not ready'),
@@ -183,10 +218,11 @@ describe('host form', () => {
       text: 'Conversations: HTTP API (session connection not available)',
       detail: 'the gateway is not ready',
       tone: 'warn',
+      contractWarning: null,
     });
     expect(
       describeHostSessionLink({ ...hostLocal, sessionConnection: 'api' }, agents, [link('agent-alpha', 'off')]),
-    ).toEqual({ text: 'Conversations: HTTP API', detail: null, tone: 'dim' });
+    ).toEqual({ text: 'Conversations: HTTP API', detail: null, tone: 'dim', contractWarning: null });
   });
 
   it('sends empty optional fields as null', () => {

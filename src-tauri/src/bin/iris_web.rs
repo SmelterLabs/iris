@@ -91,7 +91,12 @@ async fn main() {
     }
 
     #[cfg(not(feature = "desktop"))]
-    let ctx = WebContext::from_headless(state, attachments);
+    let ctx = {
+        if let Ok(cfg) = state.snapshot_config() {
+            state.links.warm_local_hosts(&cfg);
+        }
+        WebContext::from_headless(state, attachments)
+    };
 
     #[cfg(feature = "desktop")]
     {

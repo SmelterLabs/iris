@@ -574,6 +574,15 @@
             {#if link.detail}
               <div class="mt-0.5 break-words text-[11px] leading-relaxed iris-dim">{link.detail}</div>
             {/if}
+            {#if link.contractWarning}
+              <div
+                class="iris-tint-warn mt-1.5 rounded-md px-2.5 py-1.5 text-[11px] leading-relaxed"
+                role="status"
+                data-contract-warning
+              >
+                <span class="font-medium">Gateway contract warning:</span> {link.contractWarning}
+              </div>
+            {/if}
           {/if}
         </div>
         <div class="flex shrink-0 items-center gap-1.5">

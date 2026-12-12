@@ -753,3 +753,386 @@ async fn running_sessions_are_read_from_an_open_connection_only() {
     assert_eq!(bench.link.running_sessions().await, vec!["local-a".to_string()]);
     assert_eq!(fake.calls("session.list")[0], json!({ "scope": "live", "limit": 200 }));
 }
+
+// --- Phase 1: host-level multiplexing, six client rules, liveness & contract check -----
+
+fn two_agent_local_config() -> IrisConfig {
+    IrisConfig {
+        hosts: vec![HostConfig {
+            id: "host-local".to_string(),
+            name: "Local Gateway".to_string(),
+            base_url: "http://127.0.0.1:8642".to_string(),
+            secret_ref: "iris:host:host-local".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Auto,
+        }],
+        agents: vec![
+            AgentConfig {
+                id: "agent-alpha".to_string(),
+                host_id: "host-local".to_string(),
+                profile: None,
+                name: "Alpha".to_string(),
+                color: "#6366f1".to_string(),
+                default_project: None,
+            },
+            AgentConfig {
+                id: "agent-beta".to_string(),
+                host_id: "host-local".to_string(),
+                profile: Some("beta".to_string()),
+                name: "Beta".to_string(),
+                color: "#10b981".to_string(),
+                default_project: None,
+            },
+        ],
+        ..IrisConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn one_host_socket_serves_two_agents_with_profile_routing() {
+    let fake = Fake::start(Arc::new(|method, params| {
+        let profile = params.get("profile").and_then(Value::as_str);
+        match method {
+            "runtime.describe" => {
+                // Gateway-wide call must never carry `profile`.
+                assert!(profile.is_none(), "runtime.describe must not send profile");
+                Reply::Ok(json!({
+                    "capabilities": ["durable-admission-v1", "event-replay-v1", "local-cli-create-v1", "client-identity-v1"],
+                    "session_create": { "sources": ["cli", "tui"], "parameters": ["cwd", "title", "client", "model", "provider", "reasoning", "request_id", "source"] },
+                }))
+            }
+            "session.create" => {
+                let sid = if profile == Some("beta") { "sid-beta" } else { "sid-alpha" };
+                Reply::Ok(snapshot(json!({ "session_id": sid, "stored_session_id": sid })))
+            }
+            "prompt.submit" => {
+                let adm = if profile == Some("beta") { "adm-beta" } else { "adm-alpha" };
+                Reply::Ok(json!({ "admission_id": adm, "status": "started" }))
+            }
+            "session.list" => {
+                let sid = if profile == Some("beta") { "sid-beta" } else { "sid-alpha" };
+                Reply::Ok(json!({ "sessions": [{ "session_id": sid, "running": true }] }))
+            }
+            _ => Reply::Ok(json!({})),
+        }
+    }))
+    .await;
+
+    let (tx, mut events) = broadcast::channel(256);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+
+    let alpha = links.link(&cfg, "agent-alpha").expect("alpha link");
+    let beta = links.link(&cfg, "agent-beta").expect("beta link");
+
+    let sid_a = alpha.create_session(None, Some("Alpha chat"), None).await.expect("alpha create");
+    let sid_b = beta.create_session(None, Some("Beta chat"), None).await.expect("beta create");
+    assert_eq!(sid_a, "sid-alpha");
+    assert_eq!(sid_b, "sid-beta");
+
+    // Only ONE WebSocket connection was dialed for both agents on the same host.
+    assert_eq!(fake.dials.load(Ordering::SeqCst), 1);
+
+    // `client.capabilities({ server_requests: true })` was advertised on dial.
+    assert!(fake.calls("client.capabilities").iter().any(|p| p.get("server_requests") == Some(&json!(true))));
+
+    // `session.create` omitted `profile` for root agent and sent `"beta"` for named profile.
+    let creates = fake.calls("session.create");
+    assert_eq!(creates[0].get("profile"), None);
+    assert_eq!(creates[1].get("profile").and_then(Value::as_str), Some("beta"));
+
+    // Send a turn on each agent over the single socket and route profile-less outbound events.
+    let (run_a, _) = alpha.send_turn(&sid_a, "Hi alpha", Vec::new(), None, "sub-a").await.expect("send alpha");
+    let (run_b, _) = beta.send_turn(&sid_b, "Hi beta", Vec::new(), None, "sub-b").await.expect("send beta");
+    alpha.subscribe(&run_a, false).await.expect("sub alpha");
+    beta.subscribe(&run_b, false).await.expect("sub beta");
+
+    // Outbound events carry `session_id` with NO `profile` field (as observed in Phase 0 Proof A).
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0", "method": "event",
+        "params": { "type": "message.delta", "session_id": "sid-alpha", "seq": 1, "admission_id": "adm-alpha", "payload": { "text": "from-alpha" } }
+    })));
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0", "method": "event",
+        "params": { "type": "message.delta", "session_id": "sid-beta", "seq": 1, "admission_id": "adm-beta", "payload": { "text": "from-beta" } }
+    })));
+
+    let ev1 = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+    let ev2 = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+    assert_eq!(ev1.payload["agentId"], "agent-alpha");
+    assert_eq!(ev1.payload["frame"]["json"]["delta"], "from-alpha");
+    assert_eq!(ev2.payload["agentId"], "agent-beta");
+    assert_eq!(ev2.payload["frame"]["json"]["delta"], "from-beta");
+
+    // Running sessions are collected per profile over the single shared socket.
+    let mut running = links.running_session_keys().await;
+    running.sort();
+    assert_eq!(running, vec!["agent-alpha:sid-alpha".to_string(), "agent-beta:sid-beta".to_string()]);
+    assert_eq!(fake.dials.load(Ordering::SeqCst), 1);
+
+    // Status reports both agents on the host as connected.
+    let statuses = links.statuses(&cfg);
+    assert_eq!(statuses.len(), 2);
+    assert!(statuses.iter().all(|s| s.host_id == "host-local" && s.state == "connected" && s.mode == "session" && !s.refused));
+}
+
+struct MockTicketDialer {
+    url: String,
+    probe_ok: bool,
+    refuse_with: Option<String>,
+    attach_runs: Arc<AtomicUsize>,
+    ticket_mints: Arc<AtomicUsize>,
+}
+
+impl ticket_client::HostDialer for MockTicketDialer {
+    fn dial_ws(&self) -> ticket_client::DialWsFuture {
+        let url = self.url.clone();
+        let probe_ok = self.probe_ok;
+        let refuse_with = self.refuse_with.clone();
+        let attach_runs = Arc::clone(&self.attach_runs);
+        let ticket_mints = Arc::clone(&self.ticket_mints);
+        Box::pin(async move {
+            if let Some(reason) = refuse_with {
+                return Err(ticket_client::DialError::Refused(reason));
+            }
+            // Only the first dial runs `attach`; reconnects mint from the open channel.
+            if attach_runs.load(Ordering::SeqCst) == 0 {
+                attach_runs.fetch_add(1, Ordering::SeqCst);
+            }
+            let n = ticket_mints.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(ticket_client::DialGrant {
+                url,
+                protocols: vec![PROTOCOL.to_string(), format!("hermes-gateway-ticket.t-{n}")],
+                api_origin: Some("http://127.0.0.1:54405".to_string()),
+                instance_id: Some("inst-1".to_string()),
+                code_sha: None,
+                probe_succeeded: probe_ok,
+                multiplexed: true,
+            })
+        })
+    }
+
+    fn mint_http(&self, _profile: Option<String>) -> ticket_client::MintHttpFuture {
+        let ticket_mints = Arc::clone(&self.ticket_mints);
+        Box::pin(async move {
+            let n = ticket_mints.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(ticket_client::HttpTicketGrant {
+                api_origin: "http://127.0.0.1:54405".to_string(),
+                ticket: format!("http-{n}"),
+                expires_in: 30,
+            })
+        })
+    }
+
+    fn probe_succeeded(&self) -> bool {
+        self.probe_ok
+    }
+
+    fn invalidate_channel(&self) {}
+}
+
+#[tokio::test]
+async fn reconnect_mints_fresh_ticket_from_open_channel_without_reattaching() {
+    let fake = Fake::start(basic(|method, _| {
+        (method == "prompt.receipt").then(|| {
+            Reply::Ok(json!({
+                "admission_id": "a1", "status": "terminal", "outcome": "completed",
+                "result": { "final_response": "Recovered reply" }
+            }))
+        })
+    }))
+    .await;
+
+    let attach_runs = Arc::new(AtomicUsize::new(0));
+    let ticket_mints = Arc::new(AtomicUsize::new(0));
+    let dialer = Arc::new(MockTicketDialer {
+        url: fake.url.clone(),
+        probe_ok: true,
+        refuse_with: None,
+        attach_runs: Arc::clone(&attach_runs),
+        ticket_mints: Arc::clone(&ticket_mints),
+    });
+
+    let (tx, mut events) = broadcast::channel(64);
+    let host = Arc::new(HostLink::new("host-local", None, EventEmitter::for_channel(tx), dialer));
+    host.set_contract_override(None);
+    let link = Arc::new(AgentLink::over_host("agent-alpha", None, Arc::clone(&host)));
+
+    let (run_id, _) = link.send_turn(SID, "Hello", Vec::new(), None, "sub-1").await.expect("send");
+    link.subscribe(&run_id, false).await.expect("subscribe");
+    fake.event("message.start", 1, Some("a1"), json!({}));
+    let started = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+    assert_eq!(started.payload["frame"]["json"]["event"], "run.started");
+    assert_eq!(attach_runs.load(Ordering::SeqCst), 1);
+    assert_eq!(ticket_mints.load(Ordering::SeqCst), 1);
+
+    // Drop the socket mid-turn: reconnect mints a second ticket without running `attach` again.
+    let _ = fake.push.send(Push::Hangup);
+    let done = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+    assert_eq!(done.payload["frame"]["json"]["event"], "run.completed");
+    assert_eq!(done.payload["frame"]["json"]["output"], "Recovered reply");
+    assert_eq!(attach_runs.load(Ordering::SeqCst), 1);
+    assert_eq!(ticket_mints.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn once_probe_succeeds_refusal_never_falls_back_to_api() {
+    let dialer = Arc::new(MockTicketDialer {
+        url: "ws://127.0.0.1:1/api/ws".to_string(),
+        probe_ok: true,
+        refuse_with: Some("Gateway draining (update_paused)".to_string()),
+        attach_runs: Arc::new(AtomicUsize::new(0)),
+        ticket_mints: Arc::new(AtomicUsize::new(0)),
+    });
+    let (tx, _rx) = broadcast::channel(8);
+    let factory: HostDialerFactory = Arc::new(move |_, _| Arc::clone(&dialer) as Arc<dyn HostDialer>);
+    let links = SessionLinks::with_dialer_factory(EventEmitter::for_channel(tx), factory);
+    let cfg = two_agent_local_config();
+
+    let alpha = links.link(&cfg, "agent-alpha").expect("alpha");
+    let err = alpha.create_session(None, None, None).await.unwrap_err();
+    assert!(matches!(err, LinkError::Refused { ref reason, .. } if reason.contains("update_paused")));
+
+    let statuses = links.statuses(&cfg);
+    assert_eq!(statuses[0].mode, "session");
+    assert_eq!(statuses[0].state, "refused");
+    assert!(statuses[0].refused);
+    assert_eq!(statuses[0].detail.as_deref(), Some("Gateway draining (update_paused)"));
+}
+
+#[test]
+fn ticket_client_parsers_enforce_six_rules_and_ticket_secrecy() {
+    use ticket_client::*;
+
+    // Probe parsing
+    let ok_probe = r#"{"protocol":1,"purposes":["native-http","interactive"],"windows_service_session":true}"#;
+    assert_eq!(
+        parse_probe(ok_probe, Some(0)),
+        ProbeOutcome::Supported(TicketsProbe {
+            protocol: 1,
+            purposes: vec!["native-http".into(), "interactive".into()],
+            windows_service_session: true,
+        })
+    );
+    assert!(matches!(parse_probe("", Some(2)), ProbeOutcome::Unsupported(_)));
+    assert!(matches!(parse_probe("", None), ProbeOutcome::Indeterminate(_)));
+    assert!(matches!(parse_probe("", Some(137)), ProbeOutcome::Indeterminate(_)));
+    assert!(matches!(
+        parse_probe(r#"{"protocol":1,"purposes":["native-http"]}"#, Some(0)),
+        ProbeOutcome::Unsupported(_)
+    ));
+
+    // Loopback API origin validation
+    assert_eq!(validate_loopback_api_origin("http://127.0.0.1:54405"), Some("http://127.0.0.1:54405".into()));
+    assert_eq!(validate_loopback_api_origin("http://[::1]:54405/"), Some("http://[::1]:54405".into()));
+    assert_eq!(ws_url_from_api_origin("http://127.0.0.1:54405"), Some("ws://127.0.0.1:54405/api/ws".into()));
+    assert_eq!(validate_loopback_api_origin("http://10.0.0.4:54405"), None);
+    assert_eq!(validate_loopback_api_origin("http://127.0.0.1:54405/extra"), None);
+    assert_eq!(validate_loopback_api_origin("http://user:pass@127.0.0.1:54405"), None);
+
+    // Attach verdict: ready & restart_wait accepted, secret never repeated
+    let ready = r#"{"state":"ready","endpoint":{"api_origin":"http://127.0.0.1:54405","profile_id":"/h","instance_id":"i1","runtime_protocol":1,"capabilities":["session-authority-v1"],"code_sha":"abc"}}"#;
+    assert!(matches!(parse_attach_verdict(ready), Ok(AttachVerdict::Ready { restart_wait: false, .. })));
+
+    let drain_wait = r#"{"state":"draining","reason_code":"restart_wait","endpoint":{"api_origin":"http://127.0.0.1:54405","profile_id":"/h","instance_id":"i1","runtime_protocol":1,"capabilities":["session-authority-v1"]}}"#;
+    assert!(matches!(parse_attach_verdict(drain_wait), Ok(AttachVerdict::Ready { restart_wait: true, .. })));
+
+    let refused = r#"{"state":"inaccessible","reason_code":"gateway_other_session","ticket":"SUPER_SECRET_TICKET"}"#;
+    let verdict = parse_attach_verdict(refused).expect("verdict");
+    match verdict {
+        AttachVerdict::Refused { message, .. } => {
+            assert!(message.contains("gateway_other_session"));
+            assert!(!message.contains("SUPER_SECRET_TICKET"));
+        }
+        other => panic!("expected Refused, got {other:?}"),
+    }
+
+    // Serve hello & ticket reply
+    let hello = r#"{"type":"hello","protocol":1,"endpoint":{"api_origin":"http://127.0.0.1:54405","profile_id":"/h","instance_id":"i1","runtime_protocol":1,"capabilities":["session-authority-v1"]}}"#;
+    assert!(matches!(parse_serve_hello(hello), Ok(HelloVerdict::Ready(_))));
+    let err_hello = r#"{"type":"error","error":{"code":"absent","reason_code":null,"message":"gateway absent"}}"#;
+    assert!(matches!(parse_serve_hello(err_hello), Ok(HelloVerdict::Error { code, .. }) if code == "absent"));
+
+    let ok_ticket = r#"{"id":7,"ok":true,"ticket":"t-secret","expires_in":30}"#;
+    assert!(matches!(parse_ticket_reply(ok_ticket, 7), Ok(TicketReply::Ok { expires_in: 30, .. })));
+    assert!(parse_ticket_reply(ok_ticket, 8).is_err());
+
+    let err_ticket = r#"{"id":7,"ok":false,"error":{"code":"profile_not_served","message":"not served"}}"#;
+    assert!(matches!(parse_ticket_reply(err_ticket, 7), Ok(TicketReply::Error { code, .. }) if code == "profile_not_served"));
+
+    // Owner recovery budget: max 3 per 60s
+    let mut budget = OwnerRecoveryBudget::default();
+    let t0 = Instant::now();
+    assert!(budget.claim(t0));
+    assert!(budget.claim(t0 + Duration::from_secs(5)));
+    assert!(budget.claim(t0 + Duration::from_secs(10)));
+    assert!(!budget.claim(t0 + Duration::from_secs(20)));
+    assert!(budget.claim(t0 + Duration::from_secs(61)));
+}
+
+#[test]
+fn liveness_and_backoff_policies_match_hermes_rules() {
+    // Idle socket closes immediately on 1st probe failure; busy socket defers 1st and closes on 2nd.
+    assert!(decide_liveness_force_close(0, 1));
+    assert!(!decide_liveness_force_close(1, 1));
+    assert!(decide_liveness_force_close(1, 2));
+
+    // Exponential backoff with full jitter respects ceiling and cap.
+    assert_eq!(reconnect_backoff_ms(0, 300, 15_000, 0.5), 150);
+    assert_eq!(reconnect_backoff_ms(1, 300, 15_000, 0.5), 300);
+    assert_eq!(reconnect_backoff_ms(10, 300, 15_000, 0.999_999), 15_000);
+    assert_eq!(reconnect_backoff_ms(0, 300, 15_000, 0.0), 0);
+}
+
+#[tokio::test]
+async fn contract_drift_check_surfaces_named_warning_in_settings() {
+    let describe = json!({
+        "capabilities": ["durable-admission-v1", "event-replay-v1", "local-cli-create-v1", "client-identity-v1"],
+        "session_create": { "sources": ["cli", "tui"], "parameters": ["cwd", "model", "provider", "request_id", "source", "title", "client", "reasoning"] },
+    });
+
+    // Missing capability in runtime.describe produces a named warning.
+    let old_describe = json!({
+        "capabilities": ["durable-admission-v1"],
+        "session_create": { "sources": ["tui"], "parameters": ["cwd", "model", "provider", "request_id", "source"] },
+    });
+    let report = gateway_contract::check_contract(&old_describe, None);
+    assert!(!report.ok);
+    assert!(report.summary.as_deref().unwrap().contains("event-replay-v1"));
+
+    // Deliberately wrong contract version surfaces a named warning through HostLink -> Settings.
+    let bad_openrpc = json!({
+        "openrpc": "1.3.2",
+        "info": { "title": "Hermes", "version": "99" },
+        "methods": [],
+        "x-canonical-methods": [],
+        "components": { "schemas": {} }
+    })
+    .to_string();
+    let drift = gateway_contract::check_contract(&describe, Some(&bad_openrpc));
+    assert!(!drift.ok);
+    assert_eq!(drift.installed_version.as_deref(), Some("99"));
+    assert!(drift.summary.as_deref().unwrap().contains("v1"));
+    assert!(drift.summary.as_deref().unwrap().contains("v99"));
+    assert!(drift.summary.as_deref().unwrap().contains("session.mutate"));
+
+    // End-to-end through a connected HostLink -> SessionLinks::statuses.
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let (tx, _rx) = broadcast::channel(16);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+    let host = links.host_link(&cfg, "host-local").expect("host link");
+    host.set_contract_override(Some(bad_openrpc));
+    host.ensure_connected().await.expect("connect");
+
+    let statuses = links.statuses(&cfg);
+    assert_eq!(statuses.len(), 2);
+    for st in &statuses {
+        assert_eq!(st.state, "connected");
+        let warn = st.contract_warning.as_deref().expect("named contract warning");
+        assert!(warn.contains("v99"));
+    }
+}
+

@@ -1,40 +1,51 @@
-//! Conversations over a gateway's own session connection.
+//! Conversations over a local Hermes gateway's native session connection.
 //!
-//! A Hermes gateway serves two ways to run a turn. `POST /v1/runs` is the HTTP API: the client
-//! owns every next turn, so when a background sub-agent or process finishes the gateway only
-//! stores the result and waits. The session connection (`/api/ws`, protocol
-//! `hermes-gateway-v1`, the one the gateway's own terminal and desktop clients use) makes the
-//! gateway the owner: it runs the follow-up turn itself, with or without a client attached.
+//! Each local host opens **one** long-lived `hermes gateway tickets --serve --json` process and
+//! **one** multiplexed WebSocket (`/api/ws`, protocol `hermes-gateway-v1`) that serves every
+//! agent (profile) on that host, following the six client rules from Hermes's
+//! `gateway-ssh-clients.md` contract (`ticket_client.rs`) and Hermes's own liveness, backoff,
+//! and replay rules.
 //!
-//! For an agent whose gateway runs on this computer, Iris opens that connection with a ticket
-//! from `hermes gateway attach --json` and runs the agent's own sessions over it. Everything
-//! else (lists, stored history, bridge routes, remote gateways, sessions the HTTP API created)
-//! stays on HTTP. The events of the connection are translated into the `iris://run-event`
-//! frames the interface already reads, so a turn looks the same whichever way it ran.
+//! Per-agent `AgentLink` handles are lightweight views over their host's shared `HostLink`.
+//! Each frame for a named profile carries `"profile": "<name>"` in `params`, while the root
+//! (`default`) profile omits `"profile"`. Gateway-wide calls (`runtime.describe`,
+//! `client.capabilities`, `gateway.ping`) never carry `"profile"`.
 //!
 //! Rules of this module:
-//! - The ticket is a credential. It is never logged, stored or put in an error.
-//! - Only a loopback `ws://` address is dialed.
-//! - A run's frames are held until the interface subscribes to the run, so nothing streamed
-//!   between the gateway accepting a message and the interface showing it is lost.
-//! - A turn the gateway started by itself (a finished sub-agent, a background process) or that
-//!   another client started is announced with `iris://session-turn`.
+//! - Tickets are credentials: never logged, persisted, sent to the webview, or repeated in errors.
+//! - Only loopback `ws://` / `http://` addresses on this computer are dialed.
+//! - Once `tickets --probe` succeeds for a host, Iris never falls back silently to `:8642`.
+//! - On every connect, `runtime.describe` and any installed Hermes OpenRPC contract file are
+//!   checked against Iris's generated contract (`gateway_contract.rs`); drift surfaces as a named
+//!   warning in Settings.
+
+pub mod ticket_client;
 
 use crate::config::{IrisConfig, SessionConnection};
 use crate::deploy::is_local_base_url;
 use crate::gateway::SseFrame;
+use crate::gateway_contract::{
+    self, check_contract, ApprovalRespondParams, ClarifyRespondParams, ClientCapabilitiesParams,
+    ClientIdentity, ContractReport, ImageAttachBytesParams, PromptCancelParams,
+    PromptReceiptParams, PromptResolveUnknownParams, PromptSubmitParams, SessionCreateParams,
+    SessionEventsSinceParams, SessionInterruptParams, SessionListParams, SessionMutateParams,
+    SessionResumeParams, SessionStatsParams, SessionSteerParams,
+};
 use crate::{EventEmitter, RunStreamPayload};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use ticket_client::{
+    CliHostDialer, DialError, HostDialer, HttpTicketGrant, LegacyAttachDialer,
+};
 use tokio::sync::{mpsc, oneshot};
 
 /// WebSocket subprotocol of the gateway's session connection.
@@ -49,40 +60,89 @@ const SESSION_SOURCE: &str = "tui";
 pub const LOCAL_SOURCE: &str = "local";
 /// Sources of the sessions this connection runs: the gateway's own (`local`), and the ones
 /// its terminal and desktop clients create, which become `local` with their first turn.
-/// Sessions of the HTTP API, of messaging platforms and of automation are not among them.
 const LINK_SOURCES: [&str; 3] = [LOCAL_SOURCE, "tui", "gui"];
 
 /// Whether a session with this `source` is run over the session connection.
 pub fn is_link_source(source: Option<&str>) -> bool {
     source.is_some_and(|source| LINK_SOURCES.contains(&source.trim().to_ascii_lowercase().as_str()))
 }
+
 const CLIENT_NAME: &str = "iris";
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const SUBMIT_TIMEOUT: Duration = Duration::from_secs(180);
-const ATTACH_TIMEOUT: Duration = Duration::from_secs(90);
+/// Matches Hermes's `approvals.timeout` default (300 s) so late answers do not falsely time out.
+const APPROVAL_RESPOND_TIMEOUT: Duration = Duration::from_secs(300);
+const WS_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(15);
-const HEARTBEAT_DEAD: Duration = Duration::from_secs(50);
-/// After a failed attach the connection is not tried again for this long.
+const HEARTBEAT_DEAD: Duration = Duration::from_secs(45);
+/// A tick that lands >= 1.5x late (OS suspend / timer throttling) gets one grace probe first.
+const LATE_TICK_THRESHOLD: Duration = Duration::from_millis(22_500);
+const LIVENESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const LIVENESS_REPROBE_DELAY: Duration = Duration::from_secs(3);
+/// Consecutive unanswered liveness probes tolerated while a turn is in flight.
+pub const LIVENESS_PROBE_FAILURE_STREAK: u32 = 2;
+/// Socket must stay open this long before resetting the reconnect backoff ladder.
+const RECONNECT_STABLE_OPEN: Duration = Duration::from_secs(5);
+/// After a failed unsupported attach the connection is not tried again for this long.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 const RECOVER_ATTEMPTS: u32 = 40;
 #[cfg(not(test))]
-const RECOVER_EVERY: Duration = Duration::from_secs(3);
+const RECONNECT_BASE_MS: u64 = 300;
+#[cfg(not(test))]
+const RECONNECT_CAP_MS: u64 = 15_000;
 #[cfg(test)]
-const RECOVER_EVERY: Duration = Duration::from_millis(40);
-const MAX_RUNS: usize = 120;
+const RECONNECT_BASE_MS: u64 = 30;
+#[cfg(test)]
+const RECONNECT_CAP_MS: u64 = 80;
+const MAX_RUNS: usize = 240;
 const MAX_HELD_FRAMES: usize = 5000;
-const MAX_WATCHED: usize = 8;
+const MAX_WATCHED: usize = 16;
 const DETAIL_LIMIT: usize = 4000;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Pure liveness force-close decision mirroring Hermes's `decideLivenessForceClose`.
+///
+/// - Idle (`working_sessions == 0`): close immediately on the 1st failed probe.
+/// - Busy (`working_sessions > 0`): defer the 1st failure so a silent tool call or Windows AV
+///   stall does not falsely kill a live turn; force-close once `consecutive_failures >= 2`.
+pub fn decide_liveness_force_close(working_sessions: usize, consecutive_failures: u32) -> bool {
+    let streak = consecutive_failures.max(1);
+    if working_sessions > 0 && streak < LIVENESS_PROBE_FAILURE_STREAK {
+        return false;
+    }
+    true
+}
+
+/// Full-jitter exponential reconnect backoff mirroring Hermes's `reconnectBackoffDelayMs`.
+/// `jitter_unit` lies in `[0.0, 1.0)`.
+pub fn reconnect_backoff_ms(attempt: u32, base_ms: u64, cap_ms: u64, jitter_unit: f64) -> u64 {
+    let exp = attempt.min(30);
+    let factor = 1u64.checked_shl(exp).unwrap_or(u64::MAX);
+    let ceiling = base_ms.saturating_mul(factor).min(cap_ms);
+    let clamped = jitter_unit.clamp(0.0, 0.999_999);
+    ((ceiling as f64) * clamped).round() as u64
+}
+
+fn pseudo_jitter_unit(counter: &AtomicU64) -> f64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let seq = counter.fetch_add(1, Ordering::Relaxed);
+    let mixed = nanos
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(seq.wrapping_mul(1442695040888963407));
+    ((mixed >> 11) as f64) / ((1u64 << 53) as f64)
+}
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum LinkError {
-    /// The session connection cannot be used right now; the caller may use the HTTP API.
+    /// The session connection is not offered by this host (no `hermes` / older gateway without
+    /// `tickets`); the caller may use the HTTP API.
     #[error("{0}")]
     Unavailable(String),
-    /// The gateway answered the request with a refusal.
+    /// The gateway answered with a refusal (or refused after `tickets --probe` succeeded: Rule 1
+    /// forbids falling back to `:8642`).
     #[error("The gateway refused the request ({reason}).")]
     Refused { reason: String, data: Value },
     #[error("The session connection to the gateway closed.")]
@@ -103,11 +163,13 @@ pub struct AttachGrant {
 // The protocols hold the ticket, so a grant never prints them.
 impl std::fmt::Debug for AttachGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AttachGrant").field("url", &self.url).finish_non_exhaustive()
+        f.debug_struct("AttachGrant")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
     }
 }
 
-/// The agent a connection is opened for.
+/// The agent target when attaching directly or configuring a local host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachTarget {
     pub profile: Option<String>,
@@ -132,7 +194,9 @@ pub fn parse_attach(stdout: &str) -> Result<AttachGrant, String> {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or(if state.is_empty() { "not ready" } else { state });
-        return Err(format!("the gateway is not ready for a session connection ({reason})"));
+        return Err(format!(
+            "the gateway is not ready for a session connection ({reason})"
+        ));
     }
     let url = value
         .get("url")
@@ -179,7 +243,7 @@ pub fn loopback_ws_address(url: &str) -> Option<String> {
 }
 
 /// Candidate paths of the Hermes command, most specific first.
-fn hermes_candidates(hermes_home: Option<&str>) -> Vec<std::path::PathBuf> {
+pub(crate) fn hermes_candidates(hermes_home: Option<&str>) -> Vec<std::path::PathBuf> {
     let exe = if cfg!(windows) { "hermes.exe" } else { "hermes" };
     let mut out: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(explicit) = std::env::var("IRIS_HERMES_BIN") {
@@ -197,58 +261,6 @@ fn hermes_candidates(hermes_home: Option<&str>) -> Vec<std::path::PathBuf> {
         out.push(in_home(&dirs.data_local_dir().join("hermes")));
     }
     out
-}
-
-fn run_attach_command(target: &AttachTarget) -> Result<AttachGrant, String> {
-    let mut last = "the Hermes command was not found on this computer".to_string();
-    for candidate in hermes_candidates(target.hermes_home.as_deref()) {
-        if candidate.components().count() > 1 && !candidate.is_file() {
-            continue;
-        }
-        let mut cmd = std::process::Command::new(&candidate);
-        if let Some(profile) = target.profile.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-            cmd.arg("-p").arg(profile);
-        }
-        cmd.args(["gateway", "attach", "--json"]);
-        if let Some(home) = target.hermes_home.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
-            cmd.env("HERMES_HOME", home);
-        }
-        cmd.stdin(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        match cmd.output() {
-            Ok(output) => {
-                // The answer holds the ticket: it is parsed here and never passed on as text.
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                return parse_attach(&stdout).map_err(|reason| {
-                    if output.status.success() {
-                        reason
-                    } else {
-                        format!("{reason}; `hermes gateway attach` ended with {}", output.status)
-                    }
-                });
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => last = format!("the Hermes command could not be started ({err})"),
-        }
-    }
-    Err(last)
-}
-
-fn cli_attach() -> AttachFn {
-    Arc::new(|target: AttachTarget| {
-        Box::pin(async move {
-            let work = tokio::task::spawn_blocking(move || run_attach_command(&target));
-            match tokio::time::timeout(ATTACH_TIMEOUT, work).await {
-                Ok(Ok(result)) => result,
-                Ok(Err(_)) => Err("the Hermes command stopped unexpectedly".to_string()),
-                Err(_) => Err("the Hermes command did not answer in time".to_string()),
-            }
-        })
-    })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -290,7 +302,9 @@ impl Counters {
         let prompt = num("prompt_tokens").or_else(|| num("input_tokens"))?;
         Some(Self {
             prompt,
-            output: num("completion_tokens").or_else(|| num("output_tokens")).unwrap_or(0),
+            output: num("completion_tokens")
+                .or_else(|| num("output_tokens"))
+                .unwrap_or(0),
             total: num("total_tokens").unwrap_or(0),
             cache_read: num("cache_read_tokens").unwrap_or(0),
             cache_write: num("cache_write_tokens").unwrap_or(0),
@@ -330,9 +344,7 @@ pub fn run_end(payload: &Value) -> RunEnd {
 }
 
 /// Translates one event of the session connection into the data of an `iris://run-event`
-/// frame (the vocabulary of `/v1/runs` events, which the interface already reads). `None` for
-/// an event the interface has no use for. `message.complete` is built by the caller, which
-/// knows the turn's usage.
+/// frame (the vocabulary of `/v1/runs` events, which the interface already reads).
 pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
     let get = |key: &str| payload.get(key);
     let s = |key: &str| get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
@@ -346,14 +358,22 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
                 "already_streamed": get("already_streamed").and_then(Value::as_bool).unwrap_or(false),
             })
         }),
-        "reasoning.delta" => s("text").map(|text| json!({ "event": "reasoning.delta", "delta": text })),
-        "reasoning.available" => s("text").map(|text| json!({ "event": "reasoning.available", "text": text })),
+        "reasoning.delta" => {
+            s("text").map(|text| json!({ "event": "reasoning.delta", "delta": text }))
+        }
+        "reasoning.available" => {
+            s("text").map(|text| json!({ "event": "reasoning.available", "text": text }))
+        }
         "tool.start" => {
             let name = s("name").or_else(|| s("tool_name")).unwrap_or("tool");
             let preview = s("context")
                 .map(str::to_string)
                 .or_else(|| s("preview").map(str::to_string))
-                .or_else(|| get("args").filter(|a| a.as_object().is_some_and(|m| !m.is_empty())).map(Value::to_string))
+                .or_else(|| {
+                    get("args")
+                        .filter(|a| a.as_object().is_some_and(|m| !m.is_empty()))
+                        .map(Value::to_string)
+                })
                 .unwrap_or_default();
             Some(json!({
                 "event": "tool.started",
@@ -398,7 +418,10 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
             "description": s("description"),
             "choices": get("choices").cloned().unwrap_or(Value::Null),
         })),
-        "approval.settled" => Some(json!({ "event": "approval.responded", "request_id": s("prompt_id") })),
+        "approval.settled" => Some(json!({
+            "event": "approval.responded",
+            "request_id": s("prompt_id"),
+        })),
         "clarify.request" => Some(json!({
             "event": "clarify.request",
             "request_id": s("prompt_id"),
@@ -408,13 +431,21 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
             "multi_select": get("multi_select").and_then(Value::as_bool).unwrap_or(false),
             "timeout_s": get("timeout_s").and_then(Value::as_u64),
         })),
-        "clarify.settled" => Some(json!({ "event": "clarify.settled", "request_id": s("prompt_id") })),
+        "clarify.settled" => Some(json!({
+            "event": "clarify.settled",
+            "request_id": s("prompt_id"),
+        })),
         _ => None,
     }
 }
 
 /// The terminal frame of a turn, from its `message.complete` payload.
-pub fn terminal_frame(payload: &Value, usage: Option<Value>, model: Option<&str>, provider: Option<&str>) -> Value {
+pub fn terminal_frame(
+    payload: &Value,
+    usage: Option<Value>,
+    model: Option<&str>,
+    provider: Option<&str>,
+) -> Value {
     let text = text_of(payload.get("text")).unwrap_or_default();
     match run_end(payload) {
         RunEnd::Completed => {
@@ -458,11 +489,16 @@ fn unique_id(counter: &AtomicU64) -> String {
     hasher.update(nanos.to_le_bytes());
     hasher.update(counter.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     hasher.update(std::process::id().to_le_bytes());
-    hasher.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
+    hasher
+        .finalize()
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------
-// State
+// State (shared per host, keyed by (agent_id, session_id))
 // ---------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -492,22 +528,22 @@ impl RunStatus {
 }
 
 struct RunTrack {
+    agent_id: String,
     session_id: String,
     status: RunStatus,
     output: Option<String>,
     error: Option<String>,
     usage: Option<Value>,
     model: Option<String>,
-    /// Counters of the session when the turn began.
     baseline: Option<Counters>,
-    /// The interface follows this run; until then its frames are held.
     subscribed: bool,
     held: VecDeque<RunStreamPayload>,
 }
 
 impl RunTrack {
-    fn new(session_id: &str, status: RunStatus) -> Self {
+    fn new(agent_id: &str, session_id: &str, status: RunStatus) -> Self {
         Self {
+            agent_id: agent_id.to_string(),
             session_id: session_id.to_string(),
             status,
             output: None,
@@ -530,7 +566,7 @@ struct Prompt {
 
 #[derive(Default)]
 struct SessionTrack {
-    /// The connection this subscription belongs to.
+    profile: Option<String>,
     conn: u64,
     replay_epoch: Option<String>,
     last_seq: i64,
@@ -543,27 +579,53 @@ struct SessionTrack {
     counters: Option<Counters>,
     provider_seen: Option<String>,
     prompts: HashMap<String, Prompt>,
-    /// The admission whose turn is running.
     active: Option<String>,
-    /// Messages sent whose admission is not known yet.
     expecting: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SessionKey {
+    agent_id: String,
+    session_id: String,
+}
+
+impl SessionKey {
+    fn new(agent_id: &str, session_id: &str) -> Self {
+        Self {
+            agent_id: agent_id.to_string(),
+            session_id: session_id.to_string(),
+        }
+    }
+}
+
 #[derive(Default)]
-struct LinkState {
-    sessions: HashMap<String, SessionTrack>,
+pub(crate) struct HostState {
+    sessions: HashMap<SessionKey, SessionTrack>,
+    /// Fast lookup from `session_id` to owning `agent_id` (outbound gateway events omit `profile`).
+    session_owners: HashMap<String, String>,
+    /// Live frames parked while `session.resume` is in flight for a session (Proof E hold barrier).
+    attach_holds: HashMap<SessionKey, Vec<Value>>,
     runs: HashMap<String, RunTrack>,
     run_order: VecDeque<String>,
-    watched: VecDeque<String>,
-    unavailable: Option<(Instant, String)>,
+    watched: VecDeque<(String, Option<String>, String)>,
+    pub(crate) unavailable: Option<(Instant, String)>,
+    refusal: Option<String>,
+    probe_succeeded: bool,
     sources: Vec<String>,
     capabilities: Vec<String>,
     create_parameters: Vec<String>,
+    contract_report: Option<ContractReport>,
     connected: bool,
+    connecting: bool,
+    connected_at: Option<Instant>,
     recovering: bool,
+    reconnect_attempts: u32,
+    heartbeat_advertised: bool,
+    resumed_handshake: bool,
+    process_replay_epoch: Option<String>,
 }
 
-impl LinkState {
+impl HostState {
     fn add_run(&mut self, admission: &str, run: RunTrack) {
         if !self.runs.contains_key(admission) {
             self.run_order.push_back(admission.to_string());
@@ -581,6 +643,54 @@ impl LinkState {
                 self.runs.remove(&old);
             }
         }
+    }
+
+    fn working_session_count(&self) -> usize {
+        let mut active: HashSet<(&str, &str)> = HashSet::new();
+        for run in self.runs.values() {
+            if !run.status.is_terminal() {
+                active.insert((&run.agent_id, &run.session_id));
+            }
+        }
+        for (key, track) in &self.sessions {
+            if track.running {
+                active.insert((&key.agent_id, &key.session_id));
+            }
+        }
+        active.len()
+    }
+
+    /// Resolves which `agent_id` owns an inbound event on a multiplexed host socket.
+    fn resolve_event_agent(
+        &self,
+        session_id: &str,
+        admission: Option<&str>,
+        replay_epoch: Option<&str>,
+    ) -> Option<String> {
+        if let Some(adm) = admission {
+            if let Some(run) = self.runs.get(adm) {
+                if run.session_id == session_id {
+                    return Some(run.agent_id.clone());
+                }
+            }
+        }
+        if let Some(epoch) = replay_epoch {
+            if let Some((key, _)) = self.sessions.iter().find(|(k, t)| {
+                k.session_id == session_id && t.replay_epoch.as_deref() == Some(epoch)
+            }) {
+                return Some(key.agent_id.clone());
+            }
+        }
+        if let Some(owner) = self.session_owners.get(session_id) {
+            let key = SessionKey::new(owner, session_id);
+            if self.sessions.contains_key(&key) {
+                return Some(owner.clone());
+            }
+        }
+        self.sessions
+            .keys()
+            .find(|k| k.session_id == session_id)
+            .map(|k| k.agent_id.clone())
     }
 }
 
@@ -603,7 +713,8 @@ impl Conn {
         if let Ok(mut pending) = self.pending.lock() {
             pending.insert(id, tx);
         }
-        let frame = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
+        let frame =
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
         if self.tx.send(frame).is_err() {
             self.forget(id);
             return Err(LinkError::Closed);
@@ -616,6 +727,10 @@ impl Conn {
                 Err(LinkError::Timeout(method.to_string()))
             }
         }
+    }
+
+    fn pending_count(&self) -> usize {
+        self.pending.lock().map(|p| p.len()).unwrap_or(0)
     }
 
     fn forget(&self, id: u64) {
@@ -655,13 +770,10 @@ pub struct SessionTurn {
     pub agent_id: String,
     pub session_id: String,
     pub run_id: String,
-    /// `automation`: the gateway started it (a finished sub-agent, a background process).
-    /// `external`: another client started it, or it was already running when Iris attached.
     pub origin: String,
     pub display_kind: Option<String>,
     pub display_text: Option<String>,
     pub text: Option<String>,
-    /// The turn was already under way when Iris attached; what came before is in the history.
     pub in_progress: bool,
 }
 
@@ -680,30 +792,21 @@ pub struct OutgoingImage {
     pub bytes: Vec<u8>,
 }
 
-/// What Settings shows for one agent.
+/// What Settings and the frontend read for each agent (with host-connection metadata).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkStatus {
     pub agent_id: String,
-    /// `session`: conversations run over the session connection. `api`: over the HTTP API.
+    pub host_id: String,
+    /// `session`: conversations run over the host's session connection. `api`: over the HTTP API.
     pub mode: String,
-    /// `connected`, `idle` (not opened yet), `unavailable` or `off`.
+    /// `connected`, `connecting`, `idle` (not opened yet), `refused`, `unavailable`, or `off`.
     pub state: String,
     pub detail: Option<String>,
-}
-
-pub struct AgentLink {
-    agent_id: String,
-    target: AttachTarget,
-    emitter: EventEmitter,
-    attach: AttachFn,
-    version: String,
-    conn: tokio::sync::Mutex<Option<Arc<Conn>>>,
-    /// One subscribe or model change at a time.
-    ops: tokio::sync::Mutex<()>,
-    state: Mutex<LinkState>,
-    ids: AtomicU64,
-    conn_ids: AtomicU64,
+    /// True when `tickets --probe` succeeded and the gateway refused; Rule 1 forbids fallback to API.
+    pub refused: bool,
+    /// Named warning when the installed Hermes gateway contract differs from what Iris was built for.
+    pub contract_warning: Option<String>,
 }
 
 enum Out {
@@ -711,29 +814,76 @@ enum Out {
     Turn(SessionTurn),
 }
 
-impl AgentLink {
-    fn new(agent_id: &str, target: AttachTarget, emitter: EventEmitter, attach: AttachFn) -> Self {
+// ---------------------------------------------------------------------------------------
+// HostLink: one ticket process + one multiplexed WebSocket per local host
+// ---------------------------------------------------------------------------------------
+
+pub struct HostLink {
+    hermes_home: Option<String>,
+    emitter: EventEmitter,
+    dialer: Arc<dyn HostDialer>,
+    version: String,
+    client_kind: &'static str,
+    conn: tokio::sync::Mutex<Option<Arc<Conn>>>,
+    ops: tokio::sync::Mutex<()>,
+    state: Mutex<HostState>,
+    ids: AtomicU64,
+    conn_ids: AtomicU64,
+    /// Optional test override for the installed Hermes OpenRPC contract JSON text.
+    contract_override: Mutex<Option<Option<String>>>,
+}
+
+impl HostLink {
+    pub fn new(
+        _host_id: &str,
+        hermes_home: Option<String>,
+        emitter: EventEmitter,
+        dialer: Arc<dyn HostDialer>,
+    ) -> Self {
         Self {
-            agent_id: agent_id.to_string(),
-            target,
+            hermes_home,
             emitter,
-            attach,
+            dialer,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            client_kind: if cfg!(feature = "desktop") {
+                "desktop"
+            } else {
+                "webapp"
+            },
             conn: tokio::sync::Mutex::new(None),
             ops: tokio::sync::Mutex::new(()),
-            state: Mutex::new(LinkState::default()),
+            state: Mutex::new(HostState::default()),
             ids: AtomicU64::new(1),
             conn_ids: AtomicU64::new(1),
+            contract_override: Mutex::new(None),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, LinkState> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, HostState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn frame(&self, run_id: &str, seq: Option<i64>, data: Value) -> RunStreamPayload {
+    #[cfg(test)]
+    pub(crate) fn set_contract_override(&self, text: Option<String>) {
+        if let Ok(mut slot) = self.contract_override.lock() {
+            *slot = Some(text);
+        }
+    }
+
+    fn read_contract_json(&self) -> Option<String> {
+        if let Ok(slot) = self.contract_override.lock() {
+            if let Some(overridden) = slot.as_ref() {
+                return overridden.clone();
+            }
+        }
+        gateway_contract::read_installed_openrpc(self.hermes_home.as_deref())
+    }
+
+    fn frame(agent_id: &str, run_id: &str, seq: Option<i64>, data: Value) -> RunStreamPayload {
         RunStreamPayload {
-            agent_id: self.agent_id.clone(),
+            agent_id: agent_id.to_string(),
             run_id: run_id.to_string(),
             kind: "frame".to_string(),
             frame: Some(SseFrame {
@@ -755,8 +905,12 @@ impl AgentLink {
         }
     }
 
-    /// Queues a frame for a run: sent now when the interface follows the run, held otherwise.
-    fn deliver(state: &mut LinkState, admission: &str, payload: RunStreamPayload, out: &mut Vec<Out>) {
+    fn deliver(
+        state: &mut HostState,
+        admission: &str,
+        payload: RunStreamPayload,
+        out: &mut Vec<Out>,
+    ) {
         let Some(run) = state.runs.get_mut(admission) else {
             return;
         };
@@ -767,7 +921,27 @@ impl AgentLink {
         }
     }
 
-    // --- connection -------------------------------------------------------------------
+    /// Mints a fresh single-use `native-http` ticket from this host's open `tickets --serve`
+    /// process (ready for Phase 2 native-http requests).
+    pub async fn mint_http_ticket(
+        &self,
+        profile: Option<&str>,
+    ) -> Result<HttpTicketGrant, LinkError> {
+        self.dialer
+            .mint_http(profile.map(str::to_string))
+            .await
+            .map_err(|err| match err {
+                DialError::Unsupported(m) => LinkError::Unavailable(m),
+                DialError::Refused(m) | DialError::Retryable(m) => LinkError::Refused {
+                    reason: m,
+                    data: Value::Null,
+                },
+            })
+    }
+
+    pub async fn ensure_connected(self: &Arc<Self>) -> Result<(), LinkError> {
+        self.connection().await.map(|_| ())
+    }
 
     async fn connection(self: &Arc<Self>) -> Result<Arc<Conn>, LinkError> {
         let mut slot = self.conn.lock().await;
@@ -776,29 +950,65 @@ impl AgentLink {
                 return Ok(Arc::clone(conn));
             }
         }
-        if let Some((until, reason)) = self.lock().unavailable.clone() {
-            if Instant::now() < until {
-                return Err(LinkError::Unavailable(reason));
+        {
+            let state = self.lock();
+            if let Some((until, reason)) = state.unavailable.as_ref() {
+                if Instant::now() < *until {
+                    return if state.probe_succeeded {
+                        Err(LinkError::Refused {
+                            reason: reason.clone(),
+                            data: Value::Null,
+                        })
+                    } else {
+                        Err(LinkError::Unavailable(reason.clone()))
+                    };
+                }
             }
+        }
+        {
+            self.lock().connecting = true;
         }
         match self.dial().await {
             Ok(conn) => {
                 *slot = Some(Arc::clone(&conn));
                 let mut state = self.lock();
+                state.connecting = false;
                 state.unavailable = None;
+                state.refusal = None;
                 state.connected = true;
+                state.connected_at = Some(Instant::now());
                 Ok(conn)
             }
             Err(err) => {
                 *slot = None;
-                let reason = match &err {
-                    LinkError::Unavailable(reason) => reason.clone(),
-                    other => other.to_string(),
-                };
+                let probe_ok = self.dialer.probe_succeeded() || self.lock().probe_succeeded;
                 let mut state = self.lock();
+                state.connecting = false;
                 state.connected = false;
-                state.unavailable = Some((Instant::now() + RETRY_AFTER, reason.clone()));
-                Err(LinkError::Unavailable(reason))
+                state.connected_at = None;
+                if probe_ok {
+                    // Rule 1: once probe succeeded, never fall back silently to HTTP API.
+                    state.probe_succeeded = true;
+                    let reason = match &err {
+                        LinkError::Refused { reason, .. } => reason.clone(),
+                        LinkError::Unavailable(reason) => reason.clone(),
+                        other => other.to_string(),
+                    };
+                    state.refusal = Some(reason.clone());
+                    state.unavailable = Some((Instant::now() + RETRY_AFTER, reason.clone()));
+                    Err(LinkError::Refused {
+                        reason,
+                        data: Value::Null,
+                    })
+                } else {
+                    let reason = match &err {
+                        LinkError::Unavailable(reason) => reason.clone(),
+                        LinkError::Refused { reason, .. } => reason.clone(),
+                        other => other.to_string(),
+                    };
+                    state.unavailable = Some((Instant::now() + RETRY_AFTER, reason.clone()));
+                    Err(LinkError::Unavailable(reason))
+                }
             }
         }
     }
@@ -808,38 +1018,68 @@ impl AgentLink {
         use tokio_tungstenite::tungstenite::http::HeaderValue;
         use tokio_tungstenite::tungstenite::Message;
 
-        let grant = (self.attach)(self.target.clone())
-            .await
-            .map_err(LinkError::Unavailable)?;
-        let address = loopback_ws_address(&grant.url)
-            .ok_or_else(|| LinkError::Unavailable("the gateway's session connection is not on this computer".into()))?;
-        let stream = tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect(&address))
-            .await
-            .map_err(|_| LinkError::Unavailable("the gateway's session connection did not answer".into()))?
-            .map_err(|e| LinkError::Unavailable(format!("the gateway's session connection could not be reached ({e})")))?;
+        let grant = self.dialer.dial_ws().await.map_err(|err| match err {
+            DialError::Unsupported(m) => LinkError::Unavailable(m),
+            DialError::Refused(m) | DialError::Retryable(m) => LinkError::Refused {
+                reason: m,
+                data: Value::Null,
+            },
+        })?;
+        if grant.probe_succeeded {
+            self.lock().probe_succeeded = true;
+        }
+        let address = loopback_ws_address(&grant.url).ok_or_else(|| {
+            LinkError::Unavailable("the gateway's session connection is not on this computer".into())
+        })?;
+        let stream = tokio::time::timeout(
+            Duration::from_secs(8),
+            tokio::net::TcpStream::connect(&address),
+        )
+        .await
+        .map_err(|_| {
+            LinkError::Unavailable("the gateway's session connection did not answer".into())
+        })?
+        .map_err(|e| {
+            LinkError::Unavailable(format!(
+                "the gateway's session connection could not be reached ({e})"
+            ))
+        })?;
         let _ = stream.set_nodelay(true);
         let mut request = grant
             .url
             .as_str()
             .into_client_request()
-            .map_err(|_| LinkError::Unavailable("the gateway's session address could not be read".into()))?;
-        let offered = HeaderValue::from_str(&grant.protocols.join(", "))
-            .map_err(|_| LinkError::Unavailable("the gateway's session ticket could not be used".into()))?;
-        request.headers_mut().insert("Sec-WebSocket-Protocol", offered);
+            .map_err(|_| {
+                LinkError::Unavailable("the gateway's session address could not be read".into())
+            })?;
+        let offered = HeaderValue::from_str(&grant.protocols.join(", ")).map_err(|_| {
+            LinkError::Unavailable("the gateway's session ticket could not be used".into())
+        })?;
+        request
+            .headers_mut()
+            .insert("Sec-WebSocket-Protocol", offered);
         let (socket, response) = tokio::time::timeout(
-            Duration::from_secs(10),
+            WS_OPEN_TIMEOUT,
             tokio_tungstenite::client_async_with_config(request, stream, None),
         )
         .await
-        .map_err(|_| LinkError::Unavailable("the gateway did not accept the session connection in time".into()))?
-        .map_err(|_| LinkError::Unavailable("the gateway refused the session connection".into()))?;
+        .map_err(|_| {
+            LinkError::Unavailable(
+                "the gateway did not accept the session connection in time".into(),
+            )
+        })?
+        .map_err(|_| {
+            LinkError::Unavailable("the gateway refused the session connection".into())
+        })?;
         let chosen = response
             .headers()
             .get("Sec-WebSocket-Protocol")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         if chosen != PROTOCOL {
-            return Err(LinkError::Unavailable("the gateway does not speak the session protocol Iris speaks".into()));
+            return Err(LinkError::Unavailable(
+                "the gateway does not speak the session protocol Iris speaks".into(),
+            ));
         }
 
         let (mut sink, mut source) = socket.split();
@@ -863,7 +1103,7 @@ impl AgentLink {
         });
 
         let reader_conn = Arc::clone(&conn);
-        let reader_link = Arc::clone(self);
+        let reader_host = Arc::clone(self);
         tokio::spawn(async move {
             while let Some(message) = source.next().await {
                 let text = match message {
@@ -877,45 +1117,131 @@ impl AgentLink {
                 let Ok(frame) = serde_json::from_str::<Value>(&text) else {
                     continue;
                 };
-                reader_link.on_frame(&reader_conn, frame);
+                reader_host.on_frame(&reader_conn, frame);
             }
             reader_conn.fail_all();
-            reader_link.on_disconnect(reader_conn.id);
+            reader_host.on_disconnect(reader_conn.id);
         });
 
-        let beat = Arc::clone(&conn);
+        // Heartbeat + busy-work stall-probe task (Proof E §C).
+        let beat_conn = Arc::clone(&conn);
+        let beat_host = Arc::clone(self);
         tokio::spawn(async move {
+            let mut last_tick = Instant::now();
+            let mut prev_tick_late = false;
+            let mut grace_probe_sent = false;
+            let mut stall_failures: u32 = 0;
+
             loop {
                 tokio::time::sleep(HEARTBEAT_EVERY).await;
-                if !beat.alive.load(Ordering::SeqCst) {
+                if !beat_conn.alive.load(Ordering::SeqCst) {
                     break;
                 }
-                let silent = beat.last_inbound.lock().map(|at| at.elapsed()).unwrap_or_default();
-                if silent > HEARTBEAT_DEAD {
-                    // Nothing for too long: the socket is dead without having said so.
-                    beat.fail_all();
-                    let _ = beat.tx.send(String::new());
-                    break;
+                let now = Instant::now();
+                let tick_gap = now.saturating_duration_since(last_tick);
+                let late = tick_gap >= LATE_TICK_THRESHOLD;
+                let stalled_locally = late && !prev_tick_late;
+                last_tick = now;
+                prev_tick_late = late;
+
+                let silent = beat_conn
+                    .last_inbound
+                    .lock()
+                    .map(|at| at.elapsed())
+                    .unwrap_or_default();
+
+                if silent < HEARTBEAT_EVERY {
+                    grace_probe_sent = false;
+                    stall_failures = 0;
                 }
-                let ping = Arc::clone(&beat);
+
+                if silent >= HEARTBEAT_DEAD {
+                    if !stalled_locally || grace_probe_sent {
+                        beat_conn.fail_all();
+                        let _ = beat_conn.tx.send(String::new());
+                        break;
+                    }
+                    grace_probe_sent = true;
+                }
+
+                // Stall probe when a request is waiting and silence >= 1 interval.
+                let pending = beat_conn.pending_count();
+                if pending > 0 && silent >= HEARTBEAT_EVERY {
+                    let probe_ok = match beat_conn
+                        .call("gateway.ping", json!({}), LIVENESS_PROBE_TIMEOUT)
+                        .await
+                    {
+                        Ok(_) => true,
+                        // Older backends return -32601; any answer proves the socket is alive.
+                        Err(LinkError::Refused { .. }) => true,
+                        Err(_) => false,
+                    };
+                    if probe_ok {
+                        stall_failures = 0;
+                        continue;
+                    }
+                    stall_failures += 1;
+                    let working = beat_host.lock().working_session_count();
+                    if decide_liveness_force_close(working, stall_failures) {
+                        beat_conn.fail_all();
+                        let _ = beat_conn.tx.send(String::new());
+                        break;
+                    }
+                    // Deferred: one bounded re-probe after LIVENESS_REPROBE_DELAY.
+                    tokio::time::sleep(LIVENESS_REPROBE_DELAY).await;
+                    if !beat_conn.alive.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let reprobe_ok = match beat_conn
+                        .call("gateway.ping", json!({}), LIVENESS_PROBE_TIMEOUT)
+                        .await
+                    {
+                        Ok(_) | Err(LinkError::Refused { .. }) => true,
+                        Err(_) => false,
+                    };
+                    if reprobe_ok {
+                        stall_failures = 0;
+                    } else {
+                        stall_failures += 1;
+                        let working_now = beat_host.lock().working_session_count();
+                        if decide_liveness_force_close(working_now, stall_failures) {
+                            beat_conn.fail_all();
+                            let _ = beat_conn.tx.send(String::new());
+                            break;
+                        }
+                    }
+                    continue;
+                }
+
+                // Regular keepalive ping (bypasses the serial control lane on the gateway).
+                let ping = Arc::clone(&beat_conn);
                 tokio::spawn(async move {
-                    let _ = ping.call("gateway.ping", json!({}), Duration::from_secs(20)).await;
+                    let _ = ping
+                        .call("gateway.ping", json!({}), Duration::from_secs(20))
+                        .await;
                 });
             }
         });
 
-        let described = conn.call("runtime.describe", json!({}), CALL_TIMEOUT).await;
-        let describe = match described {
+        // `runtime.describe` is gateway-wide and must NOT carry `profile` (Phase 0 Proof A).
+        let describe = match conn.call("runtime.describe", json!({}), CALL_TIMEOUT).await {
             Ok(value) => value,
             Err(err) => {
                 conn.fail_all();
-                return Err(LinkError::Unavailable(format!("the gateway did not describe its session connection ({err})")));
+                return Err(LinkError::Unavailable(format!(
+                    "the gateway did not describe its session connection ({err})"
+                )));
             }
         };
         let list = |value: Option<&Value>| -> Vec<String> {
             value
                 .and_then(Value::as_array)
-                .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         let sources = list(describe.pointer("/session_create/sources"));
@@ -923,18 +1249,52 @@ impl AgentLink {
         let capabilities = list(describe.get("capabilities"));
         if !sources.iter().any(|s| s == SESSION_SOURCE) {
             conn.fail_all();
-            return Err(LinkError::Unavailable("this gateway does not offer sessions to other clients".into()));
+            return Err(LinkError::Unavailable(
+                "this gateway does not offer sessions to other clients".into(),
+            ));
         }
+
+        // Contract drift check against Iris's generated contract (`gateway_contract.rs`).
+        let installed_openrpc = self.read_contract_json();
+        let contract_report = check_contract(&describe, installed_openrpc.as_deref());
+
+        // Advertise server->client request handling so the gateway never auto-fails approvals/clarify.
+        let caps_req = ClientCapabilitiesParams {
+            server_requests: Some(true),
+            ..Default::default()
+        };
+        let _ = conn
+            .call(
+                "client.capabilities",
+                serde_json::to_value(caps_req).unwrap_or_else(|_| json!({ "server_requests": true })),
+                Duration::from_secs(10),
+            )
+            .await;
+
         if capabilities.iter().any(|c| c == "client-identity-v1") {
-            // A label for attribution only; an older gateway refuses it and nothing depends on it.
-            let label = json!({ "client": { "name": CLIENT_NAME, "version": self.version, "kind": "desktop" } });
-            let _ = conn.call("client.capabilities", label, Duration::from_secs(10)).await;
+            let identity = ClientIdentity {
+                name: CLIENT_NAME.to_string(),
+                version: Some(self.version.clone()),
+                kind: Some(self.client_kind.to_string()),
+            };
+            let label = ClientCapabilitiesParams {
+                client: Some(identity),
+                ..Default::default()
+            };
+            let _ = conn
+                .call(
+                    "client.capabilities",
+                    serde_json::to_value(label).unwrap_or_else(|_| json!({})),
+                    Duration::from_secs(10),
+                )
+                .await;
         }
         {
             let mut state = self.lock();
             state.sources = sources;
             state.create_parameters = parameters;
             state.capabilities = capabilities;
+            state.contract_report = Some(contract_report);
         }
         Ok(conn)
     }
@@ -955,32 +1315,59 @@ impl AgentLink {
             }
             (Some("event"), _) => {
                 if let Some(params) = frame.get("params") {
-                    let out = self.on_event(conn.id, params, false);
+                    let out = self.on_event(conn.id, None, params, false);
                     self.send_out(out);
                 }
             }
             (Some(_), Some(id)) if !id.is_null() => {
-                // A question to the client that Iris did not offer to answer: decline, so the
-                // gateway does not wait for it.
-                let refusal = json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "not supported by this client" } });
+                let refusal = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "not supported by this client" }
+                });
                 let _ = conn.tx.send(refusal.to_string());
             }
             _ => {}
         }
     }
 
-    /// Applies one event of the connection. `replay` marks events read back after a gap.
-    fn on_event(&self, conn_id: u64, params: &Value, replay: bool) -> Vec<Out> {
+    /// Applies one event of the host connection. When `explicit_agent` is `Some`, routes directly
+    /// to that agent (replay); otherwise resolves the owning agent from `HostState`.
+    fn on_event(
+        &self,
+        conn_id: u64,
+        explicit_agent: Option<&str>,
+        params: &Value,
+        replay: bool,
+    ) -> Vec<Out> {
         let mut out = Vec::new();
         let Some(kind) = params.get("type").and_then(Value::as_str) else {
             return out;
         };
+        let null = Value::Null;
+        let payload = params.get("payload").unwrap_or(&null);
+
+        if kind == "gateway.ready" {
+            let mut state = self.lock();
+            if payload.get("heartbeat").and_then(Value::as_bool) == Some(true) {
+                state.heartbeat_advertised = true;
+            }
+            if payload.get("resumed_handshake").and_then(Value::as_bool) == Some(true) {
+                state.resumed_handshake = true;
+            }
+            if let Some(epoch) = payload.get("replay_epoch").and_then(Value::as_str) {
+                if !epoch.is_empty() {
+                    state.process_replay_epoch = Some(epoch.to_string());
+                }
+            }
+            return out;
+        }
+
         let Some(session_id) = params.get("session_id").and_then(Value::as_str) else {
             return out;
         };
-        let null = Value::Null;
-        let payload = params.get("payload").unwrap_or(&null);
         let seq = params.get("seq").and_then(Value::as_i64);
+        let replay_epoch = params.get("replay_epoch").and_then(Value::as_str);
         let admission = params
             .get("admission_id")
             .and_then(Value::as_str)
@@ -989,7 +1376,25 @@ impl AgentLink {
 
         let mut guard = self.lock();
         let state = &mut *guard;
-        let Some(track) = state.sessions.get_mut(session_id) else {
+
+        let agent_id = match explicit_agent {
+            Some(a) => a.to_string(),
+            None => match state.resolve_event_agent(session_id, admission.as_deref(), replay_epoch) {
+                Some(a) => a,
+                None => return out,
+            },
+        };
+        let key = SessionKey::new(&agent_id, session_id);
+
+        // Hold barrier: park live seq-bearing events while `session.resume` is in flight.
+        if !replay && seq.is_some() {
+            if let Some(parked) = state.attach_holds.get_mut(&key) {
+                parked.push(params.clone());
+                return out;
+            }
+        }
+
+        let Some(track) = state.sessions.get_mut(&key) else {
             return out;
         };
         if track.conn != conn_id && !replay {
@@ -1032,15 +1437,20 @@ impl AgentLink {
         let admission = match admission {
             Some(admission) => admission,
             None => {
-                // A failure outside any turn ends the turn that was running, if there was one.
                 if kind == "error" {
                     if let Some(active) = track.active.take() {
-                        let message = text_of(payload.get("message")).unwrap_or_else(|| "The session reported an error.".into());
+                        let message = text_of(payload.get("message"))
+                            .unwrap_or_else(|| "The session reported an error.".into());
                         if let Some(run) = state.runs.get_mut(&active) {
                             if !run.status.is_terminal() {
                                 run.status = RunStatus::Failed;
                                 run.error = Some(message.clone());
-                                let frame = self.frame(&run_id_of(&active), None, json!({ "event": "run.failed", "error": message }));
+                                let frame = Self::frame(
+                                    &agent_id,
+                                    &run_id_of(&active),
+                                    None,
+                                    json!({ "event": "run.failed", "error": message }),
+                                );
                                 Self::deliver(state, &active, frame, &mut out);
                             }
                         }
@@ -1054,34 +1464,46 @@ impl AgentLink {
         if !state.runs.contains_key(&admission) {
             let is_turn_event = matches!(
                 kind,
-                "message.start" | "message.delta" | "message.interim" | "reasoning.delta" | "reasoning.available"
-                    | "tool.start" | "tool.complete" | "approval.request" | "clarify.request"
+                "message.start"
+                    | "message.delta"
+                    | "message.interim"
+                    | "reasoning.delta"
+                    | "reasoning.available"
+                    | "tool.start"
+                    | "tool.complete"
+                    | "approval.request"
+                    | "clarify.request"
             );
             if !is_turn_event {
                 return out;
             }
             let automation = payload.get("display_kind").and_then(Value::as_str).is_some();
-            let mut run = RunTrack::new(session_id, RunStatus::Running);
+            let mut run = RunTrack::new(&agent_id, session_id, RunStatus::Running);
             run.baseline = track.counters;
             if !automation && track.expecting > 0 && kind == "message.start" {
-                // The turn of a message Iris just sent, seen before its receipt: no announcement.
                 track.expecting -= 1;
                 state.add_run(&admission, run);
             } else {
                 state.add_run(&admission, run);
                 out.push(Out::Turn(SessionTurn {
-                    agent_id: self.agent_id.clone(),
+                    agent_id: agent_id.clone(),
                     session_id: session_id.to_string(),
                     run_id: run_id.clone(),
                     origin: if automation { "automation" } else { "external" }.to_string(),
-                    display_kind: payload.get("display_kind").and_then(Value::as_str).map(str::to_string),
-                    display_text: payload.get("display_text").and_then(Value::as_str).map(str::to_string),
+                    display_kind: payload
+                        .get("display_kind")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    display_text: payload
+                        .get("display_text")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                     text: payload.get("text").and_then(Value::as_str).map(cap),
                     in_progress: kind != "message.start",
                 }));
             }
         }
-        let Some(track) = state.sessions.get_mut(session_id) else {
+        let Some(track) = state.sessions.get_mut(&key) else {
             return out;
         };
 
@@ -1102,8 +1524,13 @@ impl AgentLink {
                 if track.active.as_deref() == Some(admission.as_str()) {
                     track.active = None;
                 }
-                track.prompts.retain(|_, p| p.admission.as_deref() != Some(admission.as_str()));
-                let usage_model = payload.pointer("/usage/model").and_then(Value::as_str).map(str::to_string);
+                track
+                    .prompts
+                    .retain(|_, p| p.admission.as_deref() != Some(admission.as_str()));
+                let usage_model = payload
+                    .pointer("/usage/model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 let now = track.counters;
                 let provider = track.provider_seen.clone();
                 let Some(run) = state.runs.get_mut(&admission) else {
@@ -1123,9 +1550,20 @@ impl AgentLink {
                     RunEnd::Cancelled => RunStatus::Cancelled,
                     RunEnd::Failed => RunStatus::Failed,
                 };
-                let frame = terminal_frame(payload, usage, usage_model.as_deref(), provider.as_deref());
-                run.output = frame.get("output").and_then(Value::as_str).map(str::to_string);
-                run.error = frame.get("error").and_then(Value::as_str).map(str::to_string);
+                let frame = terminal_frame(
+                    payload,
+                    usage,
+                    usage_model.as_deref(),
+                    provider.as_deref(),
+                );
+                run.output = frame
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                run.error = frame
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 Some(frame)
             }
             "approval.request" | "clarify.request" => {
@@ -1133,7 +1571,12 @@ impl AgentLink {
                     track.prompts.insert(
                         prompt_id.to_string(),
                         Prompt {
-                            kind: if kind == "approval.request" { "approval" } else { "clarify" }.to_string(),
+                            kind: if kind == "approval.request" {
+                                "approval"
+                            } else {
+                                "clarify"
+                            }
+                            .to_string(),
                             generation: payload
                                 .get("execution_generation")
                                 .and_then(Value::as_i64)
@@ -1153,7 +1596,7 @@ impl AgentLink {
             _ => translate_event(kind, payload),
         };
         if let Some(data) = data {
-            let frame = self.frame(&run_id, seq, data);
+            let frame = Self::frame(&agent_id, &run_id, seq, data);
             Self::deliver(state, &admission, frame, &mut out);
         }
         out
@@ -1162,15 +1605,24 @@ impl AgentLink {
     fn on_disconnect(self: &Arc<Self>, conn_id: u64) {
         let needs_recovery = {
             let mut state = self.lock();
+            // Stable-open gate (Proof E §D): reset backoff only if the socket stayed up >= 5 s.
+            if state
+                .connected_at
+                .is_some_and(|at| at.elapsed() >= RECONNECT_STABLE_OPEN)
+            {
+                state.reconnect_attempts = 0;
+            }
             state.connected = false;
+            state.connected_at = None;
+            state.attach_holds.clear();
             for track in state.sessions.values_mut() {
                 if track.conn == conn_id {
-                    // The subscription died with the socket.
                     track.conn = 0;
                     track.expecting = 0;
                 }
             }
-            let busy = state.runs.values().any(|r| !r.status.is_terminal()) || !state.watched.is_empty();
+            let busy =
+                state.runs.values().any(|r| !r.status.is_terminal()) || !state.watched.is_empty();
             if busy && !state.recovering {
                 state.recovering = true;
                 true
@@ -1179,25 +1631,41 @@ impl AgentLink {
             }
         };
         if needs_recovery {
-            let link = Arc::clone(self);
-            tokio::spawn(async move { link.recover().await });
+            let host = Arc::clone(self);
+            tokio::spawn(async move { host.recover().await });
         }
     }
 
-    /// After a lost connection: dial again, attach to what was being followed and bring every
-    /// unfinished run up to date. Gives up after a while and tells the interface.
+    /// Reconnects using a fresh ticket from the open `tickets --serve` process with full-jitter
+    /// exponential backoff, then re-subscribes watched sessions and reconciles unfinished turns.
     async fn recover(self: Arc<Self>) {
         let mut connected = false;
         for _ in 0..RECOVER_ATTEMPTS {
-            tokio::time::sleep(RECOVER_EVERY).await;
-            // A failed attach sets a retry pause meant for callers; recovery keeps its own pace.
-            self.lock().unavailable = None;
+            let attempt = {
+                let mut state = self.lock();
+                let current = state.reconnect_attempts;
+                state.reconnect_attempts = state.reconnect_attempts.saturating_add(1);
+                // Recovery keeps its own backoff pace; clear caller-level retry pause.
+                state.unavailable = None;
+                current
+            };
+            let delay_ms = reconnect_backoff_ms(
+                attempt,
+                RECONNECT_BASE_MS,
+                RECONNECT_CAP_MS,
+                pseudo_jitter_unit(&self.ids),
+            )
+            .max(10);
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             if self.connection().await.is_ok() {
                 connected = true;
                 break;
             }
         }
-        let (unfinished, watched): (Vec<(String, String)>, Vec<String>) = {
+        let (unfinished, watched): (
+            Vec<(String, String, Option<String>)>,
+            Vec<(String, Option<String>, String)>,
+        ) = {
             let mut state = self.lock();
             state.recovering = false;
             (
@@ -1205,7 +1673,13 @@ impl AgentLink {
                     .runs
                     .iter()
                     .filter(|(_, r)| !r.status.is_terminal())
-                    .map(|(admission, r)| (admission.clone(), r.session_id.clone()))
+                    .map(|(admission, r)| {
+                        let prof = state
+                            .sessions
+                            .get(&SessionKey::new(&r.agent_id, &r.session_id))
+                            .and_then(|t| t.profile.clone());
+                        (admission.clone(), r.agent_id.clone(), prof)
+                    })
                     .collect(),
                 state.watched.iter().cloned().collect(),
             )
@@ -1213,51 +1687,75 @@ impl AgentLink {
         if !connected {
             let out: Vec<Out> = unfinished
                 .iter()
-                .map(|(admission, _)| {
+                .map(|(admission, agent_id, _)| {
                     Out::Frame(RunStreamPayload {
-                        agent_id: self.agent_id.clone(),
+                        agent_id: agent_id.clone(),
                         run_id: run_id_of(admission),
                         kind: "error".to_string(),
                         frame: None,
-                        error: Some("The session connection to the gateway was lost.".to_string()),
+                        error: Some(
+                            "The session connection to the gateway was lost.".to_string(),
+                        ),
                     })
                 })
                 .collect();
             self.send_out(out);
             return;
         }
-        for (admission, _) in &unfinished {
-            let _ = self.reconcile(admission).await;
+        for (admission, agent_id, profile) in &unfinished {
+            let _ = self
+                .reconcile(agent_id, profile.as_deref(), admission)
+                .await;
         }
-        for session_id in watched {
-            let _ = self.attach_session(&session_id).await;
+        for (agent_id, profile, session_id) in watched {
+            let _ = self
+                .attach_session(&agent_id, profile.as_deref(), &session_id)
+                .await;
         }
     }
 
-    // --- sessions ---------------------------------------------------------------------
+    // --- per-session helpers on the shared host connection -----------------------------
 
-    fn apply_snapshot(&self, conn_id: u64, session_id: &str, snapshot: &Value) -> Vec<Out> {
+    fn apply_snapshot(
+        &self,
+        conn_id: u64,
+        agent_id: &str,
+        profile: Option<&str>,
+        session_id: &str,
+        snapshot: &Value,
+    ) -> Vec<Out> {
         let mut out = Vec::new();
+        let key = SessionKey::new(agent_id, session_id);
         let mut guard = self.lock();
         let state = &mut *guard;
-        let track = state.sessions.entry(session_id.to_string()).or_default();
-        let int = |key: &str| snapshot.get(key).and_then(Value::as_i64);
-        let info = |key: &str| {
+        state
+            .session_owners
+            .insert(session_id.to_string(), agent_id.to_string());
+        let track = state.sessions.entry(key.clone()).or_default();
+        track.profile = profile.map(str::to_string);
+        let int = |k: &str| snapshot.get(k).and_then(Value::as_i64);
+        let info = |k: &str| {
             snapshot
-                .pointer(&format!("/info/{key}"))
+                .pointer(&format!("/info/{k}"))
                 .and_then(Value::as_str)
                 .filter(|v| !v.is_empty())
                 .map(str::to_string)
         };
         let fresh = track.conn != conn_id;
         track.conn = conn_id;
-        track.replay_epoch = snapshot.get("replay_epoch").and_then(Value::as_str).map(str::to_string);
+        track.replay_epoch = snapshot
+            .get("replay_epoch")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         if fresh {
             track.last_seq = track.last_seq.max(int("last_sequence").unwrap_or(0));
         }
         track.generation = track.generation.max(int("execution_generation").unwrap_or(0));
         track.revision = track.revision.max(int("revision").unwrap_or(0));
-        track.running = snapshot.get("running").and_then(Value::as_bool).unwrap_or(false);
+        track.running = snapshot
+            .get("running")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         track.model = info("model").or(track.model.take());
         track.provider = info("provider").or(track.provider.take());
         track.effort = info("reasoning_effort").or(track.effort.take());
@@ -1265,7 +1763,11 @@ impl AgentLink {
             track.counters = Some(counters);
         }
 
-        let pending = snapshot.get("pending").and_then(Value::as_array).cloned().unwrap_or_default();
+        let pending = snapshot
+            .get("pending")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let mut started: Option<String> = None;
         for row in &pending {
             let (Some(admission), Some(status)) = (
@@ -1281,11 +1783,11 @@ impl AgentLink {
         if let Some(admission) = &started {
             track.active = Some(admission.clone());
             if !state.runs.contains_key(admission) {
-                let mut run = RunTrack::new(session_id, RunStatus::Running);
+                let mut run = RunTrack::new(agent_id, session_id, RunStatus::Running);
                 run.baseline = None;
                 state.add_run(admission, run);
                 out.push(Out::Turn(SessionTurn {
-                    agent_id: self.agent_id.clone(),
+                    agent_id: agent_id.to_string(),
                     session_id: session_id.to_string(),
                     run_id: run_id_of(admission),
                     origin: "external".to_string(),
@@ -1296,8 +1798,11 @@ impl AgentLink {
                 }));
             }
         }
-        // Questions still open on the running turn.
-        let prompts = snapshot.get("prompts").and_then(Value::as_array).cloned().unwrap_or_default();
+        let prompts = snapshot
+            .get("prompts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         if let Some(admission) = &started {
             for prompt in &prompts {
                 let kind = match prompt.get("kind").and_then(Value::as_str) {
@@ -1310,12 +1815,12 @@ impl AgentLink {
                 };
                 let known = state
                     .sessions
-                    .get(session_id)
+                    .get(&key)
                     .is_some_and(|t| t.prompts.contains_key(prompt_id));
                 if known {
                     continue;
                 }
-                if let Some(track) = state.sessions.get_mut(session_id) {
+                if let Some(track) = state.sessions.get_mut(&key) {
                     track.prompts.insert(
                         prompt_id.to_string(),
                         Prompt {
@@ -1329,7 +1834,7 @@ impl AgentLink {
                     );
                 }
                 if let Some(data) = translate_event(kind, prompt) {
-                    let frame = self.frame(&run_id_of(admission), None, data);
+                    let frame = Self::frame(agent_id, &run_id_of(admission), None, data);
                     Self::deliver(state, admission, frame, &mut out);
                 }
             }
@@ -1337,27 +1842,70 @@ impl AgentLink {
         out
     }
 
-    /// Subscribes this connection to a session (once per connection) and returns its snapshot
-    /// when a new subscription was made.
-    async fn attach_session(self: &Arc<Self>, session_id: &str) -> Result<Option<Value>, LinkError> {
+    async fn attach_session(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        session_id: &str,
+    ) -> Result<Option<Value>, LinkError> {
         let conn = self.connection().await?;
         let _op = self.ops.lock().await;
-        if self.lock().sessions.get(session_id).is_some_and(|t| t.conn == conn.id) {
+        let key = SessionKey::new(agent_id, session_id);
+        if self
+            .lock()
+            .sessions
+            .get(&key)
+            .is_some_and(|t| t.conn == conn.id)
+        {
             return Ok(None);
         }
-        let snapshot = conn
-            .call("session.resume", json!({ "session_id": session_id, "omit_messages": true }), CALL_TIMEOUT)
-            .await?;
-        let out = self.apply_snapshot(conn.id, session_id, &snapshot);
+        // Arm hold barrier before `session.resume` so racing live frames are parked and deduplicated.
+        {
+            let mut state = self.lock();
+            state
+                .session_owners
+                .insert(session_id.to_string(), agent_id.to_string());
+            state.attach_holds.insert(key.clone(), Vec::new());
+        }
+        let resume_req = SessionResumeParams {
+            profile: profile.map(str::to_string),
+            session_id: Some(session_id.to_string()),
+            omit_messages: Some(true),
+            ..Default::default()
+        };
+        let params = serde_json::to_value(resume_req)
+            .unwrap_or_else(|_| json!({ "session_id": session_id, "omit_messages": true }));
+        let result = conn.call("session.resume", params, CALL_TIMEOUT).await;
+        let parked = self
+            .lock()
+            .attach_holds
+            .remove(&key)
+            .unwrap_or_default();
+        let snapshot = result?;
+        let out = self.apply_snapshot(conn.id, agent_id, profile, session_id, &snapshot);
         self.send_out(out);
-        self.settle_lost_turns(&conn, session_id, &snapshot).await;
+        for ev in parked {
+            let flushed = self.on_event(conn.id, Some(agent_id), &ev, true);
+            self.send_out(flushed);
+        }
+        self.settle_lost_turns(&conn, agent_id, profile, session_id, &snapshot)
+            .await;
         Ok(Some(snapshot))
     }
 
-    /// A turn that was running when the gateway restarted is lost: it is never replayed, and it
-    /// holds the session's queue until a client acknowledges it. Iris ends its run and does so.
-    async fn settle_lost_turns(&self, conn: &Arc<Conn>, session_id: &str, snapshot: &Value) {
-        let pending = snapshot.get("pending").and_then(Value::as_array).cloned().unwrap_or_default();
+    async fn settle_lost_turns(
+        &self,
+        conn: &Arc<Conn>,
+        agent_id: &str,
+        profile: Option<&str>,
+        session_id: &str,
+        snapshot: &Value,
+    ) {
+        let pending = snapshot
+            .get("pending")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         for row in pending {
             if row.get("status").and_then(Value::as_str) != Some("unknown") {
                 continue;
@@ -1379,91 +1927,127 @@ impl AgentLink {
                         run.status = RunStatus::Interrupted;
                         let message = "The gateway restarted while this turn was running.";
                         run.error = Some(message.to_string());
-                        let frame = self.frame(&run_id_of(admission), None, json!({ "event": "run.interrupted", "error": message }));
+                        let frame = Self::frame(
+                            agent_id,
+                            &run_id_of(admission),
+                            None,
+                            json!({ "event": "run.interrupted", "error": message }),
+                        );
                         Self::deliver(state, admission, frame, &mut out);
                     }
                 }
             }
             self.send_out(out);
+            let resolve_req = PromptResolveUnknownParams {
+                session_id: session_id.to_string(),
+                admission_id: admission.to_string(),
+                execution_generation: generation,
+                profile: profile.map(str::to_string),
+            };
             let _ = conn
                 .call(
                     "prompt.resolve_unknown",
-                    json!({ "session_id": session_id, "admission_id": admission, "execution_generation": generation }),
+                    serde_json::to_value(resolve_req).unwrap_or_else(|_| json!({})),
                     CALL_TIMEOUT,
                 )
                 .await;
         }
     }
 
-    /// Follows a session the user has in view, so a turn the gateway starts in it shows live.
-    pub async fn watch(self: &Arc<Self>, session_id: Option<&str>) -> Result<(), LinkError> {
+    async fn watch(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Result<(), LinkError> {
         let Some(session_id) = session_id else {
             self.connection().await?;
             return Ok(());
         };
         {
             let mut state = self.lock();
-            state.watched.retain(|id| id != session_id);
-            state.watched.push_back(session_id.to_string());
+            state
+                .watched
+                .retain(|(a, _, sid)| !(a == agent_id && sid == session_id));
+            state.watched.push_back((
+                agent_id.to_string(),
+                profile.map(str::to_string),
+                session_id.to_string(),
+            ));
             while state.watched.len() > MAX_WATCHED {
                 state.watched.pop_front();
             }
         }
-        self.attach_session(session_id).await.map(|_| ())
+        self.attach_session(agent_id, profile, session_id)
+            .await
+            .map(|_| ())
     }
 
-    /// Creates a session and returns its id.
-    pub async fn create_session(
+    async fn create_session(
         self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
         cwd: Option<&str>,
         title: Option<&str>,
         pick: Option<&ModelPick>,
     ) -> Result<String, LinkError> {
         let conn = self.connection().await?;
         let offers = |name: &str| self.lock().create_parameters.iter().any(|p| p == name);
-        let mut params = Map::new();
-        params.insert("request_id".into(), json!(unique_id(&self.ids)));
-        params.insert("source".into(), json!(SESSION_SOURCE));
-        if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
-            params.insert("cwd".into(), json!(cwd));
-        }
+        let mut req = SessionCreateParams {
+            profile: profile.map(str::to_string),
+            request_id: Some(unique_id(&self.ids)),
+            source: Some(SESSION_SOURCE.to_string()),
+            cwd: cwd
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string),
+            ..Default::default()
+        };
         if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
             if offers("title") {
-                params.insert("title".into(), json!(title));
+                req.title = Some(title.to_string());
             }
         }
         if let Some(pick) = pick {
-            params.insert("model".into(), json!(pick.model));
-            if let Some(provider) = pick.provider.as_deref() {
-                params.insert("provider".into(), json!(provider));
-            }
+            req.model = Some(pick.model.clone());
+            req.provider = pick.provider.clone();
             if let Some(effort) = pick.effort.as_deref() {
                 if offers("reasoning") {
-                    params.insert("reasoning".into(), json!(effort));
+                    req.reasoning = Some(effort.to_string());
                 }
             }
         }
         if offers("client") {
-            params.insert("client".into(), json!({ "name": CLIENT_NAME, "version": self.version }));
+            req.client = Some(ClientIdentity {
+                name: CLIENT_NAME.to_string(),
+                version: Some(self.version.clone()),
+                kind: None,
+            });
         }
-        let snapshot = conn.call("session.create", Value::Object(params), CALL_TIMEOUT).await?;
+        let params = serde_json::to_value(req).unwrap_or_else(|_| json!({}));
+        let snapshot = conn.call("session.create", params, CALL_TIMEOUT).await?;
         let session_id = snapshot
             .get("stored_session_id")
             .or_else(|| snapshot.get("session_id"))
             .and_then(Value::as_str)
             .ok_or_else(|| LinkError::Other("The gateway created a session without an id.".into()))?
             .to_string();
-        let out = self.apply_snapshot(conn.id, &session_id, &snapshot);
+        let out = self.apply_snapshot(conn.id, agent_id, profile, &session_id, &snapshot);
         self.send_out(out);
         Ok(session_id)
     }
 
-    /// Makes `pick` the session's own model, so every turn of the session runs on it, also the
-    /// ones the gateway starts by itself.
-    pub async fn set_model(self: &Arc<Self>, session_id: &str, pick: &ModelPick) -> Result<(), LinkError> {
-        self.attach_session(session_id).await?;
+    async fn set_model(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        session_id: &str,
+        pick: &ModelPick,
+    ) -> Result<(), LinkError> {
+        self.attach_session(agent_id, profile, session_id).await?;
         let conn = self.connection().await?;
         let _op = self.ops.lock().await;
+        let key = SessionKey::new(agent_id, session_id);
         let mut payload = Map::new();
         payload.insert("model".into(), json!(pick.model));
         if let Some(provider) = pick.provider.as_deref() {
@@ -1474,8 +2058,11 @@ impl AgentLink {
         }
         let (mut revision, mut generation) = {
             let state = self.lock();
-            let track = state.sessions.get(session_id);
-            (track.map_or(0, |t| t.revision), track.map_or(0, |t| t.generation))
+            let track = state.sessions.get(&key);
+            (
+                track.map_or(0, |t| t.revision),
+                track.map_or(0, |t| t.generation),
+            )
         };
         let mut confirm: Option<String> = None;
         for _ in 0..4 {
@@ -1483,29 +2070,33 @@ impl AgentLink {
             if let Some(token) = confirm.as_deref() {
                 body.insert("confirm".into(), json!(token));
             }
-            let params = json!({
-                "session_id": session_id,
-                "request_id": unique_id(&self.ids),
-                "expected_revision": revision,
-                "expected_generation": generation,
-                "operation": "model",
-                "payload": body,
-            });
+            let req = SessionMutateParams {
+                session_id: session_id.to_string(),
+                request_id: unique_id(&self.ids),
+                expected_revision: revision,
+                expected_generation: Some(generation),
+                operation: "model".to_string(),
+                payload: Value::Object(body),
+                profile: profile.map(str::to_string),
+            };
+            let params = serde_json::to_value(req).unwrap_or_else(|_| json!({}));
             match conn.call("session.mutate", params, CALL_TIMEOUT).await {
                 Ok(answer) => {
-                    if answer.get("status").and_then(Value::as_str) == Some("confirmation_required") {
-                        // The user already chose this model in Iris: that is the confirmation.
+                    if answer.get("status").and_then(Value::as_str)
+                        == Some("confirmation_required")
+                    {
                         if let Some(token) = answer.get("confirm").and_then(Value::as_str) {
                             confirm = Some(token.to_string());
                             continue;
                         }
                     }
                     let mut state = self.lock();
-                    if let Some(track) = state.sessions.get_mut(session_id) {
+                    if let Some(track) = state.sessions.get_mut(&key) {
                         if let Some(r) = answer.get("revision").and_then(Value::as_i64) {
                             track.revision = track.revision.max(r);
                         }
-                        if let Some(g) = answer.get("execution_generation").and_then(Value::as_i64) {
+                        if let Some(g) = answer.get("execution_generation").and_then(Value::as_i64)
+                        {
                             track.generation = track.generation.max(g);
                         }
                         track.model = Some(pick.model.clone());
@@ -1514,8 +2105,12 @@ impl AgentLink {
                     }
                     return Ok(());
                 }
-                Err(LinkError::Refused { reason, data }) if reason == "revision_conflict" || reason == "generation_conflict" => {
-                    let current = |key: &str| data.get(key).and_then(Value::as_i64);
+                Err(LinkError::Refused { reason, data })
+                    if reason == "revision_conflict"
+                        || reason == "generation_conflict"
+                        || reason == "stale_generation" =>
+                {
+                    let current = |k: &str| data.get(k).and_then(Value::as_i64);
                     match (current("revision"), current("execution_generation")) {
                         (Some(r), Some(g)) if r != revision || g != generation => {
                             revision = r;
@@ -1527,81 +2122,114 @@ impl AgentLink {
                 Err(err) => return Err(err),
             }
         }
-        Err(LinkError::Other("The gateway kept changing the session while its model was being set.".into()))
+        Err(LinkError::Other(
+            "The gateway kept changing the session while its model was being set.".into(),
+        ))
     }
 
-    // --- turns ------------------------------------------------------------------------
-
-    /// Sends a message. Returns the run id and whether the turn was queued or started.
-    pub async fn send_turn(
+    async fn send_turn(
         self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
         session_id: &str,
         text: &str,
         images: Vec<OutgoingImage>,
         pick: Option<&ModelPick>,
         submission_id: &str,
     ) -> Result<(String, String), LinkError> {
-        self.attach_session(session_id).await?;
+        self.attach_session(agent_id, profile, session_id).await?;
         let conn = self.connection().await?;
+        let key = SessionKey::new(agent_id, session_id);
 
-        // The session's own model follows the model chosen in Iris. When the session cannot be
-        // changed right now, this one message still runs on the chosen model.
         let mut override_pick: Option<ModelPick> = None;
         if let Some(pick) = pick {
             let differs = {
                 let state = self.lock();
-                state.sessions.get(session_id).is_none_or(|t| {
+                state.sessions.get(&key).is_none_or(|t| {
                     t.model.as_deref() != Some(pick.model.as_str())
                         || (pick.provider.is_some() && t.provider != pick.provider)
                         || (pick.effort.is_some() && t.effort != pick.effort)
                 })
             };
-            if differs && self.set_model(session_id, pick).await.is_err() {
+            if differs
+                && self
+                    .set_model(agent_id, profile, session_id, pick)
+                    .await
+                    .is_err()
+            {
                 override_pick = Some(pick.clone());
             }
         }
 
         let mut attachments: Vec<Value> = Vec::new();
         for image in images {
+            let img_req = ImageAttachBytesParams {
+                session_id: session_id.to_string(),
+                profile: profile.map(str::to_string),
+                content_base64: Some(
+                    base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+                ),
+                filename: Some(image.name.clone()),
+                ..Default::default()
+            };
             let staged = conn
                 .call(
                     "image.attach_bytes",
-                    json!({
-                        "session_id": session_id,
-                        "content_base64": base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-                        "filename": image.name,
-                    }),
+                    serde_json::to_value(img_req).unwrap_or_else(|_| json!({})),
                     SUBMIT_TIMEOUT,
                 )
                 .await?;
             let path = staged
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| LinkError::Other(format!("The gateway did not take the picture \"{}\".", image.name)))?;
-            let mime = staged.get("mime").and_then(Value::as_str).unwrap_or(image.mime.as_str());
+                .ok_or_else(|| {
+                    LinkError::Other(format!(
+                        "The gateway did not take the picture \"{}\".",
+                        image.name
+                    ))
+                })?;
+            let mime = staged
+                .get("mime")
+                .and_then(Value::as_str)
+                .unwrap_or(image.mime.as_str());
             attachments.push(json!({ "path": path, "mime": mime }));
         }
 
-        // Counters to measure this turn against, when the session has reported none yet.
-        if self.lock().sessions.get(session_id).is_some_and(|t| t.counters.is_none()) {
+        if self
+            .lock()
+            .sessions
+            .get(&key)
+            .is_some_and(|t| t.counters.is_none())
+        {
+            let stats_req = SessionStatsParams {
+                session_id: session_id.to_string(),
+                profile: profile.map(str::to_string),
+            };
             if let Ok(stats) = conn
-                .call("session.stats", json!({ "session_id": session_id }), Duration::from_secs(5))
+                .call(
+                    "session.stats",
+                    serde_json::to_value(stats_req).unwrap_or_else(|_| json!({ "session_id": session_id })),
+                    Duration::from_secs(5),
+                )
                 .await
             {
                 if let Some(counters) = Counters::from_payload(&stats) {
-                    if let Some(track) = self.lock().sessions.get_mut(session_id) {
+                    if let Some(track) = self.lock().sessions.get_mut(&key) {
                         track.counters.get_or_insert(counters);
                     }
                 }
             }
         }
 
-        let mut params = Map::new();
-        params.insert("session_id".into(), json!(session_id));
-        params.insert("submission_id".into(), json!(submission_id));
-        params.insert("text".into(), json!(text));
+        let mut submit_req = PromptSubmitParams {
+            profile: profile.map(str::to_string),
+            session_id: session_id.to_string(),
+            text: text.to_string(),
+            submission_id: Some(submission_id.to_string()),
+            ..Default::default()
+        };
         if !attachments.is_empty() {
-            params.insert("attachments".into(), Value::Array(attachments));
+            submit_req.attachments = Some(attachments);
         }
         if let Some(pick) = override_pick {
             let mut chosen = Map::new();
@@ -1612,44 +2240,76 @@ impl AgentLink {
             if let Some(effort) = pick.effort {
                 chosen.insert("reasoning".into(), json!(effort));
             }
-            params.insert("model_override".into(), Value::Object(chosen));
+            submit_req.model_override = Some(Value::Object(chosen));
         }
-        if let Some(track) = self.lock().sessions.get_mut(session_id) {
+        if let Some(track) = self.lock().sessions.get_mut(&key) {
             track.expecting += 1;
         }
-        let answer = conn.call("prompt.submit", Value::Object(params), SUBMIT_TIMEOUT).await;
+        let answer = conn
+            .call(
+                "prompt.submit",
+                serde_json::to_value(submit_req).unwrap_or_else(|_| json!({})),
+                SUBMIT_TIMEOUT,
+            )
+            .await;
         let mut state = self.lock();
         let receipt = match answer {
             Ok(receipt) => receipt,
             Err(err) => {
-                if let Some(track) = state.sessions.get_mut(session_id) {
+                if let Some(track) = state.sessions.get_mut(&key) {
                     track.expecting = track.expecting.saturating_sub(1);
                 }
                 return Err(err);
             }
         };
         let Some(admission) = receipt.get("admission_id").and_then(Value::as_str) else {
-            if let Some(track) = state.sessions.get_mut(session_id) {
+            if let Some(track) = state.sessions.get_mut(&key) {
                 track.expecting = track.expecting.saturating_sub(1);
             }
-            return Err(LinkError::Other("The gateway accepted the message without saying which turn it became.".into()));
+            return Err(LinkError::Other(
+                "The gateway accepted the message without saying which turn it became.".into(),
+            ));
         };
-        let status = receipt.get("status").and_then(Value::as_str).unwrap_or("queued");
-        if state.runs.contains_key(admission) {
-            // Its first event arrived before this receipt and already claimed the expectation.
-        } else {
-            if let Some(track) = state.sessions.get_mut(session_id) {
+        let status = receipt
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("queued");
+        if !state.runs.contains_key(admission) {
+            if let Some(track) = state.sessions.get_mut(&key) {
                 track.expecting = track.expecting.saturating_sub(1);
             }
             let started = status == "started";
-            state.add_run(admission, RunTrack::new(session_id, if started { RunStatus::Running } else { RunStatus::Queued }));
+            state.add_run(
+                admission,
+                RunTrack::new(
+                    agent_id,
+                    session_id,
+                    if started {
+                        RunStatus::Running
+                    } else {
+                        RunStatus::Queued
+                    },
+                ),
+            );
         }
-        Ok((run_id_of(admission), if status == "started" { "started" } else { "queued" }.to_string()))
+        Ok((
+            run_id_of(admission),
+            if status == "started" {
+                "started"
+            } else {
+                "queued"
+            }
+            .to_string(),
+        ))
     }
 
-    /// The interface follows a run from here on: held frames are sent, in order. With
-    /// `catch_up` the run is also brought up to date with the gateway (after a gap).
-    pub async fn subscribe(self: &Arc<Self>, run_id: &str, catch_up: bool) -> Result<(), LinkError> {
+    async fn subscribe(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        run_id: &str,
+        catch_up: bool,
+    ) -> Result<(), LinkError> {
         let Some(admission) = admission_of(run_id) else {
             return Ok(());
         };
@@ -1665,54 +2325,105 @@ impl AgentLink {
         };
         self.send_out(held);
         if catch_up {
-            self.reconcile(admission).await?;
+            self.reconcile(agent_id, profile, admission).await?;
         }
         Ok(())
     }
 
-    /// Reads back what a run missed and, when the turn ended meanwhile, ends the run.
-    async fn reconcile(self: &Arc<Self>, admission: &str) -> Result<(), LinkError> {
-        let Some(session_id) = self.lock().runs.get(admission).map(|r| r.session_id.clone()) else {
+    async fn reconcile(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        admission: &str,
+    ) -> Result<(), LinkError> {
+        let Some(session_id) = self
+            .lock()
+            .runs
+            .get(admission)
+            .map(|r| r.session_id.clone())
+        else {
             return Ok(());
         };
+        let key = SessionKey::new(agent_id, &session_id);
         let conn = self.connection().await?;
-        let fresh = self.attach_session(&session_id).await?;
+        let fresh = self.attach_session(agent_id, profile, &session_id).await?;
         if fresh.is_none() {
             let (last, epoch) = {
                 let state = self.lock();
-                let track = state.sessions.get(&session_id);
-                (track.map_or(0, |t| t.last_seq), track.and_then(|t| t.replay_epoch.clone()))
+                let track = state.sessions.get(&key);
+                (
+                    track.map_or(0, |t| t.last_seq),
+                    track.and_then(|t| t.replay_epoch.clone()),
+                )
             };
-            let mut params = json!({ "session_id": session_id, "last_sequence": last });
-            if let Some(epoch) = epoch {
-                params["replay_epoch"] = json!(epoch);
-            }
-            if let Ok(replay) = conn.call("session.events.since", params, CALL_TIMEOUT).await {
-                for event in replay.get("events").and_then(Value::as_array).cloned().unwrap_or_default() {
-                    let out = self.on_event(conn.id, &event, true);
+            let since_req = SessionEventsSinceParams {
+                profile: profile.map(str::to_string),
+                session_id: session_id.clone(),
+                last_sequence: Some(last),
+                replay_epoch: epoch,
+                ..Default::default()
+            };
+            if let Ok(replay) = conn
+                .call(
+                    "session.events.since",
+                    serde_json::to_value(since_req).unwrap_or_else(|_| json!({})),
+                    CALL_TIMEOUT,
+                )
+                .await
+            {
+                for event in replay
+                    .get("events")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    let out = self.on_event(conn.id, Some(agent_id), &event, true);
                     self.send_out(out);
                 }
             }
         }
-        if self.lock().runs.get(admission).is_none_or(|r| r.status.is_terminal()) {
+        if self
+            .lock()
+            .runs
+            .get(admission)
+            .is_none_or(|r| r.status.is_terminal())
+        {
             return Ok(());
         }
+        let receipt_req = PromptReceiptParams {
+            session_id: session_id.clone(),
+            admission_id: admission.to_string(),
+            include_result: None,
+            profile: profile.map(str::to_string),
+        };
         let receipt = conn
-            .call("prompt.receipt", json!({ "session_id": session_id, "admission_id": admission }), CALL_TIMEOUT)
+            .call(
+                "prompt.receipt",
+                serde_json::to_value(receipt_req).unwrap_or_else(|_| json!({})),
+                CALL_TIMEOUT,
+            )
             .await?;
         if receipt.get("status").and_then(Value::as_str) != Some("terminal") {
             return Ok(());
         }
-        // The turn ended in the gap: its stored result is the end of the run.
+        let detailed_req = PromptReceiptParams {
+            session_id: session_id.clone(),
+            admission_id: admission.to_string(),
+            include_result: Some(true),
+            profile: profile.map(str::to_string),
+        };
         let detailed = conn
             .call(
                 "prompt.receipt",
-                json!({ "session_id": session_id, "admission_id": admission, "include_result": true }),
+                serde_json::to_value(detailed_req).unwrap_or_else(|_| json!({})),
                 CALL_TIMEOUT,
             )
             .await
             .unwrap_or(receipt);
-        let outcome = detailed.get("outcome").and_then(Value::as_str).unwrap_or("");
+        let outcome = detailed
+            .get("outcome")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let payload = json!({
             "text": detailed.pointer("/result/final_response").cloned().unwrap_or(Value::Null),
             "outcome": outcome,
@@ -1731,9 +2442,15 @@ impl AgentLink {
                         RunEnd::Failed => RunStatus::Failed,
                     };
                     let frame = terminal_frame(&payload, None, None, None);
-                    run.output = frame.get("output").and_then(Value::as_str).map(str::to_string);
-                    run.error = frame.get("error").and_then(Value::as_str).map(str::to_string);
-                    let payload = self.frame(&run_id_of(admission), None, frame);
+                    run.output = frame
+                        .get("output")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    run.error = frame
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let payload = Self::frame(agent_id, &run_id_of(admission), None, frame);
                     Self::deliver(state, admission, payload, &mut out);
                 }
             }
@@ -1742,15 +2459,23 @@ impl AgentLink {
         Ok(())
     }
 
-    /// The state of a run, in the shape `GET /v1/runs/{id}` answers.
-    pub async fn get_run(self: &Arc<Self>, run_id: &str) -> Result<Value, LinkError> {
-        let admission = admission_of(run_id).ok_or_else(|| LinkError::Other("This run is not known.".into()))?;
-        let terminal = self.lock().runs.get(admission).map(|r| r.status.is_terminal());
+    async fn get_run(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        run_id: &str,
+    ) -> Result<Value, LinkError> {
+        let admission = admission_of(run_id)
+            .ok_or_else(|| LinkError::Other("This run is not known.".into()))?;
+        let terminal = self
+            .lock()
+            .runs
+            .get(admission)
+            .map(|r| r.status.is_terminal());
         match terminal {
             Some(true) => {}
             Some(false) => {
-                // Asking is how the interface recovers a run: bring it up to date first.
-                self.reconcile(admission).await?;
+                self.reconcile(agent_id, profile, admission).await?;
             }
             None => return Err(LinkError::Other("This run is not known any more.".into())),
         }
@@ -1759,7 +2484,8 @@ impl AgentLink {
             .runs
             .get(admission)
             .ok_or_else(|| LinkError::Other("This run is not known any more.".into()))?;
-        let track = state.sessions.get(&run.session_id);
+        let key = SessionKey::new(agent_id, &run.session_id);
+        let track = state.sessions.get(&key);
         let approval = track.and_then(|t| {
             t.prompts
                 .iter()
@@ -1775,7 +2501,10 @@ impl AgentLink {
         answer.insert("run_id".into(), json!(run_id));
         answer.insert("session_id".into(), json!(run.session_id));
         answer.insert("status".into(), json!(status));
-        answer.insert("execution_generation".into(), json!(track.map_or(0, |t| t.generation)));
+        answer.insert(
+            "execution_generation".into(),
+            json!(track.map_or(0, |t| t.generation)),
+        );
         if let Some(output) = &run.output {
             answer.insert("output".into(), json!(output));
         }
@@ -1786,7 +2515,10 @@ impl AgentLink {
             answer.insert("usage".into(), usage.clone());
         }
         if let Some(model) = &run.model {
-            answer.insert("runtime".into(), json!({ "model": model, "provider": track.and_then(|t| t.provider_seen.clone()) }));
+            answer.insert(
+                "runtime".into(),
+                json!({ "model": model, "provider": track.and_then(|t| t.provider_seen.clone()) }),
+            );
         }
         if let Some((prompt_id, generation)) = approval {
             answer.insert(
@@ -1798,7 +2530,8 @@ impl AgentLink {
     }
 
     fn run_session(&self, run_id: &str) -> Result<(String, String), LinkError> {
-        let admission = admission_of(run_id).ok_or_else(|| LinkError::Other("This run is not known.".into()))?;
+        let admission = admission_of(run_id)
+            .ok_or_else(|| LinkError::Other("This run is not known.".into()))?;
         let session_id = self
             .lock()
             .runs
@@ -1808,70 +2541,145 @@ impl AgentLink {
         Ok((admission.to_string(), session_id))
     }
 
-    /// Answers a question of a running turn: `approval` with a choice, `clarify` with text.
-    pub async fn respond(self: &Arc<Self>, run_id: &str, kind: &str, prompt_id: &str, generation: Option<i64>, answer: &str) -> Result<Value, LinkError> {
+    async fn respond(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        run_id: &str,
+        kind: &str,
+        prompt_id: &str,
+        generation: Option<i64>,
+        answer: &str,
+    ) -> Result<Value, LinkError> {
         let (_, session_id) = self.run_session(run_id)?;
+        let key = SessionKey::new(agent_id, &session_id);
         let conn = self.connection().await?;
         let generation = generation
             .or_else(|| {
                 let state = self.lock();
-                let track = state.sessions.get(&session_id)?;
-                Some(track.prompts.get(prompt_id).map_or(track.generation, |p| p.generation))
+                let track = state.sessions.get(&key)?;
+                Some(
+                    track
+                        .prompts
+                        .get(prompt_id)
+                        .map_or(track.generation, |p| p.generation),
+                )
             })
             .unwrap_or(0);
-        let field = if kind == "clarify" { "answer" } else { "choice" };
-        let mut params = json!({ "session_id": session_id, "execution_generation": generation, "prompt_id": prompt_id });
-        params[field] = json!(answer);
-        let result = conn.call(&format!("{kind}.respond"), params, CALL_TIMEOUT).await;
+        let (method, params, timeout) = if kind == "clarify" {
+            let req = ClarifyRespondParams {
+                session_id: session_id.clone(),
+                execution_generation: generation,
+                prompt_id: prompt_id.to_string(),
+                answer: answer.to_string(),
+                profile: profile.map(str::to_string),
+            };
+            (
+                "clarify.respond",
+                serde_json::to_value(req).unwrap_or_else(|_| json!({})),
+                CALL_TIMEOUT,
+            )
+        } else {
+            let req = ApprovalRespondParams {
+                profile: profile.map(str::to_string),
+                session_id: session_id.clone(),
+                execution_generation: generation,
+                prompt_id: prompt_id.to_string(),
+                choice: answer.to_string(),
+            };
+            (
+                "approval.respond",
+                serde_json::to_value(req).unwrap_or_else(|_| json!({})),
+                APPROVAL_RESPOND_TIMEOUT,
+            )
+        };
+        let result = conn.call(method, params, timeout).await;
         if result.is_ok() {
-            if let Some(track) = self.lock().sessions.get_mut(&session_id) {
+            if let Some(track) = self.lock().sessions.get_mut(&key) {
                 track.prompts.remove(prompt_id);
             }
         }
         result
     }
 
-    /// Hands a correction to the running turn.
-    pub async fn steer(self: &Arc<Self>, run_id: &str, text: &str) -> Result<Value, LinkError> {
+    async fn steer(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        run_id: &str,
+        text: &str,
+    ) -> Result<Value, LinkError> {
         let (_, session_id) = self.run_session(run_id)?;
+        let key = SessionKey::new(agent_id, &session_id);
         let conn = self.connection().await?;
-        let generation = self.lock().sessions.get(&session_id).map_or(0, |t| t.generation);
+        let generation = self
+            .lock()
+            .sessions
+            .get(&key)
+            .map_or(0, |t| t.generation);
+        let req = SessionSteerParams {
+            profile: profile.map(str::to_string),
+            session_id,
+            execution_generation: generation,
+            text: text.to_string(),
+        };
         let answer = conn
             .call(
                 "session.steer",
-                json!({ "session_id": session_id, "execution_generation": generation, "text": text }),
+                serde_json::to_value(req).unwrap_or_else(|_| json!({})),
                 CALL_TIMEOUT,
             )
             .await?;
         if answer.get("status").and_then(Value::as_str) == Some("rejected") {
-            return Err(LinkError::Other("The turn is not taking a correction right now.".into()));
+            return Err(LinkError::Other(
+                "The turn is not taking a correction right now.".into(),
+            ));
         }
         Ok(answer)
     }
 
-    /// Stops a run: a queued message is withdrawn, a running turn is interrupted.
-    pub async fn stop(self: &Arc<Self>, run_id: &str) -> Result<Value, LinkError> {
+    async fn stop(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        run_id: &str,
+    ) -> Result<Value, LinkError> {
         let (admission, session_id) = self.run_session(run_id)?;
+        let key = SessionKey::new(agent_id, &session_id);
         let conn = self.connection().await?;
         let (queued, generation) = {
             let state = self.lock();
             (
-                state.runs.get(&admission).is_some_and(|r| r.status == RunStatus::Queued),
-                state.sessions.get(&session_id).map_or(0, |t| t.generation),
+                state
+                    .runs
+                    .get(&admission)
+                    .is_some_and(|r| r.status == RunStatus::Queued),
+                state.sessions.get(&key).map_or(0, |t| t.generation),
             )
         };
         if queued {
+            let req = PromptCancelParams {
+                session_id,
+                admission_id: admission.clone(),
+                profile: profile.map(str::to_string),
+            };
             let answer = conn
-                .call("prompt.cancel", json!({ "session_id": session_id, "admission_id": admission }), CALL_TIMEOUT)
+                .call(
+                    "prompt.cancel",
+                    serde_json::to_value(req).unwrap_or_else(|_| json!({})),
+                    CALL_TIMEOUT,
+                )
                 .await?;
             let mut out = Vec::new();
             {
                 let mut guard = self.lock();
                 let state = &mut *guard;
                 if let Some(run) = state.runs.get_mut(&admission) {
-                    if !run.status.is_terminal() && answer.get("status").and_then(Value::as_str) == Some("terminal") {
+                    if !run.status.is_terminal()
+                        && answer.get("status").and_then(Value::as_str) == Some("terminal")
+                    {
                         run.status = RunStatus::Cancelled;
-                        let frame = self.frame(run_id, None, json!({ "event": "run.cancelled" }));
+                        let frame = Self::frame(agent_id, run_id, None, json!({ "event": "run.cancelled" }));
                         Self::deliver(state, &admission, frame, &mut out);
                     }
                 }
@@ -1879,17 +2687,22 @@ impl AgentLink {
             self.send_out(out);
             return Ok(answer);
         }
+        let req = SessionInterruptParams {
+            profile: profile.map(str::to_string),
+            session_id,
+            execution_generation: generation,
+            hold_queue: None,
+        };
         conn.call(
             "session.interrupt",
-            json!({ "session_id": session_id, "execution_generation": generation }),
+            serde_json::to_value(req).unwrap_or_else(|_| json!({})),
             CALL_TIMEOUT,
         )
         .await
     }
 
-    /// Ids of this agent's sessions with a turn in progress, as far as the open connection
-    /// knows. Never opens a connection.
-    async fn running_sessions(self: &Arc<Self>) -> Vec<String> {
+    /// Running sessions for one profile on this host, read only if the host socket is already open.
+    async fn running_sessions_for(&self, profile: Option<&str>) -> Vec<String> {
         let conn = {
             let slot = self.conn.lock().await;
             match slot.as_ref() {
@@ -1897,8 +2710,18 @@ impl AgentLink {
                 _ => return Vec::new(),
             }
         };
+        let req = SessionListParams {
+            profile: profile.map(str::to_string),
+            scope: Some("live".to_string()),
+            limit: Some(200),
+            ..Default::default()
+        };
         let Ok(answer) = conn
-            .call("session.list", json!({ "scope": "live", "limit": 200 }), Duration::from_secs(6))
+            .call(
+                "session.list",
+                serde_json::to_value(req).unwrap_or_else(|_| json!({ "scope": "live", "limit": 200 })),
+                Duration::from_secs(6),
+            )
             .await
         else {
             return Vec::new();
@@ -1917,50 +2740,247 @@ impl AgentLink {
             .unwrap_or_default()
     }
 
-    fn forget_session(&self, session_id: &str) {
+    fn forget_session(&self, agent_id: &str, session_id: &str) {
+        let key = SessionKey::new(agent_id, session_id);
         let mut state = self.lock();
-        state.sessions.remove(session_id);
-        state.watched.retain(|id| id != session_id);
+        state.sessions.remove(&key);
+        state.attach_holds.remove(&key);
+        if state.session_owners.get(session_id).map(String::as_str) == Some(agent_id) {
+            state.session_owners.remove(session_id);
+        }
+        state
+            .watched
+            .retain(|(a, _, sid)| !(a == agent_id && sid == session_id));
     }
 
-    fn status(&self) -> (String, Option<String>) {
+    /// Returns `(state_word, detail, refused, contract_warning)`.
+    fn host_status(&self) -> (String, Option<String>, bool, Option<String>) {
         let state = self.lock();
+        let warning = state
+            .contract_report
+            .as_ref()
+            .and_then(|r| r.summary.clone());
         if state.connected {
-            return ("connected".to_string(), None);
+            return ("connected".to_string(), None, false, warning);
+        }
+        if state.connecting {
+            return ("connecting".to_string(), None, false, warning);
+        }
+        if state.probe_succeeded {
+            if let Some(refusal) = state.refusal.clone() {
+                return ("refused".to_string(), Some(refusal), true, warning);
+            }
         }
         match &state.unavailable {
-            // Unavailable only until the pause is over: after it the next use dials again, so a
-            // gateway that was restarting is not left on the HTTP API for good.
-            Some((until, reason)) if Instant::now() < *until => ("unavailable".to_string(), Some(reason.clone())),
-            _ => ("idle".to_string(), None),
+            Some((until, reason)) if Instant::now() < *until => {
+                ("unavailable".to_string(), Some(reason.clone()), false, warning)
+            }
+            _ => ("idle".to_string(), None, false, warning),
         }
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// All agents
+// AgentLink: lightweight per-agent view over its host's single shared HostLink
 // ---------------------------------------------------------------------------------------
+
+pub struct AgentLink {
+    agent_id: String,
+    profile: Option<String>,
+    host: Arc<HostLink>,
+}
+
+impl AgentLink {
+    /// Creates an isolated single-agent link backed by a legacy `AttachFn` (used by #122 tests).
+    pub fn new(
+        agent_id: &str,
+        target: AttachTarget,
+        emitter: EventEmitter,
+        attach: AttachFn,
+    ) -> Self {
+        let profile = target.profile.clone();
+        let hermes_home = target.hermes_home.clone();
+        let dialer = Arc::new(LegacyAttachDialer::new(attach, target));
+        let host = Arc::new(HostLink::new(agent_id, hermes_home, emitter, dialer));
+        Self {
+            agent_id: agent_id.to_string(),
+            profile,
+            host,
+        }
+    }
+
+    fn over_host(
+        agent_id: &str,
+        profile: Option<String>,
+        host: Arc<HostLink>,
+    ) -> Self {
+        Self {
+            agent_id: agent_id.to_string(),
+            profile,
+            host,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, HostState> {
+        self.host.lock()
+    }
+
+    pub async fn watch(self: &Arc<Self>, session_id: Option<&str>) -> Result<(), LinkError> {
+        self.host
+            .watch(&self.agent_id, self.profile.as_deref(), session_id)
+            .await
+    }
+
+    pub async fn create_session(
+        self: &Arc<Self>,
+        cwd: Option<&str>,
+        title: Option<&str>,
+        pick: Option<&ModelPick>,
+    ) -> Result<String, LinkError> {
+        self.host
+            .create_session(&self.agent_id, self.profile.as_deref(), cwd, title, pick)
+            .await
+    }
+
+    pub async fn set_model(
+        self: &Arc<Self>,
+        session_id: &str,
+        pick: &ModelPick,
+    ) -> Result<(), LinkError> {
+        self.host
+            .set_model(&self.agent_id, self.profile.as_deref(), session_id, pick)
+            .await
+    }
+
+    pub async fn send_turn(
+        self: &Arc<Self>,
+        session_id: &str,
+        text: &str,
+        images: Vec<OutgoingImage>,
+        pick: Option<&ModelPick>,
+        submission_id: &str,
+    ) -> Result<(String, String), LinkError> {
+        self.host
+            .send_turn(
+                &self.agent_id,
+                self.profile.as_deref(),
+                session_id,
+                text,
+                images,
+                pick,
+                submission_id,
+            )
+            .await
+    }
+
+    pub async fn subscribe(
+        self: &Arc<Self>,
+        run_id: &str,
+        catch_up: bool,
+    ) -> Result<(), LinkError> {
+        self.host
+            .subscribe(&self.agent_id, self.profile.as_deref(), run_id, catch_up)
+            .await
+    }
+
+    pub async fn get_run(self: &Arc<Self>, run_id: &str) -> Result<Value, LinkError> {
+        self.host
+            .get_run(&self.agent_id, self.profile.as_deref(), run_id)
+            .await
+    }
+
+    pub async fn respond(
+        self: &Arc<Self>,
+        run_id: &str,
+        kind: &str,
+        prompt_id: &str,
+        generation: Option<i64>,
+        answer: &str,
+    ) -> Result<Value, LinkError> {
+        self.host
+            .respond(
+                &self.agent_id,
+                self.profile.as_deref(),
+                run_id,
+                kind,
+                prompt_id,
+                generation,
+                answer,
+            )
+            .await
+    }
+
+    pub async fn steer(self: &Arc<Self>, run_id: &str, text: &str) -> Result<Value, LinkError> {
+        self.host
+            .steer(&self.agent_id, self.profile.as_deref(), run_id, text)
+            .await
+    }
+
+    pub async fn stop(self: &Arc<Self>, run_id: &str) -> Result<Value, LinkError> {
+        self.host
+            .stop(&self.agent_id, self.profile.as_deref(), run_id)
+            .await
+    }
+
+    pub async fn running_sessions(self: &Arc<Self>) -> Vec<String> {
+        self.host
+            .running_sessions_for(self.profile.as_deref())
+            .await
+    }
+
+    pub fn status(&self) -> (String, Option<String>) {
+        let (st, detail, _, _) = self.host.host_status();
+        (st, detail)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// SessionLinks: registry of ONE HostLink per local host
+// ---------------------------------------------------------------------------------------
+
+pub type HostDialerFactory = Arc<dyn Fn(&str, Option<String>) -> Arc<dyn HostDialer> + Send + Sync>;
 
 pub struct SessionLinks {
     emitter: EventEmitter,
-    attach: AttachFn,
-    links: Mutex<HashMap<String, Arc<AgentLink>>>,
+    dialer_factory: HostDialerFactory,
+    /// One shared `HostLink` per local `host_id`.
+    hosts: Mutex<HashMap<String, Arc<HostLink>>>,
+    /// Known `(agent_id -> (host_id, profile))` registered via `link()` for running-session checks.
+    agents: Mutex<HashMap<String, (String, Option<String>)>>,
     /// `<agentId>:<sessionId>` -> whether the session is run over the session connection.
     routes: Mutex<HashMap<String, bool>>,
 }
 
 impl SessionLinks {
     pub fn new(emitter: EventEmitter) -> Self {
-        Self::with_attach(emitter, cli_attach())
+        let factory: HostDialerFactory = Arc::new(|_host_id, hermes_home| {
+            Arc::new(CliHostDialer::new(hermes_home))
+        });
+        Self::with_dialer_factory(emitter, factory)
+    }
+
+    pub fn with_dialer_factory(emitter: EventEmitter, dialer_factory: HostDialerFactory) -> Self {
+        Self {
+            emitter,
+            dialer_factory,
+            hosts: Mutex::new(HashMap::new()),
+            agents: Mutex::new(HashMap::new()),
+            routes: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn with_attach(emitter: EventEmitter, attach: AttachFn) -> Self {
-        Self {
-            emitter,
-            attach,
-            links: Mutex::new(HashMap::new()),
-            routes: Mutex::new(HashMap::new()),
-        }
+        let factory: HostDialerFactory = Arc::new(move |_host_id, hermes_home| {
+            Arc::new(LegacyAttachDialer::new(
+                Arc::clone(&attach),
+                AttachTarget {
+                    profile: None,
+                    hermes_home,
+                },
+            ))
+        });
+        Self::with_dialer_factory(emitter, factory)
     }
 
     /// The agent's attach target when its conversations may run over the session connection:
@@ -1970,7 +2990,9 @@ impl SessionLinks {
         if host.session_connection == SessionConnection::Api || !is_local_base_url(&host.base_url) {
             return None;
         }
-        if std::env::var("IRIS_SESSION_CONNECTION").is_ok_and(|v| v.trim().eq_ignore_ascii_case("api")) {
+        if std::env::var("IRIS_SESSION_CONNECTION")
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"))
+        {
             return None;
         }
         let profile = agent
@@ -1985,22 +3007,89 @@ impl SessionLinks {
         })
     }
 
-    /// The agent's link, or `None` when its conversations run over the HTTP API.
-    pub fn link(&self, cfg: &IrisConfig, agent_id: &str) -> Option<Arc<AgentLink>> {
-        let target = Self::target(cfg, agent_id)?;
-        let mut links = self.links.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(existing) = links.get(agent_id) {
-            if existing.target == target {
-                return Some(Arc::clone(existing));
+    fn host_link_for(&self, host_id: &str, hermes_home: Option<String>) -> Arc<HostLink> {
+        let mut hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = hosts.get(host_id) {
+            if existing.hermes_home == hermes_home {
+                return Arc::clone(existing);
             }
         }
-        let link = Arc::new(AgentLink::new(agent_id, target, self.emitter.clone(), Arc::clone(&self.attach)));
-        links.insert(agent_id.to_string(), Arc::clone(&link));
-        Some(link)
+        let dialer = (self.dialer_factory)(host_id, hermes_home.clone());
+        let host_link = Arc::new(HostLink::new(
+            host_id,
+            hermes_home,
+            self.emitter.clone(),
+            dialer,
+        ));
+        hosts.insert(host_id.to_string(), Arc::clone(&host_link));
+        host_link
+    }
+
+    /// Returns the shared `HostLink` for a local host (creating it if needed).
+    pub fn host_link(&self, cfg: &IrisConfig, host_id: &str) -> Option<Arc<HostLink>> {
+        let host = cfg.hosts.iter().find(|h| h.id == host_id)?;
+        if host.session_connection == SessionConnection::Api || !is_local_base_url(&host.base_url) {
+            return None;
+        }
+        if std::env::var("IRIS_SESSION_CONNECTION")
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"))
+        {
+            return None;
+        }
+        let hermes_home = host.hermes_home.clone().filter(|h| !h.trim().is_empty());
+        Some(self.host_link_for(&host.id, hermes_home))
+    }
+
+    /// Starts warming each local host's single shared connection in the background immediately at
+    /// Iris startup so the first message does not wait for a `hermes` command.
+    pub fn warm_local_hosts(self: &Arc<Self>, cfg: &IrisConfig) {
+        let mut seen_hosts: HashSet<String> = HashSet::new();
+        for agent in &cfg.agents {
+            let Some(target) = Self::target(cfg, &agent.id) else {
+                continue;
+            };
+            if let Ok(mut reg) = self.agents.lock() {
+                reg.insert(
+                    agent.id.clone(),
+                    (agent.host_id.clone(), target.profile.clone()),
+                );
+            }
+            if !seen_hosts.insert(agent.host_id.clone()) {
+                continue;
+            }
+            let host = self.host_link_for(&agent.host_id, target.hermes_home);
+            tokio::spawn(async move {
+                let _ = host.ensure_connected().await;
+            });
+        }
+    }
+
+    /// The agent's link (a lightweight handle over its host's shared `HostLink`), or `None` when
+    /// its conversations run over the HTTP API.
+    pub fn link(&self, cfg: &IrisConfig, agent_id: &str) -> Option<Arc<AgentLink>> {
+        let target = Self::target(cfg, agent_id)?;
+        let (agent, host) = cfg.host_for_agent(agent_id)?;
+        let host_link = self.host_link_for(&host.id, target.hermes_home);
+        if let Ok(mut reg) = self.agents.lock() {
+            reg.insert(
+                agent.id.clone(),
+                (host.id.clone(), target.profile.clone()),
+            );
+        }
+        Some(Arc::new(AgentLink::over_host(
+            agent_id,
+            target.profile,
+            host_link,
+        )))
     }
 
     /// The link a run id belongs to: only runs of the session connection have one.
-    pub fn link_of_run(&self, cfg: &IrisConfig, agent_id: &str, run_id: &str) -> Option<Arc<AgentLink>> {
+    pub fn link_of_run(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        run_id: &str,
+    ) -> Option<Arc<AgentLink>> {
         admission_of(run_id)?;
         self.link(cfg, agent_id)
     }
@@ -2015,7 +3104,10 @@ impl SessionLinks {
             if routes.len() > 20_000 {
                 routes.clear();
             }
-            routes.insert(Self::route_key(agent_id, session_id), is_link_source(source));
+            routes.insert(
+                Self::route_key(agent_id, session_id),
+                is_link_source(source),
+            );
         }
     }
 
@@ -2030,29 +3122,46 @@ impl SessionLinks {
         if let Ok(mut routes) = self.routes.lock() {
             routes.remove(&Self::route_key(agent_id, session_id));
         }
-        let link = self.links.lock().ok().and_then(|links| links.get(agent_id).cloned());
-        if let Some(link) = link {
-            link.forget_session(session_id);
+        let host_id = self
+            .agents
+            .lock()
+            .ok()
+            .and_then(|reg| reg.get(agent_id).map(|(h, _)| h.clone()));
+        if let Some(host_id) = host_id {
+            let host = self
+                .hosts
+                .lock()
+                .ok()
+                .and_then(|hosts| hosts.get(&host_id).cloned());
+            if let Some(host) = host {
+                host.forget_session(agent_id, session_id);
+            }
         }
     }
 
-    /// Session keys (`<agentId>:<sessionId>`) with a turn in progress on an open connection.
+    /// Session keys (`<agentId>:<sessionId>`) with a turn in progress on an open host connection.
     pub async fn running_session_keys(&self) -> Vec<String> {
-        let links: Vec<Arc<AgentLink>> = self
-            .links
-            .lock()
-            .map(|links| links.values().cloned().collect())
-            .unwrap_or_default();
+        let entries: Vec<(String, Option<String>, Arc<HostLink>)> = {
+            let reg = self.agents.lock().unwrap_or_else(|p| p.into_inner());
+            let hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
+            reg.iter()
+                .filter_map(|(agent_id, (host_id, profile))| {
+                    hosts
+                        .get(host_id)
+                        .map(|h| (agent_id.clone(), profile.clone(), Arc::clone(h)))
+                })
+                .collect()
+        };
         let mut keys = Vec::new();
-        for link in links {
-            for id in link.running_sessions().await {
-                keys.push(format!("{}:{id}", link.agent_id));
+        for (agent_id, profile, host) in entries {
+            for id in host.running_sessions_for(profile.as_deref()).await {
+                keys.push(format!("{agent_id}:{id}"));
             }
         }
         keys
     }
 
-    /// One line per agent for Settings.
+    /// One status record per configured agent (reflecting its host's single shared connection).
     pub fn statuses(&self, cfg: &IrisConfig) -> Vec<LinkStatus> {
         cfg.agents
             .iter()
@@ -2063,18 +3172,37 @@ impl SessionLinks {
                         .is_some_and(|(_, host)| is_local_base_url(&host.base_url));
                     return LinkStatus {
                         agent_id: agent.id.clone(),
+                        host_id: agent.host_id.clone(),
                         mode: "api".to_string(),
                         state: "off".to_string(),
                         detail: (!local).then(|| "The gateway is on another computer.".to_string()),
+                        refused: false,
+                        contract_warning: None,
                     };
                 }
-                let existing = self.links.lock().ok().and_then(|links| links.get(&agent.id).cloned());
-                let (state, detail) = existing.map_or(("idle".to_string(), None), |link| link.status());
+                let existing = self
+                    .hosts
+                    .lock()
+                    .ok()
+                    .and_then(|hosts| hosts.get(&agent.host_id).cloned());
+                let (state, detail, refused, contract_warning) = existing
+                    .map_or(("idle".to_string(), None, false, None), |host| {
+                        host.host_status()
+                    });
                 LinkStatus {
                     agent_id: agent.id.clone(),
-                    mode: if state == "unavailable" { "api" } else { "session" }.to_string(),
+                    host_id: agent.host_id.clone(),
+                    // Rule 1: `refused` stays on `"session"` mode — never silently falls back to API.
+                    mode: if state == "unavailable" {
+                        "api"
+                    } else {
+                        "session"
+                    }
+                    .to_string(),
                     state,
                     detail,
+                    refused,
+                    contract_warning,
                 }
             })
             .collect()
@@ -2091,7 +3219,11 @@ use crate::IrisState as State;
 
 /// A model choice as the interface sends it (`{ provider, model, model_options }`).
 pub fn pick_from_body(body: &Value) -> Option<ModelPick> {
-    let model = body.get("model").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty())?;
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())?;
     let text = |value: Option<&Value>| {
         value
             .and_then(Value::as_str)
@@ -2108,7 +3240,12 @@ pub fn pick_from_body(body: &Value) -> Option<ModelPick> {
 
 /// Whether a session is run over the session connection. The gateway is asked once for the
 /// session's `source`; the answer is remembered.
-pub async fn session_uses_link(state: &AppState, cfg: &IrisConfig, agent_id: &str, session_id: &str) -> bool {
+pub async fn session_uses_link(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+) -> bool {
     if SessionLinks::target(cfg, agent_id).is_none() {
         return false;
     }
@@ -2117,7 +3254,9 @@ pub async fn session_uses_link(state: &AppState, cfg: &IrisConfig, agent_id: &st
     }
     match state.gateway.get_session(cfg, agent_id, session_id).await {
         Ok(session) => {
-            state.links.note_source(agent_id, session_id, session.source.as_deref());
+            state
+                .links
+                .note_source(agent_id, session_id, session.source.as_deref());
             is_link_source(session.source.as_deref())
         }
         Err(_) => false,
@@ -2125,8 +3264,8 @@ pub async fn session_uses_link(state: &AppState, cfg: &IrisConfig, agent_id: &st
 }
 
 /// Creates a session over the session connection. `Ok(None)`: this agent's sessions are
-/// created over the HTTP API (another computer, set to the API, or the connection is not
-/// available right now).
+/// created over the HTTP API (another computer, set to the API, or older gateway without `tickets`).
+/// When `tickets --probe` succeeded and the gateway refused (Rule 1), returns `Err(...)`.
 pub async fn create_session(
     state: &AppState,
     cfg: &IrisConfig,
@@ -2136,7 +3275,6 @@ pub async fn create_session(
     let Some(link) = state.links.link(cfg, agent_id) else {
         return Ok(None);
     };
-    // A session with its own system prompt or source label is a feature of the HTTP API.
     let named = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
     if named(&request.system_prompt) || named(&request.source) {
         return Ok(None);
@@ -2147,11 +3285,18 @@ pub async fn create_session(
     let cwd = resolve_create_session_cwd(request.cwd.as_deref(), agent);
     let choice = json!({ "model": request.model, "provider": request.provider });
     let pick = pick_from_body(&choice);
-    match link.create_session(cwd.as_deref(), request.title.as_deref(), pick.as_ref()).await {
+    match link
+        .create_session(cwd.as_deref(), request.title.as_deref(), pick.as_ref())
+        .await
+    {
         Ok(session_id) => {
-            state.links.note_source(agent_id, &session_id, Some(LOCAL_SOURCE));
+            state
+                .links
+                .note_source(agent_id, &session_id, Some(LOCAL_SOURCE));
             if pick.is_some() {
-                state.gateway.remember_session_model(agent_id, &session_id, &choice);
+                state
+                    .gateway
+                    .remember_session_model(agent_id, &session_id, &choice);
             }
             state
                 .gateway
@@ -2165,9 +3310,8 @@ pub async fn create_session(
     }
 }
 
-/// Follows the session the user has in view (or, without a session, opens the agent's
-/// connection ahead of a first message). Never an error to show: a session that cannot be
-/// followed is still shown from its stored history.
+/// Follows the session the user has in view (or, without a session, opens the host's shared
+/// connection ahead of a first message).
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn watch_session(
     state: State<'_, AppState>,
@@ -2178,7 +3322,9 @@ pub async fn watch_session(
     let Some(link) = state.links.link(&cfg, &agent_id) else {
         return Ok(false);
     };
-    let session_id = session_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let session_id = session_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     if let Some(session_id) = session_id.as_deref() {
         if !session_uses_link(&state, &cfg, &agent_id, session_id).await {
             return Ok(false);
@@ -2203,13 +3349,19 @@ pub async fn answer_run_question(
         .links
         .link_of_run(&cfg, &agent_id, &run_id)
         .ok_or_else(|| "This turn does not take answers here.".to_string())?;
-    link.respond(&run_id, "clarify", &request_id, execution_generation, &answer)
-        .await
-        .map_err(|e| e.to_string())
+    link.respond(
+        &run_id,
+        "clarify",
+        &request_id,
+        execution_generation,
+        &answer,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
-/// How each agent's conversations are run, for Settings and for deciding whether a session
-/// of the gateway's own (`source: local`) can be written to directly.
+/// How each agent's conversations are run (reflecting its host's single shared connection),
+/// for Settings and for deciding whether a session can be written to directly.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_session_links(state: State<'_, AppState>) -> Result<Vec<LinkStatus>, String> {
     let cfg = state.snapshot_config()?;
