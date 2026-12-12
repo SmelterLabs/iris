@@ -64,7 +64,7 @@ export interface ImportSummary {
   failed: number;
   /** Written cookies that last only until the Browser tab's page closes. */
   sessionCookies: number;
-  /** Cookies that expired while the site list was open and were not written. */
+  /** Cookies that had expired, or were about to, when they would have been written. */
   expired: number;
   /** Session cookies that were not written because the Browser tab was not open. */
   needsOpenTab: number;
@@ -236,8 +236,8 @@ export function summaryNotes(summary: ImportSummary): string[] {
   }
   if (summary.expired > 0) {
     notes.push(
-      `${plural(summary.expired, 'cookie')} expired while the site list was open and ` +
-        `${summary.expired === 1 ? 'was' : 'were'} left out.`,
+      `${plural(summary.expired, 'cookie')} had expired, or ${summary.expired === 1 ? 'was' : 'were'} ` +
+        `about to, by the time of the import and ${summary.expired === 1 ? 'was' : 'were'} left out.`,
     );
   }
   if (summary.failed > 0) {

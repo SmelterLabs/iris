@@ -216,6 +216,6 @@ describe('the result', () => {
     const notes = summaryNotes(held);
     expect(notes.some((note) => note.includes('2 cookies that last only until the browser closes were left out'))).toBe(true);
     expect(notes.some((note) => note.includes('Open the Browser tab and import again'))).toBe(true);
-    expect(notes.some((note) => note.includes('1 cookie expired while the site list was open and was left out'))).toBe(true);
+    expect(notes.some((note) => note.includes('1 cookie had expired, or was about to, by the time of the import and was left out'))).toBe(true);
   });
 });

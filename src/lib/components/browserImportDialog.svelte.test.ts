@@ -103,17 +103,19 @@ vi.mock('../browserImportIpc', () => ({
     if (backend.writeFailure) throw backend.writeFailure;
     return backend.writeAnswer;
   },
-  // As the backend does: a cancel names one request and touches no other.
+  // As the backend does: a cancel covers that request and every older one, in progress or
+  // held, and touches no later one.
   browserImportCancel: async (requestId: number) => {
     backend.cancels += 1;
     backend.cancelled.push(requestId);
-    if (backend.current === requestId) {
+    if (requestId < 1 || requestId > backend.issued) return;
+    if (backend.held !== null && backend.held.requestId <= requestId) backend.held = null;
+    const current = backend.current;
+    if (current !== null && current <= requestId) {
       backend.current = null;
       if (backend.answersLate) return;
-      backend.pending.get(requestId)?.reject({ kind: 'cancelled', message: 'The import was cancelled. Nothing was read.' });
-      backend.pending.delete(requestId);
-    } else if (backend.held?.requestId === requestId) {
-      backend.held = null;
+      backend.pending.get(current)?.reject({ kind: 'cancelled', message: 'The import was cancelled. Nothing was read.' });
+      backend.pending.delete(current);
     }
   },
   browserImportDrop: async (token: number) => {
@@ -295,12 +297,12 @@ describe('reading', () => {
     await settle();
     expect(phase()).toBe('choose');
 
-    // The number arrives late. No read is sent under it, and it is marked cancelled.
+    // The number arrives late. No read is sent under it, and nothing is cancelled with it.
     backend.beginGate = null;
     open();
     await settle();
     expect(backend.reads).toEqual([]);
-    expect(backend.cancelled).toEqual([1]);
+    expect(backend.cancelled).toEqual([]);
     expect(phase()).toBe('choose');
 
     // The next read is its own request and goes through.
@@ -310,6 +312,43 @@ describe('reading', () => {
     backend.settleRead!.resolve(LISTING);
     await settle();
     expect(phase()).toBe('sites');
+  });
+
+  it('keeps a retried import when the cancelled attempt gets its request number afterwards', async () => {
+    let open: () => void = () => {};
+    backend.beginGate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    await openDialog();
+    // First attempt: cancelled while its request number is still on the way.
+    find('[data-import-read]')!.click();
+    await settle();
+    find('[data-import-cancel-read]')!.click();
+    await settle();
+    // Retry: gets its number at once, is read, and its site list is on screen.
+    backend.beginGate = null;
+    find('[data-import-read]')!.click();
+    await settle();
+    expect(backend.requests).toEqual([1]);
+    backend.settleRead!.resolve(LISTING);
+    await settle();
+    expect(phase()).toBe('sites');
+    expect(backend.held).toEqual({ token: LISTING.token, requestId: 1 });
+
+    // Now the first attempt's number arrives, and it is the higher one. A cancel sent with
+    // it would take the retry's cookies along; none is sent.
+    open();
+    await settle();
+    expect(backend.issued).toBe(2);
+    expect(backend.cancelled).toEqual([]);
+    expect(backend.held).toEqual({ token: LISTING.token, requestId: 1 });
+    expect(phase()).toBe('sites');
+
+    find('[data-import-write]')!.click();
+    await settle();
+    expect(phase()).toBe('done');
+    expect(find('[data-import-error]')).toBeNull();
+    expect(backend.writes).toHaveLength(1);
   });
 
   it('ignores an answer that arrives after Cancel, and has it dropped', async () => {

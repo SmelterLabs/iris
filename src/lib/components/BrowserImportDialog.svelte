@@ -192,11 +192,10 @@
     void focusFirst();
     try {
       const request = await browserImportBegin();
-      if (current !== run || thisRead !== readRun) {
-        // Cancelled before the read was even asked for: it is never asked for.
-        void browserImportCancel(request).catch(() => {});
-        return;
-      }
+      // Cancelled before the read was even asked for: it is never asked for. The number is
+      // simply not used. It must not be cancelled: it can be higher than the number of a
+      // read started since, and a cancel covers every lower number too.
+      if (current !== run || thisRead !== readRun) return;
       waitingRequest = request;
       const answer = await browserImportRead(from.id, request);
       if (current !== run || thisRead !== readRun) {

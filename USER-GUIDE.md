@@ -482,7 +482,7 @@ You start signed out everywhere in the Browser tab. **Settings → Browser → I
 
 - **Copied does not always mean signed in.** Some sites tie a sign-in to the browser it was made in (a device-bound session). For those, the copied cookie is not enough and the site asks you to sign in again. Iris cannot tell which sites do this, so the result says "copied", not "signed in".
 - **Sign-ins that end when the browser closes** (session cookies, Chromium browsers only) are copied as such: they last until you close the rail. They are copied only while the Browser tab is open. With the tab closed they are left out and the result says how many: open the Browser tab and import again to copy them.
-- A cookie that expired while the site list was open is left out, and the result says so.
+- A cookie that has expired, or is within a minute of expiring, when the import writes it is left out, and the result says so.
 - If Iris could not confirm what reached the Browser tab, it says the import did not finish and that some cookies may have been copied. Import again.
 - Cookies that a site set inside another site's page are not copied.
 
