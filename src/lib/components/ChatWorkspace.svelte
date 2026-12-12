@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import {
     addChips,
     applyUploadProgress,
@@ -59,6 +59,7 @@
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import { continueListInTextarea } from '../composerLists';
+  import { revealComposerLine } from '../composerScroll';
   import { modelAccessibleName } from '../modelDisplay';
   import {
     formatRelativeTime,
@@ -568,16 +569,42 @@
     }
   }
 
+  // A list command can fire several input events before restoring the intended caret.
+  // Coalesce native input events and let the list handler finish its own edit.
+  let revealFrame: number | undefined;
+  function cancelReveal() {
+    if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
+    revealFrame = undefined;
+  }
+  onDestroy(cancelReveal);
+
+  function requestReveal() {
+    if (revealFrame !== undefined) return;
+    const key = viewKey;
+    revealFrame = requestAnimationFrame(() => {
+      revealFrame = undefined;
+      if (key === viewKey && textareaEl && document.activeElement === textareaEl) {
+        revealComposerLine(textareaEl);
+      }
+    });
+  }
+
+  async function restoreCaret(pos: number) {
+    const key = viewKey;
+    await tick();
+    if (!textareaEl || key !== viewKey) return;
+    textareaEl.focus({ preventScroll: true });
+    textareaEl.setSelectionRange(pos, pos);
+    requestReveal();
+  }
+
   function insertAtCaret(text: string) {
     const el = textareaEl;
     const start = el?.selectionStart ?? draft.length;
     const end = el?.selectionEnd ?? draft.length;
     onDraftChange(`${draft.slice(0, start)}${text}${draft.slice(end)}`);
     caret = start + text.length;
-    void tick().then(() => {
-      el?.focus();
-      el?.setSelectionRange(start + text.length, start + text.length);
-    });
+    void restoreCaret(caret);
   }
 
   /** Attach what the system clipboard holds: copied files, a picture, or text. */
@@ -809,10 +836,7 @@
     const next = insertMention(draft, mentionQuery, caret, mention);
     onDraftChange(next.text);
     caret = next.caret;
-    void tick().then(() => {
-      textareaEl?.focus();
-      textareaEl?.setSelectionRange(next.caret, next.caret);
-    });
+    void restoreCaret(caret);
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
@@ -1297,40 +1321,8 @@
   const SETUP_FIXED_CLASS =
     'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted';
 
-  // A scripted list edit moves the selection without scrolling it into view. Native
-  // line breaks can expose just the caret, leaving part of the line below the edge.
-  function revealComposerLine(el: HTMLTextAreaElement) {
-    const height = el.clientHeight;
-    let bottom = el.scrollHeight;
-    if (bottom <= height) return;
-
-    if (el.selectionStart < el.value.length) {
-      // Measure through the caret at the same wrapping width, excluding the scrollbar.
-      // Never assign to the real textarea's value: that would clear its undo history.
-      const prefix = el.cloneNode(false) as HTMLTextAreaElement;
-      prefix.placeholder = '';
-      prefix.value = el.value.slice(0, el.selectionStart);
-      Object.assign(prefix.style, {
-        position: 'fixed', visibility: 'hidden', overflow: 'hidden',
-        height: '0', width: `${el.clientWidth}px`,
-      });
-      el.after(prefix);
-      bottom = prefix.scrollHeight;
-      prefix.remove();
-    }
-
-    const style = getComputedStyle(el);
-    const lineHeight = parseFloat(style.lineHeight);
-    const padding = parseFloat(style.paddingBottom);
-    const lineBottom = bottom - padding;
-    const lineTop = lineBottom - lineHeight;
-    // A manually shortened box may have less than a line plus the usual padding.
-    const inset = Math.min(padding, (height - lineHeight) / 2);
-    if (lineBottom > el.scrollTop + height) el.scrollTop = lineBottom + inset - height;
-    else if (lineTop < el.scrollTop) el.scrollTop = lineTop - inset;
-  }
-
   function handleComposerKeydown(e: KeyboardEvent) {
+    if (e.isComposing) return;
     if (showMentionPalette) {
       if (mentionItems.length > 0) {
         if (matchesShortcut(e, 'mention.next')) {
@@ -1391,12 +1383,14 @@
     // box's own. Never during IME composition.
     if (
       matchesShortcut(e, 'composer.newline') &&
-      !e.isComposing &&
       textareaEl &&
       continueListInTextarea(textareaEl)
     ) {
       e.preventDefault();
       caret = textareaEl.selectionStart;
+      // The list command has restored both the selection and the pre-edit viewport.
+      // Reveal it now, replacing any frame queued by the intermediate input events.
+      cancelReveal();
       revealComposerLine(textareaEl);
       return;
     }
@@ -1862,10 +1856,13 @@
             const el = e.currentTarget as HTMLTextAreaElement;
             caret = el.selectionStart;
             onDraftChange(el.value);
-            if (e instanceof InputEvent && e.inputType === 'insertLineBreak' && !e.isComposing) {
-              revealComposerLine(el);
-            }
+            if (!(e instanceof InputEvent && e.isComposing)) requestReveal();
           }}
+          oncompositionstart={cancelReveal}
+          oncompositionend={requestReveal}
+          onblur={cancelReveal}
+          onpointerdown={cancelReveal}
+          onwheel={cancelReveal}
           onkeydown={handleComposerKeydown}
           onkeyup={trackCaret}
           onclick={trackCaret}
@@ -1875,7 +1872,7 @@
           placeholder={isRunning
             ? 'Type course-correction and press Enter to steer this run…'
             : `Message ${session.agentName}… (type / for skills & commands, @ for project files, paste or drop files)`}
-          class="max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
+          class="min-h-[calc(1lh+2*var(--spacing))] max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
         ></textarea>
 
         <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5">
