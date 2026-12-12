@@ -34,7 +34,7 @@ function ctx(over: Partial<SessionListContext> = {}): SessionListContext {
     requestedAtMs: 1000,
     isLive: () => false,
     createdAtMs: new Map(),
-    renamedAtMs: new Map(),
+    reviewTitle: (_, fresh) => fresh,
     ...over,
   };
 }
@@ -89,28 +89,15 @@ describe('mergeSessionList', () => {
     });
   });
 
-  it('keeps a name given after the list was requested', () => {
+  it('reconciles titles even for rows returning after a disconnect', () => {
     const renamed = session('a', { title: 'Release notes', titleOrigin: 'gateway', titleSource: 'user' });
     const merged = mergeSessionList(
       [renamed],
-      [session('a', { messageCount: 5 })],
-      ctx({ renamedAtMs: new Map([['agent-alpha:a', 1200]]) }),
+      [session('a', { messageCount: 5 }), session('b')],
+      ctx({ reviewTitle: (prior, fresh) => prior ? withFields(fresh, prior, TITLE_FIELDS) : { ...fresh, title: 'Restored' } }),
     );
-    expect(merged[0]).toMatchObject({
-      title: 'Release notes',
-      titleOrigin: 'gateway',
-      titleSource: 'user',
-      messageCount: 5,
-    });
-  });
-
-  it('takes the listed name when the rename was made before the request', () => {
-    const merged = mergeSessionList(
-      [session('a', { title: 'Old name' })],
-      [session('a', { title: 'Name on the gateway', titleOrigin: 'gateway' })],
-      ctx({ renamedAtMs: new Map([['agent-alpha:a', 900]]) }),
-    );
-    expect(merged[0].title).toBe('Name on the gateway');
+    expect(merged[0]).toMatchObject({ ...renamed, messageCount: 5 });
+    expect(merged[1].title).toBe('Restored');
   });
 });
 
