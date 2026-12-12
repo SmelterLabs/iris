@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
 - **Browse beside a chat on Windows.** Open a site in the workspace rail’s Browser tab and keep its sign-ins separate from your everyday browser. Import sign-ins for selected sites, add your own extensions from a folder or ZIP file, and open their pop-ups from the toolbar. Changing extensions keeps sign-in cookies. Clearing browsing data signs you out and leaves extensions installed.
 - **A workspace rail for project work.** Read artifacts, browse files, run terminal sessions, review changes, keep project notes and connect to a remote browser sandbox without leaving the conversation.
