@@ -1104,6 +1104,43 @@ pub async fn set_cookies(
     .await
 }
 
+/// Like [`set_cookies`], but a cookie the engine does not take does not stop the rest.
+/// Returns, for each cookie in the order given, whether it is in the store afterwards.
+///
+/// The engine answers a write before it has stored the cookie, and drops a cookie it does
+/// not accept without an error. So the store is read back: that waits until the writes have
+/// arrived (a webview that exists only for this task is otherwise closed too early and the
+/// cookies are lost), and it is what decides which cookies count as written.
+pub async fn set_cookies_each(
+    app: &AppHandle,
+    cookies: Vec<tauri::webview::Cookie<'static>>,
+) -> Result<Vec<bool>, String> {
+    with_engine(app, |webview| async move {
+        let taken: Vec<bool> =
+            cookies.iter().map(|cookie| webview.set_cookie(cookie.clone()).is_ok()).collect();
+        let Ok(stored) = webview.cookies() else {
+            return Ok(taken);
+        };
+        Ok(cookies
+            .iter()
+            .zip(taken)
+            .map(|(cookie, taken)| taken && stored.iter().any(|kept| same_cookie(kept, cookie)))
+            .collect())
+    })
+    .await
+}
+
+/// Whether `stored` is the cookie `wanted` was written as: same name, value, host and path.
+fn same_cookie(stored: &tauri::webview::Cookie<'_>, wanted: &tauri::webview::Cookie<'_>) -> bool {
+    let host = |cookie: &tauri::webview::Cookie<'_>| {
+        cookie.domain().unwrap_or_default().trim_start_matches('.').to_ascii_lowercase()
+    };
+    stored.name() == wanted.name()
+        && stored.value() == wanted.value()
+        && host(stored) == host(wanted)
+        && stored.path().unwrap_or("/") == wanted.path().unwrap_or("/")
+}
+
 /// Every cookie in the pane's cookie store. Works whether or not the Browser tab is open.
 pub async fn cookies(app: &AppHandle) -> Result<Vec<tauri::webview::Cookie<'static>>, String> {
     with_engine(app, |webview| async move {
@@ -1457,6 +1494,22 @@ mod tests {
         })
         .expect("serialize");
         assert_eq!(support["dataDir"], "/workspace/local-data/browser/profile");
+    }
+
+    #[test]
+    fn a_stored_cookie_is_matched_by_name_value_host_and_path() {
+        use tauri::webview::Cookie;
+        let wanted = Cookie::build(("session", "abc")).domain("..example.com").path("/").build();
+        let stored = Cookie::build(("session", "abc")).domain(".example.com").path("/").build();
+        assert!(same_cookie(&stored, &wanted));
+        for other in [
+            Cookie::build(("session", "abc")).domain("www.example.com").path("/").build(),
+            Cookie::build(("session", "other")).domain(".example.com").path("/").build(),
+            Cookie::build(("other", "abc")).domain(".example.com").path("/").build(),
+            Cookie::build(("session", "abc")).domain(".example.com").path("/account").build(),
+        ] {
+            assert!(!same_cookie(&other, &wanted), "{other:?}");
+        }
     }
 
     #[test]
