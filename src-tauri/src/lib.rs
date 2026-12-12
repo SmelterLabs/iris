@@ -15,6 +15,7 @@ pub mod deep_link;
 pub mod deploy;
 pub mod folders;
 pub mod gateway;
+pub mod gateway_contract;
 pub mod inline_media;
 pub mod local_state;
 pub mod project_files;
@@ -219,7 +220,7 @@ impl AppState {
             .unwrap_or(0)
     }
 
-    pub(crate) fn snapshot_config(&self) -> Result<IrisConfig, String> {
+    pub fn snapshot_config(&self) -> Result<IrisConfig, String> {
         self.config
             .read()
             .map(|c| c.clone())
@@ -1246,6 +1247,8 @@ pub fn run() {
     }
 
     let app_handle_slot = Arc::clone(&state.app_handle);
+    let startup_links = Arc::clone(&state.links);
+    let startup_cfg = state.snapshot_config().ok();
 
     builder
         .plugin(tauri_plugin_dialog::init())
@@ -1254,6 +1257,14 @@ pub fn run() {
                 *guard = Some(app.handle().clone());
             }
             browser_extensions::init(app.handle());
+            if let Some(cfg) = startup_cfg {
+                tauri::async_runtime::spawn(async move {
+                    // Yield briefly so WebView2 finishes painting the initial chat list before
+                    // spawning the local Hermes CLI processes.
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    startup_links.warm_local_hosts(&cfg);
+                });
+            }
             Ok(())
         })
         .manage(state)
