@@ -73,8 +73,10 @@ const GENERIC_LEVELS: readonly ReasoningEffort[] = ['none', 'low', 'medium', 'hi
  * vendor path, a region or vendor dot prefix, a bracket suffix or a `:tag`, and with version
  * dots written as hyphens (`claude-opus-4-6`, `gpt-6-2-sol`, `grok-4-6`).
  *
- * The table follows what Hermes sends on the wire for each family. A family that is not listed
- * gets the full range, so a new model is never capped: add a row only to take levels away.
+ * The table follows what Hermes sends on the wire, and a rule that takes levels away names the
+ * generations it was checked against. A newer member of a family therefore falls through to
+ * the family's widest set, or to the full range, and is never capped by this table: the
+ * gateway runs a level a model lacks at the nearest lower one.
  */
 const FAMILY_LEVELS: ReadonlyArray<{ test: RegExp; levels: readonly ReasoningEffort[] }> = [
   // Claude before adaptive thinking: a thinking budget per level, and no thinking when off.
@@ -97,28 +99,36 @@ const FAMILY_LEVELS: ReadonlyArray<{ test: RegExp; levels: readonly ReasoningEff
     test: /^gpt-(5-6|6-sol|6-luna|daybreak)/,
     levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
   },
-  { test: /^(gpt-|codex|chatgpt|o\d)/, levels: ['none', 'low', 'medium', 'high', 'xhigh'] },
+  // Generations that stop at extra high.
+  {
+    test: /^(gpt-[1-4]|gpt-5(-[0-5](-|$)|$|-(?!\d))|gpt-6-3-astra|gpt-6-1-terra|codex|chatgpt|o\d)/,
+    levels: ['none', 'low', 'medium', 'high', 'xhigh'],
+  },
+  { test: /^gpt-/, levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
 
-  // Gemini 4 always thinks; two of its models have a fourth level.
-  { test: /^gemini-4-(hydrogen|neon)/, levels: ['low', 'medium', 'high', 'xhigh'] },
-  { test: /^gemini-4-/, levels: ['low', 'medium', 'high'] },
+  // Gemini 4 always thinks; its first two models stop at high.
+  { test: /^gemini-4-(argon|carbon)/, levels: ['low', 'medium', 'high'] },
+  { test: /^gemini-4-/, levels: ['low', 'medium', 'high', 'xhigh'] },
   // Gemini 2.5 takes a thinking budget Iris does not choose: thinking is on or off.
   { test: /^gemini-2-5-/, levels: ['none', 'medium'] },
   { test: /^gemini-3.*pro/, levels: ['low', 'high'] },
   { test: /^gemini-3/, levels: ['low', 'medium', 'high'] },
 
   { test: /^grok-4-6(-|$)/, levels: ['low', 'medium', 'high', 'xhigh'] },
-  { test: /^grok-/, levels: ['low', 'medium', 'high'] },
+  {
+    test: /^grok-([1-3]|4(-(3|5|7|20)(-|$)|$|-(?!\d))|composer)/,
+    levels: ['low', 'medium', 'high'],
+  },
 
   { test: /^deepseek-/, levels: ['none', 'low', 'medium', 'high', 'max'] },
 
   { test: /^glm-5-3/, levels: ['low', 'medium', 'high', 'max'] },
   { test: /^glm-5-2/, levels: ['none', 'high', 'max'] },
-  // Other GLM models only switch thinking on or off.
-  { test: /^glm-/, levels: ['none', 'medium'] },
+  // GLM before 5.2 only switches thinking on or off.
+  { test: /^glm-(4|5(-[01])?(v|$|-(?!\d)))/, levels: ['none', 'medium'] },
 
   { test: /(^|[^a-z0-9])k3([^a-z0-9]|$)/, levels: ['none', 'low', 'high', 'max'] },
-  { test: /^kimi-/, levels: ['none', 'low', 'medium', 'high'] },
+  { test: /^kimi-k2/, levels: ['none', 'low', 'medium', 'high'] },
 
   { test: /^muse-/, levels: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
 ];

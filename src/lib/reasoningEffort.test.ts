@@ -73,11 +73,19 @@ describe('levels of a model', () => {
     ['gpt-6.3-astra-900k', 'none low medium high xhigh'],
     ['gpt-6.1-terra', 'none low medium high xhigh'],
     ['gpt-5.5', 'none low medium high xhigh'],
+    ['gpt-5.4-mini', 'none low medium high xhigh'],
+    ['gpt-5', 'none low medium high xhigh'],
     ['o4-mini', 'none low medium high xhigh'],
+    // A generation the table has not seen is not capped.
+    ['gpt-7-nova', 'none low medium high xhigh max'],
+    ['gpt-6.4-sol', 'none low medium high xhigh max'],
+    ['gpt-5.8', 'none low medium high xhigh max'],
 
     ['gemini-4-neon', 'low medium high xhigh'],
     ['gemini-4-hydrogen', 'low medium high xhigh'],
     ['gemini-4-argon', 'low medium high'],
+    ['gemini-4-carbon', 'low medium high'],
+    ['gemini-4-xenon', 'low medium high xhigh'],
     ['google/gemini-3.1-pro-preview', 'low high'],
     ['gemini-3.6-flash', 'low medium high'],
     ['gemini-2.5-flash', 'none medium'],
@@ -86,6 +94,9 @@ describe('levels of a model', () => {
     ['grok-4.6-fast', 'low medium high xhigh'],
     ['x-ai/grok-4.7', 'low medium high'],
     ['grok-4.20-0309-reasoning', 'low medium high'],
+    ['grok-composer-2.5-fast', 'low medium high'],
+    ['grok-4', 'low medium high'],
+    ['grok-4-fast', 'low medium high'],
 
     ['deepseek-v4-pro', 'none low medium high max'],
     ['deepseek/deepseek-flash', 'none low medium high max'],
@@ -93,6 +104,9 @@ describe('levels of a model', () => {
     ['glm-5.3-flash', 'low medium high max'],
     ['glm-5.2', 'none high max'],
     ['glm-4.7', 'none medium'],
+    ['glm-5.1', 'none medium'],
+    ['glm-5v-turbo', 'none medium'],
+    ['glm-5-turbo', 'none medium'],
 
     ['k3-256k', 'none low high max'],
     ['kimi-k3-cot', 'none low high max'],
@@ -109,6 +123,13 @@ describe('levels of a model', () => {
       source: 'generic',
     });
     expect(effortLevelsFor('provider-beta/beta-one:free').source).toBe('generic');
+    // A newer member of a known family that no rule names is treated the same way.
+    for (const model of ['grok-5', 'grok-4.8', 'glm-5.4', 'glm-6', 'kimi-k4', 'gemini-5-pro']) {
+      expect(effortLevelsFor(model)).toEqual({
+        levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+        source: 'generic',
+      });
+    }
   });
 
   it('lets the gateway decide first', () => {

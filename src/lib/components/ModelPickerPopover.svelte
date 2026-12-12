@@ -908,6 +908,11 @@
   .iris-picker-row:focus-within .iris-picker-row-levels {
     display: flex;
   }
+  /* The levels take the place of the provider or date beside the name, so the name stays whole. */
+  .iris-picker-row:hover:has(.iris-picker-row-levels) :global(.iris-model-label-tag),
+  .iris-picker-row:focus-within:has(.iris-picker-row-levels) :global(.iris-model-label-tag) {
+    display: none;
+  }
   .iris-picker-row-levels button {
     padding: 6px 7px;
     border-radius: 6px;
