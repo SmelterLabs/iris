@@ -1058,6 +1058,12 @@ pub fn loaded_extensions(app: &AppHandle) -> Result<Vec<LoadedExtension>, String
     Ok(pane(app)?.lock().loaded_extensions.clone())
 }
 
+/// The address the pane is on, or opens on the next time it is created. `None` before any
+/// address was opened in this run.
+pub fn remembered_address(app: &AppHandle) -> Result<Option<Url>, String> {
+    Ok(pane(app)?.lock().target.clone())
+}
+
 /// Set the options for the next engine start without touching a running pane. Call this at
 /// startup; use [`restart`] when the options change while Iris runs.
 pub fn set_engine_options(app: &AppHandle, options: EngineOptions) -> Result<(), String> {

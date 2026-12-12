@@ -823,6 +823,7 @@ async fn apply(app: &AppHandle, store: &ExtensionStore) -> Result<(PaneOutcome, 
     leave_page_of_unloaded_extension(app, &after).await;
     let restarted = browser::restart(app, after.clone()).await;
     if !was_open {
+        forget_page_of_unloaded_extension(app, &after);
         return Ok((PaneOutcome::NextOpen, Vec::new()));
     }
     if app.get_webview(browser::PANE_LABEL).is_none() {
@@ -863,6 +864,23 @@ async fn leave_page_of_unloaded_extension(app: &AppHandle, after: &EngineOptions
                 break;
             }
         }
+    }
+}
+
+/// The same for a pane that is closed: it remembers the address it was on and opens there
+/// the next time the Browser tab is shown. No engine runs, so nothing says which extension
+/// an extension page belongs to; any remembered extension page is dropped when what is
+/// loaded changes, and the tab opens on its start screen.
+fn forget_page_of_unloaded_extension(app: &AppHandle, after: &EngineOptions) {
+    let Ok(Some(remembered)) = browser::remembered_address(app) else {
+        return;
+    };
+    if page_survives(&remembered, &browser::loaded_extensions(app).unwrap_or_default(), after) {
+        return;
+    }
+    if let Ok(blank) = Url::parse(browser::BLANK_URL) {
+        // With no pane open this only replaces the remembered address.
+        let _ = browser::navigate(app, blank);
     }
 }
 
@@ -1707,6 +1725,20 @@ mod tests {
         // A page of an extension the engine does not know is never kept.
         let unknown = Url::parse("chrome-extension://cccccccccccccccccccccccccccccccc/popup.html").unwrap();
         assert!(!page_survives(&unknown, &loaded, &both));
+    }
+
+    #[test]
+    fn a_remembered_extension_page_is_dropped_while_the_tab_is_closed() {
+        // A closed pane has no engine, so nothing is loaded and no id is known.
+        let loaded: Vec<browser::LoadedExtension> = Vec::new();
+        let remembered = Url::parse("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/popup.html").unwrap();
+        let site = Url::parse("https://example.com/docs").unwrap();
+        // Switching off or removing the last extension, and one of several.
+        for after in [options(&[]), options(&["/data/browser/extensions/b"])] {
+            assert!(!page_survives(&remembered, &loaded, &after));
+            // An ordinary page is where the tab opens again.
+            assert!(page_survives(&site, &loaded, &after));
+        }
     }
 
     // --- the menu ---
