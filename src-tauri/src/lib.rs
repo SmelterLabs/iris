@@ -756,16 +756,17 @@ async fn set_session_model(
     body: Value,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
-    if session_link::session_uses_link(&state, &cfg, &agent_id, &session_id).await {
-        if let Some(link) = state.links.link(&cfg, &agent_id) {
-            state.gateway.remember_session_model(&agent_id, &session_id, &body);
-            if let Some(pick) = session_link::pick_from_body(&body) {
-                // When the session cannot be changed right now, the next message carries the
-                // choice instead.
-                let _ = link.set_model(&session_id, &pick).await;
-            }
-            return Ok(serde_json::json!({ "ok": true }));
+    if session_link::session_uses_link(&cfg, &agent_id) {
+        let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
+            session_link::format_native_unavailable_error("host transport unavailable")
+        })?;
+        state.gateway.remember_session_model(&agent_id, &session_id, &body);
+        if let Some(pick) = session_link::pick_from_body(&body) {
+            // When the session cannot be changed right now, the next message carries the
+            // choice instead.
+            let _ = link.set_model(&session_id, &pick).await;
         }
+        return Ok(serde_json::json!({ "ok": true }));
     }
     state
         .gateway
@@ -1062,6 +1063,12 @@ async fn start_run(
     idempotency_key: Option<String>,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    if session_link::session_uses_link(&cfg, &agent_id) {
+        return Err(
+            "start_run is only for hosts in HTTP API (older mode); native hosts send turns via send_turn."
+                .to_string(),
+        );
+    }
     state
         .gateway
         .start_run(&cfg, &agent_id, &body, idempotency_key.as_deref())
@@ -1076,8 +1083,16 @@ async fn get_run(
     run_id: String,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
-    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
-        return link.get_run(&run_id).await.map_err(|e| e.to_string());
+    if session_link::session_uses_link(&cfg, &agent_id) {
+        let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
+            session_link::format_native_unavailable_error("host transport unavailable")
+        })?;
+        return link.get_run(&run_id).await.map_err(|e| match e {
+            session_link::LinkError::Unavailable(r) => {
+                session_link::format_native_unavailable_error(&r)
+            }
+            other => other.to_string(),
+        });
     }
     state
         .gateway
@@ -1094,7 +1109,10 @@ async fn approve_run(
     body: Value,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
-    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
+    if session_link::session_uses_link(&cfg, &agent_id) {
+        let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
+            session_link::format_native_unavailable_error("host transport unavailable")
+        })?;
         let request_id = body
             .get("request_id")
             .and_then(Value::as_str)
@@ -1104,7 +1122,12 @@ async fn approve_run(
         return link
             .respond(&run_id, "approval", request_id, generation, choice)
             .await
-            .map_err(|e| e.to_string());
+            .map_err(|e| match e {
+                session_link::LinkError::Unavailable(r) => {
+                    session_link::format_native_unavailable_error(&r)
+                }
+                other => other.to_string(),
+            });
     }
     state
         .gateway
@@ -1121,12 +1144,20 @@ async fn steer_run(
     body: Value,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
-    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
+    if session_link::session_uses_link(&cfg, &agent_id) {
+        let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
+            session_link::format_native_unavailable_error("host transport unavailable")
+        })?;
         let text = body.get("input").and_then(Value::as_str).unwrap_or("").trim().to_string();
         if text.is_empty() {
             return Err("There is nothing to send.".to_string());
         }
-        return link.steer(&run_id, &text).await.map_err(|e| e.to_string());
+        return link.steer(&run_id, &text).await.map_err(|e| match e {
+            session_link::LinkError::Unavailable(r) => {
+                session_link::format_native_unavailable_error(&r)
+            }
+            other => other.to_string(),
+        });
     }
     state
         .gateway
@@ -1142,8 +1173,16 @@ async fn stop_run(
     run_id: String,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
-    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
-        return link.stop(&run_id).await.map_err(|e| e.to_string());
+    if session_link::session_uses_link(&cfg, &agent_id) {
+        let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
+            session_link::format_native_unavailable_error("host transport unavailable")
+        })?;
+        return link.stop(&run_id).await.map_err(|e| match e {
+            session_link::LinkError::Unavailable(r) => {
+                session_link::format_native_unavailable_error(&r)
+            }
+            other => other.to_string(),
+        });
     }
     state
         .gateway
@@ -1160,13 +1199,21 @@ async fn subscribe_run_events(
     last_event_id: Option<String>,
 ) -> Result<(), String> {
     let cfg = state.snapshot_config()?;
-    if let Some(link) = state.links.link_of_run(&cfg, &agent_id, &run_id) {
+    if session_link::session_uses_link(&cfg, &agent_id) {
+        let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
+            session_link::format_native_unavailable_error("host transport unavailable")
+        })?;
         // A run of the session connection has no stream of its own: following it releases the
         // frames held for it, and a last event id asks for what a gap swallowed.
         return link
             .subscribe(&run_id, last_event_id.is_some())
             .await
-            .map_err(|e| e.to_string());
+            .map_err(|e| match e {
+                session_link::LinkError::Unavailable(r) => {
+                    session_link::format_native_unavailable_error(&r)
+                }
+                other => other.to_string(),
+            });
     }
     let key = format!("{agent_id}:{run_id}");
     if let Ok(mut streams) = state.active_streams.lock() {
@@ -1315,16 +1362,9 @@ fn take_pending_deep_link(
 async fn get_deploy_status(state: State<'_, AppState>) -> Result<DeployStatus, String> {
     let cfg = state.snapshot_config()?;
     let active = state.active_stream_count();
-    let local_health = match deploy::find_local_host(&cfg) {
-        Some(host) => match native_gateway::host_health_native(&state, &cfg, &host.id).await {
-            Some(h) => Some(h),
-            None => Some(state.gateway.host_health(&cfg, &host.id).await),
-        },
-        None => None,
-    };
     Ok(state
         .deploy
-        .get_status_with_health(&cfg, local_health, active)
+        .get_status(&cfg, &state.gateway, &state.links, active)
         .await)
 }
 
@@ -1338,7 +1378,7 @@ async fn reload_or_restart_app(
     let active = state.active_stream_count();
     state
         .deploy
-        .reload_or_restart_app(app, &cfg, &state.gateway, active)
+        .reload_or_restart_app(app, &cfg, &state.gateway, &state.links, active)
         .await
 }
 
@@ -1349,7 +1389,7 @@ async fn restart_local_gateway(
     let cfg = state.snapshot_config()?;
     state
         .deploy
-        .restart_local_gateway(&cfg, &state.gateway)
+        .restart_local_gateway(&cfg, &state.gateway, &state.links)
         .await
 }
 
@@ -1369,7 +1409,8 @@ async fn check_app_updates(
     let resolved = updater::UpdateChannel::parse(
         channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
     );
-    updater::check_for_updates(resolved, &state.deploy, &cfg, &state.gateway, active).await
+    updater::check_for_updates(resolved, &state.deploy, &cfg, &state.gateway, &state.links, active)
+        .await
 }
 
 #[cfg(feature = "desktop")]
@@ -1384,7 +1425,8 @@ async fn apply_app_update(
     let resolved = updater::UpdateChannel::parse(
         channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
     );
-    updater::apply_update(app, resolved, &state.deploy, &cfg, &state.gateway, active).await
+    updater::apply_update(app, resolved, &state.deploy, &cfg, &state.gateway, &state.links, active)
+        .await
 }
 
 /// Wrap the command handler so that only the Iris interface can call a command.

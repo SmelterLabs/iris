@@ -803,8 +803,8 @@ describe('sending into a session as it is', () => {
     { agentId: 'agent-epsilon', mode: 'session', state: 'unavailable', detail: null },
   ]);
 
-  it('counts only agents whose gateway offers the session connection', () => {
-    expect([...links].sort()).toEqual(['agent-alpha', 'agent-beta']);
+  it('counts every agent in native gateway mode even when transiently unavailable', () => {
+    expect([...links].sort()).toEqual(['agent-alpha', 'agent-beta', 'agent-epsilon']);
     expect(sessionConnectionAgents([]).size).toBe(0);
   });
 

@@ -111,12 +111,13 @@ export function isWritableApiSession(session: Pick<SessionSummary, 'source'>): b
 }
 
 /**
- * Agents whose conversations run over their gateway's session connection, from the answer
- * of `get_session_links`. An agent whose gateway does not offer the connection is left out.
+ * Agents whose host runs in native gateway mode, from the answer of `get_session_links`.
+ * Native hosts never silently fall back to the HTTP API, so an agent in native mode stays
+ * in this set even if its gateway is temporarily unavailable.
  */
 export function sessionConnectionAgents(links: readonly SessionLinkStatus[]): ReadonlySet<string> {
   return new Set(
-    links.filter((link) => link.mode === 'session' && link.state !== 'unavailable').map((link) => link.agentId),
+    links.filter((link) => link.mode === 'session').map((link) => link.agentId),
   );
 }
 

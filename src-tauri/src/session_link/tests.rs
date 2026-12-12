@@ -1,7 +1,7 @@
 //! Tests of the session connection against a scripted gateway on a loopback port.
 
 use super::*;
-use crate::config::{AgentConfig, HostConfig};
+use crate::config::{AgentConfig, HostConfig, SessionConnection};
 use crate::WebEvent;
 use std::sync::atomic::AtomicUsize;
 use tokio::net::TcpListener;
@@ -1423,5 +1423,89 @@ async fn native_http_uses_single_use_ticket_omits_origin_caches_etag_304_and_ret
     assert_eq!(r3["sessions"][0]["title"], "Cached chat");
     assert_eq!(invalidations.load(Ordering::SeqCst), 1);
     assert_eq!(mints.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn unavailable_native_host_never_flips_mode_to_api() {
+    use crate::config::{IrisConfig, SessionConnection};
+
+    let mut cfg = IrisConfig::default();
+    cfg.hosts = vec![
+        HostConfig {
+            id: "host-native".to_string(),
+            name: "Local Native".to_string(),
+            base_url: "http://127.0.0.1:8642".to_string(),
+            secret_ref: "iris-host:host-native".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Auto,
+        },
+        HostConfig {
+            id: "host-legacy".to_string(),
+            name: "Local Legacy".to_string(),
+            base_url: "http://127.0.0.1:8642".to_string(),
+            secret_ref: "iris-host:host-legacy".to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Api,
+        },
+    ];
+    cfg.agents = vec![
+        AgentConfig {
+            id: "agent-native".to_string(),
+            host_id: "host-native".to_string(),
+            profile: None,
+            name: "Native".to_string(),
+            color: "#6366f1".to_string(),
+            default_project: None,
+        },
+        AgentConfig {
+            id: "agent-legacy".to_string(),
+            host_id: "host-legacy".to_string(),
+            profile: None,
+            name: "Legacy".to_string(),
+            color: "#10b981".to_string(),
+            default_project: None,
+        },
+    ];
+
+    let (tx, _rx) = broadcast::channel(16);
+    let links = SessionLinks::with_attach(
+        EventEmitter::for_channel(tx),
+        Arc::new(|_| Box::pin(async { Err("tickets missing".to_string()) })),
+    );
+
+    // Native host fails to open its connection and enters `unavailable` — mode MUST remain `session`.
+    let link = links.link(&cfg, "agent-native").expect("native host has a link");
+    let err = link
+        .send_turn("s-1", "hello", Vec::new(), None, "sub-1")
+        .await
+        .expect_err("unavailable native host must error, not silently succeed");
+    assert!(matches!(err, LinkError::Unavailable(_)));
+
+    assert!(session_uses_link(&cfg, "agent-native"));
+    assert!(!session_uses_link(&cfg, "agent-legacy"));
+    assert!(links.link(&cfg, "agent-legacy").is_none());
+
+    let statuses = links.statuses(&cfg);
+    let native_status = statuses
+        .iter()
+        .find(|s| s.agent_id == "agent-native")
+        .expect("native status");
+    assert_eq!(native_status.mode, "session");
+    assert_eq!(native_status.state, "unavailable");
+
+    let legacy_status = statuses
+        .iter()
+        .find(|s| s.agent_id == "agent-legacy")
+        .expect("legacy status");
+    assert_eq!(legacy_status.mode, "api");
+    assert_eq!(legacy_status.state, "off");
+
+    let msg = format_native_unavailable_error("tickets missing");
+    assert!(msg.contains("HTTP API (older mode)"));
+    assert!(msg.contains("Settings"));
 }
 

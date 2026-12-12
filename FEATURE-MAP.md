@@ -10,7 +10,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Connection test** — separate reachability, authorization and degraded service before saving.
 - **Token management** — set, replace or clear stored access; environment references are read-only.
 - **Local gateway settings** — point to a Hermes home and configure the restart command and time budget.
-- **Session connection for local gateways** — one shared session connection per local host (opened via Hermes's ticket channel at startup) carries conversations for all agents on that host; a host can be set back to the HTTP API, and its card shows the shared connection status, any refusal, and any gateway contract drift warning. [Details](docs/transport.md#session-connection-gateways-on-this-computer)
+- **Native gateway connection for local hosts** — one shared native gateway connection per local host (opened via Hermes's ticket channel at startup) carries turns, session lists, history, models, skills, crons, metrics, approvals, health checks, and live push updates for every agent on that host without port `:8642`. A host can be switched explicitly to **HTTP API — older mode (:8642)** in Settings; native hosts never fall back silently, and their card shows the shared connection status, any refusal or unavailability, and any gateway contract drift warning. [Details](docs/transport.md#session-connection-gateways-on-this-computer)
 - **Agent roster** — assign a host, root or named profile, label, color and optional default folder.
 - **Profile suggestions** — discover local profiles or enter an existing remote profile manually.
 - **Dependent agents** — move or remove a host’s agents with profile conflict checks, not data migration.
@@ -523,7 +523,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/transport.md#gateway-client)
 
 - **Multi-host gateway connection** — One window reaches every configured host over HTTP, with each agent at the host's address or its `/p/<profile>` prefix.
-- **Session connection** — Turns of a gateway on this computer run over its WebSocket session connection, opened with a ticket from the local `hermes` command; lists and history stay on HTTP.
+- **Native gateway client** — Local gateways run end-to-end over one shared WebSocket (`/api/ws`) and authenticated loopback `native-http` tickets minted from the local `hermes` ticket channel, with zero `:8642` HTTP API traffic; remote hosts and hosts explicitly set to **HTTP API — older mode (:8642)** use the HTTP API.
 - **Cross-agent lists** — Sessions, jobs, approvals and running turns are fetched from every agent in parallel. An offline agent is reported and doesn't break the list.
 
 ## Using Iris in a browser

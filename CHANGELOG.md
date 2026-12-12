@@ -6,11 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Strict transport isolation between Native gateway mode and HTTP API (older mode):** Each host now uses one authoritative transport mode — either the native Hermes gateway connection (`Native`) or the explicit legacy HTTP API (`HTTP API — older mode (:8642)`), never mixed on the same host and never silently falling back to `:8642` when a native host is unavailable or refused. Deploy status and local gateway restart health checks also follow the host's configured transport mode, and **Settings → Hosts & gateways** clearly labels **Connection mode** (`Native gateway connection (recommended)` vs `HTTP API — older mode (:8642)`) with actionable guidance if an older gateway lacks native ticket support.
+
 ### Added
 - **Full native gateway client for local hosts:** Local Hermes hosts now run end-to-end over the shared native gateway connection and authenticated loopback `native-http` routes — chat lists, stored transcripts, renames, pins, archives, deletes, forks, model catalogs, skills, metrics, scheduled jobs, provider auth, and live updates all work with zero `:8642` HTTP API traffic required. Live session and cron changes are pushed by the gateway instead of polled, a lightweight startup metadata cache keeps cold-start chat lists fast while the connection opens, turns already running when you open a chat now rebuild their accumulated text and stream live, and older HTTP-API chats stay readable and writable with a subtle **Older chat** badge so they can be told apart. Companion `plugin-rpc-v1` methods were added to `iris-gateway-bridge` (`0.9.0`) for gateway-wide approvals, custom title generation, fallback chains, and account pool edits, with clean native fallbacks when the plugin is not yet synced.
 - **One shared session connection per local host:** Iris now opens a single multiplexed session connection per local gateway at startup via Hermes's persistent ticket channel (`hermes gateway tickets --serve`) instead of one separate connection per agent. Every agent on a local host connects together in one startup step, reconnects mint fresh tickets in milliseconds without re-running the CLI, and heartbeats, wake-from-sleep grace probes, stall probes, and jittered backoff keep long sessions resilient. **Settings → Hosts & gateways** now reports the single shared connection count, surfaces gateway refusals without silently falling back to the HTTP API, and displays a **Gateway contract warning** if the installed Hermes contract drifts from the version Iris was built against.
 
 ## [0.3.0] - 2026-12-12
+
+### Changed
+- **Strict transport isolation between Native gateway mode and HTTP API (older mode):** Each host now uses one authoritative transport mode — either the native Hermes gateway connection (`Native`) or the explicit legacy HTTP API (`HTTP API — older mode (:8642)`), never mixed on the same host and never silently falling back to `:8642` when a native host is unavailable or refused. Deploy status and local gateway restart health checks also follow the host's configured transport mode, and **Settings → Hosts & gateways** clearly labels **Connection mode** (`Native gateway connection (recommended)` vs `HTTP API — older mode (:8642)`) with actionable guidance if an older gateway lacks native ticket support.
 
 ### Added
 - **Browse beside a chat on Windows.** Open a site in the workspace rail’s Browser tab and keep its sign-ins separate from your everyday browser. Import sign-ins for selected sites, add your own extensions from a folder or ZIP file, and open their pop-ups from the toolbar. Changing extensions keeps sign-in cookies. Clearing browsing data signs you out and leaves extensions installed.
@@ -50,6 +56,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.2.0] - 2026-12-09
 
+### Changed
+- **Strict transport isolation between Native gateway mode and HTTP API (older mode):** Each host now uses one authoritative transport mode — either the native Hermes gateway connection (`Native`) or the explicit legacy HTTP API (`HTTP API — older mode (:8642)`), never mixed on the same host and never silently falling back to `:8642` when a native host is unavailable or refused. Deploy status and local gateway restart health checks also follow the host's configured transport mode, and **Settings → Hosts & gateways** clearly labels **Connection mode** (`Native gateway connection (recommended)` vs `HTTP API — older mode (:8642)`) with actionable guidance if an older gateway lacks native ticket support.
+
 ### Added
 - **Native Stock Hermes Account Pool Switcher:** Replaces the legacy external account-switcher form with direct support for Hermes's built-in `hermes auth` credential pool via `iris-gateway-bridge` (`/api/iris/auth/pool`, `/priority`, `/reset`, `/label`, `/order`):
   - **Top-bar Accounts menu:** One-click switching across providers with multiple pooled accounts on the active host — zero gateway restart required.
@@ -65,6 +74,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Portaled floating popups:** Portaled the Accounts dropdown and Update dialog to `document.body` (`use:portal`) and strengthened `.iris-float` surface tokens.
 
 ## [0.1.1] - 2026-12-09
+
+### Changed
+- **Strict transport isolation between Native gateway mode and HTTP API (older mode):** Each host now uses one authoritative transport mode — either the native Hermes gateway connection (`Native`) or the explicit legacy HTTP API (`HTTP API — older mode (:8642)`), never mixed on the same host and never silently falling back to `:8642` when a native host is unavailable or refused. Deploy status and local gateway restart health checks also follow the host's configured transport mode, and **Settings → Hosts & gateways** clearly labels **Connection mode** (`Native gateway connection (recommended)` vs `HTTP API — older mode (:8642)`) with actionable guidance if an older gateway lacks native ticket support.
 
 ### Added
 - **Automated private-terms guard & Git hooks:** Added `scripts/check_private_terms.py` (hashed local denylist in `.git/private_terms.sha256`, never committed) wired into `.githooks/` (`pre-commit`, `commit-msg`, `pre-push`) to mechanically enforce the product-only repository rule.

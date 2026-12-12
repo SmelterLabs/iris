@@ -433,64 +433,64 @@ pub async fn send_turn(
     .await??;
 
     let Composed { input, input_text, images } = composed;
-    // A session of the gateway's own session connection takes the message there; every other
-    // session over `POST /v1/runs`.
+    // Phase 5: a host uses EITHER the native gateway connection OR the explicit legacy HTTP API
+    // mode — never silently falling back from native to `:8642`.
     let session_id = body.get("session_id").and_then(Value::as_str).map(str::to_string);
-    let mut over_link: Option<(String, String)> = None;
-    if let Some(session_id) = session_id.as_deref() {
-        if crate::session_link::session_uses_link(&state, &cfg, &agent_id, session_id).await {
-            if let Some(link) = state.links.link(&cfg, &agent_id) {
-                let pick = state.gateway.session_model_choice(&agent_id, session_id).map(|choice| {
-                    crate::session_link::ModelPick {
-                        model: choice.model,
-                        provider: choice.provider,
-                        effort: choice
-                            .model_options
-                            .as_ref()
-                            .and_then(|options| options.get("reasoning_effort"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                    }
-                });
-                let pictures = images
-                    .iter()
-                    .map(|image| crate::session_link::OutgoingImage {
-                        name: image.name.clone(),
-                        mime: image.mime.clone(),
-                        bytes: image.bytes.clone(),
-                    })
-                    .collect();
-                let submission = idempotency_key
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|key| !key.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("iris-{}", crate::attachment_send::image_hash(input_text.as_bytes())));
-                over_link = Some(
-                    link.send_turn(session_id, &input_text, pictures, pick.as_ref(), &submission)
-                        .await
-                        .map_err(|e| e.to_string())?,
-                );
+    let (run_id, status) = if crate::session_link::session_uses_link(&cfg, &agent_id) {
+        let session_id = session_id
+            .as_deref()
+            .ok_or_else(|| "A session id is required to send a turn.".to_string())?;
+        let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
+            crate::session_link::format_native_unavailable_error("host transport unavailable")
+        })?;
+        let pick = state.gateway.session_model_choice(&agent_id, session_id).map(|choice| {
+            crate::session_link::ModelPick {
+                model: choice.model,
+                provider: choice.provider,
+                effort: choice
+                    .model_options
+                    .as_ref()
+                    .and_then(|options| options.get("reasoning_effort"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             }
-        }
-    }
-    let (run_id, status) = match over_link {
-        Some(sent) => sent,
-        None => {
-            body["input"] = input;
-            let answer = state
-                .gateway
-                .start_run(&cfg, &agent_id, &body, idempotency_key.as_deref())
-                .await
-                .map_err(|e| e.to_string())?;
-            let run_id = answer
-                .get("run_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "The gateway did not return a run id.".to_string())?
-                .to_string();
-            let status = answer.get("status").and_then(Value::as_str).unwrap_or("started").to_string();
-            (run_id, status)
-        }
+        });
+        let pictures = images
+            .iter()
+            .map(|image| crate::session_link::OutgoingImage {
+                name: image.name.clone(),
+                mime: image.mime.clone(),
+                bytes: image.bytes.clone(),
+            })
+            .collect();
+        let submission = idempotency_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("iris-{}", crate::attachment_send::image_hash(input_text.as_bytes())));
+        link.send_turn(session_id, &input_text, pictures, pick.as_ref(), &submission)
+            .await
+            .map_err(|e| match e {
+                crate::session_link::LinkError::Unavailable(reason) => {
+                    crate::session_link::format_native_unavailable_error(&reason)
+                }
+                other => other.to_string(),
+            })?
+    } else {
+        body["input"] = input;
+        let answer = state
+            .gateway
+            .start_run(&cfg, &agent_id, &body, idempotency_key.as_deref())
+            .await
+            .map_err(|e| e.to_string())?;
+        let run_id = answer
+            .get("run_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "The gateway did not return a run id.".to_string())?
+            .to_string();
+        let status = answer.get("status").and_then(Value::as_str).unwrap_or("started").to_string();
+        (run_id, status)
     };
     drop(body);
 
