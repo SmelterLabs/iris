@@ -11,11 +11,20 @@ export function browserImportSources(): Promise<ImportSources> {
 }
 
 /**
+ * A request number for the read that is about to be asked for. The backend hands them out
+ * in order, so a cancel can never be outrun or forgotten: a cancelled request stays
+ * cancelled however late its read arrives.
+ */
+export function browserImportBegin(): Promise<number> {
+  return invoke<number>('browser_import_begin');
+}
+
+/**
  * Read the cookies of one browser. The answer is a list of sites; the cookies stay in the
  * backend. For a Chromium browser this waits for the person to accept the browser's prompt.
- * `requestId` names this read (see `newRequestId`); cancelling names it too.
+ * `requestId` comes from `browserImportBegin`; cancelling names it too.
  */
-export function browserImportRead(sourceId: string, requestId: string): Promise<ImportListing> {
+export function browserImportRead(sourceId: string, requestId: number): Promise<ImportListing> {
   return invoke<ImportListing>('browser_import_read', { sourceId, requestId });
 }
 
@@ -25,10 +34,10 @@ export function browserImportWrite(token: number, sites: string[]): Promise<Impo
 }
 
 /**
- * Cancel the read named `requestId`, wherever it has got to: not begun yet, waiting for the
- * browser, or over with its cookies held. No other read and no other list is touched.
+ * Cancel request `requestId`, wherever its read has got to: not begun yet, waiting for the
+ * browser, or over with its cookies held. No later read and no later list is touched.
  */
-export function browserImportCancel(requestId: string): Promise<void> {
+export function browserImportCancel(requestId: number): Promise<void> {
   return invoke<void>('browser_import_cancel', { requestId });
 }
 

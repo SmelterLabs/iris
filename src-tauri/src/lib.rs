@@ -1295,6 +1295,7 @@ pub fn run() {
             browser::browser_open_external,
             browser::browser_clear_data,
             browser_import::browser_import_sources,
+            browser_import::browser_import_begin,
             browser_import::browser_import_read,
             browser_import::browser_import_write,
             browser_import::browser_import_cancel,

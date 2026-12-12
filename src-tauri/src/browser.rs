@@ -1139,6 +1139,24 @@ fn write_decision(
     None
 }
 
+/// Write each cookie that may still be written, deciding and writing in one step per cookie:
+/// `clock` is read immediately before `write` is called for that cookie, with nothing queued
+/// in between. `Ok` carries whether the engine took the call, `Err` why it was not made.
+fn write_each_now(
+    cookies: &[tauri::webview::Cookie<'static>],
+    lasting_engine: bool,
+    clock: impl Fn() -> tauri::webview::cookie::time::OffsetDateTime,
+    mut write: impl FnMut(&tauri::webview::Cookie<'static>) -> bool,
+) -> Vec<Result<bool, CookieWrite>> {
+    cookies
+        .iter()
+        .map(|cookie| match write_decision(cookie, lasting_engine, clock()) {
+            Some(left_out) => Err(left_out),
+            None => Ok(write(cookie)),
+        })
+        .collect()
+}
+
 /// Like [`set_cookies`], but a cookie the engine does not take does not stop the rest.
 /// Returns what became of each cookie, in the order given.
 ///
@@ -1151,9 +1169,13 @@ fn write_decision(
 /// - **A session cookie is written only into the open Browser tab.** It lasts until the
 ///   engine closes. Written through a webview that exists only for this task it would be
 ///   gone a moment later, after having replaced a lasting cookie of the same name.
-/// - **The expiry is checked here, at each write.** Getting to this point can take long: the
-///   lifecycle lock, starting a webview, a computer that slept meanwhile. A cookie that is at
-///   or near its expiry by now is not written; see [`COOKIE_EXPIRY_MARGIN_SECONDS`].
+/// - **The expiry is checked on the engine's own thread, at each write.** Getting there can
+///   take long: the lifecycle lock, starting a webview, a computer that slept meanwhile. A
+///   write issued from another thread is queued for the main thread and carried out later, so
+///   a check made before queueing says nothing about the moment of the write. The whole batch
+///   is therefore run on the main thread, where the engine takes a cookie at once, and each
+///   cookie's expiry is compared with the clock immediately before its own write. A cookie
+///   that is at or near its expiry then is not written; see [`COOKIE_EXPIRY_MARGIN_SECONDS`].
 pub async fn set_cookies_each(
     app: &AppHandle,
     cookies: Vec<tauri::webview::Cookie<'static>>,
@@ -1162,19 +1184,29 @@ pub async fn set_cookies_each(
         // The lifecycle lock is held, so this cannot change while the task runs: a webview
         // the tab does not own is closed when the task ends.
         let lasting_engine = pane(app)?.lock().attached;
-        let attempted: Vec<Result<bool, CookieWrite>> = cookies
-            .iter()
-            .map(|cookie| {
-                let now = tauri::webview::cookie::time::OffsetDateTime::now_utc();
-                match write_decision(cookie, lasting_engine, now) {
-                    Some(left_out) => Err(left_out),
-                    None => Ok(webview.set_cookie(cookie.clone()).is_ok()),
-                }
-            })
-            .collect();
+        let (done, attempted) = tokio::sync::oneshot::channel();
+        let engine = webview.clone();
+        let batch = cookies.clone();
+        app.run_on_main_thread(move || {
+            // On the main thread the engine is handed each cookie inside `set_cookie`, not
+            // later from a queue: the clock is read and the cookie written in one step.
+            let attempted = write_each_now(
+                &batch,
+                lasting_engine,
+                tauri::webview::cookie::time::OffsetDateTime::now_utc,
+                |cookie| engine.set_cookie(cookie.clone()).is_ok(),
+            );
+            let _ = done.send(attempted);
+        })
+        .map_err(|err| format!("The Browser tab's engine could not be reached ({err}). No cookie was written."))?;
+        let attempted: Vec<Result<bool, CookieWrite>> = attempted.await.map_err(|_| {
+            "The Browser tab's engine closed before the cookies were written. Some cookies may \
+             have been written."
+                .to_string()
+        })?;
         let stored = webview.cookies().map_err(|err| {
             format!(
-                "The Browser tab's cookie store could not be read back ({err}), so what was                  stored is not known. Some cookies may have been written."
+                "The Browser tab's cookie store could not be read back ({err}), so what was stored is not known. Some cookies may have been written."
             )
         })?;
         Ok(cookies
@@ -1602,6 +1634,62 @@ mod tests {
         let session = Cookie::build(("tab", "abc")).domain("example.com").build();
         assert_eq!(write_decision(&session, false, dispatched), Some(CookieWrite::NeedsOpenTab));
         assert_eq!(write_decision(&session, true, dispatched), None);
+    }
+
+    #[test]
+    fn a_write_that_waited_in_a_queue_is_checked_when_it_runs_not_when_it_was_queued() {
+        use std::cell::{Cell, RefCell};
+        use tauri::webview::cookie::time::{Duration, OffsetDateTime};
+        use tauri::webview::Cookie;
+        let queued_at = OffsetDateTime::from_unix_timestamp(1_900_000_000).expect("a moment");
+        let batch = vec![
+            Cookie::build(("brief", "a")).domain("example.com").expires(queued_at + Duration::seconds(90)).build(),
+            Cookie::build(("lasting", "b")).domain("example.com").expires(queued_at + Duration::days(30)).build(),
+            Cookie::build(("tab", "c")).domain("example.com").build(),
+        ];
+        let clock = Cell::new(queued_at);
+        let handed_over = RefCell::new(Vec::new());
+        // The operation as it is queued for the engine's thread: it reads the clock itself.
+        let queued = || {
+            write_each_now(&batch, true, || clock.get(), |cookie| {
+                handed_over.borrow_mut().push((cookie.name().to_string(), clock.get()));
+                true
+            })
+        };
+        // The computer sleeps for two minutes between queueing and execution.
+        clock.set(queued_at + Duration::seconds(120));
+        let attempted = queued();
+        assert_eq!(attempted, vec![Err(CookieWrite::Expired), Ok(true), Ok(true)]);
+        let names: Vec<String> = handed_over.borrow().iter().map(|(name, _)| name.clone()).collect();
+        assert_eq!(names, vec!["lasting", "tab"], "the expired cookie never reaches the engine");
+
+        // Run without delay, all three are written; the clock is read once per cookie.
+        clock.set(queued_at);
+        handed_over.borrow_mut().clear();
+        let reads = Cell::new(0);
+        let attempted = write_each_now(
+            &batch,
+            true,
+            || {
+                reads.set(reads.get() + 1);
+                clock.get()
+            },
+            |_| true,
+        );
+        assert_eq!(attempted, vec![Ok(true), Ok(true), Ok(true)]);
+        assert_eq!(reads.get(), 3);
+        // A cookie that passes its expiry while earlier ones are written stays out as well.
+        let ticking = Cell::new(queued_at);
+        let attempted = write_each_now(
+            &[batch[1].clone(), batch[0].clone()],
+            true,
+            || ticking.get(),
+            |_| {
+                ticking.set(queued_at + Duration::seconds(120));
+                true
+            },
+        );
+        assert_eq!(attempted, vec![Ok(true), Err(CookieWrite::Expired)]);
     }
 
     #[test]

@@ -206,12 +206,6 @@ export function summaryHeadline(summary: ImportSummary): string {
   );
 }
 
-/** A name for one read, so that cancelling can say which read it means. */
-export function newRequestId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  return `read-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-}
-
 export function siteResultText(result: ImportSiteResult): string {
   const parts = [result.cookies > 0 ? `${plural(result.cookies, 'cookie')} copied` : 'Nothing copied'];
   if (result.failed > 0) parts.push(`${result.failed} not accepted`);

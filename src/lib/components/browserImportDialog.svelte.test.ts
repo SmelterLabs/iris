@@ -37,15 +37,18 @@ const backend = vi.hoisted(() => ({
   sources: null as unknown,
   sourceCalls: 0,
   reads: [] as string[],
+  /** Request numbers handed out so far, and a gate that holds the next one back. */
+  issued: 0,
+  beginGate: null as null | Promise<void>,
   /** The request id of each read, in order. */
-  requests: [] as string[],
+  requests: [] as number[],
   /** As the backend tracks it: the read in progress, and the list it holds cookies for. */
-  current: null as null | string,
-  held: null as null | { token: number; requestId: string },
+  current: null as null | number,
+  held: null as null | { token: number; requestId: number },
   /** The unanswered calls, by request id: what the dialog is still waiting on. */
-  pending: new Map<string, { resolve: (listing: unknown) => void; reject: (err: unknown) => void }>(),
+  pending: new Map<number, { resolve: (listing: unknown) => void; reject: (err: unknown) => void }>(),
   /** The backend finishes a read and holds its cookies; the answer is not delivered yet. */
-  publish(requestId: string, listing: { token: number }) {
+  publish(requestId: number, listing: { token: number }) {
     if (this.current !== requestId) return;
     this.current = null;
     this.held = { token: listing.token, requestId };
@@ -56,7 +59,7 @@ const backend = vi.hoisted(() => ({
   writeAnswer: null as unknown,
   writeFailure: null as unknown,
   cancels: 0,
-  cancelled: [] as string[],
+  cancelled: [] as number[],
   drops: [] as number[],
   /** A backend whose read still answers after it was cancelled. */
   answersLate: false,
@@ -67,7 +70,12 @@ vi.mock('../browserImportIpc', () => ({
     backend.sourceCalls += 1;
     return backend.sources;
   },
-  browserImportRead: (sourceId: string, requestId: string) => {
+  browserImportBegin: async () => {
+    if (backend.beginGate) await backend.beginGate;
+    backend.issued += 1;
+    return backend.issued;
+  },
+  browserImportRead: (sourceId: string, requestId: number) => {
     backend.reads.push(sourceId);
     backend.requests.push(requestId);
     // As the backend does: a new read drops what the last one left.
@@ -96,7 +104,7 @@ vi.mock('../browserImportIpc', () => ({
     return backend.writeAnswer;
   },
   // As the backend does: a cancel names one request and touches no other.
-  browserImportCancel: async (requestId: string) => {
+  browserImportCancel: async (requestId: number) => {
     backend.cancels += 1;
     backend.cancelled.push(requestId);
     if (backend.current === requestId) {
@@ -123,6 +131,8 @@ beforeEach(() => {
     sources: SOURCES,
     sourceCalls: 0,
     reads: [],
+    issued: 0,
+    beginGate: null,
     requests: [],
     current: null,
     held: null,
@@ -263,12 +273,43 @@ describe('reading', () => {
     find('[data-import-cancel-read]')!.click();
     await settle();
     // The cancel names the read it is for.
-    expect(backend.cancelled).toEqual([backend.requests[0]]);
-    expect(backend.requests[0].length).toBeGreaterThan(8);
+    expect(backend.requests).toEqual([1]);
+    expect(backend.cancelled).toEqual([1]);
     expect(phase()).toBe('choose');
     expect(find('[data-import-error]')).toBeNull();
     // One read was asked for: nothing connects again on its own.
     expect(backend.reads).toEqual(['demo']);
+  });
+
+  it('never asks for a read that was cancelled before its request number arrived', async () => {
+    let open: () => void = () => {};
+    backend.beginGate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    await openDialog();
+    find('[data-import-read]')!.click();
+    await settle();
+    expect(phase()).toBe('reading');
+    expect(backend.reads).toEqual([]);
+    find('[data-import-cancel-read]')!.click();
+    await settle();
+    expect(phase()).toBe('choose');
+
+    // The number arrives late. No read is sent under it, and it is marked cancelled.
+    backend.beginGate = null;
+    open();
+    await settle();
+    expect(backend.reads).toEqual([]);
+    expect(backend.cancelled).toEqual([1]);
+    expect(phase()).toBe('choose');
+
+    // The next read is its own request and goes through.
+    find('[data-import-read]')!.click();
+    await settle();
+    expect(backend.requests).toEqual([2]);
+    backend.settleRead!.resolve(LISTING);
+    await settle();
+    expect(phase()).toBe('sites');
   });
 
   it('ignores an answer that arrives after Cancel, and has it dropped', async () => {

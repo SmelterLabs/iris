@@ -2,7 +2,6 @@
   import { tick } from 'svelte';
   import {
     allSites,
-    newRequestId,
     chosenSites,
     filterSites,
     importFailure,
@@ -23,6 +22,7 @@
     type ImportSummary,
   } from '../browserImport';
   import {
+    browserImportBegin,
     browserImportCancel,
     browserImportDrop,
     browserImportRead,
@@ -66,8 +66,8 @@
   let run = 0;
   /** Counts reads and their cancellations, so the answer of a cancelled read is ignored. */
   let readRun = 0;
-  /** The name of the read that is waiting, for cancelling exactly that one. */
-  let waitingRequest: string | null = null;
+  /** The request number of the read that is waiting, for cancelling exactly that one. */
+  let waitingRequest: number | null = null;
   /** The list the backend holds cookies for, for dropping exactly those. */
   let heldToken: number | null = null;
 
@@ -187,12 +187,17 @@
     if (!from || phase !== 'choose') return;
     const current = run;
     const thisRead = ++readRun;
-    const request = newRequestId();
-    waitingRequest = request;
     failure = null;
     phase = 'reading';
     void focusFirst();
     try {
+      const request = await browserImportBegin();
+      if (current !== run || thisRead !== readRun) {
+        // Cancelled before the read was even asked for: it is never asked for.
+        void browserImportCancel(request).catch(() => {});
+        return;
+      }
+      waitingRequest = request;
       const answer = await browserImportRead(from.id, request);
       if (current !== run || thisRead !== readRun) {
         // Cancelled, and the answer came anyway: nothing of it is used or kept. Its own
