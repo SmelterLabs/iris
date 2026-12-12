@@ -130,7 +130,7 @@ So Iris runs the conversations of an agent **whose gateway is on this computer**
 3. `runtime.describe` must list a client session policy Iris can create (`tui`). Otherwise the agent is left to the HTTP API.
 4. A heartbeat is sent every 15 s; a socket silent for 50 s is treated as dead.
 
-The `hermes` command can take many seconds to answer, and it is run once per agent and connection, not per message: the connection then stays open. So the interface opens an agent's connection as soon as one of its sessions comes into view, a new one included (`watch_session` without a session id, once per agent), and a first message sent before the connection is up waits for it instead of opening a second one.
+The `hermes` command can take many seconds to answer, and it is run once per agent and connection, not per message: the connection then stays open. So the interface opens the connections ahead of use (`watch_session` without a session id, once per agent): the agent of the session in view at once, and every other agent with a session connection one after another once the first list has loaded (`openSessionConnections`). A first message sent before the connection is up waits for it instead of opening a second one. The open connections are also how a session working on such an agent shows as working after Iris starts (see `list_running_sessions` below).
 
 **Rule: the ticket is a credential.** It is parsed from the command's output in Rust and passed to the WebSocket handshake. It is never logged, stored, returned to the interface or put in an error (`AttachGrant` has a `Debug` that omits it, and a test checks an error never repeats it).
 

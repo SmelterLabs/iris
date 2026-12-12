@@ -1657,6 +1657,24 @@
   });
 
   /**
+   * Open the session connection of every agent that has one, one after another. A session
+   * working on such an agent shows as working only through an open connection, and a first
+   * message then does not wait for the connection either. Run once the agents are known.
+   */
+  async function openSessionConnections() {
+    for (const agentId of connectionAgents) {
+      if (warmedAgents.has(agentId)) continue;
+      warmedAgents.add(agentId);
+      try {
+        if (!(await watchSession(agentId, null))) warmedAgents.delete(agentId);
+      } catch {
+        warmedAgents.delete(agentId);
+      }
+    }
+    void refreshSessionLinks();
+  }
+
+  /**
    * A turn started in a session without a message from this window: the gateway started it
    * when a sub-agent or background process finished, or another client sent a message. It is
    * shown and followed like a turn sent from here.
@@ -2042,6 +2060,8 @@
     metricsBySession = {};
     metricsFetchedAt.clear();
     void refreshAll();
+    // An agent may have been added, or moved to a gateway on this computer.
+    void refreshSessionLinks().then(() => openSessionConnections());
   }
 
   onMount(async () => {
@@ -2103,7 +2123,9 @@
         // Unreadable markers: every session starts out as read.
       }
       seenReady = true;
+      await refreshSessionLinks();
       await refreshAll();
+      void openSessionConnections();
       void pollRemoteRunning();
       const initialLink = await takePendingDeepLink();
       if (initialLink) {
