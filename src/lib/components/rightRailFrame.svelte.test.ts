@@ -194,10 +194,10 @@ describe('tab strip', () => {
     press(tab('artifacts'), 'ArrowRight');
     press(tab('files'), 'ArrowLeft');
     press(tab('artifacts'), 'ArrowLeft');
-    press(tab('changes'), 'Home');
+    press(tab('agents'), 'Home');
     press(tab('artifacts'), 'End');
-    expect(calls.tabs).toEqual(['files', 'artifacts', 'changes', 'artifacts', 'changes']);
-    expect(document.activeElement).toBe(tab('changes'));
+    expect(calls.tabs).toEqual(['files', 'artifacts', 'agents', 'artifacts', 'agents']);
+    expect(document.activeElement).toBe(tab('agents'));
   });
 
   it('shows an empty state for a tab without a body', () => {

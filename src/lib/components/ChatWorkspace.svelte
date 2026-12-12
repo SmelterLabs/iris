@@ -129,6 +129,8 @@
   import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
   import QuestionCard from './QuestionCard.svelte';
+  import SubagentActivityGroup from './SubagentActivityGroup.svelte';
+  import type { SessionSubagentRoster } from '../subagents';
 
   interface Props {
     session: SessionSummary;
@@ -214,6 +216,10 @@
     onForkMessage?: (source: SessionSummary, messageId: number, revision: string, requestId: string) => Promise<void>;
     onRenameSession: (title: string) => Promise<void>;
     onHistoryLoaded?: () => void;
+    /** Session-scoped delegated sub-agents for this chat. */
+    subagentRoster?: SessionSubagentRoster | null;
+    /** Open the right-rail Agents tab, optionally focused on one worker. */
+    onInspectSubagent?: (subagentId?: string) => void;
   }
 
   let {
@@ -267,6 +273,8 @@
     onForkMessage,
     onRenameSession,
     onHistoryLoaded,
+    subagentRoster = null,
+    onInspectSubagent,
   }: Props = $props();
 
   let messages = $state<PersistedMessage[]>([]);
@@ -1841,6 +1849,9 @@
             {/if}
           </div>
         {/each}
+        {#if subagentRoster && subagentRoster.items.length > 0 && onInspectSubagent}
+          <SubagentActivityGroup roster={subagentRoster} onInspect={onInspectSubagent} />
+        {/if}
       </div>
     {/if}
 

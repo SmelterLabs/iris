@@ -116,6 +116,24 @@ export interface SubagentStopResponse {
   subagentId: string;
 }
 
+export interface AgentsTabApi {
+  getTail: (agentId: string, sessionId: string, subagentId: string) => Promise<SubagentTailResponse>;
+  getTranscript: (
+    agentId: string,
+    sessionId: string,
+    subagentId: string,
+    limit?: number,
+    cursor?: string | null,
+  ) => Promise<SubagentTranscriptResponse>;
+  steer: (
+    agentId: string,
+    sessionId: string,
+    subagentId: string,
+    text: string,
+  ) => Promise<SubagentSteerResponse>;
+  stop: (agentId: string, sessionId: string, subagentId: string) => Promise<SubagentStopResponse>;
+}
+
 const MAX_RECENT_TOOLS = 30;
 
 export function subagentSessionKey(agentId: string, sessionId: string): string {
