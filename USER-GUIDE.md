@@ -205,6 +205,8 @@ Remove-Item Env:IRIS_SECRET_REF, Env:IRIS_SECRET_VALUE
 
 ## Session Sidebar
 
+Internal tool calls and delegated workers never appear as separate conversations, even when automated sessions are visible. Their records are not deleted.
+
 The sidebar is laid out like the Hermes Desktop sessions sidebar, top to bottom:
 
 1. **Search** (`Ctrl+K`) with **+ New** beside it. Typing replaces the list with one flat **Results** list of matching sessions; `Esc` or **×** clears it.
