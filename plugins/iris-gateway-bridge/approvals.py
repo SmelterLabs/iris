@@ -40,10 +40,11 @@ def _error(message: str, status: int, code: str) -> Any:
 
 def _denied(adapter: Any, request: Any) -> Any:
     check = getattr(adapter, "_check_auth", None)
-    if callable(check):
-        err = check(request)
-        if err is not None:
-            return err
+    if not callable(check):
+        return _error("Gateway authentication check is unavailable.", 503, "auth_unavailable")
+    err = check(request)
+    if err is not None:
+        return err
     return None
 
 

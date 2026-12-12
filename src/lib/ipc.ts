@@ -7,7 +7,6 @@ import {
 } from './transport';
 import type {
   AccountPoolSnapshot,
-  AccountSwitcherConfig,
   AgentSettings,
   AllJobsResponse,
   AllSessionsResponse,
@@ -39,11 +38,6 @@ import type {
   SessionSummary,
   SessionTurnEvent,
   SkillInfo,
-  SwitchAccepted,
-  SwitchAccountsRequest,
-  SwitcherConfigIssue,
-  SwitcherPreflight,
-  SwitcherStatus,
   TitleCapabilities,
   TitleRequest,
   TitleResult,
@@ -308,33 +302,6 @@ export async function resumeJob(agentId: string, jobId: string): Promise<unknown
 
 export async function runJobNow(agentId: string, jobId: string): Promise<unknown> {
   return invokeCommand<unknown>('run_job_now', { agentId, jobId });
-}
-
-export async function getAccountSwitcherStatus(): Promise<SwitcherStatus> {
-  if (!isTauriRuntime()) {
-    return {
-      configured: false,
-      hostId: null,
-      setupNeeded: false,
-      inProgress: false,
-      scope: '',
-      codex: { selected: null, state: null, accounts: [], warnings: [] },
-      claude: { selected: null, state: null, accounts: [], warnings: [] },
-      lastOperation: null,
-      blockers: [],
-    };
-  }
-  return invokeCommand<SwitcherStatus>('get_account_switcher_status');
-}
-
-export async function runAccountSwitcherPreflight(): Promise<SwitcherPreflight> {
-  return invokeCommand<SwitcherPreflight>('run_account_switcher_preflight');
-}
-
-export async function startAccountSwitch(
-  request: SwitchAccountsRequest,
-): Promise<SwitchAccepted> {
-  return invokeCommand<SwitchAccepted>('start_account_switch', { request });
 }
 
 export async function startRun(
@@ -667,29 +634,6 @@ export async function openExternalUrl(url: string): Promise<void> {
     return;
   }
   return invokeCommand<void>('open_external_url', { url });
-}
-
-// --- Account switcher configuration (Settings: Accounts) ---
-
-export async function getAccountSwitcherConfig(): Promise<AccountSwitcherConfig | null> {
-  if (!isTauriRuntime()) return null;
-  return invokeCommand<AccountSwitcherConfig | null>('get_account_switcher_config');
-}
-
-export async function validateAccountSwitcherConfig(
-  config: AccountSwitcherConfig,
-): Promise<SwitcherConfigIssue[]> {
-  return invokeCommand<SwitcherConfigIssue[]>('validate_account_switcher_config', { config });
-}
-
-export async function saveAccountSwitcherConfig(
-  config: AccountSwitcherConfig,
-): Promise<AccountSwitcherConfig> {
-  return invokeCommand<AccountSwitcherConfig>('save_account_switcher_config', { config });
-}
-
-export async function removeAccountSwitcherConfig(): Promise<void> {
-  return invokeCommand<void>('remove_account_switcher_config');
 }
 
 // --- In-app updater (Stable / Main channels) ---

@@ -106,6 +106,25 @@ def test_handle_list_approvals_enforces_auth():
     assert res == denied
 
 
+def test_handle_approvals_fail_closed_when_auth_check_missing():
+    mod = _load_approvals()
+    for adapter in (SimpleNamespace(), SimpleNamespace(_check_auth=None)):
+        list_res = asyncio.run(mod.handle_list_approvals(adapter, _FakeRequest()))
+        list_status = getattr(list_res, "status", None) if not isinstance(list_res, dict) else list_res["status"]
+        assert list_status == 503
+
+        respond_res = asyncio.run(
+            mod.handle_respond_approval(
+                adapter,
+                _FakeRequest({"session_id": "s1", "request_id": "p1", "choice": "once"}),
+            )
+        )
+        respond_status = (
+            getattr(respond_res, "status", None) if not isinstance(respond_res, dict) else respond_res["status"]
+        )
+        assert respond_status == 503
+
+
 def test_handle_respond_approval_rejects_invalid_params():
     mod = _load_approvals()
     adapter = SimpleNamespace(_check_auth=lambda _req: None, gateway_runner=None)

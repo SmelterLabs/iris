@@ -68,6 +68,17 @@
     return j.scheduleDisplay ?? '';
   }
 
+  function extractTimezone(j: JobRecord): string {
+    if (typeof j.timezone === 'string' && j.timezone.trim()) {
+      return j.timezone.trim();
+    }
+    if (j.schedule && typeof j.schedule === 'object' && 'timezone' in j.schedule) {
+      const tz = (j.schedule as { timezone?: unknown }).timezone;
+      if (typeof tz === 'string' && tz.trim()) return tz.trim();
+    }
+    return '';
+  }
+
   function formatIsoShort(iso: string | null): string {
     if (!iso) return '—';
     const d = new Date(iso);
@@ -138,9 +149,17 @@
     formName = job.name ?? '';
     formSchedule = extractScheduleExpr(job);
     formPrompt = job.prompt ?? '';
-    formTimezone = '';
+    formTimezone = extractTimezone(job);
     formError = null;
     modalOpen = true;
+  }
+
+  function handleModalKeydown(e: KeyboardEvent) {
+    if (!modalOpen) return;
+    if (e.key === 'Escape' && !formSaving) {
+      e.preventDefault();
+      modalOpen = false;
+    }
   }
 
   async function handleSaveModal(e: SubmitEvent) {
@@ -157,8 +176,11 @@
         schedule: formSchedule.trim(),
         prompt: formPrompt.trim(),
       };
-      if (formTimezone.trim()) {
-        body.timezone = formTimezone.trim();
+      const tz = formTimezone.trim();
+      if (tz) {
+        body.timezone = tz;
+      } else if (editingJob && extractTimezone(editingJob)) {
+        body.timezone = '';
       }
       if (editingJob) {
         await patchJob(editingJob.agentId, editingJob.id, body);
@@ -224,6 +246,8 @@
     if (cronPushTimer) clearTimeout(cronPushTimer);
   });
 </script>
+
+<svelte:window onkeydown={handleModalKeydown} />
 
 <div class="flex min-h-0 flex-1 flex-col bg-transparent">
   <!-- Header & Filter Strip -->
@@ -369,6 +393,11 @@
                   <span class="iris-pill px-2 py-0.5 font-mono text-[10px] iris-text">
                     {job.scheduleDisplay || extractScheduleExpr(job) || '—'}
                   </span>
+                  {#if extractTimezone(job)}
+                    <span class="iris-pill px-2 py-0.5 font-mono text-[10px] iris-muted">
+                      {extractTimezone(job)}
+                    </span>
+                  {/if}
                 </div>
 
                 {#if job.prompt}
@@ -457,23 +486,28 @@
 
 <!-- Create / Edit Job Modal -->
 {#if modalOpen}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="iris-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
-    onclick={() => (modalOpen = false)}
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget && !formSaving) modalOpen = false;
+    }}
   >
     <div
       class="iris-float w-full max-w-lg p-5"
-      onclick={(e) => e.stopPropagation()}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cron-job-modal-title"
     >
       <div class="mb-4 flex items-center justify-between">
-        <h2 class="text-sm font-semibold iris-ink">
+        <h2 id="cron-job-modal-title" class="text-sm font-semibold iris-ink">
           {editingJob ? 'Edit Scheduled Job' : 'New Scheduled Job'}
         </h2>
         <button
           type="button"
-          class="iris-wash-hover rounded px-1.5 py-0.5 text-sm iris-dim"
+          aria-label="Close"
+          disabled={formSaving}
+          class="iris-wash-hover rounded px-1.5 py-0.5 text-sm iris-dim disabled:opacity-50"
           onclick={() => (modalOpen = false)}
         >
           ×

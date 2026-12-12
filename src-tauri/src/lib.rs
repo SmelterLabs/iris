@@ -29,8 +29,6 @@ pub mod session_seen;
 pub mod running_sessions;
 pub mod session_metrics;
 pub mod session_titles;
-pub mod switcher;
-pub mod switcher_settings;
 #[cfg(feature = "desktop")]
 pub mod terminal;
 pub mod updater;
@@ -55,7 +53,6 @@ use reqwest::Method;
 #[cfg(feature = "desktop")]
 use secrets::OsSecretStore;
 use secrets::FileSecretStore;
-use switcher::{SwitchAccepted, SwitchAccountsRequest, SwitcherPreflight, SwitcherStatus};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -1290,41 +1287,6 @@ fn unsubscribe_run_events(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-async fn get_account_switcher_status(state: State<'_, AppState>) -> Result<SwitcherStatus, String> {
-    let cfg = state.snapshot_config()?;
-    let sw = cfg.account_switcher.clone();
-    tokio::task::spawn_blocking(move || switcher::get_status(sw.as_ref()))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-async fn run_account_switcher_preflight(
-    state: State<'_, AppState>,
-) -> Result<SwitcherPreflight, String> {
-    let cfg = state.snapshot_config()?;
-    let sw = cfg.account_switcher.clone();
-    tokio::task::spawn_blocking(move || switcher::run_preflight(sw.as_ref()))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-async fn start_account_switch(
-    state: State<'_, AppState>,
-    request: SwitchAccountsRequest,
-) -> Result<SwitchAccepted, String> {
-    let cfg = state.snapshot_config()?;
-    let sw = cfg.account_switcher.clone();
-    tokio::task::spawn_blocking(move || switcher::start_switch(sw.as_ref(), &request))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_pending_approvals(
     state: State<'_, AppState>,
 ) -> Result<Vec<GatewayPendingApproval>, String> {
@@ -1563,9 +1525,6 @@ pub fn run() {
             stop_run,
             subscribe_run_events,
             unsubscribe_run_events,
-            get_account_switcher_status,
-            run_account_switcher_preflight,
-            start_account_switch,
             get_deploy_status,
             reload_or_restart_app,
             restart_local_gateway,
@@ -1596,10 +1555,6 @@ pub fn run() {
             agent_models::get_session_model_events,
             session_titles::get_title_capabilities,
             session_titles::generate_session_title,
-            switcher_settings::get_account_switcher_config,
-            switcher_settings::validate_account_switcher_config,
-            switcher_settings::save_account_switcher_config,
-            switcher_settings::remove_account_switcher_config,
             workspace_settings::settings_get_workspace,
             workspace_settings::settings_create_host,
             workspace_settings::settings_update_host,

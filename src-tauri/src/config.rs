@@ -576,16 +576,6 @@ impl Default for UiPreferences {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountSwitcherConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    pub python_path: String,
-    pub dashboard_dir: String,
-    pub host_id: Option<String>,
-}
-
 fn default_true() -> bool {
     true
 }
@@ -602,8 +592,6 @@ pub struct IrisConfig {
     pub sandboxes: Vec<SandboxConfig>,
     #[serde(default)]
     pub ui: UiPreferences,
-    #[serde(default)]
-    pub account_switcher: Option<AccountSwitcherConfig>,
     #[serde(default)]
     pub agent_settings: AgentSettings,
 }
@@ -633,7 +621,6 @@ impl Default for IrisConfig {
             projects: Vec::new(),
             sandboxes: Vec::new(),
             ui: UiPreferences::default(),
-            account_switcher: None,
             agent_settings: AgentSettings::default(),
         }
     }
@@ -705,7 +692,7 @@ impl IrisConfig {
 /// into the value about to be written, so saving never drops them (for example settings written
 /// by a newer version).
 ///
-/// Only the fixed-shape parts of the file are merged: the top level, `ui`, `accountSwitcher`,
+/// Only the fixed-shape parts of the file are merged: the top level, `ui`,
 /// and the entries of `hosts`, `agents`, `projects` and `sandboxes` (matched by `id`). Values inside those are
 /// never merged, so a field that holds a free-form map can still have keys removed. Every field
 /// Iris knows is always serialized, so a key missing from `next` is an unknown one.
@@ -721,10 +708,8 @@ fn keep_unknown_fields(next: &mut Value, existing: &Value) {
     }
 
     copy_missing_keys(next, existing);
-    for section in ["ui", "accountSwitcher"] {
-        if let (Some(new), Some(old)) = (next.get_mut(section), existing.get(section)) {
-            copy_missing_keys(new, old);
-        }
+    if let (Some(new), Some(old)) = (next.get_mut("ui"), existing.get("ui")) {
+        copy_missing_keys(new, old);
     }
     for list in ["hosts", "agents", "projects", "sandboxes"] {
         let (Some(Value::Array(items)), Some(Value::Array(old_items))) =
@@ -1867,5 +1852,29 @@ mod tests {
         assert!(cfg.agent_uses_legacy_http_api("remote-agent"));
 
         assert!(cfg.agent_uses_legacy_http_api("missing-agent"));
+    }
+
+    #[test]
+    fn legacy_account_switcher_field_is_ignored_on_load_and_preserved_on_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let raw = serde_json::json!({
+            "version": 1,
+            "hosts": [],
+            "agents": [],
+            "projects": [],
+            "accountSwitcher": {
+                "enabled": true,
+                "pythonPath": "python",
+                "dashboardDir": "/opt/switcher"
+            }
+        });
+        fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+        let cfg = load_or_init_config(&path).expect("load config with legacy field");
+        save_config(&path, &cfg).expect("save config");
+
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["accountSwitcher"]["dashboardDir"], "/opt/switcher");
     }
 }
