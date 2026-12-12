@@ -823,6 +823,19 @@ select optgroup {
   top: var(--iris-overflow-bar);
 }
 
+/* Keep the scrollbar clear of the agent pills and the arrows centred on them. */
+.iris-agent-filters {
+  --iris-agent-scroll-gap: 4px;
+}
+
+.iris-agent-filters > .iris-overflow-scroller {
+  padding-bottom: var(--iris-agent-scroll-gap);
+}
+
+.iris-agent-filters > .iris-overflow-arrow {
+  bottom: calc(var(--iris-overflow-bar) + var(--iris-agent-scroll-gap));
+}
+
 .iris-overflow-arrow[data-side='left'] {
   left: 0;
 }
