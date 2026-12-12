@@ -56,6 +56,8 @@ export interface RightRailContext {
   onSelectSubagent?: (subagentId: string | null) => void;
   /** Trigger a fresh roster reconciliation for the active session. */
   onRefreshSubagents?: () => void;
+  /** Open the 2-up compare view for two sub-agents in the active session. */
+  onCompareSubagents?: (leftId?: string, rightId?: string) => void;
 }
 
 /** A file or folder on the session's host that a rail tab attaches to the chat. */
