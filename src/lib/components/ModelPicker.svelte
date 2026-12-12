@@ -51,7 +51,7 @@
     /** Side of the trigger to open on when both sides have room. */
     prefer?: PopoverSide;
     triggerId?: string;
-    /** Trigger text while no model is chosen and there is no no-selection row. */
+    /** Trigger text when neither a model nor a default label is displayed. */
     placeholder?: string;
     /** Spacing of the model label in the trigger: `dense` for a compact bar. */
     triggerSize?: 'dense' | 'normal';
@@ -155,6 +155,12 @@
       size={triggerSize}
       tag={providerTag}
     />
+  {:else if defaultOption?.triggerOrder === 'model-only'}
+    {#if defaultOption.model}
+      <ModelLabel model={defaultOption.model} provider={defaultOption.provider} size={triggerSize} />
+    {:else}
+      <span class="min-w-0 truncate">{placeholder}</span>
+    {/if}
   {:else}
     {#if defaultOption?.model && defaultOption.triggerOrder === 'model-first'}
       <!-- An inherited value: the model it resolves to, muted, then the word saying so. -->
