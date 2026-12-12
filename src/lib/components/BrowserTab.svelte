@@ -93,11 +93,15 @@
       actionError = result.message;
       return;
     }
+    navigate(result.url);
+  }
+
+  function navigate(url: string) {
     notice = null;
     editingAddress = false;
-    addressText = result.url;
+    addressText = url;
     addressInput?.blur();
-    void run(() => browserNavigate(result.url), 'The page could not be opened.');
+    void run(() => browserNavigate(url), 'The page could not be opened.');
   }
 
   function handleAddressKeydown(e: KeyboardEvent) {
@@ -234,6 +238,15 @@
   // --- Lifecycle of the page ----------------------------------------------------------------
   let destroyed = false;
   let unlisten: Array<() => void> = [];
+
+  $effect(() => {
+    const url = context.pendingBrowserUrl;
+    if (!active || !opened || !url) return;
+    untrack(() => {
+      context.onBrowserUrlTaken?.();
+      navigate(url);
+    });
+  });
 
   async function openPane() {
     if (opening || opened || destroyed || !rect) return;

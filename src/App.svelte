@@ -11,6 +11,7 @@
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
+  import ChatLinks from './lib/components/ChatLinks.svelte';
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
   import SubagentCompareModal from './lib/components/SubagentCompareModal.svelte';
   import type { RailAttachment } from './lib/rightRailTabs';
@@ -325,6 +326,7 @@
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
   // The right rail beside the chat. While it is closed nothing of it is mounted.
+  let pendingBrowserUrl = $state<string | null>(null);
   let rightRailOpen = $state(false);
   let rightRailWidth = $state(RIGHT_RAIL_DEFAULT_WIDTH);
   let rightRailTab = $state<RightRailTabId>(RIGHT_RAIL_DEFAULT_TAB);
@@ -2430,6 +2432,7 @@
     if (open && !bootstrap) return;
     const nextTab = tab ?? rightRailTab;
     if (open === rightRailOpen && nextTab === rightRailTab) return;
+    if (!open || nextTab !== 'web') pendingBrowserUrl = null;
     rightRailOpen = open;
     rightRailTab = nextTab;
     void persistUiQuietly();
@@ -3653,6 +3656,13 @@
 
     <!-- Right rail: a sibling of the main pane, so the chat area re-measures itself when the
          rail opens, resizes or closes. Closed, it renders nothing. -->
+    <ChatLinks
+      onPane={(url) => {
+        pendingBrowserUrl = url;
+        setRightRailOpen(true, 'web');
+      }}
+      onError={(message) => (actionError = message)}
+    />
     <RightRailFrame
       open={rightRailOpen}
       width={rightRailWidth}
@@ -3666,6 +3676,8 @@
         projectRoot: railProjectRoot,
         attachToChat: railSession ? attachFromRail : undefined,
         openSettings: openSettingsSection,
+        pendingBrowserUrl,
+        onBrowserUrlTaken: () => (pendingBrowserUrl = null),
         subagents: railSubagentRoster,
         selectedSubagentId,
         onSelectSubagent: (id) => (selectedSubagentId = id),
