@@ -73,6 +73,16 @@ export interface ExtensionMenuEntry {
   loaded: boolean;
 }
 
+/** The pane's extensions menu; mirrors `ExtensionMenu`. */
+export interface ExtensionMenu {
+  entries: ExtensionMenuEntry[];
+  /**
+   * The engine has not answered for every extension yet: an entry that is not loaded is
+   * still loading, not refused.
+   */
+  loadPending: boolean;
+}
+
 /** Where an extension is added from. */
 export type ExtensionSource = 'folder' | 'zip';
 
@@ -83,7 +93,16 @@ export type ExtensionAction = 'added' | 'removed' | 'enabled' | 'disabled';
 
 /** Said beside the controls, before anything is changed. */
 export const EXTENSIONS_RELOAD_NOTE =
-  'Adding, removing or switching an extension reloads the page that is open in the Browser tab.';
+  'Adding, removing or switching an extension restarts the page that is open in the Browser tab. ' +
+  'Sign-ins that only last until the browser closes end with it, among them imported ones of that kind.';
+
+/**
+ * Whether an address is a page of an extension. Such a page exists only inside the engine
+ * that loaded the extension, so no other browser can open it.
+ */
+export function isExtensionPageUrl(url: string): boolean {
+  return /^(chrome-)?extension:\/\//i.test(url.trim());
+}
 
 /** Shown for as long as the engine's answer about the extensions is out. */
 export const EXTENSIONS_LOADING_NOTE =
@@ -170,7 +189,9 @@ export function extensionStatus(extension: BrowserExtension): string {
 }
 
 /** Why a menu entry cannot open a page, or null when it can. */
-export function menuEntryNote(entry: ExtensionMenuEntry): string | null {
+export function menuEntryNote(entry: ExtensionMenuEntry, loadPending = false): string | null {
+  // Not loaded while the engine is still answering is not a refusal.
+  if (!entry.loaded && loadPending) return 'The browser engine is still loading this extension.';
   if (!entry.loaded) return 'The browser engine did not load this extension.';
   if (!entry.hasPopup && !entry.hasOptions) return 'This extension has no page to open.';
   return null;

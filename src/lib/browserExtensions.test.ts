@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   EXTENSIONS_RELOAD_NOTE,
+  isExtensionPageUrl,
   describeExtensionChange,
   extensionStatus,
   menuEntryNote,
@@ -74,6 +75,21 @@ describe('what Settings says after a change of the extensions', () => {
     expect(left.text).not.toContain('deleted its folder');
   });
 
+  it('tells a page of an extension from a web page', () => {
+    expect(isExtensionPageUrl('chrome-extension://abcdefghijklmnop/popup.html')).toBe(true);
+    expect(isExtensionPageUrl('extension://abcdefghijklmnop/options.html')).toBe(true);
+    expect(isExtensionPageUrl('https://example.com/chrome-extension://x')).toBe(false);
+    expect(isExtensionPageUrl('about:blank')).toBe(false);
+    expect(isExtensionPageUrl('')).toBe(false);
+  });
+
+  it('tells an extension that is still loading from one the engine refused', () => {
+    const entry = { id: 'aaaaaaaaaaaaaaaa', name: 'Demo Notes', hasPopup: true, hasOptions: false, loaded: false };
+    expect(menuEntryNote(entry, true)).toBe('The browser engine is still loading this extension.');
+    expect(menuEntryNote(entry, false)).toBe('The browser engine did not load this extension.');
+    expect(menuEntryNote({ ...entry, loaded: true }, true)).toBeNull();
+  });
+
   it('says when the engine has not answered for the extensions yet', () => {
     const waiting = describeExtensionChange('enabled', change({ loadUnconfirmed: true }));
     expect(waiting.tone).toBe('warn');
@@ -106,7 +122,10 @@ describe('what Settings says after a change of the extensions', () => {
   });
 
   it('tells in advance that the page reloads', () => {
-    expect(EXTENSIONS_RELOAD_NOTE).toContain('reloads the page');
+    expect(EXTENSIONS_RELOAD_NOTE).toContain('restarts the page');
+    // The restart closes the browser engine, which ends session sign-ins, imported ones too.
+    expect(EXTENSIONS_RELOAD_NOTE).toContain('Sign-ins that only last until the browser closes end with it');
+    expect(EXTENSIONS_RELOAD_NOTE).toContain('imported');
   });
 });
 

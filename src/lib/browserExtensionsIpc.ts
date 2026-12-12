@@ -10,7 +10,7 @@ import type {
   BrowserExtension,
   BrowserExtensionList,
   BrowserExtensionChange,
-  ExtensionMenuEntry,
+  ExtensionMenu,
   ExtensionPage,
   ExtensionSource,
 } from './browserExtensions';
@@ -41,8 +41,8 @@ export function removeBrowserExtension(id: string): Promise<BrowserExtensionChan
 }
 
 /** The entries of the pane's extensions menu: every extension that is switched on. */
-export function browserExtensionsMenu(): Promise<ExtensionMenuEntry[]> {
-  return invoke<ExtensionMenuEntry[]>('browser_extensions_menu');
+export function browserExtensionsMenu(): Promise<ExtensionMenu> {
+  return invoke<ExtensionMenu>('browser_extensions_menu');
 }
 
 /** Open an extension's pop-up or options page in the pane, as a page. */

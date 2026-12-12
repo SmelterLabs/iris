@@ -175,7 +175,7 @@ describe('Settings → Browser → Extensions', () => {
       'No extensions added.',
     );
     expect(document.querySelector('[data-browser-extensions-reload-note]')?.textContent).toContain(
-      'reloads the page that is open in the Browser tab',
+      'restarts the page that is open in the Browser tab',
     );
     expect(document.body.textContent).toContain('Iris never downloads one');
     expect(addButton('folder').disabled).toBe(false);
@@ -271,7 +271,7 @@ describe('Settings → Browser → Extensions', () => {
     // What the extension saved in the pane's profile is not promised to be gone.
     expect(backend.asked[0].detail).toContain('may stay there');
     expect(backend.asked[0].detail).not.toContain('anything the extension stored');
-    expect(backend.asked[0].detail).toContain('reloads');
+    expect(backend.asked[0].detail).toContain('restarts, which ends sign-ins that only last until the browser closes');
     expect(backend.removes).toEqual([]);
     expect(rows().length).toBe(1);
   });
@@ -283,7 +283,7 @@ describe('Settings → Browser → Extensions', () => {
     removeOf(NOTES.id).click();
     await settle();
     expect(backend.asked[0].detail).toContain('copy of it in the Iris data directory is deleted');
-    expect(backend.asked[0].detail).not.toContain('reloads');
+    expect(backend.asked[0].detail).not.toContain('restarts, which ends sign-ins that only last until the browser closes');
   });
 
   it('removes an extension and says its folder was deleted', async () => {

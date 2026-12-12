@@ -492,18 +492,43 @@ struct IndexEntry {
     id: String,
     #[serde(default = "enabled_by_default")]
     enabled: bool,
+    /// The id the engine gave it the last time it loaded it. Kept so that the engine can be
+    /// held to not running it once it is switched off.
+    #[serde(default, rename = "engineId", skip_serializing_if = "Option::is_none")]
+    engine_id: Option<String>,
 }
 
 fn enabled_by_default() -> bool {
     true
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct IndexFile {
-    #[serde(default)]
     version: u32,
-    #[serde(default)]
     extensions: Vec<IndexEntry>,
+    /// Engine ids of extensions that were removed: they must not run any more.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    retired: Vec<String>,
+}
+
+/// The index as it is found on disk. Both fields must be there: a file without its list is
+/// not an empty list, it is a file that lost something.
+#[derive(Debug, Deserialize)]
+struct StoredIndex {
+    version: Option<u32>,
+    extensions: Option<Vec<IndexEntry>>,
+    #[serde(default)]
+    retired: Vec<String>,
+}
+
+/// What the store's index says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IndexState {
+    /// A complete index of a version this build understands: the entries, and the engine ids
+    /// of extensions that were removed.
+    Listed(Vec<IndexEntry>, Vec<String>),
+    /// There is no index file: a new store, or one whose index was lost.
+    Missing,
 }
 
 /// One added extension, as Settings lists it.
@@ -572,26 +597,121 @@ impl ExtensionStore {
         self.dir.join(INDEX_FILE)
     }
 
-    fn load_index(&self) -> Result<Vec<IndexEntry>, String> {
+    /// Read the index. An index that is incomplete or of another version is an error, never
+    /// an empty list: everything that deletes folders relies on that.
+    fn read_index(&self) -> Result<IndexState, String> {
         let text = match fs::read_to_string(self.index_path()) {
             Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(IndexState::Missing),
             Err(err) => return Err(format!("The list of extensions could not be read: {err}")),
         };
-        let file: IndexFile = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-            .map_err(|_| "The list of extensions is damaged and could not be read.".to_string())?;
+        let damaged = || "The list of extensions is damaged and could not be read.".to_string();
+        let file: StoredIndex =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| damaged())?;
+        let (Some(version), Some(extensions)) = (file.version, file.extensions) else {
+            return Err(damaged());
+        };
+        if version != INDEX_VERSION {
+            return Err(format!(
+                "The list of extensions is in a format this version of Iris does not know \
+                 (format {version}). The extensions were left as they are."
+            ));
+        }
         let mut seen = HashSet::new();
-        Ok(file
-            .extensions
-            .into_iter()
-            .filter(|entry| is_extension_id(&entry.id) && seen.insert(entry.id.clone()))
-            .collect())
+        Ok(IndexState::Listed(
+            extensions
+                .into_iter()
+                .filter(|entry| is_extension_id(&entry.id) && seen.insert(entry.id.clone()))
+                .collect(),
+            file.retired,
+        ))
+    }
+
+    /// The extension folders found in the store, as entries that are switched off. Used when
+    /// there is no index: an index that was lost must not take the extensions with it, and
+    /// nothing found this way is loaded before the user switches it on.
+    fn found_folders(&self) -> Vec<IndexEntry> {
+        let Ok(found) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = found
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| is_extension_id(name) && self.folder(name).join(MANIFEST_FILE).is_file())
+            .collect();
+        ids.sort();
+        ids.into_iter().map(|id| IndexEntry { id, enabled: false, engine_id: None }).collect()
+    }
+
+    fn load_index(&self) -> Result<Vec<IndexEntry>, String> {
+        Ok(match self.read_index()? {
+            IndexState::Listed(entries, _) => entries,
+            IndexState::Missing => self.found_folders(),
+        })
+    }
+
+    fn retired(&self) -> Vec<String> {
+        match self.read_index() {
+            Ok(IndexState::Listed(_, retired)) => retired,
+            _ => Vec::new(),
+        }
     }
 
     fn save_index(&self, entries: &[IndexEntry]) -> Result<(), String> {
+        self.save_index_with(entries, self.retired())
+    }
+
+    /// Remember the ids the engine gave the extensions it loaded. Nothing is written when
+    /// nothing changed, and a list that cannot be read is left alone.
+    pub fn record_engine_ids(&self, loaded: &[browser::LoadedExtension]) {
+        let Ok(IndexState::Listed(mut entries, retired)) = self.read_index() else {
+            return;
+        };
+        let mut changed = false;
+        for entry in &mut entries {
+            let folder = self.folder(&entry.id);
+            let Some(found) = loaded.iter().find(|extension| extension.dir == folder) else {
+                continue;
+            };
+            if entry.engine_id.as_deref() != Some(found.id.as_str()) {
+                entry.engine_id = Some(found.id.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.save_index_with(&entries, retired);
+        }
+    }
+
+    /// Engine ids that must not run: of extensions that are switched off, and of ones that
+    /// were removed. An id that an extension which is switched on also has is not among
+    /// them (a copy with the same manifest key that was added after the other was removed).
+    pub fn forbidden_engine_ids(&self) -> Vec<String> {
+        let Ok(IndexState::Listed(entries, retired)) = self.read_index() else {
+            return Vec::new();
+        };
+        let wanted: HashSet<&str> = entries
+            .iter()
+            .filter(|entry| entry.enabled)
+            .filter_map(|entry| entry.engine_id.as_deref())
+            .collect();
+        let mut ids: Vec<String> = entries
+            .iter()
+            .filter(|entry| !entry.enabled)
+            .filter_map(|entry| entry.engine_id.clone())
+            .chain(retired)
+            .filter(|id| !wanted.contains(id.as_str()))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    fn save_index_with(&self, entries: &[IndexEntry], retired: Vec<String>) -> Result<(), String> {
         let failed = |err: io::Error| format!("The list of extensions could not be saved: {err}");
         fs::create_dir_all(&self.dir).map_err(failed)?;
-        let file = IndexFile { version: INDEX_VERSION, extensions: entries.to_vec() };
+        let file = IndexFile { version: INDEX_VERSION, extensions: entries.to_vec(), retired };
         let text = serde_json::to_string_pretty(&file).map_err(|err| failed(err.into()))?;
         let scratch = self.dir.join(format!("{INDEX_FILE}.tmp"));
         fs::write(&scratch, text).map_err(failed)?;
@@ -680,7 +800,7 @@ impl ExtensionStore {
         }
         let folder = self.folder(id);
         fs::rename(root, &folder).map_err(|err| copy_error(&err))?;
-        let entry = IndexEntry { id: id.to_string(), enabled: true };
+        let entry = IndexEntry { id: id.to_string(), enabled: true, engine_id: None };
         entries.push(entry.clone());
         if let Err(err) = self.save_index(&entries) {
             let _ = fs::remove_dir_all(&folder);
@@ -761,8 +881,16 @@ impl ExtensionStore {
             .position(|entry| entry.id == id)
             .ok_or_else(|| "That extension is not added any more.".to_string())?;
         let info = self.describe(&entries[position]);
-        entries.remove(position);
-        self.save_index(&entries)?;
+        let removed = entries.remove(position);
+        // The engine may still have it in its profile: its id stays known as one that must
+        // not run.
+        let mut retired = self.retired();
+        if let Some(engine_id) = removed.engine_id {
+            if !retired.contains(&engine_id) {
+                retired.push(engine_id);
+            }
+        }
+        self.save_index_with(&entries, retired)?;
         Ok(info)
     }
 
@@ -781,19 +909,28 @@ impl ExtensionStore {
     /// Delete what an interrupted add or a removal that could not finish left behind: staging
     /// folders, and extension folders that are not on the list. Only run while no engine is
     /// running, and never when the list itself cannot be read.
+    ///
+    /// An extension folder is deleted only against a complete index of a known version that
+    /// does not name it. Without an index file nothing says which folders are wanted, so
+    /// they all stay (and are listed, switched off): the copy here may be the only one.
     pub fn sweep(&self) {
-        let Ok(entries) = self.load_index() else {
+        let Ok(state) = self.read_index() else {
             return;
         };
         let Ok(found) = fs::read_dir(&self.dir) else {
             return;
         };
-        let known: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        let known: Option<HashSet<String>> = match state {
+            IndexState::Listed(entries, _) => Some(entries.into_iter().map(|entry| entry.id).collect()),
+            IndexState::Missing => None,
+        };
         for entry in found.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            let leftover = name.starts_with(STAGING_PREFIX)
-                || (is_extension_id(&name) && !known.contains(name.as_str()));
+            let unlisted = known
+                .as_ref()
+                .is_some_and(|known| is_extension_id(&name) && !known.contains(&name));
+            let leftover = name.starts_with(STAGING_PREFIX) || unlisted;
             if is_dir && leftover {
                 let _ = fs::remove_dir_all(entry.path());
             }
@@ -872,6 +1009,7 @@ pub fn init(app: &AppHandle) {
     };
     let store = ExtensionStore::new(&root);
     store.sweep();
+    let _ = browser::set_forbidden_extension_ids(app, store.forbidden_engine_ids());
     let _ = browser::set_engine_options(app, engine_options_for(store.enabled_dirs()));
     app.manage(BrowserExtensions {
         store,
@@ -1019,8 +1157,15 @@ fn view_now(
 ) -> Result<EngineView, String> {
     let engine_running = app.get_webview(browser::PANE_LABEL).is_some();
     let now = browser::extension_load(app).ok().flatten();
+    if let Some(load) = &now {
+        state.store.record_engine_ids(&load.loaded);
+    }
+    // With no engine running, what the last one that answered made of the extensions still
+    // holds, also when nothing read it before that engine was closed.
+    let earlier =
+        seen_after_restart.or_else(|| browser::last_extension_load(app).ok().flatten());
     let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    engine_view(&state.store, &mut refused, engine_running, now, seen_after_restart)
+    engine_view(&state.store, &mut refused, engine_running, now, earlier)
 }
 
 /// The refusals a change names in its message: those of the engine it started. A change
@@ -1071,6 +1216,8 @@ async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
         return Applied::quiet(PaneOutcome::Unchanged);
     }
     leave_page_of_unloaded_extension(app, &after).await;
+    // The engine about to start must not run what was just switched off or removed.
+    let _ = browser::set_forbidden_extension_ids(app, state.store.forbidden_engine_ids());
     let restarted = browser::restart(app, after.clone()).await;
     // Whatever the pane was doing (open, closed, or briefly running hidden for another task
     // that has ended by now), it must not remember a page of an extension that is gone.
@@ -1080,6 +1227,9 @@ async fn apply(app: &AppHandle, state: &BrowserExtensions) -> Applied {
     // What this engine refused is remembered at once, and its result is carried along: the
     // engine may be closed before the change answers.
     let seen = browser::extension_load(app).ok().flatten();
+    if let Some(load) = &seen {
+        state.store.record_engine_ids(&load.loaded);
+    }
     {
         let mut refused = state.refused.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         record_load(&mut refused, seen.clone());
@@ -1340,6 +1490,16 @@ pub async fn browser_extensions_remove(app: AppHandle, id: String) -> Result<Ext
     })
 }
 
+/// The pane's extensions menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionMenu {
+    pub entries: Vec<ExtensionMenuEntry>,
+    /// The engine has not answered for every extension yet: an entry that is not loaded is
+    /// still loading, not refused.
+    pub load_pending: bool,
+}
+
 /// One entry of the pane's extensions menu.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1373,14 +1533,21 @@ pub fn menu_entries(
 }
 
 #[tauri::command]
-pub async fn browser_extensions_menu(app: AppHandle) -> Result<Vec<ExtensionMenuEntry>, String> {
+pub async fn browser_extensions_menu(app: AppHandle) -> Result<ExtensionMenu, String> {
     let state = extensions(&app)?;
     let _guard = state.changes.lock().await;
     observe_engine(&app, &state);
+    let load_pending = load_is_pending(
+        app.get_webview(browser::PANE_LABEL).is_some(),
+        browser::extension_load(&app)?.is_some(),
+    );
     let loaded: HashSet<PathBuf> = usable_engine_ids(browser::loaded_extensions(&app)?)
         .into_keys()
         .collect();
-    Ok(menu_entries(&state.store, &state.store.list()?, &loaded))
+    Ok(ExtensionMenu {
+        entries: menu_entries(&state.store, &state.store.list()?, &loaded),
+        load_pending,
+    })
 }
 
 /// A page of an extension the toolbar it does not have would open.
@@ -2369,6 +2536,181 @@ mod tests {
         assert!(!orphan.exists() && !staging.exists());
         assert!(unrelated.exists());
         assert!(store.folder(&kept.id).join(MANIFEST_FILE).is_file());
+    }
+
+    #[test]
+    fn an_incomplete_or_unknown_index_deletes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let first = store.add_folder(source.path()).unwrap();
+        let second = store.add_folder(source.path()).unwrap();
+        let good = fs::read_to_string(store.index_path()).unwrap();
+        let both_there = || store.folder(&first.id).join(MANIFEST_FILE).is_file()
+            && store.folder(&second.id).join(MANIFEST_FILE).is_file();
+
+        for (index, reason) in [
+            // Valid JSON that lost its list, as after a damaged restore.
+            (r#"{"version":1}"#, "damaged"),
+            (r#"{}"#, "damaged"),
+            (r#"{"extensions":[]}"#, "damaged"),
+            (r#"{"version":1,"extensions":null}"#, "damaged"),
+            (r#"{"version":1,"extensions":"none"}"#, "damaged"),
+            // Written by a build with another format.
+            (r#"{"version":2,"extensions":[]}"#, "format 2"),
+            (r#"{"version":0,"extensions":[]}"#, "format 0"),
+        ] {
+            fs::write(store.index_path(), index).unwrap();
+            store.sweep();
+            assert!(both_there(), "{index} deleted a folder");
+            assert!(store.list().unwrap_err().contains(reason), "{index}");
+            // Nothing is loaded, added or removed on the strength of such an index.
+            assert!(store.enabled_dirs().is_empty());
+            assert!(store.add_folder(source.path()).is_err());
+            assert!(store.forget(&first.id).is_err());
+            assert!(both_there());
+        }
+
+        // The index back as it was: everything is as before.
+        fs::write(store.index_path(), good).unwrap();
+        store.sweep();
+        assert_eq!(store.list().unwrap(), vec![first, second]);
+    }
+
+    #[test]
+    fn a_store_that_lost_its_index_keeps_its_extensions_switched_off() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+
+        // A new store has no index and nothing in it: an empty list, and nothing to keep.
+        assert_eq!(store.list().unwrap(), Vec::new());
+        store.sweep();
+
+        let first = store.add_folder(source.path()).unwrap();
+        let second = store.add_folder(source.path()).unwrap();
+        fs::remove_file(store.index_path()).unwrap();
+        let staging = store.dir().join(".incoming-0011223344556677");
+        let unrelated = store.dir().join("notes");
+        let empty = store.dir().join("00112233445566ff");
+        for dir in [&staging, &unrelated, &empty] {
+            fs::create_dir_all(dir).unwrap();
+        }
+
+        // Startup: no extension folder is deleted. Only the staging folder, which is never
+        // an installed extension, goes.
+        store.sweep();
+        assert!(store.folder(&first.id).join(MANIFEST_FILE).is_file());
+        assert!(store.folder(&second.id).join(MANIFEST_FILE).is_file());
+        assert!(empty.exists() && unrelated.exists());
+        assert!(!staging.exists());
+
+        // The extensions are listed, switched off, so nothing is loaded unasked.
+        let mut ids = vec![first.id.clone(), second.id.clone()];
+        ids.sort();
+        let listed = store.list().unwrap();
+        assert_eq!(listed.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), ids);
+        assert!(listed.iter().all(|extension| !extension.enabled && extension.name == "Demo Notes"));
+        assert!(store.enabled_dirs().is_empty());
+
+        // Switching one on writes the index again, with both on it.
+        store.set_enabled(&first.id, true).unwrap();
+        assert_eq!(store.enabled_dirs(), vec![store.folder(&first.id)]);
+        assert_eq!(store.list().unwrap().len(), 2);
+        // From here the index is complete, and a folder it does not name is a leftover.
+        store.sweep();
+        assert!(!empty.exists());
+        assert!(store.folder(&second.id).exists());
+    }
+
+    #[test]
+    fn extensions_iris_loaded_and_that_are_off_or_removed_must_not_run() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let first = store.add_folder(source.path()).unwrap();
+        let second = store.add_folder(source.path()).unwrap();
+        let loaded = |info: &ExtensionInfo, id: &str| browser::LoadedExtension {
+            dir: store.folder(&info.id),
+            id: id.to_string(),
+        };
+
+        // Nothing was loaded yet, so nothing is known that could wrongly run.
+        assert!(store.forbidden_engine_ids().is_empty());
+        store.set_enabled(&first.id, false).unwrap();
+        assert!(store.forbidden_engine_ids().is_empty());
+        store.set_enabled(&first.id, true).unwrap();
+
+        // The engine loads both; the ids it gave them are remembered across a restart.
+        store.record_engine_ids(&[loaded(&first, "engine-first"), loaded(&second, "engine-second")]);
+        assert!(store.forbidden_engine_ids().is_empty());
+        let reopened = ExtensionStore::new(root.path());
+        assert_eq!(reopened.list().unwrap(), store.list().unwrap());
+
+        // Switched off: its engine id must not run. Switched on again: it may.
+        store.set_enabled(&first.id, false).unwrap();
+        assert_eq!(reopened.forbidden_engine_ids(), vec!["engine-first".to_string()]);
+        store.set_enabled(&first.id, true).unwrap();
+        assert!(store.forbidden_engine_ids().is_empty());
+
+        // Removed: the id stays known after the entry is gone, also when another is removed.
+        store.forget(&first.id).unwrap();
+        assert_eq!(store.forbidden_engine_ids(), vec!["engine-first".to_string()]);
+        store.set_enabled(&second.id, false).unwrap();
+        assert_eq!(
+            store.forbidden_engine_ids(),
+            vec!["engine-first".to_string(), "engine-second".to_string()]
+        );
+        store.forget(&second.id).unwrap();
+        assert_eq!(
+            ExtensionStore::new(root.path()).forbidden_engine_ids(),
+            vec!["engine-first".to_string(), "engine-second".to_string()]
+        );
+
+        // An extension that is switched on and has an id that was retired (the same manifest
+        // key, added again) may run.
+        let again = store.add_folder(source.path()).unwrap();
+        store.record_engine_ids(&[loaded(&again, "engine-first")]);
+        assert_eq!(store.forbidden_engine_ids(), vec!["engine-second".to_string()]);
+
+        // Recording the same ids again writes nothing new, and a list that cannot be read
+        // is left alone.
+        let before = fs::read_to_string(store.index_path()).unwrap();
+        store.record_engine_ids(&[loaded(&again, "engine-first")]);
+        assert_eq!(fs::read_to_string(store.index_path()).unwrap(), before);
+        fs::write(store.index_path(), "{ damaged").unwrap();
+        store.record_engine_ids(&[loaded(&again, "engine-other")]);
+        assert_eq!(fs::read_to_string(store.index_path()).unwrap(), "{ damaged");
+        assert!(store.forbidden_engine_ids().is_empty());
+    }
+
+    #[test]
+    fn a_refusal_nothing_read_before_the_tab_was_closed_is_on_the_next_list() {
+        // Added with the tab closed; the tab is opened, the engine refuses the extension,
+        // and the tab is closed again without Settings or the menu being opened. The pane
+        // module keeps that engine's finished result (`last_extension_load`).
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        demo_extension(source.path());
+        let store = ExtensionStore::new(root.path());
+        let added = store.add_folder(source.path()).unwrap();
+        let kept = browser::ExtensionLoad { asked: vec![store.folder(&added.id)], loaded: Vec::new() };
+
+        // Settings is opened afterwards: no engine runs, nothing was remembered so far.
+        let mut refused = HashSet::new();
+        let view = engine_view(&store, &mut refused, false, None, Some(kept)).unwrap();
+        assert!(!view.load_pending);
+        assert!(view.extensions[0].problem.as_deref().unwrap().contains("did not load this extension"));
+    }
+
+    #[test]
+    fn the_menu_says_whether_the_engine_has_answered() {
+        let menu = serde_json::to_value(ExtensionMenu { entries: Vec::new(), load_pending: true }).unwrap();
+        assert_eq!(menu["loadPending"], true);
+        assert!(menu["entries"].as_array().unwrap().is_empty());
     }
 
     #[test]

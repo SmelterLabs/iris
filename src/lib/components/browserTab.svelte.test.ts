@@ -291,6 +291,23 @@ describe('the page', () => {
     expect(action('external')?.disabled).toBe(false);
   });
 
+  it('does not offer the system browser for a page of an extension, which only this engine can open', async () => {
+    await renderWithPage();
+    for (const url of [
+      'chrome-extension://abcdefghijklmnop/popup.html',
+      'chrome-extension://abcdefghijklmnop/options.html',
+    ]) {
+      await report({ url });
+      expect(view()).toBe('page');
+      expect(action('external')?.disabled).toBe(true);
+      // The page itself can still be reloaded.
+      expect(action('reload')?.disabled).toBe(false);
+    }
+    // Back on a web page the control is there again.
+    await report({ url: PAGE });
+    expect(action('external')?.disabled).toBe(false);
+  });
+
   it('is destroyed, and its events dropped, when the rail closes', async () => {
     await renderWithPage();
     void unmount(mounted!);

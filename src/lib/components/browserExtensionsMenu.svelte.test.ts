@@ -14,14 +14,19 @@ const backend = vi.hoisted(() => ({
   menuFailure: null as string | null,
   openFailure: null as string | null,
   menuCalls: 0,
+  /** The engine has not answered for every extension yet. */
+  loadPending: false,
+  /** While set, reading the menu waits for it. */
+  hold: null as Promise<void> | null,
   opened: [] as Array<{ id: string; page: string }>,
 }));
 
 vi.mock('../browserExtensionsIpc', () => ({
   browserExtensionsMenu: async () => {
     backend.menuCalls += 1;
+    if (backend.hold) await backend.hold;
     if (backend.menuFailure) throw backend.menuFailure;
-    return backend.entries;
+    return { entries: backend.entries, loadPending: backend.loadPending };
   },
   openBrowserExtensionPage: async (id: string, page: string) => {
     if (backend.openFailure) throw backend.openFailure;
@@ -40,11 +45,21 @@ const NOTES: ExtensionMenuEntry = { id: 'aaaaaaaaaaaaaaaa', name: 'Demo Notes', 
 const VAULT: ExtensionMenuEntry = { id: 'bbbbbbbbbbbbbbbb', name: 'Demo Vault', hasPopup: true, hasOptions: false, loaded: true };
 
 let mounted: Record<string, unknown> | null = null;
+/** What the Browser tab tells the menu; a test changes it to show another rail tab. */
+let shown: { active: boolean; disabled: boolean } = { active: true, disabled: false };
 let errors: Array<string | null> = [];
 let managed = 0;
 
 beforeEach(() => {
-  Object.assign(backend, { entries: [], menuFailure: null, openFailure: null, menuCalls: 0, opened: [] });
+  Object.assign(backend, {
+    entries: [],
+    menuFailure: null,
+    openFailure: null,
+    menuCalls: 0,
+    loadPending: false,
+    hold: null,
+    opened: [],
+  });
   errors = [];
   managed = 0;
 });
@@ -62,11 +77,19 @@ async function settle() {
   }
 }
 
-async function render(props: { disabled?: boolean; manage?: boolean } = {}) {
+async function render(props: { disabled?: boolean; manage?: boolean; active?: boolean; pollMs?: number } = {}) {
+  const given = $state({ active: props.active ?? true, disabled: props.disabled ?? false });
+  shown = given;
   mounted = mount(BrowserExtensionsMenu, {
     target: document.body,
     props: {
-      disabled: props.disabled ?? false,
+      get disabled() {
+        return given.disabled;
+      },
+      get active() {
+        return given.active;
+      },
+      pollMs: props.pollMs ?? 2000,
       onManage: props.manage === false ? undefined : () => (managed += 1),
       onError: (message: string | null) => errors.push(message),
     },
@@ -241,6 +264,117 @@ describe('the extensions menu of the Browser tab', () => {
     await render();
     await openMenu();
     expect(menu()?.textContent).toContain('Extensions are not available in this build.');
+  });
+
+  it('says an extension is still loading while the engine has not answered, and catches up', async () => {
+    backend.entries = [{ ...NOTES, loaded: false }];
+    backend.loadPending = true;
+    await render({ pollMs: 20 });
+    await openMenu();
+    const note = () => group(NOTES.id).querySelector('[data-browser-extensions-menu-note]')?.textContent ?? '';
+    expect(note()).toContain('still loading this extension');
+    expect(note()).not.toContain('did not load');
+    expect(pageItem(NOTES.id, 'popup')).toBeNull();
+
+    // The engine answers while the menu is open: the entry becomes usable by itself.
+    backend.entries = [NOTES];
+    backend.loadPending = false;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await settle();
+    expect(menu()).not.toBeNull();
+    expect(pageItem(NOTES.id, 'popup')).not.toBeNull();
+    expect(group(NOTES.id).querySelector('[data-browser-extensions-menu-note]')).toBeNull();
+    // Nothing is read any more once the answer is in, nor after the menu is closed.
+    const reads = backend.menuCalls;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(backend.menuCalls).toBe(reads);
+  });
+
+  it('stops reading when a menu that waits for the engine is closed', async () => {
+    backend.entries = [{ ...NOTES, loaded: false }];
+    backend.loadPending = true;
+    await render({ pollMs: 20 });
+    await openMenu();
+    menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(menu()).toBeNull();
+    const reads = backend.menuCalls;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(backend.menuCalls).toBe(reads);
+  });
+
+  describe('when its list answers late', () => {
+    let release = () => {};
+    const delayed = async () => {
+      backend.entries = [NOTES];
+      backend.hold = new Promise<void>((resolve) => (release = resolve));
+      await render();
+      trigger().click();
+      await settle();
+      expect(backend.menuCalls).toBe(1);
+      expect(menu()).toBeNull();
+    };
+    const answer = async () => {
+      backend.hold = null;
+      release();
+      await settle();
+    };
+
+    it('opens when nothing happened in between', async () => {
+      await delayed();
+      await answer();
+      expect(menu()).not.toBeNull();
+    });
+
+    it('does not open over another rail tab that was shown meanwhile', async () => {
+      await delayed();
+      const before = document.activeElement;
+      shown.active = false;
+      await settle();
+      await answer();
+      expect(menu()).toBeNull();
+      expect(document.activeElement).toBe(before);
+      // Back on the Browser tab the button works as before.
+      shown.active = true;
+      await settle();
+      await openMenu();
+      expect(menu()).not.toBeNull();
+    });
+
+    it('does not open after a press elsewhere', async () => {
+      await delayed();
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      await settle();
+      await answer();
+      expect(menu()).toBeNull();
+      expect(trigger().disabled).toBe(false);
+    });
+
+    it('does not open after the window lost the focus', async () => {
+      await delayed();
+      window.dispatchEvent(new Event('blur'));
+      await settle();
+      await answer();
+      expect(menu()).toBeNull();
+    });
+
+    it('does not open when the page is gone by then', async () => {
+      await delayed();
+      shown.disabled = true;
+      await settle();
+      await answer();
+      expect(menu()).toBeNull();
+    });
+  });
+
+  it('closes when another rail tab is shown', async () => {
+    backend.entries = [NOTES];
+    await render();
+    await openMenu();
+    expect(menu()).not.toBeNull();
+    shown.active = false;
+    await settle();
+    expect(menu()).toBeNull();
   });
 
   it('cannot be opened before the page exists', async () => {

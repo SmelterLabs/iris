@@ -158,7 +158,9 @@
         'The copy of it in the Iris data directory is deleted. Anything it saved in the Browser tab’s ' +
         'own data, such as its settings or a sign-in, may stay there. ' +
         // Only an extension that is switched on is loaded, so only its removal reloads the page.
-        (extension.enabled ? 'The page that is open in the Browser tab reloads. ' : '') +
+        (extension.enabled
+          ? 'The page that is open in the Browser tab restarts, which ends sign-ins that only last until the browser closes. '
+          : '') +
         'The folder or archive you added it from is not touched.',
       confirmLabel: 'Remove',
       destructive: true,

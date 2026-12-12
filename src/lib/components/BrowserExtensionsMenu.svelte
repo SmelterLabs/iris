@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { menuEntryNote, type ExtensionMenuEntry, type ExtensionPage } from '../browserExtensions';
   import { browserExtensionsMenu, openBrowserExtensionPage } from '../browserExtensionsIpc';
   import { browserErrorText } from '../browserPaneIpc';
@@ -14,24 +14,38 @@
    * options page where it has one, in the pane as an ordinary page.
    *
    * The menu is a floating surface (`iris-float`), so the page steps aside while it is open.
-   * The list is asked for each time the menu opens; nothing runs while it is closed.
+   * The list is asked for each time the menu opens; nothing runs while it is closed. While
+   * it is open and the engine has not answered for every extension, the list is read again
+   * until it has.
+   *
+   * Asking takes a moment. An answer is only acted on when nothing happened in between that
+   * takes the menu away: another rail tab shown, a click elsewhere, the window losing focus.
    */
   interface Props {
     /** True until the page exists. */
     disabled?: boolean;
+    /** Whether the Browser tab is the one shown. The tab stays mounted while another is. */
+    active?: boolean;
+    /** How often an open menu reads the list again while the engine's answer is out. */
+    pollMs?: number;
     /** Opens Settings on the Browser section, where extensions are added. */
     onManage?: () => void;
     /** Told when a page could not be opened, and with `null` when one was. */
     onError?: (message: string | null) => void;
   }
 
-  let { disabled = false, onManage, onError }: Props = $props();
+  let { disabled = false, active = true, pollMs = 2000, onManage, onError }: Props = $props();
 
   const MENU_WIDTH = 264;
 
   let open = $state(false);
   let loading = $state(false);
   let entries = $state<ExtensionMenuEntry[]>([]);
+  /** The engine has not answered for every extension yet. */
+  let loadPending = $state(false);
+  /** Counts what takes the menu away; an answer to an earlier count is dropped. */
+  let request = 0;
+  let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let loadError = $state<string | null>(null);
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let menuEl = $state<HTMLDivElement | null>(null);
@@ -53,29 +67,78 @@
     maxHeight = Math.max(120, viewport.height - top - 12);
   }
 
+  /** Read the list. False when the menu was taken away while the answer was out. */
+  async function read(mine: number): Promise<boolean> {
+    try {
+      const menu = await browserExtensionsMenu();
+      if (mine !== request) return false;
+      entries = menu.entries;
+      loadPending = menu.loadPending;
+      loadError = null;
+    } catch (err) {
+      if (mine !== request) return false;
+      entries = [];
+      loadPending = false;
+      loadError = browserErrorText(err, 'The extensions could not be loaded.');
+    }
+    return true;
+  }
+
+  function stopRefresh() {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+
+  /** While the menu is open and the engine's answer is out, read the list again. */
+  function scheduleRefresh() {
+    stopRefresh();
+    if (open && loadPending) refreshTimer = setTimeout(() => void refresh(), pollMs);
+  }
+
+  async function refresh() {
+    refreshTimer = null;
+    if (!open) return;
+    const mine = request;
+    if ((await read(mine)) && open) scheduleRefresh();
+  }
+
   async function show() {
-    if (open || loading || disabled) return;
+    if (open || loading || disabled || !active) return;
+    const mine = ++request;
     loading = true;
     loadError = null;
-    try {
-      entries = await browserExtensionsMenu();
-    } catch (err) {
-      entries = [];
-      loadError = browserErrorText(err, 'The extensions could not be loaded.');
-    } finally {
-      loading = false;
-    }
+    // `dismiss` has already put `loading` back when the answer is not current any more.
+    if (!(await read(mine))) return;
+    loading = false;
+    if (disabled || !active) return;
     place();
     open = true;
+    scheduleRefresh();
     await tick();
+    if (mine !== request || !open) return;
     (menuEl?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])') ?? menuEl)?.focus();
   }
 
-  function close(returnFocus: boolean) {
+  /** Take the menu away: close it if it is open, and drop an answer that is still out. */
+  function dismiss(returnFocus: boolean) {
+    request += 1;
+    loading = false;
+    stopRefresh();
     if (!open) return;
     open = false;
     if (returnFocus) triggerEl?.focus();
   }
+
+  function close(returnFocus: boolean) {
+    dismiss(returnFocus);
+  }
+
+  // Another rail tab is shown, or the page is gone: the menu belongs to neither.
+  $effect(() => {
+    if (!active || disabled) untrack(() => dismiss(false));
+  });
+
+  onDestroy(() => dismiss(false));
 
   async function openPage(entry: ExtensionMenuEntry, page: ExtensionPage) {
     close(false);
@@ -106,7 +169,8 @@
   }
 
   function handleWindowPointerDown(e: PointerEvent) {
-    if (!open) return;
+    // A press elsewhere also withdraws a menu that was asked for and is not there yet.
+    if (!open && !loading) return;
     const target = e.target;
     if (target instanceof Node && (menuEl?.contains(target) || triggerEl?.contains(target))) return;
     close(false);
@@ -170,7 +234,7 @@
     {/if}
 
     {#each entries as entry, index (entry.id)}
-      {@const note = menuEntryNote(entry)}
+      {@const note = menuEntryNote(entry, loadPending)}
       {#if index > 0}
         <div class="iris-hairline-t my-1" role="separator"></div>
       {/if}

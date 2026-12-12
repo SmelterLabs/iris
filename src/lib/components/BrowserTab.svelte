@@ -34,6 +34,7 @@
   } from '../browserPaneIpc';
   import type { RightRailTabProps } from '../rightRailTabs';
   import BrowserExtensionsMenu from './BrowserExtensionsMenu.svelte';
+  import { isExtensionPageUrl } from '../browserExtensions';
 
   /**
    * The Browser tab of the right rail: a toolbar, and a web page below it.
@@ -403,11 +404,12 @@
       -->
       <BrowserExtensionsMenu
         disabled={!opened}
+        {active}
         onManage={context.openSettings ? () => context.openSettings?.('browser') : undefined}
         onError={(message) => (actionError = message)}
       />
 
-      {@render toolButton('external', 'Open in system browser', !opened || isStartPage(pane), () =>
+      {@render toolButton('external', 'Open in system browser', !opened || isStartPage(pane) || isExtensionPageUrl(pane.url), () =>
         void run(() => browserOpenExternal(), 'The page could not be opened in the system browser.'),
       )}
     </div>
