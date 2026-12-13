@@ -47,7 +47,8 @@ const HEALTH_PROBE_TIMEOUT_MS = 5_000;
  * API is mounted at this origin: a 404/405 that is not a JSON API error, or a page (a dev
  * server's or static host's `index.html` fallback) where JSON belongs. Anything else that is
  * not a healthy answer (a 5xx, a sign-in wall, a proxy with its target down) is `unknown`:
- * the page then keeps talking to the server and shows its real errors.
+ * the page then keeps talking to the server and shows its real errors. A redirect never
+ * gets here (see `probeBrowserBackend`).
  */
 export function classifyHealthProbe(status: number, body: string): BrowserBackend | 'unknown' {
   let json: unknown;
@@ -69,8 +70,12 @@ async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
     const resp = await fetch('/api/health', {
       headers: { Accept: 'application/json' },
       cache: 'no-store',
+      // A sign-in proxy in front of the server answers an expired session with a redirect to
+      // its login page. Followed, that page would read as "a page where JSON belongs".
+      redirect: 'manual',
       signal: controller?.signal,
     });
+    if (resp.type === 'opaqueredirect' || resp.redirected) return 'unknown';
     return classifyHealthProbe(resp.status, await resp.text());
   } catch {
     // No answer at all says nothing about what is mounted here.
@@ -81,18 +86,18 @@ async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
 }
 
 /**
- * Decide once per page load what answers commands. An inconclusive probe counts as `web` for
- * the caller but is not remembered, so the next call asks again; once a server has answered,
- * the page never switches to sample data.
+ * Decide once per page load what answers commands. An inconclusive probe is remembered as
+ * `web`: a dev server or static host without an API answers at once with a 404 or its page,
+ * so an error, a redirect or silence means something is there, and asking again before every
+ * startup listener would only add requests (or waits) in front of the first command. The
+ * page therefore never switches to sample data after its first decision.
  */
 function resolveBrowserBackend(): Promise<BrowserBackend> {
   if (browserBackend) return Promise.resolve(browserBackend);
   browserBackendProbe ??= probeBrowserBackend().then((outcome) => {
     browserBackendProbe = null;
-    if (browserBackend) return browserBackend;
-    if (outcome === 'unknown') return 'web';
-    browserBackend = outcome;
-    return outcome;
+    browserBackend ??= outcome === 'unknown' ? 'web' : outcome;
+    return browserBackend;
   });
   return browserBackendProbe;
 }

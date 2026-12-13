@@ -147,6 +147,31 @@ describe('the Preview mode backend', () => {
     });
   });
 
+  it.each([
+    ['agent', 'settings_remove_agent', { agentId: 'agent-gamma' }],
+    ['host', 'settings_remove_host', { hostId: 'host-studio', agents: 'remove', reassignTo: null }],
+  ])('keeps answering when the %s of a streaming reply is removed', async (_what, command, args) => {
+    const events: RunStreamPayload[] = [];
+    connectPreviewEvents((name, payload) => {
+      if (name === 'iris://run-event') events.push(payload as RunStreamPayload);
+    });
+    await call('send_turn', {
+      agentId: 'agent-gamma',
+      request: { body: { session_id: 'session-ingest-triage' }, text: 'Still there?' },
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    const count = events.length;
+
+    await call(command, args);
+    const health = await call<Array<{ activeRuns: number }>>('get_hosts_health');
+    expect(health.every((h) => h.activeRuns === 0)).toBe(true);
+    expect(await call<string[]>('list_running_sessions')).toEqual([]);
+    expect((await listSessions()).some((s) => s.agentId === 'agent-gamma')).toBe(false);
+
+    await vi.runAllTimersAsync();
+    expect(events).toHaveLength(count);
+  });
+
   it('lists sample jobs and applies job changes in memory', async () => {
     const { jobs } = await call<AllJobsResponse>('list_all_jobs');
     expect(jobs.length).toBeGreaterThanOrEqual(3);

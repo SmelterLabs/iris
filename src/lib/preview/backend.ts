@@ -581,6 +581,17 @@ function startReply(agentId: string, sessionId: string, prompt: string) {
   return run;
 }
 
+/** End the scripted replies of agents that were just removed; nobody is left to listen. */
+function dropRunsOfRemovedAgents(): void {
+  const agentIds = new Set(state.config.agents.map((a) => a.id));
+  for (const [runId, run] of state.runs) {
+    if (agentIds.has(run.agentId)) continue;
+    run.status = 'cancelled';
+    run.timers.forEach(clearTimeout);
+    state.runs.delete(runId);
+  }
+}
+
 function stopReply(runId: unknown): void {
   const run = state.runs.get(String(runId));
   if (!run || run.status !== 'running') return;
@@ -711,7 +722,9 @@ const handlers: Record<string, Handler> = {
       version: PREVIEW_VERSION,
       gatewayState: 'running',
       activeRuns: [...state.runs.values()].filter(
-        (run) => run.status === 'running' && agentOf(run.agentId).hostId === host.id,
+        (run) =>
+          run.status === 'running' &&
+          state.config.agents.find((a) => a.id === run.agentId)?.hostId === host.id,
       ).length,
       latencyMs: 9 + index * 23,
       hasSecret: !state.tokensCleared.has(host.id),
@@ -1088,6 +1101,10 @@ const handlers: Record<string, Handler> = {
       agents === 'reassign' && typeof reassignTo === 'string'
         ? state.config.agents.map((a) => (a.hostId === hostId ? { ...a, hostId: reassignTo } : a))
         : state.config.agents.filter((a) => a.hostId !== hostId);
+    const agentIds = new Set(state.config.agents.map((a) => a.id));
+    state.sessions = state.sessions.filter((s) => agentIds.has(s.agentId));
+    state.jobs = state.jobs.filter((j) => agentIds.has(j.agentId));
+    dropRunsOfRemovedAgents();
     return workspaceChanged();
   },
   settings_set_host_token: ({ hostId }) => {
@@ -1130,6 +1147,7 @@ const handlers: Record<string, Handler> = {
     state.config.agents = state.config.agents.filter((a) => a.id !== agentId);
     state.sessions = state.sessions.filter((s) => s.agentId !== agentId);
     state.jobs = state.jobs.filter((j) => j.agentId !== agentId);
+    dropRunsOfRemovedAgents();
     return workspaceChanged();
   },
   settings_create_project: ({ input }) => {

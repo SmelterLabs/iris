@@ -296,20 +296,50 @@ describe('transport in a browser served by iris-web: errors are never replaced b
     expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/api/health')).toHaveLength(1);
   });
 
-  it('asks again after an inconclusive health check, and stays on the server once a command worked', async () => {
-    let up = false;
+  it.each([
+    [
+      'followed to a sign-in page (200 HTML)',
+      () => Object.assign(new Response('<html>Sign in</html>', { status: 200 }), { redirected: true }),
+    ],
+    [
+      'left unfollowed (opaque redirect)',
+      () => ({ status: 0, type: 'opaqueredirect', redirected: false, text: async () => '' }) as unknown as Response,
+    ],
+  ])('reads a health check redirected by a sign-in proxy as a server, not as no backend: %s', async (_name, health) => {
+    const fetchMock = originWith(health, () => new Response('', { status: 401 }));
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    await expect(getAppBootstrap()).rejects.toBe('Request failed (401)');
+    expect(isPreviewRuntime()).toBe(false);
+    expect(isWebBackendRuntime()).toBe(true);
+    // The probe itself must not follow redirects.
+    const probe = fetchMock.mock.calls.find(([input]) => String(input) === '/api/health') as unknown[];
+    expect(probe[1]).toMatchObject({ redirect: 'manual' });
+  });
+
+  it('checks health once for the whole startup when the answer is inconclusive', async () => {
+    let failing = true;
     const fetchMock = originWith(
-      () => (up ? new Response('', { status: 404 }) : new Response('', { status: 503 })),
-      () => json({ ok: true }),
+      () => (failing ? new Response('', { status: 503 }) : new Response('', { status: 404 })),
+      () => (failing ? new Response('', { status: 503 }) : new Response('', { status: 404 })),
     );
     globalThis.fetch = fetchMock as typeof fetch;
 
-    // 503 on the health check says nothing; the command is sent and answered.
-    await expect(invokeCommand('dismiss_deploy_error')).resolves.toEqual({ ok: true });
-    up = true;
-    await expect(invokeCommand('dismiss_deploy_error')).resolves.toEqual({ ok: true });
+    // As at startup: several listeners one after another, then the first command.
+    const unlisten = [
+      await listenEvent('iris://run-event', () => {}),
+      await listenEvent('iris://session-turn', () => {}),
+      await listenEvent('iris://sessions-changed', () => {}),
+    ];
+    await expect(getAppBootstrap()).rejects.toBe('Request failed (503)');
+    expect(FakeEventSource.instances).toHaveLength(1);
+
+    // Whatever the origin answers later, the page stays on the server.
+    failing = false;
+    await expect(getAppBootstrap()).rejects.toBe('Request failed (404)');
     expect(isPreviewRuntime()).toBe(false);
     expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/api/health')).toHaveLength(1);
+    unlisten.forEach((stop) => stop());
   });
 
   it('opens the event stream', async () => {
