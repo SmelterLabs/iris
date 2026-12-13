@@ -112,6 +112,15 @@
   --subagent-row-wash-hover: rgb(255 255 255 / 0.06);
   --agent-pane-tick-bar: rgb(255 255 255 / 0.28);
   --agent-pane-glow: rgb(144 128 248 / 0.22);
+  /* The sub-agent stream pane: the task bubble, the translucent wells of its reasoning and
+     tool calls, the reply bubble, the footer's shade and the Stop button's hover. */
+  --subagent-stream-task: rgb(144 128 248 / 0.14);
+  --subagent-stream-task-edge: rgb(180 168 255 / 0.18);
+  --subagent-stream-well: rgb(16 14 28 / 0.36);
+  --subagent-stream-well-edge: rgb(255 255 255 / 0.06);
+  --subagent-stream-reply: rgb(236 232 255 / 0.055);
+  --subagent-stream-foot: rgb(17 15 28 / 0.42);
+  --subagent-stream-stop: rgb(242 115 140 / 0.24);
   /* The top highlight of a model mention pill in a sent message. */
   --model-mention-sheen: rgb(255 255 255 / 0.12);
 

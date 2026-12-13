@@ -58,10 +58,6 @@ export interface RightRailContext {
   sandboxSelection?: SandboxSelection;
   /** Live and historical delegated sub-agents for the active session. */
   subagents?: SessionSubagentRoster | null;
-  /** Currently focused sub-agent id inside the Agents tab, or null for the roster list. */
-  selectedSubagentId?: string | null;
-  /** Focus a specific sub-agent in the Agents tab (or pass null to return to the list). */
-  onSelectSubagent?: (subagentId: string | null) => void;
   /** Trigger a fresh roster reconciliation for the active session. */
   onRefreshSubagents?: () => void;
   /** Open the 2-up compare view for two sub-agents in the active session. */

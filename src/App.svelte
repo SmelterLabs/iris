@@ -2461,11 +2461,6 @@
     const nextTab = tab ?? shown.tab;
     if (open === shown.open && nextTab === shown.tab) return;
     if (!open || nextTab !== 'web') pendingBrowserUrl = null;
-    // A worker is inspected in the Agents tab: leaving that tab ends the inspection.
-    if (!open || nextTab !== 'agents') {
-      subagentInspection.clear();
-      railBeforeInspect = null;
-    }
     const before = railState;
     railState = setRail(before, railKey, open, nextTab);
     // Only the window-wide pair is saved; the Sandbox tab's sessions are not.
@@ -2504,33 +2499,6 @@
     return project?.path?.trim() || null;
   });
 
-  /**
-   * Where the rail was before a sub-agent pill opened a worker in it, so that ending the
-   * inspection from the pill puts the rail back. Dropped once the rail is used directly.
-   */
-  let railBeforeInspect: { open: boolean; tab: RightRailTabId } | null = null;
-
-  /**
-   * A sub-agent pill changed the inspected worker (`subagentInspection`). The worker is shown
-   * in the rail's Agents tab, which follows the same state; with no worker inspected the
-   * rail goes back to how the pill found it.
-   */
-  function showInspectedSubagent(subagentId: string | null) {
-    if (subagentId) {
-      const shown = shownRightRail;
-      if (!(shown.open && shown.tab === 'agents')) {
-        railBeforeInspect ??= { open: shown.open, tab: shown.tab };
-      }
-      setRightRailOpen(true, 'agents');
-      return;
-    }
-    const before = railBeforeInspect;
-    railBeforeInspect = null;
-    if (before && shownRightRail.open && shownRightRail.tab === 'agents') {
-      setRightRailOpen(before.open, before.tab);
-    }
-  }
-
   function openCompareSubagents(leftId?: string, rightId?: string) {
     compareSubagents = { leftId, rightId };
   }
@@ -2540,7 +2508,6 @@
     subagentInspection.bindSession(key);
     if (key !== lastSubagentSessionKey) {
       lastSubagentSessionKey = key;
-      railBeforeInspect = null;
       compareSubagents = null;
     }
   });
@@ -3719,7 +3686,8 @@
           subagentRoster={subagentsBySession[
             subagentSessionKey(selectedSession.agentId, selectedSession.id)
           ] ?? null}
-          onInspectSubagent={showInspectedSubagent}
+          onRefreshSubagents={() =>
+            void refreshSessionSubagents(selectedSession.agentId, selectedSession.id)}
           onCompareSubagents={openCompareSubagents}
         />
         </ChatArea>
@@ -3772,11 +3740,6 @@
           onSelect: (id) => (railState = selectSandbox(railState, railKey, id)),
         },
         subagents: railSubagentRoster,
-        selectedSubagentId: subagentInspection.inspectedId,
-        onSelectSubagent: (id) => {
-          railBeforeInspect = null;
-          subagentInspection.select(id);
-        },
         onRefreshSubagents: railSession
           ? () => void refreshSessionSubagents(railSession.agentId, railSession.id)
           : undefined,

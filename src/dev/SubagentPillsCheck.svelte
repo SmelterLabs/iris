@@ -1,8 +1,8 @@
 <script lang="ts">
-  import AgentWorkingPane from '../lib/components/AgentWorkingPane.svelte';
   import SubagentActivityGroup from '../lib/components/SubagentActivityGroup.svelte';
+  import SubagentStage from '../lib/components/SubagentStage.svelte';
   import { subagentInspection } from '../lib/subagentInspection.svelte';
-  import type { SubagentState } from '../lib/subagents';
+  import type { SubagentApi, SubagentState } from '../lib/subagents';
 
   type Mode = 'working' | 'mixed' | 'returned';
 
@@ -60,9 +60,76 @@
   let mode = $state<Mode>('working');
   let supported = $state(true);
   let narrow = $state(false);
-  let autoTuck = $state(false);
-  let reserve = $state(false);
+  let narrowStage = $state(false);
+  let failing = $state(false);
+  let stageWidth = $state(0);
   let lastEvent = $state('none yet');
+
+  /** A stand-in gateway: an invented transcript for each worker, and steer and stop that only report. */
+  const api: SubagentApi = {
+    getTranscript: async (_agentId, sessionId, subagentId) => {
+      if (failing) throw new Error('The gateway is not answering');
+      const source = WORKERS.find((w) => w.subagentId === subagentId);
+      const done = items.find((w) => w.subagentId === subagentId)?.status === 'completed';
+      return {
+        sessionId,
+        subagentId,
+        childSessionId: `child-${subagentId}`,
+        available: true,
+        running: !done,
+        nextCursor: null,
+        messages: [
+          { id: 1, role: 'user', content: source?.goal ?? '', timestamp: 100 },
+          {
+            id: 2,
+            role: 'assistant',
+            content: '',
+            reasoning: 'The first critique blurs two claims. Read it again, then check the pricing point against a second source.',
+            timestamp: 101,
+            tool_calls: [
+              { id: 'c1', function: { name: 'read_file', arguments: '{"path":"/workspace/demo-app/notes/round-1.md"}' } },
+            ],
+          },
+          { id: 3, role: 'tool', tool_call_id: 'c1', content: '{"output":"Loaded 214 words, 4 claims"}', timestamp: 101.2 },
+          {
+            id: 4,
+            role: 'assistant',
+            content: '',
+            timestamp: 102,
+            tool_calls: [
+              { id: 'c2', function: { name: 'web_search', arguments: '{"query":"agent pricing metered hours"}' } },
+            ],
+          },
+          ...(done
+            ? [
+                { id: 5, role: 'tool', tool_call_id: 'c2', content: '{"output":"5 results"}', timestamp: 103.4 },
+                {
+                  id: 6,
+                  role: 'assistant',
+                  content:
+                    '**Pushback:** tight, checkpointed loops stay the default.\n\n**Concessions:**\n\n- Metered pricing is likely.\n- Small models take the routine calls.\n\n`round-2.md` has the full text.',
+                  timestamp: 105,
+                },
+              ]
+            : []),
+        ],
+      };
+    },
+    getTail: async (_agentId, _sessionId, subagentId) => ({
+      subagentId,
+      available: true,
+      text: '$ searching: agent pricing metered hours\n  3 of 5 results read\n  drafting the second bullet…',
+      truncated: false,
+    }),
+    steer: async (_agentId, _sessionId, subagentId, text) => {
+      lastEvent = `steer ${subagentId}: ${text}`;
+      return { status: 'queued', subagentId, text };
+    },
+    stop: async (_agentId, _sessionId, subagentId) => {
+      lastEvent = `stop ${subagentId}`;
+      return { found: true, subagentId };
+    },
+  };
 
   function build(source: (typeof WORKERS)[number], index: number): SubagentState {
     const live = mode === 'working' || (mode === 'mixed' && index % 2 === 0);
@@ -70,7 +137,9 @@
     return {
       depth: 0,
       toolCount: 2,
-      recentTools: [],
+      recentTools: source.lastTool
+        ? [{ tool: source.lastTool, preview: source.lastToolPreview ?? '', at: started }]
+        : [],
       filesRead: [],
       filesWritten: [],
       delegationId: 'del-1',
@@ -88,12 +157,13 @@
   const items = $derived(WORKERS.slice(0, count).map(build));
 </script>
 
-<main class="mx-auto flex min-h-screen max-w-4xl flex-col gap-5 p-6 text-sm iris-text">
+<main class="mx-auto flex min-h-screen max-w-7xl flex-col gap-5 p-6 text-sm iris-text">
   <header class="space-y-1">
-    <h1 class="text-base font-semibold iris-ink">Sub-agent pills and the agent pane</h1>
+    <h1 class="text-base font-semibold iris-ink">Sub-agent pills, the agent pane and the stream pane</h1>
     <p class="iris-muted">
       The workers a turn delegated to, as they appear under it in the chat and in the pane
-      floating over it. Click a pill or a row to inspect it, again to stop, another to swap.
+      floating over it. Click a pill or a row to open that worker's stream on the right, again
+      to close it, another to swap.
     </p>
   </header>
 
@@ -126,18 +196,20 @@
       <input type="checkbox" bind:checked={narrow} /> Narrow column
     </label>
     <label class="flex items-center gap-1.5">
-      <input type="checkbox" bind:checked={autoTuck} /> Narrow stage (pane tucks itself)
+      <input type="checkbox" bind:checked={narrowStage} /> Narrow stage (agent pane tucks while a stream is open)
     </label>
     <label class="flex items-center gap-1.5">
-      <input type="checkbox" bind:checked={reserve} /> Reserve 382px right of the pane
+      <input type="checkbox" bind:checked={failing} /> Gateway not answering
     </label>
   </div>
 
   <!-- A stand-in for the chat stage: the pills in the transcript, the agent pane over its
-       top right. Set 0 workers, then some, to watch the pane slide out. -->
+       top right and the stream pane down its right edge. Set 0 workers, then some, to watch
+       the agent pane slide out. -->
   <div
     class="relative overflow-hidden rounded-2xl p-5"
-    style="min-height: 460px; box-shadow: inset 0 0 0 1px var(--glass-hairline)"
+    style="height: 620px; {narrowStage ? 'max-width: 760px;' : ''} box-shadow: inset 0 0 0 1px var(--glass-hairline)"
+    bind:clientWidth={stageWidth}
     data-stage
   >
   <section class="space-y-3" style={narrow ? 'max-width: 340px' : 'max-width: 460px'}>
@@ -152,15 +224,18 @@
     />
     <p class="leading-relaxed iris-muted">
       The agent pane on the right lists the same workers. Its rows and these pills share one
-      inspected worker; a pill pulls a tucked pane back out.
+      inspected worker, whose stream opens down the right edge; a pill pulls a tucked pane
+      back out.
     </p>
   </section>
-    <AgentWorkingPane
+    <SubagentStage
       roster={{ supported, items }}
-      shift={reserve ? 382 : 0}
-      {autoTuck}
-      onInspect={(id) => (lastEvent = id ?? 'cleared')}
+      agentId="agent-alpha"
+      sessionId="session-demo"
+      {stageWidth}
+      {api}
       onCompare={(left, right) => (lastEvent = `compare ${left} / ${right}`)}
+      onRefresh={() => (lastEvent = 'roster refresh asked')}
     />
   </div>
 

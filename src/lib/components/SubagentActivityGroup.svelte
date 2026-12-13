@@ -27,9 +27,10 @@
     roster: SessionSubagentRoster;
     /**
      * Called after a click changed the inspected worker, with its id, or null when the
-     * click stopped the inspection. The host shows or hides the worker's detail view.
+     * click stopped the inspection. The stream pane follows the shared state by itself;
+     * this is for a host that wants to know.
      */
-    onInspect: (subagentId: string | null) => void;
+    onInspect?: (subagentId: string | null) => void;
     /** Open the 2-up compare view for two of these workers. */
     onCompare?: (leftId?: string, rightId?: string) => void;
   }
@@ -54,7 +55,8 @@
   }
 
   function handleClick(worker: SubagentState) {
-    onInspect(subagentInspection.toggle(worker.subagentId));
+    const id = subagentInspection.toggle(worker.subagentId);
+    onInspect?.(id);
   }
 </script>
 

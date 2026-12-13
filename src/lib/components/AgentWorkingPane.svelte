@@ -19,7 +19,7 @@
    * A click on a row is a click on that worker's pill: it goes through the shared
    * `subagentInspection` state, so the same row again clears, another row swaps, and the
    * inspected worker is marked on every surface. A worker inspected from anywhere else
-   * pulls a tucked pane back out.
+   * pulls a tucked pane back out, unless the stage is too narrow for it (`autoTuck`).
    *
    * Mount it inside a positioned element that it may cover (the chat stage), once per chat:
    * its tucked and collapsed states belong to the chat it was mounted for. Motion is CSS
@@ -29,9 +29,10 @@
     roster: SessionSubagentRoster | null;
     /**
      * Called after a click changed the inspected worker, with its id, or null when the
-     * click stopped the inspection. The host shows or hides the worker's detail view.
+     * click stopped the inspection. The stream pane follows the shared state by itself;
+     * this is for a host that wants to know.
      */
-    onInspect: (subagentId: string | null) => void;
+    onInspect?: (subagentId: string | null) => void;
     /** Open the 2-up compare view for two of these workers. */
     onCompare?: (leftId?: string, rightId?: string) => void;
     /**
@@ -40,9 +41,9 @@
      */
     shift?: number;
     /**
-     * The stage is too narrow for the pane to stay out. While set the pane tucks itself
-     * and work starting does not slide it out; the tick still does. When it is unset
-     * again, a pane this tucked comes back out.
+     * The stage is too narrow for the pane to stay out. While set the pane tucks itself,
+     * and neither work starting nor a worker being inspected slides it out; the tick still
+     * does. When it is unset again, a pane this tucked comes back out.
      */
     autoTuck?: boolean;
   }
@@ -100,14 +101,17 @@
   });
 
   // A worker inspected from outside the pane (a pill in the chat) brings the pane, and
-  // its list, back into view.
+  // its list, back into view. On a stage too narrow for the pane it stays where it is:
+  // tucked by the stage, or out because the tick pulled it out.
   let lastInspected = untrack(() => subagentInspection.inspectedId);
   $effect(() => {
     const id = subagentInspection.inspectedId;
     if (id && id !== lastInspected) {
-      tucked = false;
-      tuckedByStage = false;
       listOpen = true;
+      if (!untrack(() => autoTuck)) {
+        tucked = false;
+        tuckedByStage = false;
+      }
     }
     lastInspected = id;
   });
@@ -123,7 +127,8 @@
   }
 
   function handleRow(worker: SubagentState) {
-    onInspect(subagentInspection.toggle(worker.subagentId));
+    const id = subagentInspection.toggle(worker.subagentId);
+    onInspect?.(id);
   }
 </script>
 
