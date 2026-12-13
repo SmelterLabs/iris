@@ -1,5 +1,6 @@
 <script lang="ts" module>
-  // Remembered while the app runs, so closing and reopening the rail keeps the choice.
+  // Remembered while the app runs. The selected sandbox is used only where the app does not
+  // keep one for each chat session (`context.sandboxSelection`).
   let rememberedSandboxId: string | null = null;
   let rememberedKeepAlive = true;
 
@@ -42,8 +43,9 @@
    *
    * A frame is mounted only after a connection test of the address has passed, so a sandbox
    * that is down, or one that refuses to be framed, gets a sentence and a button instead of
-   * a blank frame. The component exists only while the rail is open (the rail unmounts its
-   * tab bodies when it closes), so nothing here loads while the rail is closed.
+   * a blank frame. The component exists only while the rail is open in a chat session that
+   * uses the Sandbox (the rail unmounts its tab bodies when it closes, and this one when the
+   * session on screen does not use it), so nothing here loads otherwise.
    */
   let { active, context, rail = null }: RightRailTabProps = $props();
 
@@ -57,7 +59,12 @@
   let sandboxes = $state<SandboxConfig[]>([]);
   let loaded = $state(false);
   let loadError = $state<string | null>(null);
-  let selectedId = $state<string | null>(rememberedSandboxId);
+  /** The choice kept here, for a host that does not keep one per session. */
+  let ownSelectedId = $state<string | null>(rememberedSandboxId);
+  /** The app keeps the selection of each chat session; without it the tab keeps its own. */
+  const selectedId = $derived(
+    context.sandboxSelection ? context.sandboxSelection.selectedId : ownSelectedId,
+  );
   let keepAlive = $state(rememberedKeepAlive);
 
   /** Whether the user wants the sandbox loaded. Disconnect turns it off. */
@@ -189,8 +196,9 @@
   }
 
   function select(id: string) {
-    selectedId = id;
+    ownSelectedId = id;
     rememberedSandboxId = id;
+    context.sandboxSelection?.onSelect(id);
   }
 
   function handleSaved(list: SandboxConfig[], savedId: string | null) {
