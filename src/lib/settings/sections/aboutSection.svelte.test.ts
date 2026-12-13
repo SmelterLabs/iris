@@ -95,24 +95,34 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-describe('AboutSection update flow', () => {
+async function mountAbout(app: SettingsAppInfo) {
+  const onOpenUpdate = vi.fn();
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  mounted.push(
+    mount(AboutSection, {
+      target,
+      props: { ui: UI, app, config: CONFIG, onUiChange: vi.fn(), onOpenUpdate },
+    }),
+  );
+  await settle();
+  return { target, onOpenUpdate };
+}
+
+describe('AboutSection', () => {
+  it.each([
+    ['v0.2.0', 86, 'v0.3.0'],
+    ['v0.3.0', 0, 'v0.3.0'],
+    ['v0.3.0', 28, 'v0.3.0+28 (28 commits ahead of v0.3.0)'],
+    [null, 1, 'v0.3.0+1 (1 commit ahead of v0.3.0)'],
+  ] as const)('shows the app version for tag %s and count %s', async (latestTag, commitsAheadOfTag, expected) => {
+    const { target } = await mountAbout({ ...APP, latestTag, commitsAheadOfTag });
+    const version = target.querySelector('dd')?.textContent?.trim().replace(/\s+/g, ' ');
+    expect(version).toBe(expected);
+  });
+
   it('opens the shared UpdateDialog instead of applying immediately', async () => {
-    const onOpenUpdate = vi.fn();
-    const target = document.createElement('div');
-    document.body.appendChild(target);
-    mounted.push(
-      mount(AboutSection, {
-        target,
-        props: {
-          ui: UI,
-          app: APP,
-          config: CONFIG,
-          onUiChange: vi.fn(),
-          onOpenUpdate,
-        },
-      }),
-    );
-    await settle();
+    const { target, onOpenUpdate } = await mountAbout(APP);
 
     const updateBtn = Array.from(target.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Update',
