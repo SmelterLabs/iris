@@ -6,6 +6,7 @@
  */
 
 import { isSubagentActive, type SubagentState, type SubagentStatus } from './subagents';
+import type { Turn } from './transcript';
 
 export interface SubagentBatch {
   /** Stable key for Svelte keyed blocks. */
@@ -196,4 +197,125 @@ export function formatSubagentActivityLine(item: SubagentState): string {
   }
   if (item.summary) return item.summary;
   return subagentStatusLabel(item.status);
+}
+
+export interface AnchoredSubagentBatches {
+  /** Batches anchored to a specific turn id in the transcript. */
+  byTurnId: Map<string, SubagentBatch[]>;
+  /** Batches that could not be anchored (only when no turns are loaded yet). */
+  unanchored: SubagentBatch[];
+}
+
+const BATCH_TIMESTAMP_SLACK_MS = 5_000;
+
+function turnDelegateTaskResults(turn: Turn): string[] {
+  const out: string[] = [];
+  for (const block of turn.blocks) {
+    if (block.kind !== 'activity') continue;
+    for (const item of block.items) {
+      if (item.kind === 'tool' && item.name === 'delegate_task' && item.result) {
+        out.push(item.result);
+      }
+    }
+  }
+  return out;
+}
+
+function turnHasDelegateTask(turn: Turn): boolean {
+  for (const block of turn.blocks) {
+    if (block.kind !== 'activity') continue;
+    for (const item of block.items) {
+      if (item.kind === 'tool' && item.name === 'delegate_task') return true;
+    }
+  }
+  return false;
+}
+
+function turnStartMs(turn: Turn): number | null {
+  for (const block of turn.blocks) {
+    if ((block.kind === 'user' || block.kind === 'reply') && block.atMs !== null) {
+      return block.atMs;
+    }
+  }
+  return turn.startedAtMs;
+}
+
+function batchStartMs(batch: SubagentBatch): number | null {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const item of batch.items) {
+    if (Number.isFinite(item.startedAt) && item.startedAt > 0 && item.startedAt < earliest) {
+      earliest = item.startedAt;
+    }
+  }
+  return Number.isFinite(earliest) ? earliest : null;
+}
+
+/**
+ * Anchor each sub-agent batch to the turn that dispatched it so the inline strip stays
+ * in place in the transcript instead of drifting below newer messages.
+ *
+ * Priority:
+ * 1. Exact `delegationId` match inside a turn's `delegate_task` tool result.
+ * 2. Latest turn whose start timestamp is at or before the batch's `startedAt` (+5s slack).
+ * 3. Latest turn containing a `delegate_task` tool call.
+ * 4. Last turn in the transcript (or `unanchored` when no turns exist yet).
+ */
+export function anchorSubagentBatchesToTurns(
+  batches: readonly SubagentBatch[],
+  turns: readonly Turn[],
+): AnchoredSubagentBatches {
+  const byTurnId = new Map<string, SubagentBatch[]>();
+  const unanchored: SubagentBatch[] = [];
+  if (batches.length === 0) return { byTurnId, unanchored };
+  if (turns.length === 0) return { byTurnId, unanchored: [...batches] };
+
+  const resultsByTurn = turns.map(turnDelegateTaskResults);
+  const startsByTurn = turns.map(turnStartMs);
+  let lastDelegateTurnIndex = -1;
+  for (let i = 0; i < turns.length; i += 1) {
+    if (turnHasDelegateTask(turns[i])) lastDelegateTurnIndex = i;
+  }
+
+  for (const batch of batches) {
+    let targetIndex = -1;
+
+    if (batch.delegationId) {
+      for (let i = 0; i < turns.length; i += 1) {
+        if (resultsByTurn[i].some((res) => res.includes(batch.delegationId!))) {
+          targetIndex = i;
+          break;
+        }
+      }
+    }
+
+    if (targetIndex === -1) {
+      const started = batchStartMs(batch);
+      if (started !== null) {
+        for (let i = 0; i < turns.length; i += 1) {
+          const tStart = startsByTurn[i];
+          if (tStart !== null && tStart <= started + BATCH_TIMESTAMP_SLACK_MS) {
+            targetIndex = i;
+          }
+        }
+      }
+    }
+
+    if (targetIndex === -1 && lastDelegateTurnIndex !== -1) {
+      targetIndex = lastDelegateTurnIndex;
+    }
+
+    if (targetIndex === -1) {
+      targetIndex = turns.length - 1;
+    }
+
+    const turnId = turns[targetIndex].id;
+    const list = byTurnId.get(turnId);
+    if (list) {
+      list.push(batch);
+    } else {
+      byTurnId.set(turnId, [batch]);
+    }
+  }
+
+  return { byTurnId, unanchored };
 }

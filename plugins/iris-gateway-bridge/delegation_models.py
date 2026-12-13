@@ -73,14 +73,44 @@ _DESCRIPTION = (
 )
 
 
-def _default_catalog_loader() -> list[dict[str, Any]]:
-    """Load the active profile's non-blocking model options catalog without network calls."""
+def _resolve_picker_context() -> Any:
+    """Build the non-blocking disk ConfigContext for Hermes's model catalog API."""
+    from hermes_cli import inventory
+
+    loader = getattr(inventory, "load_picker_context", None)
+    if callable(loader):
+        return loader()
+
+    # Compatibility fallback for older Hermes builds where ConfigContext lived in
+    # hermes_cli.model_switch_providers.
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.inventory import build_model_options_payload
     from hermes_cli.model_switch_providers import ConfigContext
 
     cfg = load_config_readonly() or {}
-    ctx = ConfigContext.from_config(cfg)
+    return ConfigContext.from_config(cfg)
+
+
+def _catalog_api_available() -> bool:
+    """Cheap import-only check (no network or disk I/O) that Hermes's catalog API exists."""
+    try:
+        from hermes_cli import inventory
+
+        if not callable(getattr(inventory, "build_model_options_payload", None)):
+            return False
+        if callable(getattr(inventory, "load_picker_context", None)):
+            return True
+        from hermes_cli.model_switch_providers import ConfigContext
+
+        return callable(getattr(ConfigContext, "from_config", None))
+    except Exception:
+        return False
+
+
+def _default_catalog_loader() -> list[dict[str, Any]]:
+    """Load the active profile's non-blocking model options catalog without network calls."""
+    from hermes_cli.inventory import build_model_options_payload
+
+    ctx = _resolve_picker_context()
     payload = build_model_options_payload(
         ctx,
         explicit_only=False,
@@ -234,6 +264,8 @@ class IrisModelsDelegationProvider(DelegationProvider):
         )
 
     def is_available(self) -> bool:
+        if self._catalog_loader is _default_catalog_loader:
+            return _catalog_api_available()
         return True
 
     def task_parameters(self, config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
