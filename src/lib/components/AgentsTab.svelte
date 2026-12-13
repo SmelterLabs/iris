@@ -102,14 +102,27 @@
   function selectWorker(subagentId: string | null) {
     localSelectedId = subagentId;
     context.onSelectSubagent?.(subagentId);
+  }
+
+  // Everything the tab holds about one worker (notices, a half-written steer, loaded log
+  // and transcript, the open view) is dropped whenever the worker shown changes, whether
+  // the change came from this tab or from outside it, as when a sub-agent pill swaps
+  // workers. Declared before the loader below so a swap never loads for the old view.
+  $effect(() => {
+    void selectedId;
+    tailToken += 1;
+    transcriptToken += 1;
+    steerText = '';
     steerNotice = null;
     stopNotice = null;
     tailError = null;
     transcriptError = null;
     tailData = null;
     transcriptData = null;
+    tailLoading = false;
+    transcriptLoading = false;
     detailView = 'activity';
-  }
+  });
 
   async function loadTail(worker: SubagentState) {
     if (!session || !supported) return;
