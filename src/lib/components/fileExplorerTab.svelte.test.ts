@@ -6,6 +6,9 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ArtifactRequest } from '../artifacts';
+import { _resetContextMenuForTest } from '../contextMenu.svelte';
+import { menuItemById, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
+import { railTabActions } from '../contextMenus/rightRail';
 import {
   failedListing,
   type DirEntry,
@@ -15,6 +18,7 @@ import {
   type GitStatusOutcome,
 } from '../fileExplorer';
 import type { FileExplorerBackend, FilterOutcome } from '../fileExplorerIpc';
+import { railRequests } from '../railRequests.svelte';
 import type { RailAttachment, RightRailContext } from '../rightRailTabs';
 import type { SessionSummary } from '../types';
 import FileExplorerTab from './FileExplorerTab.svelte';
@@ -145,8 +149,7 @@ const notes = () =>
 const emptyState = () => document.querySelector<HTMLElement>('[data-files-empty]');
 const errorState = () => document.querySelector<HTMLElement>('[data-files-error]');
 const notice = () => document.querySelector<HTMLElement>('[data-files-notice]')?.textContent ?? '';
-const menuItem = (action: string) =>
-  document.querySelector<HTMLButtonElement>(`[data-files-menu] [data-menu-action="${action}"]`);
+const menuItem = menuItemById;
 const one = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 
 async function click(element: HTMLElement) {
@@ -164,11 +167,13 @@ async function type(text: string) {
 }
 
 async function openMenu(name: string) {
-  row(name).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 40, clientY: 60 }));
+  rightClick(row(name), { x: 40, y: 60 });
   await settle();
 }
 
 beforeEach(() => {
+  _resetContextMenuForTest({ desktop: true });
+  railRequests.clear();
   clipboard = [];
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
@@ -181,6 +186,7 @@ afterEach(() => {
     unmount(mounted);
     mounted = null;
   }
+  _resetContextMenuForTest();
   document.body.innerHTML = '';
 });
 
@@ -638,26 +644,32 @@ describe('row actions', () => {
     expect(clipboard.at(-1)).toBe('src/app.ts');
   });
 
-  it('opens the context menu with every action and closes it on Escape', async () => {
+  it('shows the shared menu with every action of a file and closes it on Escape', async () => {
     const { openArtifact } = render(backend());
     await settle();
     await openMenu('README.md');
-    const menu = one('[data-files-menu]');
-    expect(menu.parentElement).toBe(document.body);
-    expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent?.trim())).toEqual([
+    expect(shownMenu()!.getAttribute('aria-label')).toBe('Actions for README.md');
+    expect(menuLabels()).toEqual([
       'Open in Artifacts',
       'Attach to chat',
+      '—',
+      'Copy path',
       'Copy relative path',
-      'Copy full path',
+      '—',
+      'Reveal in file manager',
     ]);
-    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await settle();
+    // The row that was right-clicked is the selected one.
+    expect(row('README.md').getAttribute('aria-selected')).toBe('true');
+    // The tab keeps no menu of its own beside the shared one.
     expect(document.querySelector('[data-files-menu]')).toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(shownMenu()).toBeNull();
 
     await openMenu('README.md');
     await click(menuItem('open')!);
     expect(openArtifact).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[data-files-menu]')).toBeNull();
+    expect(shownMenu()).toBeNull();
   });
 
   it('offers folder actions in the menu of a folder', async () => {
@@ -666,6 +678,15 @@ describe('row actions', () => {
     await settle();
     await openMenu('src');
     expect(menuItem('open')).toBeNull();
+    expect(menuLabels()).toEqual([
+      'Attach to chat',
+      '—',
+      'Copy path',
+      'Copy relative path',
+      '—',
+      'Show only this folder',
+      'Reveal in file manager',
+    ]);
     await click(menuItem('reveal')!);
     expect(fake.opened).toEqual([`${ROOT}/src`]);
 
@@ -673,6 +694,70 @@ describe('row actions', () => {
     await click(menuItem('browse')!);
     expect(rowNames()).toEqual(['lib', 'app.ts']);
     expect(one('[data-files-crumbs]').textContent).toContain('src');
+  });
+
+  it("reveals a file's own folder in the file manager", async () => {
+    const fake = backend();
+    render(fake);
+    await settle();
+    await click(row('src'));
+    await openMenu('app.ts');
+    await click(menuItem('reveal')!);
+    expect(fake.opened).toEqual([`${ROOT}/src`]);
+  });
+
+  it('shows Reveal disabled, with the reason, for a folder on another computer', async () => {
+    render(backend(), { context: { session: SESSION, sessionIsLocal: false } });
+    await settle();
+    await openMenu('src');
+    expect(menuItem('reveal')?.disabled).toBe(true);
+    expect(menuItem('reveal')?.title).toBe('This folder is on another computer');
+  });
+
+  it('opens the menu of the focused row from the keyboard', async () => {
+    render(backend());
+    await settle();
+    row('README.md').focus();
+    row('README.md').dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(shownMenu()!.getAttribute('aria-label')).toBe('Actions for README.md');
+  });
+
+  it('offers no Rename or Delete: the tab does not change files', async () => {
+    render(backend());
+    await settle();
+    await openMenu('README.md');
+    expect(menuItem('rename')).toBeNull();
+    expect(menuItem('delete')).toBeNull();
+  });
+});
+
+describe('requests from outside the tab', () => {
+  it('shows a folder it was asked for, once', async () => {
+    const fake = backend();
+    railRequests.showFolderInFiles(`${ROOT}/src`);
+    render(fake);
+    await settle();
+    expect(rowNames()).toEqual(['lib', 'app.ts']);
+    expect(railRequests.filesFolder).toBeNull();
+    // Going back to the session's folder is not undone by the request that was taken.
+    await click(one('[data-files-home]'));
+    expect(rowNames()).toContain('README.md');
+  });
+
+  it('offers Reload in the header of its tab while it is mounted', async () => {
+    const fake = backend();
+    render(fake);
+    await settle();
+    const reload = railTabActions('files')?.reload;
+    expect(reload).toBeTruthy();
+    fake.listed.length = 0;
+    await reload!.run();
+    await settle();
+    expect(fake.listed).toEqual([ROOT]);
+    unmount(mounted!);
+    mounted = null;
+    expect(railTabActions('files')).toBeNull();
   });
 });
 

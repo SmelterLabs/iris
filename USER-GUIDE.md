@@ -610,12 +610,12 @@ The file tree of the folder your session works in. It starts at the session's wo
 
 **Git status.** In a git repository, a dot at the end of a row marks a change: amber for modified, green for added (new and staged), violet for untracked (new, not yet added). A folder carries the dot of what is inside it. Point at a dot to read its meaning. Use **Refresh** after an agent has worked. Outside a repository, or without git, there are no dots.
 
-**Row actions.** Point at a row for its buttons, or right-click for the full menu:
+**Row actions.** Point at a row for its buttons, or right-click for the [full menu](#right-click-menus):
 
 - **Open in Artifacts:** shows the file in the Artifacts tab. Clicking a file does this for formats Iris has a viewer for. A file of an unknown kind is only selected by a click; this button tries it as plain text.
 - **Attach to chat:** adds the file or folder to the message you are writing, as if you had picked it with the paperclip. Nothing is sent until you send it.
-- **Copy relative path** (row button) copies the path below the tree's top folder. **Copy full path** is in the menu.
-- For a folder, the menu also offers **Show only this folder** and **Open in the file manager**.
+- **Copy relative path** (row button) copies the path below the tree's top folder. **Copy path**, the full path, is in the menu.
+- **Reveal in file manager** (menu) opens the folder, or the folder a file is in. For a folder, the menu also offers **Show only this folder**.
 
 **Open in the file manager** (the arrow button at the top) opens the folder in Explorer, Finder or your Linux file manager. It works in the desktop app for folders on this computer. Otherwise the button is greyed and says why.
 
@@ -862,17 +862,32 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 |---|---|
 | A message | **Copy message**, **Copy as Markdown** (agent replies), **Quote in reply**, **Fork from here** ([when available](#fork-from-here)) |
 | Selected text in the conversation | **Copy**, **Quote in reply**, **Ask about this in a new session** (a new session with the same agent, its message starting with the quote) |
-| A code block | **Copy code**, then the message's items |
+| A code block | **Copy code**, **Send to terminal** (puts the code on the command line of the Terminal tab), **Save as file…**, then the message's items |
 | A link | **Open in Browser pane**, **Open in external browser**, **Copy link** |
 | A picture in the conversation | **Open preview**, **Copy image** |
 | An attached file in the conversation | **Open preview**, or **Open** for a file in a reply |
 | The message box | **Cut**, **Copy**, **Paste** (copied files and pictures become attachments), **Paste as plain text**, **Select all**, **Upload files**, **Take a screenshot** |
 | Any other text field (search, Settings) | **Cut**, **Copy**, **Paste**, **Select all** |
+| The model button under the message box | **Switch model…**, **Set as default for** the agent, **Add to favorites** or **Remove from favorites** |
 | A session in the sidebar | [Session actions](#session-actions) |
+| A project heading in the sidebar | **New session here**, **Rename**, **Change folder…** (opens the project in Settings), **Open folder in Files**, **Collapse others**, **Remove project** |
 | An agent chip above the session list | **New session with** the agent, **Show only** the agent (or **Show all agents**), **Set default model…**, **Agent settings…** |
+| A file or folder in the Files tab | **Open in Artifacts** (files), **Attach to chat**, **Copy path**, **Copy relative path**, **Show only this folder** (folders), **Reveal in file manager** |
+| The terminal | **Copy**, **Paste**, **Send selection to chat**, **Clear**, **New shell**, **End shell** |
+| A shell's tab in the Terminal tab | **New shell**, **End shell** |
+| A tab at the top of the workspace rail | **Reload** (Files, Browser, Sandbox, Changes, Agents), **Open in dedicated window** (Sandbox), and **Close tab** for a tab left open behind the one in view or **Close workspace rail** for the one in view |
+| The status bar | **Copy usage figures**, and **Hide** or **Show** for each item of the bar |
+| A sub-agent pill in the conversation, or a worker in the Agents tab | **Open stream**, **Steer…**, **Compare…**, **Copy output**, **Stop** |
 | Selected text anywhere else | **Copy** |
 
-An item that cannot be used right now is dimmed; hover it for the reason. **Delete** is last, in red, and asks before it acts. The Browser and Sandbox tabs show web pages and keep the pages' own menus.
+An item that cannot be used right now is dimmed; hover it for the reason. An item that removes or ends something (**Delete**, **Remove project**, **End shell**, **Stop**) is last, in red. **Delete**, **Remove project** and **End shell** on a running shell ask before they act; **Stop** acts at once, like the **Stop** button of the worker.
+
+- **Remove project** takes the project off the list. Its folder and its sessions are kept.
+- **Close tab** ends what that tab was running (a shell, a page) and frees its memory; the tab starts afresh the next time you open it.
+- **Hide** takes one item off the status bar on this computer until you show it again. The update notice cannot be hidden. **Copy usage figures** copies every figure of the open session, hidden or not.
+- **Steer…** opens the worker in the Agents tab with the cursor in its steer field. **Steer…** and **Stop** appear while the worker runs and need a host with the session connection.
+- **Send to terminal** leaves one line on the command line for you to run with Enter. Most shells run each line of a longer block as it arrives, so Iris asks before it sends several lines to such a shell.
+- **Save as file…** asks where to save in the desktop app and downloads the file in the browser client. The Browser and Sandbox tabs show web pages and keep the pages' own menus.
 
 ### Shortcut reference
 
@@ -923,7 +938,7 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 | Sandbox opened in its own window | Opens in a new browser window instead. |
 | Attaching a file or picture from your device (paste, drop, file picker, screenshot) | Not available. Long pasted text is still attached, and project files on the server can be added by path or with `@`. |
 | Opening a folder or file in your file manager, opening the config folder | Not available. |
-| Right-click menus | Sessions and agent chips have the Iris menu. Text, links, pictures and text fields keep your browser's own menu. |
+| Right-click menus | Sessions, project headings, agent chips, the model button, files, rail tabs, the status bar and sub-agents have the Iris menu. Text, links, pictures and text fields keep your browser's own menu. |
 | `iris://session/...` links | Open the desktop app, not the web app. |
 | Desktop rebuild | Not available. A server update in About can still interrupt all connected users. |
 

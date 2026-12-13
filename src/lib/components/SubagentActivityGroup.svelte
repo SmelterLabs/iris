@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
+  import { copyText } from '../contextMenus/clipboard';
+  import { compareCounterpart, subagentMenuItems } from '../contextMenus/subagents';
   import { modelTint, modelTintStyle } from '../modelTint';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
@@ -56,6 +59,31 @@
   function handleClick(worker: SubagentState) {
     onInspect(subagentInspection.toggle(worker.subagentId));
   }
+
+  /**
+   * What a right-click on a pill offers (`contextMenus/subagents.ts`). Steering and stopping
+   * happen in the worker's detail view: the pill opens it and hands the request over.
+   */
+  function pillMenu(worker: SubagentState): MenuEntry[] {
+    const id = worker.subagentId;
+    const ask = (kind: 'steer' | 'stop') => () => {
+      subagentInspection.request(id, kind);
+      onInspect(id);
+    };
+    return subagentMenuItems(
+      { worker, supported: roster.supported, workerCount: roster.items.length },
+      {
+        open: () => {
+          subagentInspection.select(id);
+          onInspect(id);
+        },
+        steer: ask('steer'),
+        stop: ask('stop'),
+        compare: onCompare ? () => onCompare(id, compareCounterpart(roster.items, id)) : null,
+        copyOutput: () => copyText(worker.summary ?? '').catch(() => {}),
+      },
+    );
+  }
 </script>
 
 {#if roster.items.length > 0}
@@ -81,6 +109,7 @@
           data-subagent-pill={worker.subagentId}
           data-subagent-state={state}
           data-inspected={inspected ? 'true' : 'false'}
+          use:menuTarget={{ label: `Sub-agent ${name}`, exclusive: true, items: () => pillMenu(worker) }}
           onclick={() => handleClick(worker)}
         >
           <ModelLogo

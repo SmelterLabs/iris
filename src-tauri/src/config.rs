@@ -311,6 +311,10 @@ pub struct UiPreferences {
     /// Whether the status bar along the bottom of the window is shown.
     #[serde(default = "default_true")]
     pub status_bar_visible: bool,
+    /// Items the user took off the status bar (right-click on the bar), by segment id, for
+    /// example `cache` or `rate`. The UI ignores ids it does not know.
+    #[serde(default)]
+    pub status_bar_hidden_items: Vec<String>,
     /// How see-through menus, popovers and dialogs are: `glass`, `more-solid` or
     /// `solid`. The UI treats any other value as `glass`.
     #[serde(default = "default_menu_transparency")]
@@ -562,6 +566,7 @@ impl Default for UiPreferences {
             chat_text_size: default_text_size(),
             sidebar_text_size: default_text_size(),
             status_bar_visible: true,
+            status_bar_hidden_items: Vec::new(),
             menu_transparency: default_menu_transparency(),
             update_channel: default_update_channel(),
             right_rail_open: false,
@@ -1010,6 +1015,26 @@ mod tests {
         assert_eq!(ui.sidebar_width, 320);
         assert!(!ui.sidebar_collapsed);
         assert!(ui.collapsed_groups.is_empty());
+        assert!(ui.status_bar_hidden_items.is_empty());
+    }
+
+    #[test]
+    fn hidden_status_bar_items_round_trip_through_config_file() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.status_bar_hidden_items = vec!["cache".to_string(), "rate".to_string()];
+        save_config(&path, &cfg).expect("save config");
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"statusBarHiddenItems\""));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui.status_bar_hidden_items, vec!["cache", "rate"]);
+
+        // Showing everything again is saved as an empty list, not as a missing key.
+        let mut shown = loaded.ui.clone();
+        shown.status_bar_hidden_items.clear();
+        assert!(shown.carrying_over(&loaded.ui).status_bar_hidden_items.is_empty());
     }
 
     #[test]

@@ -4,7 +4,8 @@
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import { menuTarget, openContextMenu, type MenuEntry } from '../contextMenu.svelte';
   import { copyText } from '../contextMenus/clipboard';
-  import { agentChipMenuItems, sessionLink, sessionMenuItems } from '../contextMenus/sidebar';
+  import { agentChipMenuItems, projectMenuItems, sessionLink, sessionMenuItems } from '../contextMenus/sidebar';
+  import { agentsUsingProject, parseCommandError, validateProjectForm } from '../settings/workspace';
   import { matchesShortcut } from '../shortcuts';
   import {
     DEFAULT_SESSION_VIEW,
@@ -119,6 +120,16 @@
     onDelete: (session: SessionSummary) => Promise<void>;
     /** Open Settings on one section; the agent chips' menu offers it when given. */
     onOpenSettings?: ((sectionId: string) => void) | null;
+    /** Save a new name for a project. Rejects with the reason when it cannot. */
+    onRenameProject?: ((project: ProjectConfig, name: string) => Promise<void>) | null;
+    /** Open the project's editor, where its folder is chosen. */
+    onChangeProjectFolder?: ((project: ProjectConfig) => void) | null;
+    /** Show the project's folder in the Files tab of the right rail. */
+    onOpenProjectInFiles?: ((project: ProjectConfig) => void) | null;
+    /** Why a folder cannot be shown in the Files tab right now; null when it can. */
+    projectFilesBlocked?: string | null;
+    /** Remove a project from Iris. Its folder and its sessions stay. */
+    onRemoveProject?: ((project: ProjectConfig) => Promise<void>) | null;
   }
 
   let {
@@ -168,6 +179,11 @@
     onArchiveToggle,
     onDelete,
     onOpenSettings = null,
+    onRenameProject = null,
+    onChangeProjectFolder = null,
+    onOpenProjectInFiles = null,
+    projectFilesBlocked = null,
+    onRemoveProject = null,
   }: Props = $props();
 
   // Identifiers under which the two section headers remember their collapsed state.
@@ -757,6 +773,97 @@
     });
   }
 
+  // ---- Project header: right-click menu, rename in place, remove ----
+
+  /** The configured project behind a group header; null for an inferred or unassigned group. */
+  function projectOfGroup(key: string): ProjectConfig | null {
+    if (groupBy !== 'project') return null;
+    return projects.find((p) => p.name.trim().toLowerCase() === key) ?? null;
+  }
+
+  /** The project header being renamed in place, by group key. */
+  let renamingProject = $state<string | null>(null);
+  let projectNameDraft = $state('');
+  let projectRenameSettled = false;
+
+  function beginProjectRename(key: string, project: ProjectConfig) {
+    projectNameDraft = project.name;
+    projectRenameSettled = false;
+    renamingProject = key;
+  }
+
+  async function settleProjectRename(project: ProjectConfig, commit: boolean) {
+    if (projectRenameSettled) return;
+    projectRenameSettled = true;
+    renamingProject = null;
+    const name = projectNameDraft.trim();
+    if (!commit || !onRenameProject || !name || name === project.name) return;
+    const problem = validateProjectForm(
+      { name, path: project.path, defaultAgentId: project.defaultAgentId ?? '' },
+      projects,
+      project.id,
+    ).name;
+    if (problem) {
+      showOrderNotice(problem);
+      return;
+    }
+    try {
+      await onRenameProject(project, name);
+    } catch (err) {
+      const failure = parseCommandError(err);
+      showOrderNotice(failure.fields.name ?? failure.message);
+    }
+  }
+
+  /** Ask before removing. The menu has closed and given the focus back by now. */
+  async function confirmRemoveProject(project: ProjectConfig) {
+    if (!onRemoveProject) return;
+    const starting = agentsUsingProject(agents, project).length;
+    const confirmed = await confirmDialog({
+      title: 'Remove project?',
+      message: `${quoteSubject(project.name, 'This project')} will be removed from Iris.`,
+      detail:
+        starting > 0
+          ? `Its folder and its sessions are kept. ${starting === 1 ? '1 agent that starts' : `${starting} agents that start`} there will have no default project.`
+          : 'Its folder and its sessions are kept.',
+      confirmLabel: 'Remove',
+      destructive: true,
+    });
+    if (!confirmed) return;
+    try {
+      await onRemoveProject(project);
+    } catch (err) {
+      showOrderNotice(parseCommandError(err).message);
+    }
+  }
+
+  /** What a right-click on a project or agent group header offers. */
+  function groupMenu(group: { key: string; label: string; sessions: SessionSummary[] }): MenuEntry[] {
+    const project = projectOfGroup(group.key);
+    const own = collapsedGroupId(groupBy, group.key);
+    const others = foldIds.filter((id) => id !== own);
+    return projectMenuItems(
+      {
+        label: group.label,
+        project,
+        canCollapseOthers: others.some((id) => !collapsedSet.has(id)),
+        filesBlocked: projectFilesBlocked,
+      },
+      {
+        newSession: () => quickNewForGroup(group),
+        rename: project && onRenameProject ? () => beginProjectRename(group.key, project) : null,
+        changeFolder:
+          project && onChangeProjectFolder ? () => onChangeProjectFolder(project) : null,
+        openInFiles: project && onOpenProjectInFiles ? () => onOpenProjectInFiles(project) : null,
+        collapseOthers: () =>
+          onCollapsedGroupsChange(
+            setCollapsedGroups(setCollapsedGroups(collapsedGroups, others, true), [own], false),
+          ),
+        remove: project && onRemoveProject ? () => void confirmRemoveProject(project) : null,
+      },
+    );
+  }
+
   function quickNewForGroup(group: { key: string; label: string; sessions: SessionSummary[] }) {
     const sample = group.sessions[0];
     // The agent filter is passed as a preference only: it never decides the agent of a project.
@@ -961,12 +1068,41 @@
   {@const hasSessions = group.sessions.length > 0}
   {@const hiddenUnread = hasHiddenUnread(group)}
   {@const unreadNote = hiddenUnread ? ', unread sessions inside' : ''}
+  {@const renamed = renamingProject === group.key ? projectOfGroup(group.key) : null}
   <div
     class="iris-row group/hdr grid min-h-6.5 grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1 {movable
       ? 'cursor-grab'
       : ''} {groupBy === 'project' && selectedProjectKey === group.key ? 'iris-row-selected' : ''}"
     data-reorder-group={movable ? group.key : undefined}
+    data-group-header={group.key}
+    use:menuTarget={renamed
+      ? null
+      : { label: `${group.label} actions`, exclusive: true, items: () => groupMenu(group) }}
   >
+    {#if renamed}
+      <div class="flex min-w-0 items-center gap-1.5 py-0.5 pl-2 pr-1.5">
+        <span class="grid size-3.5 shrink-0 place-items-center iris-dim">
+          <SidebarIcon name="folder" />
+        </span>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          autofocus
+          bind:value={projectNameDraft}
+          aria-label="Project name"
+          maxlength="60"
+          class="iris-input block w-full min-w-0 px-1.5 py-0.5 text-xs"
+          data-project-rename
+          onblur={() => void settleProjectRename(renamed, true)}
+          onkeydown={(e) => {
+            if (matchesShortcut(e, 'sidebar.commitRename')) void settleProjectRename(renamed, true);
+            if (matchesShortcut(e, 'sidebar.cancelRename')) {
+              e.stopPropagation();
+              void settleProjectRename(renamed, false);
+            }
+          }}
+        />
+      </div>
+    {:else}
     <button
       type="button"
       data-reorder-toggle={group.key}
@@ -1015,6 +1151,7 @@
         )}
       {/if}
     </button>
+    {/if}
     <div class="flex shrink-0 items-center">
       <button
         type="button"
