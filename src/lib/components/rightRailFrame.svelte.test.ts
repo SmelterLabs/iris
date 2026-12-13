@@ -34,6 +34,7 @@ function render(
     tab: RightRailTabId;
     reservedWidth: number;
     bodies: RightRailTabBodies;
+    unloadedTabs: RightRailTabId[];
   }> = {},
 ) {
   const calls: Calls = { widths: [], tabs: [], closes: 0 };
@@ -43,6 +44,7 @@ function render(
     tab: 'artifacts' as RightRailTabId,
     reservedWidth: 0,
     bodies: {} as RightRailTabBodies,
+    unloadedTabs: [] as RightRailTabId[],
     ...initial,
     // The owner applies what the frame reports, as the app does.
     onWidthChange: (width: number) => {
@@ -417,6 +419,38 @@ describe('tab bodies', () => {
     await settle();
     expect(document.querySelectorAll('[data-fixture-body]').length).toBe(1);
     expect(fixtureCounts().mounts).toBe(3);
+  });
+
+  it('unmounts a body listed in unloadedTabs as soon as its tab is not the one shown', async () => {
+    const loader = vi.fn(fixture);
+    const { props } = render({
+      tab: 'browser',
+      bodies: { browser: loader },
+      unloadedTabs: ['browser'],
+    });
+    await settle();
+    // Shown, it is mounted whatever the list says.
+    expect(document.querySelectorAll('[data-fixture-body]').length).toBe(1);
+
+    props.tab = 'files';
+    flushSync();
+    expect(document.querySelector('[data-fixture-body]')).toBeNull();
+    expect(fixtureCounts()).toEqual({ mounts: 1, unmounts: 1 });
+  });
+
+  it('unmounts a hidden body when its tab is added to unloadedTabs', async () => {
+    const loader = vi.fn(fixture);
+    const { props } = render({ tab: 'browser', bodies: { browser: loader, files: loader } });
+    await settle();
+    props.tab = 'files';
+    flushSync();
+    await settle();
+    expect(document.querySelectorAll('[data-fixture-body]').length).toBe(2);
+
+    props.unloadedTabs = ['browser'];
+    flushSync();
+    expect(document.querySelectorAll('[data-fixture-body]').length).toBe(1);
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 1 });
   });
 
   it('tells a body that the width is being dragged, from the press to the release', async () => {

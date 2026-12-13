@@ -233,8 +233,8 @@
     onHistoryLoaded?: () => void;
     /** Session-scoped delegated sub-agents for this chat. */
     subagentRoster?: SessionSubagentRoster | null;
-    /** Open the right-rail Agents tab, optionally focused on one worker. */
-    onInspectSubagent?: (subagentId?: string) => void;
+    /** A sub-agent pill changed the inspected worker: its id, or null when none is now. */
+    onInspectSubagent?: (subagentId: string | null) => void;
     /** Open the 2-up compare view for two workers in this chat. */
     onCompareSubagents?: (leftId?: string, rightId?: string) => void;
   }

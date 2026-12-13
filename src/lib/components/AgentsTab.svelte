@@ -21,6 +21,7 @@
     isApprovalBlockedSummary,
     subagentStatusLabel,
     subagentStatusTone,
+    subagentTitle,
     summarizeSubagentBatch,
     type SubagentTone,
   } from '../subagentView';
@@ -50,8 +51,12 @@
   const summary = $derived(summarizeSubagentBatch(items));
   const hasAnyActive = $derived(items.some((item) => isSubagentActive(item.status)));
 
+  // The host's selection is the one that counts when it keeps one (it is shared with the
+  // sub-agent pills in the chat, which can also clear it); the tab keeps its own otherwise.
   let localSelectedId = $state<string | null>(null);
-  const selectedId = $derived(context.selectedSubagentId ?? localSelectedId);
+  const selectedId = $derived(
+    context.onSelectSubagent ? (context.selectedSubagentId ?? null) : localSelectedId,
+  );
   const selectedWorker = $derived<SubagentState | null>(
     selectedId ? (items.find((item) => item.subagentId === selectedId) ?? null) : null,
   );
@@ -97,14 +102,27 @@
   function selectWorker(subagentId: string | null) {
     localSelectedId = subagentId;
     context.onSelectSubagent?.(subagentId);
+  }
+
+  // Everything the tab holds about one worker (notices, a half-written steer, loaded log
+  // and transcript, the open view) is dropped whenever the worker shown changes, whether
+  // the change came from this tab or from outside it, as when a sub-agent pill swaps
+  // workers. Declared before the loader below so a swap never loads for the old view.
+  $effect(() => {
+    void selectedId;
+    tailToken += 1;
+    transcriptToken += 1;
+    steerText = '';
     steerNotice = null;
     stopNotice = null;
     tailError = null;
     transcriptError = null;
     tailData = null;
     transcriptData = null;
+    tailLoading = false;
+    transcriptLoading = false;
     detailView = 'activity';
-  }
+  });
 
   async function loadTail(worker: SubagentState) {
     if (!session || !supported) return;
@@ -286,7 +304,7 @@
 
       <div class="space-y-1">
         <div class="text-scaled-[12.5px] font-medium leading-snug iris-ink">
-          {selectedWorker.goal}
+          {subagentTitle(selectedWorker)}
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-scaled-[10.5px]">
           <span class="iris-pill inline-flex items-center gap-1.5 px-2 py-0.5">
@@ -632,7 +650,7 @@
                   aria-hidden="true"
                 ></span>
                 <span class="min-w-0 flex-1 truncate text-scaled-[12px] font-medium iris-ink">
-                  {worker.goal}
+                  {subagentTitle(worker)}
                 </span>
                 <span class="shrink-0 font-mono text-scaled-[10px] iris-dim">
                   {formatSubagentDuration(worker, nowMs)}
