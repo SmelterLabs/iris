@@ -167,4 +167,52 @@ describe('AgentsTab', () => {
     expect(api.getTail).toHaveBeenCalled();
     expect(document.body.textContent).toContain('tail line 1');
   });
+
+  it('shows the worker the host has selected and returns to the roster when the host clears it', () => {
+    const worker: SessionSubagentRoster['items'][number] = {
+      subagentId: 'sub-1',
+      depth: 0,
+      goal: 'Subagent: CONTEXT: #88 **Compare** gateway contracts',
+      status: 'completed',
+      live: false,
+      acceptingSteer: false,
+      toolCount: 0,
+      recentTools: [],
+      filesRead: [],
+      filesWritten: [],
+      startedAt: Date.now() - 4000,
+      updatedAt: Date.now(),
+    };
+    const onSelectSubagent = vi.fn();
+    const context = $state({
+      session: demoSession,
+      subagents: { supported: true, items: [worker] } as SessionSubagentRoster,
+      selectedSubagentId: 'sub-1' as string | null,
+      onSelectSubagent,
+    });
+
+    mounted = mount(AgentsTab, {
+      target: document.body,
+      props: { active: true, context, api: makeApi() },
+    });
+    flushSync();
+
+    // The detail view, titled without the prompt's labels or markdown.
+    expect(document.querySelector('input[aria-label="Steer worker"]')).not.toBeNull();
+    expect(document.body.textContent).toContain('#88 Compare gateway contracts');
+    expect(document.body.textContent).not.toContain('**');
+    expect(document.body.textContent).not.toContain('CONTEXT');
+
+    // Cleared from outside the tab, as a second click on the worker's pill does.
+    context.selectedSubagentId = null;
+    flushSync();
+    expect(document.querySelector('input[aria-label="Steer worker"]')).toBeNull();
+    expect(document.querySelector('[data-rail-subagent="sub-1"]')).not.toBeNull();
+
+    // A click in the roster asks the host, which owns the selection.
+    document.querySelector<HTMLButtonElement>('[data-rail-subagent="sub-1"]')!.click();
+    flushSync();
+    expect(onSelectSubagent).toHaveBeenLastCalledWith('sub-1');
+    expect(document.querySelector('input[aria-label="Steer worker"]')).toBeNull();
+  });
 });

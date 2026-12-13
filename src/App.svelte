@@ -79,6 +79,7 @@
     type SessionSubagentRoster,
     type SubagentEventEnvelope,
   } from './lib/subagents';
+  import { subagentInspection } from './lib/subagentInspection.svelte';
   import {
     appendRunSteer,
     applyPolledRunStatus,
@@ -541,7 +542,6 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let subagentsBySession = $state<Record<string, SessionSubagentRoster>>({});
-  let selectedSubagentId = $state<string | null>(null);
   let compareSubagents = $state<{ leftId?: string; rightId?: string } | null>(null);
   let lastSubagentSessionKey: string | null = null;
 
@@ -2428,6 +2428,11 @@
     const nextTab = tab ?? rightRailTab;
     if (open === rightRailOpen && nextTab === rightRailTab) return;
     if (!open || nextTab !== 'web') pendingBrowserUrl = null;
+    // A worker is inspected in the Agents tab: leaving that tab ends the inspection.
+    if (!open || nextTab !== 'agents') {
+      subagentInspection.clear();
+      railBeforeInspect = null;
+    }
     rightRailOpen = open;
     rightRailTab = nextTab;
     void persistUiQuietly();
@@ -2465,9 +2470,30 @@
     return project?.path?.trim() || null;
   });
 
-  function openSubagentInRail(subagentId?: string) {
-    selectedSubagentId = subagentId ?? null;
-    setRightRailOpen(true, 'agents');
+  /**
+   * Where the rail was before a sub-agent pill opened a worker in it, so that ending the
+   * inspection from the pill puts the rail back. Dropped once the rail is used directly.
+   */
+  let railBeforeInspect: { open: boolean; tab: RightRailTabId } | null = null;
+
+  /**
+   * A sub-agent pill changed the inspected worker (`subagentInspection`). The worker is shown
+   * in the rail's Agents tab, which follows the same state; with no worker inspected the
+   * rail goes back to how the pill found it.
+   */
+  function showInspectedSubagent(subagentId: string | null) {
+    if (subagentId) {
+      if (!(rightRailOpen && rightRailTab === 'agents')) {
+        railBeforeInspect ??= { open: rightRailOpen, tab: rightRailTab };
+      }
+      setRightRailOpen(true, 'agents');
+      return;
+    }
+    const before = railBeforeInspect;
+    railBeforeInspect = null;
+    if (before && rightRailOpen && rightRailTab === 'agents') {
+      setRightRailOpen(before.open, before.tab);
+    }
   }
 
   function openCompareSubagents(leftId?: string, rightId?: string) {
@@ -2476,9 +2502,10 @@
 
   $effect(() => {
     const key = railSession ? subagentSessionKey(railSession.agentId, railSession.id) : null;
+    subagentInspection.bindSession(key);
     if (key !== lastSubagentSessionKey) {
       lastSubagentSessionKey = key;
-      selectedSubagentId = null;
+      railBeforeInspect = null;
       compareSubagents = null;
     }
   });
@@ -3626,7 +3653,7 @@
           subagentRoster={subagentsBySession[
             subagentSessionKey(selectedSession.agentId, selectedSession.id)
           ] ?? null}
-          onInspectSubagent={openSubagentInRail}
+          onInspectSubagent={showInspectedSubagent}
           onCompareSubagents={openCompareSubagents}
         />
         </ChatArea>
@@ -3674,8 +3701,11 @@
         pendingBrowserUrl,
         onBrowserUrlTaken: () => (pendingBrowserUrl = null),
         subagents: railSubagentRoster,
-        selectedSubagentId,
-        onSelectSubagent: (id) => (selectedSubagentId = id),
+        selectedSubagentId: subagentInspection.inspectedId,
+        onSelectSubagent: (id) => {
+          railBeforeInspect = null;
+          subagentInspection.select(id);
+        },
         onRefreshSubagents: railSession
           ? () => void refreshSessionSubagents(railSession.agentId, railSession.id)
           : undefined,

@@ -386,7 +386,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#sub-agents)
 
-- **Inline activity group** — Collapsible per-batch summary in the chat showing active/completed counts, model badges, duration, tool count, attention badges, Inspect and Compare.
+- **Sub-agent pills** — One model-tinted pill per worker under the turn that delegated it: logo with a working halo, model name, live status and timer, then a completion dot and final duration. Click to inspect in the Agents tab, again to stop, another to swap; Compare beside them.
 - **Right-rail Agents tab** — Session-scoped worker roster (live + historical via bridge plugin) with worker drill-down (`Esc` back), Activity, Transcript, Live log, Steer and Stop.
 - **2-up Compare modal** — Side-by-side comparison of any two workers' final answers or full transcripts with metadata badges and Copy (`Esc` closes).
 - **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; configurable per agent in Settings → Agents.
