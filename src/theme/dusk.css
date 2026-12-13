@@ -106,6 +106,12 @@
   --subagent-pill-sheen: rgb(255 255 255 / 0.13);
   --subagent-pill-quiet: rgb(255 255 255 / 0.08);
   --subagent-pill-quiet-hover: rgb(255 255 255 / 0.16);
+  /* Sub-agent rows and the agent pane: a row's resting and hovered wash, the bar on the
+     pane's edge tick, and the accent light under the pane. */
+  --subagent-row-wash: rgb(255 255 255 / 0.025);
+  --subagent-row-wash-hover: rgb(255 255 255 / 0.06);
+  --agent-pane-tick-bar: rgb(255 255 255 / 0.28);
+  --agent-pane-glow: rgb(144 128 248 / 0.22);
   /* The top highlight of a model mention pill in a sent message. */
   --model-mention-sheen: rgb(255 255 255 / 0.12);
 

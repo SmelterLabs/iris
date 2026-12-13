@@ -27,6 +27,7 @@
   } from '../subagentView';
   import type { PersistedMessage } from '../types';
   import ModelLabel from './ModelLabel.svelte';
+  import SubagentRow from './SubagentRow.svelte';
 
   const defaultApi: AgentsTabApi = {
     getTail: getSubagentTail,
@@ -633,48 +634,15 @@
           workers, they will stream here live.
         </div>
       {:else}
-        <div class="space-y-1.5">
+        <!-- The same compact rows as the agent pane in the chat, for a rail that covers it. -->
+        <div class="flex flex-col gap-1">
           {#each items as worker (worker.subagentId)}
-            {@const tone = subagentStatusTone(worker.status)}
-            {@const activeWorker = isSubagentActive(worker.status)}
-            {@const blocked = isApprovalBlockedSummary(worker.summary)}
-            <button
-              type="button"
-              class="iris-card-subtle iris-wash-hover iris-focus-ring flex w-full flex-col gap-1 rounded-lg p-2.5 text-left transition-colors"
+            <SubagentRow
+              {worker}
+              {nowMs}
               data-rail-subagent={worker.subagentId}
               onclick={() => selectWorker(worker.subagentId)}
-            >
-              <div class="flex items-center gap-2">
-                <span
-                  class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {dotClass(tone, activeWorker)}"
-                  aria-hidden="true"
-                ></span>
-                <span class="min-w-0 flex-1 truncate text-scaled-[12px] font-medium iris-ink">
-                  {subagentTitle(worker)}
-                </span>
-                <span class="shrink-0 font-mono text-scaled-[10px] iris-dim">
-                  {formatSubagentDuration(worker, nowMs)}
-                </span>
-              </div>
-              <div class="flex flex-wrap items-center gap-1.5 pl-3.5 text-scaled-[10.5px]">
-                <span class="iris-muted">{subagentStatusLabel(worker.status)}</span>
-                {#if worker.model}
-                  <span class="iris-pill px-1.5 py-0.5 text-scaled-[10px] iris-muted">
-                    <ModelLabel model={worker.model} provider={worker.provider} size="dense" />
-                  </span>
-                {/if}
-                {#if worker.toolCount > 0}
-                  <span class="font-mono iris-dim">· {worker.toolCount} tools</span>
-                {/if}
-              </div>
-              <div
-                class="truncate pl-3.5 text-scaled-[11px] {blocked || worker.status === 'failed'
-                  ? 'text-rose-400'
-                  : 'iris-muted'}"
-              >
-                {formatSubagentActivityLine(worker)}
-              </div>
-            </button>
+            />
           {/each}
         </div>
       {/if}
