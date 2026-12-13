@@ -85,7 +85,6 @@
   import { revealComposerLine } from '../composerScroll';
   import { modelAccessibleName } from '../modelDisplay';
   import {
-    formatRelativeTime,
     getProjectBadgeInfo,
     isWritableApiSession,
   } from '../sessions';
@@ -129,10 +128,13 @@
     ProjectConfig,
     PersistedMessage,
     RunApprovalRequest,
+    RunUsage,
     SessionSummary,
     SkillInfo,
   } from '../types';
+  import type { SessionMetricsView } from '../statusBar';
   import ActivityStream from './ActivityStream.svelte';
+  import ContextRing from './ContextRing.svelte';
   import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
   import AttachMenu from './AttachMenu.svelte';
@@ -145,6 +147,7 @@
   import ProjectFilePicker from './ProjectFilePicker.svelte';
   import AttachUrlDialog from './AttachUrlDialog.svelte';
   import ScreenshotPicker from './ScreenshotPicker.svelte';
+  import RailToggleButton from './RailToggleButton.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
   import ModelNoticeLine from './ModelNoticeLine.svelte';
@@ -266,6 +269,14 @@
     agentDefaultModel?: FavoriteModel | null;
     /** Make a model the one new sessions of this session's agent start on. */
     onSetAgentDefaultModel?: ((model: FavoriteModel) => Promise<void>) | null;
+    /** This session's figures from the gateway, for the context ring beside Send. */
+    sessionMetrics?: SessionMetricsView | null;
+    /** Token totals of this session's last turn, for the same ring. */
+    lastUsage?: RunUsage | null;
+    /** Whether the workspace rail is open, for the toggle at the right end of the header. */
+    railOpen?: boolean;
+    /** Open or close the workspace rail. Without it the header has no toggle. */
+    onToggleRail?: (() => void) | null;
   }
 
   let {
@@ -327,6 +338,10 @@
     onSendToTerminal = null,
     agentDefaultModel = null,
     onSetAgentDefaultModel = null,
+    sessionMetrics = null,
+    lastUsage = null,
+    railOpen = false,
+    onToggleRail = null,
   }: Props = $props();
 
   let messages = $state<PersistedMessage[]>([]);
@@ -393,6 +408,12 @@
     });
   });
   const projectBadge = $derived(getProjectBadgeInfo(session));
+  /** The title in full and every pill by name, for when the header row has cut them. */
+  const headerTooltip = $derived(
+    `${session.title}\n${[session.agentName, hostName, projectBadge.label, session.gitBranch]
+      .filter(Boolean)
+      .join(' · ')}`,
+  );
 
   const slashQuery = $derived(extractSlashQuery(draft));
   const slashItems = $derived(
@@ -1867,51 +1888,65 @@
     </div>
   {/if}
 
-  <!-- Session Top Header Bar -->
-  <div class="iris-chat-header flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2">
-    <div class="min-w-0 flex-1">
-      <div class="flex items-center gap-2">
-        {#if session.titlePending}
-          <!-- The name is being written: a quiet placeholder, never a truncated prompt. -->
-          <h1 class="iris-title-naming truncate text-sm italic iris-dim" data-title-state="naming">
-            <span class="sr-only">Naming this session</span>
-            <span aria-hidden="true">{session.title}</span>
-          </h1>
-        {:else}
-          <h1 class="truncate text-sm font-semibold iris-ink">{session.title}</h1>
-        {/if}
-        {#if session.pinned}
-          <span class="text-xs" style="color: var(--warn);" title="Pinned">★</span>
-        {/if}
-        {#if isRunning}
-          <span
-            class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-scaled-[10px] font-medium {activeRun?.status === 'waiting_for_approval'
-              ? 'iris-tint-warn'
-              : 'iris-tint-accent'}"
-          >
-            <span
-              class="h-1.5 w-1.5 animate-pulse rounded-full {activeRun?.status === 'waiting_for_approval'
-                ? 'iris-dot-warn-glow'
-                : 'iris-dot-accent'}"
-            ></span>
-            {activeRun?.status === 'waiting_for_approval' ? 'Needs Approval' : 'Streaming'}
-          </span>
-        {/if}
-      </div>
-      <div class="mt-1 flex flex-wrap items-center gap-1.5 text-scaled-[11px] iris-muted">
+  <!-- Session header: one row. The title, then the session's pills, then the workspace rail
+       toggle at the edge the rail opens from. The title has priority: when the row is too
+       narrow the pills give way from the last one back (older-chat mark, branch, project,
+       host, agent) and only then is the title cut short. A pill that does not fit wraps to
+       a second line the pill strip clips, so no pill is ever drawn in part; the tooltip of
+       the title names the full set. -->
+  <div class="iris-chat-header flex shrink-0 items-center gap-2 px-4 py-1.5" data-chat-header>
+    <div class="flex min-w-0 flex-1 items-center gap-2" data-chat-header-row>
+      {#if session.titlePending}
+        <!-- The name is being written: a quiet placeholder, never a truncated prompt. -->
+        <h1
+          class="iris-title-naming min-w-0 truncate text-sm italic iris-dim"
+          data-title-state="naming"
+          title={headerTooltip}
+        >
+          <span class="sr-only">Naming this session</span>
+          <span aria-hidden="true">{session.title}</span>
+        </h1>
+      {:else}
+        <h1 class="min-w-0 truncate text-sm font-semibold iris-ink" title={headerTooltip}>{session.title}</h1>
+      {/if}
+      {#if session.pinned}
+        <span class="shrink-0 text-xs" style="color: var(--warn);" title="Pinned">★</span>
+      {/if}
+      {#if isRunning}
         <span
-          class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium"
+          class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-scaled-[10px] font-medium {activeRun?.status === 'waiting_for_approval'
+            ? 'iris-tint-warn'
+            : 'iris-tint-accent'}"
+        >
+          <span
+            class="h-1.5 w-1.5 animate-pulse rounded-full {activeRun?.status === 'waiting_for_approval'
+              ? 'iris-dot-warn-glow'
+              : 'iris-dot-accent'}"
+          ></span>
+          {activeRun?.status === 'waiting_for_approval' ? 'Needs Approval' : 'Streaming'}
+        </span>
+      {/if}
+      <div class="iris-chat-header-pills text-scaled-[11px] iris-muted" data-chat-header-pills>
+        <!-- Keeps the first line occupied, so a pill wider than the strip wraps out of sight. -->
+        <span class="iris-chat-header-pills-stop" aria-hidden="true"></span>
+        <span
+          class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 font-medium"
           style="background-color: {session.agentColor}24; color: {session.agentColor}; box-shadow: inset 0 0 0 1px {session.agentColor}44;"
+          data-header-pill="agent"
         >
           {session.agentName}
         </span>
-        <span class="iris-pill px-2 py-0.5 text-scaled-[10.5px] iris-muted">{hostName}</span>
         <span
-          class="iris-pill inline-flex items-center gap-1 px-2 py-0.5 text-scaled-[10.5px] {projectBadge.inferred
+          class="iris-pill shrink-0 whitespace-nowrap px-2 py-0.5 text-scaled-[10.5px] iris-muted"
+          data-header-pill="host"
+        >{hostName}</span>
+        <span
+          class="iris-pill inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-0.5 text-scaled-[10.5px] {projectBadge.inferred
             ? 'iris-muted opacity-85'
             : 'iris-text'}"
           style={projectBadge.inferred ? 'border: 1px dashed var(--glass-hairline-strong);' : ''}
           title={projectBadge.tooltip}
+          data-header-pill="project"
         >
           <span>{projectBadge.name}</span>
           {#if projectBadge.inferred}
@@ -1919,13 +1954,16 @@
           {/if}
         </span>
         {#if session.gitBranch}
-          <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10.5px] iris-muted">
+          <span
+            class="iris-pill shrink-0 whitespace-nowrap px-2 py-0.5 font-mono text-scaled-[10.5px] iris-muted"
+            data-header-pill="branch"
+          >
             {session.gitBranch}
           </span>
         {/if}
         {#if olderApiChat}
           <span
-            class="iris-pill inline-flex items-center px-2 py-0.5 text-scaled-[10px] italic iris-dim"
+            class="iris-pill inline-flex shrink-0 items-center whitespace-nowrap px-2 py-0.5 text-scaled-[10px] italic iris-dim"
             style="border: 1px dashed var(--glass-hairline-strong);"
             title="Older HTTP-API chat. Still opens and accepts messages; background sub-agents wait for your next message."
             data-older-api-chat
@@ -1936,12 +1974,9 @@
       </div>
     </div>
 
-    <div class="flex items-center gap-2 text-scaled-[11px] iris-dim">
-      <div class="text-right font-mono text-scaled-[10px] iris-dim">
-        <div>{session.messageCount} msgs</div>
-        <div>{formatRelativeTime(session.updatedAt)}</div>
-      </div>
-    </div>
+    {#if onToggleRail}
+      <RailToggleButton open={railOpen} onToggle={onToggleRail} />
+    {/if}
   </div>
 
   {#if historyError !== null}
@@ -2563,7 +2598,8 @@
             </span>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5">
+          <div class="flex shrink-0 items-center gap-1.5" data-composer-actions>
+            <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} />
             {#if isRunning}
               <button
                 type="button"

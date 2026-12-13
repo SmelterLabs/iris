@@ -14,13 +14,18 @@
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import type { AgentConfig, AgentFetchError, HostConfig, JobRecord } from '../types';
   import ModelLabel from './ModelLabel.svelte';
+  import RailToggleButton from './RailToggleButton.svelte';
 
   interface Props {
     hosts: HostConfig[];
     agents: AgentConfig[];
+    /** Whether the workspace rail is open, for the toggle at the right end of the header. */
+    railOpen?: boolean;
+    /** Open or close the workspace rail. Without it the header has no toggle. */
+    onToggleRail?: (() => void) | null;
   }
 
-  let { hosts, agents }: Props = $props();
+  let { hosts, agents, railOpen = false, onToggleRail = null }: Props = $props();
 
   let jobs = $state<JobRecord[]>([]);
   let errors = $state<AgentFetchError[]>([]);
@@ -317,6 +322,10 @@
       >
         + New Job
       </button>
+
+      {#if onToggleRail}
+        <RailToggleButton open={railOpen} onToggle={onToggleRail} class="ml-1" />
+      {/if}
     </div>
   </div>
 

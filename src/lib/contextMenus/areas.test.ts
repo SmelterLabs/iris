@@ -210,10 +210,10 @@ describe('the status bar', () => {
     expect(labels(items)).toEqual([
       'Copy usage figures',
       '—',
-      'Hide context window',
       'Hide prompt cache',
       'Hide turn tokens',
       'Hide tokens per second',
+      'Hide message count',
       'Hide commits behind',
       'Hide Hermes version',
       'Hide Iris version',
@@ -228,7 +228,8 @@ describe('the status bar', () => {
     );
     expect(labels(items)).toContain('Show prompt cache');
     expect(labels(items)).toContain('Show tokens per second');
-    expect(labels(items)).toContain('Hide context window');
+    expect(labels(items)).toContain('Hide turn tokens');
+    expect(labels(items).join(' ')).not.toMatch(/context window/);
     void find(items, 'toggle-cache')!.run!();
     expect(toggle).toHaveBeenCalledWith('cache');
   });
