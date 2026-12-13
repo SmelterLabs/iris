@@ -409,6 +409,25 @@ export function describeRate(input: RateInput): StatusSegment {
   };
 }
 
+// --------------------------------------------------------------------------- message count
+
+/** `201 msgs` for the session in view; null when the count is not known. */
+export function describeMessageCount(count: number | null | undefined): StatusSegment | null {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return null;
+  const n = Math.floor(count);
+  return {
+    id: 'messages',
+    side: 'left',
+    icon: null,
+    text: `${n} ${n === 1 ? 'msg' : 'msgs'}`,
+    compactText: null,
+    tone: 'dim',
+    action: null,
+    label: 'Messages',
+    tooltip: `${formatExactTokens(n)} ${n === 1 ? 'message' : 'messages'} in this session.`,
+  };
+}
+
 // --------------------------------------------------------------------------- version
 
 export interface VersionInput {
@@ -598,6 +617,7 @@ export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string }>
   { id: 'cache', label: 'prompt cache' },
   { id: 'turn-tokens', label: 'turn tokens' },
   { id: 'rate', label: 'tokens per second' },
+  { id: 'messages', label: 'message count' },
   { id: 'behind', label: 'commits behind' },
   { id: 'hermes-version', label: 'Hermes version' },
   { id: 'version', label: 'Iris version' },
@@ -637,6 +657,7 @@ export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<S
   ['version', 'compact'],
   ['hermes-version', 'hidden'],
   ['cache', 'compact'],
+  ['messages', 'hidden'],
   ['behind', 'hidden'],
   ['rate', 'hidden'],
   ['turn-tokens', 'hidden'],

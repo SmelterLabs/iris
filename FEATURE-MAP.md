@@ -46,7 +46,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/sessions.md#hosts-agent-chips-and-the-startup-agent)
 
-- **Host pills** — All or one host; the selection is remembered across restarts.
+- **Host pills** — All or one host, in a labelled **Hosts** group on the left of the top bar; the selection is remembered across restarts.
 - **Agent chips** — filter the list to one agent; grouped by host in the All view of several hosts.
 - **Agent chip order** — drag a chip, Alt+Left / Alt+Right or the chip menu to reorder within its host; remembered, with Reset agent order.
 - **Agent shown at startup** — a fixed agent chip to open on, set in New session defaults.
@@ -114,7 +114,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Code blocks** — send the code to the terminal's command line, or save it as a file.
 - **Model button** — switch model, make it the agent's default, star it.
 - **Files, terminal and rail tabs** — file actions and paths; copy, paste, clear, new and end shell, send the selection to the chat; reload or close a tab.
-- **Status bar** — copy the usage figures; hide or show single items, remembered between starts.
+- **Status bar** — copy the usage figures; hide or show single items (the open session's message count among them), remembered between starts.
 - **Sub-agents** — open the stream, steer, compare, copy the output or stop, from a pill, the agent pane or the Agents tab.
 
 ## Start a new session
@@ -417,7 +417,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/workspace.md#rail-frame)
 
-- **Open and close the rail** — Topbar panel button, `Ctrl+Shift+R`, or the rail's ×; tab content loads on demand.
+- **Open and close the rail** — panel button at the right end of the chat header (the Crons header, or the corner of the empty view), `Ctrl+Shift+R`, or the rail's ×; tab content loads on demand.
 - **Switch tabs** — Seven tabs (Artifacts, Files, Agents, Terminal, Browser, Sandbox, Changes) by click or arrow keys, `Home` and `End`; icon-only below 496 px.
 - **Resize the rail** — Drag, keyboard or double-click the left edge, within 320–900 px clamped to the window; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
@@ -535,7 +535,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Chat width** — size the transcript and composer together, including a full-width option.
 - **Regional text zoom** — adjust and reset sidebar and chat independently by key, wheel or setting.
 - **Surface contrast** — select popup transparency with system accessibility overrides.
-- **Status bar layout** — show, hide or compact indicators as width changes.
+- **Status bar layout** — show, hide or compact indicators as width changes; the message count of the open session sits with the session figures.
 - **Keyboard navigation** — find shortcuts by area and switch views, focus search, refresh or jump to approvals.
 - **Dialog controls** — confirm consequential actions in context and cancel without committing them.
 
