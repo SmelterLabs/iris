@@ -316,13 +316,40 @@ export function mergeTranscriptPages(
   return [...older.filter((msg) => msg.id === undefined || msg.id === null || !fresh.has(msg.id)), ...latest];
 }
 
-/** Whether two pages hold a row in common, by id: the newer one continues the older one. */
-export function transcriptPagesMeet(
+/**
+ * The rows of `earlier` that a newer read of the latest page no longer holds: those before
+ * the first row the two reads share. Null when they share none, so the newer read does not
+ * continue the earlier one. A running worker's latest page slides forward with every read;
+ * a pane that holds the pages before it keeps these rows, or they would be lost between the
+ * two with no cursor to read them again.
+ *
+ * Rows are matched by id. Rows without one (the gateway's tool and synthetic rows) directly
+ * before the first shared row are matched by content, so one that both reads hold is not
+ * kept twice.
+ */
+export function transcriptRowsLeftBehind(
   earlier: readonly PersistedMessage[],
   later: readonly PersistedMessage[],
-): boolean {
-  const ids = new Set(earlier.map((msg) => msg.id).filter((id) => id !== undefined && id !== null));
-  return later.some((msg) => msg.id !== undefined && msg.id !== null && ids.has(msg.id));
+): PersistedMessage[] | null {
+  const hasId = (msg: PersistedMessage) => msg.id !== undefined && msg.id !== null;
+  const at = new Map<PersistedMessage['id'], number>();
+  later.forEach((msg, index) => {
+    if (hasId(msg) && !at.has(msg.id)) at.set(msg.id, index);
+  });
+  let cut = earlier.findIndex((msg) => hasId(msg) && at.has(msg.id));
+  if (cut < 0) return null;
+  let match = at.get(earlier[cut].id) as number;
+  while (
+    cut > 0 &&
+    match > 0 &&
+    !hasId(earlier[cut - 1]) &&
+    !hasId(later[match - 1]) &&
+    JSON.stringify(earlier[cut - 1]) === JSON.stringify(later[match - 1])
+  ) {
+    cut -= 1;
+    match -= 1;
+  }
+  return earlier.slice(0, cut);
 }
 
 /** The stream pane's width when the stage has the room. */

@@ -17,7 +17,7 @@
     isNearStreamEnd,
     mergeTranscriptPages,
     STREAM_PANE_WIDTH,
-    transcriptPagesMeet,
+    transcriptRowsLeftBehind,
     type SubagentStreamStep,
   } from '../subagentStream';
   import {
@@ -257,10 +257,19 @@
       if (res.available) {
         // The run moved on by more than a page since the last read: the older pages no
         // longer join up with the newest one, and are let go rather than shown with a gap.
-        if (olderPages.length > 0 && latestPage && !transcriptPagesMeet(latestPage, res.messages)) {
+        //
+        // Otherwise the newest page slid forward over the one held: the rows that fell off
+        // its front are kept with the older pages, or they would sit between the two with no
+        // cursor left to read them. A read of an earlier page that is still on its way
+        // counts as holding it, since its cursor belongs to the page being replaced.
+        const holdsOlder = olderPages.length > 0 || loadingOlder;
+        const leftBehind = holdsOlder && latestPage ? transcriptRowsLeftBehind(latestPage, res.messages) : null;
+        if (leftBehind) {
+          if (leftBehind.length > 0) olderPages = [...olderPages, ...leftBehind];
+        } else {
           olderPages = [];
+          olderCursor = res.nextCursor;
         }
-        if (olderPages.length === 0) olderCursor = res.nextCursor;
         latestPage = res.messages;
       }
       loadError = null;
@@ -303,6 +312,12 @@
     try {
       const res = await api.getTranscript(agentId, sessionId, id, TRANSCRIPT_LIMIT, cursor);
       if (mine !== generation) return;
+      // The newest page was replaced by one that does not continue it: this page no longer
+      // joins up with what is shown.
+      if (olderCursor !== cursor) {
+        loadingOlder = false;
+        return;
+      }
       const before = scrollEl ? scrollEl.scrollHeight - scrollEl.scrollTop : 0;
       olderPages = mergeTranscriptPages(res.messages, olderPages);
       olderCursor = res.nextCursor;

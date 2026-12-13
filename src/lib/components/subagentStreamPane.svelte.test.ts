@@ -770,6 +770,63 @@ describe('SubagentStreamPane: the newest page of a long transcript', () => {
     expect(q('[data-stream-output]')?.textContent).toContain('final verdict');
   });
 
+  it('keeps the rows that slide off the newest page once the earlier steps are held', async () => {
+    // A page is 12 rows here: the last six steps. The worker is on step 10, then 12, then 15.
+    let count = 10;
+    const api = transcriptApi((cursor) => {
+      const all = longTranscript(count);
+      return cursor === 'older-1'
+        ? { messages: all.slice(0, 9), nextCursor: null }
+        : { messages: all.slice(-12), nextCursor: 'older-1' };
+    });
+    const view = render([worker({ toolCount: 10, recentTools: [] })], { api });
+    click(pill('sub-a'));
+    await settle();
+    click(q<HTMLButtonElement>('[data-stream-load-older]')!);
+    await settle();
+    expect(q('[data-stream-load-older]')).toBeNull();
+
+    const allSteps = (n: number) =>
+      Array.from({ length: n }, (_, k) => `${(k + 1) % 3 === 0 ? 'search_files' : 'read_file'} src/file-${k + 1}.ts`);
+    click(q<HTMLButtonElement>('[data-stream-fold-toggle]')!);
+    expect(stepNames()).toEqual(allSteps(10));
+
+    for (const next of [12, 15]) {
+      count = next;
+      await vi.advanceTimersByTimeAsync(3000);
+      view.setItems([worker({ toolCount: next, recentTools: [], updatedAt: NOW + next * 1000 })]);
+      await settle();
+      // Every step from the first to the newest, each once: none lost between the pages.
+      expect(stepNames()).toEqual(allSteps(next));
+    }
+    expect(q('[data-stream-task]')?.textContent).toContain('Audit everything');
+    expect(q('[data-stream-load-older]')).toBeNull();
+  });
+
+  it('lets the earlier steps go when the run moved on by more than a page', async () => {
+    let count = 10;
+    const api = transcriptApi((cursor) => {
+      const all = longTranscript(count);
+      return cursor ? { messages: all.slice(0, 9), nextCursor: null } : { messages: all.slice(-12), nextCursor: `older-${count}` };
+    });
+    const view = render([worker({ toolCount: 10, recentTools: [] })], { api });
+    click(pill('sub-a'));
+    await settle();
+    click(q<HTMLButtonElement>('[data-stream-load-older]')!);
+    await settle();
+    expect(q('[data-stream-load-older]')).toBeNull();
+
+    count = 30;
+    await vi.advanceTimersByTimeAsync(3000);
+    view.setItems([worker({ toolCount: 30, recentTools: [], updatedAt: NOW + 30_000 })]);
+    await settle();
+    // Only the newest page is shown, with the way back to the steps before it.
+    click(q<HTMLButtonElement>('[data-stream-fold-toggle]')!);
+    expect(stepNames()[0]).toBe('read_file src/file-25.ts');
+    expect(stepNames()).toHaveLength(6);
+    expect(q('[data-stream-load-older]')).not.toBeNull();
+  });
+
   it('does not repeat the steps of the page as live steps of a long run', async () => {
     const all = longTranscript(40);
     const api = transcriptApi(() => ({ messages: all.slice(-20), nextCursor: 'older-1' }));

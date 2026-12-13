@@ -8,7 +8,7 @@ import {
   mergeTranscriptPages,
   STREAM_FOLLOW_SLACK,
   STREAM_PANE_WIDTH,
-  transcriptPagesMeet,
+  transcriptRowsLeftBehind,
   type SubagentStreamStep,
 } from './subagentStream';
 import type { PersistedMessage } from './types';
@@ -481,9 +481,35 @@ describe('pages of a transcript', () => {
     expect(merged[2].content).toBe('row 3, read again');
   });
 
-  it('tells whether a newer read continues an earlier one', () => {
-    expect(transcriptPagesMeet([row(1), row(2)], [row(2), row(3)])).toBe(true);
-    expect(transcriptPagesMeet([row(1), row(2)], [row(7), row(8)])).toBe(false);
-    expect(transcriptPagesMeet([], [row(1)])).toBe(false);
+  it('keeps the rows a newer read of the latest page no longer holds', () => {
+    const left = (earlier: PersistedMessage[], later: PersistedMessage[]) => {
+      const rows = transcriptRowsLeftBehind(earlier, later);
+      return rows && ids(rows);
+    };
+    // The page slid forward by two rows.
+    expect(left([row(1), row(2), row(3), row(4)], [row(3), row(4), row(5), row(6)])).toEqual([1, 2]);
+    // The same page again, or one that only grew: nothing fell off its front.
+    expect(left([row(1), row(2)], [row(1), row(2)])).toEqual([]);
+    expect(left([row(1), row(2)], [row(1), row(2), row(3)])).toEqual([]);
+    // No row in common: the newer read does not continue the earlier one.
+    expect(left([row(1), row(2)], [row(7), row(8)])).toBeNull();
+    expect(left([], [row(1)])).toBeNull();
+  });
+
+  it('does not keep a row without an id that the newer read still holds', () => {
+    const result = (n: number): PersistedMessage => ({ role: 'tool', content: `result ${n}`, timestamp: n });
+    // Rows 1 and its result fell off; the result of row 2 opens the newer page.
+    const earlier = [row(1), result(1), row(2), result(2), row(3), result(3)];
+    const later = [result(2), row(3), result(3), row(4), result(4)];
+    const kept = transcriptRowsLeftBehind(earlier, later)!;
+    expect(kept.map((msg) => msg.content)).toEqual(['row 1', 'result 1', 'row 2']);
+    // Joined up again, every row is there once.
+    expect(mergeTranscriptPages(kept, later).map((msg) => msg.content)).toEqual([
+      'row 1', 'result 1', 'row 2', 'result 2', 'row 3', 'result 3', 'row 4', 'result 4',
+    ]);
+    // A different result in the same place is not taken for the same row.
+    expect(transcriptRowsLeftBehind([row(1), result(1), row(2)], [result(9), row(2)])!.map((m) => m.content)).toEqual([
+      'row 1', 'result 1',
+    ]);
   });
 });
