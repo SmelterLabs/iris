@@ -2,13 +2,14 @@
   import { onDestroy } from 'svelte';
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { copyText } from '../contextMenus/clipboard';
+  import { describeContextUsage } from '../contextUsage';
   import { statusBarMenuItems } from '../contextMenus/statusBar';
   import {
     cacheNextChangeDelayMs,
     describeBehind,
     describeCache,
-    describeContext,
     describeHermesVersion,
+    describeMessageCount,
     describeRate,
     describeTurnTokens,
     describeUpdate,
@@ -49,6 +50,8 @@
     liveRate: TurnRate | null;
     lastRate: TurnRate | null;
     streaming: boolean;
+    /** Messages in the session in view; null leaves the item off the bar. */
+    messageCount?: number | null;
     appVersion: string;
     buildSha: string;
     buildDate: string;
@@ -76,6 +79,7 @@
     liveRate,
     lastRate,
     streaming,
+    messageCount = null,
     appVersion,
     buildSha,
     buildDate,
@@ -130,10 +134,10 @@
     if (sessionActive) {
       const session = { metrics, lastUsage, sessionModel };
       list.push(
-        describeContext(session),
         describeCache(session, now),
         describeTurnTokens(runUsage, lastUsage, streaming),
         describeRate({ live: liveRate, last: lastRate, streaming }),
+        describeMessageCount(messageCount),
       );
     }
     list.push(
@@ -157,9 +161,15 @@
   // What the user hid is left out before the bar decides what fits.
   const segments = $derived(allSegments.filter((segment) => !hiddenItems.includes(segment.id)));
 
-  /** What a right-click on the bar offers (`contextMenus/statusBar.ts`). */
+  /**
+   * What a right-click on the bar offers (`contextMenus/statusBar.ts`). The copied figures
+   * still start with the context window, which is drawn as the ring in the composer.
+   */
   function barMenu(): MenuEntry[] {
-    const usage = usageFiguresText(allSegments);
+    const context = sessionActive
+      ? `Context window: ${describeContextUsage({ metrics, lastUsage, sessionModel }).summary}`
+      : '';
+    const usage = [context, usageFiguresText(allSegments)].filter(Boolean).join('\n');
     const change = onHiddenItemsChange;
     return statusBarMenuItems(
       { usage, hidden: hiddenItems },
@@ -201,7 +211,7 @@
 
 {#snippet segmentBody(segment: StatusSegment)}
   {#if segment.icon}
-    <StatusBarIcon name={segment.icon} meter={segment.meter} />
+    <StatusBarIcon name={segment.icon} />
   {/if}
   <!-- The full text is always available to assistive technology, whatever is drawn. -->
   <span class="sr-only">{segment.label}: {segment.text.trim()}</span>

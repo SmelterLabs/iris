@@ -1,8 +1,9 @@
 <script lang="ts">
   /**
-   * The header's host selection: an All pill, then one pill per host with its live status.
-   * Exactly one of them is active. The host pills scroll sideways in their own slot when
-   * they do not fit; the All pill stays put.
+   * The header's host selection: a muted "Hosts" label, an All pill, then one pill per host
+   * with its live status. Exactly one pill is active. The host pills scroll sideways in their
+   * own slot when they do not fit; the All pill stays put. The label names the group for
+   * assistive technology, is not focusable, and is the first thing to go in a narrow window.
    */
   import { toggleHostFilter } from '../hostFilter';
   import type { HostHealthStatus } from '../types';
@@ -20,6 +21,10 @@
 
   let { hosts, hostFilter, configuredCount, onHostFilterChange }: Props = $props();
 
+  const labelId = $props.id();
+  // Until the hosts have reported, the strip shows a "Hosts: N" pill, which is its own label.
+  const labelled = $derived(hosts.length > 0);
+
   function hostDotClass(h: HostHealthStatus): string {
     if (!h.online) return 'iris-dot-err';
     if (h.status === 'ok') return 'iris-dot-ok';
@@ -34,6 +39,20 @@
   }
 </script>
 
+<div
+  class="flex min-w-0 flex-1 items-center gap-1.5"
+  role="group"
+  aria-labelledby={labelled ? labelId : undefined}
+  aria-label={labelled ? undefined : 'Hosts'}
+  data-host-filter
+>
+{#if labelled}
+  <!-- Hidden below the `lg` width; a hidden element still names the group. -->
+  <span id={labelId} class="hidden shrink-0 select-none text-[10.5px] iris-dim lg:inline" data-host-filter-label>
+    Hosts
+  </span>
+{/if}
+
 <button
   type="button"
   class="shrink-0 px-2.5 py-0.5 {hostFilter === null ? 'iris-pill-active' : 'iris-pill'}"
@@ -45,7 +64,7 @@
 </button>
 
 {#if hosts.length > 0}
-  <OverflowRow label="Hosts" revealKey={hostFilter} centered>
+  <OverflowRow label="Configured hosts" revealKey={hostFilter} centered>
     {#each hosts as h (h.hostId)}
       <button
         type="button"
@@ -73,3 +92,4 @@
     Hosts: {configuredCount}
   </span>
 {/if}
+</div>

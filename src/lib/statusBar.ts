@@ -23,7 +23,7 @@ export const DASH = '—';
 export const BRIDGE_PLUGIN = 'iris-gateway-bridge';
 
 export type SegmentTone = 'normal' | 'dim' | 'ok' | 'warn' | 'danger' | 'accent';
-export type SegmentIcon = 'ring' | 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind';
+export type SegmentIcon = 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind';
 export type SegmentMode = 'full' | 'compact' | 'hidden';
 export type SegmentAction = 'open-update' | 'show-details';
 
@@ -37,11 +37,9 @@ export interface StatusSegment {
   compactText: string | null;
   tone: SegmentTone;
   tooltip: string;
-  /** 0–100: how much of a `ring` icon's outline is drawn. Null: an empty ring, or no ring. */
-  meter: number | null;
   /** Makes the segment a button. */
   action: SegmentAction | null;
-  /** Short name for assistive technology, e.g. "Context window". */
+  /** Short name for assistive technology, e.g. "Prompt cache". */
   label: string;
 }
 
@@ -142,27 +140,7 @@ export function mergeSessionMetrics(
   return { ...prev, cache: next.cache, cacheWarmUntilMs: next.cacheWarmUntilMs };
 }
 
-// --------------------------------------------------------------------------- context
-
-export const CONTEXT_WARN_PERCENT = 70;
-export const CONTEXT_DANGER_PERCENT = 90;
-
-/** Whole percent of the context window in use, 0–100; null when either figure is unusable. */
-export function contextPercent(used: number, max: number): number | null {
-  if (!Number.isFinite(used) || !Number.isFinite(max) || max <= 0 || used < 0) return null;
-  return Math.max(0, Math.min(100, Math.round((used / max) * 100)));
-}
-
-/** A figure space: as wide as a digit, so padded text keeps its width as the number changes. */
-const FIGURE_SPACE = ' ';
-/** `100%`: the widest percent, which every context text is padded to. */
-const PERCENT_WIDTH = 4;
-
-export function contextTone(percent: number): SegmentTone {
-  if (percent >= CONTEXT_DANGER_PERCENT) return 'danger';
-  if (percent >= CONTEXT_WARN_PERCENT) return 'warn';
-  return 'normal';
-}
+// --------------------------------------------------------------------------- session tokens
 
 /** One line per known figure: `Last turn: input 1,200 · output 640 · …`. Null when none is known. */
 export function tokenBreakdownLine(
@@ -203,71 +181,6 @@ export interface SessionSegmentInput {
   lastUsage: RunUsage | null;
   /** The model the session is set to, used until the gateway names the one that served a turn. */
   sessionModel: string | null;
-}
-
-export function describeContext(input: SessionSegmentInput): StatusSegment {
-  const { metrics, lastUsage, sessionModel } = input;
-  const base = {
-    id: 'context',
-    side: 'left' as const,
-    icon: 'ring' as const,
-    // The ring alone in a narrow window.
-    compactText: '',
-    action: null,
-    label: 'Context window',
-  };
-  const model = metrics?.model ?? sessionModel;
-  const modelLine = model ? `Model: ${model}` : null;
-  const breakdown = tokenBreakdownLine(metrics, lastUsage);
-
-  const unavailable = (reason: string): StatusSegment => ({
-    ...base,
-    text: DASH.padEnd(PERCENT_WIDTH, FIGURE_SPACE),
-    tone: 'dim',
-    meter: null,
-    tooltip: ['Context window', reason, modelLine, breakdown].filter(Boolean).join('\n'),
-  });
-
-  if (!metrics) return unavailable('Not loaded yet.');
-  if (!metrics.bridgeAvailable) {
-    return unavailable(
-      `Not reported by this gateway.\nInstall the optional ${BRIDGE_PLUGIN} plugin on the gateway to see it.`,
-    );
-  }
-  const context = metrics.context;
-  const percent = context ? contextPercent(context.used, context.max) : null;
-  if (!context || percent === null) {
-    return unavailable('Known after the next turn in this session.');
-  }
-
-  // The percent is approximate when either side of it is: an estimated size, or a window nobody declared.
-  const approx = context.estimated || context.maxDefaulted ? '~' : '';
-  const tooltip = [
-    `Context window: ${context.estimated ? '~' : ''}${formatExactTokens(context.used)} of ${formatExactTokens(context.max)} tokens (${approx}${Math.round((context.used / context.max) * 100)}%)`,
-    context.estimated
-      ? 'The size is the gateway’s estimate: the provider reported no token count for this request.'
-      : 'The size is the provider’s token count for the latest model request.',
-    context.maxDefaulted
-      ? 'No context window is declared for this model, so the limit is the gateway’s default.'
-      : null,
-    context.used > context.max ? 'The provider counted more tokens than this limit.' : null,
-    metrics.source === 'live' ? 'Updating during this turn.' : null,
-    context.compressions > 0
-      ? `Compressed ${context.compressions} time${context.compressions === 1 ? '' : 's'}.`
-      : null,
-    modelLine,
-    breakdown,
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  return {
-    ...base,
-    text: `${approx}${`${percent}%`.padEnd(PERCENT_WIDTH, FIGURE_SPACE)}`,
-    tone: contextTone(percent),
-    meter: percent,
-    tooltip,
-  };
 }
 
 // --------------------------------------------------------------------------- prompt cache
@@ -339,7 +252,7 @@ function cacheTokensLine(metrics: SessionMetricsView | null, lastUsage: RunUsage
 
 export function describeCache(input: SessionSegmentInput, nowMs: number): StatusSegment {
   const { metrics, lastUsage } = input;
-  const base = { id: 'cache', side: 'left' as const, action: null, meter: null, label: 'Prompt cache' };
+  const base = { id: 'cache', side: 'left' as const, action: null, label: 'Prompt cache' };
   const tokens = cacheTokensLine(metrics, lastUsage);
   const state = metrics?.bridgeAvailable ? cacheState(metrics.cacheWarmUntilMs, nowMs) : 'unknown';
 
@@ -432,7 +345,6 @@ export function describeTurnTokens(
     text: `${compact(input)} in · ${compact(output)} out`,
     compactText: null,
     tone: known(input) || known(output) ? 'normal' : 'dim',
-    meter: null,
     action: 'show-details',
     label: 'Turn tokens',
     tooltip: lines.join('\n'),
@@ -461,7 +373,6 @@ export function describeRate(input: RateInput): StatusSegment {
     side: 'left' as const,
     icon: 'bolt' as const,
     action: null,
-    meter: null,
     compactText: null,
     label: 'Tokens per second',
   };
@@ -495,6 +406,25 @@ export function describeRate(input: RateInput): StatusSegment {
     text: formatRate(rate),
     tone: input.streaming ? 'accent' : 'normal',
     tooltip: [input.streaming ? 'Tokens per second, this turn' : 'Tokens per second, last turn', basis, ttft, definition].join('\n'),
+  };
+}
+
+// --------------------------------------------------------------------------- message count
+
+/** `201 msgs` for the session in view; null when the count is not known. */
+export function describeMessageCount(count: number | null | undefined): StatusSegment | null {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return null;
+  const n = Math.floor(count);
+  return {
+    id: 'messages',
+    side: 'left',
+    icon: null,
+    text: `${n} ${n === 1 ? 'msg' : 'msgs'}`,
+    compactText: null,
+    tone: 'dim',
+    action: null,
+    label: 'Messages',
+    tooltip: `${formatExactTokens(n)} ${n === 1 ? 'message' : 'messages'} in this session.`,
   };
 }
 
@@ -549,7 +479,6 @@ export function describeHermesVersion(
     text: `Hermes ${formatted}`,
     compactText: null,
     tone: 'dim',
-    meter: null,
     action: null,
     label: 'Hermes gateway version',
     tooltip: [
@@ -615,7 +544,6 @@ export function describeVersion(input: VersionInput): StatusSegment {
     text: sha ? `Iris ${version} · ${sha}` : `Iris ${version}`,
     compactText: `Iris ${version}`,
     tone: 'normal',
-    meter: null,
     action: null,
     label: 'Iris app version',
     tooltip: [
@@ -651,7 +579,6 @@ export function describeBehind(
     text: `Iris ${label}`,
     compactText: null,
     tone: 'normal',
-    meter: null,
     action: null,
     label: 'Iris commits behind',
     tooltip: `${count} newer Iris commit${count === 1 ? '' : 's'} available on main.`,
@@ -672,7 +599,6 @@ export function describeUpdate(
     text: 'Update available',
     compactText: '',
     tone: 'warn',
-    meter: null,
     action: 'open-update',
     label: 'Update available',
     tooltip: `A newer Iris update${target} is ready. Click to view details and update.`,
@@ -684,13 +610,14 @@ export function describeUpdate(
 /**
  * The items a user can take off the bar (right-click on the bar), with the name the menu
  * shows for each. The update marker is not among them: it is the way to an update.
- * The choice is saved as `ui.statusBarHiddenItems` in the config file.
+ * The choice is saved as `ui.statusBarHiddenItems` in the config file. An id that is no
+ * longer an item of the bar (`context`, now the ring in the composer) is dropped on read.
  */
 export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'context', label: 'context window' },
   { id: 'cache', label: 'prompt cache' },
   { id: 'turn-tokens', label: 'turn tokens' },
   { id: 'rate', label: 'tokens per second' },
+  { id: 'messages', label: 'message count' },
   { id: 'behind', label: 'commits behind' },
   { id: 'hermes-version', label: 'Hermes version' },
   { id: 'version', label: 'Iris version' },
@@ -730,13 +657,12 @@ export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<S
   ['version', 'compact'],
   ['hermes-version', 'hidden'],
   ['cache', 'compact'],
+  ['messages', 'hidden'],
   ['behind', 'hidden'],
   ['rate', 'hidden'],
   ['turn-tokens', 'hidden'],
-  ['context', 'compact'],
   ['update', 'compact'],
   ['cache', 'hidden'],
-  ['context', 'hidden'],
 ];
 
 const CHAR_WIDTH_PX = 6.3;

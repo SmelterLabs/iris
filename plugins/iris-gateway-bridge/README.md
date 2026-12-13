@@ -132,7 +132,7 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 
 ## Session Metrics Route
 
-`GET /api/iris/sessions/{id}/metrics` (and `/p/<profile>/api/iris/sessions/{id}/metrics`) feeds the context and prompt-cache items of Iris's status bar. The stock API server reports only a turn's token totals, when the turn ends; this route adds the figures Hermes already keeps on the agent that ran the turn:
+`GET /api/iris/sessions/{id}/metrics` (and `/p/<profile>/api/iris/sessions/{id}/metrics`) feeds the context ring in Iris's composer and the prompt-cache item of its status bar. The stock API server reports only a turn's token totals, when the turn ends; this route adds the figures Hermes already keeps on the agent that ran the turn:
 
 | Field | Meaning |
 |---|---|
