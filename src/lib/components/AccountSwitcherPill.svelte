@@ -32,11 +32,15 @@
     (snapshot?.providers ?? []).filter((p) => p.accounts.length > 1),
   );
 
-  const pillSummary = $derived.by(() => {
-    if (multiAccountProviders.length === 0) return null;
-    const primary = multiAccountProviders[0];
-    const active = primary.accounts.find((a) => a.active) ?? primary.accounts[0];
-    return active?.label ?? null;
+  // The pill itself always reads "Accounts": a host can pool accounts for
+  // several providers, so naming one of them there would misrepresent the rest.
+  // The account each provider is using goes in the tooltip instead.
+  const pillTooltip = $derived.by(() => {
+    const lines = multiAccountProviders.flatMap((group) => {
+      const active = group.accounts.find((a) => a.active) ?? group.accounts[0];
+      return active ? [`${group.name}: ${active.label}`] : [];
+    });
+    return ['Switch accounts', ...lines].join('\n');
   });
 
   async function refresh(silent = false) {
@@ -151,14 +155,14 @@
   <div class="relative shrink-0" bind:this={rootEl}>
     <button
       type="button"
-      class="iris-pill inline-flex h-6 max-w-[210px] items-center gap-1.5 px-2.5 text-[11px]"
+      class="iris-pill inline-flex h-6 items-center gap-1.5 px-2.5 text-[11px]"
       aria-haspopup="menu"
       aria-expanded={open}
-      title={pillSummary ? `Active account: ${pillSummary} (click to switch)` : 'Switch accounts'}
+      title={pillTooltip}
       onclick={toggleMenu}
     >
       <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"></span>
-      <span class="truncate">{pillSummary ?? 'Accounts'}</span>
+      <span>Accounts</span>
       <span class="iris-muted text-[9px]">▾</span>
     </button>
 
