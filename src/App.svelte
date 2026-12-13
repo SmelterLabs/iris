@@ -165,7 +165,7 @@
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
-  import { onEventStreamReconnected } from './lib/transport';
+  import { isPreviewRuntime, onEventStreamReconnected } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
     AUTO_MODEL_BACKOFF_MS,
@@ -291,6 +291,8 @@
   } from './lib/types';
 
   let bootstrap = $state<AppBootstrap | null>(null);
+  /** The page runs on sample data because no Iris backend is mounted at its origin. */
+  let previewMode = $state(false);
   let error = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let activeView = $state<'sessions' | 'crons'>('sessions');
@@ -2174,6 +2176,8 @@
       unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
       unlistenFolderDrops = await listenFolderDrops(handleFolderDrop);
       const data = await getAppBootstrap();
+      // Known once the first command was answered: sample data, or a real backend.
+      previewMode = isPreviewRuntime();
       bootstrap = data;
       groupBy = data.config.ui.groupBy;
       orderBy = data.config.ui.orderBy;
@@ -3331,6 +3335,15 @@
         {#if bootstrap}
           <span class="iris-pill hidden px-1.5 py-0.5 text-[10.5px] iris-dim md:inline-flex">
             v{bootstrap.appVersion}
+          </span>
+        {/if}
+        {#if previewMode}
+          <span
+            class="iris-tint-info inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+            data-testid="preview-mode-badge"
+            title="Preview mode: Iris is showing sample data. Nothing here reaches a gateway, and changes are lost when the page reloads."
+          >
+            Preview<span class="hidden sm:inline">&nbsp;mode</span>
           </span>
         {/if}
       </div>

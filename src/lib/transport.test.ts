@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getAppBootstrap, listAllJobs, listAllSessions, listenRunEvents } from './ipc';
+import { _resetPreviewBackendForTest } from './preview/backend';
 import {
   _resetWebEventSourceForTest,
+  classifyHealthProbe,
   onEventStreamReconnected,
   hasBackendRuntime,
   invokeCommand,
+  isPreviewRuntime,
   isTauriRuntime,
   isWebBackendRuntime,
   listenEvent,
 } from './transport';
+import type { RunStreamPayload } from './types';
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -39,9 +44,19 @@ class FakeEventSource {
   }
 }
 
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+/** What `iris-web` answers on `GET /api/health`. */
+const healthyWeb = () => json({ status: 'ok', version: '1.0.0', mode: 'web' });
+
 describe('transport (web backend mode)', () => {
   const originalEventSource = globalThis.EventSource;
   const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    globalThis.fetch = vi.fn(async () => healthyWeb()) as typeof fetch;
+  });
 
   afterEach(() => {
     _resetWebEventSourceForTest();
@@ -125,5 +140,237 @@ describe('transport (web backend mode)', () => {
     es.emit('open', null);
     expect(reconnects).toBe(1);
     unlisten();
+  });
+});
+
+/** A fetch for a page whose origin answers `/api/health` with `health` and commands with `command`. */
+function originWith(
+  health: () => Response | Promise<Response>,
+  command: (name: string) => Response = () => new Response('', { status: 404 }),
+) {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/health') return health();
+    return command(url.replace('/api/cmd/', ''));
+  });
+}
+
+const commandCalls = (fetchMock: ReturnType<typeof originWith>) =>
+  fetchMock.mock.calls.filter(([input]) => String(input).startsWith('/api/cmd/'));
+
+describe('transport in a browser with no Iris backend (standalone Preview mode)', () => {
+  const originalEventSource = globalThis.EventSource;
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  });
+
+  afterEach(() => {
+    _resetWebEventSourceForTest();
+    _resetPreviewBackendForTest();
+    FakeEventSource.instances = [];
+    globalThis.EventSource = originalEventSource;
+    globalThis.fetch = originalFetch;
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['a dev server that answers 404', () => new Response('', { status: 404 })],
+    [
+      'a static host that answers every path with its page',
+      () => new Response('<!doctype html><title>Iris</title>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+    ],
+    ['a static host that refuses the method', () => new Response('Method Not Allowed', { status: 405 })],
+  ])('enters Preview mode on %s and loads the sample sessions', async (_name, health) => {
+    const fetchMock = originWith(health);
+    globalThis.fetch = fetchMock as typeof fetch;
+    expect(isPreviewRuntime()).toBe(false);
+
+    const boot = await getAppBootstrap();
+    expect(isPreviewRuntime()).toBe(true);
+    expect(isWebBackendRuntime()).toBe(false);
+    expect(hasBackendRuntime()).toBe(true);
+    expect(boot.appVersion).toContain('preview');
+    expect(boot.config.agents.length).toBeGreaterThan(1);
+
+    const { sessions, errors } = await listAllSessions({ limit: 200 });
+    expect(errors).toEqual([]);
+    expect(sessions.length).toBeGreaterThan(3);
+    expect((await listAllJobs()).jobs.length).toBeGreaterThan(0);
+
+    // One probe decided it; no command was ever posted to the origin.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(commandCalls(fetchMock)).toHaveLength(0);
+  });
+
+  it('opens no event stream and delivers the scripted reply to run listeners', async () => {
+    vi.useFakeTimers();
+    globalThis.fetch = originWith(() => new Response('', { status: 404 })) as typeof fetch;
+    const events: RunStreamPayload[] = [];
+    const unlisten = await listenRunEvents((payload) => events.push(payload));
+    expect(FakeEventSource.instances).toHaveLength(0);
+
+    const { sessions } = await listAllSessions();
+    const target = sessions[0];
+    const sent = await invokeCommand<{ runId: string }>('send_turn', {
+      agentId: target.agentId,
+      request: { body: { session_id: target.id }, text: 'Hello', items: [], cwd: null, idempotencyKey: null },
+    });
+    await vi.runAllTimersAsync();
+
+    expect(events.length).toBeGreaterThan(2);
+    expect(events.every((e) => e.runId === sent.runId)).toBe(true);
+    expect((events[events.length - 1].frame?.json as { event: string }).event).toBe('run.completed');
+
+    unlisten();
+    expect(FakeEventSource.instances).toHaveLength(0);
+  });
+
+  it('says so when a command has no sample data instead of posting it', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const fetchMock = originWith(() => new Response('', { status: 404 }));
+    globalThis.fetch = fetchMock as typeof fetch;
+    await expect(invokeCommand('terminal_spawn')).rejects.toThrow(/Preview mode/);
+    expect(commandCalls(fetchMock)).toHaveLength(0);
+    info.mockRestore();
+  });
+});
+
+describe('transport in a browser served by iris-web: errors are never replaced by sample data', () => {
+  const originalEventSource = globalThis.EventSource;
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  });
+
+  afterEach(() => {
+    _resetWebEventSourceForTest();
+    _resetPreviewBackendForTest();
+    FakeEventSource.instances = [];
+    globalThis.EventSource = originalEventSource;
+    globalThis.fetch = originalFetch;
+  });
+
+  it.each([
+    ['a failing command (500)', healthyWeb, () => json({ error: 'gateway unreachable' }, 500), 'gateway unreachable'],
+    ['a rejected sign-in (401)', healthyWeb, () => json({ error: 'unauthorized' }, 401), 'unauthorized'],
+    ['an unknown command (404)', healthyWeb, () => json({ error: "unknown command 'get_app_bootstrap'" }, 404), "unknown command 'get_app_bootstrap'"],
+    ['a gateway error in plain text (502)', healthyWeb, () => new Response('Bad Gateway', { status: 502 }), 'Bad Gateway'],
+    ['a server that is down behind a proxy (502 everywhere)', () => new Response('', { status: 502 }), () => new Response('', { status: 502 }), 'Request failed (502)'],
+    ['a server that fails its own health check (500)', () => json({ error: 'boom' }, 500), () => json({ error: 'boom' }, 500), 'boom'],
+    ['a sign-in wall in front of the whole origin (401)', () => new Response('<html>Sign in</html>', { status: 401 }), () => new Response('', { status: 401 }), 'Request failed (401)'],
+    ['a sign-in redirect that could not be followed (403)', () => new Response('', { status: 403 }), () => new Response('', { status: 403 }), 'Request failed (403)'],
+  ])('surfaces %s', async (_name, health, command, message) => {
+    const fetchMock = originWith(health, command);
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    await expect(getAppBootstrap()).rejects.toBe(message);
+    expect(isPreviewRuntime()).toBe(false);
+    expect(isWebBackendRuntime()).toBe(true);
+    expect(commandCalls(fetchMock)).toHaveLength(1);
+  });
+
+  it('surfaces a network failure of the health check and of the command', async () => {
+    globalThis.fetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+    await expect(getAppBootstrap()).rejects.toThrow('Failed to fetch');
+    expect(isPreviewRuntime()).toBe(false);
+  });
+
+  it('never switches to sample data once the server has answered', async () => {
+    let healthy = true;
+    const fetchMock = originWith(
+      () => (healthy ? healthyWeb() : new Response('', { status: 404 })),
+      () => (healthy ? json([]) : new Response('', { status: 404 })),
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    await expect(invokeCommand('get_hosts_health')).resolves.toEqual([]);
+    // The server goes away and something else answers 404 for every path.
+    healthy = false;
+    await expect(invokeCommand('get_hosts_health')).rejects.toBe('Request failed (404)');
+    expect(isPreviewRuntime()).toBe(false);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/api/health')).toHaveLength(1);
+  });
+
+  it('asks again after an inconclusive health check, and stays on the server once a command worked', async () => {
+    let up = false;
+    const fetchMock = originWith(
+      () => (up ? new Response('', { status: 404 }) : new Response('', { status: 503 })),
+      () => json({ ok: true }),
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    // 503 on the health check says nothing; the command is sent and answered.
+    await expect(invokeCommand('dismiss_deploy_error')).resolves.toEqual({ ok: true });
+    up = true;
+    await expect(invokeCommand('dismiss_deploy_error')).resolves.toEqual({ ok: true });
+    expect(isPreviewRuntime()).toBe(false);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/api/health')).toHaveLength(1);
+  });
+
+  it('opens the event stream', async () => {
+    globalThis.fetch = originWith(healthyWeb) as typeof fetch;
+    const unlisten = await listenEvent('iris://run-event', () => {});
+    expect(FakeEventSource.instances).toHaveLength(1);
+    unlisten();
+  });
+});
+
+describe('classifyHealthProbe', () => {
+  it.each([
+    [200, '{"status":"ok","mode":"web"}', 'web'],
+    [200, '<!doctype html>', 'preview'],
+    [200, '', 'preview'],
+    [404, '', 'preview'],
+    [404, 'Not Found', 'preview'],
+    [404, '{"error":"unknown route"}', 'web'],
+    [405, '', 'preview'],
+    [401, '', 'unknown'],
+    [403, '<html>Sign in</html>', 'unknown'],
+    [302, '', 'unknown'],
+    [500, '', 'unknown'],
+    [502, '<html>Bad Gateway</html>', 'unknown'],
+    [503, '{"error":"starting"}', 'unknown'],
+  ])('reads %i with body %j as %s', (status, body, expected) => {
+    expect(classifyHealthProbe(status, body)).toBe(expected);
+  });
+});
+
+describe('transport inside the desktop app', () => {
+  const originalEventSource = globalThis.EventSource;
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    _resetWebEventSourceForTest();
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    globalThis.EventSource = originalEventSource;
+    globalThis.fetch = originalFetch;
+  });
+
+  it('invokes the native command and never probes, fetches or uses sample data', async () => {
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    // A dev server origin that would read as "no backend" to a browser page.
+    const fetchMock = vi.fn(async () => new Response('', { status: 404 }));
+    globalThis.fetch = fetchMock as typeof fetch;
+    const nativeInvoke = vi.fn(async (cmd: string) =>
+      cmd === 'get_app_bootstrap' ? { appVersion: '1.2.3', config: { agents: [] } } : { sessions: [], errors: [] },
+    );
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: nativeInvoke };
+
+    expect(isTauriRuntime()).toBe(true);
+    expect(isWebBackendRuntime()).toBe(false);
+    expect(hasBackendRuntime()).toBe(true);
+
+    expect((await getAppBootstrap()).appVersion).toBe('1.2.3');
+    expect(await listAllSessions()).toEqual({ sessions: [], errors: [] });
+
+    expect(nativeInvoke.mock.calls.map(([cmd]) => cmd)).toEqual(['get_app_bootstrap', 'list_all_sessions']);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(isPreviewRuntime()).toBe(false);
+    expect(FakeEventSource.instances).toHaveLength(0);
   });
 });

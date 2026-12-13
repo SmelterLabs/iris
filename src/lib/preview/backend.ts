@@ -1,0 +1,1438 @@
+/**
+ * The backend of standalone Preview mode: every command the app sends is answered here from
+ * sample data kept in memory (`fixtures.ts`). `transport.ts` routes to it only when the page
+ * is open in a browser and no `iris-web` API is mounted at its origin.
+ *
+ * Changes made in the UI (a renamed or pinned session, a new session, a sent message, an
+ * edited job or setting) are applied to the in-memory copy and are gone on reload. Nothing
+ * here reads or writes a config file, a credential or a gateway. A command with no sample
+ * answer is rejected with a message that names Preview mode, so a part of the UI that cannot
+ * work here says so instead of looking broken.
+ */
+import type {
+  AgentConfig,
+  AgentSettings,
+  FavoriteModel,
+  HostConfig,
+  IrisConfig,
+  JobRecord,
+  NewSessionDefaults,
+  PersistedMessage,
+  ProjectConfig,
+  RunStreamPayload,
+  SandboxConfig,
+  SessionSummary,
+  UiPreferences,
+} from '../types';
+import {
+  PREVIEW_CONFIG_PATH,
+  PREVIEW_SKILLS,
+  PREVIEW_VERSION,
+  SAMPLE_CHANGES,
+  SAMPLE_FILES,
+  SAMPLE_JOBS,
+  SAMPLE_REPLIES,
+  SAMPLE_REPLY_TOOL,
+  SAMPLE_SESSIONS,
+  previewAccountPool,
+  previewConfig,
+  previewModelOptions,
+  previewProviderAuth,
+  sampleMessages,
+} from './fixtures';
+
+type Args = Record<string, unknown>;
+type Emit = (eventName: string, payload: unknown) => void;
+
+let emit: Emit = () => {};
+
+/** Called by the transport once, so events made here reach the app's listeners. */
+export function connectPreviewEvents(emitter: Emit): void {
+  emit = emitter;
+}
+
+/** A session as the sample gateway stores it; agent and project names are added when listed. */
+interface StoredSession {
+  id: string;
+  agentId: string;
+  title: string;
+  titleSource: 'derived' | 'llm' | 'user' | null;
+  cwd: string | null;
+  gitBranch: string | null;
+  provider: string | null;
+  model: string | null;
+  reasoningEffort: string | null;
+  pinned: boolean;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  source: string | null;
+  messages: PersistedMessage[];
+  nextMessageId: number;
+}
+
+interface PreviewRun {
+  runId: string;
+  agentId: string;
+  sessionId: string;
+  status: 'running' | 'completed' | 'cancelled';
+  output: string;
+  seq: number;
+  timers: Array<ReturnType<typeof setTimeout>>;
+}
+
+interface PreviewState {
+  config: IrisConfig;
+  sessions: StoredSession[];
+  jobs: JobRecord[];
+  runs: Map<string, PreviewRun>;
+  localSessionState: unknown;
+  seen: Record<string, unknown>;
+  notes: Map<string, string>;
+  fallbackChains: Map<string, FavoriteModel[]>;
+  tokensCleared: Set<string>;
+  accountPools: Map<string, ReturnType<typeof previewAccountPool>>;
+  serial: number;
+  replies: number;
+}
+
+function nowSecs(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+function freshState(): PreviewState {
+  const now = nowSecs();
+  const config = previewConfig();
+  const seen: Record<string, unknown> = {};
+  const sessions = SAMPLE_SESSIONS.map((sample): StoredSession => {
+    const updatedAt = now - sample.minutesAgo * 60;
+    const messages = sampleMessages(sample, updatedAt);
+    if (sample.unread) {
+      // Seen before its last reply arrived, so the session opens as unread.
+      seen[`${sample.agentId}:${sample.id}`] = {
+        updatedAt: updatedAt - 600,
+        messageCount: Math.max(0, messages.length - 1),
+      };
+    }
+    return {
+      id: sample.id,
+      agentId: sample.agentId,
+      title: sample.title,
+      titleSource: 'llm',
+      cwd: sample.cwd,
+      gitBranch: sample.gitBranch,
+      provider: sample.provider,
+      model: sample.model,
+      reasoningEffort: sample.reasoningEffort,
+      pinned: sample.pinned === true,
+      archived: sample.archived === true,
+      createdAt: updatedAt - messages.length * 40 - 120,
+      updatedAt,
+      source: 'api_server',
+      messages,
+      nextMessageId: messages.length + 1,
+    };
+  });
+  const hour = 3_600_000;
+  const jobs = SAMPLE_JOBS.map((job): JobRecord => {
+    const agent = config.agents.find((a) => a.id === job.agentId);
+    return {
+      id: job.id,
+      hostId: agent?.hostId ?? '',
+      agentId: job.agentId,
+      agentName: agent?.name ?? job.agentId,
+      name: job.name,
+      prompt: job.prompt,
+      scheduleDisplay: job.expr,
+      schedule: { kind: 'cron', expr: job.expr },
+      timezone: null,
+      enabled: job.enabled,
+      state: job.enabled ? 'scheduled' : 'paused',
+      model: null,
+      provider: null,
+      nextRunAt: job.nextInHours === null ? null : new Date(now * 1000 + job.nextInHours * hour).toISOString(),
+      lastRunAt: job.lastHoursAgo === null ? null : new Date(now * 1000 - job.lastHoursAgo * hour).toISOString(),
+      pausedReason: job.enabled ? null : 'Paused by the user.',
+    };
+  });
+  return {
+    config,
+    sessions,
+    jobs,
+    runs: new Map(),
+    localSessionState: null,
+    seen,
+    notes: new Map([['demo-app', 'Ship dark mode behind the settings toggle first.\n- [x] theme storage\n- [ ] first paint']]),
+    fallbackChains: new Map(),
+    tokensCleared: new Set(),
+    accountPools: new Map(),
+    serial: 0,
+    replies: 0,
+  };
+}
+
+let state: PreviewState = freshState();
+
+/** Test-only: forget every change and stop scripted replies that are still streaming. */
+export function _resetPreviewBackendForTest(): void {
+  for (const run of state.runs.values()) run.timers.forEach(clearTimeout);
+  state = freshState();
+  emit = () => {};
+}
+
+// --- Helpers ---------------------------------------------------------------------------
+
+function unavailable(cmd: string): never {
+  throw new Error(
+    `Preview mode: '${cmd}' has no sample data. Run the Iris app or an Iris web server to use it.`,
+  );
+}
+
+const str = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+const record = (value: unknown): Args =>
+  value && typeof value === 'object' ? (value as Args) : {};
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+function nextId(prefix: string): string {
+  state.serial += 1;
+  return `${prefix}-${state.serial}`;
+}
+
+function agentOf(agentId: unknown): AgentConfig {
+  const agent = state.config.agents.find((a) => a.id === agentId);
+  if (!agent) throw new Error(`Preview mode: unknown agent '${String(agentId)}'.`);
+  return agent;
+}
+
+function normalizePath(path: string): string {
+  const trimmed = path.trim().replace(/\\/g, '/');
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed;
+}
+
+/** The configured project a folder belongs to: the one with the longest matching path. */
+function projectForPath(path: string | null): ProjectConfig | null {
+  if (!path) return null;
+  const target = normalizePath(path);
+  let best: ProjectConfig | null = null;
+  for (const project of state.config.projects) {
+    const root = normalizePath(project.path);
+    if (target !== root && !target.startsWith(`${root}/`)) continue;
+    if (!best || root.length > normalizePath(best.path).length) best = project;
+  }
+  return best;
+}
+
+function baseName(path: string): string {
+  const parts = normalizePath(path).split('/').filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+function messageText(message: PersistedMessage): string {
+  return typeof message.content === 'string' ? message.content : '';
+}
+
+function summarize(stored: StoredSession): SessionSummary {
+  const agent = state.config.agents.find((a) => a.id === stored.agentId);
+  const firstUser = stored.messages.find((m) => m.role === 'user');
+  const preview = firstUser ? messageText(firstUser).slice(0, 200) : '';
+  const cwd = stored.cwd ?? null;
+  const folder = cwd ?? agent?.defaultProject ?? null;
+  const project = projectForPath(folder);
+  const title = stored.title.trim();
+  return {
+    id: stored.id,
+    title: title || preview.slice(0, 64) || 'Untitled session',
+    preview,
+    hostId: agent?.hostId ?? '',
+    agentId: stored.agentId,
+    agentName: agent?.name ?? stored.agentId,
+    agentColor: agent?.color ?? '#7c8cff',
+    projectName: project?.name ?? (folder ? baseName(folder) : 'Unassigned'),
+    projectInferred: !cwd && Boolean(folder),
+    cwd,
+    gitBranch: stored.gitBranch,
+    gitRepoRoot: cwd,
+    model: stored.model,
+    provider: stored.provider,
+    reasoningEffort: stored.reasoningEffort,
+    status: stored.archived ? 'archived' : 'idle',
+    pinned: stored.pinned,
+    archived: stored.archived,
+    createdAt: stored.createdAt,
+    updatedAt: stored.updatedAt,
+    messageCount: stored.messages.length,
+    source: stored.source,
+    titleOrigin: title ? 'gateway' : preview ? 'preview' : 'none',
+    titleSource: title ? stored.titleSource : null,
+  };
+}
+
+function findSession(agentId: unknown, sessionId: unknown): StoredSession {
+  const found = state.sessions.find((s) => s.agentId === agentId && s.id === sessionId);
+  if (!found) throw new Error('Preview mode: this session no longer exists.');
+  return found;
+}
+
+function appendMessage(session: StoredSession, message: PersistedMessage): void {
+  session.messages = [
+    ...session.messages,
+    { ...message, id: session.nextMessageId, session_id: session.id, timestamp: Date.now() / 1000 },
+  ];
+  session.nextMessageId += 1;
+  session.updatedAt = nowSecs();
+}
+
+function copySession(source: StoredSession, messages: PersistedMessage[]): StoredSession {
+  const id = nextId('preview-session');
+  const now = nowSecs();
+  const copy: StoredSession = {
+    ...source,
+    id,
+    title: source.title ? `${source.title} (fork)` : '',
+    titleSource: source.title ? 'derived' : null,
+    pinned: false,
+    archived: false,
+    source: 'api_server',
+    createdAt: now,
+    updatedAt: now,
+    messages: messages.map((m) => ({ ...m, session_id: id })),
+  };
+  state.sessions = [copy, ...state.sessions];
+  return copy;
+}
+
+/** A title made from the first message, as a stand-in for a model-written one. */
+function titleFromText(text: string): string | null {
+  const words = text
+    .replace(/[`*_#>]/g, '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 6);
+  if (words.length === 0) return null;
+  const title = words.join(' ').replace(/[.,;:!?]+$/, '');
+  return title.charAt(0).toUpperCase() + title.slice(1);
+}
+
+// --- Configuration -----------------------------------------------------------------------
+
+function hostViews() {
+  return state.config.hosts.map((host) => ({
+    id: host.id,
+    name: host.name,
+    baseUrl: host.baseUrl,
+    hermesHome: host.hermesHome ?? null,
+    gatewayRestartCommand: host.gatewayRestartCommand ?? null,
+    gatewayRestartTimeoutSecs: host.gatewayRestartTimeoutSecs ?? null,
+    sessionConnection: host.sessionConnection ?? 'auto',
+    isLocal: /\/\/(127\.0\.0\.1|localhost)[:/]/.test(`${host.baseUrl}/`),
+    tokenSet: !state.tokensCleared.has(host.id),
+    tokenEnvVar: null,
+    tokenError: null,
+  }));
+}
+
+/** The answer of every workspace change; the rest of the app is told as the backend would. */
+function workspaceChanged() {
+  emit('iris://config-changed', clone(state.config));
+  return workspaceSnapshot();
+}
+
+function workspaceSnapshot() {
+  return {
+    hosts: hostViews(),
+    agents: clone(state.config.agents),
+    projects: clone(state.config.projects),
+  };
+}
+
+function slugId(name: string, taken: string[]): string {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'item';
+  let id = base;
+  for (let n = 2; taken.includes(id); n += 1) id = `${base}-${n}`;
+  return id;
+}
+
+function hostFromInput(input: Args, base: HostConfig): HostConfig {
+  return {
+    ...base,
+    name: str(input.name)?.trim() || base.name,
+    baseUrl: str(input.baseUrl)?.trim() || base.baseUrl,
+    hermesHome: str(input.hermesHome),
+    gatewayRestartCommand: str(input.gatewayRestartCommand),
+    gatewayRestartTimeoutSecs:
+      typeof input.gatewayRestartTimeoutSecs === 'number' ? input.gatewayRestartTimeoutSecs : null,
+    sessionConnection: input.sessionConnection === 'api' ? 'api' : 'auto',
+  };
+}
+
+function agentFromInput(input: Args, base: AgentConfig): AgentConfig {
+  return {
+    ...base,
+    name: str(input.name)?.trim() || base.name,
+    color: str(input.color) || base.color,
+    hostId: str(input.hostId) || base.hostId,
+    profile: str(input.profile)?.trim() || null,
+    defaultProject: str(input.defaultProject)?.trim() || null,
+  };
+}
+
+function projectFromInput(input: Args, base: ProjectConfig): ProjectConfig {
+  return {
+    ...base,
+    name: str(input.name)?.trim() || base.name,
+    path: str(input.path)?.trim() || base.path,
+    defaultAgentId: str(input.defaultAgentId),
+  };
+}
+
+function removeProjectById(projectId: unknown, reassignTo: unknown): void {
+  const removed = state.config.projects.find((p) => p.id === projectId);
+  if (!removed) return;
+  const replacement = state.config.projects.find((p) => p.id === reassignTo) ?? null;
+  state.config.projects = state.config.projects.filter((p) => p.id !== projectId);
+  state.config.agents = state.config.agents.map((agent) =>
+    agent.defaultProject === removed.path
+      ? { ...agent, defaultProject: replacement?.path ?? null }
+      : agent,
+  );
+}
+
+// --- Sample folders ------------------------------------------------------------------------
+
+/** Where a path lies inside a sample project: its project root and the path below it. */
+function locate(path: string): { root: string; relative: string } | null {
+  const project = projectForPath(path);
+  if (!project) return null;
+  const root = normalizePath(project.path);
+  return { root, relative: normalizePath(path).slice(root.length).replace(/^\//, '') };
+}
+
+function listDir(path: string) {
+  const at = locate(path);
+  if (!at) return null;
+  const prefix = at.relative ? `${at.relative}/` : '';
+  const folders = new Set<string>();
+  const files: Array<{ name: string; size: number }> = [];
+  for (const [file, content] of Object.entries(SAMPLE_FILES)) {
+    if (!file.startsWith(prefix)) continue;
+    const rest = file.slice(prefix.length);
+    const slash = rest.indexOf('/');
+    if (slash === -1) files.push({ name: rest, size: content.length });
+    else folders.add(rest.slice(0, slash));
+  }
+  if (at.relative && folders.size === 0 && files.length === 0) return null;
+  const full = (name: string) => `${at.root}/${prefix}${name}`;
+  return {
+    root: at.root,
+    folders: [...folders].sort().map((name) => ({ name, path: full(name) })),
+    files: files.sort((a, b) => a.name.localeCompare(b.name)).map((f) => ({ ...f, path: full(f.name) })),
+  };
+}
+
+const NO_GIT = { isRepo: false, isRoot: false, branch: null };
+
+function folderListing(path: string) {
+  const target = normalizePath(path || '/workspace');
+  const roots = ['/workspace'];
+  if (target === '/workspace' || target === '/' || target === '') {
+    return {
+      path: '/workspace',
+      name: 'workspace',
+      parent: null,
+      separator: '/',
+      home: '/workspace',
+      roots,
+      entries: state.config.projects
+        .filter((p) => normalizePath(p.path).startsWith('/workspace/'))
+        .map((p) => ({ name: baseName(p.path), path: normalizePath(p.path) })),
+      truncated: false,
+      git: NO_GIT,
+    };
+  }
+  const listed = listDir(target);
+  if (!listed) return null;
+  return {
+    path: target,
+    name: baseName(target),
+    parent: target.slice(0, target.lastIndexOf('/')) || '/',
+    separator: '/',
+    home: '/workspace',
+    roots,
+    entries: listed.folders,
+    truncated: false,
+    git: { isRepo: true, isRoot: target === listed.root, branch: 'main' },
+  };
+}
+
+// --- Scripted replies ------------------------------------------------------------------------
+
+function emitRunFrame(run: PreviewRun, body: Args): void {
+  const json = { ...body, seq: run.seq };
+  const payload: RunStreamPayload = {
+    agentId: run.agentId,
+    runId: run.runId,
+    kind: 'frame',
+    frame: { event: null, id: String(run.seq), data: JSON.stringify(json), json },
+    error: null,
+  };
+  run.seq += 1;
+  emit('iris://run-event', payload);
+}
+
+/** Store the user's message and stream a scripted reply to it, as a gateway run would. */
+function startReply(agentId: string, sessionId: string, prompt: string) {
+  const session = findSession(agentId, sessionId);
+  appendMessage(session, { role: 'user', content: prompt });
+
+  const reply = SAMPLE_REPLIES[state.replies % SAMPLE_REPLIES.length].replace(
+    '{prompt}',
+    prompt.trim().split('\n').join('\n> ') || '(an empty message)',
+  );
+  const withTool = state.replies % SAMPLE_REPLIES.length === 0;
+  state.replies += 1;
+
+  const run: PreviewRun = {
+    runId: nextId('preview-run'),
+    agentId,
+    sessionId,
+    status: 'running',
+    output: '',
+    seq: 0,
+    timers: [],
+  };
+  state.runs.set(run.runId, run);
+
+  let at = 250;
+  const later = (gap: number, step: () => void) => {
+    at += gap;
+    run.timers.push(
+      setTimeout(() => {
+        if (run.status === 'running') step();
+      }, at),
+    );
+  };
+
+  later(0, () => emitRunFrame(run, { event: 'run.started' }));
+  if (withTool) {
+    const callId = `${run.runId}-call`;
+    const lead = 'Looking through the sample files first.';
+    later(300, () => emitRunFrame(run, { event: 'message.delta', delta: lead }));
+    later(200, () => {
+      appendMessage(session, {
+        role: 'assistant',
+        content: lead,
+        tool_calls: [
+          {
+            id: callId,
+            type: 'function',
+            function: { name: SAMPLE_REPLY_TOOL.name, arguments: JSON.stringify(SAMPLE_REPLY_TOOL.args) },
+          },
+        ],
+        finish_reason: 'tool_calls',
+      });
+      emitRunFrame(run, {
+        event: 'tool.started',
+        tool: SAMPLE_REPLY_TOOL.name,
+        preview: JSON.stringify(SAMPLE_REPLY_TOOL.args),
+        tool_call_id: callId,
+      });
+    });
+    later(700, () => {
+      appendMessage(session, {
+        role: 'tool',
+        tool_call_id: callId,
+        tool_name: SAMPLE_REPLY_TOOL.name,
+        content: SAMPLE_REPLY_TOOL.result,
+      });
+      emitRunFrame(run, {
+        event: 'tool.completed',
+        tool: SAMPLE_REPLY_TOOL.name,
+        tool_call_id: callId,
+        duration: 0.7,
+        error: false,
+        preview: SAMPLE_REPLY_TOOL.result,
+      });
+    });
+  }
+  for (const chunk of reply.match(/[\s\S]{1,18}/g) ?? []) {
+    later(35, () => {
+      run.output += chunk;
+      emitRunFrame(run, { event: 'message.delta', delta: chunk });
+    });
+  }
+  later(150, () => {
+    run.status = 'completed';
+    appendMessage(session, { role: 'assistant', content: reply, finish_reason: 'stop' });
+    emitRunFrame(run, {
+      event: 'run.completed',
+      output: reply,
+      usage: {
+        input_tokens: 1200 + session.messages.length * 180,
+        output_tokens: Math.ceil(reply.length / 4),
+        total_tokens: 1200 + session.messages.length * 180 + Math.ceil(reply.length / 4),
+      },
+      runtime: { model: session.model, provider: session.provider },
+    });
+  });
+  return run;
+}
+
+function stopReply(runId: unknown): void {
+  const run = state.runs.get(String(runId));
+  if (!run || run.status !== 'running') return;
+  run.status = 'cancelled';
+  run.timers.forEach(clearTimeout);
+  const session = state.sessions.find((s) => s.agentId === run.agentId && s.id === run.sessionId);
+  if (session) {
+    if (run.output) appendMessage(session, { role: 'assistant', content: run.output, finish_reason: 'interrupted' });
+    else appendMessage(session, { role: 'assistant', content: '', display_kind: 'hidden', finish_reason: 'interrupted' });
+  }
+  emitRunFrame(run, { event: 'run.cancelled' });
+}
+
+// --- Scheduled jobs --------------------------------------------------------------------------
+
+function findJob(agentId: unknown, jobId: unknown): JobRecord {
+  const job = state.jobs.find((j) => j.agentId === agentId && j.id === jobId);
+  if (!job) throw new Error('Preview mode: this job no longer exists.');
+  return job;
+}
+
+function applyJobBody(job: JobRecord, body: Args): JobRecord {
+  const next = { ...job };
+  if (typeof body.name === 'string') next.name = body.name;
+  if (typeof body.prompt === 'string') next.prompt = body.prompt;
+  if (typeof body.schedule === 'string') {
+    next.schedule = { kind: 'cron', expr: body.schedule };
+    next.scheduleDisplay = body.schedule;
+  }
+  if (typeof body.timezone === 'string') next.timezone = body.timezone || null;
+  return next;
+}
+
+function replaceJob(job: JobRecord): JobRecord {
+  state.jobs = state.jobs.map((j) => (j.id === job.id && j.agentId === job.agentId ? job : j));
+  return job;
+}
+
+// --- Commands ----------------------------------------------------------------------------------
+
+type Handler = (args: Args) => unknown;
+
+const NO_UPDATE = (channel: unknown) => ({
+  channel: channel === 'main' ? 'main' : 'stable',
+  currentVersion: PREVIEW_VERSION,
+  currentSha: 'preview',
+  latestVersion: null,
+  latestSha: null,
+  latestDate: null,
+  commitsBehind: null,
+  updateAvailable: false,
+  canApplyInApp: false,
+  mode: 'up_to_date',
+  releaseUrl: null,
+  assetName: null,
+  assetUrl: null,
+  repoAvailable: false,
+  gatewayRestartNeeded: false,
+  pluginChanged: false,
+  summary: 'Preview mode runs on sample data and does not check for updates.',
+  checkedAtSecs: nowSecs(),
+});
+
+const handlers: Record<string, Handler> = {
+  // Startup and configuration
+  get_app_bootstrap: () => ({
+    appVersion: PREVIEW_VERSION,
+    buildSha: 'preview',
+    buildDate: '',
+    latestTag: null,
+    commitsAheadOfTag: null,
+    configPath: PREVIEW_CONFIG_PATH,
+    config: clone(state.config),
+  }),
+  save_ui_preferences: ({ ui }) => {
+    const incoming = record(ui) as unknown as UiPreferences;
+    const kept = state.config.ui.newSessionDefaults;
+    state.config.ui = {
+      ...incoming,
+      smartFolders: incoming.smartFolders ?? state.config.ui.smartFolders,
+      startupAgentId:
+        incoming.startupAgentId === '' ? null : (incoming.startupAgentId ?? state.config.ui.startupAgentId),
+      newSessionDefaults: kept,
+    };
+    return clone(state.config.ui);
+  },
+  save_new_session_defaults: ({ defaults }) => {
+    state.config.ui.newSessionDefaults = clone(defaults) as NewSessionDefaults;
+    return clone(defaults);
+  },
+  save_agent_settings: ({ settings }) => {
+    state.config.agentSettings = clone(settings) as AgentSettings;
+    return clone(settings);
+  },
+  load_local_session_state: () => clone(state.localSessionState),
+  save_local_session_state: (args) => {
+    state.localSessionState = clone(args.state ?? null);
+    return null;
+  },
+  get_session_seen: () => clone(state.seen),
+  save_session_seen: ({ markers }) => {
+    state.seen = clone(record(markers));
+    return null;
+  },
+  take_pending_deep_link: () => null,
+  check_host_secret: () => true,
+  set_host_secret: () => true,
+  open_external_url: ({ url }) => {
+    if (typeof window !== 'undefined' && typeof url === 'string') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+    return null;
+  },
+  remove_project: ({ projectId }) => {
+    removeProjectById(projectId, null);
+    emit('iris://config-changed', clone(state.config));
+    return clone(state.config.projects);
+  },
+
+  // Hosts and connections
+  get_hosts_health: () =>
+    state.config.hosts.map((host, index) => ({
+      hostId: host.id,
+      name: host.name,
+      baseUrl: host.baseUrl,
+      online: true,
+      status: 'ok',
+      version: PREVIEW_VERSION,
+      gatewayState: 'running',
+      activeRuns: [...state.runs.values()].filter(
+        (run) => run.status === 'running' && agentOf(run.agentId).hostId === host.id,
+      ).length,
+      latencyMs: 9 + index * 23,
+      hasSecret: !state.tokensCleared.has(host.id),
+      error: null,
+      issues: [],
+    })),
+  get_session_links: () =>
+    state.config.agents.map((agent) => ({
+      agentId: agent.id,
+      hostId: agent.hostId,
+      mode: 'api',
+      state: 'off',
+      detail: null,
+    })),
+  watch_session: () => false,
+  list_running_sessions: () =>
+    [...state.runs.values()]
+      .filter((run) => run.status === 'running')
+      .map((run) => `${run.agentId}:${run.sessionId}`),
+  list_pending_approvals: () => [],
+  get_deploy_status: () => ({
+    runningBuildSha: 'preview',
+    runningBuildDate: '',
+    repoHeadSha: null,
+    repoHeadVersion: null,
+    commitsBehind: null,
+    runningExeModifiedSecs: null,
+    isDevMode: true,
+    repoAvailable: false,
+    appStale: false,
+    uiOnlyStale: false,
+    rustStale: false,
+    binaryNewerOnDisk: false,
+    pluginStale: false,
+    gatewayNeedsRestart: false,
+    localGatewayHostId: null,
+    localGatewayHostName: null,
+    localGatewayOnline: true,
+    localGatewayStatus: 'ok',
+    buildingApp: false,
+    restartingGateway: false,
+    gatewayRestartStage: null,
+    gatewayRestartElapsedSecs: null,
+    buildStage: null,
+    lastError: null,
+    activeRuns: 0,
+  }),
+  reload_or_restart_app: () => ({ action: 'noop', message: 'Preview mode has no app to restart.' }),
+  restart_local_gateway: () => ({ action: 'noop', message: 'Preview mode has no gateway to restart.' }),
+  dismiss_deploy_error: () => null,
+  check_app_updates: ({ channel }) => NO_UPDATE(channel),
+
+  // Sessions
+  list_all_sessions: ({ query }) => {
+    const limit = record(query).limit;
+    const byAgent = new Map<string, number>();
+    const sessions = [...state.sessions]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .filter((s) => {
+        const count = byAgent.get(s.agentId) ?? 0;
+        byAgent.set(s.agentId, count + 1);
+        return typeof limit !== 'number' || count < limit;
+      })
+      .map(summarize);
+    return { sessions, errors: [] };
+  },
+  create_session: ({ agentId, request }) => {
+    const agent = agentOf(agentId);
+    const req = record(request);
+    const now = nowSecs();
+    const title = str(req.title)?.trim() ?? '';
+    const created: StoredSession = {
+      id: nextId('preview-session'),
+      agentId: agent.id,
+      title,
+      titleSource: title ? 'user' : null,
+      cwd: str(req.cwd)?.trim() || null,
+      gitBranch: null,
+      // Like a gateway, a session created without a model runs on the agent's default one.
+      provider: str(req.provider) ?? previewModelOptions().provider,
+      model: str(req.model) ?? previewModelOptions().model,
+      reasoningEffort: null,
+      pinned: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+      source: str(req.source) ?? 'api_server',
+      messages: [],
+      nextMessageId: 1,
+    };
+    if (created.cwd && projectForPath(created.cwd)) created.gitBranch = 'main';
+    state.sessions = [created, ...state.sessions];
+    return summarize(created);
+  },
+  get_session: ({ agentId, sessionId }) => summarize(findSession(agentId, sessionId)),
+  patch_session: ({ agentId, sessionId, patch }) => {
+    const session = findSession(agentId, sessionId);
+    const changes = record(patch);
+    if (typeof changes.title === 'string') {
+      session.title = changes.title.trim();
+      session.titleSource = session.title ? 'user' : null;
+    }
+    if (typeof changes.pinned === 'boolean') session.pinned = changes.pinned;
+    if (typeof changes.archived === 'boolean') session.archived = changes.archived;
+    return summarize(session);
+  },
+  delete_session: ({ agentId, sessionId }) => {
+    findSession(agentId, sessionId);
+    state.sessions = state.sessions.filter((s) => !(s.agentId === agentId && s.id === sessionId));
+    return null;
+  },
+  fork_session: ({ agentId, sessionId }) => {
+    const source = findSession(agentId, sessionId);
+    return summarize(copySession(source, source.messages));
+  },
+  fork_through_message: ({ agentId, sessionId, messageId }) => {
+    const source = findSession(agentId, sessionId);
+    const end = source.messages.findIndex((m) => m.id === messageId);
+    if (end === -1) throw new Error('Preview mode: that message is no longer in the session.');
+    return summarize(copySession(source, source.messages.slice(0, end + 1)));
+  },
+  get_session_messages: ({ agentId, sessionId, limit, offset }) => {
+    const session = findSession(agentId, sessionId);
+    const start = typeof offset === 'number' ? offset : 0;
+    const end = typeof limit === 'number' ? start + limit : undefined;
+    return {
+      data: clone(session.messages.slice(start, end)),
+      session_id: session.id,
+      forkRevision: `preview-${session.messages.length}`,
+    };
+  },
+  set_session_model: ({ agentId, sessionId, body }) => {
+    const session = findSession(agentId, sessionId);
+    const choice = record(body);
+    if (typeof choice.provider === 'string') session.provider = choice.provider;
+    if (typeof choice.model === 'string') session.model = choice.model;
+    session.reasoningEffort = str(record(choice.model_options).reasoning_effort);
+    return { ok: true, model: session.model, provider: session.provider };
+  },
+  set_session_workspace: ({ agentId, sessionId, cwd }) => {
+    findSession(agentId, sessionId).cwd = str(cwd)?.trim() || null;
+    return null;
+  },
+  rewind_session: ({ agentId, sessionId, toMessageId }) => {
+    const session = findSession(agentId, sessionId);
+    const end = session.messages.findIndex((m) => m.id === toMessageId);
+    if (end !== -1) session.messages = session.messages.slice(0, end + 1);
+    return null;
+  },
+  compress_session: () => null,
+  get_session_metrics: ({ agentId, sessionId }) => {
+    const session = findSession(agentId, sessionId);
+    const chars = session.messages.reduce((sum, m) => sum + messageText(m).length, 0);
+    const output = Math.ceil(chars / 5);
+    const prompt = 18_400 + Math.ceil(chars / 3);
+    return {
+      bridgeAvailable: true,
+      source: 'stored',
+      capturedAt: session.updatedAt,
+      gatewayNow: nowSecs(),
+      model: session.model,
+      provider: session.provider,
+      tokenScope: 'session',
+      tokens: {
+        input: Math.ceil(prompt * 0.2),
+        prompt,
+        output,
+        cacheRead: Math.ceil(prompt * 0.8),
+        cacheWrite: 0,
+        reasoning: Math.ceil(output / 4),
+        total: prompt + output,
+        apiCalls: session.messages.filter((m) => m.role === 'assistant').length,
+      },
+      context: { used: prompt, max: 200_000, estimated: false, maxDefaulted: false, compressions: 0 },
+      cache: { warmUntil: null, tier: null, confidence: null, reason: null },
+    };
+  },
+  get_session_model_events: () => ({ bridgeAvailable: true, gatewayNow: nowSecs(), events: [] }),
+  get_title_capabilities: () => ({
+    bridgeAvailable: true,
+    available: true,
+    nativeEnabled: false,
+    nativeModel: false,
+  }),
+  generate_session_title: ({ request }) => {
+    const messages = record(request).messages;
+    const first = Array.isArray(messages) ? record(messages[0]) : {};
+    const title = titleFromText(str(first.text) ?? '');
+    return {
+      outcome: title ? 'ok' : 'no_title',
+      title,
+      reason: null,
+      model: 'sample-titles',
+      provider: null,
+      inputTokens: null,
+      outputTokens: null,
+    };
+  },
+  list_session_subagents: ({ sessionId }) => ({ supported: false, sessionId, subagents: [] }),
+  get_subagent_tail: ({ subagentId }) => ({ subagentId, available: false, text: '', truncated: false }),
+  get_subagent_transcript: ({ sessionId, subagentId }) => ({
+    sessionId,
+    subagentId,
+    childSessionId: null,
+    available: false,
+    running: false,
+    nextCursor: null,
+    messages: [],
+  }),
+
+  // Models and providers
+  list_skills: () => clone(PREVIEW_SKILLS),
+  get_model_options: () => previewModelOptions(),
+  refresh_model_options: () => previewModelOptions(),
+  get_provider_auth: () => previewProviderAuth(),
+  get_agent_fallback_chain: ({ agentId }) => ({
+    bridgeAvailable: true,
+    writable: true,
+    chain: clone(state.fallbackChains.get(String(agentId)) ?? []),
+  }),
+  set_agent_fallback_chain: ({ agentId, chain }) => {
+    const next = clone(Array.isArray(chain) ? chain : []) as FavoriteModel[];
+    state.fallbackChains.set(String(agentId), next);
+    return { bridgeAvailable: true, writable: true, chain: clone(next) };
+  },
+  get_delegation_routing: () => ({
+    supported: false,
+    configured: 'default',
+    blockedReason: null,
+    backends: [],
+    modelMapOptions: [],
+  }),
+  get_account_pool: ({ agentId }) => clone(accountPool(agentId)),
+  set_account_pool_priority: ({ agentId, provider, credentialId }) => {
+    const pool = poolProvider(agentId, provider);
+    const chosen = pool.accounts.find((a) => a.id === credentialId);
+    if (chosen) {
+      pool.accounts = [chosen, ...pool.accounts.filter((a) => a !== chosen)].map((a, i) => ({
+        ...a,
+        priority: i + 1,
+        active: i === 0,
+      }));
+    }
+    return clone(pool);
+  },
+  reset_account_pool_cooldowns: ({ agentId, provider }) => {
+    const pool = poolProvider(agentId, provider);
+    pool.accounts = pool.accounts.map((a) => ({ ...a, status: 'ready', statusDetail: null }));
+    return clone(pool);
+  },
+  rename_account_pool_credential: ({ agentId, provider, credentialId, label }) => {
+    const pool = poolProvider(agentId, provider);
+    pool.accounts = pool.accounts.map((a) =>
+      a.id === credentialId && typeof label === 'string' ? { ...a, label } : a,
+    );
+    return clone(pool);
+  },
+  reorder_account_pool_credentials: ({ agentId, provider, order }) => {
+    const pool = poolProvider(agentId, provider);
+    const ids = Array.isArray(order) ? order.map(String) : [];
+    const rank = (id: string) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
+    pool.accounts = [...pool.accounts]
+      .sort((a, b) => rank(a.id) - rank(b.id))
+      .map((a, i) => ({ ...a, priority: i + 1 }));
+    return clone(pool);
+  },
+
+  // Turns
+  send_turn: ({ agentId, request }) => {
+    const req = record(request);
+    const text = str(req.text) ?? '';
+    const run = startReply(agentOf(agentId).id, String(record(req.body).session_id), text);
+    return { runId: run.runId, status: 'started', inputText: text, images: [] };
+  },
+  start_run: ({ agentId, body }) => {
+    const req = record(body);
+    const run = startReply(agentOf(agentId).id, String(req.session_id), str(req.input) ?? '');
+    return { run_id: run.runId, status: 'started' };
+  },
+  subscribe_run_events: () => null,
+  unsubscribe_run_events: () => null,
+  get_run: ({ runId }) => {
+    const run = state.runs.get(String(runId));
+    if (!run) throw new Error('Preview mode: this run is no longer known.');
+    return { run_id: run.runId, status: run.status, output: run.output };
+  },
+  stop_run: ({ runId }) => {
+    stopReply(runId);
+    return { ok: true };
+  },
+  steer_run: () => ({ ok: true }),
+
+  // Scheduled jobs
+  list_all_jobs: () => ({
+    jobs: clone(state.jobs).map((job) => ({
+      ...job,
+      agentName: state.config.agents.find((a) => a.id === job.agentId)?.name ?? job.agentName,
+    })),
+    errors: [],
+  }),
+  create_job: ({ agentId, body }) => {
+    const agent = agentOf(agentId);
+    const job = applyJobBody(
+      {
+        id: nextId('preview-job'),
+        hostId: agent.hostId,
+        agentId: agent.id,
+        agentName: agent.name,
+        name: null,
+        prompt: null,
+        scheduleDisplay: null,
+        schedule: null,
+        timezone: null,
+        enabled: true,
+        state: 'scheduled',
+        model: null,
+        provider: null,
+        nextRunAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+        lastRunAt: null,
+        pausedReason: null,
+      },
+      record(body),
+    );
+    state.jobs = [...state.jobs, job];
+    return clone(job);
+  },
+  patch_job: ({ agentId, jobId, body }) =>
+    clone(replaceJob(applyJobBody(findJob(agentId, jobId), record(body)))),
+  delete_job: ({ agentId, jobId }) => {
+    const job = findJob(agentId, jobId);
+    state.jobs = state.jobs.filter((j) => j !== job);
+    return { ok: true };
+  },
+  pause_job: ({ agentId, jobId }) =>
+    clone(
+      replaceJob({
+        ...findJob(agentId, jobId),
+        enabled: false,
+        state: 'paused',
+        nextRunAt: null,
+        pausedReason: 'Paused by the user.',
+      }),
+    ),
+  resume_job: ({ agentId, jobId }) =>
+    clone(
+      replaceJob({
+        ...findJob(agentId, jobId),
+        enabled: true,
+        state: 'scheduled',
+        nextRunAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+        pausedReason: null,
+      }),
+    ),
+  run_job_now: ({ agentId, jobId }) =>
+    clone(replaceJob({ ...findJob(agentId, jobId), lastRunAt: new Date().toISOString() })),
+
+  // Settings: hosts, agents, projects
+  settings_get_workspace: () => workspaceSnapshot(),
+  settings_create_host: ({ input }) => {
+    const id = slugId(str(record(input).name) ?? 'host', state.config.hosts.map((h) => h.id));
+    const base: HostConfig = { id, name: 'New host', baseUrl: 'http://127.0.0.1:8642', secretRef: `iris:host:${id}` };
+    state.config.hosts = [...state.config.hosts, hostFromInput(record(input), base)];
+    return workspaceChanged();
+  },
+  settings_update_host: ({ hostId, input }) => {
+    state.config.hosts = state.config.hosts.map((h) =>
+      h.id === hostId ? hostFromInput(record(input), h) : h,
+    );
+    return workspaceChanged();
+  },
+  settings_remove_host: ({ hostId, agents, reassignTo }) => {
+    state.config.hosts = state.config.hosts.filter((h) => h.id !== hostId);
+    state.config.agents =
+      agents === 'reassign' && typeof reassignTo === 'string'
+        ? state.config.agents.map((a) => (a.hostId === hostId ? { ...a, hostId: reassignTo } : a))
+        : state.config.agents.filter((a) => a.hostId !== hostId);
+    return workspaceChanged();
+  },
+  settings_set_host_token: ({ hostId }) => {
+    state.tokensCleared.delete(String(hostId));
+    return workspaceSnapshot();
+  },
+  settings_clear_host_token: ({ hostId }) => {
+    state.tokensCleared.add(String(hostId));
+    return workspaceSnapshot();
+  },
+  settings_test_host_connection: () => ({
+    outcome: 'healthy',
+    message: 'Preview mode: no connection was made. A real gateway is tested from the Iris app.',
+    latencyMs: null,
+    version: null,
+    status: null,
+    tokenChecked: false,
+  }),
+  settings_list_host_profiles: () => ({ profiles: ['research', 'writing'], source: 'local' }),
+  settings_create_agent: ({ input }) => {
+    const id = slugId(str(record(input).name) ?? 'agent', state.config.agents.map((a) => a.id));
+    const base: AgentConfig = {
+      id,
+      hostId: state.config.hosts[0]?.id ?? '',
+      profile: null,
+      name: 'New agent',
+      color: '#7c8cff',
+      defaultProject: null,
+    };
+    state.config.agents = [...state.config.agents, agentFromInput(record(input), base)];
+    return workspaceChanged();
+  },
+  settings_update_agent: ({ agentId, input }) => {
+    state.config.agents = state.config.agents.map((a) =>
+      a.id === agentId ? agentFromInput(record(input), a) : a,
+    );
+    return workspaceChanged();
+  },
+  settings_remove_agent: ({ agentId }) => {
+    state.config.agents = state.config.agents.filter((a) => a.id !== agentId);
+    state.sessions = state.sessions.filter((s) => s.agentId !== agentId);
+    state.jobs = state.jobs.filter((j) => j.agentId !== agentId);
+    return workspaceChanged();
+  },
+  settings_create_project: ({ input }) => {
+    const id = slugId(str(record(input).name) ?? 'project', state.config.projects.map((p) => p.id));
+    const base: ProjectConfig = { id, name: 'New project', path: `/workspace/${id}`, defaultAgentId: null };
+    state.config.projects = [...state.config.projects, projectFromInput(record(input), base)];
+    return workspaceChanged();
+  },
+  settings_update_project: ({ projectId, input }) => {
+    const before = state.config.projects.find((p) => p.id === projectId);
+    state.config.projects = state.config.projects.map((p) =>
+      p.id === projectId ? projectFromInput(record(input), p) : p,
+    );
+    const after = state.config.projects.find((p) => p.id === projectId);
+    if (before && after && before.path !== after.path) {
+      state.config.agents = state.config.agents.map((a) =>
+        a.defaultProject === before.path ? { ...a, defaultProject: after.path } : a,
+      );
+    }
+    return workspaceChanged();
+  },
+  settings_remove_project: ({ projectId, reassignTo }) => {
+    removeProjectById(projectId, reassignTo);
+    return workspaceChanged();
+  },
+
+  // Sandboxes
+  sandboxes_list: () => clone(state.config.sandboxes ?? []),
+  sandboxes_create: ({ input }) => {
+    const req = record(input);
+    const list = state.config.sandboxes ?? [];
+    const created: SandboxConfig = {
+      id: slugId(str(req.name) ?? 'sandbox', list.map((s) => s.id)),
+      name: str(req.name)?.trim() || 'Sandbox',
+      url: str(req.url)?.trim() ?? '',
+      description: str(req.description),
+      displayMode: req.displayMode === 'window' ? 'window' : 'embedded',
+      agentTools: Array.isArray(req.agentTools) ? req.agentTools.map(String) : [],
+    };
+    return sandboxesChanged([...list, created]);
+  },
+  sandboxes_update: ({ sandboxId, input }) => {
+    const req = record(input);
+    return sandboxesChanged(
+      (state.config.sandboxes ?? []).map((s) =>
+        s.id === sandboxId
+          ? {
+              ...s,
+              name: str(req.name)?.trim() || s.name,
+              url: str(req.url)?.trim() || s.url,
+              description: str(req.description),
+              displayMode:
+                req.displayMode === 'window' || req.displayMode === 'embedded' ? req.displayMode : s.displayMode,
+              agentTools: Array.isArray(req.agentTools) ? req.agentTools.map(String) : s.agentTools,
+            }
+          : s,
+      ),
+    );
+  },
+  sandboxes_rename: ({ sandboxId, name }) =>
+    sandboxesChanged(
+      (state.config.sandboxes ?? []).map((s) =>
+        s.id === sandboxId && typeof name === 'string' && name.trim() ? { ...s, name: name.trim() } : s,
+      ),
+    ),
+  sandboxes_remove: ({ sandboxId }) =>
+    sandboxesChanged((state.config.sandboxes ?? []).filter((s) => s.id !== sandboxId)),
+
+  // Folders, files and changes of the sample projects
+  get_folder_start_dir: () => '/workspace',
+  remember_folder_start_dir: () => null,
+  inspect_folder: ({ path }) => {
+    const target = normalizePath(str(path) ?? '');
+    const at = locate(target);
+    const known = at ? listDir(target) !== null : target === '/workspace';
+    return {
+      status: known ? 'ok' : 'missing',
+      message: known ? null : 'Preview mode only knows the sample folders under /workspace.',
+      path: target,
+      git: at && known ? { isRepo: true, isRoot: at.relative === '', branch: 'main' } : NO_GIT,
+    };
+  },
+  list_host_folders: ({ path }) => {
+    const listing = folderListing(str(path) ?? '');
+    return listing
+      ? { status: 'ok', message: null, listing }
+      : {
+          status: 'missing',
+          message: 'Preview mode only knows the sample folders under /workspace.',
+          listing: null,
+        };
+  },
+  list_workspace_dir: ({ path }) => {
+    const target = normalizePath(str(path) ?? '');
+    const listed = listDir(target);
+    if (!listed) {
+      return {
+        status: 'missing',
+        path: target,
+        name: baseName(target),
+        entries: [],
+        truncated: false,
+        local: false,
+        reason: 'Preview mode only knows the sample folders under /workspace.',
+      };
+    }
+    return {
+      status: 'ok',
+      path: target,
+      name: baseName(target),
+      entries: [
+        ...listed.folders.map((f) => ({ ...f, kind: 'folder', size: null, hidden: false })),
+        ...listed.files.map((f) => ({ ...f, kind: 'file', hidden: false })),
+      ],
+      truncated: false,
+      local: false,
+      reason: null,
+    };
+  },
+  workspace_git_status: ({ path }) => {
+    const at = locate(str(path) ?? '');
+    if (!at) return { status: 'not_a_repo', entries: [], truncated: false };
+    const prefix = at.relative ? `${at.relative}/` : '';
+    return {
+      status: 'ok',
+      entries: SAMPLE_CHANGES.filter((c) => c.path.startsWith(prefix)).map((c) => ({
+        path: c.path.slice(prefix.length),
+        status: c.kind,
+        dir: false,
+      })),
+      truncated: false,
+    };
+  },
+  search_project_files: ({ root, query }) => {
+    const base = normalizePath(str(root) ?? '');
+    const needle = (str(query) ?? '').trim().toLowerCase();
+    if (!locate(base)) {
+      return { status: 'missing', message: 'This folder is not part of the sample data.', root: base, entries: [], truncated: false };
+    }
+    const at = locate(base)!;
+    const prefix = at.relative ? `${at.relative}/` : '';
+    const entries = Object.entries(SAMPLE_FILES)
+      .filter(([file]) => file.startsWith(prefix) && file.toLowerCase().includes(needle))
+      .map(([file, content]) => ({
+        path: file.slice(prefix.length),
+        name: baseName(file),
+        kind: 'file',
+        size: content.length,
+        hostPath: `${at.root}/${file}`,
+      }));
+    return { status: 'ok', message: null, root: base, entries, truncated: false };
+  },
+  preview_workspace_file: ({ path, base }) => {
+    const raw = str(path) ?? '';
+    const full = raw.startsWith('/') || !str(base) ? raw : `${normalizePath(str(base)!)}/${raw}`;
+    const at = locate(full);
+    const content = at ? SAMPLE_FILES[at.relative] : undefined;
+    if (content === undefined) {
+      return {
+        status: 'missing',
+        name: baseName(full),
+        path: full,
+        size: null,
+        limit: null,
+        encoding: null,
+        content: null,
+        mime: null,
+        local: false,
+        reason: 'This file is not part of the Preview mode sample data.',
+      };
+    }
+    return {
+      status: 'ok',
+      name: baseName(full),
+      path: normalizePath(full),
+      size: content.length,
+      limit: null,
+      encoding: 'text',
+      content,
+      mime: full.endsWith('.md') ? 'text/markdown' : full.endsWith('.json') ? 'application/json' : 'text/plain',
+      local: false,
+      reason: null,
+    };
+  },
+  get_session_changes: ({ cwd }) => {
+    const at = typeof cwd === 'string' ? locate(cwd) : null;
+    if (!at) {
+      return {
+        status: typeof cwd === 'string' && cwd.trim() ? 'not_repo' : 'no_folder',
+        root: null,
+        branch: null,
+        files: [],
+        truncated: false,
+        local: false,
+        reason: null,
+      };
+    }
+    return {
+      status: 'ok',
+      root: at.root,
+      branch: 'main',
+      files: SAMPLE_CHANGES.map((c) => ({
+        path: c.path,
+        oldPath: null,
+        kind: c.kind,
+        staged: false,
+        added: c.added,
+        deleted: c.deleted,
+        binary: false,
+      })),
+      truncated: false,
+      local: false,
+      reason: null,
+    };
+  },
+  get_session_change_diff: ({ path }) => {
+    const change = SAMPLE_CHANGES.find((c) => c.path === path);
+    return change
+      ? { status: 'ok', path: change.path, diff: change.diff, reason: null }
+      : { status: 'missing', path: String(path), diff: null, reason: 'This file is not part of the sample changes.' };
+  },
+  get_project_note: ({ projectId }) => state.notes.get(String(projectId)) ?? '',
+  save_project_note: ({ projectId, text }) => {
+    state.notes.set(String(projectId), str(text) ?? '');
+    return null;
+  },
+
+  // Attachments: sending files needs a real host, so only the questions are answered.
+  attachments_capabilities: () => ({
+    local: false,
+    reachable: true,
+    bridge: false,
+    uploads: false,
+    maxUploadBytes: null,
+    projectFiles: true,
+    visionLookup: false,
+  }),
+  attachments_model_vision: () => null,
+  attachments_lookup: () => [],
+  attachments_prune: () => null,
+  attachments_discard: () => null,
+  attachments_cancel_upload: () => null,
+  sent_image_thumbnails: () => [],
+  sent_image_preview: () => null,
+  resolve_inline_media: ({ path }) => ({
+    status: 'unavailable',
+    kind: 'file',
+    name: baseName(str(path) ?? ''),
+    mime: null,
+    size: null,
+    width: null,
+    height: null,
+    dataUrl: null,
+    local: false,
+    openable: false,
+    reason: 'Preview mode has no files to show.',
+  }),
+};
+
+function accountPool(agentId: unknown) {
+  const agent = state.config.agents.find((a) => a.id === agentId) ?? state.config.agents[0];
+  const id = agent?.id ?? 'agent-alpha';
+  let pool = state.accountPools.get(id);
+  if (!pool) {
+    const host = state.config.hosts.find((h) => h.id === agent?.hostId);
+    pool = previewAccountPool(id, host?.name ?? 'Local Gateway');
+    state.accountPools.set(id, pool);
+  }
+  return pool;
+}
+
+function poolProvider(agentId: unknown, provider: unknown) {
+  const found = accountPool(agentId).providers.find((p) => p.provider === provider);
+  if (!found) throw new Error('Preview mode: this provider has no sample accounts.');
+  return found;
+}
+
+function sandboxesChanged(list: SandboxConfig[]): SandboxConfig[] {
+  state.config.sandboxes = list;
+  emit('iris://sandboxes-changed', clone(list));
+  return clone(list);
+}
+
+const reportedMissing = new Set<string>();
+
+/** Commands that have a sample answer. */
+export function previewCommandNames(): string[] {
+  return Object.keys(handlers);
+}
+
+/**
+ * Answer one command from the sample data. Rejects like a backend would: with a readable
+ * message, for an unknown session as well as for a command Preview mode cannot stand in for.
+ */
+export async function handlePreviewCommand(cmd: string, args: Args): Promise<unknown> {
+  const handler = handlers[cmd];
+  if (!handler) {
+    if (!reportedMissing.has(cmd)) {
+      reportedMissing.add(cmd);
+      // For whoever is working on the UI: this part of it has nothing to show in Preview mode.
+      console.info(`[Iris preview] no sample data for '${cmd}'`);
+    }
+    unavailable(cmd);
+  }
+  return handler(args);
+}

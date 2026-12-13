@@ -72,12 +72,35 @@ The binary refuses to run when built with the `desktop` feature and prints the c
 
 `src/lib/transport.ts` is the single switch between the two runtimes. Feature IPC modules (`ipc.ts`, `attachmentsIpc.ts`, `changesIpc.ts`, …) call `invokeCommand` and `listenEvent` and never import Tauri directly, except for the native file dialog.
 
-- `isTauriRuntime()` is true when `window.__TAURI_INTERNALS__` exists. `isWebBackendRuntime()` is true outside Tauri when `EventSource` exists and the page was served over `http:` or `https:`. `hasBackendRuntime()` is either; in jsdom tests without mocks it is false, and the IPC modules return preview data instead of calling anything.
+- `isTauriRuntime()` is true when `window.__TAURI_INTERNALS__` exists. Outside Tauri, a page served over `http:` or `https:` with `EventSource` is a browser page: `isWebBackendRuntime()` is true for it unless it has switched to [standalone Preview mode](#standalone-preview-mode), in which case `isPreviewRuntime()` is true instead. `hasBackendRuntime()` is true in all three cases; in jsdom tests without mocks it is false, and the IPC modules return their own small fallbacks instead of calling anything.
 - **Naming trap:** `ipc.ts` and `attachmentsIpc.ts` each define a local `isTauriRuntime()` that returns `hasBackendRuntime()`, so in those files it means "a backend exists", not "this is the desktop app". Use `transport.ts`'s own `isTauriRuntime` (imported as `isNativeTauriRuntime` in `attachmentsIpc.ts`) for desktop-only behaviour. Several fallback messages in `ipc.ts` still say "requires the native Iris desktop app" although they now only appear when there is no backend at all.
-- `invokeCommand(cmd, args)` posts `args` as JSON to `/api/cmd/<cmd>`. A non-2xx answer throws the server's `error` string (not an `Error`), matching what Tauri's `invoke` rejects with.
+- `invokeCommand(cmd, args)` posts `args` as JSON to `/api/cmd/<cmd>` (in Preview mode it calls the sample backend and posts nothing). A non-2xx answer throws the server's `error` string (not an `Error`), matching what Tauri's `invoke` rejects with.
 - `listenEvent(name, handler)` shares one `EventSource` on `/api/events` across all listeners and attaches one DOM listener per event name. Payloads are parsed as JSON (raw text when that fails); a failing handler does not stop the others. The stream closes when the last listener unsubscribes.
+- In Preview mode `listenEvent` opens no stream: listeners are kept in the same table and the sample backend delivers its events to them directly.
 - **Dead-stream recovery.** A phone or tablet freezes a background page and kills its connections without telling it; the old `EventSource` can still read as open. So the stream is replaced, not waited for: on `visibilitychange` to visible after at least `HIDDEN_RECONNECT_MS` (5 s) hidden, on `resume` and `pageshow` when the stream is stale, and on `online`. A 10 s watchdog replaces a stream that saw no event for `STREAM_STALE_MS` (35 s) while the page is on screen; the server's 10 s heartbeat is what makes "no event" meaningful. Timers do not run in a frozen page, so an idle device costs nothing.
-- `onEventStreamReconnected(handler)` fires on the first `open` after a drop or a replacement, never on the first connection and never in the desktop app. `App.svelte` uses it to recover runs (next section).
+- `onEventStreamReconnected(handler)` fires on the first `open` after a drop or a replacement, never on the first connection and never in the desktop app. `App.svelte` uses it to recover runs ([Run streaming and resume](#run-streaming-and-resume)).
+
+## Standalone Preview mode
+
+A browser page whose origin has no Iris API (the Vite dev server of `pnpm run dev`, or the built files on a plain static host) cannot do anything real: every command would answer 404. Instead of failing at startup, the page runs on sample data so the interface can be inspected and exercised.
+
+**How the page decides.** Before the first command or event listener, `transport.ts` sends one `GET /api/health` (`Accept: application/json`, 5 s limit) and reads it with `classifyHealthProbe`:
+
+| Answer | Means | Then |
+| --- | --- | --- |
+| 2xx with a JSON object | `iris-web` | Web transport, remembered for the page |
+| 404 or 405 with a JSON object | Some API is mounted here | Web transport, remembered |
+| 404 or 405 otherwise | Nothing is mounted at `/api` | Preview mode, remembered |
+| 2xx that is not JSON | A dev server or static host answered with its page | Preview mode, remembered |
+| 401, 403, 3xx, 5xx, timeout, network failure | Nothing can be concluded | Web transport for this call; asked again on the next |
+
+The last row is the important one: a server that is failing, starting, behind a sign-in wall or behind a proxy whose target is down is never mistaken for "no server". Its commands are sent and their real errors reach the interface. The first command the server answers also settles the question, so a page that has worked against a server cannot later switch to sample data, whatever a health check would say. The desktop app does not probe at all. The choice lasts until the page is reloaded.
+
+**What answers.** `src/lib/preview/backend.ts` holds one handler per command and the state they share (configuration, sessions with their stored messages, jobs, seen markers, notes). It is imported on first use. Reads return sample data from `src/lib/preview/fixtures.ts`; writes change the in-memory state and answer in the shape the Rust command would, including the `iris://config-changed` and `iris://sandboxes-changed` events. `send_turn` stores the message and plays a scripted reply as `iris://run-event` frames (`run.started`, `message.delta`, a tool call on the first of every three replies, `run.completed` with usage), so the live turn, the activity summary, the status bar and the reload of stored messages all run as they do against a gateway; `stop_run` cancels it. A command with no handler is rejected with `Preview mode: '<command>' has no sample data…` and named once in the console.
+
+**What it does not do.** The sample backend keeps everything in the page's memory: it reads and writes no config file, credential store or browser storage, and after the one health check it sends nothing to the network. Tokens typed into a form are discarded. Desktop-only surfaces (terminal, native browser, file dialogs) stay unavailable exactly as in any browser. The interface marks the state with a **Preview mode** badge in the top bar (`isPreviewRuntime()` read by `App.svelte` once the bootstrap command has answered), and the configuration path in **Settings → About** reads `Preview mode: sample data only, nothing is saved`.
+
+**Live backend under the dev server.** With `VITE_IRIS_API_TARGET` (or `IRIS_API_TARGET`) set to an `iris-web` address, `vite.config.ts` proxies `/api` to it, event stream included, so the health check answers JSON and the page uses the web transport with hot reload. The variable is read from the process environment or a `.env*` file. Treat the Vite port like the server's own: it has no authentication either (see [Security notes](#security-notes)).
 
 ## Gateway client
 
@@ -299,7 +322,8 @@ The web app is the same interface; what differs is what a browser and a headless
 
 What the tests cover:
 
-- `src/lib/transport.test.ts`: runtime detection, `invokeCommand` over `POST /api/cmd/{name}` and its error surfacing, one shared `EventSource` closed with the last listener, and the reconnect notice firing only after a drop.
+- `src/lib/transport.test.ts`: runtime detection, `invokeCommand` over `POST /api/cmd/{name}` and its error surfacing, one shared `EventSource` closed with the last listener, and the reconnect notice firing only after a drop. For Preview mode: a browser page without an API enters it and loads the sample sessions without posting a command; 5xx, 401, 403, unknown-command and network errors of a real server surface unchanged; a page that has reached a server never switches; the desktop runtime neither probes nor uses sample data.
+- `src/lib/preview/backend.test.ts`: the sample data is the same on every load, session and job changes apply in memory, a sent message streams a scripted reply and can be stopped, and a command without sample data is rejected by name.
 - `src/lib/transportResume.test.ts`: replacement after background time, a short glance kept, the silent-stream watchdog, hidden pages left alone, `online`, `resume` with a stale stream, and teardown.
 - `web_server.rs`: `static_cache_control` (all builds); `health_and_bootstrap_work_over_http` starts the router on a loopback port and checks `/api/health`, `get_app_bootstrap` and the 404 for an unknown command, but only without the `desktop` feature, so the default `cargo test` skips it.
 - `gateway.rs`: a scripted local gateway covers the session, run, control and SSE paths, including `Last-Event-ID` replay and profile prefixes.
