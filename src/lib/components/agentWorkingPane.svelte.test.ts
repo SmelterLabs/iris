@@ -8,10 +8,30 @@ import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
 import AgentWorkingPane from './AgentWorkingPane.svelte';
+import paneSource from './AgentWorkingPane.svelte?raw';
+import rowSource from './SubagentRow.svelte?raw';
 
 const NOW = 1_800_000_000_000;
 
 let mounted: Record<string, unknown>[] = [];
+
+/** The component's stylesheet. */
+const styleOf = (source: string) => source.slice(source.indexOf('<style>'));
+
+/** The declarations of one rule of a component's stylesheet. */
+function rule(source: string, selector: string): string {
+  const css = styleOf(source);
+  const start = css.indexOf(`${selector} {`);
+  expect([selector, start >= 0]).toEqual([selector, true]);
+  return css.slice(start, css.indexOf('}', start));
+}
+
+/** One length of a rule, in pixels: `px(rule, 'gap')`. For `padding`, its values in order. */
+function px(declarations: string, property: string): number[] {
+  const match = new RegExp(`(?:^|[\\s;{])${property}:\\s*([^;]+);`).exec(declarations);
+  expect([property, match !== null]).toEqual([property, true]);
+  return match![1].trim().split(/\s+/).map((value) => Number.parseFloat(value));
+}
 
 function worker(overrides: Partial<SubagentState> = {}): SubagentState {
   return {
@@ -99,6 +119,7 @@ const summary = () =>
 const row = (id: string) =>
   document.querySelector<HTMLButtonElement>(`[data-agent-pane-row="${id}"]`)!;
 const tucked = () => pane()?.dataset.tucked === 'true';
+const layer = () => document.querySelector<HTMLElement>('[data-agent-pane-layer]')!;
 
 function click(el: HTMLElement) {
   el.click();
@@ -443,6 +464,143 @@ describe('AgentWorkingPane', () => {
     view.props.autoTuck = false;
     flushSync();
     expect(tucked()).toBe(true);
+  });
+});
+
+describe('where the agent pane stands on the stage', () => {
+  it('is centred on the right edge, tucked or out, with one transform for both moves', () => {
+    const base = rule(paneSource, '.iris-agent-pane');
+    expect(base).toMatch(/top:\s*50%;/);
+    expect(base).not.toMatch(/top:\s*\d+px/);
+    expect(base).toMatch(/--agent-pane-x:\s*0px;/);
+    expect(base).toMatch(/transform:\s*translate\(var\(--agent-pane-x\), -50%\);/);
+
+    // Tucking changes only how far the pane is slid, never the centring.
+    const away = rule(paneSource, '.iris-agent-pane-tucked');
+    expect(away).toMatch(/--agent-pane-x:\s*calc\(100% - var\(--agent-pane-tick\)\);/);
+    expect(away).not.toMatch(/transform|top:/);
+
+    // A pane that has just appeared slides in at the height it will rest at.
+    const css = styleOf(paneSource);
+    const entering = css.slice(css.indexOf('@starting-style'), css.indexOf('.iris-agent-pane-tick {'));
+    expect(entering).toMatch(/\.iris-agent-pane \{\s*transform:\s*translate\(calc\(100% \+ 16px\), -50%\);/);
+  });
+
+  it('slides without motion under prefers-reduced-motion', () => {
+    const css = styleOf(paneSource);
+    const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(reduced).toMatch(/\.iris-agent-pane-layer,\s*\.iris-agent-pane,[^{]*\{\s*transition:\s*none;/);
+    expect(reduced).toMatch(/\.iris-agent-pane-pulse \{\s*animation:\s*none;/);
+  });
+
+  it('is never taller than the stage: the list scrolls instead of being cut', () => {
+    // The stage, not the window, is what the pane is measured against.
+    expect(rule(paneSource, '.iris-agent-pane-layer')).toMatch(/container-type:\s*size;/);
+    expect(rule(paneSource, '.iris-agent-pane-glow')).toMatch(
+      /max-height:\s*calc\(100cqh - 2 \* var\(--agent-pane-edge\)\);/,
+    );
+    expect(styleOf(paneSource)).not.toMatch(/\d(?:vh|dvh|svh|lvh)\b/);
+
+    // The height the stage cannot give is taken from the list alone.
+    const island = rule(paneSource, '.iris-agent-pane-island');
+    expect(island).toMatch(/flex-direction:\s*column;/);
+    expect(island).toMatch(/min-height:\s*0;/);
+    expect(rule(paneSource, '.iris-agent-pane-head')).toMatch(/flex:\s*none;/);
+    const list = rule(paneSource, '.iris-agent-pane-list');
+    expect(list).toMatch(/flex:\s*0 1 auto;/);
+    expect(list).toMatch(/min-height:\s*0;/);
+    expect(list).toMatch(/overflow-y:\s*auto;/);
+  });
+
+  it('keeps its room when pulled out on a narrow stage, lying over what is docked beside it', () => {
+    const view = render([running(), returned()], { onCompare: vi.fn(), shift: 392 });
+    const over = () => layer().classList.contains('iris-agent-pane-layer-over');
+    expect(over()).toBe(false);
+
+    // The stage becomes too narrow: tucked, the pane stays clear of the reserved room.
+    view.props.autoTuck = true;
+    flushSync();
+    expect(tucked()).toBe(true);
+    expect(over()).toBe(false);
+
+    // Pulled out by hand, it is laid out in its own room, not in what is left of the stage.
+    click(tick());
+    expect(tucked()).toBe(false);
+    expect(over()).toBe(true);
+    expect(layer().style.getPropertyValue('--agent-pane-shift')).toBe('392px');
+    expect(document.querySelector('[data-agent-pane-compare]')).not.toBeNull();
+
+    click(tick());
+    expect(over()).toBe(false);
+
+    // With room for both panes the pane never lies over its neighbour.
+    click(tick());
+    view.props.autoTuck = false;
+    flushSync();
+    expect(tucked()).toBe(false);
+    expect(over()).toBe(false);
+
+    const wide = rule(paneSource, '.iris-agent-pane-layer-over');
+    expect(wide).toMatch(
+      /right:\s*min\(var\(--agent-pane-shift, 0px\), max\(0px, 100% - var\(--agent-pane-room\)\)\);/,
+    );
+    // Above the layer of a tucked pane, so the pane is not drawn under its neighbour.
+    expect(px(wide, 'z-index')[0]).toBeGreaterThan(px(rule(paneSource, '.iris-agent-pane-layer'), 'z-index')[0]);
+  });
+
+  it('gives up the count line, then the logos, before Compare or the chevron', () => {
+    for (const fixed of ['.iris-agent-pane-logos', '.iris-agent-pane-compare', '.iris-agent-pane-chevron']) {
+      expect([fixed, /flex:\s*none;/.test(rule(paneSource, fixed))]).toEqual([fixed, true]);
+    }
+    expect(rule(paneSource, '.iris-agent-pane-compare')).toMatch(/white-space:\s*nowrap;/);
+    const title = rule(paneSource, '.iris-agent-pane-title');
+    expect(title).toMatch(/flex:\s*1;/);
+    expect(title).toMatch(/min-width:\s*0;/);
+    expect(title).toMatch(/text-overflow:\s*ellipsis;/);
+
+    const css = styleOf(paneSource);
+    const narrow = css.slice(css.indexOf('@container (max-width:'));
+    expect(narrow).toMatch(/^@container \(max-width: \d+px\) \{\s*\.iris-agent-pane-logos \{\s*display:\s*none;/);
+  });
+});
+
+describe('how compact the agent pane is', () => {
+  it('draws a row no taller than its two lines of text, with a small logo beside them', () => {
+    render([running(), returned()]);
+    const live = row('sub-a');
+    const logo = live.querySelector<HTMLElement>('[data-model-logo]')!;
+    expect(Number.parseFloat(logo.style.getPropertyValue('--model-logo-size'))).toBeLessThanOrEqual(15);
+    // The logo is beside the text, not above the status line.
+    expect(logo.parentElement).toBe(live);
+    const body = live.querySelector('.iris-subagent-row-body')!;
+    expect(body.querySelector('[data-subagent-model]')).not.toBeNull();
+    expect(body.querySelector('[data-subagent-elapsed]')).not.toBeNull();
+    expect(body.querySelector('[data-subagent-line]')).not.toBeNull();
+
+    const base = rule(rowSource, '.iris-subagent-row');
+    expect(base).toMatch(/align-items:\s*center;/);
+    expect(base).not.toMatch(/flex-direction:\s*column;/);
+    expect(Math.max(...px(base, 'padding'))).toBeLessThanOrEqual(9);
+    expect(px(base, 'padding')[0]).toBeLessThanOrEqual(5);
+    expect(px(base, 'gap')[0]).toBeLessThanOrEqual(8);
+    expect(px(base, 'line-height')[0]).toBeLessThanOrEqual(1.35);
+    // The status line needs no indent of its own to line up with the name.
+    expect(rule(rowSource, '.iris-subagent-row-line')).not.toMatch(/padding-left/);
+    expect(rule(rowSource, '.iris-subagent-row-body')).toMatch(/min-width:\s*0;/);
+  });
+
+  it('packs the list and the header tightly enough for four workers and more', () => {
+    render(['a', 'b', 'c', 'd', 'e'].map((id) => running({ subagentId: `sub-${id}` })));
+    expect(document.querySelectorAll('[data-agent-pane-row]')).toHaveLength(5);
+    for (const logo of document.querySelectorAll<HTMLElement>('[data-agent-pane-logos] [data-model-logo]')) {
+      expect(Number.parseFloat(logo.style.getPropertyValue('--model-logo-size'))).toBeLessThanOrEqual(14);
+    }
+
+    const list = rule(paneSource, '.iris-agent-pane-list');
+    expect(px(list, 'gap')[0]).toBeLessThanOrEqual(3);
+    expect(Math.max(...px(list, 'padding'))).toBeLessThanOrEqual(6);
+    expect(Math.max(...px(rule(paneSource, '.iris-agent-pane-head'), 'padding'))).toBeLessThanOrEqual(10);
+    expect(px(rule(paneSource, '.iris-agent-pane-island'), 'width')[0]).toBeLessThanOrEqual(320);
   });
 });
 
