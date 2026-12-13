@@ -100,7 +100,7 @@ describe('status bar right-click', () => {
   it('shows Copy usage figures off while no session is in view', () => {
     render({ sessionActive: false });
     rightClick(bar());
-    expect(menuItemById('copy-usage')!.disabled).toBe(true);
+    expect(menuItemById('copy-usage')!.getAttribute('aria-disabled')).toBe('true');
     expect(menuItemById('copy-usage')!.title).toBe('Open a session to see its figures');
   });
 

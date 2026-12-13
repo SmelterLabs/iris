@@ -296,7 +296,7 @@ describe('project header', () => {
       projectFilesBlocked: 'Open a session to browse files in the Files tab',
     });
     rightClick(header(root, 'Demo App'));
-    expect(item('Open folder in Files').disabled).toBe(true);
+    expect(item('Open folder in Files').getAttribute('aria-disabled')).toBe('true');
     expect(item('Open folder in Files').title).toBe('Open a session to browse files in the Files tab');
   });
 

@@ -75,6 +75,27 @@ describe('ModelLogo', () => {
     expect(base).not.toMatch(/border(?!-radius)|box-shadow/);
   });
 
+  it('is a plain inline box around an inline image when it sits in a line of text', () => {
+    const inText = render({ model: 'claude-opus-5-5', size: 15, ring: false, working: true });
+    expect(inText.classList.contains('iris-model-logo-inline')).toBe(true);
+    expect(inText.classList.contains('iris-model-logo-ring')).toBe(false);
+    // No halo without the ring, whatever the work.
+    expect(inText.dataset.working).toBe('false');
+    expect([...inText.children].map((child) => child.tagName.toLowerCase())).toEqual(['svg']);
+    // With the ring it is the centring box it always was.
+    expect(render({ model: 'claude-opus-5-5' }).classList.contains('iris-model-logo-inline')).toBe(false);
+    expect(rule(source, '.iris-model-logo')).toMatch(/display:\s*inline-flex;/);
+
+    // A flex or block box inside a sentence makes a webview break the copied line around it.
+    const inline = rule(source, '.iris-model-logo-inline');
+    expect(inline).toMatch(/display:\s*inline;/);
+    expect(inline).not.toMatch(/flex|block/);
+    const drawing = rule(source, '.iris-model-logo-inline :global(.iris-lab-icon)');
+    expect(drawing).toMatch(/display:\s*inline-block;/);
+    // The size is the drawing's, since an inline box has none of its own.
+    expect(rule(source, '.iris-model-logo :global(.iris-lab-icon)')).toMatch(/width:\s*var\(--model-logo-size\);/);
+  });
+
   it('takes its size in pixels, 19 by default, and keeps room for the halo', () => {
     expect(render({ model: 'gemini-4-neon' }).style.getPropertyValue('--model-logo-size')).toBe('19px');
     const compact = render({ model: 'gemini-4-neon', size: 16 });

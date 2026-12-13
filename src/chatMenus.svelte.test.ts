@@ -109,7 +109,7 @@ it('an agent reply offers both copies, a quote and the fork, with the reason whe
   expect(event.defaultPrevented).toBe(true);
   expect(menu()!.getAttribute('aria-label')).toBe('Message');
   expect(labels()).toEqual(['Copy message', 'Copy as Markdown', 'Quote in reply', 'Fork from here']);
-  expect(item('Fork from here').disabled).toBe(true);
+  expect(item('Fork from here').getAttribute('aria-disabled')).toBe('true');
   expect(item('Fork from here').title).toContain('compatible Iris gateway bridge');
 
   await choose('Copy as Markdown');
@@ -139,7 +139,7 @@ it('forks from the message through the existing fork when the gateway supports i
   await start(revision);
   vi.mocked(ipc.forkThroughMessage).mockResolvedValueOnce({ ...sessions[0], id: 'branch', title: 'Branch' });
   rightClick(reply().querySelector('p')!);
-  expect(item('Fork from here').disabled).toBe(false);
+  expect(item('Fork from here').getAttribute('aria-disabled')).toBeNull();
   await choose('Fork from here');
   expect(ipc.forkThroughMessage).toHaveBeenCalledExactlyOnceWith(
     'agent-alpha', 'first', 2, revision, expect.stringMatching(/^[0-9a-f]{32}$/),

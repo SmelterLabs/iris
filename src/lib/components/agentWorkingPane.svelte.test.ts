@@ -618,7 +618,7 @@ describe('right-click on a row of the agent pane', () => {
     render([running(), returned()]);
     rightClick(row('sub-b'));
     expect(menuLabels()).toEqual(['Open stream', 'Copy output']);
-    expect(menuItemById('copy-output')!.disabled).toBe(false);
+    expect(menuItemById('copy-output')!.getAttribute('aria-disabled')).toBeNull();
   });
 
   it('opens the worker and hands Steer and Stop to its detail view', () => {
@@ -640,7 +640,7 @@ describe('right-click on a row of the agent pane', () => {
     flushSync();
     rightClick(row('sub-a'));
     for (const id of ['steer', 'stop']) {
-      expect(menuItemById(id)!.disabled).toBe(true);
+      expect(menuItemById(id)!.getAttribute('aria-disabled')).toBe('true');
       expect(menuItemById(id)!.title).toBe(SUBAGENT_NEEDS_SESSION_CONNECTION);
     }
   });

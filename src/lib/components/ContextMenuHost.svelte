@@ -8,6 +8,7 @@
   import {
     closeContextMenu,
     contextMenuState,
+    dismissMenuProblem,
     isSeparator,
     type MenuItem,
     type MenuSeparator,
@@ -16,6 +17,7 @@
   import SidebarIcon from './SidebarIcon.svelte';
 
   const open = $derived(contextMenuState.open);
+  const problem = $derived(contextMenuState.problem);
 
   let menuEl = $state<HTMLDivElement | null>(null);
   let subEl = $state<HTMLDivElement | null>(null);
@@ -48,6 +50,21 @@
   function enabledIndexes(items: Array<MenuItem | MenuSeparator>): number[] {
     return items.flatMap((entry, index) => (isSeparator(entry) || entry.disabled ? [] : [index]));
   }
+
+  /**
+   * The rows the keyboard stops on: every item, the unavailable ones too, so that what a
+   * row is and why it is off can be read without a pointer.
+   */
+  function reachableIndexes(items: Array<MenuItem | MenuSeparator>): number[] {
+    return items.flatMap((entry, index) => (isSeparator(entry) ? [] : [index]));
+  }
+
+  /** Where the keyboard starts: the first row that can be chosen, else the first row. */
+  function firstIndex(items: Array<MenuItem | MenuSeparator>): number | undefined {
+    return enabledIndexes(items)[0] ?? reachableIndexes(items)[0];
+  }
+
+  const describedBy = (level: 'main' | 'sub', index: number) => `iris-context-${open?.id ?? 0}-${level}-${index}-why`;
 
   function rowEl(root: HTMLElement | null, index: number): HTMLElement | null {
     return root?.querySelector<HTMLElement>(`:scope > [data-index="${index}"]`) ?? null;
@@ -90,7 +107,7 @@
     await tick();
     if (subOf !== index) return;
     if (focusFirst) {
-      const first = enabledIndexes(subItems)[0];
+      const first = firstIndex(subItems);
       if (first !== undefined) highlight('sub', first);
     }
   }
@@ -112,7 +129,7 @@
 
   function move(level: 'main' | 'sub', key: string) {
     const items = level === 'main' ? (open?.items ?? []) : subItems;
-    const enabled = enabledIndexes(items);
+    const enabled = reachableIndexes(items);
     if (enabled.length === 0) return;
     const current = enabled.indexOf(level === 'main' ? active : subActive);
     let next: number;
@@ -130,7 +147,7 @@
     typed = now - typedAt > 600 ? char : typed + char;
     typedAt = now;
     const items = level === 'main' ? (open?.items ?? []) : subItems;
-    const enabled = enabledIndexes(items);
+    const enabled = reachableIndexes(items);
     const from = enabled.indexOf(level === 'main' ? active : subActive);
     const order = [...enabled.slice(from + 1), ...enabled.slice(0, from + 1)];
     const match = order.find((index) =>
@@ -177,7 +194,9 @@
         move(level, event.key);
         return;
       case 'ArrowRight':
-        if (level === 'main' && entry && !isSeparator(entry) && entry.submenu) void openSub(index, true);
+        if (level === 'main' && entry && !isSeparator(entry) && entry.submenu && !entry.disabled) {
+          void openSub(index, true);
+        }
         return;
       case 'ArrowLeft':
         if (subOf >= 0) closeSub(true);
@@ -209,7 +228,7 @@
       await tick();
       if (!menuEl || contextMenuState.open !== current) return;
       if (current.viaKeyboard) {
-        const first = enabledIndexes(current.items)[0];
+        const first = firstIndex(current.items);
         if (first !== undefined) highlight('main', first);
       } else if (!current.keepFocus) {
         menuEl.focus({ preventScroll: true });
@@ -232,6 +251,23 @@
     window.addEventListener('blur', () => closeContextMenu(), { signal: controller.signal });
     return () => controller.abort();
   });
+
+  // A problem is read once; any press puts it away.
+  $effect(() => {
+    if (!problem) return;
+    const controller = new AbortController();
+    window.addEventListener('pointerdown', () => dismissMenuProblem(), { capture: true, signal: controller.signal });
+    return () => controller.abort();
+  });
+
+  /** Where the menu was, kept inside the window. */
+  function problemPlace(at: { x: number; y: number }) {
+    const view = viewport();
+    return {
+      x: Math.max(8, Math.min(at.x, view.width - 280)),
+      y: Math.max(8, Math.min(at.y, view.height - 48)),
+    };
+  }
 </script>
 
 {#snippet rows(items: Array<MenuItem | MenuSeparator>, level: 'main' | 'sub', current: number)}
@@ -249,7 +285,8 @@
         data-index={index}
         data-item={entry.id}
         data-active={current === index || (level === 'main' && subOf === index) ? '' : undefined}
-        disabled={entry.disabled}
+        aria-disabled={entry.disabled ? 'true' : undefined}
+        aria-describedby={entry.disabled && entry.title ? describedBy(level, index) : undefined}
         title={entry.title}
         aria-haspopup={entry.submenu ? 'menu' : undefined}
         aria-expanded={entry.submenu ? subOf === index : undefined}
@@ -274,6 +311,10 @@
         {/if}
         {#if entry.submenu}
           <i class="iris-context-icon" aria-hidden="true"><SidebarIcon name="chevron" size={11} /></i>
+        {/if}
+        {#if entry.disabled && entry.title}
+          <!-- The reason, as the row's description: read with the row, not as part of its name. -->
+          <span id={describedBy(level, index)} class="sr-only" aria-hidden="true">{entry.title}</span>
         {/if}
       </button>
     {/if}
@@ -317,4 +358,17 @@
       {@render rows(subItems, 'sub', subActive)}
     </div>
   {/if}
+{/if}
+
+{#if problem}
+  {@const at = problemPlace(problem)}
+  <div
+    class="iris-float iris-context-problem fixed z-[302] text-xs"
+    style:left="{at.x}px"
+    style:top="{at.y}px"
+    role="alert"
+    data-context-problem
+  >
+    {problem.message}
+  </div>
 {/if}

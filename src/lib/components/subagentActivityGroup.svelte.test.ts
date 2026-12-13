@@ -2,7 +2,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetContextMenuForTest } from '../contextMenu.svelte';
-import { SUBAGENT_NEEDS_SESSION_CONNECTION } from '../contextMenus/subagents';
+import { SUBAGENT_NEEDS_SESSION_CONNECTION, SUBAGENT_NOT_TAKING_STEER } from '../contextMenus/subagents';
 import { chooseMenuItem, menuItemById, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
 import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
@@ -380,9 +380,9 @@ describe('right-click on a sub-agent pill', () => {
     expect(shownMenu()!.getAttribute('aria-label')).toMatch(/^Sub-agent /);
     expect(menuLabels()).toEqual(['Open stream', 'Steer…', 'Compare…', 'Copy output', '—', 'Stop']);
     expect(menuItemById('stop')!.classList.contains('iris-context-danger')).toBe(true);
-    expect(menuItemById('stop')!.disabled).toBe(false);
+    expect(menuItemById('stop')!.getAttribute('aria-disabled')).toBeNull();
     // It has returned nothing yet.
-    expect(menuItemById('copy-output')!.disabled).toBe(true);
+    expect(menuItemById('copy-output')!.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('hides Steer and Stop on a worker that has finished, and copies what it returned', async () => {
@@ -396,12 +396,47 @@ describe('right-click on a sub-agent pill', () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith('Coverage looks solid across 14 suites.');
   });
 
+  it('says so when the clipboard refuses the output', async () => {
+    const writeText = vi.fn(async (_text: string) => {
+      throw new Error('Write permission denied.');
+    });
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    render([running(), returned()]);
+    rightClick(pill('sub-b'));
+    chooseMenuItem('copy-output');
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    flushSync();
+    expect(writeText).toHaveBeenCalledOnce();
+    const problem = document.querySelector<HTMLElement>('[data-context-problem]')!;
+    expect(problem.getAttribute('role')).toBe('alert');
+    expect(problem.textContent?.trim()).toBe('Could not copy the output.');
+  });
+
+  it('shows Steer off, with the reason, while the worker is not taking steering', () => {
+    const { onInspect } = render([running({ status: 'queued', acceptingSteer: false })]);
+    rightClick(pill('sub-a'));
+    const steer = menuItemById('steer')!;
+    expect(steer.getAttribute('aria-disabled')).toBe('true');
+    expect(steer.title).toBe(SUBAGENT_NOT_TAKING_STEER);
+    expect(document.getElementById(steer.getAttribute('aria-describedby')!)!.textContent).toBe(
+      SUBAGENT_NOT_TAKING_STEER,
+    );
+    // Choosing it does not open the worker's view on a steer field that is off.
+    steer.click();
+    flushSync();
+    expect(onInspect).not.toHaveBeenCalled();
+    expect(subagentInspection.command).toBeNull();
+    expect(subagentInspection.inspectedId).toBeNull();
+    // Stop does not depend on it.
+    expect(menuItemById('stop')!.getAttribute('aria-disabled')).toBeNull();
+  });
+
   it('shows Steer and Stop off, with the reason, on a host without the session connection', () => {
     const { onInspect } = render([running()], { supported: false });
     rightClick(pill('sub-a'));
     expect(menuLabels()).toEqual(['Open stream', 'Steer…', 'Copy output', '—', 'Stop']);
     for (const id of ['steer', 'stop']) {
-      expect(menuItemById(id)!.disabled).toBe(true);
+      expect(menuItemById(id)!.getAttribute('aria-disabled')).toBe('true');
       expect(menuItemById(id)!.title).toBe(SUBAGENT_NEEDS_SESSION_CONNECTION);
     }
     menuItemById('stop')!.click();

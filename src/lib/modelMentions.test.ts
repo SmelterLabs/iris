@@ -4,6 +4,7 @@ import {
   filterModelMentionCandidates,
   formatModelMention,
   hasIrisModelsBackend,
+  knownMentionTargets,
   mentionScopeAt,
   removeModelMention,
   splitModelMentions,
@@ -69,6 +70,14 @@ describe('modelMentions', () => {
         model: 'gpt-5.4',
       },
     ]);
+  });
+
+  it('ends a mention at a bracket, so a token in brackets right after another is still found', () => {
+    expect(extractModelMentions('use @model:provider-beta/gpt-5.4(@model:model-opus)').map((m) => m.target)).toEqual([
+      'provider-beta/gpt-5.4',
+      'model-opus',
+    ]);
+    expect(extractModelMentions('@model:a[@model:b] {@model:c}').map((m) => m.target)).toEqual(['a', 'b', 'c']);
   });
 
   it('removes a single @model mention cleanly', () => {
@@ -209,6 +218,120 @@ describe('splitModelMentions', () => {
     ]) {
       expectPlain(text);
     }
+  });
+
+  it('finds a mention in brackets right after a token that is not one', () => {
+    for (const text of [
+      'foo@model:x(@model:gpt-5.4)',
+      'see name@model:x[@model:gpt-5.4]',
+      '@model:fast(@model:gpt-5.4)',
+      '@model:claude-opus-5-5(@model:gpt-5.4)',
+      'a@model:{@model:gpt-5.4}',
+    ]) {
+      const segments = splitModelMentions(text);
+      expect(mentions(text).map((s) => s.target), text).toEqual(['gpt-5.4']);
+      expect(joined(segments), text).toBe(text);
+    }
+    expect(splitModelMentions('foo@model:x(@model:gpt-5.4)')).toEqual([
+      { kind: 'text', text: 'foo@model:x(' },
+      { kind: 'mention', text: '@model:gpt-5.4', target: 'gpt-5.4', provider: null, model: 'gpt-5.4' },
+      { kind: 'text', text: ')' },
+    ]);
+  });
+
+  it('never takes an opening bracket into a target, and leaves a token that runs into one as text', () => {
+    // `id[1m]` is one model id as far as the reader is concerned: not a pill with a tail.
+    expectPlain('@model:claude-opus-5-5[1m]');
+    expectPlain('@model:gpt-5.4(fast)');
+    expectPlain('@model:gpt-5.4{');
+    for (const text of ['(@model:gpt-5.4(', '@model:x(@model:y[@model:gpt-5.4', '@model:gpt-5.4 (and others)']) {
+      for (const segment of mentions(text)) expect(segment.target, text).not.toMatch(/[(\[{]/);
+      expect(joined(splitModelMentions(text)), text).toBe(text);
+    }
+    expect(mentions('@model:gpt-5.4 (and others)').map((s) => s.target)).toEqual(['gpt-5.4']);
+  });
+
+  describe('with what the agent offers', () => {
+    const routing: DelegationRoutingResponse = {
+      supported: true,
+      configured: 'model_map',
+      blockedReason: null,
+      backends: [],
+      modelMapOptions: [
+        { name: 'fast', model: 'model-sonnet', provider: 'provider-alpha', description: 'Quick checks' },
+        { name: 'Deep.Think', model: 'claude-opus-5-5', provider: '', description: '' },
+      ],
+    };
+    const known = knownMentionTargets(OPTIONS, routing);
+    const mentionsOffered = (text: string) =>
+      splitModelMentions(text, known).flatMap((s) => (s.kind === 'mention' ? [s] : []));
+
+    it('knows every token the composer offers, and no other', () => {
+      const offered = filterModelMentionCandidates(OPTIONS, '', routing, 100);
+      expect(offered.length).toBeGreaterThan(3);
+      for (const candidate of offered) {
+        const found = mentionsOffered(`Ask ${candidate.token} now`);
+        expect(found.map((s) => s.text), candidate.token).toEqual([candidate.token]);
+      }
+      // A provider that is not signed in is not offered, so its model is not a pill either.
+      expect(known.has('provider-offline/hidden-model')).toBe(false);
+      expect(splitModelMentions('@model:provider-offline/hidden-model', known)).toEqual([
+        { kind: 'text', text: '@model:provider-offline/hidden-model' },
+      ]);
+    });
+
+    it('draws a named route as a mention of the model it runs', () => {
+      expect(splitModelMentions('Send it to @model:fast, please', known)).toEqual([
+        { kind: 'text', text: 'Send it to ' },
+        {
+          kind: 'mention',
+          text: '@model:fast',
+          target: 'fast',
+          provider: 'provider-alpha',
+          model: 'model-sonnet',
+          routeName: 'fast',
+        },
+        { kind: 'text', text: ', please' },
+      ]);
+      // Matched without regard to case; the typed text is kept, the configured name shown.
+      expect(splitModelMentions('@model:deep.think', known)).toEqual([
+        {
+          kind: 'mention',
+          text: '@model:deep.think',
+          target: 'deep.think',
+          provider: null,
+          model: 'claude-opus-5-5',
+          routeName: 'Deep.Think',
+        },
+      ]);
+      // Routes are offered only while the model_map backend is the active one.
+      const inactive = knownMentionTargets(OPTIONS, { ...routing, configured: 'default' });
+      expect(splitModelMentions('@model:fast', inactive)).toEqual([{ kind: 'text', text: '@model:fast' }]);
+    });
+
+    it('draws a model of a custom provider, qualified or by its bare id', () => {
+      expect(splitModelMentions('@model:provider-alpha/model-sonnet', known)).toEqual([
+        {
+          kind: 'mention',
+          text: '@model:provider-alpha/model-sonnet',
+          target: 'provider-alpha/model-sonnet',
+          provider: 'provider-alpha',
+          model: 'model-sonnet',
+        },
+      ]);
+      expect(splitModelMentions('@model:model-opus.', known)).toEqual([
+        { kind: 'mention', text: '@model:model-opus', target: 'model-opus', provider: 'provider-alpha', model: 'model-opus' },
+        { kind: 'text', text: '.' },
+      ]);
+    });
+
+    it('still knows a recognised model the agent does not list, and still refuses the rest', () => {
+      expect(mentionsOffered('@model:anthropic/claude-opus-5-5')).toHaveLength(1);
+      for (const text of ['@model:not-a-real-thing-9', 'name@model:fast', '@model:fast@model:fast', '@model:fast(x)']) {
+        expect(splitModelMentions(text, known), text).toEqual([{ kind: 'text', text }]);
+      }
+    });
+
   });
 
   it('always joins back to the text it was given', () => {

@@ -71,6 +71,7 @@
   import {
     extractModelMentions,
     filterModelMentionCandidates,
+    knownMentionTargets,
     hasIrisModelsBackend,
     mentionScopeAt,
     removeModelMention,
@@ -957,6 +958,9 @@
       cancelled = true;
     };
   });
+
+  /** What a sent `@model:` token may name here: the tokens the composer offers. */
+  const sentMentionTargets = $derived(knownMentionTargets(modelOptions, delegationRouting));
 
   async function enableIrisModelRouting() {
     if (enablingModelRouting) return;
@@ -1979,7 +1983,7 @@
                   {/if}
                   {#if block.text}
                     <!-- One line on purpose: this text keeps its white space, so the markup adds none. -->
-                    <div class="whitespace-pre-wrap break-words leading-relaxed" data-sent-text>{#each splitModelMentions(block.text) as segment, segmentIndex (segmentIndex)}{#if segment.kind === 'mention'}<ModelMentionPill token={segment.text} target={segment.target} provider={segment.provider} />{:else}{segment.text}{/if}{/each}</div>
+                    <div class="whitespace-pre-wrap break-words leading-relaxed" data-sent-text>{#each splitModelMentions(block.text, sentMentionTargets) as segment, segmentIndex (segmentIndex)}{#if segment.kind === 'mention'}<ModelMentionPill token={segment.text} target={segment.target} provider={segment.provider} routeName={segment.routeName} routeModel={segment.routeName ? segment.model : null} />{:else}{segment.text}{/if}{/each}</div>
                   {/if}
                   <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user"
                     {boundary} {forking} onFork={forkHere} reason={boundary && forkReason(boundary)} />

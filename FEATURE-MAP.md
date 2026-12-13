@@ -410,7 +410,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Right-rail Agents tab** — Session-scoped worker roster (live + historical via bridge plugin) with Refresh and Compare; a row opens that worker's stream beside the chat.
 - **2-up Compare modal** — Side-by-side comparison of any two workers' final answers or full transcripts with metadata badges and Copy (`Esc` closes).
 - **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; configurable per agent in Settings → Agents.
-- **Model mention pills in sent messages** — `@model:` mentions of recognised models in a sent user message render as static model-tinted pills with the model's logo and readable name; the typed text stays what is selected and copied, and unknown or malformed mentions stay plain text.
+- **Model mention pills in sent messages** — `@model:` mentions in a sent user message render as static model-tinted pills with the model's logo and readable name: recognised models, every model the composer offers (custom providers included) and named routes. A pill is selected as one unit, the typed text stays what is selected and copied, a screen reader reads it as text in the sentence, and unknown or malformed mentions stay plain text.
 
 ## Workspace rail frame
 

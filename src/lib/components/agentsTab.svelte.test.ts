@@ -196,7 +196,7 @@ describe('right-click on a sub-agent row', () => {
     render({ subagents: { supported: false, items: [worker()] } });
     rightClick(row('sub-a'));
     for (const id of ['steer', 'stop']) {
-      expect(menuItemById(id)!.disabled).toBe(true);
+      expect(menuItemById(id)!.getAttribute('aria-disabled')).toBe('true');
       expect(menuItemById(id)!.title).toBe(SUBAGENT_NEEDS_SESSION_CONNECTION);
     }
     expect(subagentInspection.command).toBeNull();
