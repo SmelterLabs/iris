@@ -231,6 +231,19 @@
     parseRightRailTab,
     parseRightRailWidth,
   } from './lib/rightRail';
+  import {
+    NO_SESSION_KEY,
+    SANDBOX_TAB,
+    forgetSandboxUse,
+    initialRailState,
+    moveSandboxUse,
+    selectSandbox,
+    selectedSandboxId,
+    setRail,
+    shownRail,
+    usesSandbox,
+    type RailState,
+  } from './lib/sandboxSessions';
   import { appendBlockToDraft, isLocalBaseUrl } from './lib/terminal';
   import {
     TEXT_ZOOM_DEFAULT,
@@ -327,9 +340,10 @@
   let collapsedGroups = $state<string[]>([]);
   // The right rail beside the chat. While it is closed nothing of it is mounted.
   let pendingBrowserUrl = $state<string | null>(null);
-  let rightRailOpen = $state(false);
+  // The rail's window-wide open state and tab, plus the chat sessions that have the Sandbox
+  // tab open (see `sandboxSessions.ts`). What is on screen is `shownRightRail`.
+  let railState = $state.raw<RailState>(initialRailState(false, RIGHT_RAIL_DEFAULT_TAB));
   let rightRailWidth = $state(RIGHT_RAIL_DEFAULT_WIDTH);
-  let rightRailTab = $state<RightRailTabId>(RIGHT_RAIL_DEFAULT_TAB);
   let rightRailToggle = $state<HTMLButtonElement | null>(null);
   // Text size of the two regions that are sized independently, in percent.
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
@@ -404,9 +418,9 @@
       statusBarVisible,
       menuTransparency,
       updateChannel,
-      rightRailOpen,
+      rightRailOpen: railState.open,
       rightRailWidth,
-      rightRailTab,
+      rightRailTab: railState.tab,
       hostFilter,
       // An empty string clears the saved value; leaving the key out would keep it.
       startupAgentId: startupAgentId ?? '',
@@ -564,6 +578,8 @@
   // The configured sandboxes, to open the rail when an agent starts working in one.
   let agentSandboxes: SandboxConfig[] = [];
   let unlistenSandboxes: (() => void) | null = null;
+  const NO_TABS: readonly RightRailTabId[] = [];
+  const SANDBOX_ONLY: readonly RightRailTabId[] = [SANDBOX_TAB];
   /** The run the Sandbox tab was last opened for: once per reply, so closing the rail sticks. */
   let sandboxShownForRun: string | null = null;
   // Sessions with a turn in progress that this window is not streaming (see remoteRunning.ts).
@@ -651,6 +667,7 @@
     pendingSessions = next.pending;
     draftsBySession = next.drafts;
     attachmentsBySession = next.attachments;
+    railState = forgetSandboxUse(railState, key);
     if (selectedSessionKey === key) selectedSessionKey = null;
   }
 
@@ -921,6 +938,11 @@
   // What the right rail's tabs are told about the chat: the session on screen, and whether
   // its agent runs on this computer (so that the session's folder exists here).
   const railSession = $derived(activeView === 'sessions' ? selectedSession : null);
+  /** The key the Sandbox tab's open state is kept under for what is on screen. */
+  const railKey = $derived(railSession ? sessionKey(railSession) : NO_SESSION_KEY);
+  const shownRightRail = $derived(shownRail(railState, railKey));
+  /** The Sandbox is unloaded in a session that does not use it. */
+  const railUnloadedTabs = $derived(usesSandbox(railState, railKey) ? NO_TABS : SANDBOX_ONLY);
   const railProject = $derived(scratchpadProject(railSession, bootstrap?.config.projects ?? []));
   const railSessionIsLocal = $derived(
     isLocalBaseUrl(bootstrap?.config.hosts.find((h) => h.id === railSession?.hostId)?.baseUrl),
@@ -2076,8 +2098,9 @@
       const sandbox = sandboxForTool(agentSandboxes, call.tool, call.preview);
       if (sandbox) {
         sandboxShownForRun = next.runId;
+        setRightRailOpen(true, SANDBOX_TAB);
+        railState = selectSandbox(railState, key, sandbox.id);
         showSandbox(sandbox.id);
-        setRightRailOpen(true, 'browser');
       }
     }
 
@@ -2189,9 +2212,11 @@
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
-      rightRailOpen = parseRightRailOpen(data.config.ui.rightRailOpen);
+      railState = initialRailState(
+        parseRightRailOpen(data.config.ui.rightRailOpen),
+        parseRightRailTab(data.config.ui.rightRailTab),
+      );
       rightRailWidth = parseRightRailWidth(data.config.ui.rightRailWidth);
-      rightRailTab = parseRightRailTab(data.config.ui.rightRailTab);
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
@@ -2295,7 +2320,7 @@
     } else if (matchesShortcut(e, 'app.toggleRightRail')) {
       // Always cancelled, so the webview never reloads the window on this key.
       e.preventDefault();
-      setRightRailOpen(!rightRailOpen);
+      setRightRailOpen(!shownRightRail.open);
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       startNewSession(null);
@@ -2425,12 +2450,14 @@
    */
   function setRightRailOpen(open: boolean, tab: RightRailTabId | null = null) {
     if (open && !bootstrap) return;
-    const nextTab = tab ?? rightRailTab;
-    if (open === rightRailOpen && nextTab === rightRailTab) return;
+    const shown = shownRightRail;
+    const nextTab = tab ?? shown.tab;
+    if (open === shown.open && nextTab === shown.tab) return;
     if (!open || nextTab !== 'web') pendingBrowserUrl = null;
-    rightRailOpen = open;
-    rightRailTab = nextTab;
-    void persistUiQuietly();
+    const before = railState;
+    railState = setRail(before, railKey, open, nextTab);
+    // Only the window-wide pair is saved; the Sandbox tab's sessions are not.
+    if (railState.open !== before.open || railState.tab !== before.tab) void persistUiQuietly();
   }
 
   /** Add text from a rail tab to the message being written in the open session. */
@@ -2700,6 +2727,7 @@
       renamedAt.delete(key);
       settleTitle(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+      railState = forgetSandboxUse(railState, key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -2872,6 +2900,7 @@
     pendingSessions = pendingSessions.map((p) => (sessionKey(p) === oldKey ? next : p));
     draftsBySession = composer.drafts;
     attachmentsBySession = composer.attachments;
+    railState = moveSandboxUse(railState, oldKey, newKey);
     if (selectedSessionKey === oldKey) {
       // Not a leave: the session in view is the same one under its new key.
       previousSessionInView = newKey;
@@ -3054,6 +3083,8 @@
     const draft = draftsBySession[oldKey];
     const queued = attachmentsBySession[oldKey];
     const wasSelected = selectedSessionKey === oldKey;
+    // So does the Sandbox tab, when the draft had it open.
+    railState = moveSandboxUse(railState, oldKey, newKey);
     forgetPending(oldKey);
     if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
@@ -3385,16 +3416,16 @@
 
       <button
         type="button"
-        class="inline-flex h-6 w-6 shrink-0 items-center justify-center {rightRailOpen
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center {shownRightRail.open
           ? 'iris-pill-active'
           : 'iris-pill'}"
         disabled={!bootstrap}
         aria-label="Toggle workspace rail"
-        aria-pressed={rightRailOpen}
+        aria-pressed={shownRightRail.open}
         aria-keyshortcuts="Control+Shift+R"
         title="Toggle workspace rail ({rightRailShortcut})"
         bind:this={rightRailToggle}
-        onclick={() => setRightRailOpen(!rightRailOpen)}
+        onclick={() => setRightRailOpen(!shownRightRail.open)}
       >
         <RightRailIcon name="rail" />
       </button>
@@ -3659,9 +3690,10 @@
       onError={(message) => (actionError = message)}
     />
     <RightRailFrame
-      open={rightRailOpen}
+      open={shownRightRail.open}
       width={rightRailWidth}
-      tab={rightRailTab}
+      tab={shownRightRail.tab}
+      unloadedTabs={railUnloadedTabs}
       reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
       context={{
         session: railSession,
@@ -3673,6 +3705,10 @@
         openSettings: openSettingsSection,
         pendingBrowserUrl,
         onBrowserUrlTaken: () => (pendingBrowserUrl = null),
+        sandboxSelection: {
+          selectedId: selectedSandboxId(railState, railKey),
+          onSelect: (id) => (railState = selectSandbox(railState, railKey, id)),
+        },
         subagents: railSubagentRoster,
         selectedSubagentId,
         onSelectSubagent: (id) => (selectedSubagentId = id),
