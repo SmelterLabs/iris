@@ -92,7 +92,7 @@
     isRunTerminal,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
-  import { parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
+  import { parseAgentOrder, parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
   import { parseActivityDetail } from './lib/transcript';
   import { DEFAULT_SHOW_MESSAGE_TIMESTAMPS, parseShowMessageTimestamps } from './lib/messageTime';
   import {
@@ -338,6 +338,8 @@
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
   let projectOrderMode = $state<ProjectOrderMode>('recent');
+  /** The order the user gave the sidebar's agent chips, as agent ids; empty is as configured. */
+  let agentOrder = $state<string[]>([]);
   let smartFolders = $state<SmartFolderRule[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
   let chatWidth = $state<ChatWidthMode>('comfortable');
@@ -415,6 +417,7 @@
       density,
       projectOrder,
       projectOrderMode,
+      agentOrder,
       smartFolders,
       favoriteModels,
       chatWidth,
@@ -2161,6 +2164,7 @@
     if (!bootstrap) return;
     bootstrap = { ...bootstrap, config };
     projectOrder = config.ui.projectOrder ?? [];
+    agentOrder = parseAgentOrder(config.ui.agentOrder);
     smartFolders = config.ui.smartFolders ?? [];
     agentSettings = parseAgentSettings(config.agentSettings);
 
@@ -2220,6 +2224,7 @@
       projectOrder = data.config.ui.projectOrder ?? [];
       smartFolders = data.config.ui.smartFolders ?? [];
       projectOrderMode = parseProjectOrderMode(data.config.ui.projectOrderMode, projectOrder);
+      agentOrder = parseAgentOrder(data.config.ui.agentOrder);
       favoriteModels = parseFavorites(data.config.ui.favoriteModels);
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
       activityDetail = parseActivityDetail(data.config.ui.activityDetail);
@@ -2434,6 +2439,11 @@
   async function handleProjectOrderChange(next: string[], mode?: ProjectOrderMode) {
     projectOrder = next;
     if (mode) projectOrderMode = mode;
+    await persistUiQuietly();
+  }
+
+  async function handleAgentOrderChange(next: string[]) {
+    agentOrder = next;
     await persistUiQuietly();
   }
 
@@ -3604,6 +3614,8 @@
         onAgentFilterChange={(id) => (sidebarAgentFilter = id)}
         onDialsChange={handleDialsChange}
         onProjectOrderChange={handleProjectOrderChange}
+        {agentOrder}
+        onAgentOrderChange={handleAgentOrderChange}
         onPinToggle={handlePinToggle}
         onUnreadToggle={handleUnreadToggle}
         onRename={handleRename}

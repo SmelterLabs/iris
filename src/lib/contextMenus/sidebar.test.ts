@@ -147,6 +147,45 @@ describe('agent chip menu', () => {
     expect(shown(items)[1]).toBe('Show all agents');
   });
 
+  it('offers to move the chip and to reset the order where chips can be moved', () => {
+    const order = {
+      index: 0,
+      count: 3,
+      customized: true,
+      moveLeft: vi.fn(),
+      moveRight: vi.fn(),
+      reset: vi.fn(),
+      moveLeftKeys: 'Alt+Left',
+      moveRightKeys: 'Alt+Right',
+    };
+    const items = agentChipMenuItems(agent, false, { newSession: vi.fn(), toggleFilter: vi.fn(), order });
+    expect(shown(items)).toEqual([
+      'New session with Alpha',
+      'Show only Alpha',
+      '—',
+      'Move left',
+      'Move right',
+      'Reset agent order',
+    ]);
+    // The first chip cannot go further left.
+    expect(find(items, 'move-left')).toMatchObject({ disabled: true, shortcut: 'Alt+Left' });
+    expect(find(items, 'move-right')).toMatchObject({ disabled: false, shortcut: 'Alt+Right' });
+    expect(find(items, 'reset-order')!.disabled).toBe(false);
+    void find(items, 'move-right')!.run!();
+    void find(items, 'reset-order')!.run!();
+    expect(order.moveRight).toHaveBeenCalledTimes(1);
+    expect(order.reset).toHaveBeenCalledTimes(1);
+
+    const last = agentChipMenuItems(agent, false, {
+      newSession: vi.fn(),
+      toggleFilter: vi.fn(),
+      order: { ...order, index: 2, customized: false },
+    });
+    expect(find(last, 'move-left')!.disabled).toBe(false);
+    expect(find(last, 'move-right')!.disabled).toBe(true);
+    expect(find(last, 'reset-order')!.disabled).toBe(true);
+  });
+
   it('leaves the settings items out when Settings cannot be opened from here', () => {
     const items = agentChipMenuItems(agent, false, { newSession: vi.fn(), toggleFilter: vi.fn() });
     expect(shown(items)).toEqual(['New session with Alpha', 'Show only Alpha']);

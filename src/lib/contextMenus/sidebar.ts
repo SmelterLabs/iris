@@ -85,6 +85,23 @@ export interface AgentChipMenuActions {
   toggleFilter: () => void;
   /** Open Settings on a section. Absent: the two settings items are not shown. */
   openSettings?: ((sectionId: string) => void) | null;
+  /** The chip's place among the chips it can be moved between. Absent: no order items. */
+  order?: AgentChipOrderActions | null;
+}
+
+export interface AgentChipOrderActions {
+  /** Position of the chip among the chips of its host, from 0. */
+  index: number;
+  /** How many chips its host shows. */
+  count: number;
+  /** Whether an order is saved that "Reset agent order" would clear. */
+  customized: boolean;
+  moveLeft: () => void;
+  moveRight: () => void;
+  reset: () => void;
+  /** Key labels shown beside the two move items. */
+  moveLeftKeys?: string;
+  moveRightKeys?: string;
 }
 
 /** What a right-click on an agent chip of the filter row offers. */
@@ -94,6 +111,7 @@ export function agentChipMenuItems(
   actions: AgentChipMenuActions,
 ): MenuEntry[] {
   const openSettings = actions.openSettings;
+  const order = actions.order;
   return [
     { id: 'new-session', label: `New session with ${agent.name}`, icon: 'plus', run: actions.newSession },
     {
@@ -101,6 +119,28 @@ export function agentChipMenuItems(
       label: filtered ? 'Show all agents' : `Show only ${agent.name}`,
       icon: 'filter',
       run: actions.toggleFilter,
+    },
+    { separator: true },
+    order && {
+      id: 'move-left',
+      label: 'Move left',
+      shortcut: order.moveLeftKeys,
+      disabled: order.index <= 0,
+      run: order.moveLeft,
+    },
+    order && {
+      id: 'move-right',
+      label: 'Move right',
+      shortcut: order.moveRightKeys,
+      disabled: order.index >= order.count - 1,
+      run: order.moveRight,
+    },
+    order && {
+      id: 'reset-order',
+      label: 'Reset agent order',
+      disabled: !order.customized,
+      title: order.customized ? 'Show the agents in their configured order again' : 'The agents are in their configured order',
+      run: order.reset,
     },
     { separator: true },
     openSettings && {
