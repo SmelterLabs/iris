@@ -42,7 +42,7 @@ The list loads up to 100 sessions per agent. Search filters the loaded rows, not
 From top to bottom:
 
 1. **Search** (`Ctrl+K`) with **+ New** beside it.
-2. **Agent chips.** Click an agent to show only its sessions; click it again or **All** to show every agent.
+2. **Agent chips.** Click an agent to show only its sessions; click it again or **All** to show every agent. Drag a chip to [put the agents in the order you want](#arranging-the-agent-chips).
 3. If an agent's host cannot be reached, a banner such as **1 offline (Alpha)**. The sessions of the other agents stay usable. **Retry** tries again; it shows a spinner and **Retrying…** until the attempt is over.
 4. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click a session to pin or unpin it.
 5. **Sessions**, titled **Projects** when grouped by project. Hover the header for **+** (a new session, or the **New project** dialog when grouped by project) and the filter button that opens the view menu.
@@ -60,6 +60,18 @@ The host pills at the right of the top bar decide whose sessions the sidebar sho
 - When the chips or the host pills do not fit, the row scrolls sideways: turn the mouse wheel over it, click the small arrow at an edge, or drag the slim scrollbar that appears on hover. The selected chip is always brought into view.
 - If the agent you are filtering by is removed, or moved to another host, the filter is cleared instead of leaving an empty list.
 - **Agent shown at startup** (**Settings → New session defaults**) chooses the chip Iris opens on. Without it, Iris opens on **All**. Clicking chips during the day does not change it.
+
+### Arranging the agent chips
+
+Drag an agent chip sideways and drop it before or after another chip. A coloured line shows where it will land, and the row scrolls when you drag near its edge. Press `Esc` to cancel. A plain click still filters and a right-click still opens the chip's menu. Iris remembers the order across restarts.
+
+- **Within a host.** A chip moves among the chips of its own host. With **All** selected and several hosts, that is the chip's host group: the groups stay in the order of the host pills, and a chip cannot be dropped into another host's group. With one host selected, or only one host configured, it is the whole row.
+- **One order for every view.** A host's chips are in the same order whether you look at **All** or at that host alone. Moving chips while one host is selected leaves the chips of the other hosts exactly where they were.
+- **Without a mouse.** Focus a chip and press `Alt+Left` or `Alt+Right`, or right-click it (`Shift+F10`) and choose **Move left** or **Move right**. On a touch screen a swipe scrolls the row, so use the menu.
+- **New and removed agents.** An agent added later appears after the chips you have arranged, in the order of **Settings → Agents & projects**. A removed agent is forgotten.
+- **Reset agent order** in a chip's menu returns every chip to the order of **Settings → Agents & projects**.
+
+The order of the chips also decides which agent a host selects first when you click its pill.
 
 ### Searching and filtering
 
@@ -884,7 +896,7 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | The model button under the message box | **Switch model…**, **Set as default for** the agent, **Add to favorites** or **Remove from favorites** |
 | A session in the sidebar | [Session actions](#session-actions) |
 | A project heading in the sidebar | **New session here**, **Rename**, **Change folder…** (opens the project in Settings), **Open folder in Files**, **Collapse others**, **Remove project** |
-| An agent chip above the session list | **New session with** the agent, **Show only** the agent (or **Show all agents**), **Set default model…**, **Agent settings…** |
+| An agent chip above the session list | **New session with** the agent, **Show only** the agent (or **Show all agents**), **Move left**, **Move right**, **Reset agent order**, **Set default model…**, **Agent settings…** |
 | A file or folder in the Files tab | **Open in Artifacts** (files), **Attach to chat**, **Copy path**, **Copy relative path**, **Show only this folder** (folders), **Reveal in file manager** |
 | The terminal | **Copy**, **Paste**, **Send selection to chat**, **Clear**, **New shell**, **End shell** |
 | A shell's tab in the Terminal tab | **New shell**, **End shell** |
@@ -915,6 +927,7 @@ Open **Settings → Keyboard shortcuts** for platform-specific labels. Use Comma
 | `Ctrl+=` or `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Larger, smaller, reset to 100% |
 | `Ctrl+Shift+A` | Jump to the next session waiting for approval |
 | `Alt+Up` / `Alt+Down` | Move a focused project group when manual order is available and search is clear |
+| `Alt+Left` / `Alt+Right` | Move a focused agent chip among the chips of its host |
 | `Enter` / `Shift+Enter` | Send or steer / add a line or continue a list |
 | `Ctrl+U` / `Ctrl+Shift+S` | Attach menu / screenshot in a supported open chat |
 | `Ctrl+V` / `@` / `/` | Paste content / mention a project path / open the command palette at the start of a message |

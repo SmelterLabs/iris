@@ -2,6 +2,7 @@
  * The host selection of the header (All hosts, or one host) and what the sidebar's agent
  * chips show for it. Plain functions; the components only render the result.
  */
+import { moveItem } from './sessions';
 import type { AgentConfig, HostConfig } from './types';
 
 /**
@@ -56,17 +57,85 @@ export interface AgentChipLayout {
   showHosts: boolean;
 }
 
+/** The saved chip order as a list of agent ids: strings only, trimmed, each id once. */
+export function parseAgentOrder(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids = value
+    .filter((id): id is string => typeof id === 'string')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+  return [...new Set(ids)];
+}
+
+/**
+ * The agents in the order the user gave their chips. Agents named in `savedOrder` come
+ * first, in that order; agents it does not name (added since) follow in configured order;
+ * ids that match no agent are ignored. With nothing saved the agents are as configured.
+ */
+export function applyAgentOrder<T extends Pick<AgentConfig, 'id'>>(
+  agents: readonly T[],
+  savedOrder: readonly string[],
+): T[] {
+  if (savedOrder.length === 0) return [...agents];
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const ordered: T[] = [];
+  const placed = new Set<string>();
+  for (const id of savedOrder) {
+    const agent = byId.get(id);
+    if (agent && !placed.has(id)) {
+      ordered.push(agent);
+      placed.add(id);
+    }
+  }
+  for (const agent of agents) {
+    if (!placed.has(agent.id)) ordered.push(agent);
+  }
+  return ordered;
+}
+
+/**
+ * The chip order to save after moving the chip `id` to `toIndex` among the chips of its
+ * group (`groupIds`, the chips of one host in the order shown).
+ *
+ * The result names every configured agent once, so ids of removed agents are dropped and
+ * new agents get a fixed place. Only the places held by the group's chips change: a chip of
+ * another host, on screen or hidden by the host selection, keeps exactly the place it had.
+ */
+export function agentOrderAfterMove(
+  agents: readonly Pick<AgentConfig, 'id'>[],
+  savedOrder: readonly string[],
+  groupIds: readonly string[],
+  id: string,
+  toIndex: number,
+): string[] {
+  const current = applyAgentOrder(agents, savedOrder).map((a) => a.id);
+  const inGroup = new Set(groupIds);
+  // The group as it stands in the full order; `groupIds` only says which chips belong to it.
+  const group = current.filter((agentId) => inGroup.has(agentId));
+  const from = group.indexOf(id);
+  if (from < 0) return current;
+  const moved = moveItem(group, from, toIndex);
+  let next = 0;
+  return current.map((agentId) => (inGroup.has(agentId) ? moved[next++] : agentId));
+}
+
 /**
  * The agent chips in display order. With one host selected, or only one host configured,
- * that is the agents as configured, with no host shown. In the All hosts view of several
+ * that is the agents in chip order, with no host shown. In the All hosts view of several
  * hosts the chips are ordered by host, in the order the hosts are configured (the order of
  * the header's host pills), and each host's chips are introduced by its name.
+ *
+ * Chip order is the configured order with the saved `agentOrder` applied
+ * (`applyAgentOrder`). It decides the order inside a host and never moves a chip to
+ * another host's group, so a host shows its chips in the same order in every view.
  */
 export function layoutAgentChips(
-  agents: readonly AgentConfig[],
+  configuredAgents: readonly AgentConfig[],
   hosts: readonly Pick<HostConfig, 'id' | 'name'>[],
   hostFilter: string | null,
+  agentOrder: readonly string[] = [],
 ): AgentChipLayout {
+  const agents = applyAgentOrder(configuredAgents, agentOrder);
   if (hostFilter !== null) {
     const host = hosts.find((h) => h.id === hostFilter);
     return {
@@ -82,7 +151,7 @@ export function layoutAgentChips(
   }
   if (hosts.length <= 1) {
     return {
-      groups: [{ key: hosts[0]?.id ?? '', hostName: hosts[0]?.name ?? null, agents: [...agents] }],
+      groups: [{ key: hosts[0]?.id ?? '', hostName: hosts[0]?.name ?? null, agents }],
       showHosts: false,
     };
   }

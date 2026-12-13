@@ -2272,12 +2272,22 @@ fn derive_project(
     agent_default_project: Option<&str>,
     cfg: &IrisConfig,
 ) -> DerivedProject {
-    let recorded = git_repo_root
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| cwd.map(str::trim).filter(|s| !s.is_empty()));
+    let cwd = cwd.map(str::trim).filter(|s| !s.is_empty());
+    let repo_root = git_repo_root.map(str::trim).filter(|s| !s.is_empty());
 
-    if let Some(path_str) = recorded {
+    // Prefer a configured project matching the session's cwd over an enclosing git_repo_root
+    // so nested projects inside a parent repository stay in their own project group while
+    // unconfigured subfolders still group by git_repo_root.
+    if let Some(cwd_path) = cwd {
+        if let Some(project) = find_matching_project(cwd_path, cfg) {
+            return DerivedProject {
+                name: project.name.clone(),
+                inferred: false,
+            };
+        }
+    }
+
+    if let Some(path_str) = repo_root.or(cwd) {
         return DerivedProject {
             name: derive_project_name_for_path(path_str, cfg),
             inferred: false,
@@ -2300,18 +2310,26 @@ fn derive_project(
     }
 }
 
-fn derive_project_name_for_path(path_str: &str, cfg: &IrisConfig) -> String {
+fn find_matching_project<'a>(
+    path_str: &str,
+    cfg: &'a IrisConfig,
+) -> Option<&'a crate::config::ProjectConfig> {
     let norm = normalize_path_key(path_str);
-    // Match longest configured project root first so nested repos resolve accurately.
-    if let Some(project) = cfg
-        .projects
+    if norm.is_empty() {
+        return None;
+    }
+    // Match longest configured project root first so nested projects resolve accurately.
+    cfg.projects
         .iter()
         .filter(|p| {
             let p_norm = normalize_path_key(&p.path);
             !p_norm.is_empty() && (norm == p_norm || norm.starts_with(&format!("{p_norm}/")))
         })
-        .max_by_key(|p| p.path.len())
-    {
+        .max_by_key(|p| normalize_path_key(&p.path).len())
+}
+
+fn derive_project_name_for_path(path_str: &str, cfg: &IrisConfig) -> String {
+    if let Some(project) = find_matching_project(path_str, cfg) {
         return project.name.clone();
     }
 
@@ -2755,6 +2773,50 @@ mod tests {
                 inferred: false,
             }
         );
+    }
+
+    #[test]
+    fn derive_project_prefers_nested_configured_project_cwd_over_parent_git_repo_root() {
+        let mut cfg = test_config("http://127.0.0.1:8642".to_string());
+        cfg.projects.push(ProjectConfig {
+            id: "nested-pkg".to_string(),
+            name: "Nested Pkg".to_string(),
+            path: "/workspace/demo-app/packages/nested".to_string(),
+            default_agent_id: None,
+        });
+
+        // Configured nested project stays in its own group even when git_repo_root is the parent repo.
+        let nested = derive_project(
+            Some("/workspace/demo-app"),
+            Some("/workspace/demo-app/packages/nested"),
+            None,
+            &cfg,
+        );
+        assert_eq!(
+            nested,
+            DerivedProject {
+                name: "Nested Pkg".to_string(),
+                inferred: false,
+            }
+        );
+
+        // Subfolders inside the nested project also match the nested project.
+        let nested_sub = derive_project(
+            Some("/workspace/demo-app"),
+            Some("/workspace/demo-app/packages/nested/src"),
+            None,
+            &cfg,
+        );
+        assert_eq!(nested_sub.name, "Nested Pkg");
+
+        // Unconfigured subfolder inside an unconfigured git repo still groups under git_repo_root.
+        let ad_hoc = derive_project(
+            Some("/workspace/ad-hoc"),
+            Some("/workspace/ad-hoc/packages/web"),
+            None,
+            &cfg,
+        );
+        assert_eq!(ad_hoc.name, "ad-hoc");
     }
 
     #[tokio::test]

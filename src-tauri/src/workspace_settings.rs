@@ -393,6 +393,7 @@ pub fn remove_host(
             HostAgentsDisposition::Remove => {
                 cfg.agents.retain(|a| a.host_id != host_id);
                 let agents = &cfg.agents;
+                cfg.ui.agent_order.retain(|id| agents.iter().any(|a| &a.id == id));
                 for project in cfg.projects.iter_mut() {
                     if let Some(agent_id) = project.default_agent_id.as_deref() {
                         if !agents.iter().any(|a| a.id == agent_id) {
@@ -575,6 +576,7 @@ pub fn remove_agent(cfg: &mut IrisConfig, agent_id: &str) -> Result<AgentConfig,
             project.default_agent_id = None;
         }
     }
+    cfg.ui.agent_order.retain(|id| id != agent_id);
     Ok(cfg.agents.remove(index))
 }
 
@@ -1754,11 +1756,13 @@ mod tests {
 
         input.default_agent_id = Some("agent-alpha".to_string());
         update_project(&mut cfg, &id, &input).expect("set default agent");
+        cfg.ui.agent_order = vec!["agent-beta".to_string(), "agent-alpha".to_string()];
         remove_agent(&mut cfg, "agent-alpha").expect("remove agent");
         assert_eq!(
             cfg.projects[0].default_agent_id, None,
             "a removed agent is no longer any project's default"
         );
+        assert_eq!(cfg.ui.agent_order, vec!["agent-beta"], "and has no place in the chip order");
     }
 
     fn project_config() -> IrisConfig {

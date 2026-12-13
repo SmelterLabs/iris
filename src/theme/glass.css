@@ -931,6 +931,30 @@ select optgroup {
   background: var(--accent);
 }
 
+/* The same line upright, in the gap beside an agent chip, while a chip is dragged. */
+.iris-chip-drop-line {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  z-index: 10;
+  width: 2px;
+  border-radius: 9999px;
+  pointer-events: none;
+}
+
+.iris-chip-drop-line[data-side='before'] {
+  left: -3px;
+}
+
+.iris-chip-drop-line[data-side='after'] {
+  right: -3px;
+}
+
+/* Room for the line after the last chip when the row is scrolled to its end. */
+.iris-agent-filters .iris-overflow-content {
+  padding-right: 3px;
+}
+
 /* Keyboard focus ring for sidebar rows, headers and menu items. */
 .iris-focus-ring:focus {
   outline: none;

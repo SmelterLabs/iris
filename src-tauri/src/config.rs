@@ -274,6 +274,11 @@ pub struct UiPreferences {
     /// existed; the UI then picks `manual` when an order is saved and `recent` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_order_mode: Option<String>,
+    /// Order the user gave the sidebar's agent chips, as `agents[].id`. Empty is the
+    /// configured order. Agents it does not name follow the ones it does, and an id that
+    /// matches no agent is ignored by the UI and dropped on its next save.
+    #[serde(default)]
+    pub agent_order: Vec<String>,
     /// Omission preserves saved rules. An explicit empty array removes the last folder
     /// and must still be serialized when merging with the previous file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -555,6 +560,7 @@ impl Default for UiPreferences {
             density: "comfortable".to_string(),
             project_order: Vec::new(),
             project_order_mode: None,
+            agent_order: Vec::new(),
             smart_folders: None,
             favorite_models: Vec::new(),
             chat_width: default_chat_width(),
@@ -984,6 +990,29 @@ mod tests {
         assert!(raw.contains("\"projectOrder\""));
         let loaded = load_or_init_config(&path).expect("load config");
         assert_eq!(loaded.ui.project_order, cfg.ui.project_order);
+    }
+
+    #[test]
+    fn agent_order_is_empty_in_older_files_and_round_trips() {
+        let older: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"title","orderDirection":"asc","density":"compact"}"#,
+        )
+        .expect("parse ui preferences");
+        assert!(older.agent_order.is_empty());
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.agent_order = vec!["agent-beta".to_string(), "agent-alpha".to_string()];
+        save_config(&path, &cfg).expect("save config");
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"agentOrder\""));
+        assert_eq!(load_or_init_config(&path).expect("load config").ui.agent_order, cfg.ui.agent_order);
+
+        // Resetting the order writes an empty list over the saved one.
+        cfg.ui.agent_order.clear();
+        save_config(&path, &cfg).expect("save config");
+        assert!(load_or_init_config(&path).expect("load config").ui.agent_order.is_empty());
     }
 
     #[test]
