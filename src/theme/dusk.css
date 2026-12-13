@@ -62,6 +62,47 @@
   /* Logo colours too dark for this surface are drawn in the text colour (labIcons.ts). */
   --logo-dark-fill: currentColor;
 
+  /* Model tints (modelTint.ts): a translucent wash, hairline edge, text ink, working-halo
+   * ring and glow per model family, and the colour of a logo that has none of its own.
+   * `accent` is the fallback for every model without a tint. */
+  --model-tint-gemini-bg: rgb(104 152 255 / 0.13);
+  --model-tint-gemini-edge: rgb(122 166 255 / 0.30);
+  --model-tint-gemini-ink: #dce8ff;
+  --model-tint-gemini-halo: #7aa6ff;
+  --model-tint-gemini-glow: rgb(110 164 255 / 0.48);
+  --model-tint-gemini-mark: currentColor;
+
+  --model-tint-claude-bg: rgb(217 119 87 / 0.14);
+  --model-tint-claude-edge: rgb(226 132 96 / 0.32);
+  --model-tint-claude-ink: #ffe3d6;
+  --model-tint-claude-halo: #e68a65;
+  --model-tint-claude-glow: rgb(226 132 96 / 0.48);
+  --model-tint-claude-mark: currentColor;
+
+  --model-tint-openai-bg: rgb(74 210 156 / 0.12);
+  --model-tint-openai-edge: rgb(95 211 154 / 0.30);
+  --model-tint-openai-ink: #d5f9e8;
+  --model-tint-openai-halo: #5fd39a;
+  --model-tint-openai-glow: rgb(95 211 154 / 0.45);
+  --model-tint-openai-mark: #6ee7b7;
+
+  --model-tint-grok-bg: rgb(200 206 226 / 0.11);
+  --model-tint-grok-edge: rgb(212 218 238 / 0.28);
+  --model-tint-grok-ink: #eceff8;
+  --model-tint-grok-halo: #cfd6ec;
+  --model-tint-grok-glow: rgb(208 216 240 / 0.42);
+  --model-tint-grok-mark: #d8dce8;
+
+  --model-tint-accent-bg: rgb(144 128 248 / 0.14);
+  --model-tint-accent-edge: rgb(164 150 255 / 0.30);
+  --model-tint-accent-ink: #e6e1ff;
+  --model-tint-accent-halo: #a596ff;
+  --model-tint-accent-glow: rgb(144 128 248 / 0.46);
+  --model-tint-accent-mark: currentColor;
+  /* The bright head of the orbiting halo and the soft shadow under a borderless logo. */
+  --model-halo-spark: #ffffff;
+  --model-logo-shadow: rgb(0 0 0 / 0.28);
+
   /* Heavy Glass Surface Layers */
   --glass-panel: rgb(255 255 255 / 0.042);
   --glass-panel-strong: rgb(236 232 255 / 0.065);
