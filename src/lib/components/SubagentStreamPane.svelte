@@ -233,6 +233,17 @@
     }
   }
 
+  /** Retry was clicked: read now, without waiting out the gap between reads. */
+  function retryLoad() {
+    if (inFlight) {
+      stale = true;
+      return;
+    }
+    if (timer) clearTimeout(timer);
+    timer = null;
+    void load();
+  }
+
   // Read when the pane opens on a worker, when the worker moves on (a step, a change of
   // status), and on any later report while it still runs or the last read fell short.
   $effect(() => {
@@ -430,7 +441,7 @@
         {:else if loadError}
           <div class="iris-stream-note iris-stream-note-err text-scaled-[11px]" role="status" data-stream-error>
             <span>Could not read this sub-agent's transcript; showing what is known. It is read again when the gateway answers.</span>
-            <button type="button" class="iris-stream-more iris-focus-ring" data-stream-retry onclick={() => requestLoad()}>
+            <button type="button" class="iris-stream-more iris-focus-ring" data-stream-retry onclick={retryLoad}>
               Retry
             </button>
           </div>

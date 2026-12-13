@@ -103,6 +103,26 @@ describe('buildSubagentStream', () => {
     ).toBe('unknown');
   });
 
+  it('gives every step its own id when a call id is used again in a later turn', () => {
+    const again: PersistedMessage[] = [
+      ...stored,
+      { id: 5, role: 'user', content: 'Check the cap as well', timestamp: 110 },
+      {
+        id: 6,
+        role: 'assistant',
+        content: '',
+        timestamp: 111,
+        tool_calls: [
+          { id: 'call-1', function: { name: 'search_files', arguments: '{"pattern":"cap"}' } },
+        ],
+      },
+      { id: 7, role: 'tool', tool_call_id: 'call-1', content: '{"output":"2 matches"}', timestamp: 112 },
+    ];
+    const view = buildSubagentStream(worker({ status: 'completed', live: false, toolCount: 2 }), again);
+    expect(view.steps.map((step) => step.name)).toEqual(['read_file', 'search_files']);
+    expect(new Set(view.steps.map((step) => step.id)).size).toBe(2);
+  });
+
   it('shows the summary of a finished worker whose transcript has no answer', () => {
     const view = buildSubagentStream(
       worker({ status: 'completed', live: false, summary: ' Verification is the constraint. ' }),

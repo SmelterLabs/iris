@@ -57,6 +57,13 @@ export function buildSubagentStream(
   let reasoning = '';
   let finalReply = '';
   const steps: SubagentStreamStep[] = [];
+  // A gateway may hand out the same call id in two turns; step ids must still be unique.
+  const seen = new Map<string, number>();
+  const uniqueId = (id: string): string => {
+    const count = seen.get(id) ?? 0;
+    seen.set(id, count + 1);
+    return count === 0 ? id : `${id}#${count + 1}`;
+  };
 
   if (messages && messages.length > 0) {
     for (const turn of buildHistoryTurns([...messages])) {
@@ -71,7 +78,7 @@ export function buildSubagentStream(
               if (item.text.trim()) reasoning = item.text.trim();
             } else if (item.kind === 'tool') {
               steps.push({
-                id: `t:${item.id}`,
+                id: uniqueId(`t:${item.id}`),
                 name: item.name,
                 summary: item.summary,
                 // A call without a result is still running while its worker is.

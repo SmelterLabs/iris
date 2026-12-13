@@ -572,6 +572,29 @@ describe('SubagentStreamPane', () => {
     expect(view.api.getTranscript).toHaveBeenCalledTimes(3);
   });
 
+  it('reads at once when Retry is clicked, without waiting out the gap between reads', async () => {
+    let fail = true;
+    const base = makeApi();
+    const api = makeApi({
+      getTranscript: vi.fn(async (...args: Parameters<SubagentApi['getTranscript']>) => {
+        if (fail) throw new Error('connection closed');
+        return base.getTranscript(...args);
+      }),
+    });
+    const view = render([worker()], { api });
+    click(pill('sub-a'));
+    await settle();
+    expect(q('[data-stream-error]')).not.toBeNull();
+    expect(view.api.getTranscript).toHaveBeenCalledTimes(1);
+
+    fail = false;
+    click(q<HTMLButtonElement>('[data-stream-retry]')!);
+    await settle();
+    expect(view.api.getTranscript).toHaveBeenCalledTimes(2);
+    expect(q('[data-stream-error]')).toBeNull();
+    expect(q('[data-stream-reasoning]')?.textContent?.trim()).toBe('Start with the transport module.');
+  });
+
   it('keeps Compare reachable from the agent pane while the stream pane is open', async () => {
     const onCompare = vi.fn();
     render([worker(), returned()], { onCompare });
