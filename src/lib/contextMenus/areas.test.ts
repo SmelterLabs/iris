@@ -213,6 +213,7 @@ describe('the status bar', () => {
       'Hide prompt cache',
       'Hide turn tokens',
       'Hide tokens per second',
+      'Hide message count',
       'Hide commits behind',
       'Hide Hermes version',
       'Hide Iris version',

@@ -54,7 +54,7 @@ The sidebar lists the 100 most recent sessions of each agent. Older sessions sta
 
 ### Choosing a host and an agent
 
-The host pills at the right of the top bar decide whose sessions the sidebar shows. **All**, the first pill, shows every host. Click a host to show only that host: the agent you had selected stays selected if it is on that host, otherwise the host's first agent is selected. Click the selected host again, or **All**, to return to every host. Iris remembers the selected host across restarts and starts on **All** if that host has been removed.
+The host pills in the top bar, after the **Sessions** and **Crons** tabs and under the small **Hosts** label, decide whose sessions the sidebar shows. They stand apart from **Accounts** and Settings at the right end of the bar; in a narrow window the label goes first and the pills stay. **All**, the first pill, shows every host. Click a host to show only that host: the agent you had selected stays selected if it is on that host, otherwise the host's first agent is selected. Click the selected host again, or **All**, to return to every host. Iris remembers the selected host across restarts and starts on **All** if that host has been removed.
 
 - With **All** selected and several hosts, the agent chips are grouped by host, with the host's name in front of each group. Hover a chip to see its host.
 - When the chips or the host pills do not fit, the row scrolls sideways: turn the mouse wheel over it, click the small arrow at an edge, or drag the slim scrollbar that appears on hover. The selected chip is always brought into view.
@@ -201,7 +201,7 @@ Until its first message is sent, a new session exists only in Iris.
 
 - **Leaving an empty new session removes it**, without a prompt: selecting another session, starting another new one, opening Settings or Crons, or closing Iris.
 - Text in the message box, attachments or a pin keep it, also across restarts. Spaces and line breaks do not count, and neither do the agent, folder, model or a name.
-- Until the first message a new session shows **0 msgs** and has no **Reload transcript**, **Fork** or **Archive**. If the first message cannot be sent, the text returns to the message box and Iris tries to clean up the empty session.
+- Until the first message a new session shows **0 msgs** in the status bar and has no **Reload transcript**, **Fork** or **Archive**. If the first message cannot be sent, the text returns to the message box and Iris tries to clean up the empty session.
 - Empty sessions left by earlier versions (unnamed, no messages, not pinned or archived) are removed once per agent when Iris starts, only after their history was loaded and found empty. If the host cannot be reached they are checked again at the next launch. Only the 100 most recent sessions of each agent are examined.
 
 ### Sessions started in other apps
@@ -428,6 +428,11 @@ The left end of the status bar describes the open session (turn the bar off in *
 - **Prompt cache** — `Cache warm · 4m` counting down while your next message can reuse the provider's cached prompt, then `Cache cold`. `Cache —` means the expiry is not known.
 - **Turn tokens** — for example `12.4k in · 830 out` for one turn. Hover or `Tab` to it for the exact figures and any cache reads and writes; `Esc` closes the tooltip.
 - **Tokens per second** — an estimate such as `~37 t/s` while a reply streams, then the measured rate, such as `42 t/s`. Waiting for the first token, tool runs and approval waits are not counted. The tooltip shows the time to first token.
+- **Message count** — for example `201 msgs`, the number of messages in the open session. When the session was last active is shown on its row in the sidebar.
+
+The chat header above the transcript is a single row: the session's title, then its agent, host, project and branch pills, then the workspace rail button at the right end. When the row is too narrow for everything, the pills give way before the title does, the last pill first (branch, then project, then host, then agent), and a pill is always shown whole or not at all. Only when no pill is left is a long title cut short with an ellipsis. Hover the title to read it in full together with the agent, host, project and branch.
+
+![The top bar with the labelled host pills and the single-row chat header with the workspace rail button at its right end](docs/images/top-bar-chat-header-after.jpg)
 
 A dash (`—`) means Iris does not have the figure, never that it is zero. The context ring and the cache item need the Iris bridge plugin on the gateway; turn tokens and speed work with any gateway.
 
@@ -559,7 +564,7 @@ The workspace rail is a panel on the right of the chat for the things you work o
 
 ### Opening, resizing and closing the rail
 
-- **Open or close it:** click the panel button next to the Settings gear at the right of the top bar, or press `Ctrl+Shift+R`. The **×** at the top right of the rail also closes it. The chat makes room for the rail and takes the space back when it closes.
+- **Open or close it:** click the panel button at the top right corner of the chat, at the right end of the chat header, or press `Ctrl+Shift+R`. The button stays in that corner whether the rail is open or closed; **Crons** has it at the right end of its own header, and the view with no session open has it in the same corner. The **×** at the top right of the rail also closes it. The chat makes room for the rail and takes the space back when it closes.
 - **Switch tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than 496 pixels (its default width is narrower than that), the tabs show icons only; point at one to see its name.
 - **Resize:** drag the rail's left edge to any width between 320 and 900 pixels. In a smaller window the limit is lower, so the chat always keeps room. Double-click the edge to return to the default 420 pixels. With the edge focused, `←` widens, `→` narrows, `Home` and `End` jump to the narrowest and widest sizes, `Enter` restores the default, and `Esc` cancels a drag in progress.
 - **Normal and Wide:** the button left of the **×** switches to **Wide**, which is half the window. Click it again for **Normal**.
@@ -917,7 +922,7 @@ An item that cannot be used right now is dimmed; hover it for the reason. The ar
 
 - **Remove project** takes the project off the list. Its folder and its sessions are kept.
 - **Close tab** ends what that tab was running (a shell, a page) and frees its memory; the tab starts afresh the next time you open it.
-- **Hide** takes one item off the status bar on this computer until you show it again. The update notice cannot be hidden. **Copy usage figures** copies every figure of the open session, hidden or not, and the context window figure shown by the ring beside **Send**.
+- **Hide** takes one item off the status bar on this computer until you show it again; every item, the message count included, is shown until you hide it. The update notice cannot be hidden. **Copy usage figures** copies every figure of the open session, hidden or not, and the context window figure shown by the ring beside **Send**.
 - **Open stream** opens the worker's stream pane beside the chat. **Steer…** opens it with the cursor in its steer field, and **Stop** opens it and stops the worker. **Steer…** and **Stop** appear while the worker runs and need a host with the session connection. **Steer…** is dimmed until the worker takes steering, as its steer field is. **Compare…** is offered only when the session has two or more sub-agents; it opens the comparison on the worker you clicked beside another one. If **Copy output** cannot reach the clipboard, a short note says so where the menu was.
 - **Send to terminal** leaves one line on the command line for you to run with Enter. Most shells run each line of a longer block as it arrives, so Iris asks before it sends several lines to such a shell.
 - **Save as file…** asks where to save in the desktop app and downloads the file in the browser client. The Browser and Sandbox tabs show web pages and keep the pages' own menus.

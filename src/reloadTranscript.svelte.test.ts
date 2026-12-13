@@ -71,7 +71,8 @@ it('offers reload only on the open saved chat and reads its messages without ref
   const header = document.querySelector('.iris-chat-header')!;
   expect(header.textContent).not.toContain('Refresh');
   expect(header.textContent).not.toContain('Fork');
-  expect(header.textContent).toContain('2 msgs');
+  expect(header.textContent).not.toContain('msgs');
+  expect(document.querySelector('footer [data-segment="messages"]')!.textContent).toContain('2 msgs');
   expect(transcript().textContent).toContain('Saved first');
   openMenu(row('Second'));
   expect(reload()).toBeUndefined();

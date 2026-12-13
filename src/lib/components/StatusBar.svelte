@@ -9,6 +9,7 @@
     describeBehind,
     describeCache,
     describeHermesVersion,
+    describeMessageCount,
     describeRate,
     describeTurnTokens,
     describeUpdate,
@@ -49,6 +50,8 @@
     liveRate: TurnRate | null;
     lastRate: TurnRate | null;
     streaming: boolean;
+    /** Messages in the session in view; null leaves the item off the bar. */
+    messageCount?: number | null;
     appVersion: string;
     buildSha: string;
     buildDate: string;
@@ -76,6 +79,7 @@
     liveRate,
     lastRate,
     streaming,
+    messageCount = null,
     appVersion,
     buildSha,
     buildDate,
@@ -133,6 +137,7 @@
         describeCache(session, now),
         describeTurnTokens(runUsage, lastUsage, streaming),
         describeRate({ live: liveRate, last: lastRate, streaming }),
+        describeMessageCount(messageCount),
       );
     }
     list.push(
