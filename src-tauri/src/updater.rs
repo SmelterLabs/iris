@@ -754,7 +754,8 @@ fn prepare_git_checkout(
                 if branch != "main" {
                     run_git(repo_dir, &["checkout", "main"])?;
                 }
-                run_git(repo_dir, &["pull", "--ff-only", "--tags", "origin", "main"])?;
+                // Tags were requested above. A conflicting tag must not block the fast-forward.
+                run_git(repo_dir, &["pull", "--ff-only", "origin", "main"])?;
             }
             Ok(())
         }
@@ -922,6 +923,25 @@ mod tests {
         run_git(copy, &["tag", "-d", &tag]).unwrap();
         prepare_git_checkout(copy, UpdateChannel::Main, None).unwrap();
         assert_eq!(release_distance(copy), Some((tag, 1)));
+    }
+
+    #[test]
+    fn main_fast_forwards_without_overwriting_a_conflicting_tag() {
+        let origin = test_repo();
+        let dir = origin.path();
+        run_git(dir, &["tag", "v0.1.0"]).unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let copy = checkout.path();
+        run_git(copy, &["clone", dir.to_str().unwrap(), "."]).unwrap();
+        let original = run_git(copy, &["rev-parse", "v0.1.0"]).unwrap();
+
+        run_git(dir, &["commit", "--allow-empty", "-m", "Next"]).unwrap();
+        run_git(dir, &["tag", "-f", "v0.1.0"]).unwrap();
+        let target = run_git(dir, &["rev-parse", "HEAD"]).unwrap();
+
+        prepare_git_checkout(copy, UpdateChannel::Main, None).unwrap();
+        assert_eq!(run_git(copy, &["rev-parse", "HEAD"]).unwrap(), target);
+        assert_eq!(run_git(copy, &["rev-parse", "v0.1.0"]).unwrap(), original);
     }
 
     #[test]
