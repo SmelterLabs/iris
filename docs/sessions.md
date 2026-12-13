@@ -39,7 +39,7 @@ A session is identified everywhere by its **session key**, `<agentId>:<sessionId
 
 ## Loading and refreshing the list
 
-`refreshAll` in `App.svelte` asks every configured agent in parallel for `GET /api/sessions?limit=100` (`SESSION_PAGE_LIMIT`), together with host health and the gateway-wide approval list. An agent whose request fails is reported in `fetchErrors` and the others stay usable. There is no pagination: each agent contributes the first 100 rows its gateway returns.
+`refreshAll` in `App.svelte` asks every configured agent in parallel for `/api/sessions` (`SESSION_PAGE_LIMIT = 100`), together with host health and the gateway-wide approval list. An agent whose request fails is reported in `fetchErrors` and the others stay usable. On local native hosts, `list_sessions_native` requests `order=recent` (sorting by latest activity rather than creation time), paginates active sessions (`archived=exclude`, up to 5 pages / 500 sessions per agent), and fetches the most recent page of archived sessions (`archived=only`, 100 rows) separately so archived chats never crowd out active ones. Legacy HTTP API hosts return one page per agent.
 
 `mergeSessionList` (`sessionList.ts`) handles answers that are older than the screen: a session Iris created after the list was requested is kept (`createdHereAtMs`), a session with a running turn keeps the message count Iris already counted (`mergeLiveSummary`), and a title given after the request survives (`reviewTitle`, `renamedAt`). Answers to pin, archive and rename go through `applySessionChange`, which copies only the fields that were asked to change (`withFields`).
 
