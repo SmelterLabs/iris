@@ -457,7 +457,7 @@ Every place where you choose a model uses this same picker: the model button in 
 
 Everywhere Iris shows a model (the sidebar, the model button, the picker, Settings, the chat) you see its logo in full colour and a readable name, for example the Claude logo and **Fable 5.2** instead of `claude-fable-5-2`.
 
-- **Which logo:** the product's own where it has one (Claude for Claude models, Google Antigravity for Gemini models, Grok for Grok models), otherwise the logo of the lab that made it. A model keeps its own logo when you reach it through a router or a cloud provider. Logos that are officially black, such as OpenAI's and Grok's, are white on the dark theme.
+- **Which logo:** the product's own where it has one (Claude for Claude models, Gemini for Gemini models, Grok for Grok models), otherwise the logo of the lab that made it. A model keeps its own logo when you reach it through a router or a cloud provider. Logos that are officially black, such as OpenAI's and Grok's, are white on the dark theme.
 - **The exact id is one hover away:** rest the pointer on a model name to see its id, and its provider where that is known. Iris still sends that id to your gateway; only what you read changes.
 - **What the name drops and keeps:** routing prefixes (`anthropic/`, `openrouter/…`, cloud region prefixes) and date stamps are dropped. Versions are written with a dot (`5-2` becomes **5.2**). Variants stay as words: **Mini**, **Pro**, **Flash**, **Preview**, **Thinking**, and **1M** for a one-million-token context variant.
 - **Two models never read the same in one list:** when they would (a dated and an undated build, or one model through two providers), the detail that tells them apart is added in lighter text: the date, or the provider.

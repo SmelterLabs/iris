@@ -172,9 +172,9 @@ describe('describeModel: logos', () => {
       ['claude-opus-5-5', 'claude', 'Anthropic'],
       ['claude-fable-5-2[1m]', 'claude', 'Anthropic'],
       ['claude-3-5-haiku-20241022', 'claude', 'Anthropic'],
-      // Gemini: the Antigravity mark, not the Google G.
-      ['gemini-4-neon', 'antigravity', 'Google'],
-      ['gemini-3.5-flash-lite', 'antigravity', 'Google'],
+      // Gemini: the Gemini sparkle, not the Google G or the Antigravity mark.
+      ['gemini-4-neon', 'gemini', 'Google'],
+      ['gemini-3.5-flash-lite', 'gemini', 'Google'],
       ['gemma-4-27b-it', 'gemma', 'Google'],
       // Grok: the Grok mark, not the xAI one.
       ['grok-4.7', 'grok', 'xAI'],
@@ -222,8 +222,8 @@ describe('describeModel: logos', () => {
       ['us.anthropic.claude-sonnet-5-5-v1:0', 'bedrock', 'claude'],
       ['claude-opus-5-5', 'vertex', 'claude'],
       ['claude-sonnet-5-5', 'copilot', 'claude'],
-      ['google/gemini-4-neon', 'openrouter', 'antigravity'],
-      ['gemini-4-neon', 'vertex', 'antigravity'],
+      ['google/gemini-4-neon', 'openrouter', 'gemini'],
+      ['gemini-4-neon', 'vertex', 'gemini'],
       ['x-ai/grok-4.7', 'openrouter', 'grok'],
       ['grok-4.7', 'azure-foundry', 'grok'],
       ['gpt-6.2-sol', 'azure-foundry', 'openai'],
@@ -549,8 +549,8 @@ describe('describeProvider', () => {
       ['claude-subscription', 'claude', 'Anthropic'],
       ['openai-api', 'openai', 'OpenAI'],
       ['openai-codex', 'openai', 'OpenAI'],
-      ['gemini', 'antigravity', 'Google'],
-      ['google-ai-studio', 'antigravity', 'Google'],
+      ['gemini', 'gemini', 'Google'],
+      ['google-ai-studio', 'gemini', 'Google'],
       ['antigravity', 'antigravity', 'Google Antigravity'],
       ['vertex', 'vertexai', 'Google Vertex AI'],
       ['xai-oauth', 'grok', 'xAI'],
@@ -619,7 +619,7 @@ describe('describeProvider', () => {
       iconLabel: 'Google',
     });
     expect(describeProvider('provider-alpha', ['gemini-4-neon', 'gemini-3.5-flash-lite']).icon).toBe(
-      'antigravity',
+      'gemini',
     );
     expect(describeProvider('provider-alpha', ['claude-opus-5-5', 'gpt-6.2-sol'])).toEqual({
       icon: 'generic',

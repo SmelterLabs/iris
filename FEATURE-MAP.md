@@ -338,6 +338,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Readable model names** — Show model ids as readable names with the exact id on hover.
 - **Lab and product logos** — Draw each model's own or its lab's logo in colour, also through routers and clouds.
 - **Provider logos** — Give provider rows the lab's or the service's logo, grey when not connected.
+- **Model tints and working halo** — Tint a model's surface in its family colour and orbit a ring of light around its borderless logo while it works.
 - **Name disambiguation** — Add the date or provider when two models in one list would read the same.
 
 ## Set default and fallback models

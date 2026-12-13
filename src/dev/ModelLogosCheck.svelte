@@ -1,8 +1,10 @@
 <script lang="ts">
   import LabIcon from '../lib/components/LabIcon.svelte';
   import ModelLabel from '../lib/components/ModelLabel.svelte';
+  import ModelLogo from '../lib/components/ModelLogo.svelte';
   import { ICON_SOURCES, isInkIcon, type IconId } from '../lib/labIcons';
-  import { describeProvider } from '../lib/modelDisplay';
+  import { describeProvider, modelDisplayName } from '../lib/modelDisplay';
+  import { modelTint, modelTintStyle } from '../lib/modelTint';
 
   const ICONS: IconId[] = [...(Object.keys(ICON_SOURCES) as IconId[]), 'generic'];
   const SIZES = [12, 14, 16, 24];
@@ -41,6 +43,9 @@
     { model: 'x-ai/grok-4.7', provider: 'openrouter' },
     { model: 'big-pickle', provider: 'provider-alpha' },
   ];
+
+  /** One model per tint, the last one on the fallback. */
+  const TINTED = ['gemini-4-neon', 'claude-opus-5-5', 'gpt-6.2-sol', 'grok-4.7', 'deepseek-v4-pro', 'big-pickle'];
 
   const PROVIDERS = [
     'anthropic', 'openai', 'gemini', 'antigravity', 'vertex', 'xai', 'mistral', 'deepseek',
@@ -87,6 +92,29 @@
         {/each}
       </div>
 
+      <!-- Tints are theme tokens, so they are judged on the theme's own surface only. -->
+      {#if !surface.style}
+      <h2 class="mb-3 mt-5 text-[11px] font-semibold uppercase tracking-wide opacity-70">
+        Borderless model logos: tinted pill working, pill idle, compact working, compact idle, in text
+      </h2>
+      <div class="grid grid-cols-2 gap-x-6 gap-y-2">
+        {#each TINTED as model (model)}
+          {@const tint = modelTint(model)}
+          <div class="flex items-center gap-3" data-tint-row={tint.id}>
+            {#each [true, false] as working (working)}
+              <span class="check-tint-pill" style={modelTintStyle(tint)}>
+                <ModelLogo {model} {working} decorative />
+                <span>{modelDisplayName(model)}</span>
+              </span>
+            {/each}
+            <ModelLogo {model} size={16} working />
+            <ModelLogo {model} size={16} />
+            <span>with <ModelLogo {model} size={15} ring={false} /> in a sentence</span>
+          </div>
+        {/each}
+      </div>
+      {/if}
+
       <h2 class="mb-3 mt-5 text-[11px] font-semibold uppercase tracking-wide opacity-70">
         Provider group headers: connected, then not connected
       </h2>
@@ -103,3 +131,18 @@
     </section>
   {/each}
 </main>
+
+<style>
+  .check-tint-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 6px 15px 6px 8px;
+    border-radius: 999px;
+    background: var(--model-tint-bg);
+    color: var(--model-tint-ink);
+    box-shadow: inset 0 0 0 1px var(--model-tint-edge);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+</style>
