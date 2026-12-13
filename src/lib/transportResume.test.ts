@@ -41,12 +41,17 @@ const latest = () => FakeEventSource.instances[FakeEventSource.instances.length 
 
 describe('the web event stream on a device that freezes pages', () => {
   const originalEventSource = globalThis.EventSource;
+  const originalFetch = globalThis.fetch;
   let reconnects = 0;
   let received: unknown[] = [];
 
   beforeEach(async () => {
     vi.useFakeTimers();
     globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    // The page is served by iris-web: its health route answers.
+    globalThis.fetch = vi.fn(
+      async () => new Response('{"status":"ok","mode":"web"}', { status: 200 }),
+    ) as typeof fetch;
     reconnects = 0;
     received = [];
     setVisibility('visible');
@@ -61,6 +66,7 @@ describe('the web event stream on a device that freezes pages', () => {
     _resetWebEventSourceForTest();
     FakeEventSource.instances = [];
     globalThis.EventSource = originalEventSource;
+    globalThis.fetch = originalFetch;
     setVisibility('visible');
     vi.useRealTimers();
   });
