@@ -303,16 +303,29 @@ export function reconcileFinalOutput(
   return [...parts, { kind: 'text', id: `text-${parts.length}`, text: output, at: nowMs, endAt: nowMs }];
 }
 
-/** Records a steering message the user sent mid-run, in timeline order. */
+/**
+ * Records a steering message the user sent mid-run, in timeline order, with the chips that
+ * went with it (their thumbnails only, as on a sent message).
+ */
 export function appendRunSteer(
   run: ActiveRunState,
   text: string,
   nowMs: number = Date.now(),
+  attachments: ChatAttachment[] = [],
 ): ActiveRunState {
   return {
     ...run,
     steers: [...run.steers, text],
-    parts: [...run.parts, { kind: 'steer', id: `steer-${run.parts.length}`, text, at: nowMs }],
+    parts: [
+      ...run.parts,
+      {
+        kind: 'steer',
+        id: `steer-${run.parts.length}`,
+        text,
+        at: nowMs,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      },
+    ],
   };
 }
 

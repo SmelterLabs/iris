@@ -2,6 +2,7 @@
   import { subagentInspection } from '../subagentInspection.svelte';
   import type { SessionSubagentRoster, SubagentApi } from '../subagents';
   import { layoutSubagentStage } from '../subagentStream';
+  import type { AnchoredSubagentBatches } from '../subagentView';
   import AgentWorkingPane from './AgentWorkingPane.svelte';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
   import SubagentStreamPane from './SubagentStreamPane.svelte';
@@ -19,6 +20,8 @@
    */
   interface Props {
     roster: SessionSubagentRoster | null;
+    /** The roster's batches anchored to the chat's turns: the agent pane's runs follow them. */
+    anchored?: AnchoredSubagentBatches | null;
     agentId: string;
     sessionId: string;
     /** The stage's width in pixels; 0 while it has not been measured. */
@@ -33,8 +36,17 @@
     api?: SubagentApi;
   }
 
-  let { roster, agentId, sessionId, stageWidth = 0, onCompare, onRefresh, onPreview, api }: Props =
-    $props();
+  let {
+    roster,
+    anchored = null,
+    agentId,
+    sessionId,
+    stageWidth = 0,
+    onCompare,
+    onRefresh,
+    onPreview,
+    api,
+  }: Props = $props();
 
   const streamOpen = $derived.by(() => {
     const id = subagentInspection.inspectedId;
@@ -43,7 +55,7 @@
   const layout = $derived(layoutSubagentStage(stageWidth, streamOpen));
 </script>
 
-<AgentWorkingPane {roster} {onCompare} shift={layout.agentPaneShift} autoTuck={layout.autoTuck} />
+<AgentWorkingPane {roster} {anchored} {onCompare} shift={layout.agentPaneShift} autoTuck={layout.autoTuck} />
 <SubagentStreamPane
   {roster}
   {agentId}

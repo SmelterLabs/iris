@@ -2,24 +2,54 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type { SubagentState } from '../subagents';
-import { COMPARE_LABEL_MAX, compareWorkerLabel, pickCompareColumns } from '../subagentCompare';
+import {
+  COMPARE_LABEL_MAX,
+  compareStatus,
+  compareWorkerLabel,
+  pickCompareColumns,
+} from '../subagentCompare';
 
-vi.mock('../ipc', () => ({
-  getSubagentTranscript: vi.fn(async (_agentId: string, _sessionId: string, subagentId: string) => ({
-    supported: true,
+type TranscriptRead = (
+  agentId: string,
+  sessionId: string,
+  subagentId: string,
+  limit?: number,
+  cursor?: string | null,
+) => Promise<unknown>;
+
+/** A test replaces `read` to decide what the gateway answers; null is the default answer. */
+const gateway = vi.hoisted(() => ({ read: null as TranscriptRead | null }));
+
+function page(subagentId: string, messages: unknown[], nextCursor: string | null = null) {
+  return {
+    sessionId: 'sess-1',
     subagentId,
     childSessionId: `child-${subagentId}`,
     available: true,
     running: false,
-    nextCursor: null,
-    messages: [
-      { role: 'user', content: 'Review the design' },
-      { role: 'assistant', content: `## Verdict\n\nDetailed answer from **${subagentId}**` },
-    ],
-  })),
+    nextCursor,
+    messages,
+  };
+}
+
+vi.mock('../ipc', () => ({
+  getSubagentTranscript: vi.fn(
+    async (agentId: string, sessionId: string, subagentId: string, limit?: number, cursor?: string | null) =>
+      gateway.read
+        ? gateway.read(agentId, sessionId, subagentId, limit, cursor)
+        : page(subagentId, [
+            { role: 'user', content: 'Review the design' },
+            { role: 'assistant', content: `## Verdict\n\nDetailed answer from **${subagentId}**` },
+          ]),
+  ),
 }));
 
+import { getSubagentTranscript } from '../ipc';
 import SubagentCompareModal from './SubagentCompareModal.svelte';
+import SubagentComparePicker from './SubagentComparePicker.svelte';
+import statusDotSource from './SubagentStatusDot.svelte?raw';
+
+const readTranscript = vi.mocked(getSubagentTranscript);
 
 const WORKERS: SubagentState[] = [
   {
@@ -84,6 +114,9 @@ afterEach(() => {
     mounted = null;
   }
   document.body.innerHTML = '';
+  gateway.read = null;
+  readTranscript.mockClear();
+  Reflect.deleteProperty(navigator, 'clipboard');
 });
 
 async function settle() {
@@ -116,8 +149,31 @@ const paneWorkers = () =>
 const pickerButtons = () =>
   Array.from(document.querySelectorAll<HTMLButtonElement>('[data-compare-picker-button]'));
 const pickerList = () => document.querySelector<HTMLElement>('[data-compare-picker-list]');
-const key = (el: Element, k: string) =>
-  el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+const key = (el: Element | Window, k: string, init: KeyboardEventInit = {}) =>
+  el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init }));
+const dialog = () => document.querySelector<HTMLElement>('[data-compare-dialog]')!;
+const tab = (id: string) => document.querySelector<HTMLElement>(`[data-compare-tab="${id}"]`)!;
+const copyButtons = () =>
+  Array.from(document.querySelectorAll<HTMLButtonElement>('[data-compare-copy]'));
+const liveText = () => document.querySelector('[data-compare-live]')!.textContent!.trim();
+const rowTexts = (pane: number) =>
+  Array.from(document.querySelectorAll(`[data-compare-pane="${pane}"] [data-compare-row]`)).map(
+    (el) => el.lastElementChild!.textContent,
+  );
+
+function stubClipboard(writeText: (text: string) => Promise<void>) {
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+}
+
+/** One worker per status the compare view tells apart. */
+const EVERY_STATUS: SubagentState[] = [
+  worker('sub-returned'),
+  worker('sub-failed', { status: 'failed', model: 'openai/gpt-5.4', provider: 'openai' }),
+  worker('sub-stopped', { status: 'interrupted', model: 'grok-4.7', provider: undefined }),
+  worker('sub-blocked', { status: 'failed', summary: 'BLOCKED: no approval channel', model: undefined }),
+  worker('sub-working', { status: 'running', durationSeconds: undefined, model: 'gemini-4-neon', provider: undefined }),
+  worker('sub-queued', { status: 'queued', durationSeconds: undefined }),
+];
 
 describe('SubagentCompareModal', () => {
   it('renders two workers side by side and closes on Escape', async () => {
@@ -203,8 +259,9 @@ describe('SubagentCompareModal', () => {
     const list = pickerList()!;
     expect(list.getAttribute('role')).toBe('listbox');
     // The list is anchored to both edges of the button, so it is exactly as wide.
-    expect(list.className).toContain('absolute');
-    expect(list.className).toContain('inset-x-0');
+    const pop = list.closest('[data-compare-picker-pop]')!;
+    expect(pop.className).toContain('absolute');
+    expect(pop.className).toContain('inset-x-0');
     expect(list.closest('[data-compare-pane]')?.getAttribute('data-compare-worker')).toBe('sub-long');
 
     const options = Array.from(list.querySelectorAll('[role="option"]'));
@@ -275,7 +332,460 @@ describe('SubagentCompareModal', () => {
   });
 });
 
+describe('SubagentCompareModal look', () => {
+  it('shows the dialog as a floating glass surface on a modal backdrop', async () => {
+    await open(WORKERS);
+
+    const backdrop = document.querySelector('[data-subagent-compare-modal]')!;
+    expect(backdrop.className).toContain('iris-modal-backdrop');
+    expect(dialog().className).toContain('iris-float');
+    expect(dialog().className).not.toContain('iris-card');
+    expect(dialog().getAttribute('role')).toBe('dialog');
+    expect(dialog().getAttribute('aria-modal')).toBe('true');
+    expect(document.getElementById(dialog().getAttribute('aria-labelledby')!)?.textContent).toBe(
+      'Compare workers',
+    );
+  });
+
+  it('gives every status a tinted pill with a dot and its words', async () => {
+    await open(EVERY_STATUS);
+    for (let i = 0; i < 2; i += 1) {
+      document.querySelector<HTMLButtonElement>('[data-compare-add]')!.click();
+      await settle();
+    }
+
+    const pills = Object.fromEntries(
+      Array.from(document.querySelectorAll<HTMLElement>('[data-compare-status]')).map((pill) => [
+        pill.closest('[data-compare-pane]')!.getAttribute('data-compare-worker'),
+        {
+          state: pill.getAttribute('data-compare-status'),
+          text: pill.textContent!.trim(),
+          tint: Array.from(pill.classList).find((c) => c.startsWith('iris-tint-')) ?? null,
+          dot: pill.querySelector('[data-status-dot]')!.getAttribute('data-status-dot'),
+          pulsing: pill.querySelector('[data-status-dot]')!.getAttribute('data-pulsing'),
+        },
+      ]),
+    );
+    expect(pills).toEqual({
+      'sub-returned': { state: 'returned', text: 'Returned', tint: 'iris-tint-ok', dot: 'ok', pulsing: 'false' },
+      'sub-failed': { state: 'failed', text: 'Failed', tint: 'iris-tint-err', dot: 'err', pulsing: 'false' },
+      'sub-stopped': { state: 'stopped', text: 'Stopped', tint: 'iris-tint-warn', dot: 'warn', pulsing: 'false' },
+      'sub-blocked': { state: 'approval', text: 'Needs approval', tint: 'iris-tint-err', dot: 'err', pulsing: 'false' },
+      'sub-working': { state: 'working', text: 'Working', tint: 'iris-tint-accent', dot: 'accent', pulsing: 'true' },
+      'sub-queued': { state: 'queued', text: 'Queued', tint: null, dot: 'muted', pulsing: 'false' },
+    });
+    // The dot is decoration; the words carry the status.
+    for (const dot of document.querySelectorAll('[data-status-dot]')) {
+      expect(dot.getAttribute('aria-hidden')).toBe('true');
+    }
+    // Only the working column's logo is orbited.
+    const working = Array.from(document.querySelectorAll('[data-compare-head] > div > [data-model-logo]'))
+      .filter((logo) => logo.getAttribute('data-working') === 'true')
+      .map((logo) => logo.closest('[data-compare-pane]')!.getAttribute('data-compare-worker'));
+    expect(working).toEqual(['sub-working']);
+  });
+
+  it('stops the pulse of a working dot under reduced motion', () => {
+    const reduced = statusDotSource.slice(statusDotSource.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(reduced).toContain('.iris-worker-dot-pulsing::after');
+    expect(reduced).toContain('animation: none');
+  });
+
+  it('tints every column header in the colour of its model', async () => {
+    await open(EVERY_STATUS);
+
+    const heads = Array.from(document.querySelectorAll<HTMLElement>('[data-compare-head]'));
+    expect(heads.map((head) => head.getAttribute('data-model-tint'))).toEqual([
+      'claude',
+      'openai',
+      'grok',
+      'accent',
+    ]);
+    heads.forEach((head) => {
+      const id = head.getAttribute('data-model-tint');
+      for (const part of ['bg', 'edge', 'ink', 'halo', 'glow']) {
+        expect(head.style.getPropertyValue(`--model-tint-${part}`)).toBe(`var(--model-tint-${id}-${part})`);
+      }
+    });
+  });
+
+  it('shows the model logo and a status dot in the header, the picker button and its options', async () => {
+    await open(WORKERS);
+
+    const heads = Array.from(document.querySelectorAll('[data-compare-head]'));
+    expect(heads.map((head) => head.querySelector('[data-model-logo]')!.getAttribute('data-model-tint'))).toEqual([
+      'claude',
+      'openai',
+    ]);
+    expect(heads.every((head) => head.querySelector('[data-compare-status] [data-status-dot]'))).toBe(true);
+
+    const button = pickerButtons()[1];
+    expect(button.querySelector('[data-model-logo]')!.getAttribute('data-model-tint')).toBe('openai');
+    expect(button.querySelector('[data-status-dot]')!.getAttribute('data-status-dot')).toBe('ok');
+
+    button.click();
+    flushSync();
+    const options = Array.from(pickerList()!.querySelectorAll('[role="option"]'));
+    expect(options.map((o) => o.querySelector('[data-model-logo]')!.getAttribute('data-model-tint'))).toEqual([
+      'claude',
+      'openai',
+    ]);
+    expect(options.map((o) => o.querySelector('[data-status-dot]')!.getAttribute('data-status-dot'))).toEqual([
+      'ok',
+      'ok',
+    ]);
+  });
+
+  it('shows the run figures as chips', async () => {
+    await open([worker('sub-a', { inputTokens: 18_400, outputTokens: 2_200 }), worker('sub-b', { toolCount: 1 })]);
+
+    const chips = (pane: number) =>
+      Array.from(document.querySelectorAll(`[data-compare-pane="${pane}"] .iris-compare-chip`)).map((chip) =>
+        chip.textContent!.replace(/\s+/g, ' ').trim(),
+      );
+    expect(chips(0)).toEqual(['Time taken: 18s', '4 tools', '18.4k in · 2.2k out']);
+    expect(chips(1)).toEqual(['Time taken: 18s', '1 tool']);
+  });
+});
+
+describe('SubagentCompareModal copy', () => {
+  it('disables Copy while a column has no real output', async () => {
+    gateway.read = async (_a, _s, subagentId) => page(subagentId, []);
+    await open([
+      worker('sub-busy', { status: 'running', summary: undefined }),
+      worker('sub-empty', { summary: '  ' }),
+      worker('sub-done'),
+    ]);
+
+    // Finished workers come first: sub-empty, sub-done, then sub-busy.
+    expect(paneWorkers()).toEqual(['sub-empty', 'sub-done', 'sub-busy']);
+    expect(document.querySelector('[data-compare-answer="0"]')!.textContent).toContain(
+      'No response text recorded.',
+    );
+    expect(document.querySelector('[data-compare-answer="2"]')!.textContent).toContain('Still working…');
+    expect(copyButtons().map((b) => b.disabled)).toEqual([true, false, true]);
+    expect(copyButtons()[0].title).toBe('Nothing to copy yet');
+  });
+
+  it('names its column and announces a successful copy', async () => {
+    const writeText = vi.fn(async () => {});
+    stubClipboard(writeText);
+    await open(WORKERS);
+
+    const copy = copyButtons()[1];
+    expect(copy.getAttribute('aria-label')).toBe('Copy the answer of column 2, GPT-5.4');
+    expect(liveText()).toBe('');
+    const live = document.querySelector('[data-compare-live]')!;
+    expect(live.getAttribute('aria-live')).toBe('polite');
+
+    copy.click();
+    await settle();
+    expect(writeText).toHaveBeenCalledWith('## Verdict\n\nDetailed answer from **sub-gpt**');
+    expect(copy.textContent!.trim()).toBe('Copied');
+    expect(liveText()).toBe('Copied the answer of column 2, GPT-5.4.');
+  });
+
+  it('shows and announces a copy the clipboard refused', async () => {
+    stubClipboard(async () => {
+      throw new Error('denied');
+    });
+    await open(WORKERS);
+
+    const copy = copyButtons()[0];
+    copy.click();
+    await settle();
+    expect(copy.textContent!.trim()).toBe('Copy failed');
+    expect(copy.getAttribute('data-copy-state')).toBe('failed');
+    expect(liveText()).toContain('Could not copy the answer of column 1, Opus 5.5.');
+  });
+
+  it('reports a failed copy when there is no clipboard at all', async () => {
+    await open(WORKERS);
+
+    copyButtons()[0].click();
+    await settle();
+    expect(copyButtons()[0].textContent!.trim()).toBe('Copy failed');
+  });
+});
+
+describe('SubagentCompareModal keyboard', () => {
+  it('takes focus on opening, keeps Tab inside and gives focus back on closing', async () => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    opener.focus();
+    await open(WORKERS);
+
+    expect(document.activeElement).toBe(dialog());
+
+    const first = tab('answer');
+    const scrollers = document.querySelectorAll<HTMLElement>('[data-compare-scroll]');
+    const last = scrollers[scrollers.length - 1];
+
+    // From the dialog itself, Shift+Tab goes to the last stop.
+    key(window, 'Tab', { shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    key(window, 'Tab');
+    expect(document.activeElement).toBe(first);
+    key(window, 'Tab', { shiftKey: true });
+    expect(document.activeElement).toBe(last);
+
+    // In the middle the browser moves the focus; the dialog leaves the key alone.
+    const close = document.querySelector<HTMLElement>('[data-compare-close]')!;
+    close.focus();
+    const middle = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    window.dispatchEvent(middle);
+    expect(middle.defaultPrevented).toBe(false);
+
+    // Focus that ended up on the page comes back in.
+    close.blur();
+    expect(document.activeElement).toBe(document.body);
+    key(window, 'Tab');
+    expect(document.activeElement).toBe(first);
+
+    unmount(mounted!);
+    mounted = null;
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('leaves Escape and Tab to a surface opened above the dialog', async () => {
+    const onClose = await open(WORKERS);
+    const above = document.createElement('button');
+    document.body.append(above);
+    above.focus();
+
+    key(window, 'Escape');
+    key(window, 'Tab');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(above);
+  });
+
+  it('switches the view with the arrow keys, Home and End', async () => {
+    await open(WORKERS);
+    const state = () =>
+      (['answer', 'transcript'] as const).map((id) => [
+        tab(id).getAttribute('aria-selected'),
+        tab(id).tabIndex,
+      ]);
+
+    expect(tab('answer').getAttribute('role')).toBe('tab');
+    expect(state()).toEqual([
+      ['true', 0],
+      ['false', -1],
+    ]);
+
+    tab('answer').focus();
+    key(tab('answer'), 'ArrowRight');
+    flushSync();
+    expect(state()).toEqual([
+      ['false', -1],
+      ['true', 0],
+    ]);
+    expect(document.activeElement).toBe(tab('transcript'));
+    expect(document.querySelector('[data-compare-row]')).not.toBeNull();
+    expect(document.querySelector('[data-compare-grid]')!.getAttribute('aria-labelledby')).toBe(
+      tab('transcript').id,
+    );
+
+    // The ends wrap.
+    key(tab('transcript'), 'ArrowRight');
+    flushSync();
+    expect(document.activeElement).toBe(tab('answer'));
+    key(tab('answer'), 'ArrowLeft');
+    flushSync();
+    expect(document.activeElement).toBe(tab('transcript'));
+    key(tab('transcript'), 'Home');
+    flushSync();
+    expect(document.activeElement).toBe(tab('answer'));
+    key(tab('answer'), 'End');
+    flushSync();
+    expect(document.activeElement).toBe(tab('transcript'));
+    expect(tab('transcript').getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('SubagentCompareModal transcript', () => {
+  const row = (id: number, role: string, content: string) => ({ id, role, content });
+
+  it('loads earlier pages on demand, oldest first', async () => {
+    gateway.read = async (_a, _s, subagentId, _limit, cursor) => {
+      if (cursor === 'page-1') return page(subagentId, [row(1, 'user', 'task'), row(2, 'assistant', 'step 1')]);
+      if (cursor === 'page-2') {
+        return page(subagentId, [row(3, 'assistant', 'step 2'), row(4, 'assistant', 'step 3')], 'page-1');
+      }
+      return page(subagentId, [row(4, 'assistant', 'step 3'), row(5, 'assistant', 'answer')], 'page-2');
+    };
+    await open(WORKERS);
+    tab('transcript').click();
+    flushSync();
+
+    expect(readTranscript).toHaveBeenCalledWith('agent-alpha', 'sess-1', 'sub-opus', 200, null);
+    expect(rowTexts(0)).toEqual(['step 3', 'answer']);
+    const earlier = () =>
+      document.querySelector<HTMLButtonElement>('[data-compare-pane="0"] [data-compare-earlier]');
+    expect(earlier()!.getAttribute('aria-label')).toBe('Load earlier messages of column 1, Opus 5.5');
+
+    earlier()!.click();
+    await settle();
+    expect(readTranscript).toHaveBeenCalledWith('agent-alpha', 'sess-1', 'sub-opus', 200, 'page-2');
+    // A row both pages hold is shown once.
+    expect(rowTexts(0)).toEqual(['step 2', 'step 3', 'answer']);
+
+    earlier()!.click();
+    await settle();
+    expect(rowTexts(0)).toEqual(['task', 'step 1', 'step 2', 'step 3', 'answer']);
+    // The start is reached: nothing more to load, and focus stays in the column.
+    expect(earlier()).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('[data-compare-pane="0"] [data-compare-scroll]'));
+    // The other column kept its own place.
+    expect(rowTexts(1)).toEqual(['step 3', 'answer']);
+    expect(document.querySelector('[data-compare-pane="1"] [data-compare-earlier]')).not.toBeNull();
+  });
+
+  it('offers no Load earlier when the first page is the whole transcript', async () => {
+    await open(WORKERS);
+    tab('transcript').click();
+    flushSync();
+    expect(document.querySelector('[data-compare-row]')).not.toBeNull();
+    expect(document.querySelector('[data-compare-earlier]')).toBeNull();
+  });
+
+  it('says so when an earlier page cannot be read, and lets the reader try again', async () => {
+    let failing = true;
+    gateway.read = async (_a, _s, subagentId, _limit, cursor) => {
+      if (!cursor) return page(subagentId, [row(2, 'assistant', 'answer')], 'page-1');
+      if (failing) throw new Error('The gateway is not answering');
+      return page(subagentId, [row(1, 'user', 'task')]);
+    };
+    await open(WORKERS);
+    tab('transcript').click();
+    flushSync();
+
+    const earlier = () =>
+      document.querySelector<HTMLButtonElement>('[data-compare-pane="0"] [data-compare-earlier]');
+    earlier()!.click();
+    await settle();
+    const error = document.querySelector('[data-compare-earlier-error]')!;
+    expect(error.getAttribute('role')).toBe('alert');
+    expect(error.textContent).toContain('Could not load earlier messages');
+    expect(rowTexts(0)).toEqual(['answer']);
+
+    failing = false;
+    earlier()!.click();
+    await settle();
+    expect(document.querySelector('[data-compare-pane="0"] [data-compare-earlier-error]')).toBeNull();
+    expect(rowTexts(0)).toEqual(['task', 'answer']);
+  });
+
+  it('offers Load earlier for a worker whose first read was empty and that finished with a long run', async () => {
+    // Compare opened while the worker had stored nothing yet.
+    gateway.read = async (_a, _s, subagentId) => page(subagentId, []);
+    const props = $state({
+      agentId: 'agent-alpha',
+      sessionId: 'sess-1',
+      workers: [worker('sub-a', { status: 'running' }), worker('sub-b')],
+      nativeSupported: true,
+      onClose: () => {},
+    });
+    mounted = mount(SubagentCompareModal, { target: document.body, props });
+    await settle();
+    await settle();
+    tab('transcript').click();
+    flushSync();
+    const earlier = () => document.querySelector('[data-compare-worker="sub-a"] [data-compare-earlier]');
+    expect(earlier()).toBeNull();
+
+    // It finishes with more than one page: the newest page comes with a cursor.
+    gateway.read = async (_a, _s, subagentId, _limit, cursor) =>
+      cursor
+        ? page(subagentId, [{ id: 1, role: 'user', content: 'task' }])
+        : page(subagentId, [{ id: 2, role: 'assistant', content: 'answer' }], 'page-1');
+    props.workers = [worker('sub-a', { status: 'completed' }), props.workers[1]];
+    await settle();
+    await settle();
+    expect(earlier()).not.toBeNull();
+  });
+
+  it('asks once for a transcript the gateway does not have, and again when the worker finishes', async () => {
+    gateway.read = async (_a, _s, subagentId) => ({ ...page(subagentId, []), available: false });
+    const props = $state({
+      agentId: 'agent-alpha',
+      sessionId: 'sess-1',
+      workers: [worker('sub-a', { status: 'running' }), worker('sub-b')],
+      nativeSupported: true,
+      onClose: () => {},
+    });
+    mounted = mount(SubagentCompareModal, { target: document.body, props });
+    await settle();
+    await settle();
+
+    expect(readTranscript).toHaveBeenCalledTimes(2);
+    // Without a transcript the column shows the worker's summary.
+    expect(document.querySelector('[data-compare-worker="sub-b"] [data-compare-answer]')!.textContent).toContain(
+      'sub-b summary',
+    );
+
+    gateway.read = null;
+    props.workers = [worker('sub-a', { status: 'completed' }), props.workers[1]];
+    await settle();
+    expect(readTranscript).toHaveBeenCalledTimes(3);
+    expect(readTranscript).toHaveBeenLastCalledWith('agent-alpha', 'sess-1', 'sub-a', 200, null);
+    expect(document.querySelector(`[data-compare-worker="sub-a"] [data-compare-answer]`)!.textContent).toContain(
+      'Detailed answer from sub-a',
+    );
+  });
+});
+
+describe('SubagentComparePicker', () => {
+  const option = (id: string) => ({ id, label: `${id} label` });
+
+  it('keeps the highlight on an option when the list shrinks while it is open', () => {
+    const props = $state({
+      options: ['a', 'b', 'c', 'd'].map(option),
+      selectedId: 'a',
+      label: 'Worker in column 1',
+      onSelect: vi.fn(),
+    });
+    mounted = mount(SubagentComparePicker, { target: document.body, props });
+    flushSync();
+
+    pickerButtons()[0].click();
+    flushSync();
+    key(pickerList()!, 'End');
+    flushSync();
+    const active = () => pickerList()!.getAttribute('aria-activedescendant');
+    expect(document.getElementById(active()!)?.getAttribute('data-compare-picker-option')).toBe('d');
+
+    props.options = ['a', 'b'].map(option);
+    flushSync();
+    expect(document.getElementById(active()!)?.getAttribute('data-compare-picker-option')).toBe('b');
+    key(pickerList()!, 'Enter');
+    flushSync();
+    expect(props.onSelect).toHaveBeenCalledWith('b');
+
+    // A list left with nothing to offer closes.
+    pickerButtons()[0].click();
+    flushSync();
+    expect(pickerList()).not.toBeNull();
+    props.options = [];
+    flushSync();
+    expect(pickerList()).toBeNull();
+  });
+});
+
 describe('compare helpers', () => {
+  it('reads a worker blocked on an approval as needing approval, in red', () => {
+    expect(compareStatus(worker('x', { status: 'running', summary: 'approval_blocked' }))).toEqual({
+      state: 'approval',
+      label: 'Needs approval',
+      tone: 'err',
+      pulsing: false,
+    });
+    expect(compareStatus(worker('x', { status: 'running' }))).toMatchObject({ tone: 'accent', pulsing: true });
+    expect(compareWorkerLabel(worker('x', { summary: 'BLOCKED: no approval channel' }))).toContain(
+      '· Needs approval ·',
+    );
+  });
+
   it('caps a label at the limit whatever the length of the task', () => {
     const label = compareWorkerLabel(FIVE[2]);
     expect(label.length).toBeLessThanOrEqual(COMPARE_LABEL_MAX);

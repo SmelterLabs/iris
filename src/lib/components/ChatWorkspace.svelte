@@ -226,7 +226,13 @@
      */
     railAttachments?: { key: string; files: ProjectEntry[]; seq: number } | null;
     onSend: (text: string, attachments: ChatAttachment[]) => Promise<void>;
-    onSteer: (text: string) => Promise<void>;
+    /** Steer the running turn; chips are passed only when `steerAttachments` allows them. */
+    onSteer: (text: string, attachments?: ChatAttachment[]) => Promise<void>;
+    /**
+     * The session's gateway is known to take attachments with a steer. Unknown is false: the
+     * composer then offers to stop the run and send the message instead.
+     */
+    steerAttachments?: boolean;
     onStop: () => Promise<void>;
     onApprove: (choice: string) => Promise<void>;
     /** Answer the question the agent asked in the running turn; empty skips it. */
@@ -309,6 +315,7 @@
     railAttachments = null,
     onSend,
     onSteer,
+    steerAttachments = false,
     onStop,
     onApprove,
     onAnswerQuestion,
@@ -353,6 +360,12 @@
   } | null>(null);
   let steering = $state(false);
   let stopping = $state(false);
+  /** Session whose gateway refused a steer with attachments; they are not tried again there. */
+  let steerRefusedFor = $state<string | null>(null);
+  /** Session whose chips the user chose to keep for the next message while its turn runs. */
+  let keptChipsFor = $state<string | null>(null);
+  /** "Stop & send" under way: the message goes out as soon as this session's turn has ended. */
+  let stopSend = $state<{ sessionKey: string } | null>(null);
   let approving = $state(false);
   let answering = $state(false);
   /** The agent's question in the running turn; an approval, when both wait, is shown first. */
@@ -1028,7 +1041,9 @@
       (mentionModels.length > 0 || canSearchProjectFiles || mentionScope === 'model'),
   );
   const mentionTotalCount = $derived(mentionModels.length + mentionItems.length);
-  const draftModelMentions = $derived(extractModelMentions(draft));
+  // Read with the targets the sent message is read with, so a route known by its name alone
+  // is a chip in the draft exactly when it will be a pill once sent.
+  const draftModelMentions = $derived(extractModelMentions(draft, sentMentionTargets));
 
   $effect(() => {
     const query = mentionQuery?.query ?? null;
@@ -1269,6 +1284,21 @@
   const anchorByRun = new Map<string, number | null>();
 
   const viewKey = $derived(`${session.agentId}:${session.id}`);
+  /** Chips can go with a steer: the gateway is known to take them and has not refused them here. */
+  const canSteerAttachments = $derived(steerAttachments && steerRefusedFor !== viewKey);
+  /**
+   * What to say above the chips while a turn runs and they cannot go with a steer. Pictures and
+   * every other kind of attachment are treated the same.
+   */
+  const steerChipsNotice = $derived.by(() => {
+    if (stopSend?.sessionKey === viewKey) {
+      return 'Stopping the run. Your message and its attachments are sent as soon as it has stopped.';
+    }
+    if (!isRunning || attachments.length === 0 || canSteerAttachments || keptChipsFor === viewKey) return null;
+    return steerRefusedFor === viewKey
+      ? 'The gateway did not take the attachments with the steer. Stop the run to send your message with them now, or keep them for your next message.'
+      : 'Attachments cannot be added to a running turn. Stop the run to send your message with them now, or keep them for your next message.';
+  });
   const historyTurns = $derived(buildHistoryTurns(messages));
   const pendingTurn = $derived(
     !activeRun && pendingSend && pendingSend.sessionKey === viewKey
@@ -1558,14 +1588,46 @@
     }
 
     if (isRunning) {
-      if (!trimmed) return;
-      // Steering carries text only; chips stay for the next message.
+      // "Stop & send" is on its way: the message goes out whole once the turn has ended.
+      if (stopSend) return;
+      const steerKey = viewKey;
+      if (!canSteerAttachments || attachments.length === 0) {
+        if (!trimmed) {
+          // Only chips, and they cannot go with a steer: the notice says what can be done.
+          keptChipsFor = null;
+          return;
+        }
+        // Text only; the chips stay, and the notice above them says why.
+        steering = true;
+        try {
+          await onSteer(trimmed);
+          onDraftChange('');
+        } catch (err) {
+          composerError = err instanceof Error ? err.message : String(err);
+        } finally {
+          steering = false;
+        }
+        return;
+      }
+
+      const waiting = sendBlocker(attachments);
+      if (waiting) {
+        composerError = waiting;
+        return;
+      }
+      const carried = [...attachments];
       steering = true;
       try {
-        await onSteer(trimmed);
-        onDraftChange('');
+        await onSteer(trimmed, carried);
+        if (viewKey === steerKey) onDraftChange('');
+        // Anything attached while the steer was on its way stays.
+        onAttachmentsPatch(steerKey, (later) => later.filter((chip) => !carried.some((c) => c.id === chip.id)));
+        saveRecents(rememberRecentFiles(recents, carried, Date.now()));
       } catch (err) {
-        composerError = err instanceof Error ? err.message : String(err);
+        // Refused: text and chips stay, and the notice offers to stop the run and send them.
+        steerRefusedFor = steerKey;
+        keptChipsFor = null;
+        if (viewKey === steerKey) composerError = err instanceof Error ? err.message : String(err);
       } finally {
         steering = false;
       }
@@ -1614,6 +1676,59 @@
       sending = false;
     }
   }
+
+  /**
+   * Stop the running turn, then send the message with its chips as a normal message. The send
+   * itself waits for the turn to end (see the effect below), so it also goes out when the turn
+   * finishes on its own first.
+   */
+  async function handleStopAndSend() {
+    if (stopSend) return;
+    const key = viewKey;
+    // An attachment that failed or is still uploading would block the send after the turn
+    // had been stopped for it: say so first, and leave the turn running.
+    const waiting = sendBlocker(attachments);
+    if (waiting) {
+      composerError = waiting;
+      return;
+    }
+    composerError = null;
+    stopSend = { sessionKey: key };
+    if (!isRunning) return;
+    stopping = true;
+    try {
+      await onStop();
+    } catch (err) {
+      // Still running, so nothing can be sent: the text and the chips stay as they are.
+      if (stopSend?.sessionKey === key && viewKey === key && isRunning) {
+        stopSend = null;
+        const reason = err instanceof Error ? err.message : String(err);
+        composerError = `The run could not be stopped, so nothing was sent. ${reason}`;
+      }
+    } finally {
+      stopping = false;
+    }
+  }
+
+  $effect(() => {
+    const waiting = stopSend;
+    if (!waiting) return;
+    if (waiting.sessionKey !== viewKey) {
+      // The user moved to another session; its draft and chips are kept there.
+      stopSend = null;
+      return;
+    }
+    if (isRunning) return;
+    stopSend = null;
+    untrack(() => void handleSubmit());
+  });
+
+  // Chips kept for the next message: the choice lasts while that turn runs.
+  $effect(() => {
+    if (keptChipsFor !== null && (keptChipsFor !== viewKey || !isRunning || attachments.length === 0)) {
+      keptChipsFor = null;
+    }
+  });
 
   async function handleStop() {
     stopping = true;
@@ -2195,6 +2310,7 @@
   {#key viewKey}
     <SubagentStage
       roster={subagentRoster}
+      anchored={anchoredSubagents}
       agentId={session.agentId}
       sessionId={session.id}
       {stageWidth}
@@ -2317,6 +2433,48 @@
               onclick={() => void applyModelRoutingToCurrentChat()}
             >
               {applyingModelRoutingNow ? 'Applying…' : 'Apply to this chat'}
+            </button>
+          {/if}
+        </div>
+      {/if}
+
+      {#if steerChipsNotice}
+        <div
+          class="iris-tint-warn mb-2 flex flex-wrap items-center gap-2 rounded-lg px-3 py-1.5 text-xs"
+          role="status"
+          data-steer-attachments-note
+        >
+          <SidebarIcon name="warning" size={13} />
+          <span class="min-w-0 flex-1">{steerChipsNotice}</span>
+          <button
+            type="button"
+            class="iris-control shrink-0 px-2 py-0.5 text-scaled-[11px]"
+            disabled={stopSend !== null || sending}
+            title="Stop the run, then send the message with its attachments"
+            data-steer-stop-send
+            onclick={() => void handleStopAndSend()}
+          >
+            {stopSend ? 'Stopping…' : 'Stop & send'}
+          </button>
+          {#if stopSend}
+            <button
+              type="button"
+              class="iris-wash-hover shrink-0 rounded px-2 py-0.5 text-scaled-[11px]"
+              title="Do not send when the run stops"
+              data-steer-stop-send-cancel
+              onclick={() => (stopSend = null)}
+            >
+              Cancel
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="iris-wash-hover shrink-0 rounded px-2 py-0.5 text-scaled-[11px]"
+              title="Leave the attachments here and send them with your next message"
+              data-steer-keep
+              onclick={() => (keptChipsFor = viewKey)}
+            >
+              Keep for next message
             </button>
           {/if}
         </div>
@@ -2454,10 +2612,13 @@
             {#if isRunning}
               <button
                 type="button"
-                disabled={steering || !draft.trim()}
+                disabled={steering || stopSend !== null || (!draft.trim() && !(canSteerAttachments && attachments.length > 0))}
                 class="iris-btn-info px-3 py-1 text-xs font-medium disabled:opacity-40"
                 onclick={() => void handleSubmit()}
-                title="Inject steering guidance mid-turn"
+                title={attachments.length > 0 && !canSteerAttachments
+                  ? 'Steer with the text only; attachments stay for a normal message'
+                  : 'Inject steering guidance mid-turn'}
+                data-steer-button
               >
                 {steering ? 'Steering…' : 'Steer'}
               </button>

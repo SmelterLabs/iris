@@ -7,7 +7,14 @@
 
 import { modelDisplayName } from './modelDisplay';
 import { isSubagentActive, type SubagentState } from './subagents';
-import { formatSubagentDuration, subagentStatusLabel, subagentTitle } from './subagentView';
+import {
+  formatSubagentDuration,
+  isApprovalBlockedSummary,
+  subagentDisplayState,
+  subagentStatusLabel,
+  subagentTitle,
+  type SubagentDisplayState,
+} from './subagentView';
 
 /** How many columns the compare view opens with when that many workers exist. */
 export const COMPARE_DEFAULT_COLUMNS = 4;
@@ -50,6 +57,44 @@ export function nextCompareWorker(
   return settledFirst(workers).find((w) => !shown.includes(w.subagentId))?.subagentId ?? null;
 }
 
+/** The colour family of a status: the Iris accent, a semantic tint, or none. */
+export type CompareStatusTone = 'accent' | 'ok' | 'err' | 'warn' | 'muted';
+
+export interface CompareStatus {
+  /** How the worker reads; `approval` is a worker blocked on an approval. */
+  state: SubagentDisplayState | 'approval';
+  /** The words of the status. Always shown: the colour is never the only sign. */
+  label: string;
+  tone: CompareStatusTone;
+  /** The worker is working, so its dot pulses. */
+  pulsing: boolean;
+}
+
+const STATE_TONE: Record<SubagentDisplayState, CompareStatusTone> = {
+  working: 'accent',
+  queued: 'muted',
+  returned: 'ok',
+  failed: 'err',
+  stopped: 'warn',
+};
+
+/**
+ * A worker's status as the compare view shows it: green for Returned, the accent for
+ * Working, red for Failed and Needs approval, amber for Stopped, and no colour for Queued.
+ */
+export function compareStatus(worker: Pick<SubagentState, 'status' | 'summary'>): CompareStatus {
+  if (isApprovalBlockedSummary(worker.summary)) {
+    return { state: 'approval', label: 'Needs approval', tone: 'err', pulsing: false };
+  }
+  const state = subagentDisplayState(worker);
+  return {
+    state,
+    label: subagentStatusLabel(worker.status),
+    tone: STATE_TONE[state],
+    pulsing: state === 'working',
+  };
+}
+
 /** `text` cut to `max` characters at a word boundary when one is near, ending in `…`. */
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -71,7 +116,7 @@ export function compareWorkerLabel(
 ): string {
   const head = [
     worker.model ? modelDisplayName(worker.model, { provider: worker.provider }) : null,
-    subagentStatusLabel(worker.status),
+    compareStatus(worker).label,
     formatSubagentDuration(worker, nowMs),
   ]
     .filter(Boolean)

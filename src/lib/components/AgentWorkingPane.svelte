@@ -1,10 +1,16 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { groupAgentPaneRuns, splitAgentPaneRuns } from '../agentPaneRuns';
   import { chatSubagentMenu } from '../contextMenus/subagents';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
   import { isSubagentActive, type SessionSubagentRoster, type SubagentState } from '../subagents';
-  import { subagentDisplayState, subagentModelName, summarizeAgentPane } from '../subagentView';
+  import {
+    subagentDisplayState,
+    subagentModelName,
+    summarizeAgentPane,
+    type AnchoredSubagentBatches,
+  } from '../subagentView';
   import ModelLogo from './ModelLogo.svelte';
   import SubagentRow from './SubagentRow.svelte';
 
@@ -22,9 +28,18 @@
    * inspected worker is marked on every surface. A worker inspected from anywhere else
    * pulls a tucked pane back out, unless the stage is too narrow for it (`autoTuck`).
    *
-   * The pane is never cut by the stage: its list scrolls once the pane would be taller than
-   * the stage, and a pane pulled out where the room beside a docked neighbour (`shift`) is
-   * too small for it lies over that neighbour instead of being squeezed into the room.
+   * It lists the latest run by default: the workers started from the most recent turn that
+   * delegated, with any older run that still has a worker running (`agentPaneRuns.ts`). The
+   * header's count and logos describe that set. Finished older runs are behind **Earlier in
+   * this chat (N)** at the bottom of the list, collapsed until asked for or until one of
+   * their workers is inspected; opened, each run has its own small header.
+   *
+   * The pane is as tall as its rows and never cut by the stage: its list scrolls once the
+   * pane would be taller than the stage. The handle on its bottom edge sets a height by
+   * hand (drag, or the arrow keys); that height is kept in `localStorage` until a
+   * double-click on the handle returns the pane to fitting its rows. A pane pulled out
+   * where the room beside a docked neighbour (`shift`) is too small for it lies over that
+   * neighbour instead of being squeezed into the room.
    *
    * Mount it inside a positioned element that it may cover (the chat stage), once per chat:
    * its tucked and collapsed states belong to the chat it was mounted for. Motion is CSS
@@ -32,6 +47,11 @@
    */
   interface Props {
     roster: SessionSubagentRoster | null;
+    /**
+     * The roster's batches as the chat anchors them to its turns, for a host that has the
+     * transcript: workers anchored to one turn are one run. Absent, a run is one delegation.
+     */
+    anchored?: AnchoredSubagentBatches | null;
     /**
      * Called after a click changed the inspected worker, with its id, or null when the
      * click stopped the inspection. The stream pane follows the shared state by itself;
@@ -54,22 +74,141 @@
     autoTuck?: boolean;
   }
 
-  let { roster, onInspect, onCompare, shift = 0, autoTuck = false }: Props = $props();
+  let { roster, anchored = null, onInspect, onCompare, shift = 0, autoTuck = false }: Props = $props();
 
   /** The header draws a logo for each of up to this many workers. */
   const MAX_HEADER_LOGOS = 3;
 
+  /** Where a height set by hand is kept, with the other small preferences of the webview. */
+  const HEIGHT_KEY = 'iris.agentPaneHeight';
+  /** The least height the handle sets: the header and about two rows. */
+  const MIN_HEIGHT = 120;
+  /** One press of an arrow key on the handle. */
+  const HEIGHT_STEP = 24;
+  /** The margin the pane keeps above and below it on the stage (`--agent-pane-edge`, twice). */
+  const STAGE_MARGIN = 28;
+
   const uid = $props.id();
   const paneId = `agent-pane-${uid}`;
   const listId = `agent-pane-list-${uid}`;
+  const earlierId = `agent-pane-earlier-${uid}`;
 
   const items = $derived(roster?.items ?? []);
+  // The pulse on the tick and the slide-out follow every worker of the chat; the header
+  // and the list follow the current set.
   const working = $derived(items.some((item) => isSubagentActive(item.status)));
-  const summary = $derived(summarizeAgentPane(items));
+  const runs = $derived(splitAgentPaneRuns(items, groupAgentPaneRuns(items, anchored)));
+  const current = $derived(runs.current);
+  const summary = $derived(summarizeAgentPane(current));
   // Past that it draws one fewer and counts the rest, so the count line keeps its room.
   const headerLogos = $derived(
-    items.length > MAX_HEADER_LOGOS ? items.slice(0, MAX_HEADER_LOGOS - 1) : items,
+    current.length > MAX_HEADER_LOGOS ? current.slice(0, MAX_HEADER_LOGOS - 1) : current,
   );
+  // Compare opens on two workers of the current set; a set of one is put beside the most
+  // recent earlier worker. Any other pair is chosen in the compare view or from a row's menu.
+  const comparePair = $derived(
+    current.length >= 2 ? [current[0], current[1]] : [current[0], runs.earlier[0]?.items[0]],
+  );
+
+  let earlierOpen = $state(false);
+  // A worker of an earlier run being inspected opens the group, so the marked row is in
+  // view. Closing the group afterwards is left to the user.
+  const inspectedEarlier = $derived.by(() => {
+    const id = subagentInspection.inspectedId;
+    if (!id) return null;
+    return runs.earlier.some((run) => run.items.some((item) => item.subagentId === id)) ? id : null;
+  });
+  let lastInspectedEarlier: string | null = null;
+  $effect(() => {
+    const id = inspectedEarlier;
+    if (id && id !== lastInspectedEarlier) earlierOpen = true;
+    lastInspectedEarlier = id;
+  });
+
+  function storedHeight(): number | null {
+    try {
+      const value = Number.parseFloat(localStorage.getItem(HEIGHT_KEY) ?? '');
+      return Number.isFinite(value) && value > 0 ? Math.max(MIN_HEIGHT, Math.round(value)) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function storeHeight(value: number | null) {
+    try {
+      if (value === null) localStorage.removeItem(HEIGHT_KEY);
+      else localStorage.setItem(HEIGHT_KEY, String(value));
+    } catch {
+      // A webview without storage keeps the height for this chat only.
+    }
+  }
+
+  let layerEl = $state<HTMLElement | null>(null);
+  let glowEl = $state<HTMLElement | null>(null);
+  /** The height set by hand, in pixels; null while the pane fits its rows. */
+  let userHeight = $state(untrack(storedHeight));
+  /** The tallest the stage allows, read when the handle is used; null before that. */
+  let ceiling = $state<number | null>(null);
+  let drag: { startY: number; startHeight: number } | null = null;
+
+  /**
+   * Reads the stage once, at the start of a drag or a key press, never while moving. Returns
+   * the height the pane is shown at: a height kept from a taller window is capped by the
+   * stage, so resizing starts from what is on screen and not from the stored figure.
+   */
+  function measure(): number {
+    const stage = layerEl?.clientHeight ?? 0;
+    ceiling = stage > 0 ? Math.max(MIN_HEIGHT, stage - STAGE_MARGIN) : null;
+    return clampHeight(userHeight ?? glowEl?.getBoundingClientRect().height ?? MIN_HEIGHT);
+  }
+
+  function clampHeight(value: number): number {
+    return Math.round(Math.max(MIN_HEIGHT, Math.min(ceiling ?? Number.POSITIVE_INFINITY, value)));
+  }
+
+  function startResize(event: PointerEvent) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    drag = { startY: event.clientY, startHeight: measure() };
+    const handle = event.currentTarget as HTMLElement;
+    if (event.pointerId !== undefined) handle.setPointerCapture?.(event.pointerId);
+  }
+
+  function moveResize(event: PointerEvent) {
+    if (!drag) return;
+    const delta = event.clientY - drag.startY;
+    if (delta === 0 && userHeight === null) return;
+    // The pane is centred, so its bottom edge moves half as far as its height changes.
+    userHeight = clampHeight(drag.startHeight + 2 * delta);
+  }
+
+  function endResize() {
+    if (!drag) return;
+    drag = null;
+    if (userHeight !== null) storeHeight(userHeight);
+  }
+
+  function resetHeight() {
+    drag = null;
+    userHeight = null;
+    storeHeight(null);
+  }
+
+  function resizeByKey(event: KeyboardEvent) {
+    let next: number;
+    if (event.key === 'ArrowDown') next = measure() + HEIGHT_STEP;
+    else if (event.key === 'ArrowUp') next = measure() - HEIGHT_STEP;
+    else if (event.key === 'Home') next = (measure(), MIN_HEIGHT);
+    else if (event.key === 'End' && (measure(), ceiling !== null)) next = ceiling!;
+    else if (event.key === 'Enter') {
+      event.preventDefault();
+      resetHeight();
+      return;
+    } else return;
+    event.preventDefault();
+    userHeight = clampHeight(next);
+    storeHeight(userHeight);
+  }
 
   // A chat opened with work in progress shows the pane; one whose workers have all
   // finished starts with only the tick.
@@ -138,12 +277,36 @@
   }
 </script>
 
+<!-- One row. `peers` are the workers its Compare item pairs it with: its own run when that
+     holds two, otherwise every worker of the chat. -->
+{#snippet workerRow(worker: SubagentState, peers: SubagentState[])}
+  <SubagentRow
+    {worker}
+    selected={subagentInspection.inspectedId === worker.subagentId}
+    nowMs={secondTick.now}
+    data-agent-pane-row={worker.subagentId}
+    menu={{
+      label: `Sub-agent ${subagentModelName(worker)}`,
+      exclusive: true,
+      items: () =>
+        chatSubagentMenu(
+          worker,
+          { supported: roster?.supported ?? false, items: peers.length >= 2 ? peers : items },
+          onInspect,
+          onCompare,
+        ),
+    }}
+    onclick={() => handleRow(worker)}
+  />
+{/snippet}
+
 {#if items.length > 0}
   <div
     class="iris-agent-pane-layer"
     class:iris-agent-pane-layer-over={autoTuck && !tucked}
     style="--agent-pane-shift:{Math.max(0, shift)}px"
     data-agent-pane-layer
+    bind:this={layerEl}
   >
     <div
       class="iris-agent-pane"
@@ -171,7 +334,13 @@
         <span class="iris-agent-pane-tick-bar" aria-hidden="true"></span>
       </button>
 
-      <div class="iris-agent-pane-glow">
+      <div
+        class="iris-agent-pane-glow"
+        class:iris-agent-pane-sized={listOpen && userHeight !== null}
+        style={listOpen && userHeight !== null ? `--agent-pane-height:${userHeight}px` : undefined}
+        data-agent-pane-glow
+        bind:this={glowEl}
+      >
         <div
           id={paneId}
           class="iris-agent-pane-island iris-float"
@@ -191,9 +360,9 @@
                   decorative
                 />
               {/each}
-              {#if items.length > headerLogos.length}
+              {#if current.length > headerLogos.length}
                 <span class="iris-agent-pane-more text-scaled-[10.5px]" data-agent-pane-more>
-                  +{items.length - headerLogos.length}
+                  +{current.length - headerLogos.length}
                 </span>
               {/if}
             </span>
@@ -206,7 +375,7 @@
                 class="iris-agent-pane-compare iris-focus-ring text-scaled-[10.5px]"
                 title="Compare two sub-agents side by side"
                 data-agent-pane-compare
-                onclick={() => onCompare(items[0]?.subagentId, items[1]?.subagentId)}
+                onclick={() => onCompare(comparePair[0]?.subagentId, comparePair[1]?.subagentId)}
               >
                 Compare
               </button>
@@ -228,21 +397,71 @@
           </div>
           {#if listOpen}
             <div id={listId} class="iris-agent-pane-list" data-agent-pane-list>
-              {#each items as worker (worker.subagentId)}
-                <SubagentRow
-                  {worker}
-                  selected={subagentInspection.inspectedId === worker.subagentId}
-                  nowMs={secondTick.now}
-                  data-agent-pane-row={worker.subagentId}
-                  menu={{
-                    label: `Sub-agent ${subagentModelName(worker)}`,
-                    exclusive: true,
-                    items: () =>
-                      chatSubagentMenu(worker, { supported: roster?.supported ?? false, items }, onInspect, onCompare),
-                  }}
-                  onclick={() => handleRow(worker)}
-                />
+              {#each current as worker (worker.subagentId)}
+                {@render workerRow(worker, current)}
               {/each}
+              {#if runs.earlier.length > 0}
+                <div class="iris-agent-pane-earlier" data-agent-pane-earlier>
+                  <button
+                    type="button"
+                    class="iris-agent-pane-earlier-toggle iris-focus-ring text-scaled-[11px]"
+                    aria-expanded={earlierOpen}
+                    aria-controls={earlierId}
+                    data-agent-pane-earlier-toggle
+                    onclick={() => (earlierOpen = !earlierOpen)}
+                  >
+                    <svg viewBox="0 0 8 12" width="6" height="9" aria-hidden="true">
+                      <path d="M1.5 1.5 6 6l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>Earlier in this chat ({runs.earlierCount})</span>
+                  </button>
+                  {#if earlierOpen}
+                    <div id={earlierId} class="iris-agent-pane-earlier-runs">
+                      {#each runs.earlier as run (run.id)}
+                        {@const runSummary = summarizeAgentPane(run.items)}
+                        <div
+                          class="iris-agent-pane-run"
+                          role="group"
+                          aria-label="Run {run.number}: {runSummary}"
+                          data-agent-pane-run={run.id}
+                        >
+                          <div class="iris-agent-pane-run-head text-scaled-[10.5px]" data-agent-pane-run-head>
+                            <span class="iris-agent-pane-run-name">Run {run.number}</span>
+                            <span class="iris-agent-pane-run-rule" aria-hidden="true"></span>
+                            <span>{runSummary}</span>
+                          </div>
+                          {#each run.items as worker (worker.subagentId)}
+                            {@render workerRow(worker, run.items)}
+                          {/each}
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+            <div
+              class="iris-agent-pane-resize iris-focus-ring"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize the agent pane"
+              aria-controls={listId}
+              aria-valuemin={MIN_HEIGHT}
+              aria-valuemax={Math.max(ceiling ?? 0, userHeight ?? 0, MIN_HEIGHT)}
+              aria-valuenow={userHeight ?? MIN_HEIGHT}
+              aria-valuetext={userHeight === null ? 'Fits its rows' : `${userHeight} pixels tall`}
+              tabindex="0"
+              title="Drag to resize. Double-click to fit the rows."
+              data-agent-pane-resize
+              onpointerdown={startResize}
+              onpointermove={moveResize}
+              onpointerup={endResize}
+              onpointercancel={endResize}
+              ondblclick={resetHeight}
+              onkeydown={resizeByKey}
+            >
+              <span class="iris-agent-pane-resize-grip" aria-hidden="true"></span>
             </div>
           {/if}
         </div>
@@ -382,6 +601,7 @@
     box-shadow: 0 4px 14px -6px var(--agent-pane-glow);
   }
   .iris-agent-pane-island {
+    position: relative;
     display: flex;
     flex-direction: column;
     width: 320px;
@@ -486,18 +706,124 @@
     }
   }
 
-  /* Scrolls past eight or so rows, or sooner on a stage too short for them (the cap on
-     `.iris-agent-pane-glow`). */
+  /* As tall as its rows. It scrolls only on a stage too short for them (the cap on
+     `.iris-agent-pane-glow`) or under a height set from the handle. */
   .iris-agent-pane-list {
     display: flex;
     flex: 0 1 auto;
     flex-direction: column;
     gap: 2px;
     min-height: 0;
-    max-height: 360px;
     overflow-y: auto;
     padding: 4px 5px 6px;
     border-top: 1px solid var(--glass-hairline);
+  }
+  /* A height set from the handle. The ceiling on `.iris-agent-pane-glow` still wins, so a
+     height kept from a taller window never cuts the pane. */
+  .iris-agent-pane-sized {
+    height: var(--agent-pane-height);
+  }
+  .iris-agent-pane-sized .iris-agent-pane-island,
+  .iris-agent-pane-sized .iris-agent-pane-list {
+    flex: 1 1 auto;
+  }
+  /* Rows never give up their own height to a short list: the list scrolls instead. */
+  .iris-agent-pane-list > :global(*),
+  .iris-agent-pane-run > :global(*) {
+    flex: none;
+  }
+
+  /* Finished older runs, behind one quiet line at the end of the list. */
+  .iris-agent-pane-earlier,
+  .iris-agent-pane-earlier-runs,
+  .iris-agent-pane-run {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .iris-agent-pane-earlier {
+    margin-top: 2px;
+    padding-top: 3px;
+    border-top: 1px solid var(--glass-hairline);
+  }
+  .iris-agent-pane-earlier-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 3px 9px 3px 10px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-muted);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background 150ms ease,
+      color 150ms ease;
+  }
+  .iris-agent-pane-earlier-toggle:hover {
+    background: var(--subagent-row-wash-hover);
+    color: var(--ink);
+  }
+  .iris-agent-pane-earlier-toggle svg {
+    flex: none;
+    transition: transform 200ms ease;
+  }
+  .iris-agent-pane-earlier-toggle[aria-expanded='true'] svg {
+    transform: rotate(90deg);
+  }
+  /* One run: its number, a rule, and how it ended. */
+  .iris-agent-pane-run-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px 1px 10px;
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .iris-agent-pane-run-name {
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .iris-agent-pane-run-rule {
+    flex: 1;
+    height: 1px;
+    background: var(--glass-hairline);
+  }
+
+  /* The handle lies over the list's bottom padding, so it adds no height of its own. */
+  .iris-agent-pane-resize {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 7px;
+    cursor: ns-resize;
+    touch-action: none;
+  }
+  .iris-agent-pane-resize-grip {
+    width: 28px;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--agent-pane-tick-bar);
+    opacity: 0;
+    transition:
+      opacity 150ms ease,
+      background 150ms ease;
+  }
+  .iris-agent-pane-island:hover .iris-agent-pane-resize-grip {
+    opacity: 0.55;
+  }
+  .iris-agent-pane-resize:hover .iris-agent-pane-resize-grip,
+  .iris-agent-pane-resize:focus-visible .iris-agent-pane-resize-grip {
+    background: var(--accent-ink);
+    opacity: 1;
   }
 
   @keyframes iris-agent-pane-breathe {
@@ -518,7 +844,10 @@
     .iris-agent-pane-island,
     .iris-agent-pane-tick-chevron,
     .iris-agent-pane-tick-bar,
-    .iris-agent-pane-chevron svg {
+    .iris-agent-pane-chevron svg,
+    .iris-agent-pane-earlier-toggle,
+    .iris-agent-pane-earlier-toggle svg,
+    .iris-agent-pane-resize-grip {
       transition: none;
     }
     .iris-agent-pane-pulse {

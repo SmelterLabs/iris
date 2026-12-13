@@ -584,6 +584,8 @@
    * or background process finishes, and Iris is told about it.
    */
   let connectionAgents = $state<ReadonlySet<string>>(new Set());
+  /** Agents whose gateway is known to take attachments with a steer. Unknown means no. */
+  let steerAttachmentAgents = $state<ReadonlySet<string>>(new Set());
   /** When the transcript of a turn followed from the middle was last reloaded, by session. */
   const joinedReloadAt = new Map<string, number>();
   const JOINED_RELOAD_INTERVAL_MS = 3000;
@@ -1671,7 +1673,11 @@
   /** Ask the backend which agents run over their gateway's session connection. */
   async function refreshSessionLinks() {
     try {
-      connectionAgents = sessionConnectionAgents(await getSessionLinks());
+      const links = await getSessionLinks();
+      connectionAgents = sessionConnectionAgents(links);
+      steerAttachmentAgents = new Set(
+        links.filter((link) => link.steerAttachments === true).map((link) => link.agentId),
+      );
     } catch {
       // Unknown for now: sessions keep the way of sending they had.
     }
@@ -3231,15 +3237,29 @@
     await trackRun(target, accepted, text, attachments, sentAtMs);
   }
 
-  async function handleSteerTurn(s: SessionSummary, text: string) {
+  /**
+   * Steer the running turn. Chips go by id, as with a message, and Rust refuses them when the
+   * gateway cannot take them with a steer, so they are never dropped on the way.
+   */
+  async function handleSteerTurn(s: SessionSummary, text: string, attachments: ChatAttachment[] = []) {
     const key = sessionKey(s);
     const run = activeRuns[key];
-    if (!run || isRunTerminal(run.status)) return;
+    if (!run || isRunTerminal(run.status)) {
+      // The turn ended while the message was written: say so instead of losing it.
+      throw new Error('The run has ended. Send this as a normal message.');
+    }
 
-    await steerRun(s.agentId, run.runId, { input: text });
+    await steerRun(
+      s.agentId,
+      run.runId,
+      attachments.length > 0 ? { input: text, items: sendItems(attachments) } : { input: text },
+    );
+    // Events of the turn may have arrived while the steer was on its way.
+    const latest = activeRuns[key];
+    const current = latest && latest.runId === run.runId ? latest : run;
     activeRuns = {
       ...activeRuns,
-      [key]: appendRunSteer(run, text),
+      [key]: appendRunSteer(current, text, Date.now(), attachments),
     };
   }
 
@@ -3705,7 +3725,9 @@
           droppedFiles={chatDrop}
           {railAttachments}
           onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
-          onSteer={(text) => handleSteerTurn(selectedSession, text)}
+          onSteer={(text, atts) => handleSteerTurn(selectedSession, text, atts)}
+          steerAttachments={steerAttachmentAgents.has(selectedSession.agentId) &&
+            runsOverSessionConnection(selectedSession, connectionAgents)}
           onStop={() => handleStopTurn(selectedSession)}
           onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
           onAnswerQuestion={(answer) => handleAnswerQuestion(selectedSession, answer)}

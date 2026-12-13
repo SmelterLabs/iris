@@ -291,10 +291,11 @@
         aria-haspopup={entry.submenu ? 'menu' : undefined}
         aria-expanded={entry.submenu ? subOf === index : undefined}
         onpointerenter={() => {
-          if (entry.disabled) return;
+          // A row that is off takes the highlight as well, so Enter never falls through to
+          // the row the pointer was on before; choosing it does nothing.
           if (level === 'main') {
             active = index;
-            if (entry.submenu) void openSub(index, false);
+            if (entry.submenu && !entry.disabled) void openSub(index, false);
             else if (subOf >= 0) closeSub(false);
           } else subActive = index;
         }}

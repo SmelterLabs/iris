@@ -1,0 +1,157 @@
+<script lang="ts">
+  import SubagentCompareModal from '../lib/components/SubagentCompareModal.svelte';
+  import type { SubagentApi, SubagentState } from '../lib/subagents';
+
+  const params = new URLSearchParams(location.search);
+  const count = Math.min(6, Math.max(2, Number(params.get('workers')) || 4));
+  const now = Date.now();
+
+  function worker(id: string, fields: Partial<SubagentState>): SubagentState {
+    return {
+      subagentId: id,
+      depth: 0,
+      goal: 'Sub-agent task',
+      status: 'completed',
+      acceptingSteer: false,
+      toolCount: 0,
+      recentTools: [],
+      filesRead: [],
+      filesWritten: [],
+      startedAt: now - 60_000,
+      updatedAt: now,
+      live: false,
+      ...fields,
+    };
+  }
+
+  /** Invented workers: one per tint and one per status. */
+  const ROSTER: SubagentState[] = [
+    worker('sub-1', {
+      model: 'anthropic/claude-opus-5-5',
+      provider: 'anthropic',
+      goal: 'Review the retry policy of the sync module',
+      durationSeconds: 48,
+      toolCount: 6,
+      inputTokens: 18_400,
+      outputTokens: 2_150,
+      summary:
+        '## Verdict\n\nThe retry policy is **safe to ship** with one change.\n\n- Backoff is capped at 30 seconds.\n- The jitter is applied once per attempt.\n- `syncQueue` drops a job after five attempts without a log line.\n\n```ts\nconst delay = Math.min(30_000, base * 2 ** attempt);\n```\n\nAdd a warning when a job is dropped.',
+    }),
+    worker('sub-2', {
+      model: 'openai/gpt-5.4',
+      provider: 'openai',
+      goal: 'Review the retry policy of the sync module',
+      durationSeconds: 37,
+      toolCount: 4,
+      inputTokens: 15_900,
+      outputTokens: 1_820,
+      summary:
+        '## Verdict\n\nShip it after **two fixes**.\n\n1. A dropped job is silent; log it.\n2. The cap of 30 seconds is not applied to the first retry.\n\nEverything else matches the written contract of `/workspace/demo-app/docs/sync.md`.',
+    }),
+    worker('sub-3', {
+      model: 'gemini-4-neon',
+      goal: 'Check the sync module against the interface contract',
+      status: 'running',
+      live: true,
+      startedAt: now - 95_000,
+      toolCount: 9,
+      inputTokens: 22_300,
+      outputTokens: 640,
+      lastTool: 'read_file',
+      lastToolPreview: '/workspace/demo-app/src/sync/queue.ts',
+    }),
+    worker('sub-4', {
+      model: 'grok-4.7',
+      goal: 'Look for contrary evidence in the issue tracker',
+      status: 'failed',
+      durationSeconds: 12,
+      toolCount: 2,
+      inputTokens: 4_100,
+      outputTokens: 90,
+      summary: 'The search tool returned an error three times in a row.',
+    }),
+    worker('sub-5', {
+      model: 'big-pickle',
+      provider: 'provider-alpha',
+      goal: 'Run the integration suite',
+      status: 'failed',
+      durationSeconds: 4,
+      summary: 'BLOCKED: no approval channel',
+    }),
+    worker('sub-6', {
+      goal: 'Summarise the open questions',
+      status: 'interrupted',
+      durationSeconds: 21,
+      toolCount: 1,
+      summary: 'Stopped before the summary was written.',
+    }),
+  ];
+
+  const workers = ROSTER.slice(0, count);
+
+  /** A stand-in gateway: a long invented transcript, read a page at a time. */
+  function rows(source: SubagentState) {
+    const out: Array<Record<string, unknown>> = [{ id: 1, role: 'user', content: source.goal }];
+    for (let i = 0; i < 24; i += 1) {
+      out.push({
+        id: 2 + i,
+        role: 'assistant',
+        content: `Step ${i + 1}: read /workspace/demo-app/src/sync/module-${i + 1}.ts and noted its retry handling.`,
+      });
+    }
+    if (source.summary && source.status !== 'running') {
+      out.push({ id: 999, role: 'assistant', content: source.summary });
+    }
+    return out;
+  }
+
+  const api: Pick<SubagentApi, 'getTranscript'> = {
+    getTranscript: async (_agentId, sessionId, subagentId, _limit, cursor) => {
+      const source = workers.find((w) => w.subagentId === subagentId)!;
+      const all = rows(source);
+      const split = Math.max(0, all.length - 8);
+      const older = cursor === 'earlier';
+      return {
+        sessionId,
+        subagentId,
+        childSessionId: `child-${subagentId}`,
+        available: true,
+        running: source.status === 'running',
+        nextCursor: older || split === 0 ? null : 'earlier',
+        messages: (older ? all.slice(0, split) : all.slice(split)) as never,
+      };
+    },
+  };
+
+  let open = $state(true);
+</script>
+
+<!-- A busy chat behind the dialog, to judge the contrast of the glass over it. -->
+<main class="min-h-screen p-8 text-sm iris-text">
+  <div class="mx-auto max-w-3xl space-y-4">
+    <button type="button" class="iris-control px-3 py-1.5 text-xs" data-check-open onclick={() => (open = true)}>
+      Compare workers
+    </button>
+    {#each Array.from({ length: 14 }, (_, i) => i) as i (i)}
+      <div class="iris-card rounded-xl p-4 {i % 3 === 0 ? 'ml-24 iris-tint-accent' : ''}">
+        <p class="font-semibold iris-ink">Message {i + 1}</p>
+        <p>
+          The sync module retries a failed job with exponential backoff and jitter. Review
+          <code>/workspace/demo-app/src/sync/queue.ts</code> and report every place where the
+          written contract and the code differ, with the line and a suggested change.
+        </p>
+      </div>
+    {/each}
+  </div>
+</main>
+
+{#if open}
+  <SubagentCompareModal
+    agentId="agent-alpha"
+    sessionId="sess-1"
+    {workers}
+    nativeSupported={true}
+    onClose={() => (open = false)}
+    {api}
+  />
+{/if}

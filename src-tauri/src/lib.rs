@@ -1144,14 +1144,12 @@ async fn steer_run(
     body: Value,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    // Text only on both transports; attachments are refused rather than dropped.
+    let text = session_link::steer_text_of(&body)?;
     if session_link::session_uses_link(&cfg, &agent_id) {
         let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
             session_link::format_native_unavailable_error("host transport unavailable")
         })?;
-        let text = body.get("input").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        if text.is_empty() {
-            return Err("There is nothing to send.".to_string());
-        }
         return link.steer(&run_id, &text).await.map_err(|e| match e {
             session_link::LinkError::Unavailable(r) => {
                 session_link::format_native_unavailable_error(&r)

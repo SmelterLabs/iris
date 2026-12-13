@@ -388,6 +388,72 @@ describe('keyboard', () => {
     expect(activeLabel()).toBe('Rename');
   });
 
+  it('does nothing on Enter while the pointer is on a disabled item', async () => {
+    const hover = (label: string) => {
+      item(label).dispatchEvent(new Event('pointerenter'));
+      flushSync();
+    };
+    rightClick(box);
+    await settle();
+    hover('Rename');
+    expect(activeLabel()).toBe('Rename');
+    // The row the pointer left is no longer the one Enter chooses.
+    hover('Locked');
+    expect(activeLabel()).toBe('Locked');
+    for (const name of ['Enter', ' ']) {
+      expect(key(name).defaultPrevented).toBe(true);
+      expect(run).not.toHaveBeenCalled();
+      expect(menu()).not.toBeNull();
+    }
+    // The keyboard goes on from the row under the pointer, and an enabled row still runs.
+    key('ArrowDown');
+    expect(activeLabel()).toBe('Archive');
+    hover('Locked');
+    hover('Rename');
+    key('Enter');
+    expect(run).toHaveBeenCalledExactlyOnceWith('rename');
+  });
+
+  it('does nothing on Enter while the pointer is on a disabled item of a submenu', async () => {
+    openContextMenu({
+      x: 10,
+      y: 10,
+      items: [
+        { id: 'copy', label: 'Copy', run: () => run('copy') },
+        {
+          id: 'move',
+          label: 'Move to',
+          submenu: [
+            { id: 'one', label: 'First place', run: () => run('one') },
+            { id: 'full', label: 'Full place', disabled: true, title: 'No room', run: () => run('full') },
+          ],
+        },
+        { id: 'off', label: 'Switched off', disabled: true, submenu: [{ id: 'x', label: 'Inside', run }] },
+      ],
+    });
+    await settle();
+    item('Move to').dispatchEvent(new Event('pointerenter'));
+    await settle();
+    item('First place').dispatchEvent(new Event('pointerenter'));
+    flushSync();
+    item('Full place').dispatchEvent(new Event('pointerenter'));
+    flushSync();
+    expect(item('Full place').hasAttribute('data-active')).toBe(true);
+    key('Enter');
+    expect(run).not.toHaveBeenCalled();
+    expect(submenu()).not.toBeNull();
+
+    // A disabled row of the main menu closes the open submenu and does not open its own.
+    item('Switched off').dispatchEvent(new Event('pointerenter'));
+    await settle();
+    expect(submenu()).toBeNull();
+    key('Enter');
+    await settle();
+    expect(run).not.toHaveBeenCalled();
+    expect(submenu()).toBeNull();
+    expect(menu()).not.toBeNull();
+  });
+
   it('chooses the highlighted item with Enter', async () => {
     rightClick(box);
     await settle();
