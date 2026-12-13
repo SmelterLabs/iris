@@ -1438,7 +1438,7 @@
     });
   });
 
-  // What the status bar shows for the session in view.
+  // What the status bar and the composer's context ring show for the session in view.
   const selectedRun = $derived(selectedSessionKey ? (activeRuns[selectedSessionKey] ?? null) : null);
   const selectedRunStreaming = $derived(Boolean(selectedRun && !isRunTerminal(selectedRun.status)));
   const selectedLiveRate = $derived(
@@ -3765,6 +3765,8 @@
           onSendToTerminal={terminalAvailable() ? sendToTerminal : null}
           agentDefaultModel={agentOwnDefaultModel(selectedSession)}
           onSetAgentDefaultModel={(model) => setAgentDefaultModelFor(selectedSession, model)}
+          sessionMetrics={metricsBySession[selKey] ?? null}
+          lastUsage={lastUsageBySession[selKey] ?? null}
         />
         </ChatArea>
       {:else}
