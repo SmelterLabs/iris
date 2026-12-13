@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmGatewayRestart } from '../gatewayRestartGuard.svelte';
   import { applyAppUpdate, openExternalUrl } from '../ipc';
   import { portal } from '../menuKeys';
   import type { DeployStatus, UpdateChannel, UpdateCheckResult } from '../types';
@@ -63,6 +64,15 @@
     applyError = null;
     applyNotice = null;
     try {
+      // An update that restarts the local gateway interrupts its background tasks.
+      if (plan.gatewayWarning && check?.mode === 'git_rebuild') {
+        const proceed = await confirmGatewayRestart({
+          hostId: deployStatus?.localGatewayHostId ?? null,
+          hostName: deployStatus?.localGatewayHostName ?? null,
+          actionLabel: plan.primaryLabel,
+        });
+        if (!proceed) return;
+      }
       const result = await applyAppUpdate(channel);
       if (result.action === 'open_url' && result.url) {
         await openExternalUrl(result.url);

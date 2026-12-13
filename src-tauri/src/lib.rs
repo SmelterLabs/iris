@@ -4,6 +4,7 @@ pub mod attachment_commands;
 pub mod attachment_host;
 pub mod attachment_send;
 pub mod attachments;
+pub mod background_tasks;
 #[cfg(feature = "desktop")]
 pub mod browser;
 #[cfg(feature = "desktop")]
@@ -1423,6 +1424,55 @@ async fn stop_subagent(
     native_gateway::stop_subagent_native(&state, &cfg, &agent_id, &session_id, &subagent_id).await
 }
 
+/// Background tasks of one agent, optionally only those of one session.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn list_background_tasks(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: Option<String>,
+    include_exited: Option<bool>,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    background_tasks::list_for_one(&state, &cfg, &agent_id, session_id.as_deref(), include_exited)
+        .await
+}
+
+/// Background tasks of every configured agent in one list.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn list_all_background_tasks(
+    state: State<'_, AppState>,
+    include_exited: Option<bool>,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    Ok(background_tasks::list_for_all(&state, &cfg, include_exited).await)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn get_background_task_output(
+    state: State<'_, AppState>,
+    agent_id: String,
+    task_id: String,
+    tail_lines: Option<u32>,
+    max_bytes: Option<u32>,
+    since: Option<u64>,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    background_tasks::read_output(&state, &cfg, &agent_id, &task_id, tail_lines, max_bytes, since)
+        .await
+}
+
+/// `action` is `stop`, `pause` or `resume` (`terminate` and `kill` are read as `stop`).
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn control_background_task(
+    state: State<'_, AppState>,
+    agent_id: String,
+    task_id: String,
+    action: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    background_tasks::control(&state, &cfg, &agent_id, &task_id, &action).await
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_delegation_routing(
     state: State<'_, AppState>,
@@ -1642,6 +1692,10 @@ pub fn run() {
             get_subagent_transcript,
             steer_subagent,
             stop_subagent,
+            list_background_tasks,
+            list_all_background_tasks,
+            get_background_task_output,
+            control_background_task,
             get_delegation_routing,
             set_delegation_backend,
             agent_models::get_agent_fallback_chain,

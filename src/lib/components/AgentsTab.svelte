@@ -6,6 +6,7 @@
   import { subagentInspection } from '../subagentInspection.svelte';
   import { isSubagentActive } from '../subagents';
   import { subagentTitle, summarizeSubagentBatch } from '../subagentView';
+  import BackgroundTasksPanel from './BackgroundTasksPanel.svelte';
   import SubagentRow from './SubagentRow.svelte';
 
   /**
@@ -16,8 +17,14 @@
    * the shared inspected worker (`subagentInspection`), and the stream pane beside the chat
    * shows that worker. A right-click offers the same items as a pill. The tab keeps no
    * selection and reads nothing about a single worker.
+   *
+   * Below the roster is the background tasks section (`BackgroundTasksPanel`): the commands
+   * agents left running, for this chat or for every agent. It is shown without an open chat
+   * too.
    */
   let { active, context }: RightRailTabProps = $props();
+
+  let tasksPanel = $state<{ reload: () => Promise<void> } | null>(null);
 
   const session = $derived(context.session);
   const roster = $derived(context.subagents ?? null);
@@ -35,12 +42,20 @@
   $effect(() =>
     provideRailTabActions('agents', () => {
       const refresh = context.onRefreshSubagents;
-      return { reload: session && refresh ? { run: refresh } : null };
+      return {
+        reload: {
+          run: () => {
+            if (session) refresh?.();
+            void tasksPanel?.reload();
+          },
+        },
+      };
     }),
   );
 </script>
 
-<div class="flex h-full min-h-0 flex-col" role="region" aria-label="Sub-agents" data-agents-tab>
+<div class="flex h-full min-h-0 flex-col" data-agents-tab>
+  <div class="flex min-h-0 flex-1 flex-col" role="region" aria-label="Sub-agents">
   {#if !session}
     <div class="flex flex-1 items-center justify-center p-6 text-center text-xs iris-dim">
       Select a chat to see its delegated sub-agents.
@@ -115,4 +130,9 @@
       {/if}
     </div>
   {/if}
+  </div>
+
+  <div class="iris-hairline-t flex max-h-[60%] min-h-0 shrink-0 flex-col">
+    <BackgroundTasksPanel bind:this={tasksPanel} {active} {context} />
+  </div>
 </div>
