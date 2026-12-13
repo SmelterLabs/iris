@@ -7,6 +7,7 @@ import { SUBAGENT_NEEDS_SESSION_CONNECTION } from '../contextMenus/subagents';
 import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
+import { groupSubagentBatches, type AnchoredSubagentBatches } from '../subagentView';
 import AgentWorkingPane from './AgentWorkingPane.svelte';
 import paneSource from './AgentWorkingPane.svelte?raw';
 import rowSource from './SubagentRow.svelte?raw';
@@ -81,6 +82,7 @@ const returned = (overrides: Partial<SubagentState> = {}) =>
 
 interface PaneProps {
   roster: SessionSubagentRoster | null;
+  anchored?: AnchoredSubagentBatches | null;
   onInspect: (id: string | null) => void;
   onCompare?: (leftId?: string, rightId?: string) => void;
   shift?: number;
@@ -136,6 +138,8 @@ afterEach(() => {
   for (const component of mounted) unmount(component);
   mounted = [];
   document.body.innerHTML = '';
+  localStorage.clear();
+  subagentInspection.clear();
   subagentInspection.bindSession(null);
   _resetContextMenuForTest();
   vi.useRealTimers();
@@ -512,6 +516,25 @@ describe('where the agent pane stands on the stage', () => {
     expect(list).toMatch(/overflow-y:\s*auto;/);
   });
 
+  it('grows to fit its rows: the stage is the only cap on the list', () => {
+    // No fixed height anywhere between the stage and the rows.
+    for (const selector of ['.iris-agent-pane-list', '.iris-agent-pane-island', '.iris-agent-pane-glow']) {
+      const declarations = rule(paneSource, selector);
+      expect([selector, /(?:^|[\s;{])(?:max-)?height:\s*\d+px/.test(declarations)]).toEqual([selector, false]);
+    }
+    expect(styleOf(paneSource)).not.toMatch(/360px/);
+    // A row keeps its height in a list that has to scroll.
+    expect(styleOf(paneSource)).toMatch(/\.iris-agent-pane-list > :global\(\*\),[^{]*\{\s*flex:\s*none;/);
+    // The resize handle lies over the list's padding and adds no height.
+    expect(rule(paneSource, '.iris-agent-pane-resize')).toMatch(/position:\s*absolute;/);
+    expect(rule(paneSource, '.iris-agent-pane-island')).toMatch(/position:\s*relative;/);
+
+    // A height set by hand is still under the stage's cap, and hands the list the room.
+    const sized = rule(paneSource, '.iris-agent-pane-sized');
+    expect(sized).toMatch(/height:\s*var\(--agent-pane-height\);/);
+    expect(sized).not.toMatch(/max-height/);
+  });
+
   it('keeps its room when pulled out on a narrow stage, lying over what is docked beside it', () => {
     const view = render([running(), returned()], { onCompare: vi.fn(), shift: 392 });
     const over = () => layer().classList.contains('iris-agent-pane-layer-over');
@@ -651,5 +674,375 @@ describe('right-click on a row of the agent pane', () => {
     rightClick(row('sub-b'));
     chooseMenuItem('compare');
     expect(onCompare).toHaveBeenCalledExactlyOnceWith('sub-b', 'sub-a');
+  });
+});
+
+/** Two finished runs and a third with work in progress, each from its own delegation. */
+function threeRuns(): SubagentState[] {
+  return [
+    returned({ subagentId: 'old-a', delegationId: 'del-1', startedAt: NOW - 900_000 }),
+    returned({ subagentId: 'old-b', delegationId: 'del-1', startedAt: NOW - 900_000 }),
+    returned({ subagentId: 'mid-a', delegationId: 'del-2', startedAt: NOW - 400_000, status: 'failed' }),
+    running({ subagentId: 'new-a', delegationId: 'del-3' }),
+    running({ subagentId: 'new-b', delegationId: 'del-3' }),
+    returned({ subagentId: 'new-c', delegationId: 'del-3', startedAt: NOW - 8000 }),
+  ];
+}
+
+const rowIds = (root: ParentNode = document) =>
+  Array.from(root.querySelectorAll<HTMLElement>('[data-agent-pane-row]')).map((el) => el.dataset.agentPaneRow);
+const earlierToggle = () => document.querySelector<HTMLButtonElement>('[data-agent-pane-earlier-toggle]');
+const runGroups = () => Array.from(document.querySelectorAll<HTMLElement>('[data-agent-pane-run]'));
+
+describe('the runs of a chat in the agent pane', () => {
+  it('lists the latest run only, with the earlier ones behind a collapsed group', () => {
+    render(threeRuns());
+    expect(rowIds()).toEqual(['new-a', 'new-b', 'new-c']);
+
+    const toggle = earlierToggle()!;
+    expect(toggle.textContent?.replace(/\s+/g, ' ').trim()).toBe('Earlier in this chat (3)');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(runGroups()).toHaveLength(0);
+    // The group is the last thing in the list.
+    const list = document.querySelector('[data-agent-pane-list]')!;
+    expect(list.lastElementChild).toBe(document.querySelector('[data-agent-pane-earlier]'));
+  });
+
+  it('has no earlier group in a chat with one run', () => {
+    render([running(), returned()]);
+    expect(earlierToggle()).toBeNull();
+  });
+
+  it('counts and draws the latest run only in the header, and pulses for any running worker', () => {
+    const view = render(threeRuns());
+    expect(summary()).toBe('2 working · 1 returned');
+    expect(tick().getAttribute('aria-label')).toBe('Agent pane: 2 working · 1 returned');
+    expect(document.querySelectorAll('[data-agent-pane-logos] [data-model-logo]')).toHaveLength(3);
+    expect(document.querySelector('[data-agent-pane-more]')).toBeNull();
+
+    // The latest run finishes: it stays the one on show.
+    const done = { status: 'completed', live: false, durationSeconds: 5 } as const;
+    view.setItems(threeRuns().map((item) => ({ ...item, ...(item.delegationId === 'del-3' ? done : {}) })));
+    expect(summary()).toBe('3 agents returned');
+    expect(rowIds()).toEqual(['new-a', 'new-b', 'new-c']);
+    expect(earlierToggle()!.textContent).toContain('(3)');
+
+    // A worker of an older run still running keeps its run on show and the tick pulsing.
+    view.setItems(
+      threeRuns().map((item) => ({
+        ...item,
+        ...(item.delegationId === 'del-3' ? done : {}),
+        ...(item.subagentId === 'old-a' ? { status: 'running' as const, live: true } : {}),
+      })),
+    );
+    expect(rowIds()).toEqual(['old-a', 'old-b', 'new-a', 'new-b', 'new-c']);
+    expect(summary()).toBe('1 working · 4 returned');
+    expect(earlierToggle()!.textContent).toContain('(1)');
+    click(tick());
+    expect(pulse()).not.toBeNull();
+  });
+
+  it('opens the group on its runs, each under its own header, the most recent first', () => {
+    render(threeRuns());
+    const toggle = earlierToggle()!;
+    click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(toggle.getAttribute('aria-controls')!)).not.toBeNull();
+
+    const groups = runGroups();
+    expect(groups.map((group) => group.getAttribute('role'))).toEqual(['group', 'group']);
+    expect(groups.map((group) => group.getAttribute('aria-label'))).toEqual([
+      'Run 2: 1 agent failed',
+      'Run 1: 2 agents returned',
+    ]);
+    expect(
+      groups.map((group) =>
+        group.querySelector('[data-agent-pane-run-head]')!.textContent!.replace(/\s+/g, ' ').trim(),
+      ),
+    ).toEqual(['Run 2 1 agent failed', 'Run 1 2 agents returned']);
+    expect(groups.map((group) => rowIds(group))).toEqual([['mid-a'], ['old-a', 'old-b']]);
+    // The latest run is still first, above the group.
+    expect(rowIds()).toEqual(['new-a', 'new-b', 'new-c', 'mid-a', 'old-a', 'old-b']);
+
+    click(toggle);
+    expect(runGroups()).toHaveLength(0);
+  });
+
+  it('keeps an earlier worker reachable: a click inspects it and a right-click offers its menu', () => {
+    const onCompare = vi.fn();
+    const view = render(threeRuns(), { onCompare });
+    click(earlierToggle()!);
+
+    click(row('old-b'));
+    expect(subagentInspection.inspectedId).toBe('old-b');
+    expect(view.onInspect).toHaveBeenLastCalledWith('old-b');
+    expect(row('old-b').getAttribute('aria-pressed')).toBe('true');
+
+    rightClick(row('old-b'));
+    expect(menuLabels()).toEqual(['Open stream', 'Compare…', 'Copy output']);
+    // Compared with the other worker of its own run.
+    chooseMenuItem('compare');
+    expect(onCompare).toHaveBeenLastCalledWith('old-b', 'old-a');
+
+    // A run of one is compared with a worker of the chat.
+    rightClick(row('mid-a'));
+    chooseMenuItem('compare');
+    expect(onCompare).toHaveBeenLastCalledWith('mid-a', 'new-a');
+  });
+
+  it('opens Compare on the latest run, and on the latest earlier worker beside a run of one', () => {
+    const onCompare = vi.fn();
+    const view = render(threeRuns(), { onCompare });
+    click(document.querySelector<HTMLButtonElement>('[data-agent-pane-compare]')!);
+    expect(onCompare).toHaveBeenLastCalledWith('new-a', 'new-b');
+
+    view.setItems(threeRuns().filter((item) => !['new-b', 'new-c'].includes(item.subagentId)));
+    expect(rowIds()).toEqual(['new-a']);
+    click(document.querySelector<HTMLButtonElement>('[data-agent-pane-compare]')!);
+    expect(onCompare).toHaveBeenLastCalledWith('new-a', 'mid-a');
+  });
+
+  it('opens the group for a worker of an earlier run inspected from elsewhere', () => {
+    render(threeRuns());
+    click(tick());
+    expect(runGroups()).toHaveLength(0);
+
+    subagentInspection.toggle('old-a');
+    flushSync();
+    expect(tucked()).toBe(false);
+    expect(earlierToggle()!.getAttribute('aria-expanded')).toBe('true');
+    expect(row('old-a').getAttribute('aria-pressed')).toBe('true');
+
+    // The user may close it again; another earlier worker opens it once more.
+    click(earlierToggle()!);
+    expect(runGroups()).toHaveLength(0);
+    subagentInspection.toggle('mid-a');
+    flushSync();
+    expect(row('mid-a').getAttribute('aria-pressed')).toBe('true');
+
+    // A worker of the latest run leaves the group as it is.
+    click(earlierToggle()!);
+    subagentInspection.toggle('new-a');
+    flushSync();
+    expect(earlierToggle()!.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('opens the group when the inspected worker becomes part of an earlier run', () => {
+    const first = [returned({ subagentId: 'old-a', startedAt: NOW - 900_000 })];
+    const view = render(first);
+    subagentInspection.toggle('old-a');
+    flushSync();
+    expect(earlierToggle()).toBeNull();
+
+    view.setItems([...first, running({ subagentId: 'new-a', delegationId: 'del-2' })]);
+    expect(earlierToggle()!.getAttribute('aria-expanded')).toBe('true');
+    expect(row('old-a').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('follows the turns the chat anchors the pills to, when the host passes them', () => {
+    const items = [
+      returned({ subagentId: 'old-a', delegationId: 'del-1', startedAt: NOW - 900_000 }),
+      // Two delegations of one turn are one run.
+      running({ subagentId: 'new-a', delegationId: 'del-2' }),
+      running({ subagentId: 'new-b', delegationId: 'del-3' }),
+    ];
+    const [first, second, third] = groupSubagentBatches(items);
+    render(items, {
+      anchored: { byTurnId: new Map([['turn-1', [first]], ['turn-2', [second, third]]]), unanchored: [] },
+    });
+    expect(rowIds()).toEqual(['new-a', 'new-b']);
+    expect(earlierToggle()!.textContent).toContain('(1)');
+  });
+});
+
+describe('the height of the agent pane', () => {
+  const HEIGHT_KEY = 'iris.agentPaneHeight';
+  const handle = () => document.querySelector<HTMLElement>('[data-agent-pane-resize]')!;
+  const glow = () => document.querySelector<HTMLElement>('[data-agent-pane-glow]')!;
+  const height = () => glow().style.getPropertyValue('--agent-pane-height');
+  const sized = () => glow().classList.contains('iris-agent-pane-sized');
+
+  /** Gives the stage and the pane the sizes jsdom does not lay out. */
+  function measureAs(stage: number, paneHeight: number) {
+    Object.defineProperty(layer(), 'clientHeight', { configurable: true, value: stage });
+    glow().getBoundingClientRect = () => ({ height: paneHeight }) as DOMRect;
+  }
+
+  function pointer(type: string, clientY: number) {
+    handle().dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientY }));
+    flushSync();
+  }
+
+  function key(name: string) {
+    const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+    handle().dispatchEvent(event);
+    flushSync();
+    return event;
+  }
+
+  it('fits its rows until a height is set, with a handle that says what it is', () => {
+    render([running(), returned()]);
+    expect(sized()).toBe(false);
+    expect(height()).toBe('');
+
+    const grip = handle();
+    expect(island().contains(grip)).toBe(true);
+    expect(grip.getAttribute('role')).toBe('separator');
+    expect(grip.getAttribute('aria-orientation')).toBe('horizontal');
+    expect(grip.getAttribute('aria-label')).toBe('Resize the agent pane');
+    expect(grip.getAttribute('aria-controls')).toBe(document.querySelector('[data-agent-pane-list]')!.id);
+    expect(grip.getAttribute('aria-valuetext')).toBe('Fits its rows');
+    expect(grip.tabIndex).toBe(0);
+  });
+
+  it('follows a drag of the handle and keeps the height when it is let go', () => {
+    render([running(), returned()]);
+    measureAs(628, 200);
+
+    pointer('pointerdown', 400);
+    // A press alone sets nothing.
+    expect(sized()).toBe(false);
+
+    // The pane is centred: its bottom edge follows the pointer when the height grows twice as far.
+    pointer('pointermove', 440);
+    expect(height()).toBe('280px');
+    expect(sized()).toBe(true);
+    expect(localStorage.getItem(HEIGHT_KEY)).toBeNull();
+
+    pointer('pointermove', 370);
+    expect(height()).toBe('140px');
+    pointer('pointerup', 370);
+    expect(localStorage.getItem(HEIGHT_KEY)).toBe('140');
+    expect(handle().getAttribute('aria-valuenow')).toBe('140');
+    expect(handle().getAttribute('aria-valuetext')).toBe('140 pixels tall');
+
+    // Movement after the pointer is up changes nothing.
+    pointer('pointermove', 600);
+    expect(height()).toBe('140px');
+  });
+
+  it('keeps a dragged height between its least and the stage', () => {
+    render([running(), returned()]);
+    measureAs(628, 200);
+
+    pointer('pointerdown', 400);
+    pointer('pointermove', 100);
+    expect(height()).toBe('120px');
+    pointer('pointermove', 2000);
+    // The stage, less the margin above and below the pane.
+    expect(height()).toBe('600px');
+    pointer('pointerup', 2000);
+    expect(localStorage.getItem(HEIGHT_KEY)).toBe('600');
+    expect(handle().getAttribute('aria-valuemin')).toBe('120');
+    expect(handle().getAttribute('aria-valuemax')).toBe('600');
+  });
+
+  it('ignores a press of another mouse button', () => {
+    render([running(), returned()]);
+    measureAs(628, 200);
+    handle().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2, clientY: 400 }));
+    pointer('pointermove', 460);
+    expect(sized()).toBe(false);
+  });
+
+  it('resizes from the keyboard: arrows step, Home and End go to the limits, Enter fits the rows', () => {
+    render([running(), returned()]);
+    measureAs(628, 200);
+
+    expect(key('ArrowDown').defaultPrevented).toBe(true);
+    expect(height()).toBe('224px');
+    expect(localStorage.getItem(HEIGHT_KEY)).toBe('224');
+    key('ArrowUp');
+    key('ArrowUp');
+    expect(height()).toBe('176px');
+
+    key('Home');
+    expect(height()).toBe('120px');
+    key('ArrowUp');
+    expect(height()).toBe('120px');
+    key('End');
+    expect(height()).toBe('600px');
+    key('ArrowDown');
+    expect(height()).toBe('600px');
+
+    expect(key('Enter').defaultPrevented).toBe(true);
+    expect(sized()).toBe(false);
+    expect(localStorage.getItem(HEIGHT_KEY)).toBeNull();
+
+    // Keys that are not the handle's are left alone.
+    expect(key('Tab').defaultPrevented).toBe(false);
+    expect(sized()).toBe(false);
+  });
+
+  it('returns to fitting its rows on a double-click of the handle', () => {
+    render([running(), returned()]);
+    measureAs(628, 200);
+    key('ArrowDown');
+    expect(sized()).toBe(true);
+
+    handle().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    flushSync();
+    expect(sized()).toBe(false);
+    expect(height()).toBe('');
+    expect(localStorage.getItem(HEIGHT_KEY)).toBeNull();
+    expect(handle().getAttribute('aria-valuetext')).toBe('Fits its rows');
+  });
+
+  it('remembers the height for the next chat, and ignores a stored value that is not one', () => {
+    localStorage.setItem(HEIGHT_KEY, '260');
+    render([running(), returned()]);
+    expect(height()).toBe('260px');
+    expect(sized()).toBe(true);
+
+    for (const component of mounted) unmount(component);
+    mounted = [];
+    document.body.innerHTML = '';
+
+    localStorage.setItem(HEIGHT_KEY, 'tall');
+    render([running(), returned()]);
+    expect(sized()).toBe(false);
+  });
+
+  it('resizes from the height on screen when the stored one is taller than the stage', () => {
+    // Kept from a taller window: the stage caps what is shown at 400px.
+    localStorage.setItem(HEIGHT_KEY, '600');
+    render([running(), returned()]);
+    measureAs(428, 400);
+
+    key('ArrowUp');
+    expect(height()).toBe('376px');
+
+    for (const component of mounted) unmount(component);
+    mounted = [];
+    document.body.innerHTML = '';
+
+    localStorage.setItem(HEIGHT_KEY, '600');
+    render([running(), returned()]);
+    measureAs(428, 400);
+    pointer('pointerdown', 400);
+    pointer('pointermove', 390);
+    expect(height()).toBe('380px');
+    pointer('pointerup', 390);
+    expect(localStorage.getItem(HEIGHT_KEY)).toBe('380');
+  });
+
+  it('applies the height to the open list only: a collapsed or tucked pane keeps its own size', () => {
+    localStorage.setItem(HEIGHT_KEY, '260');
+    render([running(), returned()]);
+
+    click(document.querySelector<HTMLButtonElement>('[data-agent-pane-collapse]')!);
+    expect(sized()).toBe(false);
+    expect(height()).toBe('');
+    expect(document.querySelector('[data-agent-pane-resize]')).toBeNull();
+
+    click(document.querySelector<HTMLButtonElement>('[data-agent-pane-collapse]')!);
+    expect(height()).toBe('260px');
+
+    // Tucked, the handle is out of reach with the rest of the pane, and the height stands.
+    click(tick());
+    expect(inert()).toBe(true);
+    expect(island().contains(handle())).toBe(true);
+    click(tick());
+    expect(height()).toBe('260px');
   });
 });

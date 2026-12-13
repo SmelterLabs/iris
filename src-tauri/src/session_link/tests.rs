@@ -2026,3 +2026,107 @@ async fn post_turn_background_subagent_events_emit_without_admission_id() {
 }
 
 
+
+// --- Steering with attachments -----------------------------------------------------------
+
+/// A contract whose `session.steer` parameters hold the given extra properties.
+fn steer_contract(extra: Value) -> String {
+    let mut properties = json!({
+        "session_id": { "type": "string" },
+        "execution_generation": { "type": "integer" },
+        "text": { "type": "string" },
+    });
+    if let (Some(into), Some(from)) = (properties.as_object_mut(), extra.as_object()) {
+        into.extend(from.clone());
+    }
+    json!({
+        "openrpc": "1.3.2",
+        "info": { "title": "Hermes TUI/Desktop gateway", "version": "1" },
+        "methods": [{
+            "name": "session.steer",
+            "params": [{ "name": "params", "schema": { "$ref": "#/components/schemas/SessionCorrectionParams" } }],
+        }],
+        "components": { "schemas": {
+            "SessionCorrectionParams": { "type": "object", "additionalProperties": false, "properties": properties },
+        } },
+    })
+    .to_string()
+}
+
+#[test]
+fn a_steer_carries_attachments_only_when_the_gateway_contract_declares_them() {
+    // Contract version 1: text only.
+    assert!(!steer_schema_accepts_attachments(&steer_contract(json!({}))));
+    assert!(steer_schema_accepts_attachments(&steer_contract(json!({
+        "attachments": { "type": "array", "items": { "type": "object" } },
+    }))));
+    // Unknown is "no": an unreadable contract, or one without the method.
+    assert!(!steer_schema_accepts_attachments("not json"));
+    assert!(!steer_schema_accepts_attachments(r#"{ "methods": [] }"#));
+    // The contract Iris is built against sends a steer with text only.
+    let spec = crate::gateway_contract::IRIS_CONTRACT_METHODS
+        .iter()
+        .find(|m| m.method == "session.steer")
+        .expect("session.steer in the contract");
+    assert!(spec.required_fields.contains(&"text"));
+    assert!(!spec.required_fields.contains(&"attachments"));
+}
+
+#[test]
+fn a_steer_body_with_attachments_is_refused_before_anything_is_sent() {
+    assert_eq!(steer_text_of(&json!({ "input": "  Use the other file  " })).as_deref(), Ok("Use the other file"));
+    assert_eq!(steer_text_of(&json!({ "input": "Look", "items": [] })).as_deref(), Ok("Look"));
+    assert_eq!(steer_text_of(&json!({ "input": "   " })), Err("There is nothing to send.".to_string()));
+    // With text or without it, in either spelling: refused, never sent without them.
+    for body in [
+        json!({ "input": "Look at this", "items": [{ "id": "shot" }] }),
+        json!({ "input": "", "items": [{ "id": "shot" }, { "id": "notes" }] }),
+        json!({ "input": "Look at this", "attachments": [{ "path": "/workspace/demo-app/shot.png" }] }),
+    ] {
+        assert_eq!(steer_text_of(&body), Err(STEER_ATTACHMENTS_UNSUPPORTED.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn link_status_reports_steer_attachments_from_the_installed_contract() {
+    for (contract, expected) in [
+        (Some(steer_contract(json!({}))), false),
+        (Some(steer_contract(json!({ "attachments": { "type": "array" } }))), true),
+        (None, false),
+    ] {
+        let fake = Fake::start(basic(|_, _| None)).await;
+        let (tx, _rx) = broadcast::channel(16);
+        let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+        let cfg = two_agent_local_config();
+        // Not connected yet: unknown, so no.
+        assert!(links.statuses(&cfg).iter().all(|st| !st.steer_attachments));
+        let host = links.host_link(&cfg, "host-local").expect("host link");
+        host.set_contract_override(contract);
+        host.ensure_connected().await.expect("connect");
+        for st in links.statuses(&cfg) {
+            assert_eq!(st.state, "connected");
+            // A contract that declares them is not enough while Iris cannot send them.
+            assert_eq!(st.steer_attachments, expected && STEER_CAN_SEND_ATTACHMENTS);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_steer_sends_text_only_and_a_refused_one_is_reported() {
+    let fake = Fake::start(basic(|method, _| match method {
+        "session.steer" => Some(Reply::Ok(json!({ "status": "rejected", "text": "Look" }))),
+        _ => None,
+    }))
+    .await;
+    let mut bench = self::bench(&fake);
+    let (run_id, _) = bench.link.send_turn(SID, "Hello", Vec::new(), None, "sub-1").await.expect("send");
+    bench.link.subscribe(&run_id, false).await.expect("subscribe");
+    let refused = bench.link.steer(&run_id, "Look").await.expect_err("rejected steer");
+    assert_eq!(refused.to_string(), "The turn is not taking a correction right now.");
+    // The payload is the contract's: the session, its generation and the text, nothing else.
+    let sent = &fake.calls("session.steer")[0];
+    let mut fields: Vec<&str> = sent.as_object().expect("params").keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["execution_generation", "session_id", "text"]);
+    assert_eq!(sent["text"], "Look");
+}

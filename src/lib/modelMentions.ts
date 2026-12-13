@@ -53,40 +53,28 @@ export function formatRouteMention(routeName: string): string {
   return name ? `@model:${name}` : '';
 }
 
-/** A target ends at white space, a quote or any bracket: `@model:a(@model:b)` is two tokens. */
-const MODEL_MENTION_RE = /(?:^|[\s(\[{])(@model:([^\s`"'()\[\]{}]+))/g;
-
-/** Extract unique `@model:...` mentions present in a draft string, in order of appearance. */
-export function extractModelMentions(text: string): ParsedModelMention[] {
-  if (!text || !text.includes('@model:')) return [];
+/**
+ * Extract the unique `@model:...` mentions of a draft, in order of appearance.
+ *
+ * A token is read by the rules `splitModelMentions` reads a sent message by (`mentionTokens`),
+ * so the draft's chips and the sent message's pills cannot disagree on where a mention starts
+ * and ends. The draft does not ask whether the model is a known one: a well-formed token is
+ * listed either way. Pass `known` so that a named route is accepted by its name alone.
+ */
+export function extractModelMentions(text: string, known: KnownMentionTargets | null = null): ParsedModelMention[] {
   const seen = new Set<string>();
   const out: ParsedModelMention[] = [];
-  MODEL_MENTION_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = MODEL_MENTION_RE.exec(text)) !== null) {
-    const token = match[1];
-    const target = match[2].replace(/[.,;:!?]+$/, '');
-    if (!target) continue;
-    const normalizedToken = `@model:${target}`;
-    const key = normalizedToken.toLowerCase();
+  for (const { target } of mentionTokens(text, known)) {
+    const key = target.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    const slashIdx = target.indexOf('/');
-    if (slashIdx > 0 && slashIdx < target.length - 1) {
-      out.push({
-        token: normalizedToken,
-        target,
-        provider: target.slice(0, slashIdx),
-        model: target.slice(slashIdx + 1),
-      });
-    } else {
-      out.push({
-        token: normalizedToken,
-        target,
-        provider: null,
-        model: target,
-      });
-    }
+    const slash = target.indexOf('/');
+    out.push({
+      token: `${MENTION_PREFIX}${target}`,
+      target,
+      provider: slash > 0 ? target.slice(0, slash) : null,
+      model: slash > 0 ? target.slice(slash + 1) : target,
+    });
   }
   return out;
 }
@@ -293,9 +281,62 @@ export function knownMentionTargets(
 }
 
 /** A target ends at white space, a quote or any bracket, opening ones included. */
-const SENT_MENTION_RE = /@model:([^\s`"'()\[\]{}]*)/g;
+const MENTION_RE = /@model:([^\s`"'()\[\]{}]*)/g;
 /** What a model identifier may consist of, with every `/` between two non-empty parts. */
 const MENTION_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:@+-]*)*$/;
+
+/** One well-formed `@model:` token of a text. */
+interface MentionToken {
+  /** Where the `@` is. */
+  start: number;
+  /** Everything after `@model:`, without the punctuation that ends a sentence. */
+  target: string;
+  /** What the target stands for, when it is one the agent offers. */
+  offered: KnownMentionTarget | undefined;
+}
+
+/**
+ * Every well-formed `@model:` token of `text`, in order. The one reader of the syntax, used
+ * for the draft (`extractModelMentions`) and for sent messages (`splitModelMentions`).
+ *
+ * A token starts the text or follows white space or an opening bracket, ends at white space,
+ * a quote or a bracket, and is not followed by an opening bracket. Its target is the name of
+ * a route the agent offers (`known`) or a well-formed model identifier. Punctuation that ends
+ * a sentence right after a token is not part of it.
+ */
+function mentionTokens(text: string, known: KnownMentionTargets | null): MentionToken[] {
+  if (!text || !text.includes(MENTION_PREFIX)) return [];
+  const out: MentionToken[] = [];
+  MENTION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_RE.exec(text)) !== null) {
+    const start = match.index;
+    const token = mentionTokenAt(text, start, match[1], known);
+    // Of a rejected token only the prefix is given up: a token inside it is still looked at.
+    // After an accepted one, the punctuation stripped from it is scanned again as text.
+    MENTION_RE.lastIndex = start + MENTION_PREFIX.length + (token ? token.target.length : 0);
+    if (token) out.push(token);
+  }
+  return out;
+}
+
+/** The token that starts at `start`, or null when what is there is not well formed. */
+function mentionTokenAt(
+  text: string,
+  start: number,
+  raw: string,
+  known: KnownMentionTargets | null,
+): MentionToken | null {
+  if (start > 0 && !/[\s(\[{]/.test(text[start - 1])) return null;
+  // An opening bracket ends the token but is not what follows a mention: `id[1m]`, `id(...)`.
+  if (/[(\[{]/.test(text[start + MENTION_PREFIX.length + raw.length] ?? '')) return null;
+  const target = raw.replace(/[.,;:!?]+$/, '');
+  // Two tokens run together are a typing slip, not one model id.
+  if (!target || target.includes(MENTION_PREFIX)) return null;
+  const offered = known?.get(target.toLowerCase());
+  if (!offered?.routeName && !MENTION_TARGET_RE.test(target)) return null;
+  return { start, target, offered };
+}
 
 /**
  * Split the text of a sent message into plain text and `@model:` mentions, in order.
@@ -310,62 +351,38 @@ const MENTION_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*(?:\/[A-Za-z0-9][A-Za-z
  */
 export function splitModelMentions(text: string, known: KnownMentionTargets | null = null): SentTextSegment[] {
   if (!text) return [];
-  if (!text.includes(MENTION_PREFIX)) return [{ kind: 'text', text }];
   const out: SentTextSegment[] = [];
   let plainFrom = 0;
-  SENT_MENTION_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = SENT_MENTION_RE.exec(text)) !== null) {
-    const start = match.index;
-    const mention = sentMention(text, start, match[1], known);
-    if (!mention) {
-      // Only the prefix is given up: a token inside the rejected one is still looked at.
-      SENT_MENTION_RE.lastIndex = start + MENTION_PREFIX.length;
-      continue;
-    }
-    if (start > plainFrom) out.push({ kind: 'text', text: text.slice(plainFrom, start) });
+  for (const token of mentionTokens(text, known)) {
+    const mention = sentMention(token);
+    if (!mention) continue;
+    if (token.start > plainFrom) out.push({ kind: 'text', text: text.slice(plainFrom, token.start) });
     out.push(mention);
-    plainFrom = start + mention.text.length;
-    // Punctuation stripped from the token is scanned again as text.
-    SENT_MENTION_RE.lastIndex = plainFrom;
+    plainFrom = token.start + mention.text.length;
   }
   if (plainFrom < text.length) out.push({ kind: 'text', text: text.slice(plainFrom) });
   return out;
 }
 
-/** The mention that starts at `start`, or null when the token there is not one. */
-function sentMention(
-  text: string,
-  start: number,
-  raw: string,
-  known: KnownMentionTargets | null,
-): Extract<SentTextSegment, { kind: 'mention' }> | null {
-  if (start > 0 && !/[\s(\[{]/.test(text[start - 1])) return null;
-  // An opening bracket ends the token but is not what follows a mention: `id[1m]`, `id(...)`.
-  if (/[(\[{]/.test(text[start + MENTION_PREFIX.length + raw.length] ?? '')) return null;
-  const target = raw.replace(/[.,;:!?]+$/, '');
-  // Two tokens run together are a typing slip, not one model id.
-  if (!target || target.includes(MENTION_PREFIX)) return null;
-  const token = `${MENTION_PREFIX}${target}`;
-
-  const offered = known?.get(target.toLowerCase());
+/** The pill for a well-formed token, or null when its target is not a model Iris can name. */
+function sentMention({ target, offered }: MentionToken): Extract<SentTextSegment, { kind: 'mention' }> | null {
+  const text = `${MENTION_PREFIX}${target}`;
   if (offered?.routeName) {
     return {
       kind: 'mention',
-      text: token,
+      text,
       target,
       provider: offered.provider,
       model: offered.model,
       routeName: offered.routeName,
     };
   }
-  if (!MENTION_TARGET_RE.test(target)) return null;
   const slash = target.indexOf('/');
   const provider = slash > 0 ? target.slice(0, slash) : (offered?.provider ?? null);
   if (!offered && !describeModel(target, { provider }).lab) return null;
   return {
     kind: 'mention',
-    text: token,
+    text,
     target,
     provider,
     model: slash > 0 ? target.slice(slash + 1) : target,

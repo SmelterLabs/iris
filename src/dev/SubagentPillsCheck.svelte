@@ -115,8 +115,8 @@
   const api: SubagentApi = {
     getTranscript: async (_agentId, sessionId, subagentId, _limit, _cursor) => {
       if (failing) throw new Error('The gateway is not answering');
-      const source = WORKERS.find((w) => w.subagentId === subagentId);
-      const done = items.find((w) => w.subagentId === subagentId)?.status === 'completed';
+      const source = stageItems.find((w) => w.subagentId === subagentId);
+      const done = !stageItems.find((w) => w.subagentId === subagentId)?.live;
       if (longRun) {
         // The newest 30 rows first; the cursor reads everything before them.
         const rows = longRows(source, done);
@@ -226,6 +226,25 @@
   }
 
   const items = $derived(WORKERS.slice(0, count).map(build));
+
+  /** Finished workers of two older turns, for the agent pane's **Earlier in this chat**. */
+  let earlierRuns = $state(false);
+  const EARLIER: SubagentState[] = [0, 1, 2, 3, 4].map((index) => ({
+    depth: 0,
+    toolCount: 3 + index,
+    recentTools: [],
+    filesRead: [],
+    filesWritten: [],
+    acceptingSteer: false,
+    live: false,
+    ...WORKERS[index],
+    subagentId: `earlier-${index + 1}`,
+    delegationId: index < 3 ? 'del-earlier-1' : 'del-earlier-2',
+    status: index === 4 ? 'failed' : 'completed',
+    startedAt: started - (index < 3 ? 1_800_000 : 900_000),
+    updatedAt: started - 600_000,
+  }));
+  const stageItems = $derived(earlierRuns && items.length > 0 ? [...EARLIER, ...items] : items);
 </script>
 
 <main class="mx-auto flex min-h-screen max-w-7xl flex-col gap-5 p-6 text-sm iris-text">
@@ -275,6 +294,9 @@
     <label class="flex items-center gap-1.5">
       <input type="checkbox" bind:checked={longRun} data-long-run /> Long run (a step every 2 s)
     </label>
+    <label class="flex items-center gap-1.5">
+      <input type="checkbox" bind:checked={earlierRuns} data-earlier-runs /> Earlier runs (agent pane)
+    </label>
   </div>
 
   <!-- A stand-in for the chat stage: the pills in the transcript, the agent pane centred on
@@ -303,7 +325,7 @@
     </p>
   </section>
     <SubagentStage
-      roster={{ supported, items }}
+      roster={{ supported, items: stageItems }}
       agentId="agent-alpha"
       sessionId="session-demo"
       {stageWidth}
