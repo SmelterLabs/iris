@@ -2160,6 +2160,7 @@
   {#key viewKey}
     <SubagentStage
       roster={subagentRoster}
+      anchored={anchoredSubagents}
       agentId={session.agentId}
       sessionId={session.id}
       {stageWidth}
