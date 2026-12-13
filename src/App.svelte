@@ -8,6 +8,7 @@
   import ChatArea from './lib/components/ChatArea.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
   import ConfirmDialogHost from './lib/components/ConfirmDialogHost.svelte';
+  import GatewayRestartGuardHost from './lib/components/GatewayRestartGuardHost.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
@@ -3848,6 +3849,10 @@
           ? () => void refreshSessionSubagents(railSession.agentId, railSession.id)
           : undefined,
         onCompareSubagents: openCompareSubagents,
+        openSession: (agentId, sessionId) =>
+          void openDeepLinkTarget({ sessionId, agentId, host: null, profile: null }),
+        sessionTitle: (agentId, sessionId) =>
+          sessions.find((s) => s.agentId === agentId && s.id === sessionId)?.title || null,
       }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}
@@ -3998,3 +4003,5 @@
 
 <!-- Every confirmation in the app is shown here; see lib/confirmDialog.svelte.ts. -->
 <ConfirmDialogHost />
+<!-- Asked before a gateway restart that would interrupt background tasks. -->
+<GatewayRestartGuardHost />

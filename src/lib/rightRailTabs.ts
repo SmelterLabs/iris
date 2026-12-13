@@ -62,6 +62,10 @@ export interface RightRailContext {
   onRefreshSubagents?: () => void;
   /** Open the 2-up compare view for two sub-agents in the active session. */
   onCompareSubagents?: (leftId?: string, rightId?: string) => void;
+  /** Open another chat session in the chat view. Missing where sessions cannot be opened. */
+  openSession?: (agentId: string, sessionId: string) => void;
+  /** The title of a session Iris has listed, for a link to it; null when it is not known. */
+  sessionTitle?: (agentId: string, sessionId: string) => string | null;
 }
 
 /** The Sandbox tab's selection, kept by the app for each chat session. */

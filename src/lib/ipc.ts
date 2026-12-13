@@ -11,6 +11,11 @@ import type {
   AllJobsResponse,
   AllSessionsResponse,
   AppBootstrap,
+  BackgroundTaskAction,
+  BackgroundTaskControlResult,
+  BackgroundTaskList,
+  BackgroundTaskOutput,
+  BackgroundTaskOutputOptions,
   CreateSessionRequest,
   DeepLinkTarget,
   DelegationRoutingResponse,
@@ -855,5 +860,68 @@ export async function reorderAccountPoolCredentials(
     agentId: agentId ?? null,
     provider,
     order,
+  });
+}
+
+// --- Background tasks -------------------------------------------------------------------------
+
+const NO_BACKGROUND_TASKS: BackgroundTaskList = {
+  supported: false,
+  tasks: [],
+  truncated: false,
+  sources: [],
+};
+
+/** Background tasks of one agent, or of one of its sessions when `sessionId` is given. */
+export async function listBackgroundTasks(
+  agentId: string,
+  options: { sessionId?: string | null; includeExited?: boolean } = {},
+): Promise<BackgroundTaskList> {
+  if (!hasBackendRuntime()) return { ...NO_BACKGROUND_TASKS };
+  return invokeCommand<BackgroundTaskList>('list_background_tasks', {
+    agentId,
+    sessionId: options.sessionId ?? null,
+    includeExited: options.includeExited ?? null,
+  });
+}
+
+/**
+ * Background tasks of every configured agent. Never rejects for a gateway that cannot list
+ * them: that gateway is a `sources` entry with `supported: false` and a `reason`.
+ */
+export async function listAllBackgroundTasks(
+  options: { includeExited?: boolean } = {},
+): Promise<BackgroundTaskList> {
+  if (!hasBackendRuntime()) return { ...NO_BACKGROUND_TASKS };
+  return invokeCommand<BackgroundTaskList>('list_all_background_tasks', {
+    includeExited: options.includeExited ?? null,
+  });
+}
+
+/** The recent output of a task; with `since`, only what was written after that cursor. */
+export async function getBackgroundTaskOutput(
+  agentId: string,
+  taskId: string,
+  options: BackgroundTaskOutputOptions = {},
+): Promise<BackgroundTaskOutput> {
+  return invokeCommand<BackgroundTaskOutput>('get_background_task_output', {
+    agentId,
+    taskId,
+    tailLines: options.tailLines ?? null,
+    maxBytes: options.maxBytes ?? null,
+    since: options.since ?? null,
+  });
+}
+
+/** Stop, pause or resume a task. Resolves with `ok: false` and a `code` when it could not. */
+export async function controlBackgroundTask(
+  agentId: string,
+  taskId: string,
+  action: BackgroundTaskAction,
+): Promise<BackgroundTaskControlResult> {
+  return invokeCommand<BackgroundTaskControlResult>('control_background_task', {
+    agentId,
+    taskId,
+    action,
   });
 }

@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AllJobsResponse, AllSessionsResponse, AppBootstrap, RunStreamPayload, SessionSummary } from '../types';
+import type {
+  AllJobsResponse,
+  AllSessionsResponse,
+  AppBootstrap,
+  BackgroundTaskControlResult,
+  BackgroundTaskList,
+  BackgroundTaskOutput,
+  RunStreamPayload,
+  SessionSummary,
+} from '../types';
 import {
   _resetPreviewBackendForTest,
   connectPreviewEvents,
@@ -237,6 +246,150 @@ describe('the Preview mode backend', () => {
     expect(
       await call('list_workspace_dir', { agentId: 'agent-alpha', path: '/somewhere/else' }),
     ).toMatchObject({ status: 'missing' });
+  });
+
+  describe('background tasks', () => {
+    const listAll = (args: Record<string, unknown> = {}) =>
+      call<BackgroundTaskList>('list_all_background_tasks', args);
+    const output = (taskId: string, extra: Record<string, unknown> = {}) =>
+      call<BackgroundTaskOutput>('get_background_task_output', { agentId: 'agent-alpha', taskId, ...extra });
+    const control = (taskId: string, action: string, agentId = 'agent-alpha') =>
+      call<BackgroundTaskControlResult>('control_background_task', { agentId, taskId, action });
+
+    it('lists tasks across agents, running first, with a source per agent', async () => {
+      const boot = await call<AppBootstrap>('get_app_bootstrap');
+      const list = await listAll();
+      expect(list.supported).toBe(true);
+      expect(list.tasks.length).toBeGreaterThanOrEqual(4);
+      expect(new Set(list.tasks.map((t) => t.agentId)).size).toBeGreaterThanOrEqual(2);
+
+      const firstFinished = list.tasks.findIndex((t) => t.status === 'exited' || t.status === 'killed');
+      expect(firstFinished).toBeGreaterThan(0);
+      expect(list.tasks.slice(firstFinished).every((t) => t.status !== 'running')).toBe(true);
+
+      for (const task of list.tasks) {
+        const agent = boot.config.agents.find((a) => a.id === task.agentId);
+        expect(agent).toBeDefined();
+        expect(task).toMatchObject({ agentName: agent!.name, agentColor: agent!.color, hostId: agent!.hostId });
+        expect(task.label).toBeTruthy();
+        expect(task.elapsedSecs).toBeGreaterThan(0);
+        expect(task.canStop).toBe(task.status === 'running');
+      }
+      const done = list.tasks.find((t) => t.status === 'exited')!;
+      expect(done.exitCode).not.toBeNull();
+      expect(done.exitedAt! - done.startedAt!).toBe(done.elapsedSecs);
+
+      // One source per configured agent; the remote host's agent says why it has none.
+      expect(list.sources.map((s) => s.agentId).sort()).toEqual(boot.config.agents.map((a) => a.id).sort());
+      const unsupported = list.sources.filter((s) => !s.supported);
+      expect(unsupported).toHaveLength(1);
+      expect(unsupported[0]).toMatchObject({ reason: 'legacy_http_api', capabilities: { stop: false } });
+      expect(unsupported[0].message).toMatch(/session connection/i);
+      expect(list.tasks.some((t) => t.agentId === unsupported[0].agentId)).toBe(false);
+    });
+
+    it('narrows the list to one agent, one session, or running tasks only', async () => {
+      const alpha = await call<BackgroundTaskList>('list_background_tasks', { agentId: 'agent-alpha' });
+      expect(alpha.sources).toHaveLength(1);
+      expect(alpha.tasks.length).toBeGreaterThanOrEqual(2);
+      expect(alpha.tasks.every((t) => t.agentId === 'agent-alpha')).toBe(true);
+
+      const session = await call<BackgroundTaskList>('list_background_tasks', {
+        agentId: 'agent-alpha',
+        sessionId: 'session-dark-mode',
+      });
+      expect(session.tasks.map((t) => t.sessionId)).toEqual(['session-dark-mode']);
+
+      const running = await listAll({ includeExited: false });
+      expect(running.tasks.length).toBeGreaterThan(0);
+      expect(running.tasks.every((t) => t.status === 'running')).toBe(true);
+
+      const remote = await call<BackgroundTaskList>('list_background_tasks', { agentId: 'agent-gamma' });
+      expect(remote).toMatchObject({ supported: false, tasks: [] });
+    });
+
+    it('serves the tail of the output and then only what is new', async () => {
+      const first = await output('proc_devserver001');
+      expect(first).toMatchObject({ supported: true, found: true, status: 'running', reset: false, truncated: false });
+      expect(first.output).toContain('VITE ready');
+      expect(first.cursor).toBe(first.output.length);
+      expect(first.task?.id).toBe('proc_devserver001');
+
+      expect((await output('proc_devserver001', { since: first.cursor })).output).toBe('');
+
+      vi.advanceTimersByTime(7_000);
+      const next = await output('proc_devserver001', { since: first.cursor });
+      expect(next.output.split('\n').filter(Boolean)).toHaveLength(2);
+      expect(next.cursor).toBe(first.cursor + next.output.length);
+      expect(next.reset).toBe(false);
+
+      const short = await output('proc_devserver001', { tailLines: 1 });
+      expect(short.output.split('\n').filter(Boolean)).toHaveLength(1);
+      expect(short.truncated).toBe(true);
+
+      // A cursor the task never reached starts over from the tail.
+      const stale = await output('proc_devserver001', { since: 10_000_000 });
+      expect(stale.reset).toBe(true);
+      expect(stale.output).toContain('VITE ready');
+    });
+
+    it('keeps a bounded amount of output for a task that runs for a long time', async () => {
+      const first = await output('proc_devserver001');
+      vi.advanceTimersByTime(6 * 60 * 60 * 1000);
+      const later = await output('proc_devserver001', { since: first.cursor });
+      expect(later.reset).toBe(true);
+      expect(later.truncated).toBe(true);
+      expect(later.output.length).toBeLessThan(13_000);
+      expect(later.cursor).toBeGreaterThan(first.cursor);
+    });
+
+    it('pauses and resumes a task, and its output stands still in between', async () => {
+      const paused = await control('proc_devserver001', 'pause');
+      expect(paused).toMatchObject({ ok: true, code: 'paused', status: 'paused' });
+      expect(paused.task).toMatchObject({ canPause: false, canResume: true, canStop: true });
+      expect(await control('proc_devserver001', 'pause')).toMatchObject({ ok: true, code: 'already_paused' });
+
+      const before = await output('proc_devserver001');
+      vi.advanceTimersByTime(60_000);
+      expect((await output('proc_devserver001', { since: before.cursor })).output).toBe('');
+      expect((await listAll()).tasks.find((t) => t.id === 'proc_devserver001')?.status).toBe('paused');
+
+      expect(await control('proc_devserver001', 'resume')).toMatchObject({ ok: true, code: 'resumed', status: 'running' });
+      expect(await control('proc_devserver001', 'resume')).toMatchObject({ ok: true, code: 'not_paused' });
+      vi.advanceTimersByTime(4_000);
+      const after = await output('proc_devserver001', { since: before.cursor });
+      expect(after.output.split('\n').filter(Boolean)).toHaveLength(1);
+    });
+
+    it('stops a task and reports the refusals', async () => {
+      const stopped = await control('proc_checkout0002', 'stop');
+      expect(stopped).toMatchObject({ ok: true, code: 'stopped', status: 'killed' });
+      expect(stopped.task).toMatchObject({ canStop: false, exitCode: -15, completionReason: 'killed' });
+      expect(await control('proc_checkout0002', 'stop')).toMatchObject({ ok: true, code: 'already_exited' });
+      expect(await control('proc_checkout0002', 'pause')).toMatchObject({ ok: false, code: 'already_exited' });
+
+      const list = await listAll();
+      expect(list.tasks.find((t) => t.id === 'proc_checkout0002')?.status).toBe('killed');
+      const frozen = await output('proc_checkout0002');
+      vi.advanceTimersByTime(30_000);
+      expect((await output('proc_checkout0002', { since: frozen.cursor })).output).toBe('');
+
+      expect(await control('proc_docsbuild003', 'pause', 'agent-beta')).toMatchObject({
+        ok: false,
+        code: 'unsupported',
+        status: 'running',
+      });
+      expect(await control('proc_missing', 'stop')).toMatchObject({ ok: false, found: false, code: 'not_found', task: null });
+      expect(await output('proc_missing')).toMatchObject({ found: false, status: 'not_found', output: '' });
+      // A task is addressed through its own agent only.
+      expect(await control('proc_docsbuild003', 'stop')).toMatchObject({ found: false, code: 'not_found' });
+      expect(await control('proc_devserver001', 'stop', 'agent-gamma')).toMatchObject({
+        supported: false,
+        ok: false,
+        reason: 'legacy_http_api',
+      });
+      await expect(control('proc_devserver001', 'restart')).rejects.toThrow(/stopped, paused or resumed/);
+    });
   });
 
   it('rejects a command it cannot stand in for, naming Preview mode', async () => {

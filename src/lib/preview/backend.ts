@@ -12,6 +12,12 @@
 import type {
   AgentConfig,
   AgentSettings,
+  BackgroundTask,
+  BackgroundTaskControlResult,
+  BackgroundTaskList,
+  BackgroundTaskOutput,
+  BackgroundTaskSource,
+  BackgroundTaskStatus,
   FavoriteModel,
   HostConfig,
   IrisConfig,
@@ -28,12 +34,16 @@ import {
   PREVIEW_CONFIG_PATH,
   PREVIEW_SKILLS,
   PREVIEW_VERSION,
+  SAMPLE_BACKGROUND_TASKS,
   SAMPLE_CHANGES,
   SAMPLE_FILES,
   SAMPLE_JOBS,
   SAMPLE_REPLIES,
   SAMPLE_REPLY_TOOL,
   SAMPLE_SESSIONS,
+  SAMPLE_TASKS_UNSUPPORTED_HOST,
+  SAMPLE_TASK_TICK_SECS,
+  type SampleBackgroundTask,
   previewAccountPool,
   previewConfig,
   previewModelOptions,
@@ -81,10 +91,27 @@ interface PreviewRun {
   timers: Array<ReturnType<typeof setTimeout>>;
 }
 
+/** A sample background task and what happened to it since the page was loaded. */
+interface PreviewTask {
+  sample: SampleBackgroundTask;
+  status: BackgroundTaskStatus;
+  startedAt: number;
+  exitedAt: number | null;
+  exitCode: number | null;
+  /** The output still kept, every line ending in a line break. */
+  text: string;
+  /** Characters of older output that were dropped from `text`. */
+  dropped: number;
+  /** When the last line of a running task was printed (seconds). */
+  lastTickAt: number;
+  tickIndex: number;
+}
+
 interface PreviewState {
   config: IrisConfig;
   sessions: StoredSession[];
   jobs: JobRecord[];
+  tasks: PreviewTask[];
   runs: Map<string, PreviewRun>;
   localSessionState: unknown;
   seen: Record<string, unknown>;
@@ -159,6 +186,7 @@ function freshState(): PreviewState {
     config,
     sessions,
     jobs,
+    tasks: freshTasks(now),
     runs: new Map(),
     localSessionState: null,
     seen,
@@ -655,6 +683,242 @@ const NO_UPDATE = (channel: unknown) => ({
   checkedAtSecs: nowSecs(),
 });
 
+// --- Background tasks --------------------------------------------------------------------------
+
+/** Output kept per sample task; older text is dropped, as a gateway's rolling buffer does. */
+const TASK_OUTPUT_KEEP_CHARS = 12_000;
+const TASK_TAIL_LINES = 200;
+const TASKS_UNSUPPORTED_MESSAGE =
+  'Background tasks need the session connection. This host is set to the HTTP API.';
+
+function freshTasks(now: number): PreviewTask[] {
+  return SAMPLE_BACKGROUND_TASKS.map((sample): PreviewTask => {
+    const startedAt = now - sample.startedMinutesAgo * 60;
+    return {
+      sample,
+      status: sample.status,
+      startedAt,
+      exitedAt: sample.status === 'running' ? null : startedAt + (sample.ranForSecs ?? 0),
+      exitCode: sample.status === 'running' ? null : (sample.exitCode ?? 0),
+      text: sample.output.map((line) => `${line}\n`).join(''),
+      dropped: 0,
+      lastTickAt: now,
+      tickIndex: 0,
+    };
+  });
+}
+
+/** Let a running sample task print the lines that were due since it was last looked at. */
+function advanceTask(task: PreviewTask): void {
+  const ticker = task.sample.ticker ?? [];
+  if (task.status !== 'running' || ticker.length === 0) return;
+  const due = Math.floor((nowSecs() - task.lastTickAt) / SAMPLE_TASK_TICK_SECS);
+  if (due <= 0) return;
+  // After a long pause between two looks, only the lines that would still be kept are made.
+  for (let i = Math.max(0, due - 400); i < due; i += 1) {
+    task.text += `${ticker[(task.tickIndex + i) % ticker.length]}\n`;
+  }
+  task.tickIndex = (task.tickIndex + due) % ticker.length;
+  task.lastTickAt += due * SAMPLE_TASK_TICK_SECS;
+  if (task.text.length > TASK_OUTPUT_KEEP_CHARS) {
+    const cut = task.text.indexOf('\n', task.text.length - TASK_OUTPUT_KEEP_CHARS) + 1;
+    task.dropped += cut;
+    task.text = task.text.slice(cut);
+  }
+}
+
+function tasksSupported(agent: AgentConfig): boolean {
+  return agent.hostId !== SAMPLE_TASKS_UNSUPPORTED_HOST;
+}
+
+function describeTask(task: PreviewTask): BackgroundTask {
+  advanceTask(task);
+  const agent = state.config.agents.find((a) => a.id === task.sample.agentId);
+  const host = state.config.hosts.find((h) => h.id === agent?.hostId);
+  const active = task.status === 'running' || task.status === 'paused';
+  const lines = task.text.split('\n').filter((line) => line.trim());
+  return {
+    id: task.sample.id,
+    agentId: task.sample.agentId,
+    agentName: agent?.name ?? task.sample.agentId,
+    agentColor: agent?.color ?? '#7c8cff',
+    hostId: agent?.hostId ?? '',
+    hostName: host?.name ?? '',
+    profile: agent?.profile ?? null,
+    sessionId: task.sample.sessionId,
+    sessionKey: task.sample.sessionId,
+    command: task.sample.command,
+    label: task.sample.command,
+    cwd: task.sample.cwd,
+    status: task.status,
+    startedAt: task.startedAt,
+    exitedAt: task.exitedAt,
+    elapsedSecs: Math.max(0, (task.exitedAt ?? nowSecs()) - task.startedAt),
+    pid: task.sample.pid,
+    exitCode: task.exitCode,
+    completionReason: active ? null : task.status === 'killed' ? 'killed' : 'exited',
+    detached: false,
+    lastOutputLine: lines[lines.length - 1]?.trim() ?? '',
+    canStop: active,
+    canPause: task.status === 'running' && task.sample.canPause,
+    canResume: task.status === 'paused',
+  };
+}
+
+function taskSource(agent: AgentConfig): BackgroundTaskSource {
+  const supported = tasksSupported(agent);
+  return {
+    agentId: agent.id,
+    agentName: agent.name,
+    agentColor: agent.color,
+    hostId: agent.hostId,
+    hostName: state.config.hosts.find((h) => h.id === agent.hostId)?.name ?? '',
+    profile: agent.profile ?? null,
+    supported,
+    reason: supported ? null : 'legacy_http_api',
+    message: supported ? null : TASKS_UNSUPPORTED_MESSAGE,
+    capabilities: { stop: supported, pause: supported, log: supported },
+    truncated: false,
+  };
+}
+
+function listTasks(agents: AgentConfig[], sessionId: unknown, includeExited: unknown): BackgroundTaskList {
+  const finished = (task: BackgroundTask) => task.status === 'exited' || task.status === 'killed';
+  const tasks = state.tasks
+    .filter((task) => agents.some((a) => a.id === task.sample.agentId && tasksSupported(a)))
+    .filter((task) => typeof sessionId !== 'string' || !sessionId || task.sample.sessionId === sessionId)
+    .map(describeTask)
+    .filter((task) => includeExited !== false || !finished(task))
+    .sort((a, b) => {
+      if (finished(a) !== finished(b)) return finished(a) ? 1 : -1;
+      const moment = (t: BackgroundTask) => (finished(t) ? t.exitedAt : t.startedAt) ?? 0;
+      return moment(b) - moment(a) || a.id.localeCompare(b.id);
+    });
+  const sources = agents.map(taskSource);
+  return { supported: sources.some((s) => s.supported), tasks, truncated: false, sources };
+}
+
+/** The sample task, `'unsupported'` for an agent whose host cannot list tasks, or null. */
+function findTask(agentId: unknown, taskId: unknown): PreviewTask | 'unsupported' | null {
+  if (!tasksSupported(agentOf(agentId))) return 'unsupported';
+  return state.tasks.find((t) => t.sample.agentId === agentId && t.sample.id === taskId) ?? null;
+}
+
+function taskOutput(args: Args): BackgroundTaskOutput {
+  const id = String(args.taskId ?? '');
+  const base: BackgroundTaskOutput = {
+    supported: true,
+    reason: null,
+    message: null,
+    found: false,
+    id,
+    status: 'not_found',
+    exitCode: null,
+    output: '',
+    cursor: 0,
+    reset: false,
+    truncated: false,
+    task: null,
+  };
+  const task = findTask(args.agentId, args.taskId);
+  if (task === 'unsupported') {
+    return { ...base, supported: false, reason: 'legacy_http_api', message: TASKS_UNSUPPORTED_MESSAGE, status: null };
+  }
+  if (!task) return { ...base, message: 'No such background task. It may have ended and been forgotten.' };
+
+  const described = describeTask(task);
+  const cursor = task.dropped + task.text.length;
+  const since = typeof args.since === 'number' && args.since >= 0 ? args.since : null;
+  let output: string;
+  let reset = false;
+  let truncated = false;
+  if (since !== null && since >= task.dropped && since <= cursor) {
+    output = task.text.slice(since - task.dropped);
+  } else {
+    reset = since !== null;
+    const wanted = typeof args.tailLines === 'number' && args.tailLines > 0 ? args.tailLines : TASK_TAIL_LINES;
+    const lines = task.text.split('\n').slice(0, -1);
+    output = lines.slice(-wanted).map((line) => `${line}\n`).join('');
+    truncated = lines.length > wanted || task.dropped > 0;
+  }
+  return {
+    ...base,
+    found: true,
+    status: described.status,
+    exitCode: described.exitCode,
+    output,
+    cursor,
+    reset,
+    truncated,
+    task: described,
+  };
+}
+
+function controlTask(args: Args): BackgroundTaskControlResult {
+  const id = String(args.taskId ?? '');
+  const action = args.action;
+  if (action !== 'stop' && action !== 'pause' && action !== 'resume') {
+    throw new Error('A background task can be stopped, paused or resumed.');
+  }
+  const answer = (
+    task: PreviewTask | null,
+    ok: boolean,
+    code: string,
+    message = '',
+  ): BackgroundTaskControlResult => {
+    const described = task ? describeTask(task) : null;
+    return {
+      supported: true,
+      reason: null,
+      found: Boolean(task),
+      ok,
+      id,
+      action,
+      status: described?.status ?? 'not_found',
+      code,
+      message,
+      task: described,
+    };
+  };
+  const task = findTask(args.agentId, args.taskId);
+  if (task === 'unsupported') {
+    return {
+      ...answer(null, false, 'legacy_http_api', TASKS_UNSUPPORTED_MESSAGE),
+      supported: false,
+      reason: 'legacy_http_api',
+      status: null,
+    };
+  }
+  if (!task) return answer(null, false, 'not_found', 'No such background task. It may have ended and been forgotten.');
+
+  advanceTask(task);
+  const active = task.status === 'running' || task.status === 'paused';
+  if (!active) {
+    return action === 'stop'
+      ? answer(task, true, 'already_exited', 'The process had already exited.')
+      : answer(task, false, 'already_exited', 'The process has already exited.');
+  }
+  if (action === 'stop') {
+    task.status = 'killed';
+    task.exitedAt = nowSecs();
+    task.exitCode = -15;
+    return answer(task, true, 'stopped');
+  }
+  if (action === 'pause') {
+    if (task.status === 'paused') return answer(task, true, 'already_paused');
+    if (!task.sample.canPause) {
+      return answer(task, false, 'unsupported', 'This process cannot be paused on the sample gateway.');
+    }
+    task.status = 'paused';
+    return answer(task, true, 'paused');
+  }
+  if (task.status !== 'paused') return answer(task, true, 'not_paused');
+  task.status = 'running';
+  // Nothing was printed while the task was suspended.
+  task.lastTickAt = nowSecs();
+  return answer(task, true, 'resumed');
+}
+
 const handlers: Record<string, Handler> = {
   // Startup and configuration
   get_app_bootstrap: () => ({
@@ -934,6 +1198,13 @@ const handlers: Record<string, Handler> = {
     nextCursor: null,
     messages: [],
   }),
+
+  // Background tasks
+  list_background_tasks: ({ agentId, sessionId, includeExited }) =>
+    listTasks([agentOf(agentId)], sessionId, includeExited),
+  list_all_background_tasks: ({ includeExited }) => listTasks(state.config.agents, null, includeExited),
+  get_background_task_output: (args) => taskOutput(args),
+  control_background_task: (args) => controlTask(args),
 
   // Models and providers
   list_skills: () => clone(PREVIEW_SKILLS),

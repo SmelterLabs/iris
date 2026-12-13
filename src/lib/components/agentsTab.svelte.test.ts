@@ -139,6 +139,24 @@ describe('AgentsTab', () => {
     expect(row('sub-b').getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('shows the background tasks section under the roster, also without an open chat', () => {
+    render({ subagents: twoWorkers() });
+    const section = document.querySelector<HTMLElement>('[data-agents-tab] [data-background-tasks]')!;
+    expect(section.dataset.taskScope).toBe('chat');
+    expect(section.textContent).toContain('This chat');
+    expect(section.textContent).toContain('All profiles');
+    expect(document.querySelectorAll('[data-rail-subagent]')).toHaveLength(2);
+
+    unmount(mounted!);
+    mounted = null;
+    document.body.innerHTML = '';
+    render({ session: null });
+    expect(document.body.textContent).toContain('Select a chat to see its delegated sub-agents.');
+    expect(
+      document.querySelector<HTMLElement>('[data-background-tasks]')!.dataset.taskScope,
+    ).toBe('all');
+  });
+
   it('offers Refresh, and Compare from two sub-agents up', () => {
     const onRefreshSubagents = vi.fn();
     const onCompareSubagents = vi.fn();

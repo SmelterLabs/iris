@@ -148,11 +148,11 @@ fn urlencoding_simple(input: &str) -> String {
 }
 
 // Hermes namespaces RPCs by plugin id, not the Python import name.
-fn bridge_method(name: &str) -> String {
+pub(crate) fn bridge_method(name: &str) -> String {
     format!("plugin.iris-gateway-bridge.{name}")
 }
 
-fn is_method_not_found(err: &LinkError) -> bool {
+pub(crate) fn is_method_not_found(err: &LinkError) -> bool {
     match err {
         LinkError::Refused { reason, data } => {
             let r = reason.to_ascii_lowercase();
@@ -166,7 +166,7 @@ fn is_method_not_found(err: &LinkError) -> bool {
     }
 }
 
-fn map_native_err(err: LinkError) -> String {
+pub(crate) fn map_native_err(err: LinkError) -> String {
     match err {
         LinkError::Unavailable(reason) => {
             crate::session_link::format_native_unavailable_error(&reason)
