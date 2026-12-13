@@ -122,7 +122,11 @@
       dismissed = true;
     };
     const onPointerDown = (event: PointerEvent) => {
-      if (wasPinned && !inside(event.target)) pinned = false;
+      if (!wasPinned || inside(event.target)) return;
+      // The press may leave the focus on the ring (a drag handle, a control that keeps the
+      // focus where it was), so the popover is closed outright, not left to the blur.
+      pinned = false;
+      dismissed = true;
     };
     window.addEventListener('keydown', onKeydown, true);
     document.addEventListener('pointerdown', onPointerDown, true);

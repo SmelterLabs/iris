@@ -228,6 +228,21 @@ describe('opening and closing', () => {
     expect(popover()).toBeNull();
   });
 
+  it('closes a pinned popover on a press outside that leaves the focus on the ring', () => {
+    renderRing({ metrics: metrics() });
+    ring().focus();
+    click();
+    expect(popover()).not.toBeNull();
+    // A drag handle or a control that cancels its mousedown does not take the focus away.
+    press(document.body);
+    expect(document.activeElement).toBe(ring());
+    expect(popover()).toBeNull();
+    expect(ring().getAttribute('aria-expanded')).toBe('false');
+    // Hovering or focusing the ring again shows the details as before.
+    hover();
+    expect(popover()!.dataset.pinned).toBe('false');
+  });
+
   it('closes a pinned popover on a second click, even with the pointer still on the ring', () => {
     renderRing({ metrics: metrics() });
     hover();
