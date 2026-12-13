@@ -6,7 +6,7 @@
   import { copyText } from '../contextMenus/clipboard';
   import { agentChipMenuItems, projectMenuItems, sessionLink, sessionMenuItems } from '../contextMenus/sidebar';
   import { agentsUsingProject, parseCommandError, validateProjectForm } from '../settings/workspace';
-  import { matchesShortcut } from '../shortcuts';
+  import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import {
     DEFAULT_SESSION_VIEW,
     GROUP_PREVIEW_COUNT,
@@ -24,7 +24,13 @@
     resolveProjectPathForGroup,
     seedProjectOrder,
   } from '../sessions';
-  import { agentFilterForHost, layoutAgentChips, validAgentFilter } from '../hostFilter';
+  import {
+    agentFilterForHost,
+    agentOrderAfterMove,
+    applyAgentOrder,
+    layoutAgentChips,
+    validAgentFilter,
+  } from '../hostFilter';
   import { labelModelIds } from '../modelDisplay';
   import { sessionKeyOf as sessionKey } from '../pendingSessions';
   import { deriveSmartFolders } from '../smartFolders';
@@ -105,6 +111,10 @@
     }) => void;
     /** The saved manual order changed, or (with `mode`) the project order mode did. */
     onProjectOrderChange: (order: string[], mode?: ProjectOrderMode) => void;
+    /** The saved order of the agent chips, as agent ids; empty is the configured order. */
+    agentOrder?: string[];
+    /** Save a new chip order (empty: back to the configured order). Absent: chips cannot be moved. */
+    onAgentOrderChange?: ((order: string[]) => void) | null;
     onPinToggle: (session: SessionSummary) => Promise<void>;
     /** Mark the session as unread, or as read when it is unread. No menu item without it. */
     onUnreadToggle?: ((session: SessionSummary) => void) | null;
@@ -169,6 +179,8 @@
     onAgentFilterChange,
     onDialsChange,
     onProjectOrderChange,
+    agentOrder = [],
+    onAgentOrderChange = null,
     onPinToggle,
     onUnreadToggle = null,
     onRename,
@@ -197,7 +209,9 @@
   $effect(() => {
     if (hostFilter === prevHostFilter) return;
     prevHostFilter = hostFilter;
-    agentFilter = untrack(() => agentFilterForHost(agentFilter, hostFilter, agents));
+    agentFilter = untrack(() =>
+      agentFilterForHost(agentFilter, hostFilter, applyAgentOrder(agents, agentOrder)),
+    );
   });
   // An agent that no longer has a chip (removed, or moved to another host) is not filtered
   // by any more, so the list never stays empty behind a chip that is not on screen.
@@ -227,8 +241,9 @@
   let busyKey = $state<string | null>(null);
 
   // The chips in display order: by host, each host introduced by its name, in the All
-  // hosts view of several hosts; as configured otherwise.
-  const chipLayout = $derived(layoutAgentChips(agents, hosts, hostFilter));
+  // hosts view of several hosts; one row otherwise. Inside a host they follow the saved
+  // chip order, then the configured order.
+  const chipLayout = $derived(layoutAgentChips(agents, hosts, hostFilter, agentOrder));
   const visibleAgents = $derived(chipLayout.groups.flatMap((g) => g.agents));
 
   // Two different model ids never read the same in the list: the ids in use are labelled
@@ -636,6 +651,194 @@
     }
   }
 
+  // ---- Agent chip order: the same pointer drag, sideways along the chip row ----
+  //
+  // A chip moves among the chips of its own host. In the All hosts view of several hosts
+  // that is its host's group; with one host on screen it is the whole row. The saved order
+  // is one list of agent ids, so a host shows the same order in every view.
+
+  // The chip being dragged. `slot` is the insertion position among the chips of its group
+  // (0 = before the first, the group's length = after the last).
+  let chipDrag = $state<{ id: string; groupKey: string; slot: number } | null>(null);
+
+  function chipGroupOf(agentId: string) {
+    return chipLayout.groups.find((g) => g.agents.some((a) => a.id === agentId)) ?? null;
+  }
+
+  function commitChipMove(agent: AgentConfig, toIndex: number): boolean {
+    const group = chipGroupOf(agent.id);
+    if (!onAgentOrderChange || !group) return false;
+    const ids = group.agents.map((a) => a.id);
+    const from = ids.indexOf(agent.id);
+    if (toIndex < 0 || toIndex >= ids.length || toIndex === from) return false;
+    onAgentOrderChange(agentOrderAfterMove(agents, agentOrder, ids, agent.id, toIndex));
+    const where = chipLayout.showHosts && group.hostName ? ` on ${group.hostName}` : '';
+    reorderAnnouncement = `${agent.name} moved to position ${toIndex + 1} of ${ids.length}${where}.`;
+    return true;
+  }
+
+  function resetAgentOrder() {
+    if (!onAgentOrderChange || agentOrder.length === 0) return;
+    onAgentOrderChange([]);
+    reorderAnnouncement = 'Agent order reset.';
+  }
+
+  async function focusChip(agentId: string) {
+    // Moving the chip's DOM node can drop focus; put it back on the same chip.
+    await tick();
+    for (const el of chipRowEl?.querySelectorAll<HTMLElement>('[data-agent-chip]') ?? []) {
+      if (el.dataset.agentChip === agentId) {
+        el.focus();
+        break;
+      }
+    }
+  }
+
+  /** Move a chip one place from the keyboard or the menu, and say where it went. */
+  function stepChip(agent: AgentConfig, direction: -1 | 1) {
+    const group = chipGroupOf(agent.id);
+    if (!group) return;
+    const from = group.agents.findIndex((a) => a.id === agent.id);
+    if (commitChipMove(agent, from + direction)) {
+      void focusChip(agent.id);
+    } else {
+      reorderAnnouncement = `${agent.name} is already ${direction < 0 ? 'first' : 'last'}.`;
+    }
+  }
+
+  function handleChipKeydown(e: KeyboardEvent, agent: AgentConfig) {
+    const left = matchesShortcut(e, 'sidebar.moveAgentLeft');
+    if (!onAgentOrderChange || (!left && !matchesShortcut(e, 'sidebar.moveAgentRight'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    stepChip(agent, left ? -1 : 1);
+  }
+
+  let chipRowEl: HTMLDivElement | null = null;
+
+  function handleChipPointerDown(e: PointerEvent, agent: AgentConfig, groupKey: string) {
+    // A touch swipe scrolls the row; chips are moved with a mouse or pen, the menu or the keys.
+    if (!onAgentOrderChange || e.button !== 0 || e.pointerType === 'touch') return;
+    const group = chipLayout.groups.find((g) => g.key === groupKey);
+    if (!group || group.agents.length < 2) return;
+
+    endActiveDrag?.();
+
+    const chipEl = e.currentTarget as HTMLElement;
+    const scroller = chipEl.closest<HTMLElement>('.iris-overflow-scroller');
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let pointerX = startX;
+    let active = false;
+    let frame = 0;
+
+    const groupIndex = () => {
+      const current = chipLayout.groups.find((g) => g.key === groupKey);
+      return current ? current.agents.findIndex((a) => a.id === agent.id) : -1;
+    };
+
+    const updateSlot = () => {
+      if (!chipRowEl || !chipDrag) return;
+      const chips = [...chipRowEl.querySelectorAll<HTMLElement>('[data-agent-chip]')]
+        .filter((el) => el.dataset.chipGroup === groupKey)
+        .map((el) => el.getBoundingClientRect());
+      // `insertionSlot` counts the middles the pointer has passed; here along the row.
+      const slot = insertionSlot(
+        pointerX,
+        chips.map((rect) => ({ top: rect.left, height: rect.width })),
+      );
+      if (slot !== chipDrag.slot) chipDrag = { id: agent.id, groupKey, slot };
+    };
+
+    // Runs only while the pointer sits in an edge zone and the row can still scroll.
+    const autoScroll = () => {
+      frame = 0;
+      if (!active || !scroller) return;
+      const rect = scroller.getBoundingClientRect();
+      const over = Math.max(
+        rect.left + AUTOSCROLL_EDGE_PX - pointerX,
+        pointerX - (rect.right - AUTOSCROLL_EDGE_PX),
+      );
+      if (over <= 0) return;
+      const step = Math.min(AUTOSCROLL_MAX_STEP_PX, 2 + over / 3);
+      const before = scroller.scrollLeft;
+      scroller.scrollLeft += pointerX < rect.left + AUTOSCROLL_EDGE_PX ? -step : step;
+      if (scroller.scrollLeft === before) return;
+      updateSlot();
+      frame = requestAnimationFrame(autoScroll);
+    };
+
+    const stopListening = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      window.removeEventListener('keydown', onKeydown, true);
+      window.removeEventListener('blur', onCancel);
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      if (active) {
+        document.body.style.cursor = '';
+        if (chipEl.hasPointerCapture?.(pointerId)) chipEl.releasePointerCapture(pointerId);
+      }
+      endActiveDrag = null;
+    };
+
+    const finish = (commit: boolean, released: boolean) => {
+      const finished = chipDrag;
+      const wasActive = active;
+      stopListening();
+      active = false;
+      chipDrag = null;
+      // A press that never became a drag is a click: the chip's own handler filters.
+      if (!wasActive) return;
+      swallowClickUntilRelease(released);
+      if (commit && finished) {
+        const from = groupIndex();
+        commitChipMove(agent, finished.slot > from ? finished.slot - 1 : finished.slot);
+      }
+    };
+
+    function onMove(ev: PointerEvent) {
+      if (ev.pointerId !== pointerId) return;
+      pointerX = ev.clientX;
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+        const from = groupIndex();
+        if (from < 0) return finish(false, false);
+        active = true;
+        chipDrag = { id: agent.id, groupKey, slot: from };
+        document.body.style.cursor = 'grabbing';
+        // Keep receiving moves and the release even when the pointer leaves the window.
+        chipEl.setPointerCapture?.(pointerId);
+      }
+      ev.preventDefault();
+      updateSlot();
+      if (!frame) frame = requestAnimationFrame(autoScroll);
+    }
+    function onUp(ev: PointerEvent) {
+      if (ev.pointerId === pointerId) finish(true, true);
+    }
+    function onCancel() {
+      finish(false, true);
+    }
+    function onKeydown(ev: KeyboardEvent) {
+      if (!matchesShortcut(ev, 'sidebar.cancelAgentDrag')) return;
+      if (active) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      finish(false, false);
+    }
+
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('keydown', onKeydown, true);
+    window.addEventListener('blur', onCancel);
+    endActiveDrag = () => finish(false, true);
+  }
+
   onDestroy(() => {
     endActiveDrag?.();
     if (orderNoticeTimer) clearTimeout(orderNoticeTimer);
@@ -766,10 +969,24 @@
   }
 
   function agentChipMenu(agent: AgentConfig): MenuEntry[] {
+    const group = chipGroupOf(agent.id);
     return agentChipMenuItems(agent, agentFilter === agent.id, {
       newSession: () => onNewSession({ agentId: agent.id }),
       toggleFilter: () => (agentFilter = agentFilter === agent.id ? null : agent.id),
       openSettings: onOpenSettings,
+      order:
+        onAgentOrderChange && group
+          ? {
+              index: group.agents.findIndex((a) => a.id === agent.id),
+              count: group.agents.length,
+              customized: agentOrder.length > 0,
+              moveLeft: () => stepChip(agent, -1),
+              moveRight: () => stepChip(agent, 1),
+              reset: resetAgentOrder,
+              moveLeftKeys: shortcutLabel('sidebar.moveAgentLeft'),
+              moveRightKeys: shortcutLabel('sidebar.moveAgentRight'),
+            }
+          : null,
     });
   }
 
@@ -1287,8 +1504,9 @@
       </button>
     </div>
 
-    <!-- Agent filter chips -->
+    <!-- Agent filter chips. A chip is dragged along the row to reorder it within its host. -->
     <OverflowRow label="Filter by agent" revealKey={agentFilter} class="iris-agent-filters text-scaled-[11px]">
+      <div class="contents" bind:this={chipRowEl}>
       <button
         type="button"
         class="shrink-0 px-2.5 py-0.5 {agentFilter === null
@@ -1310,25 +1528,39 @@
             {group.hostName}
           </span>
         {/if}
-        {#each group.agents as a (a.id)}
+        {@const movable = onAgentOrderChange !== null && group.agents.length > 1}
+        {#each group.agents as a, chipIndex (a.id)}
+          {@const dropHere = chipDrag !== null && chipDrag.groupKey === group.key}
           <button
             type="button"
-            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-0.5 {agentFilter ===
+            class="relative inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-0.5 {agentFilter ===
             a.id
               ? 'iris-pill-active font-medium'
-              : 'iris-pill'}"
+              : 'iris-pill'} {chipDrag?.id === a.id ? 'opacity-60' : ''}"
             aria-pressed={agentFilter === a.id}
+            aria-keyshortcuts={movable ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined}
             data-overflow-current={agentFilter === a.id ? '' : undefined}
             title={chipLayout.showHosts && group.hostName ? `${a.name} on ${group.hostName}` : undefined}
             data-agent-chip={a.id}
+            data-chip-group={group.key}
             use:menuTarget={{ label: `${a.name} agent`, exclusive: true, items: () => agentChipMenu(a) }}
             onclick={() => (agentFilter = agentFilter === a.id ? null : a.id)}
+            onpointerdown={(e) => handleChipPointerDown(e, a, group.key)}
+            onkeydown={(e) => handleChipKeydown(e, a)}
+            animate:flip={{ duration: groupMoveDuration() }}
           >
+            {#if dropHere && chipDrag?.slot === chipIndex}
+              <span class="iris-drop-line iris-chip-drop-line" data-side="before" aria-hidden="true"></span>
+            {/if}
             <span class="h-1.5 w-1.5 rounded-full" style="background-color: {a.color};"></span>
             <span>{a.name}</span>
+            {#if dropHere && chipDrag?.slot === group.agents.length && chipIndex === group.agents.length - 1}
+              <span class="iris-drop-line iris-chip-drop-line" data-side="after" aria-hidden="true"></span>
+            {/if}
           </button>
         {/each}
       {/each}
+      </div>
     </OverflowRow>
   </div>
 

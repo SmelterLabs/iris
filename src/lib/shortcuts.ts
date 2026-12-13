@@ -27,6 +27,7 @@ export type ShortcutScope =
   | 'new-project-dialog'
   | 'settings'
   | 'sidebar-project-header'
+  | 'sidebar-agent-chip'
   | 'sidebar-rename'
   | 'composer'
   | 'slash-palette'
@@ -189,6 +190,30 @@ const SHORTCUT_LIST = [
     description: 'Cancel dragging a project group',
     area: 'Sessions sidebar',
     scope: 'sidebar-project-header',
+    when: 'while dragging',
+    keys: [{ key: 'Escape' }],
+  },
+  {
+    id: 'sidebar.moveAgentLeft',
+    description: 'Move the focused agent chip left',
+    area: 'Sessions sidebar',
+    scope: 'sidebar-agent-chip',
+    when: 'among the chips of its host',
+    keys: [{ key: 'ArrowLeft', alt: true, mod: false, shift: false }],
+  },
+  {
+    id: 'sidebar.moveAgentRight',
+    description: 'Move the focused agent chip right',
+    area: 'Sessions sidebar',
+    scope: 'sidebar-agent-chip',
+    when: 'among the chips of its host',
+    keys: [{ key: 'ArrowRight', alt: true, mod: false, shift: false }],
+  },
+  {
+    id: 'sidebar.cancelAgentDrag',
+    description: 'Cancel dragging an agent chip',
+    area: 'Sessions sidebar',
+    scope: 'sidebar-agent-chip',
     when: 'while dragging',
     keys: [{ key: 'Escape' }],
   },

@@ -76,6 +76,14 @@ describe('matching', () => {
     }
   });
 
+  it('moves an agent chip only on Alt+Left or Alt+Right with no other modifier', () => {
+    expect(matchesShortcut(key('ArrowLeft', { altKey: true }), 'sidebar.moveAgentLeft')).toBe(true);
+    expect(matchesShortcut(key('ArrowRight', { altKey: true }), 'sidebar.moveAgentRight')).toBe(true);
+    expect(matchesShortcut(key('ArrowLeft'), 'sidebar.moveAgentLeft')).toBe(false);
+    expect(matchesShortcut(key('ArrowLeft', { altKey: true, ctrlKey: true }), 'sidebar.moveAgentLeft')).toBe(false);
+    expect(shortcutLabel('sidebar.moveAgentLeft', 'other')).toBe('Alt+Left');
+  });
+
   it('ignores modifiers a chord does not mention', () => {
     expect(matchesChord(key('Escape', { shiftKey: true, altKey: true }), { key: 'Escape' })).toBe(true);
     expect(matchesShortcut(key('Tab'), 'slash.complete')).toBe(true);

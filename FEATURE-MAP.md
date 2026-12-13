@@ -48,6 +48,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Host pills** — All or one host; the selection is remembered across restarts.
 - **Agent chips** — filter the list to one agent; grouped by host in the All view of several hosts.
+- **Agent chip order** — drag a chip, Alt+Left / Alt+Right or the chip menu to reorder within its host; remembered, with Reset agent order.
 - **Agent shown at startup** — a fixed agent chip to open on, set in New session defaults.
 - **Scrolling chip rows** — chips and host pills scroll sideways with wheel, edge arrows or scrollbar.
 
