@@ -87,15 +87,18 @@ function owningProject(path: string, projects: ProjectConfig[]): ProjectConfig |
 
 /**
  * The folder that says which project a session belongs to, with the precedence the sidebar
- * groups by: the recorded repository root, then the recorded folder, then the project it is
- * listed under, then its agent's default folder. So New from a chat and the "+" of the group
- * that chat is listed in always mean the same project.
+ * groups by: a recorded folder matching a configured project (so nested projects inside a
+ * parent repository stay in their own group), else the recorded repository root, else the
+ * recorded folder, else the project it is listed under, else its agent's default folder.
+ * So New from a chat and the "+" of the group that chat is listed in always mean the same project.
  */
 export function sessionProjectPath(
   session: Pick<SessionSummary, 'cwd' | 'gitRepoRoot' | 'projectName' | 'agentId'>,
   projects: ProjectConfig[],
   agents: AgentConfig[],
 ): string | null {
+  const cwd = session.cwd?.trim();
+  if (cwd && findMatchingProject(cwd, projects)) return cwd;
   return (
     session.gitRepoRoot?.trim() || resolveProjectPathForSession(session, projects, agents) || null
   );
@@ -141,7 +144,9 @@ export function resolveProjectAgent(input: ProjectAgentInput): ProjectAgentResul
   let latest: ProjectSession | null = null;
   for (const s of sessions) {
     if (s.localOnly || !byId(s.agentId)) continue;
-    const recorded = s.gitRepoRoot?.trim() || s.cwd?.trim();
+    const cwd = s.cwd?.trim();
+    const repoRoot = s.gitRepoRoot?.trim();
+    const recorded = cwd && findMatchingProject(cwd, roster.projects) ? cwd : (repoRoot || cwd);
     let inProject: boolean;
     if (recorded) {
       const key = normalizePathKey(recorded);
