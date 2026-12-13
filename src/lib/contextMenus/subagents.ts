@@ -88,27 +88,28 @@ export function compareCounterpart(
 }
 
 /**
- * The menu of a worker shown in the chat (a pill, a row of the agent pane). These surfaces
- * have no steer field or stop button of their own: the items open the worker's detail view
- * through `onInspect` and leave it the request (`subagentInspection.request`).
+ * The menu of a worker shown in a list (a pill, a row of the agent pane or of the Agents
+ * tab). These surfaces have no steer field or stop button of their own: the items inspect
+ * the worker, which opens the stream pane, and leave it the request
+ * (`subagentInspection.request`). `onInspect` tells a host that wants to know.
  */
 export function chatSubagentMenu(
   worker: SubagentState,
   roster: SessionSubagentRoster,
-  onInspect: (subagentId: string | null) => void,
+  onInspect?: ((subagentId: string | null) => void) | null,
   onCompare?: ((leftId?: string, rightId?: string) => void) | null,
 ): MenuEntry[] {
   const id = worker.subagentId;
   const ask = (kind: 'steer' | 'stop') => () => {
     subagentInspection.request(id, kind);
-    onInspect(id);
+    onInspect?.(id);
   };
   return subagentMenuItems(
     { worker, supported: roster.supported, workerCount: roster.items.length },
     {
       open: () => {
         subagentInspection.select(id);
-        onInspect(id);
+        onInspect?.(id);
       },
       steer: ask('steer'),
       stop: ask('stop'),

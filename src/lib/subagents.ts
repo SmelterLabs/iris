@@ -116,7 +116,8 @@ export interface SubagentStopResponse {
   subagentId: string;
 }
 
-export interface AgentsTabApi {
+/** The calls a surface makes about one worker; injectable in tests. */
+export interface SubagentApi {
   getTail: (agentId: string, sessionId: string, subagentId: string) => Promise<SubagentTailResponse>;
   getTranscript: (
     agentId: string,

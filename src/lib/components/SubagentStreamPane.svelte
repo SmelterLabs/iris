@@ -1,0 +1,1078 @@
+<script lang="ts">
+  import { tick, untrack } from 'svelte';
+  import { getSubagentTail, getSubagentTranscript, steerSubagent, stopSubagent } from '../ipc';
+  import { modelTint, modelTintStyle } from '../modelTint';
+  import { holdSecondTick, secondTick } from '../secondTick.svelte';
+  import { subagentInspection } from '../subagentInspection.svelte';
+  import {
+    isSubagentActive,
+    type SessionSubagentRoster,
+    type SubagentApi,
+    type SubagentState,
+    type SubagentTailResponse,
+  } from '../subagents';
+  import { buildSubagentStream, STREAM_PANE_WIDTH } from '../subagentStream';
+  import {
+    formatSubagentActivityLine,
+    formatSubagentDuration,
+    isApprovalBlockedSummary,
+    subagentDisplayState,
+    subagentModelName,
+    subagentStatusLabel,
+  } from '../subagentView';
+  import { formatDuration, formatToolArgs, formatToolResult } from '../transcript';
+  import type { PersistedMessage } from '../types';
+  import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
+  import ModelLogo from './ModelLogo.svelte';
+  import ReplyMarkdown from './ReplyMarkdown.svelte';
+
+  /**
+   * The sub-agent stream pane: one worker read as a small chat of its own, in a glass pane
+   * that stands the full height of the chat stage against its right edge.
+   *
+   * It shows the worker that is inspected (`subagentInspection`), so a click on a pill or on
+   * a row of the agent pane slides it open, the same click or the close button slides it
+   * shut, and a click on another worker changes what it shows without closing. With no
+   * workers it renders nothing.
+   *
+   * From the top: the model's logo (orbiting while the worker runs), its name, how it stands
+   * and for how long, and close; the task it was given; its reasoning; every tool call in
+   * order, each opening to its arguments and result; and its returned output, or what it is
+   * doing while it runs. While the worker runs a footer offers Steer and Stop.
+   *
+   * The worker's transcript is read only while the pane shows that worker, again when the
+   * worker reports progress (never more often than `REFRESH_GAP_MS`), and not after the pane
+   * closes. A read that fails keeps what was shown and is tried again on the next report, so
+   * a gateway that restarts is picked up without anything being reopened.
+   *
+   * Mount it in the positioned element it stands in (the chat stage), once per chat.
+   */
+  interface Props {
+    roster: SessionSubagentRoster | null;
+    agentId: string;
+    sessionId: string;
+    /** The pane's width in pixels; the stage narrows it when it has to. */
+    width?: number;
+    /** Ask the host to read the roster again (after a stop). */
+    onRefresh?: () => void;
+    /** Open a picture of the returned output in the host's preview. */
+    onPreview?: (subject: PreviewSubject) => void;
+    /** Injectable backend client for tests. */
+    api?: SubagentApi;
+  }
+
+  // Called through, not captured: nothing of the backend is touched until a pane opens.
+  const defaultApi: SubagentApi = {
+    getTail: (...args) => getSubagentTail(...args),
+    getTranscript: (...args) => getSubagentTranscript(...args),
+    steer: (...args) => steerSubagent(...args),
+    stop: (...args) => stopSubagent(...args),
+  };
+
+  let {
+    roster,
+    agentId,
+    sessionId,
+    width = STREAM_PANE_WIDTH,
+    onRefresh,
+    onPreview = () => {},
+    api = defaultApi,
+  }: Props = $props();
+
+  /** The least time between two reads of a worker's transcript. */
+  const REFRESH_GAP_MS = 2500;
+  const TRANSCRIPT_LIMIT = 200;
+  /** A task longer than this is cut to a few lines until it is opened. */
+  const LONG_TASK_CHARS = 280;
+
+  const uid = $props.id();
+
+  const items = $derived(roster?.items ?? []);
+  const supported = $derived(roster ? roster.supported : false);
+
+  const inspected = $derived.by((): SubagentState | null => {
+    const id = subagentInspection.inspectedId;
+    return id ? (items.find((item) => item.subagentId === id) ?? null) : null;
+  });
+  const open = $derived(inspected !== null);
+
+  // The worker last shown stays drawn while the pane slides shut.
+  let shownId = $state<string | null>(untrack(() => inspected?.subagentId ?? null));
+  $effect(() => {
+    if (inspected) shownId = inspected.subagentId;
+  });
+  const worker = $derived<SubagentState | null>(
+    inspected ?? (shownId ? (items.find((item) => item.subagentId === shownId) ?? null) : null),
+  );
+
+  // Everything read or typed for one worker.
+  let messages = $state<PersistedMessage[] | null>(null);
+  let transcriptMissing = $state(false);
+  let loadError = $state<string | null>(null);
+  let loading = $state(false);
+  let tail = $state<SubagentTailResponse | null>(null);
+  let tailOpen = $state(false);
+  let tailError = $state<string | null>(null);
+  let expanded = $state<Record<string, boolean>>({});
+  let taskOpen = $state(false);
+  let steerText = $state('');
+  let steering = $state(false);
+  let stopping = $state(false);
+  /** The gateway's answer to the last Steer or Stop; one at a time, the newest. */
+  type FootNotice = { tone: 'ok' | 'warn' | 'err'; text: string };
+  let footNotice = $state<FootNotice | null>(null);
+  /** Tells a Steer or Stop still in flight that the pane has moved on to another worker. */
+  let actionEpoch = 0;
+
+  // Reads in flight belong to one opening of one worker; `generation` tells them apart.
+  let generation = 0;
+  let inFlight = false;
+  let stale = false;
+  let lastLoadAt = 0;
+  let lastSignature = '';
+  let lastStamp = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  function cancelReads() {
+    generation += 1;
+    inFlight = false;
+    stale = false;
+    lastLoadAt = 0;
+    lastSignature = '';
+    lastStamp = 0;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    loading = false;
+  }
+
+  // A different worker starts clean. Declared before the reader below, so a swap never
+  // reads for the worker it left.
+  let dataFor: string | null = null;
+  $effect(() => {
+    const id = inspected?.subagentId ?? null;
+    if (!id || id === dataFor) return;
+    dataFor = id;
+    cancelReads();
+    messages = null;
+    transcriptMissing = false;
+    loadError = null;
+    tail = null;
+    tailOpen = false;
+    tailError = null;
+    expanded = {};
+    taskOpen = false;
+    steerText = '';
+    footNotice = null;
+    actionEpoch += 1;
+    steering = false;
+    stopping = false;
+  });
+
+  const openId = $derived(open && supported ? (inspected?.subagentId ?? null) : null);
+
+  // Closing the pane, or leaving the chat, ends the reads.
+  $effect(() => {
+    if (!openId) return;
+    return cancelReads;
+  });
+
+  async function load() {
+    const id = untrack(() => openId);
+    if (!id) return;
+    const mine = generation;
+    inFlight = true;
+    lastLoadAt = Date.now();
+    loading = true;
+    try {
+      const res = await api.getTranscript(agentId, sessionId, id, TRANSCRIPT_LIMIT, null);
+      if (mine !== generation) return;
+      transcriptMissing = !res.available;
+      if (res.available) messages = res.messages;
+      loadError = null;
+    } catch (err) {
+      if (mine !== generation) return;
+      loadError = err instanceof Error ? err.message : String(err);
+    }
+    if (untrack(() => tailOpen && liveWorker)) await loadTail(mine);
+    if (mine !== generation) return;
+    inFlight = false;
+    loading = false;
+    if (stale) {
+      stale = false;
+      requestLoad();
+    }
+  }
+
+  async function loadTail(mine = generation) {
+    const id = untrack(() => openId);
+    if (!id) return;
+    try {
+      const res = await api.getTail(agentId, sessionId, id);
+      if (mine !== generation) return;
+      tail = res;
+      tailError = null;
+    } catch (err) {
+      if (mine !== generation) return;
+      tailError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  function requestLoad() {
+    if (inFlight) {
+      stale = true;
+      return;
+    }
+    const wait = lastLoadAt + REFRESH_GAP_MS - Date.now();
+    if (wait <= 0) {
+      void load();
+    } else if (!timer) {
+      timer = setTimeout(() => {
+        timer = null;
+        void load();
+      }, wait);
+    }
+  }
+
+  /** Retry was clicked: read now, without waiting out the gap between reads. */
+  function retryLoad() {
+    if (inFlight) {
+      stale = true;
+      return;
+    }
+    if (timer) clearTimeout(timer);
+    timer = null;
+    void load();
+  }
+
+  // Read when the pane opens on a worker, when the worker moves on (a step, a change of
+  // status), and on any later report while it still runs or the last read fell short.
+  $effect(() => {
+    const id = openId;
+    const current = inspected;
+    if (!id || !current) return;
+    const signature = `${id}|${current.status}|${current.toolCount}`;
+    const stamp = current.updatedAt;
+    untrack(() => {
+      const moved = signature !== lastSignature;
+      const reported = stamp !== lastStamp;
+      lastSignature = signature;
+      lastStamp = stamp;
+      if (moved || (reported && (isSubagentActive(current.status) || loadError || transcriptMissing))) {
+        requestLoad();
+      }
+    });
+  });
+
+  const look = $derived(worker ? subagentDisplayState(worker) : 'returned');
+  const liveWorker = $derived(worker ? isSubagentActive(worker.status) : false);
+  const view = $derived(worker ? buildSubagentStream(worker, messages) : null);
+  const blocked = $derived(worker ? isApprovalBlockedSummary(worker.summary) : false);
+  const statusLine = $derived.by(() => {
+    if (!worker) return '';
+    const label = blocked ? 'Needs approval' : subagentStatusLabel(worker.status);
+    return `${label} · ${formatSubagentDuration(worker, secondTick.now)}`;
+  });
+  const longTask = $derived((view?.task.length ?? 0) > LONG_TASK_CHARS);
+
+  // The clock runs only while a running worker's timer is on screen.
+  $effect(() => {
+    if (open && liveWorker) return holdSecondTick();
+  });
+
+  function close() {
+    subagentInspection.clear();
+  }
+
+  // A request made from a right-click menu (a pill, a row) is carried out once its worker
+  // is the one shown: Stop is asked for, or the cursor is put in the steer field.
+  let steerInput = $state<HTMLInputElement | null>(null);
+  $effect(() => {
+    const id = openId;
+    const pending = subagentInspection.command;
+    if (!id || !pending || pending.subagentId !== id) return;
+    untrack(() => {
+      const kind = subagentInspection.takeCommand(id);
+      if (kind === 'stop') void handleStop();
+      else if (kind === 'steer') void tick().then(() => steerInput?.focus());
+    });
+  });
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && open && !event.defaultPrevented) {
+      event.stopPropagation();
+      close();
+    }
+  }
+
+  /** Once the pane has slid shut there is no reason to keep its worker drawn. */
+  function handleTransitionEnd(event: TransitionEvent) {
+    if (event.target === event.currentTarget && event.propertyName === 'transform' && !open) {
+      shownId = null;
+    }
+  }
+
+  function toggleStep(id: string) {
+    expanded = { ...expanded, [id]: !expanded[id] };
+  }
+
+  function toggleTail() {
+    tailOpen = !tailOpen;
+    if (tailOpen) void loadTail();
+  }
+
+  async function handleSteer() {
+    const current = inspected;
+    const text = steerText.trim();
+    if (!current || !text || steering || !supported || !current.acceptingSteer) return;
+    const epoch = actionEpoch;
+    steering = true;
+    footNotice = null;
+    let notice: FootNotice;
+    let sent = false;
+    try {
+      const res = await api.steer(agentId, sessionId, current.subagentId, text);
+      sent = res.status === 'queued';
+      notice = sent
+        ? { tone: 'ok', text: 'Sent. The sub-agent reads it on its next step.' }
+        : res.status === 'rejected'
+          ? { tone: 'warn', text: 'Not sent: the sub-agent is no longer taking steering.' }
+          : { tone: 'warn', text: `The gateway answered: ${res.status}` };
+    } catch (err) {
+      notice = { tone: 'err', text: err instanceof Error ? err.message : String(err) };
+    }
+    // The answer belongs to the worker it was asked about, not to one swapped to since.
+    if (epoch !== actionEpoch) return;
+    if (sent) steerText = '';
+    footNotice = notice;
+    steering = false;
+  }
+
+  async function handleStop() {
+    const current = inspected;
+    if (!current || stopping || !supported) return;
+    const epoch = actionEpoch;
+    stopping = true;
+    footNotice = null;
+    let notice: FootNotice;
+    try {
+      const res = await api.stop(agentId, sessionId, current.subagentId);
+      notice = {
+        tone: 'warn',
+        text: res.found ? 'Stop requested. The sub-agent is winding down.' : 'The sub-agent had already finished.',
+      };
+      onRefresh?.();
+    } catch (err) {
+      notice = { tone: 'err', text: err instanceof Error ? err.message : String(err) };
+    }
+    if (epoch !== actionEpoch) return;
+    footNotice = notice;
+    stopping = false;
+  }
+</script>
+
+{#if items.length > 0}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <section
+    class="iris-stream-pane iris-float"
+    class:iris-stream-pane-open={open}
+    style="width:{Math.max(0, width)}px;{worker
+      ? modelTintStyle(modelTint(worker.model, { provider: worker.provider }))
+      : ''}"
+    aria-label={worker ? `Sub-agent stream: ${subagentModelName(worker)}` : 'Sub-agent stream'}
+    inert={!open}
+    data-stream-pane
+    data-open={open ? 'true' : 'false'}
+    data-stream-worker={worker?.subagentId ?? ''}
+    onkeydown={handleKeydown}
+    ontransitionend={handleTransitionEnd}
+  >
+    {#if worker && view}
+      <header class="iris-stream-head">
+        <ModelLogo
+          model={worker.model}
+          provider={worker.provider}
+          size={26}
+          working={look === 'working'}
+          decorative
+        />
+        <div class="iris-stream-who">
+          <div class="iris-stream-name text-scaled-[13.5px]" data-stream-model>{subagentModelName(worker)}</div>
+          <div class="iris-stream-status text-scaled-[11px]" data-stream-status data-subagent-state={look}>
+            <span class="iris-stream-dot iris-stream-dot-{look}" aria-hidden="true"></span>
+            <span>{statusLine}</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="iris-stream-close iris-focus-ring"
+          aria-label="Close the sub-agent stream"
+          title="Close"
+          data-stream-close
+          onclick={close}
+        >
+          <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+            <path d="M2 2l8 8M10 2l-8 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+          </svg>
+        </button>
+      </header>
+
+      <div class="iris-stream-scroll" data-stream-body>
+        <div class="iris-stream-task text-scaled-[12px]" data-stream-task>
+          <div class="iris-stream-task-label text-scaled-[9.5px]">Assigned task</div>
+          <div class="iris-stream-task-text" class:iris-stream-task-cut={longTask && !taskOpen}>{view.task}</div>
+          {#if longTask}
+            <button
+              type="button"
+              class="iris-stream-more iris-focus-ring text-scaled-[10.5px]"
+              aria-expanded={taskOpen}
+              data-stream-task-toggle
+              onclick={() => (taskOpen = !taskOpen)}
+            >
+              {taskOpen ? 'Show less' : 'Show the whole task'}
+            </button>
+          {/if}
+        </div>
+
+        {#if !supported}
+          <div class="iris-stream-note text-scaled-[11px]" data-stream-legacy-note>
+            Read-only over the legacy HTTP API. Switch this host to the native session connection
+            for the transcript, steer and stop.
+          </div>
+        {:else if loadError}
+          <div class="iris-stream-note iris-stream-note-err text-scaled-[11px]" role="status" data-stream-error>
+            <span>Could not read this sub-agent's transcript; showing what is known. It is read again when the gateway answers.</span>
+            <button type="button" class="iris-stream-more iris-focus-ring" data-stream-retry onclick={retryLoad}>
+              Retry
+            </button>
+          </div>
+        {/if}
+
+        {#if blocked}
+          <div class="iris-stream-note iris-stream-note-err text-scaled-[11px]">
+            This sub-agent reached a command that needs approval, and a background sub-agent cannot
+            ask for one. Ask the parent chat to run that step itself.
+          </div>
+        {/if}
+
+        {#if view.reasoning}
+          <div class="iris-stream-section text-scaled-[10px]">
+            <span>Reasoning</span><span>{liveWorker ? 'latest' : 'final'}</span>
+          </div>
+          <div class="iris-stream-reasoning text-scaled-[12px]" data-stream-reasoning>
+            <ReplyMarkdown text={view.reasoning} {agentId} streaming={liveWorker} {onPreview} />
+          </div>
+        {/if}
+
+        {#if view.steps.length > 0 || (liveWorker && supported)}
+          <div class="iris-stream-section text-scaled-[10px]">
+            <span>Tool calls</span>
+            <span>{view.steps.length > 0 ? 'click a step' : 'none yet'}</span>
+          </div>
+          <div class="iris-stream-steps" data-stream-steps>
+            {#each view.steps as step (step.id)}
+              {@const isOpen = Boolean(expanded[step.id])}
+              {@const bodyId = `stream-step-${uid}-${step.id}`}
+              <div class="iris-stream-step" data-stream-step data-step-state={step.state}>
+                <button
+                  type="button"
+                  class="iris-stream-step-row iris-focus-ring text-scaled-[11.5px]"
+                  aria-expanded={isOpen}
+                  aria-controls={bodyId}
+                  title={step.summary}
+                  data-stream-step-toggle
+                  onclick={() => toggleStep(step.id)}
+                >
+                  {#if step.state === 'running'}
+                    <span class="iris-stream-spin" role="img" data-step-spinner aria-label="Running"></span>
+                  {:else if step.state === 'error'}
+                    <span class="iris-stream-mark iris-stream-mark-err" role="img" aria-label="Failed">!</span>
+                  {:else if step.state === 'done'}
+                    <svg class="iris-stream-mark iris-stream-mark-ok" viewBox="0 0 12 12" width="11" height="11" role="img" aria-label="Done" data-step-check>
+                      <path d="M2.2 6.4l2.5 2.5 5-5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  {:else}
+                    <span class="iris-stream-mark" role="img" aria-label="No result recorded">–</span>
+                  {/if}
+                  <span class="iris-stream-step-name text-scaled-[11px]">{step.name}</span>
+                  <span class="iris-stream-step-arg">{step.summary}</span>
+                  <span class="iris-stream-step-time text-scaled-[10.5px]" data-step-duration>
+                    {step.state === 'running'
+                      ? 'now'
+                      : step.durationSec !== null
+                        ? formatDuration(step.durationSec)
+                        : ''}
+                  </span>
+                </button>
+                {#if isOpen}
+                  {@const args = formatToolArgs(step.args)}
+                  {@const result = formatToolResult(step.result)}
+                  <div id={bodyId} class="iris-stream-step-out text-scaled-[11px]" data-stream-step-detail>
+                    {#if args}
+                      <div class="iris-stream-step-label text-scaled-[9.5px]">Arguments</div>
+                      <pre>{args}</pre>
+                    {:else if step.summary}
+                      <pre>{step.summary}</pre>
+                    {/if}
+                    {#if result.body}
+                      <div class="iris-stream-step-label text-scaled-[9.5px]">
+                        Output{result.meta ? ` · ${result.meta}` : ''}
+                      </div>
+                      <pre>{result.body}</pre>
+                    {:else if step.state === 'running'}
+                      <div class="iris-stream-step-hint">The output appears when this step finishes.</div>
+                    {:else if transcriptMissing || !supported}
+                      <div class="iris-stream-step-hint">The gateway kept no output for this step.</div>
+                    {:else if loading && !messages}
+                      <div class="iris-stream-step-hint">Reading the output…</div>
+                    {:else}
+                      <div class="iris-stream-step-hint">No output was recorded for this step.</div>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/each}
+            {#if liveWorker && supported}
+              <div class="iris-stream-step" data-stream-tail>
+                <button
+                  type="button"
+                  class="iris-stream-step-row iris-focus-ring text-scaled-[11.5px]"
+                  aria-expanded={tailOpen}
+                  aria-controls="stream-tail-{uid}"
+                  data-stream-tail-toggle
+                  onclick={toggleTail}
+                >
+                  <span class="iris-stream-spin" aria-hidden="true"></span>
+                  <span class="iris-stream-step-name text-scaled-[11px]">live log</span>
+                  <span class="iris-stream-step-arg">The sub-agent's own output as it runs</span>
+                </button>
+                {#if tailOpen}
+                  <div id="stream-tail-{uid}" class="iris-stream-step-out text-scaled-[11px]" data-stream-tail-text>
+                    {#if tail?.available && tail.text}
+                      {#if tail.truncated}
+                        <div class="iris-stream-step-hint">Only the end of the log is shown.</div>
+                      {/if}
+                      <pre>{tail.text}</pre>
+                    {:else if tailError}
+                      <div class="iris-stream-step-hint">The log could not be read: {tailError}</div>
+                    {:else if tail}
+                      <div class="iris-stream-step-hint">This sub-agent has no live log.</div>
+                    {:else}
+                      <div class="iris-stream-step-hint">Reading the log…</div>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        {#if liveWorker}
+          <div class="iris-stream-live text-scaled-[12px]" role="status" data-stream-live>
+            <span class="iris-stream-spin" aria-hidden="true"></span>
+            <span>{formatSubagentActivityLine(worker)}</span>
+          </div>
+        {:else if view.output}
+          <div class="iris-stream-section text-scaled-[10px]">
+            <span>Returned output</span><span>{formatSubagentDuration(worker, secondTick.now)}</span>
+          </div>
+          <div class="iris-stream-reply text-scaled-[12.5px]" data-stream-output>
+            <ReplyMarkdown text={view.output} {agentId} {onPreview} />
+          </div>
+        {:else}
+          <div class="iris-stream-note text-scaled-[11px]" data-stream-no-output>
+            {loading && !messages
+              ? 'Reading what this sub-agent returned…'
+              : transcriptMissing
+                ? 'The gateway has no stored transcript for this sub-agent, so its steps and output cannot be shown.'
+                : `${subagentStatusLabel(worker.status)} without any output text.`}
+          </div>
+        {/if}
+      </div>
+
+      {#if liveWorker && supported && open}
+        <footer class="iris-stream-foot" data-stream-foot>
+          {#if footNotice}
+            <div
+              class="iris-stream-foot-note iris-stream-foot-note-{footNotice.tone} text-scaled-[11px]"
+              role="status"
+              data-stream-notice
+            >
+              {footNotice.text}
+            </div>
+          {/if}
+          <form
+            class="iris-stream-foot-row"
+            onsubmit={(event) => {
+              event.preventDefault();
+              void handleSteer();
+            }}
+          >
+            <input
+              type="text"
+              class="iris-stream-steer text-scaled-[12px]"
+              bind:value={steerText}
+              bind:this={steerInput}
+              disabled={!worker.acceptingSteer || steering}
+              placeholder={worker.acceptingSteer
+                ? `Steer ${subagentModelName(worker)}…`
+                : 'Not taking steering yet'}
+              aria-label="Steer this sub-agent"
+              data-stream-steer
+            />
+            <button
+              type="submit"
+              class="iris-stream-btn iris-focus-ring text-scaled-[11.5px]"
+              disabled={!worker.acceptingSteer || steering || !steerText.trim()}
+              data-stream-steer-send
+            >
+              {steering ? 'Sending…' : 'Steer'}
+            </button>
+            <button
+              type="button"
+              class="iris-stream-btn iris-stream-btn-stop iris-focus-ring text-scaled-[11.5px]"
+              disabled={stopping}
+              data-stream-stop
+              onclick={() => void handleStop()}
+            >
+              {stopping ? 'Stopping…' : 'Stop'}
+            </button>
+          </form>
+        </footer>
+      {/if}
+    {/if}
+  </section>
+{/if}
+
+<style>
+  /* Stands the height of the stage against its right edge. Closed, it is past that edge. */
+  .iris-stream-pane {
+    --stream-ease: cubic-bezier(0.2, 0.85, 0.25, 1);
+    position: absolute;
+    top: 14px;
+    right: 16px;
+    bottom: 14px;
+    z-index: 35;
+    display: flex;
+    flex-direction: column;
+    max-width: calc(100% - 32px);
+    overflow: hidden;
+    border-radius: 26px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(calc(100% + 28px));
+    transition:
+      transform 290ms var(--stream-ease),
+      opacity 210ms ease,
+      width 290ms var(--stream-ease);
+  }
+  .iris-stream-pane-open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(0);
+  }
+  /* The model's colour along the pane's edge, over the glass's own border. */
+  .iris-stream-pane::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--model-tint-edge, transparent);
+    pointer-events: none;
+  }
+
+  .iris-stream-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    padding: 13px 15px;
+    border-bottom: 1px solid var(--glass-hairline);
+    background: linear-gradient(180deg, var(--model-tint-bg, transparent), transparent);
+  }
+  .iris-stream-who {
+    flex: 1;
+    min-width: 0;
+  }
+  .iris-stream-name {
+    overflow: hidden;
+    color: var(--ink);
+    font-weight: 600;
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .iris-stream-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .iris-stream-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-dim);
+  }
+  .iris-stream-dot-working {
+    background: var(--model-tint-halo, var(--accent));
+    box-shadow: 0 0 10px var(--model-tint-halo, var(--accent));
+    animation: iris-stream-breathe 1.7s ease-in-out infinite;
+  }
+  .iris-stream-dot-returned {
+    background: var(--ok);
+    box-shadow: 0 0 8px var(--ok-edge);
+  }
+  .iris-stream-dot-failed {
+    background: var(--err);
+    box-shadow: 0 0 8px var(--err-edge);
+  }
+  .iris-stream-dot-stopped {
+    background: var(--warn);
+    box-shadow: 0 0 8px var(--warn-edge);
+  }
+  .iris-stream-close {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: var(--subagent-pill-quiet);
+    color: var(--text-muted);
+    cursor: pointer;
+    transition:
+      background 150ms ease,
+      color 150ms ease;
+  }
+  .iris-stream-close:hover {
+    background: var(--subagent-pill-quiet-hover);
+    color: var(--ink);
+  }
+
+  .iris-stream-scroll {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px 14px 20px;
+  }
+
+  /* The task reads as the message that started this small chat: on the right. */
+  .iris-stream-task {
+    align-self: flex-end;
+    max-width: 92%;
+    padding: 9px 13px;
+    border-radius: 18px 18px 5px 18px;
+    background: var(--subagent-stream-task);
+    box-shadow: inset 0 0 0 1px var(--subagent-stream-task-edge);
+    color: var(--ink);
+    line-height: 1.5;
+  }
+  .iris-stream-task-label {
+    margin-bottom: 3px;
+    color: var(--accent-ink);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .iris-stream-task-text {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .iris-stream-task-cut {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 6;
+    line-clamp: 6;
+  }
+  .iris-stream-more {
+    margin-top: 4px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent-ink);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .iris-stream-more:hover {
+    text-decoration: underline;
+  }
+
+  .iris-stream-section {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+    color: var(--text-dim);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .iris-stream-reasoning {
+    padding: 10px 13px;
+    border-radius: 18px;
+    background: var(--subagent-stream-well);
+    box-shadow: inset 0 0 0 1px var(--subagent-stream-well-edge);
+    color: var(--text-muted);
+    font-style: italic;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .iris-stream-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .iris-stream-step {
+    border-radius: 14px;
+    background: var(--subagent-stream-well);
+    box-shadow: inset 0 0 0 1px var(--subagent-stream-well-edge);
+    transition: background 140ms ease;
+  }
+  .iris-stream-step:hover {
+    background: var(--subagent-row-wash-hover);
+  }
+  .iris-stream-step-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 11px;
+    border: 0;
+    border-radius: 14px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .iris-stream-step-name {
+    flex: none;
+    max-width: 45%;
+    overflow: hidden;
+    color: var(--accent-ink);
+    font-family: var(--font-mono);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .iris-stream-step-arg {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .iris-stream-step-time {
+    flex: none;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .iris-stream-mark {
+    flex: none;
+    width: 11px;
+    color: var(--text-dim);
+    font-weight: 700;
+    line-height: 1;
+    text-align: center;
+  }
+  .iris-stream-mark-ok {
+    color: var(--ok);
+  }
+  .iris-stream-mark-err {
+    color: var(--err);
+  }
+  .iris-stream-spin {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border: 1.6px solid var(--subagent-pill-quiet-hover);
+    border-top-color: var(--model-tint-halo, var(--accent));
+    border-radius: 50%;
+    animation: iris-stream-spin 0.8s linear infinite;
+  }
+  .iris-stream-step-out {
+    margin: 0 11px;
+    padding: 6px 0 9px;
+    border-top: 1px dashed var(--glass-hairline);
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+  .iris-stream-step-out pre {
+    max-height: 260px;
+    margin: 0;
+    overflow: auto;
+    font-family: var(--font-mono);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .iris-stream-step-label {
+    margin: 6px 0 2px;
+    color: var(--text-dim);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .iris-stream-step-label:first-child {
+    margin-top: 0;
+  }
+  .iris-stream-step-hint {
+    color: var(--text-dim);
+  }
+
+  /* The answer reads as the reply of this small chat: on the left, in the model's edge. */
+  .iris-stream-reply {
+    padding: 12px 14px;
+    border-radius: 18px 18px 18px 5px;
+    background: var(--subagent-stream-reply);
+    box-shadow: inset 0 0 0 1px var(--model-tint-edge, var(--glass-hairline));
+    color: var(--text);
+    line-height: 1.58;
+    overflow-wrap: anywhere;
+  }
+  .iris-stream-live {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 8px;
+    max-width: 100%;
+    padding: 8px 13px;
+    border-radius: 999px;
+    background: var(--model-tint-bg, var(--subagent-pill-quiet));
+    color: var(--model-tint-ink, var(--ink));
+  }
+  .iris-stream-live > span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .iris-stream-note {
+    padding: 0 4px;
+    color: var(--text-dim);
+    line-height: 1.5;
+  }
+  .iris-stream-note-err {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 8px 12px;
+    border-radius: 14px;
+    background: var(--subagent-stream-well);
+    box-shadow: inset 0 0 0 1px var(--err-edge);
+    color: var(--err-ink);
+  }
+
+  .iris-stream-foot {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 7px;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--glass-hairline);
+    background: var(--subagent-stream-foot);
+  }
+  .iris-stream-foot-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .iris-stream-foot-note {
+    padding: 0 6px;
+    color: var(--text-muted);
+  }
+  .iris-stream-foot-note-ok {
+    color: var(--ok);
+  }
+  .iris-stream-foot-note-err {
+    color: var(--err-ink);
+  }
+  .iris-stream-steer {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 13px;
+    border: 0;
+    border-radius: 999px;
+    outline: none;
+    background: var(--subagent-row-wash-hover);
+    box-shadow: inset 0 0 0 1px var(--subagent-pill-quiet-hover);
+    color: var(--ink);
+  }
+  .iris-stream-steer::placeholder {
+    color: var(--text-dim);
+  }
+  .iris-stream-steer:focus {
+    box-shadow: inset 0 0 0 1px var(--model-tint-halo, var(--accent));
+  }
+  .iris-stream-steer:disabled {
+    opacity: 0.55;
+  }
+  .iris-stream-btn {
+    flex: none;
+    padding: 6px 12px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--subagent-pill-quiet);
+    color: var(--text-muted);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background 150ms ease,
+      color 150ms ease;
+  }
+  .iris-stream-btn:hover:not(:disabled) {
+    background: var(--subagent-pill-quiet-hover);
+    color: var(--ink);
+  }
+  .iris-stream-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .iris-stream-btn-stop:hover:not(:disabled) {
+    background: var(--subagent-stream-stop);
+    color: var(--err-ink);
+  }
+
+  @keyframes iris-stream-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes iris-stream-breathe {
+    0%,
+    100% {
+      opacity: 0.95;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.45;
+      transform: scale(0.92);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .iris-stream-pane,
+    .iris-stream-step,
+    .iris-stream-close,
+    .iris-stream-btn {
+      transition: none;
+    }
+    .iris-stream-spin,
+    .iris-stream-dot-working {
+      animation: none;
+    }
+  }
+</style>
