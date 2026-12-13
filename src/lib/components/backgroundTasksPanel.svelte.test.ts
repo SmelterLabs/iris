@@ -1,0 +1,572 @@
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BackgroundTaskApi } from '../backgroundTasks';
+import { confirmDialogState, settleConfirmDialog } from '../confirmDialog.svelte';
+import type { RightRailContext } from '../rightRailTabs';
+import type {
+  BackgroundTask,
+  BackgroundTaskControlResult,
+  BackgroundTaskList,
+  BackgroundTaskOutput,
+  BackgroundTaskSource,
+  SessionSummary,
+} from '../types';
+import BackgroundTasksPanel, {
+  _resetBackgroundTaskScopeForTest,
+} from './BackgroundTasksPanel.svelte';
+
+const demoSession: SessionSummary = {
+  id: 'sess-1',
+  agentId: 'agent-alpha',
+  agentName: 'Agent Alpha',
+  agentColor: '#38bdf8',
+  hostId: 'host-local',
+  title: 'Demo Session',
+  preview: '',
+  projectName: 'demo-app',
+  cwd: '/workspace/demo-app',
+  gitBranch: 'main',
+  model: null,
+  provider: null,
+  status: 'idle',
+  messageCount: 4,
+  createdAt: 1_797_000_000,
+  updatedAt: 1_797_000_000,
+  source: 'local',
+  pinned: false,
+  archived: false,
+};
+
+function task(overrides: Partial<BackgroundTask> = {}): BackgroundTask {
+  return {
+    id: 'proc_devserver001',
+    agentId: 'agent-alpha',
+    agentName: 'Agent Alpha',
+    agentColor: '#38bdf8',
+    hostId: 'host-local',
+    hostName: 'Local',
+    profile: 'default',
+    sessionId: 'sess-1',
+    sessionKey: null,
+    command: 'pnpm run dev --port 5173',
+    label: 'pnpm run dev --port 5173',
+    cwd: '/workspace/demo-app',
+    status: 'running',
+    startedAt: 1_797_000_000,
+    exitedAt: null,
+    elapsedSecs: 65,
+    pid: 4242,
+    exitCode: null,
+    completionReason: null,
+    detached: false,
+    lastOutputLine: 'ready in 412 ms',
+    canStop: true,
+    canPause: true,
+    canResume: false,
+    ...overrides,
+  };
+}
+
+const betaTask = () =>
+  task({
+    id: 'proc_docsbuild003',
+    agentId: 'agent-beta',
+    agentName: 'Agent Beta',
+    agentColor: '#f59e0b',
+    profile: 'docs',
+    sessionId: 'sess-9',
+    command: 'pnpm run docs:watch',
+    label: 'pnpm run docs:watch',
+    elapsedSecs: 600,
+    lastOutputLine: 'watching for changes',
+    canPause: false,
+  });
+
+function source(overrides: Partial<BackgroundTaskSource> = {}): BackgroundTaskSource {
+  return {
+    agentId: 'agent-alpha',
+    agentName: 'Agent Alpha',
+    agentColor: '#38bdf8',
+    hostId: 'host-local',
+    hostName: 'Local',
+    profile: 'default',
+    supported: true,
+    reason: null,
+    message: null,
+    capabilities: { stop: true, pause: true, log: true },
+    truncated: false,
+    ...overrides,
+  };
+}
+
+const listOf = (tasks: BackgroundTask[], sources = [source()]): BackgroundTaskList => ({
+  supported: sources.some((s) => s.supported),
+  tasks,
+  truncated: false,
+  sources,
+});
+
+function output(overrides: Partial<BackgroundTaskOutput> = {}): BackgroundTaskOutput {
+  return {
+    supported: true,
+    reason: null,
+    message: null,
+    found: true,
+    id: 'proc_devserver001',
+    status: 'running',
+    exitCode: null,
+    output: 'VITE ready in 412 ms\nLocal: http://localhost:5173/\n',
+    cursor: 52,
+    reset: false,
+    truncated: false,
+    task: null,
+    ...overrides,
+  };
+}
+
+function controlled(
+  action: BackgroundTaskControlResult['action'],
+  overrides: Partial<BackgroundTaskControlResult> = {},
+): BackgroundTaskControlResult {
+  return {
+    supported: true,
+    reason: null,
+    found: true,
+    ok: true,
+    id: 'proc_devserver001',
+    action,
+    status: 'running',
+    code: 'stopped',
+    message: '',
+    task: null,
+    ...overrides,
+  };
+}
+
+function fakeApi(overrides: Partial<BackgroundTaskApi> = {}) {
+  const api = {
+    list: vi.fn<BackgroundTaskApi['list']>(async () => listOf([task()])),
+    listAll: vi.fn<BackgroundTaskApi['listAll']>(async () =>
+      listOf(
+        [task(), betaTask()],
+        [source(), source({ agentId: 'agent-beta', agentName: 'Agent Beta' })],
+      ),
+    ),
+    output: vi.fn<BackgroundTaskApi['output']>(async () => output()),
+    control: vi.fn<BackgroundTaskApi['control']>(async (_agent, _id, action) => controlled(action)),
+  } satisfies BackgroundTaskApi;
+  return Object.assign(api, overrides) as typeof api;
+}
+
+let mounted: Record<string, unknown> | null = null;
+
+/** Let the pending calls answer and the page catch up. */
+async function settle() {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  flushSync();
+}
+
+async function render(
+  api: BackgroundTaskApi,
+  context: Partial<RightRailContext> = {},
+  active = true,
+) {
+  const props = $state({
+    active,
+    api,
+    context: { session: demoSession, ...context } as RightRailContext,
+  });
+  mounted = mount(BackgroundTasksPanel, { target: document.body, props });
+  flushSync();
+  await settle();
+  return props;
+}
+
+const q = <T extends HTMLElement = HTMLElement>(selector: string) =>
+  document.querySelector<T>(selector);
+const rows = () => [...document.querySelectorAll<HTMLElement>('[data-background-task]')];
+const row = (id: string) => q(`[data-background-task="${id}"]`)!;
+
+async function click(selector: string, within: ParentNode = document) {
+  within.querySelector<HTMLButtonElement>(selector)!.click();
+  flushSync();
+  await settle();
+}
+
+beforeEach(() => {
+  _resetBackgroundTaskScopeForTest();
+});
+
+afterEach(() => {
+  if (mounted) {
+    unmount(mounted);
+    mounted = null;
+  }
+  settleConfirmDialog(false);
+  document.body.innerHTML = '';
+  vi.useRealTimers();
+});
+
+describe('scope', () => {
+  it('lists the tasks of the open chat first', async () => {
+    const api = fakeApi();
+    await render(api);
+
+    expect(api.list).toHaveBeenCalledWith('agent-alpha', { sessionId: 'sess-1', includeExited: true });
+    expect(api.listAll).not.toHaveBeenCalled();
+    expect(q('[data-background-tasks]')!.dataset.taskScope).toBe('chat');
+    expect(q('[data-task-scope-chat]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(rows()).toHaveLength(1);
+
+    const shown = row('proc_devserver001');
+    expect(shown.textContent).toContain('pnpm run dev --port 5173');
+    expect(shown.querySelector('[data-task-state]')!.textContent).toBe('Running');
+    expect(shown.querySelector('[data-task-elapsed]')!.textContent).toBe('1m 05s');
+    expect(shown.querySelector('[data-task-last-line]')!.textContent).toContain('ready in 412 ms');
+    // Every row belongs to this chat and its agent: neither is repeated on the row.
+    expect(shown.querySelector('[data-task-agent]')).toBeNull();
+    expect(shown.querySelector('[data-task-session]')).toBeNull();
+    expect(q('[data-task-summary]')!.textContent).toBe('1 running');
+  });
+
+  it('lists the tasks of every profile with their agent and a link to their chat', async () => {
+    const api = fakeApi();
+    const openSession = vi.fn();
+    const sessionTitle = vi.fn((_agent: string, id: string) =>
+      id === 'sess-9' ? 'Write the migration guide' : null,
+    );
+    await render(api, { openSession, sessionTitle });
+    await click('[data-task-scope-all]');
+
+    expect(api.listAll).toHaveBeenCalledWith({ includeExited: true });
+    expect(q('[data-background-tasks]')!.dataset.taskScope).toBe('all');
+    expect(rows().map((el) => el.dataset.backgroundTask)).toEqual([
+      'proc_devserver001',
+      'proc_docsbuild003',
+    ]);
+
+    const own = row('proc_devserver001');
+    expect(own.querySelector('[data-task-agent]')!.textContent).toContain('Agent Alpha');
+    // The open chat is named, not linked.
+    expect(own.querySelector('[data-task-session-current]')!.textContent).toBe('This chat');
+    expect(own.querySelector('[data-task-session]')).toBeNull();
+
+    const other = row('proc_docsbuild003');
+    expect(other.querySelector('[data-task-agent]')!.textContent).toContain('Agent Beta');
+    expect(other.querySelector<HTMLElement>('[data-task-agent]')!.title).toContain('profile docs');
+    const link = other.querySelector<HTMLButtonElement>('[data-task-session]')!;
+    expect(link.textContent).toContain('Write the migration guide');
+    link.click();
+    expect(openSession).toHaveBeenCalledExactlyOnceWith('agent-beta', 'sess-9');
+  });
+
+  it('goes back to the open chat and remembers the scope for the next time', async () => {
+    const api = fakeApi();
+    await render(api);
+    await click('[data-task-scope-all]');
+    await click('[data-task-scope-chat]');
+    expect(api.list).toHaveBeenCalledTimes(2);
+    expect(rows()).toHaveLength(1);
+
+    await click('[data-task-scope-all]');
+    unmount(mounted!);
+    mounted = null;
+    document.body.innerHTML = '';
+    await render(api);
+    expect(q('[data-background-tasks]')!.dataset.taskScope).toBe('all');
+  });
+
+  it('shows every profile when no chat is open', async () => {
+    const api = fakeApi();
+    await render(api, { session: null });
+    expect(api.listAll).toHaveBeenCalledTimes(1);
+    expect(api.list).not.toHaveBeenCalled();
+    expect(q<HTMLButtonElement>('[data-task-scope-chat]')!.disabled).toBe(true);
+    expect(rows()).toHaveLength(2);
+  });
+
+  it('keeps finished tasks folded away under the running ones', async () => {
+    const done = task({
+      id: 'proc_typecheck005',
+      label: 'pnpm run check',
+      command: 'pnpm run check',
+      status: 'exited',
+      exitCode: 2,
+      completionReason: 'exited',
+      canStop: false,
+      canPause: false,
+    });
+    await render(fakeApi({ list: vi.fn(async () => listOf([task(), done])) }));
+    expect(rows()).toHaveLength(1);
+    await click('[data-tasks-finished-toggle]');
+    expect(rows()).toHaveLength(2);
+    const finished = row('proc_typecheck005');
+    expect(finished.querySelector('[data-task-state]')!.textContent).toBe('Failed (exit 2)');
+    expect(finished.querySelector('[data-task-stop]')).toBeNull();
+    expect(finished.querySelector('[data-task-pause]')).toBeNull();
+  });
+
+  it('says so when the chat has no background task', async () => {
+    await render(fakeApi({ list: vi.fn(async () => listOf([])) }));
+    expect(q('[data-tasks-empty]')!.textContent).toContain('No background tasks in this chat');
+  });
+});
+
+describe('reading and timers', () => {
+  it('reads again every few seconds only while a task is going and the list is on screen', async () => {
+    vi.useFakeTimers();
+    const api = fakeApi();
+    const props = await render(api);
+    expect(api.list).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(api.list).toHaveBeenCalledTimes(2);
+
+    props.active = false;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(api.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not poll a list without a running task', async () => {
+    vi.useFakeTimers();
+    const api = fakeApi({ list: vi.fn(async () => listOf([])) });
+    await render(api);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads nothing while it is not on screen', async () => {
+    const api = fakeApi();
+    const props = await render(api, {}, false);
+    expect(api.list).not.toHaveBeenCalled();
+    props.active = true;
+    flushSync();
+    await settle();
+    expect(api.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('advances the run time of a running task with the clock', async () => {
+    vi.useFakeTimers();
+    await render(fakeApi());
+    const elapsed = () => row('proc_devserver001').querySelector('[data-task-elapsed]')!.textContent;
+    expect(elapsed()).toBe('1m 05s');
+    await vi.advanceTimersByTimeAsync(3000);
+    flushSync();
+    expect(elapsed()).not.toBe('1m 05s');
+  });
+
+  it('reads the list again on Refresh', async () => {
+    const api = fakeApi();
+    await render(api);
+    await click('[data-tasks-refresh]');
+    expect(api.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a list that could not be read', async () => {
+    await render(fakeApi({ list: vi.fn(async () => Promise.reject(new Error('gateway offline'))) }));
+    expect(q('[data-tasks-error]')!.textContent).toContain('gateway offline');
+  });
+});
+
+describe('output', () => {
+  it('shows the recent output of a task and reads it again on Refresh', async () => {
+    const api = fakeApi();
+    await render(api);
+    expect(q('[data-task-output]')).toBeNull();
+
+    await click('[data-task-output-button]');
+    expect(api.output).toHaveBeenCalledExactlyOnceWith('agent-alpha', 'proc_devserver001', {
+      tailLines: 300,
+    });
+    const text = q('[data-task-output-text]')!;
+    expect(text.textContent).toContain('Local: http://localhost:5173/');
+    expect(q('[data-task-output-button]')!.getAttribute('aria-pressed')).toBe('true');
+
+    api.output.mockResolvedValueOnce(output({ output: 'restarted\n', cursor: 10 }));
+    await click('[data-task-output-refresh]');
+    expect(api.output).toHaveBeenLastCalledWith('agent-alpha', 'proc_devserver001', { tailLines: 300 });
+    expect(q('[data-task-output-text]')!.textContent).toBe('restarted\n');
+
+    await click('[data-task-output-button]');
+    expect(q('[data-task-output]')).toBeNull();
+  });
+
+  it('follows a running task from where the last answer ended', async () => {
+    vi.useFakeTimers();
+    const api = fakeApi();
+    await render(api);
+    await click('[data-task-output-button]');
+
+    api.output.mockResolvedValueOnce(output({ output: 'page reload src/App.svelte\n', cursor: 79 }));
+    await vi.advanceTimersByTimeAsync(2000);
+    flushSync();
+    expect(api.output).toHaveBeenLastCalledWith('agent-alpha', 'proc_devserver001', { since: 52 });
+    const shown = q('[data-task-output-text]')!.textContent!;
+    expect(shown).toContain('VITE ready in 412 ms');
+    expect(shown.endsWith('page reload src/App.svelte\n')).toBe(true);
+  });
+
+  it('stays at the end until the user scrolls up, and offers the way back', async () => {
+    await render(fakeApi());
+    await click('[data-task-output-button]');
+    const text = q<HTMLPreElement>('[data-task-output-text]')!;
+    expect(text.dataset.following).toBe('true');
+    expect(q('[data-task-output-latest]')).toBeNull();
+
+    Object.defineProperty(text, 'scrollHeight', { configurable: true, value: 900 });
+    Object.defineProperty(text, 'clientHeight', { configurable: true, value: 200 });
+    text.scrollTop = 100;
+    text.dispatchEvent(new Event('scroll'));
+    flushSync();
+    expect(text.dataset.following).toBe('false');
+
+    await click('[data-task-output-latest]');
+    expect(text.dataset.following).toBe('true');
+    expect(text.scrollTop).toBe(900);
+    expect(q('[data-task-output-latest]')).toBeNull();
+  });
+
+  it('says when the gateway no longer keeps the task', async () => {
+    await render(fakeApi({ output: vi.fn(async () => output({ found: false, output: '', status: 'not_found' })) }));
+    await click('[data-task-output-button]');
+    expect(q('[data-task-output-notice]')!.textContent).toContain('no longer keeps this task');
+  });
+});
+
+describe('pause, resume and stop', () => {
+  it('pauses and resumes without asking', async () => {
+    const paused = task({ status: 'paused', canPause: false, canResume: true });
+    const api = fakeApi();
+    api.control.mockResolvedValueOnce(controlled('pause', { status: 'paused', code: 'paused', task: paused }));
+    api.list.mockResolvedValueOnce(listOf([task()])).mockResolvedValue(listOf([paused]));
+    await render(api);
+
+    await click('[data-task-pause]');
+    expect(confirmDialogState.current).toBeNull();
+    expect(api.control).toHaveBeenCalledExactlyOnceWith('agent-alpha', 'proc_devserver001', 'pause');
+    const shown = row('proc_devserver001');
+    expect(shown.dataset.taskStatus).toBe('paused');
+    expect(shown.querySelector('[data-task-state]')!.textContent).toBe('Paused');
+    expect(shown.querySelector('[data-task-pause]')).toBeNull();
+
+    api.list.mockResolvedValue(listOf([task()]));
+    api.control.mockResolvedValueOnce(controlled('resume', { code: 'resumed', task: task() }));
+    await click('[data-task-resume]');
+    expect(confirmDialogState.current).toBeNull();
+    expect(api.control).toHaveBeenLastCalledWith('agent-alpha', 'proc_devserver001', 'resume');
+    expect(row('proc_devserver001').dataset.taskStatus).toBe('running');
+  });
+
+  it('offers Pause only where the gateway can pause the task', async () => {
+    await render(fakeApi({ list: vi.fn(async () => listOf([task({ canPause: false })])) }));
+    expect(q('[data-task-pause]')).toBeNull();
+    expect(q('[data-task-stop]')).not.toBeNull();
+  });
+
+  it('asks before it stops a running task, and leaves it alone on Cancel', async () => {
+    const api = fakeApi();
+    await render(api);
+
+    await click('[data-task-stop]');
+    const asked = confirmDialogState.current!.options;
+    expect(asked.title).toBe('Stop background task?');
+    expect(asked.message).toContain('“pnpm run dev --port 5173”');
+    expect(asked.message).toContain('still running');
+    expect(asked.message).toContain('Agent Alpha');
+    expect(asked.confirmLabel).toBe('Stop task');
+    expect(asked.destructive).toBe(true);
+    expect(api.control).not.toHaveBeenCalled();
+
+    settleConfirmDialog(false);
+    await settle();
+    expect(api.control).not.toHaveBeenCalled();
+    expect(row('proc_devserver001').dataset.taskStatus).toBe('running');
+  });
+
+  it('stops the task once the user confirms', async () => {
+    const stopped = task({
+      status: 'killed',
+      exitCode: -15,
+      completionReason: 'killed',
+      canStop: false,
+      canPause: false,
+    });
+    const api = fakeApi();
+    api.control.mockResolvedValueOnce(controlled('stop', { status: 'killed', task: stopped }));
+    api.list.mockResolvedValueOnce(listOf([task()])).mockResolvedValue(listOf([stopped]));
+    await render(api);
+
+    await click('[data-task-stop]');
+    settleConfirmDialog(true);
+    await settle();
+
+    expect(api.control).toHaveBeenCalledExactlyOnceWith('agent-alpha', 'proc_devserver001', 'stop');
+    // A stopped task is a finished one.
+    expect(rows()).toHaveLength(0);
+    await click('[data-tasks-finished-toggle]');
+    expect(row('proc_devserver001').querySelector('[data-task-state]')!.textContent).toBe('Stopped');
+  });
+
+  it('shows why an action did not work', async () => {
+    const api = fakeApi();
+    api.control.mockResolvedValueOnce(
+      controlled('pause', { ok: false, code: 'pause_failed', message: 'The process could not be suspended.' }),
+    );
+    await render(api);
+    await click('[data-task-pause]');
+    expect(q('[data-task-error]')!.textContent).toBe('The process could not be suspended.');
+    expect(q('[data-task-error]')!.getAttribute('role')).toBe('alert');
+  });
+});
+
+describe('hosts that cannot list background tasks', () => {
+  it('explains what is missing instead of a list', async () => {
+    const api = fakeApi({
+      list: vi.fn(async () => listOf([], [source({ supported: false, reason: 'bridge_missing' })])),
+    });
+    await render(api);
+    const notice = q('[data-tasks-unsupported]')!;
+    expect(notice.textContent).toContain('Gateway plugin required');
+    expect(notice.textContent).toContain('iris-gateway-bridge');
+    expect(rows()).toHaveLength(0);
+    expect(q('[data-tasks-empty]')).toBeNull();
+  });
+
+  it('names the HTTP API connection as the reason', async () => {
+    const api = fakeApi({
+      list: vi.fn(async () => listOf([], [source({ supported: false, reason: 'legacy_http_api' })])),
+    });
+    await render(api);
+    expect(q('[data-tasks-unsupported]')!.textContent).toContain('Session connection required');
+  });
+
+  it('shows a general notice where nothing can be asked at all', async () => {
+    const api = fakeApi({ list: vi.fn(async () => listOf([], [])) });
+    await render(api);
+    expect(q('[data-tasks-unsupported]')!.textContent).toContain('Background tasks are not available');
+  });
+
+  it('lists what it can for every profile and names the agents it cannot ask', async () => {
+    const api = fakeApi({
+      listAll: vi.fn(async () =>
+        listOf(
+          [task()],
+          [
+            source(),
+            source({ agentId: 'agent-gamma', agentName: 'Agent Gamma', supported: false, reason: 'legacy_http_api' }),
+            source({ agentId: 'agent-delta', agentName: 'Agent Delta', supported: false, reason: 'connecting' }),
+          ],
+        ),
+      ),
+    });
+    await render(api, { session: null });
+    expect(rows()).toHaveLength(1);
+    expect(q('[data-tasks-unsupported]')).toBeNull();
+    const note = q('[data-tasks-not-listed]')!.textContent!;
+    expect(note).toContain('Agent Gamma (session connection required)');
+    // Still connecting is not a lasting reason.
+    expect(note).not.toContain('Agent Delta');
+  });
+});

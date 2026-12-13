@@ -12,6 +12,7 @@
     reloadOrRestartApp,
     restartLocalGateway,
   } from '../ipc';
+  import { confirmGatewayRestart } from '../gatewayRestartGuard.svelte';
   import type { DeployStatus } from '../types';
 
   interface Props {
@@ -149,6 +150,13 @@
           return;
         }
       } else {
+        // Background tasks the gateway still runs are listed first; the user may cancel.
+        const proceed = await confirmGatewayRestart({
+          hostId: status?.localGatewayHostId ?? null,
+          hostName: status?.localGatewayHostName ?? null,
+          actionLabel: action.label,
+        });
+        if (!proceed) return;
         await restartLocalGateway();
         wasRestartingGateway = true;
       }
