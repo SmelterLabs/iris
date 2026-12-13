@@ -604,6 +604,38 @@ def test_stopping_a_paused_process_wakes_it_first(bg):
     assert bg._paused == {}
 
 
+def test_a_failed_stop_of_a_paused_process_reports_it_as_running_again(bg):
+    registry = FakeRegistry([make_proc("proc_aaaaaaaaaaaa")])
+    psutil = FakePsutil()
+    scope = open_scope(bg)
+    params = {"id": "proc_aaaaaaaaaaaa"}
+    bg.control({**params, "action": "pause"}, registry=registry, scope=scope, psutil=psutil)
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("signal refused")
+
+    registry.kill_process = boom
+    answer = bg.control({**params, "action": "stop"}, registry=registry, scope=scope, psutil=psutil)
+
+    # The process was woken for the stop, so it is running, not paused.
+    assert (answer["ok"], answer["code"], answer["status"]) == (False, "stop_failed", "running")
+    assert (answer["process"]["can_pause"], answer["process"]["can_resume"]) == (True, False)
+    assert bg._paused == {}
+
+
+def test_a_failed_stop_keeps_the_paused_mark_when_the_process_could_not_be_woken(bg):
+    registry = FakeRegistry([make_proc("proc_aaaaaaaaaaaa")], kill_result={"status": "error", "error": "still alive"})
+    psutil = FakePsutil()
+    scope = open_scope(bg)
+    params = {"id": "proc_aaaaaaaaaaaa"}
+    bg.control({**params, "action": "pause"}, registry=registry, scope=scope, psutil=psutil)
+    psutil.failing.add(4100)
+
+    answer = bg.control({**params, "action": "stop"}, registry=registry, scope=scope, psutil=psutil)
+
+    assert (answer["ok"], answer["code"], answer["status"]) == (False, "stop_failed", "paused")
+
+
 def test_paused_mark_is_dropped_when_the_process_exits_or_changes_pid(bg):
     proc = make_proc("proc_aaaaaaaaaaaa")
     registry = FakeRegistry([proc])

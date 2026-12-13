@@ -10,6 +10,7 @@ import {
   TASK_OUTPUT_KEEP_CHARS,
   taskElapsedSecs,
   taskKey,
+  withOutputGap,
 } from './backgroundTasks';
 import type { BackgroundTask, BackgroundTaskControlResult, BackgroundTaskList } from './types';
 
@@ -103,6 +104,14 @@ describe('appendTaskOutput', () => {
     expect(next.text.length).toBeLessThanOrEqual(TASK_OUTPUT_KEEP_CHARS);
     expect(next.text.startsWith('first line')).toBe(false);
     expect(next.text.endsWith('the newest line\n')).toBe(true);
+  });
+});
+
+describe('withOutputGap', () => {
+  it('puts a marker on its own line between what was shown and what follows the gap', () => {
+    expect(withOutputGap('one\n', 'nine\n')).toBe('one\n… some output is not shown here …\nnine\n');
+    expect(withOutputGap('partial', 'nine\n')).toBe('partial\n… some output is not shown here …\nnine\n');
+    expect(withOutputGap('', 'nine\n')).toBe('nine\n');
   });
 });
 

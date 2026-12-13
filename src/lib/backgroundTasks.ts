@@ -179,6 +179,18 @@ export function appendTaskOutput(shown: string, added: string): { text: string; 
   return { text: text.slice(lineStart === -1 ? from : lineStart + 1), cut: true };
 }
 
+/** Shown in the output where the gateway left out part of what a task wrote between two reads. */
+export const TASK_OUTPUT_GAP_MARKER = '… some output is not shown here …';
+
+/**
+ * Join output that follows a gap: what the gateway returned is only the end of what was
+ * written since the last read, so a marker on its own line says where the rest is missing.
+ */
+export function withOutputGap(shown: string, added: string): string {
+  if (!shown) return added;
+  return `${shown}${shown.endsWith('\n') ? '' : '\n'}${TASK_OUTPUT_GAP_MARKER}\n${added}`;
+}
+
 /** The result of a control call as a message for the user, or null when it simply worked. */
 export function describeControlFailure(result: BackgroundTaskControlResult): string | null {
   if (result.ok) return null;

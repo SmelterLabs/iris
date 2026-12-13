@@ -7,6 +7,7 @@
     isTaskActive,
     TASK_OUTPUT_POLL_MS,
     TASK_OUTPUT_TAIL_LINES,
+    withOutputGap,
     type BackgroundTaskApi,
   } from '../backgroundTasks';
   import type { BackgroundTask } from '../types';
@@ -82,7 +83,10 @@
         text = answer.output;
         earlierCut = answer.truncated;
       } else if (answer.output) {
-        const next = appendTaskOutput(text, answer.output);
+        // A capped answer holds only the end of what was written since the last read.
+        const next = answer.truncated
+          ? appendTaskOutput('', withOutputGap(text, answer.output))
+          : appendTaskOutput(text, answer.output);
         text = next.text;
         earlierCut = earlierCut || next.cut;
       }

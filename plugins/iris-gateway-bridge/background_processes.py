@@ -610,6 +610,10 @@ def _stop(registry: Any, proc: Any, psutil: Any) -> dict[str, Any]:
             _resume_tree(psutil, proc.pid)
         except Exception:
             logger.debug("iris-gateway-bridge: resume before stop failed", exc_info=True)
+        else:
+            # It runs again from here on, whatever the stop below answers.
+            with _paused_lock:
+                _paused.pop(process_id, None)
     try:
         try:
             # consume_output=False keeps the agent's completion notice, so it learns of the stop.
@@ -618,10 +622,11 @@ def _stop(registry: Any, proc: Any, psutil: Any) -> dict[str, Any]:
             result = kill(process_id)
     except Exception as exc:
         return _answer(registry, proc, psutil, "stop", ok=False, code="stop_failed", message=str(exc))
-    with _paused_lock:
-        _paused.pop(process_id, None)
 
     outcome = str(result.get("status") or "") if isinstance(result, dict) else ""
+    if outcome in ("killed", "already_exited", "not_found"):
+        with _paused_lock:
+            _paused.pop(process_id, None)
     detail = str(result.get("error") or "") if isinstance(result, dict) else ""
     try:
         refreshed = registry.get(process_id)

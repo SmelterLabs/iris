@@ -408,6 +408,27 @@ describe('output', () => {
     expect(shown.endsWith('page reload src/App.svelte\n')).toBe(true);
   });
 
+  it('marks the place where the gateway left out part of a burst of output', async () => {
+    vi.useFakeTimers();
+    const api = fakeApi();
+    await render(api);
+    await click('[data-task-output-button]');
+
+    // More was written between two reads than one answer carries: only its end arrives.
+    api.output.mockResolvedValueOnce(
+      output({ output: 'line 9000\n', cursor: 900_000, truncated: true }),
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    flushSync();
+
+    const shown = q('[data-task-output-text]')!.textContent!;
+    expect(shown).toBe(
+      'VITE ready in 412 ms\nLocal: http://localhost:5173/\n… some output is not shown here …\nline 9000\n',
+    );
+    // The line above the output is about its start, which is still complete.
+    expect(q('[data-task-output]')!.textContent).not.toContain('earlier lines are not shown');
+  });
+
   it('stays at the end until the user scrolls up, and offers the way back', async () => {
     await render(fakeApi());
     await click('[data-task-output-button]');
