@@ -636,6 +636,21 @@ def test_a_failed_stop_keeps_the_paused_mark_when_the_process_could_not_be_woken
     assert (answer["ok"], answer["code"], answer["status"]) == (False, "stop_failed", "paused")
 
 
+def test_stopping_a_paused_process_never_wakes_a_recycled_pid(bg):
+    registry = FakeRegistry([make_proc("proc_aaaaaaaaaaaa")])
+    psutil = FakePsutil(children={4100: [4101]})
+    scope = open_scope(bg)
+    bg.control({"id": "proc_aaaaaaaaaaaa", "action": "pause"}, registry=registry, scope=scope, psutil=psutil)
+    psutil.calls.clear()
+    registry.alive_pids.discard(4100)  # the process is gone; its PID may be another program now
+
+    bg.control({"id": "proc_aaaaaaaaaaaa", "action": "stop"}, registry=registry, scope=scope, psutil=psutil)
+
+    assert psutil.calls == []
+    assert len(registry.kill_calls) == 1  # Hermes's own kill has the same guard
+    assert bg._paused == {}
+
+
 def test_paused_mark_is_dropped_when_the_process_exits_or_changes_pid(bg):
     proc = make_proc("proc_aaaaaaaaaaaa")
     registry = FakeRegistry([proc])

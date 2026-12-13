@@ -604,7 +604,12 @@ def _stop(registry: Any, proc: Any, psutil: Any) -> dict[str, Any]:
     if not callable(kill):
         return _answer(registry, proc, psutil, "stop", ok=False, code="unsupported",
                        message="This Hermes version cannot stop background processes.")
-    if _is_paused(proc) and psutil is not None:
+    if _is_paused(proc) and psutil is not None and not _pid_is_ours(registry, proc, psutil):
+        # The process ended behind Hermes's back and its PID may belong to something else now:
+        # nothing is left to wake, and nothing is signalled here.
+        with _paused_lock:
+            _paused.pop(process_id, None)
+    elif _is_paused(proc) and psutil is not None:
         # A suspended process cannot act on a terminate request; wake it so it can shut down in order.
         try:
             _resume_tree(psutil, proc.pid)

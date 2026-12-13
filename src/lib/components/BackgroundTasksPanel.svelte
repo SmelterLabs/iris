@@ -114,6 +114,19 @@
     rememberedScope = next;
   }
 
+  // Another chat or scope: what was shown belongs to the previous one. Declared before the
+  // effect that reads, so that one starts from the emptied list.
+  $effect(() => {
+    void scope;
+    void session?.id;
+    void session?.agentId;
+    untrack(() => {
+      list = null;
+      openKey = null;
+      errors = {};
+    });
+  });
+
   // Read when the section comes on screen and whenever what it lists changes: the scope,
   // the chat, or the chat's activity (a turn that ended may have started or ended a task).
   $effect(() => {
@@ -124,18 +137,6 @@
     void session?.updatedAt;
     void session?.status;
     untrack(() => void reload(list !== null));
-  });
-
-  // Another chat or scope: what was shown belongs to the previous one.
-  $effect(() => {
-    void scope;
-    void session?.id;
-    void session?.agentId;
-    untrack(() => {
-      list = null;
-      openKey = null;
-      errors = {};
-    });
   });
 
   const watching = $derived(active && (going.length > 0 || connecting));
