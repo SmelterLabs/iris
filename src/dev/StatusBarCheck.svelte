@@ -1,7 +1,8 @@
 <script lang="ts">
   import StatusBar from '../lib/components/StatusBar.svelte';
-  import StatusBarIcon from '../lib/components/StatusBarIcon.svelte';
-  import { contextTone, toSessionMetricsView, type SessionMetricsView } from '../lib/statusBar';
+  import ContextRing from '../lib/components/ContextRing.svelte';
+  import { CONTEXT_AMBER_PERCENT, CONTEXT_RED_PERCENT } from '../lib/contextUsage';
+  import { toSessionMetricsView, type SessionMetricsView } from '../lib/statusBar';
   import type { DeployStatus, RunUsage, SessionDensity, SessionMetrics, TurnRate } from '../lib/types';
 
   /** One state of the bar, built from invented figures. */
@@ -118,26 +119,33 @@
   };
   const idle = { liveRate: null, lastRate: measured, streaming: false, lastUsage: stockUsage };
 
-  /** Every percent at which the ring or its colour changes character. */
-  const RING_STEPS = [0, 1, 42, 70, 90, 100];
-  const RING_TONE = { normal: 'iris-status-tone-normal', warn: 'iris-status-tone-warn', danger: 'iris-status-tone-danger' };
+  type ContextFigures = NonNullable<SessionMetrics['context']>;
 
-  function contextAt(percent: number): Scenario {
-    return {
-      id: `context-${percent}`,
-      label: `Context ${percent}%`,
-      note:
-        percent === 0
-          ? 'Known and empty: the faint circle with 0% beside it, not a dash.'
-          : percent === 100
-            ? 'The outline is closed all the way round.'
-            : `The outline runs clockwise from the top for ${percent}% of the circle.`,
-      sessionActive: true,
-      metrics: metrics({ context: { used: percent * 2000, max: 200000, estimated: false, maxDefaulted: false, compressions: 0 } }),
-      ...idle,
-      deploy: deploy(),
-    };
+  function ringView(context: Partial<ContextFigures> | null, overrides: Partial<SessionMetrics> = {}) {
+    return toSessionMetricsView(
+      metrics({
+        context: context
+          ? { used: 0, max: 400000, estimated: false, maxDefaulted: false, compressions: 0, ...context }
+          : null,
+        ...overrides,
+      }),
+      Date.now(),
+    );
   }
+
+  /** Every state of the composer's context ring: unknown, then each percent at which it changes character. */
+  const RINGS: Array<{ label: string; metrics: SessionMetricsView | null; sessionModel?: string }> = [
+    { label: 'New session', metrics: null },
+    { label: 'No plugin', metrics: toSessionMetricsView(NO_PLUGIN, Date.now()) },
+    { label: 'After restart', metrics: ringView(null, { source: 'stored' }) },
+    ...[0, 1, 19, 49, 50, 79, 80, 100].map((percent) => ({
+      label: `${percent}%`,
+      metrics: ringView({ used: percent === 19 ? 76800 : percent * 4000 }),
+    })),
+    { label: 'Over the limit', metrics: ringView({ used: 110012, max: 64000 }) },
+    { label: 'Estimated', metrics: ringView({ used: 156000, max: 200000, estimated: true, compressions: 1 }) },
+    { label: 'Other model served', metrics: ringView({ used: 64000, max: 256000 }), sessionModel: 'alpha-small' },
+  ];
 
   /** Built on demand so cache deadlines are relative to the moment a scenario is picked. */
   function buildScenarios(): Scenario[] {
@@ -145,7 +153,7 @@
       {
         id: 'typical',
         label: 'Typical',
-        note: 'Context ring at 42%, cache warm with about four and a half minutes left, last turn measured.',
+        note: 'Cache warm with about four and a half minutes left, last turn measured.',
         sessionActive: true,
         metrics: metrics(),
         ...idle,
@@ -183,46 +191,9 @@
         deploy: deploy(),
       },
       {
-        id: 'context-warn',
-        label: 'Context 78%',
-        note: 'Amber from 70%. The size is an estimate, so the percent has a leading ~.',
-        sessionActive: true,
-        metrics: metrics({ context: { used: 156000, max: 200000, estimated: true, maxDefaulted: false, compressions: 1 } }),
-        ...idle,
-        deploy: deploy(),
-      },
-      {
-        id: 'context-danger',
-        label: 'Context 96%',
-        note: 'Red from 90%.',
-        sessionActive: true,
-        metrics: metrics({ context: { used: 192000, max: 200000, estimated: false, maxDefaulted: false, compressions: 2 } }),
-        ...idle,
-        deploy: deploy(),
-      },
-      {
-        id: 'context-defaulted',
-        label: 'Context, window not declared',
-        note: 'The size is exact but no window is declared for the model, so the limit is the gateway default and the percent has a leading ~. The tooltip says so.',
-        sessionActive: true,
-        metrics: metrics({ context: { used: 64000, max: 256000, estimated: false, maxDefaulted: true, compressions: 0 } }),
-        ...idle,
-        deploy: deploy(),
-      },
-      {
-        id: 'context-over',
-        label: 'Context above the limit',
-        note: 'The provider counted more tokens than the limit. Full red ring, 100%, and the tooltip gives both figures as reported.',
-        sessionActive: true,
-        metrics: metrics({ context: { used: 110012, max: 64000, estimated: false, maxDefaulted: false, compressions: 0 } }),
-        ...idle,
-        deploy: deploy(),
-      },
-      ...RING_STEPS.filter((percent) => percent !== 42).map(contextAt),
-      {
         id: 'streaming',
         label: 'Streaming',
-        note: 'A turn is running: the rate is an estimate and the context is read from the running turn.',
+        note: 'A turn is running: the rate is an estimate.',
         sessionActive: true,
         metrics: metrics({ source: 'live' }),
         lastUsage: stockUsage,
@@ -234,7 +205,7 @@
       {
         id: 'no-plugin',
         label: 'No bridge plugin',
-        note: 'Context shows an empty ring and a dash, cache a dash; both say what is needed. Tokens per second still works.',
+        note: 'Cache shows a dash and says what is needed. Tokens per second still works.',
         sessionActive: true,
         metrics: NO_PLUGIN,
         ...idle,
@@ -243,7 +214,7 @@
       {
         id: 'fresh',
         label: 'New session',
-        note: 'Nothing has run yet: an empty ring, and every session figure is a dash.',
+        note: 'Nothing has run yet: every session figure is a dash.',
         sessionActive: true,
         metrics: metrics({ source: 'none', context: null, cache: { warmUntil: null, tier: null, confidence: null, reason: null } }),
         lastUsage: null,
@@ -363,38 +334,20 @@
     />
   </div>
 
-  <section aria-label="Ring at every step">
-    <h2 class="text-xs font-semibold iris-ink">Ring at every step</h2>
+  <section aria-label="Context ring" data-check="context-rings">
+    <h2 class="text-xs font-semibold iris-ink">Context ring (composer)</h2>
     <p class="mt-1 max-w-2xl text-xs leading-relaxed iris-muted">
-      Unknown, then {RING_STEPS.join(', ')} percent, at the bar's size and enlarged four times. The second
-      row is the same drawing in dark ink on a white sheet: the ring uses only the text colour, so it
-      follows any theme.
+      The ring that sits beside Send, in every state: not known, then green, amber from
+      {CONTEXT_AMBER_PERCENT}% and red from {CONTEXT_RED_PERCENT}%. Hover or focus a ring for its figures; click it to
+      keep them open until Esc, a press outside or a second click.
     </p>
-    {#each [{ sheet: false }, { sheet: true }] as row (row.sheet)}
-      <div
-        class="mt-2 flex w-fit items-end gap-5 rounded-lg px-4 py-3 text-[0.71875rem] {row.sheet ? '' : 'iris-card'}"
-        style={row.sheet ? 'background: #fff; color: #3f3f46;' : ''}
-        data-check={row.sheet ? 'ring-sheet' : 'ring-theme'}
-      >
-        {#each [null, ...RING_STEPS] as step (step)}
-          <div
-            class="flex flex-col items-center gap-2 {row.sheet || step === null
-              ? ''
-              : RING_TONE[contextTone(step) as keyof typeof RING_TONE]} {step === null && !row.sheet
-              ? 'iris-status-tone-dim'
-              : ''}"
-            style={row.sheet && step !== null && step >= 70 ? `color: ${step >= 90 ? '#b91c1c' : '#b45309'};` : ''}
-          >
-            <span style="display: inline-flex; transform: scale(4); margin: 1.25rem;">
-              <StatusBarIcon name="ring" meter={step} />
-            </span>
-            <span class="inline-flex items-center gap-[0.3125rem]">
-              <StatusBarIcon name="ring" meter={step} />
-              <span>{step === null ? '—' : `${step}%`}</span>
-            </span>
-          </div>
-        {/each}
-      </div>
-    {/each}
+    <div class="iris-composer mt-2 flex w-fit flex-wrap items-end gap-4 px-4 py-3 text-[0.71875rem]">
+      {#each RINGS as ring (ring.label)}
+        <div class="flex flex-col items-center gap-1.5">
+          <ContextRing metrics={ring.metrics} lastUsage={stockUsage} sessionModel={ring.sessionModel ?? 'alpha-large'} />
+          <span class="iris-dim">{ring.label}</span>
+        </div>
+      {/each}
+    </div>
   </section>
 </div>

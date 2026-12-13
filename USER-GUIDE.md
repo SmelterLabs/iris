@@ -414,14 +414,22 @@ When another app or another agent's message starts a turn in one of your session
 
 ### Context, cache and speed
 
+**Context ring.** A small ring beside **Send** (or **Steer** while a turn runs) shows how much of the model's context window the session uses. It fills clockwise from the top: green below 50%, amber from 50%, red from 80%.
+
+![The context ring beside Send, with its details open](docs/images/context-ring.jpg)
+
+- **Details:** hover the ring, or `Tab` to it, for the percent used, the tokens in context against the window size (for example `76.8k of 400k tokens`), the tokens remaining, the model the window belongs to and the token counts of the last turn. Hover a shortened figure for the exact one. Click the ring, or press `Enter` or `Space` on it, to keep the details open; `Esc`, a click elsewhere or a second click closes them.
+- **Not known yet:** an empty gray ring means Iris has no figure, never that the context is empty: a new session before its first reply, a gateway without the Iris bridge plugin, or the first moments after a gateway restart. The details say which.
+- **Approximate and unusual figures:** a leading `~` means the gateway estimated the size or the model declares no window. If another model answered the last turn than the one the session is set to (a fallback, or a model you just picked), the details name both, and the figures move to the new model's window after its first turn. A full red ring above 100% means the provider counted more tokens than the reported limit.
+- The ring is in every session and does not depend on the status bar being shown.
+
 The left end of the status bar describes the open session (turn the bar off in **Settings → Appearance → Status bar**):
 
-- **Context window** — a ring and percent, amber from 70% and red from 90%. Hover for tokens used, the model's limit, the model and a token breakdown. A leading `~` means approximate; an empty ring with a dash means the figure is not known, and the tooltip says what is needed (the bridge plugin, or one more turn after a gateway restart).
 - **Prompt cache** — `Cache warm · 4m` counting down while your next message can reuse the provider's cached prompt, then `Cache cold`. `Cache —` means the expiry is not known.
 - **Turn tokens** — for example `12.4k in · 830 out` for one turn. Hover or `Tab` to it for the exact figures and any cache reads and writes; `Esc` closes the tooltip.
 - **Tokens per second** — an estimate such as `~37 t/s` while a reply streams, then the measured rate, such as `42 t/s`. Waiting for the first token, tool runs and approval waits are not counted. The tooltip shows the time to first token.
 
-A dash (`—`) means Iris does not have the figure, never that it is zero. Context and cache need the Iris bridge plugin on the gateway; turn tokens and speed work with any gateway.
+A dash (`—`) means Iris does not have the figure, never that it is zero. The context ring and the cache item need the Iris bridge plugin on the gateway; turn tokens and speed work with any gateway.
 
 ### Scheduled jobs (Crons)
 
@@ -909,7 +917,7 @@ An item that cannot be used right now is dimmed; hover it for the reason. The ar
 
 - **Remove project** takes the project off the list. Its folder and its sessions are kept.
 - **Close tab** ends what that tab was running (a shell, a page) and frees its memory; the tab starts afresh the next time you open it.
-- **Hide** takes one item off the status bar on this computer until you show it again. The update notice cannot be hidden. **Copy usage figures** copies every figure of the open session, hidden or not.
+- **Hide** takes one item off the status bar on this computer until you show it again. The update notice cannot be hidden. **Copy usage figures** copies every figure of the open session, hidden or not, and the context window figure shown by the ring beside **Send**.
 - **Open stream** opens the worker's stream pane beside the chat. **Steer…** opens it with the cursor in its steer field, and **Stop** opens it and stops the worker. **Steer…** and **Stop** appear while the worker runs and need a host with the session connection. **Steer…** is dimmed until the worker takes steering, as its steer field is. **Compare…** is offered only when the session has two or more sub-agents; it opens the comparison on the worker you clicked beside another one. If **Copy output** cannot reach the clipboard, a short note says so where the menu was.
 - **Send to terminal** leaves one line on the command line for you to run with Enter. Most shells run each line of a longer block as it arrives, so Iris asks before it sends several lines to such a shell.
 - **Save as file…** asks where to save in the desktop app and downloads the file in the browser client. The Browser and Sandbox tabs show web pages and keep the pages' own menus.
