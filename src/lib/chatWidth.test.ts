@@ -42,13 +42,13 @@ describe('chat width modes', () => {
     expect(chatWidthMaxWidth('comfortable')).toBe('48rem');
   });
 
-  it('maps the bounded modes to increasing limits and full to no limit', () => {
+  it('increases the column limit at each step up to Full', () => {
     const narrow = remValue(chatWidthMaxWidth('narrow'));
     const comfortable = remValue(chatWidthMaxWidth('comfortable'));
     const wide = remValue(chatWidthMaxWidth('wide'));
     expect(narrow).toBeLessThan(comfortable);
     expect(comfortable).toBeLessThan(wide);
-    expect(chatWidthMaxWidth('full')).toBe('none');
+    expect(wide).toBeLessThan(remValue(chatWidthMaxWidth('full')));
   });
 
   it('never sizes the column from the window', () => {
@@ -59,7 +59,7 @@ describe('chat width modes', () => {
 
   it('builds the inline style for the chat area root', () => {
     expect(chatAreaStyle('wide')).toBe(`${CHAT_MAX_WIDTH_PROPERTY}: 64rem;`);
-    expect(chatAreaStyle('full')).toBe('--iris-chat-max-width: none;');
+    expect(chatAreaStyle('full')).toBe('--iris-chat-max-width: 80rem;');
   });
 
   it('parses stored values and falls back to the default for anything else', () => {
@@ -82,14 +82,15 @@ describe('chat width modes', () => {
 describe('chat column width inside the chat area', () => {
   const modes = CHAT_WIDTH_OPTIONS.map((o) => o.id);
 
-  it('caps the bounded modes and lets full take everything in a roomy chat area', () => {
+  it('leaves room for margins in every mode in a roomy chat area', () => {
     expect(resolveChatColumnWidth('narrow', 1600)).toBe(640);
     expect(resolveChatColumnWidth('comfortable', 1600)).toBe(768);
     expect(resolveChatColumnWidth('wide', 1600)).toBe(1024);
-    expect(resolveChatColumnWidth('full', 1600)).toBe(1600);
+    expect(resolveChatColumnWidth('full', 1600)).toBe(1280);
   });
 
   it('squeezes with the chat area once it is narrower than the limit', () => {
+    expect(resolveChatColumnWidth('full', 1150)).toBe(1150);
     expect(resolveChatColumnWidth('wide', 900)).toBe(900);
     expect(resolveChatColumnWidth('comfortable', 900)).toBe(768);
     expect(resolveChatColumnWidth('comfortable', 700)).toBe(700);

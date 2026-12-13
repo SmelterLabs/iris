@@ -26,7 +26,7 @@ export const CHECK_SESSION: SessionSummary = {
 const LONG_PARAGRAPH =
   'This paragraph is long on purpose, so that it wraps at every chat width and the reflow is easy to see. ' +
   'Narrow keeps the line short. Comfortable is the standard width. Wide gives tables and code more room. ' +
-  'Full runs from one edge of the chat area to the other. When a panel next to the chat takes space, ' +
+  'Full is the widest centered column. When a panel next to the chat takes space, ' +
   'the chat area becomes smaller and the text wraps again, with no change to the setting.';
 
 /** A small invented picture, so a message with an attachment needs no file or network. */
@@ -65,7 +65,7 @@ export const CHECK_MESSAGES: PersistedMessage[] = (
       '| Narrow | 40rem | Centered in the chat area |',
       '| Comfortable | 48rem | Centered in the chat area |',
       '| Wide | 64rem | Centered in the chat area |',
-      '| Full | none | Fills the chat area |',
+      '| Full | 80rem | Centered in the chat area |',
       '',
       '```ts',
       'const columnWidth = Math.min(limit, chatAreaWidth - gutters); // never the window width',
