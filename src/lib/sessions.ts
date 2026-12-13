@@ -514,12 +514,14 @@ export function findMatchingProject(
   const norm = normalizePathKey(trimmed);
   if (!norm) return undefined;
   let best: ProjectConfig | undefined;
+  let bestLen = -1;
   for (const p of projects) {
     const pNorm = normalizePathKey(p.path);
     if (!pNorm) continue;
     if (norm === pNorm || norm.startsWith(`${pNorm}/`)) {
-      if (!best || p.path.length > best.path.length) {
+      if (!best || pNorm.length > bestLen) {
         best = p;
+        bestLen = pNorm.length;
       }
     }
   }
@@ -538,9 +540,10 @@ export interface DerivedSessionProject {
 }
 
 /**
- * Mirrors Rust `derive_project`: uses recorded `gitRepoRoot`/`cwd` first, then falls back
- * to the agent's configured `defaultProject` (visibly marked `projectInferred: true`),
- * or `Unassigned` when neither is available.
+ * Mirrors Rust `derive_project`: prefers a configured project matching `cwd` (so a nested
+ * project inside a parent git repository stays in its own group), otherwise uses recorded
+ * `gitRepoRoot`/`cwd`, then falls back to the agent's configured `defaultProject` (visibly
+ * marked `projectInferred: true`), or `Unassigned` when neither is available.
  */
 export function deriveSessionProject(
   input: {
@@ -550,7 +553,19 @@ export function deriveSessionProject(
   },
   projects: ProjectConfig[],
 ): DerivedSessionProject {
-  const recorded = input.gitRepoRoot?.trim() || input.cwd?.trim();
+  const cwd = input.cwd?.trim();
+  const repoRoot = input.gitRepoRoot?.trim();
+  if (cwd) {
+    const matchedCwd = findMatchingProject(cwd, projects);
+    if (matchedCwd) {
+      return {
+        projectName: matchedCwd.name,
+        projectInferred: false,
+      };
+    }
+  }
+
+  const recorded = repoRoot || cwd;
   if (recorded) {
     const matched = findMatchingProject(recorded, projects);
     return {

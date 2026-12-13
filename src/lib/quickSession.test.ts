@@ -311,15 +311,22 @@ describe('planNewSession', () => {
       { ...projects[0], defaultAgentId: 'agent-gamma' },
       { id: 'core', name: 'Core', path: `${DEMO}/packages/core`, defaultAgentId: 'agent-delta' },
     ];
-    const chat = { agentId: 'agent-beta', cwd: `${DEMO}/packages/core/src`, gitRepoRoot: DEMO, projectName: 'Demo App' };
-    // The sidebar lists the chat under the repository root, so New from it is for the root.
+    const chat = { agentId: 'agent-beta', cwd: `${DEMO}/packages/core/src`, gitRepoRoot: DEMO, projectName: 'Core' };
+    // The sidebar lists the chat under the configured nested project, so New from it is for Core.
     const projectPath = sessionProjectPath(chat, nested, agents);
-    expect(projectPath).toBe(DEMO);
+    expect(projectPath).toBe(`${DEMO}/packages/core/src`);
     expect(created({ inView: { agentId: chat.agentId, projectPath }, roster: { hosts, agents, projects: nested } })).toMatchObject({
-      agentId: 'agent-gamma',
-      projectPath: DEMO,
+      agentId: 'agent-delta',
+      projectPath: `${DEMO}/packages/core`,
     });
-    // Without a recorded repository root the recorded folder decides, as it does in the sidebar.
+    // An unconfigured subfolder inside an unconfigured repo still uses gitRepoRoot.
+    expect(
+      sessionProjectPath(
+        { agentId: 'agent-beta', cwd: '/workspace/ad-hoc/packages/web', gitRepoRoot: '/workspace/ad-hoc', projectName: 'ad-hoc' },
+        nested,
+        agents,
+      ),
+    ).toBe('/workspace/ad-hoc');
     expect(sessionProjectPath({ ...chat, gitRepoRoot: null }, nested, agents)).toBe(`${DEMO}/packages/core/src`);
     expect(sessionProjectPath({ agentId: 'agent-beta', cwd: null, projectName: 'Unassigned' }, nested, agents)).toBeNull();
   });

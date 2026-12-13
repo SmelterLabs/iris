@@ -523,6 +523,25 @@ describe('new session cwd resolution and inferred project badges', () => {
     );
     expect(withoutDefault).toEqual({ projectName: 'Unassigned', projectInferred: false });
 
+    // Configured nested project matching cwd wins over enclosing parent gitRepoRoot.
+    const nestedProjects: ProjectConfig[] = [
+      ...projects,
+      { id: 'nested-pkg', name: 'Nested Pkg', path: '/workspace/demo-app/packages/nested' },
+    ];
+    expect(
+      deriveSessionProject(
+        { cwd: '/workspace/demo-app/packages/nested', gitRepoRoot: '/workspace/demo-app' },
+        nestedProjects,
+      ),
+    ).toEqual({ projectName: 'Nested Pkg', projectInferred: false });
+    // Unconfigured subfolder inside an unconfigured repo still groups under gitRepoRoot.
+    expect(
+      deriveSessionProject(
+        { cwd: '/workspace/ad-hoc/packages/web', gitRepoRoot: '/workspace/ad-hoc' },
+        nestedProjects,
+      ),
+    ).toEqual({ projectName: 'ad-hoc', projectInferred: false });
+
     const unassignedBadge = getProjectBadgeInfo({
       projectName: withoutDefault.projectName,
       projectInferred: withoutDefault.projectInferred,
