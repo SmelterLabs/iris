@@ -2,8 +2,9 @@
 
 Registers ``plugin.iris-gateway-bridge.*`` methods via ``ctx.register_rpc`` so
 Iris can access gateway-wide approvals, fallback model chain editing, credential
-pool priority/cooldown/rename/reorder, and auxiliary title generation directly
-over the native WebSocket session connection without using port ``:8642``.
+pool priority/cooldown/rename/reorder, auxiliary title generation, and background
+process inspection and control directly over the native WebSocket session
+connection without using port ``:8642``.
 
 Hermes runs each handler inside the requested profile's authority scope and off
 the gateway event loop, so these helpers reuse the exact profile-scoped logic of
@@ -426,6 +427,41 @@ def rpc_subagents_list(
     }
 
 
+def _live_session_ids() -> list[str]:
+    """Ids of the sessions live in the calling profile, for scoping background processes."""
+    sessions = getattr(_active_authority(), "sessions", None)
+    if not isinstance(sessions, dict):
+        return []
+    return [str(sid) for sid in list(sessions) if sid]
+
+
+def rpc_background_processes_list(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import background_processes
+
+    _ = session_id
+    return background_processes.rpc_list(params, _live_session_ids())
+
+
+def rpc_background_process_log(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import background_processes
+
+    _ = session_id
+    return background_processes.rpc_log(params, _live_session_ids())
+
+
+def rpc_background_process_control(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import background_processes
+
+    _ = session_id
+    return background_processes.rpc_control(params, _live_session_ids())
+
+
 RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("approvals", rpc_approvals),
     ("approval_respond", rpc_approval_respond),
@@ -439,6 +475,9 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("title_capabilities", rpc_title_capabilities),
     ("title_generate", rpc_title_generate),
     ("subagents_list", rpc_subagents_list),
+    ("background_processes_list", rpc_background_processes_list),
+    ("background_process_log", rpc_background_process_log),
+    ("background_process_control", rpc_background_process_control),
 )
 
 
