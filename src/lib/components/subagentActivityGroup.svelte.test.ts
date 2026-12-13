@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { _resetContextMenuForTest } from '../contextMenu.svelte';
+import { SUBAGENT_NEEDS_SESSION_CONNECTION } from '../contextMenus/subagents';
+import { chooseMenuItem, menuItemById, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
 import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
@@ -86,6 +89,7 @@ const text = (el: Element, selector: string) =>
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
+  _resetContextMenuForTest({ desktop: true });
 });
 
 afterEach(() => {
@@ -93,6 +97,8 @@ afterEach(() => {
   mounted = [];
   document.body.innerHTML = '';
   subagentInspection.bindSession(null);
+  _resetContextMenuForTest();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -286,5 +292,82 @@ describe('SubagentActivityGroup', () => {
     document.body.innerHTML = '';
     render([running()], { onCompare });
     expect(document.querySelector('[data-compare-subagents]')).toBeNull();
+  });
+});
+
+describe('right-click on a sub-agent pill', () => {
+  it('offers a running worker its stream, Steer, Compare, its output and Stop', () => {
+    render([running(), returned()], { onCompare: vi.fn() });
+    const event = rightClick(pill('sub-a'));
+    expect(event.defaultPrevented).toBe(true);
+    expect(shownMenu()!.getAttribute('aria-label')).toMatch(/^Sub-agent /);
+    expect(menuLabels()).toEqual(['Open stream', 'Steer…', 'Compare…', 'Copy output', '—', 'Stop']);
+    expect(menuItemById('stop')!.classList.contains('iris-context-danger')).toBe(true);
+    expect(menuItemById('stop')!.disabled).toBe(false);
+    // It has returned nothing yet.
+    expect(menuItemById('copy-output')!.disabled).toBe(true);
+  });
+
+  it('hides Steer and Stop on a worker that has finished, and copies what it returned', async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    render([running(), returned()], { onCompare: vi.fn() });
+    rightClick(pill('sub-b'));
+    expect(menuLabels()).toEqual(['Open stream', 'Compare…', 'Copy output']);
+    chooseMenuItem('copy-output');
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('Coverage looks solid across 14 suites.');
+  });
+
+  it('shows Steer and Stop off, with the reason, on a host without the session connection', () => {
+    const { onInspect } = render([running()], { supported: false });
+    rightClick(pill('sub-a'));
+    expect(menuLabels()).toEqual(['Open stream', 'Steer…', 'Copy output', '—', 'Stop']);
+    for (const id of ['steer', 'stop']) {
+      expect(menuItemById(id)!.disabled).toBe(true);
+      expect(menuItemById(id)!.title).toBe(SUBAGENT_NEEDS_SESSION_CONNECTION);
+    }
+    menuItemById('stop')!.click();
+    flushSync();
+    expect(onInspect).not.toHaveBeenCalled();
+    expect(subagentInspection.command).toBeNull();
+  });
+
+  it('opens the stream of the worker', () => {
+    const { onInspect } = render([running(), returned()]);
+    rightClick(pill('sub-b'));
+    chooseMenuItem('open-stream');
+    expect(subagentInspection.inspectedId).toBe('sub-b');
+    expect(onInspect).toHaveBeenCalledExactlyOnceWith('sub-b');
+  });
+
+  it('hands Steer and Stop to the worker view, which runs them', () => {
+    const { onInspect } = render([running(), returned()]);
+    rightClick(pill('sub-a'));
+    chooseMenuItem('steer');
+    expect(onInspect).toHaveBeenLastCalledWith('sub-a');
+    expect(subagentInspection.inspectedId).toBe('sub-a');
+    expect(subagentInspection.command).toEqual({ subagentId: 'sub-a', kind: 'steer' });
+
+    rightClick(pill('sub-a'));
+    chooseMenuItem('stop');
+    expect(subagentInspection.command).toEqual({ subagentId: 'sub-a', kind: 'stop' });
+    // Asked once, it is not run a second time.
+    expect(subagentInspection.takeCommand('sub-a')).toBe('stop');
+    expect(subagentInspection.takeCommand('sub-a')).toBeNull();
+  });
+
+  it('compares the worker with the next one', () => {
+    const onCompare = vi.fn();
+    render([running(), returned()], { onCompare });
+    rightClick(pill('sub-b'));
+    chooseMenuItem('compare');
+    expect(onCompare).toHaveBeenCalledExactlyOnceWith('sub-b', 'sub-a');
+  });
+
+  it('has no Compare for a lone worker or without a compare view', () => {
+    render([running()], { onCompare: vi.fn() });
+    rightClick(pill('sub-a'));
+    expect(menuItemById('compare')).toBeNull();
   });
 });

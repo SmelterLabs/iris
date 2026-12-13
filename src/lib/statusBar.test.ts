@@ -20,6 +20,10 @@ import {
   formatCompactTokens,
   formatRate,
   formatSeconds,
+  HIDEABLE_STATUS_ITEMS,
+  parseHiddenStatusItems,
+  toggleHiddenStatusItem,
+  usageFiguresText,
   mergeSessionMetrics,
   resolveSegmentModes,
   segmentWidth,
@@ -735,5 +739,44 @@ describe('narrow windows', () => {
       }
       expect(segmentWidth(segment, 'hidden')).toBe(0);
     }
+  });
+});
+
+describe('items the user takes off the bar', () => {
+  it('reads a saved list: known ids only, each once, in the order of the bar', () => {
+    expect(parseHiddenStatusItems(['version', 'nope', 'cache', 'cache', 7])).toEqual(['cache', 'version']);
+    expect(parseHiddenStatusItems(undefined)).toEqual([]);
+    expect(parseHiddenStatusItems('cache')).toEqual([]);
+  });
+
+  it('hides an item and shows it again', () => {
+    const hidden = toggleHiddenStatusItem([], 'rate');
+    expect(hidden).toEqual(['rate']);
+    expect(toggleHiddenStatusItem(hidden, 'context')).toEqual(['context', 'rate']);
+    expect(toggleHiddenStatusItem(hidden, 'rate')).toEqual([]);
+    expect(toggleHiddenStatusItem(hidden, 'unknown')).toEqual(['rate']);
+  });
+
+  it('never offers to hide the update notice', () => {
+    expect(HIDEABLE_STATUS_ITEMS.map((item) => item.id)).not.toContain('update');
+  });
+});
+
+describe('usage figures as text', () => {
+  const segment = (id: string, side: 'left' | 'right', label: string, text: string): StatusSegment =>
+    ({ id, side, label, text, tone: 'normal' }) as StatusSegment;
+
+  it('gives one line per session figure and leaves the versions out', () => {
+    expect(
+      usageFiguresText([
+        segment('context', 'left', 'Context window', ' 42% '),
+        segment('turn-tokens', 'left', 'Turn tokens', '1.8k'),
+        segment('version', 'right', 'Iris version', 'v1.2.3'),
+      ]),
+    ).toBe('Context window: 42%\nTurn tokens: 1.8k');
+  });
+
+  it('is empty when no session is in view', () => {
+    expect(usageFiguresText([segment('version', 'right', 'Iris version', 'v1.2.3')])).toBe('');
   });
 });

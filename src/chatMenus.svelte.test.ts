@@ -9,10 +9,13 @@ import App from './App.svelte';
 import * as ipc from './lib/ipc';
 import * as attachmentsIpc from './lib/attachmentsIpc';
 import { _resetContextMenuForTest } from './lib/contextMenu.svelte';
+import { registerChatMenus } from './lib/contextMenus/chat';
+import * as saveFile from './lib/saveFile';
 import type { SessionSummary } from './lib/types';
 
 vi.mock('./lib/ipc', { spy: true });
 vi.mock('./lib/attachmentsIpc', { spy: true });
+vi.mock('./lib/saveFile', { spy: true });
 
 const PICTURE = 'data:image/png;base64,iVBORw0KGgo=';
 const REPLY = 'Run the **checks** first:\n\n```sh\npnpm run check\n```\n\nThen tag the release.';
@@ -183,12 +186,98 @@ it('selected text gets Copy, Quote in reply and a new session that starts with t
   expect(composer().value).toBe('> Then tag the release.\n\n');
 });
 
-it('a code block adds Copy code above the message items', async () => {
+it('a code block adds Copy code and Save as file above the message items', async () => {
+  vi.mocked(saveFile.canSaveFiles).mockReturnValue(true);
+  vi.mocked(saveFile.saveTextAsFile).mockResolvedValue('snippet.sh');
   await start();
   rightClick(reply().querySelector('pre code')!);
-  expect(labels()).toEqual(['Copy code', '—', 'Copy message', 'Copy as Markdown', 'Quote in reply', 'Fork from here']);
+  // No terminal in the browser client, so nothing offers to send the code to one.
+  expect(labels()).toEqual([
+    'Copy code',
+    'Save as file…',
+    '—',
+    'Copy message',
+    'Copy as Markdown',
+    'Quote in reply',
+    'Fork from here',
+  ]);
   await choose('Copy code');
   expect(writeText).toHaveBeenLastCalledWith('pnpm run check');
+
+  rightClick(reply().querySelector('pre code')!);
+  await choose('Save as file…');
+  // The name follows the language of the block; the user confirms it in the save dialog.
+  expect(saveFile.saveTextAsFile).toHaveBeenCalledExactlyOnceWith('snippet.sh', 'pnpm run check');
+});
+
+it('a code block has no Save as file where files cannot be saved', async () => {
+  vi.mocked(saveFile.canSaveFiles).mockReturnValue(false);
+  await start();
+  rightClick(reply().querySelector('pre code')!);
+  expect(labels()).not.toContain('Save as file…');
+  expect(labels()).not.toContain('Send to terminal');
+});
+
+it('says so beside the composer when the file could not be saved', async () => {
+  vi.mocked(saveFile.canSaveFiles).mockReturnValue(true);
+  vi.mocked(saveFile.saveTextAsFile).mockRejectedValue(new Error('disk full'));
+  await start();
+  rightClick(reply().querySelector('pre code')!);
+  await choose('Save as file…');
+  expect(document.body.textContent).toContain('Could not save the file.');
+});
+
+it('a code block sends its code to the terminal where there is one', async () => {
+  await start();
+  const sendToTerminal = vi.fn();
+  // The desktop app passes this action; registered last, it is the one the menu uses.
+  const undo = registerChatMenus(() => ({
+    quote: () => {},
+    report: () => {},
+    paste: () => {},
+    attach: () => [],
+    sendToTerminal,
+  }));
+  try {
+    rightClick(reply().querySelector('pre code')!);
+    expect(labels().slice(0, 3)).toEqual(['Copy code', 'Send to terminal', '—']);
+    expect(item('Send to terminal').title).toContain('One line waits for Enter');
+    await choose('Send to terminal');
+    expect(sendToTerminal).toHaveBeenCalledExactlyOnceWith('pnpm run check');
+  } finally {
+    undo();
+  }
+});
+
+it('the model button offers the picker, and the model actions once the model is known', async () => {
+  await start();
+  const button = document.querySelector<HTMLButtonElement>('[data-composer] [data-model-picker-trigger]')!;
+  const event = rightClick(button);
+  expect(event.defaultPrevented).toBe(true);
+  expect(menu()!.getAttribute('aria-label')).toBe('Model');
+  // This session has not reported its model yet.
+  expect(labels()).toEqual(['Switch model…']);
+  expect(button.getAttribute('aria-expanded')).toBe('false');
+  await choose('Switch model…');
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+});
+
+it('the model button stars the model of the session and makes it the default of the agent', async () => {
+  const withModel = { ...sessions[0], model: 'model-one', provider: 'provider-a' };
+  vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions: [withModel], errors: [] });
+  vi.mocked(ipc.getSession).mockImplementation(async () => withModel);
+  vi.mocked(ipc.saveUiPreferences).mockImplementation(async (ui) => ui);
+  await start();
+  const button = () => document.querySelector<HTMLButtonElement>('[data-composer] [data-model-picker-trigger]')!;
+  rightClick(button());
+  expect(labels()).toEqual(['Switch model…', '—', 'Set as default for Alpha', 'Add to favorites']);
+  await choose('Add to favorites');
+  expect(vi.mocked(ipc.saveUiPreferences).mock.calls.at(-1)![0].favoriteModels).toEqual([
+    expect.objectContaining({ provider: 'provider-a', model: 'model-one' }),
+  ]);
+
+  rightClick(button());
+  expect(labels()).toContain('Remove from favorites');
 });
 
 it('a picture opens its preview and can be copied where the webview allows it', async () => {

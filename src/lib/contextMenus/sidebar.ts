@@ -1,10 +1,11 @@
 /**
- * Right-click in the sidebar: a session row and an agent chip of the filter row.
+ * Right-click in the sidebar: a session row, a project header and an agent chip of the
+ * filter row.
  * `SessionSidebar.svelte` supplies the actions; these functions only decide which items
  * are shown, in which order and in which state.
  */
 import type { MenuEntry } from '../contextMenu.svelte';
-import type { AgentConfig, SessionSummary } from '../types';
+import type { AgentConfig, ProjectConfig, SessionSummary } from '../types';
 
 /** The address that opens a session in Iris: `iris://session/<id>?agent=<agent>&host=<host>`. */
 export function sessionLink(session: Pick<SessionSummary, 'id' | 'agentId' | 'hostId'>): string {
@@ -114,5 +115,72 @@ export function agentChipMenuItems(
       icon: 'sliders',
       run: () => openSettings('agents'),
     },
+  ];
+}
+
+export interface ProjectMenuInput {
+  /** The name on the group header. */
+  label: string;
+  /**
+   * The configured project behind the header. Null for a group Iris only inferred from its
+   * sessions' folders, and for the sessions without a project: there is nothing to rename,
+   * move or remove then.
+   */
+  project: Pick<ProjectConfig, 'id' | 'name' | 'path'> | null;
+  /** Another group is open that "Collapse others" would close. */
+  canCollapseOthers: boolean;
+  /** Why the folder cannot be shown in the Files tab right now; null when it can. */
+  filesBlocked?: string | null;
+}
+
+export interface ProjectMenuActions {
+  newSession: () => void;
+  /** Rename in place. Absent: the project list cannot be changed here. */
+  rename?: (() => void) | null;
+  /** Open the project's editor in Settings, where its folder is chosen. */
+  changeFolder?: (() => void) | null;
+  /** Show the project's folder in the Files tab of the right rail. */
+  openInFiles?: (() => void) | null;
+  collapseOthers: () => void;
+  /** Asks for confirmation itself. */
+  remove?: (() => void) | null;
+}
+
+/** What a right-click on a project header of the session list offers. */
+export function projectMenuItems(input: ProjectMenuInput, actions: ProjectMenuActions): MenuEntry[] {
+  const project = input.project;
+  const blocked = input.filesBlocked ?? null;
+  return [
+    { id: 'new-session', label: 'New session here', icon: 'plus', run: actions.newSession },
+    { separator: true },
+    project && actions.rename && { id: 'rename', label: 'Rename', icon: 'pencil', run: actions.rename },
+    project &&
+      actions.changeFolder && {
+        id: 'change-folder',
+        label: 'Change folder…',
+        icon: 'folder',
+        title: project.path,
+        run: actions.changeFolder,
+      },
+    project &&
+      actions.openInFiles && {
+        id: 'open-in-files',
+        label: 'Open folder in Files',
+        icon: 'eye',
+        disabled: blocked !== null,
+        title: blocked ?? project.path,
+        run: actions.openInFiles,
+      },
+    { separator: true },
+    input.canCollapseOthers && { id: 'collapse-others', label: 'Collapse others', run: actions.collapseOthers },
+    { separator: true },
+    project &&
+      actions.remove && {
+        id: 'remove',
+        label: 'Remove project',
+        icon: 'trash',
+        destructive: true,
+        run: actions.remove,
+      },
   ];
 }

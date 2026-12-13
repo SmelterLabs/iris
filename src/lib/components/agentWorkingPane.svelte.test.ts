@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { _resetContextMenuForTest } from '../contextMenu.svelte';
+import { chooseMenuItem, menuItemById, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
+import { SUBAGENT_NEEDS_SESSION_CONNECTION } from '../contextMenus/subagents';
 import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
@@ -105,6 +108,7 @@ function click(el: HTMLElement) {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
+  _resetContextMenuForTest({ desktop: true });
 });
 
 afterEach(() => {
@@ -112,6 +116,7 @@ afterEach(() => {
   mounted = [];
   document.body.innerHTML = '';
   subagentInspection.bindSession(null);
+  _resetContextMenuForTest();
   vi.useRealTimers();
 });
 
@@ -438,5 +443,55 @@ describe('AgentWorkingPane', () => {
     view.props.autoTuck = false;
     flushSync();
     expect(tucked()).toBe(true);
+  });
+});
+
+describe('right-click on a row of the agent pane', () => {
+  it('offers a running worker the same items as its pill, with Stop last and destructive', () => {
+    render([running(), returned()], { onCompare: vi.fn() });
+    const event = rightClick(row('sub-a'));
+    expect(event.defaultPrevented).toBe(true);
+    expect(shownMenu()!.getAttribute('aria-label')).toMatch(/^Sub-agent /);
+    expect(menuLabels()).toEqual(['Open stream', 'Steer…', 'Compare…', 'Copy output', '—', 'Stop']);
+    expect(menuItemById('stop')!.classList.contains('iris-context-danger')).toBe(true);
+  });
+
+  it('hides Steer and Stop on a worker that has finished', () => {
+    render([running(), returned()]);
+    rightClick(row('sub-b'));
+    expect(menuLabels()).toEqual(['Open stream', 'Copy output']);
+    expect(menuItemById('copy-output')!.disabled).toBe(false);
+  });
+
+  it('opens the worker and hands Steer and Stop to its detail view', () => {
+    const view = render([running(), returned()]);
+    rightClick(row('sub-b'));
+    chooseMenuItem('open-stream');
+    expect(subagentInspection.inspectedId).toBe('sub-b');
+    expect(view.onInspect).toHaveBeenLastCalledWith('sub-b');
+
+    rightClick(row('sub-a'));
+    chooseMenuItem('stop');
+    expect(view.onInspect).toHaveBeenLastCalledWith('sub-a');
+    expect(subagentInspection.command).toEqual({ subagentId: 'sub-a', kind: 'stop' });
+  });
+
+  it('shows Steer and Stop off, with the reason, without the session connection', () => {
+    const view = render([running()]);
+    view.props.roster = { supported: false, items: [running()] };
+    flushSync();
+    rightClick(row('sub-a'));
+    for (const id of ['steer', 'stop']) {
+      expect(menuItemById(id)!.disabled).toBe(true);
+      expect(menuItemById(id)!.title).toBe(SUBAGENT_NEEDS_SESSION_CONNECTION);
+    }
+  });
+
+  it('compares the worker with the next one', () => {
+    const onCompare = vi.fn();
+    render([running(), returned()], { onCompare });
+    rightClick(row('sub-b'));
+    chooseMenuItem('compare');
+    expect(onCompare).toHaveBeenCalledExactlyOnceWith('sub-b', 'sub-a');
   });
 });

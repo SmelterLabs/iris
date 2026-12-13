@@ -1,9 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { chatSubagentMenu } from '../contextMenus/subagents';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
   import { isSubagentActive, type SessionSubagentRoster, type SubagentState } from '../subagents';
-  import { subagentDisplayState, summarizeAgentPane } from '../subagentView';
+  import { subagentDisplayState, subagentModelName, summarizeAgentPane } from '../subagentView';
   import ModelLogo from './ModelLogo.svelte';
   import SubagentRow from './SubagentRow.svelte';
 
@@ -222,6 +223,12 @@
                   selected={subagentInspection.inspectedId === worker.subagentId}
                   nowMs={secondTick.now}
                   data-agent-pane-row={worker.subagentId}
+                  menu={{
+                    label: `Sub-agent ${subagentModelName(worker)}`,
+                    exclusive: true,
+                    items: () =>
+                      chatSubagentMenu(worker, { supported: roster?.supported ?? false, items }, onInspect, onCompare),
+                  }}
                   onclick={() => handleRow(worker)}
                 />
               {/each}

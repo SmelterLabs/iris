@@ -33,6 +33,7 @@
     testSandboxConnection,
     updateSandbox,
   } from '../sandboxesIpc';
+  import { provideRailTabActions } from '../contextMenus/rightRail';
   import type { RightRailTabProps } from '../rightRailTabs';
   import { parseCommandError } from '../settings/workspace';
   import SandboxIcon, { type SandboxIconName } from './SandboxIcon.svelte';
@@ -180,6 +181,26 @@
       actionError = parseCommandError(err).message;
     }
   }
+
+  // The tab's header in the rail offers what the toolbar does, while this body is mounted.
+  $effect(() =>
+    provideRailTabActions('browser', () =>
+      sandbox
+        ? {
+            reload: { run: reload, disabled: view === 'disconnected' || view === 'invalid' },
+            extra: [
+              {
+                id: 'open-window',
+                label: 'Open in dedicated window',
+                icon: 'external',
+                disabled: view === 'invalid',
+                run: () => run(openSandboxWindow),
+              },
+            ],
+          }
+        : {},
+    ),
+  );
 
   /** Save where this sandbox is shown, from one of the explanation screens. */
   async function setDisplayMode(mode: SandboxConfig['displayMode']) {

@@ -679,6 +679,46 @@ export function describeUpdate(
   };
 }
 
+// --------------------------------------------------------------------------- items the user hides
+
+/**
+ * The items a user can take off the bar (right-click on the bar), with the name the menu
+ * shows for each. The update marker is not among them: it is the way to an update.
+ * The choice is saved as `ui.statusBarHiddenItems` in the config file.
+ */
+export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'context', label: 'context window' },
+  { id: 'cache', label: 'prompt cache' },
+  { id: 'turn-tokens', label: 'turn tokens' },
+  { id: 'rate', label: 'tokens per second' },
+  { id: 'behind', label: 'commits behind' },
+  { id: 'hermes-version', label: 'Hermes version' },
+  { id: 'version', label: 'Iris version' },
+];
+
+/** Read the saved list: known ids only, each once, in the order of the bar. */
+export function parseHiddenStatusItems(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return HIDEABLE_STATUS_ITEMS.map((item) => item.id).filter((id) => raw.includes(id));
+}
+
+/** The list after hiding `id`, or showing it again when it is hidden. */
+export function toggleHiddenStatusItem(hidden: readonly string[], id: string): string[] {
+  const next = hidden.includes(id) ? hidden.filter((item) => item !== id) : [...hidden, id];
+  return parseHiddenStatusItems(next);
+}
+
+/**
+ * The session figures of the bar as text to copy: one `Name: value` line per figure, with
+ * the value as the bar shows it at full width. Empty when no session is in view.
+ */
+export function usageFiguresText(segments: readonly StatusSegment[]): string {
+  return segments
+    .filter((segment) => segment.side === 'left')
+    .map((segment) => `${segment.label}: ${segment.text.trim()}`)
+    .join('\n');
+}
+
 // --------------------------------------------------------------------------- narrow windows
 
 /**

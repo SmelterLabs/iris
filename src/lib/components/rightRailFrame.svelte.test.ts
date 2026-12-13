@@ -15,6 +15,9 @@ import {
   type RightRailTabId,
 } from '../rightRail';
 import type { RightRailTabBodies } from '../rightRailTabs';
+import { _resetContextMenuForTest } from '../contextMenu.svelte';
+import { chooseMenuItem, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
+import { provideRailTabActions } from '../contextMenus/rightRail';
 import RightRailFrame from './RightRailFrame.svelte';
 
 const WINDOW_WIDTH = 1600;
@@ -115,12 +118,14 @@ const fixtureCounts = () =>
 beforeEach(() => {
   setWindowWidth(WINDOW_WIDTH);
   delete (globalThis as Record<string, unknown>).__railFixture;
+  _resetContextMenuForTest({ desktop: true });
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
   if (mounted) void unmount(mounted);
   mounted = null;
+  _resetContextMenuForTest();
   document.body.innerHTML = '';
 });
 
@@ -491,5 +496,76 @@ describe('tab bodies', () => {
     await settle();
     expect(loader).toHaveBeenCalledTimes(2);
     expect(document.querySelector('[data-fixture-body]')).not.toBeNull();
+  });
+});
+
+describe('right-click on a tab', () => {
+  const fixture = () => import('../../dev/RightRailBodyFixture.svelte');
+
+  it('offers Reload, the tab\'s own items and closing the rail on the tab in view', async () => {
+    const reload = vi.fn();
+    const openWindow = vi.fn();
+    const undo = provideRailTabActions('browser', () => ({
+      reload: { run: reload },
+      extra: [{ id: 'open-window', label: 'Open in dedicated window', run: openWindow }],
+    }));
+    try {
+      const { calls } = render({ tab: 'browser', bodies: { browser: fixture } });
+      await settle();
+      const event = rightClick(tab('browser'));
+      expect(event.defaultPrevented).toBe(true);
+      expect(shownMenu()!.getAttribute('aria-label')).toBe('Sandbox tab');
+      expect(menuLabels()).toEqual(['Reload', 'Open in dedicated window', '—', 'Close workspace rail']);
+      chooseMenuItem('reload');
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      rightClick(tab('browser'));
+      chooseMenuItem('open-window');
+      expect(openWindow).toHaveBeenCalledTimes(1);
+
+      rightClick(tab('browser'));
+      chooseMenuItem('close-rail');
+      expect(calls.closes).toBe(1);
+    } finally {
+      undo();
+    }
+  });
+
+  it('closes a tab left open behind the one in view, and keeps the rail and the shown tab', async () => {
+    const { props, calls } = render({ tab: 'files', bodies: { files: fixture, terminal: fixture } });
+    await settle();
+    props.tab = 'terminal';
+    flushSync();
+    await settle();
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 0 });
+
+    rightClick(tab('files'));
+    expect(menuLabels()).toEqual(['Close tab']);
+    chooseMenuItem('close-tab');
+    await settle();
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 1 });
+    expect(calls.closes).toBe(0);
+    expect(props.tab).toBe('terminal');
+    expect(shownPanels()).toHaveLength(1);
+
+    // It starts afresh when it is shown again.
+    tab('files').click();
+    flushSync();
+    await settle();
+    expect(fixtureCounts()).toEqual({ mounts: 3, unmounts: 1 });
+  });
+
+  it('shows no menu of its own on a tab that was never opened', async () => {
+    render({ tab: 'files', bodies: { files: fixture, terminal: fixture } });
+    await settle();
+    rightClick(tab('terminal'));
+    expect(shownMenu()).toBeNull();
+  });
+
+  it('has no Reload on a tab with nothing to reload', async () => {
+    render({ tab: 'terminal', bodies: { terminal: fixture } });
+    await settle();
+    rightClick(tab('terminal'));
+    expect(menuLabels()).toEqual(['Close workspace rail']);
   });
 });

@@ -82,7 +82,19 @@ const xterm = vi.hoisted(() => {
     open(node: HTMLElement) {
       this.opened = node;
     }
-    attachCustomKeyEventHandler() {}
+    keyHandler: ((event: KeyboardEvent) => boolean) | null = null;
+    pasted: string[] = [];
+    focused = 0;
+    /** What the shell asked for; a shell with bracketed paste takes several lines as one. */
+    modes = { bracketedPasteMode: false };
+    attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) {
+      this.keyHandler = handler;
+    }
+    /** As the terminal library does: pasted text reaches the shell as input. */
+    paste(text: string) {
+      this.pasted.push(text);
+      for (const handler of this.dataHandlers) handler(text);
+    }
     onData(handler: (data: string) => void) {
       this.dataHandlers.push(handler);
     }
@@ -95,7 +107,9 @@ const xterm = vi.hoisted(() => {
     write(data: string) {
       this.written.push(data);
     }
-    focus() {}
+    focus() {
+      this.focused += 1;
+    }
     clear() {
       this.cleared += 1;
     }
@@ -139,6 +153,18 @@ vi.mock('@xterm/addon-fit', () => ({
 }));
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}));
 
+const clipboardText = vi.hoisted(() => ({ value: '', fails: false }));
+vi.mock('../contextMenus/clipboard', () => ({
+  readClipboardText: async () => {
+    if (clipboardText.fails) throw new Error('clipboard unavailable');
+    return clipboardText.value;
+  },
+}));
+
+import { confirmDialogState, settleConfirmDialog } from '../confirmDialog.svelte';
+import { _resetContextMenuForTest } from '../contextMenu.svelte';
+import { chooseMenuItem, menuItemById, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
+import { railRequests } from '../railRequests.svelte';
 import TerminalTab from './TerminalTab.svelte';
 
 function session(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -167,6 +193,7 @@ function session(overrides: Partial<SessionSummary> = {}): SessionSummary {
 
 let mounted: Record<string, unknown> | null = null;
 let inserted: string[] = [];
+let copied: string[] = [];
 
 /** Let the tab's start-up (imports, listeners) and any pending backend answer finish. */
 async function settle() {
@@ -221,11 +248,22 @@ beforeEach(() => {
   backend.unlistened = 0;
   xterm.FakeTerminal.instances = [];
   inserted = [];
+  clipboardText.value = '';
+  clipboardText.fails = false;
+  copied = [];
+  railRequests.clear();
+  _resetContextMenuForTest({ desktop: true });
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text: string) => void copied.push(text) },
+  });
 });
 
 afterEach(() => {
+  settleConfirmDialog(false);
   if (mounted) unmount(mounted);
   mounted = null;
+  _resetContextMenuForTest();
   document.body.innerHTML = '';
 });
 
@@ -458,5 +496,278 @@ describe('TerminalTab send selection to chat', () => {
     flushSync();
     expect(button('[data-terminal-send]').disabled).toBe(true);
     expect(button('[data-terminal-send]').title).toContain('Open a session');
+  });
+});
+
+describe('TerminalTab right-click menu', () => {
+  const panel = (key = 1) => document.querySelector<HTMLElement>(`[data-terminal-panel="${key}"]`)!;
+  const view = (key = 1) => document.getElementById(`terminal-view-${key}`)!;
+  const key = (init: KeyboardEventInit) => new KeyboardEvent('keydown', { cancelable: true, ...init });
+
+  it('offers the terminal\'s actions, with the selection ones off until text is selected', async () => {
+    await render();
+    const event = rightClick(view());
+    expect(event.defaultPrevented).toBe(true);
+    expect(shownMenu()!.getAttribute('aria-label')).toBe('Terminal');
+    expect(menuLabels()).toEqual([
+      'Copy',
+      'Paste',
+      'Send selection to chat',
+      '—',
+      'Clear',
+      'New shell',
+      '—',
+      'End shell',
+    ]);
+    expect(menuItemById('copy')!.disabled).toBe(true);
+    expect(menuItemById('send-selection')!.disabled).toBe(true);
+    expect(menuItemById('send-selection')!.title).toBe('Select text in the terminal first');
+    expect(menuItemById('paste')!.disabled).toBe(false);
+    expect(menuItemById('end-shell')!.classList.contains('iris-context-danger')).toBe(true);
+  });
+
+  it('keeps the selection when the menu opens, and copies it', async () => {
+    await render();
+    terminals()[0].select('error: build failed');
+    flushSync();
+    rightClick(view());
+    // Opening the menu neither clears the selection nor types anything into the shell.
+    expect(terminals()[0].selection).toBe('error: build failed');
+    expect(backend.writes).toEqual([]);
+    expect(menuItemById('copy')!.disabled).toBe(false);
+    chooseMenuItem('copy');
+    await settle();
+    expect(copied).toEqual(['error: build failed']);
+  });
+
+  it('pastes the clipboard through the terminal, so the shell gets it as input', async () => {
+    await render();
+    clipboardText.value = 'git status';
+    rightClick(view());
+    chooseMenuItem('paste');
+    await settle();
+    expect(terminals()[0].pasted).toEqual(['git status']);
+    expect(backend.writes).toEqual([{ id: 'term-1', data: 'git status' }]);
+  });
+
+  it('pastes nothing from an empty or unreadable clipboard', async () => {
+    await render();
+    rightClick(view());
+    chooseMenuItem('paste');
+    await settle();
+    clipboardText.fails = true;
+    rightClick(view());
+    chooseMenuItem('paste');
+    await settle();
+    expect(terminals()[0].pasted).toEqual([]);
+    expect(backend.writes).toEqual([]);
+  });
+
+  it('sends the selection to the chat, clears the terminal and opens another shell', async () => {
+    await render();
+    terminals()[0].select('$ run-tests\nok');
+    flushSync();
+    rightClick(view());
+    chooseMenuItem('send-selection');
+    expect(inserted).toEqual(['```\n$ run-tests\nok\n```']);
+
+    rightClick(view());
+    chooseMenuItem('clear');
+    expect(terminals()[0].cleared).toBe(1);
+
+    rightClick(view());
+    chooseMenuItem('new-shell');
+    await settle();
+    expect(subtabNames()).toEqual(['demo-app', 'demo-app 2']);
+  });
+
+  it('shows Send selection to chat off, with the reason, while no chat is open', async () => {
+    await render({ session: null, insertIntoComposer: undefined });
+    terminals()[0].select('some text');
+    flushSync();
+    rightClick(view());
+    expect(menuItemById('send-selection')!.disabled).toBe(true);
+    expect(menuItemById('send-selection')!.title).toContain('Open a session');
+  });
+
+  it('asks before ending a running shell, and keeps it on Cancel', async () => {
+    await render();
+    rightClick(view());
+    chooseMenuItem('end-shell');
+    await settle();
+    expect(confirmDialogState.current?.options.title).toBe('End shell?');
+    expect(confirmDialogState.current?.options.destructive).toBe(true);
+    settleConfirmDialog(false);
+    await settle();
+    expect(backend.kills).toEqual([]);
+    expect(subtabs()).toHaveLength(1);
+
+    rightClick(view());
+    chooseMenuItem('end-shell');
+    await settle();
+    settleConfirmDialog(true);
+    await settle();
+    expect(backend.kills).toEqual(['term-1']);
+    expect(subtabs()).toHaveLength(0);
+  });
+
+  it('closes the sub-tab of a shell that has ended without asking, and cannot paste into it', async () => {
+    await render();
+    backend.onExit!({ id: 'term-1', exitCode: 0 });
+    await settle();
+    rightClick(view());
+    expect(menuItemById('paste')!.disabled).toBe(true);
+    expect(menuItemById('paste')!.title).toBe('This shell has ended');
+    expect(menuItemById('end-shell')!.textContent).toContain('Close shell tab');
+    chooseMenuItem('end-shell');
+    await settle();
+    expect(confirmDialogState.current).toBeNull();
+    expect(subtabs()).toHaveLength(0);
+  });
+
+  it('gives a shell\'s sub-tab New shell and End shell', async () => {
+    await render();
+    rightClick(subtabs()[0]);
+    expect(menuLabels()).toEqual(['New shell', '—', 'End shell']);
+    chooseMenuItem('end-shell');
+    await settle();
+    settleConfirmDialog(true);
+    await settle();
+    expect(backend.kills).toEqual(['term-1']);
+  });
+
+  it('answers for the terminal that was clicked', async () => {
+    await render();
+    await click('[data-terminal-new]');
+    terminals()[0].select('from the first shell');
+    flushSync();
+    rightClick(view(2));
+    expect(menuItemById('copy')!.disabled).toBe(true);
+    expect(panel(2).classList.contains('flex')).toBe(true);
+  });
+
+  it('leaves the terminal\'s own copy and paste keys as they were', async () => {
+    await render();
+    const term = terminals()[0];
+    const handler = term.keyHandler!;
+    // Paste: left to the webview, whose paste event the terminal turns into input.
+    expect(handler(key({ key: 'v', ctrlKey: true }))).toBe(false);
+    // Ctrl+C without a selection belongs to the shell.
+    expect(handler(key({ key: 'c', ctrlKey: true }))).toBe(true);
+    term.select('selected output');
+    const copy = key({ key: 'c', ctrlKey: true });
+    expect(handler(copy)).toBe(false);
+    expect(copy.defaultPrevented).toBe(true);
+    await settle();
+    expect(copied).toEqual(['selected output']);
+    // The same keys with the menu having been open and closed.
+    rightClick(view());
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(shownMenu()).toBeNull();
+    expect(handler(key({ key: 'v', ctrlKey: true }))).toBe(false);
+    term.type('ls\r');
+    expect(backend.writes.at(-1)).toEqual({ id: 'term-1', data: 'ls\r' });
+  });
+});
+
+describe('TerminalTab text sent from the chat', () => {
+  it('puts it on the command line of the shell on screen, without running it', async () => {
+    railRequests.sendToTerminal('pnpm run check\n');
+    await render();
+    expect(terminals()[0].pasted).toEqual(['pnpm run check']);
+    expect(backend.writes).toEqual([{ id: 'term-1', data: 'pnpm run check' }]);
+    expect(railRequests.terminalInput).toBeNull();
+  });
+
+  it('waits for a shell that is still starting', async () => {
+    backend.held = [];
+    railRequests.sendToTerminal('echo ready');
+    await render();
+    expect(terminals()[0].pasted).toEqual([]);
+    backend.held.splice(0).forEach((release) => release());
+    await settle();
+    expect(terminals()[0].pasted).toEqual(['echo ready']);
+  });
+
+  it('starts a new shell when the one on screen has ended', async () => {
+    await render();
+    backend.onExit!({ id: 'term-1', exitCode: 0 });
+    await settle();
+    railRequests.sendToTerminal('echo again');
+    await settle();
+    expect(subtabs()).toHaveLength(2);
+    expect(terminals()[0].pasted).toEqual([]);
+    expect(terminals()[1].pasted).toEqual(['echo again']);
+  });
+
+  it('starts one shell for the text, not shell after shell, when shells cannot start', async () => {
+    backend.spawnFailure = 'The folder /workspace/demo-app does not exist on this computer.';
+    railRequests.sendToTerminal('echo never');
+    await render();
+    for (let i = 0; i < 5; i += 1) await settle();
+    // The shell the tab opens with, and one more for the text.
+    expect(subtabs()).toHaveLength(2);
+    expect(railRequests.terminalInput).toBeNull();
+    expect(terminals().flatMap((terminal) => terminal.pasted)).toEqual([]);
+
+    // Text sent later gets one attempt of its own, and reaches a shell that does start.
+    backend.spawnFailure = null;
+    railRequests.sendToTerminal('echo later');
+    for (let i = 0; i < 5; i += 1) await settle();
+    expect(subtabs()).toHaveLength(3);
+    expect(terminals().at(-1)!.pasted).toEqual(['echo later']);
+    expect(railRequests.terminalInput).toBeNull();
+  });
+
+  it('drops the text when the shell on screen has ended and a new one cannot start', async () => {
+    await render();
+    backend.onExit!({ id: 'term-1', exitCode: 0 });
+    await settle();
+    backend.spawnFailure = 'The shell could not be started.';
+    railRequests.sendToTerminal('echo again');
+    for (let i = 0; i < 5; i += 1) await settle();
+    expect(subtabs()).toHaveLength(2);
+    expect(backend.spawns).toHaveLength(2);
+    expect(railRequests.terminalInput).toBeNull();
+  });
+
+  it('takes text that arrives while the tab is already open', async () => {
+    await render();
+    railRequests.sendToTerminal('echo later\n\n');
+    await settle();
+    expect(terminals()[0].pasted).toEqual(['echo later']);
+  });
+
+  it('asks before several lines go to a shell that would run them, and sends none when declined', async () => {
+    await render();
+    railRequests.sendToTerminal('first\r\nsecond\nthird\n');
+    await settle();
+    expect(terminals()[0].pasted).toEqual([]);
+    expect(confirmDialogState.current?.options).toMatchObject({
+      title: 'Run these lines in the terminal?',
+      confirmLabel: 'Send',
+    });
+    expect(confirmDialogState.current?.options.message).toContain('The first 2 lines run at once');
+    settleConfirmDialog(false);
+    await settle();
+    expect(terminals()[0].pasted).toEqual([]);
+    expect(backend.writes).toEqual([]);
+
+    railRequests.sendToTerminal('first\nsecond');
+    await settle();
+    expect(confirmDialogState.current?.options.message).toContain('The first line runs at once');
+    settleConfirmDialog(true);
+    await settle();
+    expect(terminals()[0].pasted).toEqual(['first\nsecond']);
+  });
+
+  it('sends several lines without asking to a shell that takes a paste as one piece', async () => {
+    await render();
+    terminals()[0].modes.bracketedPasteMode = true;
+    railRequests.sendToTerminal('first\nsecond\n');
+    await settle();
+    expect(confirmDialogState.current).toBeNull();
+    expect(terminals()[0].pasted).toEqual(['first\nsecond']);
   });
 });

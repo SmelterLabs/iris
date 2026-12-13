@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { settingsFocus } from '../settingsFocus.svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
   import {
     defaultFolderHostId,
@@ -268,6 +269,16 @@
     await tick();
     document.getElementById(`settings-project-${project.id}`)?.scrollIntoView({ block: 'nearest' });
   }
+
+  // A project someone asked to edit from outside Settings (the sidebar's "Change folder").
+  $effect(() => {
+    if (!workspace || !settingsFocus.projectId) return;
+    untrack(() => {
+      const id = settingsFocus.takeProject();
+      const project = projects.find((p) => p.id === id);
+      if (project) void jumpToProject(project);
+    });
+  });
 
   function openRemoveProject(project: ProjectConfig) {
     errors = {};

@@ -32,6 +32,7 @@
     onBrowserState,
     type BrowserSupport,
   } from '../browserPaneIpc';
+  import { provideRailTabActions } from '../contextMenus/rightRail';
   import type { RightRailTabProps } from '../rightRailTabs';
   import BrowserExtensionsMenu from './BrowserExtensionsMenu.svelte';
   import { isExtensionPageUrl } from '../browserExtensions';
@@ -84,6 +85,16 @@
       actionError = browserErrorText(err, fallback);
     }
   }
+
+  // The tab's header in the rail offers Reload while this body is mounted.
+  $effect(() =>
+    provideRailTabActions('web', () => ({
+      reload: {
+        run: () => run(browserReload, 'The page could not be reloaded.'),
+        disabled: !opened || isStartPage(pane),
+      },
+    })),
+  );
 
   function submitAddress(e: SubmitEvent) {
     e.preventDefault();
