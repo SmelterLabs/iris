@@ -142,6 +142,7 @@
   import QuestionCard from './QuestionCard.svelte';
   import SubagentActivityGroup from './SubagentActivityGroup.svelte';
   import type { SessionSubagentRoster } from '../subagents';
+  import { anchorSubagentBatchesToTurns, groupSubagentBatches } from '../subagentView';
 
   interface Props {
     session: SessionSummary;
@@ -832,6 +833,13 @@
   let mentionDismissedAt = $state<number | null>(null);
   let delegationRouting = $state<DelegationRoutingResponse | null>(null);
   let enablingModelRouting = $state(false);
+  let routingEnabledMidSession = $state(false);
+  let applyingModelRoutingNow = $state(false);
+
+  $effect(() => {
+    const _sid = session.id;
+    routingEnabledMidSession = false;
+  });
 
   $effect(() => {
     const agentId = session.agentId;
@@ -855,10 +863,27 @@
     try {
       await setDelegationBackend(session.agentId, 'iris_models');
       delegationRouting = await getDelegationRouting(session.agentId);
+      if (turns.length > 0) {
+        routingEnabledMidSession = true;
+      }
     } catch (err) {
       composerError = err instanceof Error ? err.message : String(err);
     } finally {
       enablingModelRouting = false;
+    }
+  }
+
+  async function applyModelRoutingToCurrentChat() {
+    if (applyingModelRoutingNow || isRunning) return;
+    applyingModelRoutingNow = true;
+    composerError = null;
+    try {
+      await onSend('/delegation iris_models --now', []);
+      routingEnabledMidSession = false;
+    } catch (err) {
+      composerError = err instanceof Error ? err.message : String(err);
+    } finally {
+      applyingModelRoutingNow = false;
     }
   }
 
@@ -1159,6 +1184,11 @@
     return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId) ?? null, messages);
   });
   const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext));
+  const anchoredSubagents = $derived(
+    subagentRoster && subagentRoster.items.length > 0
+      ? anchorSubagentBatchesToTurns(groupSubagentBatches(subagentRoster.items), turns)
+      : null,
+  );
   const liveRunning = $derived(liveTurn !== null && liveTurn.outcome === 'running');
   const liveStatus = $derived.by((): LiveStatus | null => {
     if (!liveRunning) return null;
@@ -1921,11 +1951,27 @@
                 </div>
               {/if}
             {/if}
+            {#if subagentRoster && onInspectSubagent}
+              {@const turnBatches = anchoredSubagents?.byTurnId.get(turn.id) ?? []}
+              {#if turnBatches.length > 0}
+                <SubagentActivityGroup
+                  roster={{
+                    supported: subagentRoster.supported,
+                    items: turnBatches.flatMap((batch) => batch.items),
+                  }}
+                  onInspect={onInspectSubagent}
+                  onCompare={onCompareSubagents}
+                />
+              {/if}
+            {/if}
           </div>
         {/each}
-        {#if subagentRoster && subagentRoster.items.length > 0 && onInspectSubagent}
+        {#if subagentRoster && onInspectSubagent && anchoredSubagents && anchoredSubagents.unanchored.length > 0}
           <SubagentActivityGroup
-            roster={subagentRoster}
+            roster={{
+              supported: subagentRoster.supported,
+              items: anchoredSubagents.unanchored.flatMap((batch) => batch.items),
+            }}
             onInspect={onInspectSubagent}
             onCompare={onCompareSubagents}
           />
@@ -2032,19 +2078,36 @@
               </button>
             </span>
           {/each}
-          {#if delegationRouting?.supported && delegationRouting.configured === 'default' && hasIrisModelsBackend(delegationRouting)}
-            <button
-              type="button"
-              class="iris-control px-2 py-0.5 text-scaled-[10.5px]"
-              disabled={enablingModelRouting}
-              onclick={() => void enableIrisModelRouting()}
-            >
-              {enablingModelRouting ? 'Enabling…' : 'Enable @model routing'}
-            </button>
+          {#if delegationRouting?.supported && delegationRouting.configured === 'default'}
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[10.5px]" data-model-routing-warn>
+              @model routing is off — workers will use the default model
+            </span>
+            {#if hasIrisModelsBackend(delegationRouting)}
+              <button
+                type="button"
+                class="iris-control px-2 py-0.5 text-scaled-[10.5px]"
+                disabled={enablingModelRouting}
+                onclick={() => void enableIrisModelRouting()}
+              >
+                {enablingModelRouting ? 'Enabling…' : 'Enable @model routing'}
+              </button>
+            {/if}
           {:else if delegationRouting?.blockedReason}
             <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[10.5px]">
               {delegationRouting.blockedReason}
             </span>
+          {:else if routingEnabledMidSession}
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 text-scaled-[10.5px]" data-model-routing-mid-session>
+              Enabled for new chats — apply to this chat before sending
+            </span>
+            <button
+              type="button"
+              class="iris-control px-2 py-0.5 text-scaled-[10.5px]"
+              disabled={applyingModelRoutingNow || isRunning}
+              onclick={() => void applyModelRoutingToCurrentChat()}
+            >
+              {applyingModelRoutingNow ? 'Applying…' : 'Apply to this chat'}
+            </button>
           {/if}
         </div>
       {/if}
