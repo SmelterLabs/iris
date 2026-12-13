@@ -154,9 +154,11 @@
   import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
   import QuestionCard from './QuestionCard.svelte';
-  import AgentWorkingPane from './AgentWorkingPane.svelte';
+  import SubagentStage from './SubagentStage.svelte';
   import SubagentActivityGroup from './SubagentActivityGroup.svelte';
   import type { SessionSubagentRoster } from '../subagents';
+  import { subagentInspection } from '../subagentInspection.svelte';
+  import { layoutSubagentStage } from '../subagentStream';
   import { anchorSubagentBatchesToTurns, groupSubagentBatches } from '../subagentView';
 
   interface Props {
@@ -247,8 +249,8 @@
     onHistoryLoaded?: () => void;
     /** Session-scoped delegated sub-agents for this chat. */
     subagentRoster?: SessionSubagentRoster | null;
-    /** A sub-agent pill changed the inspected worker: its id, or null when none is now. */
-    onInspectSubagent?: (subagentId: string | null) => void;
+    /** Read this chat's sub-agent roster again (after one was stopped). */
+    onRefreshSubagents?: () => void;
     /** Open the 2-up compare view for two workers in this chat. */
     onCompareSubagents?: (leftId?: string, rightId?: string) => void;
     /** Put text on the command line of the Terminal tab; a code block's menu offers it when given. */
@@ -312,7 +314,7 @@
     onAskInNewSession,
     onHistoryLoaded,
     subagentRoster = null,
-    onInspectSubagent,
+    onRefreshSubagents,
     onCompareSubagents,
     onSendToTerminal = null,
     agentDefaultModel = null,
@@ -1284,6 +1286,26 @@
     return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId) ?? null, messages);
   });
   const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext));
+  // The stage's width decides how the sub-agent panes share it, and whether the transcript
+  // moves aside for the stream pane or is covered by it (`layoutSubagentStage`).
+  let stageEl = $state<HTMLDivElement | null>(null);
+  let stageWidth = $state(0);
+  $effect(() => {
+    const el = stageEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    stageWidth = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      stageWidth = el.clientWidth;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+  const streamInset = $derived.by(() => {
+    const id = subagentInspection.inspectedId;
+    const open = Boolean(id && subagentRoster?.items.some((item) => item.subagentId === id));
+    return layoutSubagentStage(stageWidth, open).transcriptInset;
+  });
+
   const anchoredSubagents = $derived(
     subagentRoster && subagentRoster.items.length > 0
       ? anchorSubagentBatchesToTurns(groupSubagentBatches(subagentRoster.items), turns)
@@ -1376,6 +1398,22 @@
     if (pinnedToBottom) {
       tick().then(() => scrollToBottom(false));
     }
+  });
+
+  // The transcript is reflowed while it moves aside for the stream pane, or back. A chat
+  // that was showing its end keeps showing it for as long as that takes.
+  let lastStreamInset = 0;
+  $effect(() => {
+    const inset = streamInset;
+    if (inset === lastStreamInset) return;
+    lastStreamInset = inset;
+    if (!untrack(() => pinnedToBottom) || typeof requestAnimationFrame !== 'function') return;
+    const until = performance.now() + 360;
+    let frame = requestAnimationFrame(function follow(now) {
+      if (transcriptEl) transcriptEl.scrollTop = transcriptEl.scrollHeight;
+      if (now < until) frame = requestAnimationFrame(follow);
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   function scrollToBottom(force: boolean) {
@@ -1814,14 +1852,16 @@
     </div>
   {/if}
 
-  <!-- The chat stage: the transcript, and the agent pane floating over its top right. -->
-  <div class="relative flex min-h-0 flex-1 flex-col" data-chat-stage>
+  <!-- The chat stage: the transcript, with the agent pane and the sub-agent stream pane
+       floating over its right side. -->
+  <div class="relative flex min-h-0 flex-1 flex-col" bind:this={stageEl} data-chat-stage>
   <!-- Transcript Scroll Container -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     bind:this={transcriptEl}
     class="iris-chat-scroll-gutter relative flex-1 overflow-y-auto bg-transparent py-4"
+    style:--iris-stream-inset="{streamInset}px"
     data-zoom-scroll="follow"
     data-transcript-scroll
     onscroll={handleTranscriptScroll}
@@ -2070,7 +2110,7 @@
                 </div>
               {/if}
             {/if}
-            {#if subagentRoster && onInspectSubagent}
+            {#if subagentRoster}
               {@const turnBatches = anchoredSubagents?.byTurnId.get(turn.id) ?? []}
               {#if turnBatches.length > 0}
                 <SubagentActivityGroup
@@ -2078,20 +2118,18 @@
                     supported: subagentRoster.supported,
                     items: turnBatches.flatMap((batch) => batch.items),
                   }}
-                  onInspect={onInspectSubagent}
                   onCompare={onCompareSubagents}
                 />
               {/if}
             {/if}
           </div>
         {/each}
-        {#if subagentRoster && onInspectSubagent && anchoredSubagents && anchoredSubagents.unanchored.length > 0}
+        {#if subagentRoster && anchoredSubagents && anchoredSubagents.unanchored.length > 0}
           <SubagentActivityGroup
             roster={{
               supported: subagentRoster.supported,
               items: anchoredSubagents.unanchored.flatMap((batch) => batch.items),
             }}
-            onInspect={onInspectSubagent}
             onCompare={onCompareSubagents}
           />
         {/if}
@@ -2115,15 +2153,19 @@
       </button>
     {/if}
   </div>
-  {#if onInspectSubagent}
-    {#key viewKey}
-      <AgentWorkingPane
-        roster={subagentRoster}
-        onInspect={onInspectSubagent}
-        onCompare={onCompareSubagents}
-      />
-    {/key}
-  {/if}
+  {#key viewKey}
+    <SubagentStage
+      roster={subagentRoster}
+      agentId={session.agentId}
+      sessionId={session.id}
+      {stageWidth}
+      onCompare={onCompareSubagents}
+      onRefresh={onRefreshSubagents}
+      onPreview={(subject) => {
+        previewSubject = subject;
+      }}
+    />
+  {/key}
   </div>
 
   <!-- Composer Area -->
