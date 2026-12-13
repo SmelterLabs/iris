@@ -398,7 +398,6 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#sub-agents)
 
-- **Sent `@model` pills** — Each recognised `@model:` mention in a sent message is a pill in that model's colour with its logo and name; copying gives the typed text.
 - **Sub-agent pills** — One model-tinted pill per worker under the turn that delegated it: logo with a working halo, model name, live status and timer, then a completion dot and final duration. Click to open its stream, again to close, another to swap; Compare beside them.
 - **Agent pane** — Floating glass pane at the top right of the chat that slides out when sub-agents start: logos with working halos, a live count, Compare, a collapsible list of compact rows that open a worker's stream like its pill, and an edge tick that tucks the pane away and pulls it back. Glides left beside an open stream pane; tucks itself when the chat is too narrow for both.
 - **Sub-agent stream pane** — Full-height glass pane on the right of the chat for the inspected worker: logo with halo, model, status and elapsed time, close; assigned task, reasoning, expandable tool calls with spinner or check and duration, live log, returned output as markdown; Steer and Stop pinned below while it runs. Reads only while open and recovers after a gateway restart.

@@ -117,9 +117,12 @@
   let taskOpen = $state(false);
   let steerText = $state('');
   let steering = $state(false);
-  let steerNotice = $state<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(null);
   let stopping = $state(false);
-  let stopNotice = $state<string | null>(null);
+  /** The gateway's answer to the last Steer or Stop; one at a time, the newest. */
+  type FootNotice = { tone: 'ok' | 'warn' | 'err'; text: string };
+  let footNotice = $state<FootNotice | null>(null);
+  /** Tells a Steer or Stop still in flight that the pane has moved on to another worker. */
+  let actionEpoch = 0;
 
   // Reads in flight belong to one opening of one worker; `generation` tells them apart.
   let generation = 0;
@@ -159,8 +162,10 @@
     expanded = {};
     taskOpen = false;
     steerText = '';
-    steerNotice = null;
-    stopNotice = null;
+    footNotice = null;
+    actionEpoch += 1;
+    steering = false;
+    stopping = false;
   });
 
   const openId = $derived(open && supported ? (inspected?.subagentId ?? null) : null);
@@ -294,39 +299,49 @@
     const current = inspected;
     const text = steerText.trim();
     if (!current || !text || steering || !supported || !current.acceptingSteer) return;
+    const epoch = actionEpoch;
     steering = true;
-    steerNotice = null;
+    footNotice = null;
+    let notice: FootNotice;
+    let sent = false;
     try {
       const res = await api.steer(agentId, sessionId, current.subagentId, text);
-      if (res.status === 'queued') {
-        steerText = '';
-        steerNotice = { tone: 'ok', text: 'Sent. The sub-agent reads it on its next step.' };
-      } else if (res.status === 'rejected') {
-        steerNotice = { tone: 'warn', text: 'Not sent: the sub-agent is no longer taking steering.' };
-      } else {
-        steerNotice = { tone: 'warn', text: `The gateway answered: ${res.status}` };
-      }
+      sent = res.status === 'queued';
+      notice = sent
+        ? { tone: 'ok', text: 'Sent. The sub-agent reads it on its next step.' }
+        : res.status === 'rejected'
+          ? { tone: 'warn', text: 'Not sent: the sub-agent is no longer taking steering.' }
+          : { tone: 'warn', text: `The gateway answered: ${res.status}` };
     } catch (err) {
-      steerNotice = { tone: 'err', text: err instanceof Error ? err.message : String(err) };
-    } finally {
-      steering = false;
+      notice = { tone: 'err', text: err instanceof Error ? err.message : String(err) };
     }
+    // The answer belongs to the worker it was asked about, not to one swapped to since.
+    if (epoch !== actionEpoch) return;
+    if (sent) steerText = '';
+    footNotice = notice;
+    steering = false;
   }
 
   async function handleStop() {
     const current = inspected;
     if (!current || stopping || !supported) return;
+    const epoch = actionEpoch;
     stopping = true;
-    stopNotice = null;
+    footNotice = null;
+    let notice: FootNotice;
     try {
       const res = await api.stop(agentId, sessionId, current.subagentId);
-      stopNotice = res.found ? 'Stop requested. The sub-agent is winding down.' : 'The sub-agent had already finished.';
+      notice = {
+        tone: 'warn',
+        text: res.found ? 'Stop requested. The sub-agent is winding down.' : 'The sub-agent had already finished.',
+      };
       onRefresh?.();
     } catch (err) {
-      stopNotice = err instanceof Error ? err.message : String(err);
-    } finally {
-      stopping = false;
+      notice = { tone: 'err', text: err instanceof Error ? err.message : String(err) };
     }
+    if (epoch !== actionEpoch) return;
+    footNotice = notice;
+    stopping = false;
   }
 </script>
 
@@ -551,13 +566,13 @@
 
       {#if liveWorker && supported && open}
         <footer class="iris-stream-foot" data-stream-foot>
-          {#if steerNotice || stopNotice}
+          {#if footNotice}
             <div
-              class="iris-stream-foot-note iris-stream-foot-note-{steerNotice?.tone ?? 'warn'} text-scaled-[11px]"
+              class="iris-stream-foot-note iris-stream-foot-note-{footNotice.tone} text-scaled-[11px]"
               role="status"
               data-stream-notice
             >
-              {steerNotice?.text ?? stopNotice}
+              {footNotice.text}
             </div>
           {/if}
           <form

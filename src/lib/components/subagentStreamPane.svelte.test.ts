@@ -400,6 +400,69 @@ describe('SubagentStreamPane', () => {
     expect(foot()).toBeNull();
   });
 
+  it('shows the answer to Stop in place of an earlier Steer notice, and a Stop error as an error', async () => {
+    const api = makeApi({
+      stop: vi.fn(async () => {
+        throw new Error('stop refused');
+      }),
+    });
+    render([worker(), returned()], { api });
+    click(pill('sub-a'));
+    await settle();
+
+    const input = q<HTMLInputElement>('[data-stream-steer]')!;
+    input.value = 'Check the retry cap too';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    click(q<HTMLButtonElement>('[data-stream-steer-send]')!);
+    await settle();
+    expect(q('[data-stream-notice]')?.textContent).toContain('Sent');
+
+    click(q<HTMLButtonElement>('[data-stream-stop]')!);
+    await settle();
+    const notice = q('[data-stream-notice]')!;
+    expect(notice.textContent).toContain('stop refused');
+    expect(notice.textContent).not.toContain('Sent');
+    expect(notice.className).toContain('iris-stream-foot-note-err');
+  });
+
+  it('keeps a Steer or Stop still in flight from touching the sub-agent swapped to', async () => {
+    let answerSteer: (value: { status: string; subagentId: string; text: string }) => void = () => {};
+    let answerStop: (value: { found: boolean; subagentId: string }) => void = () => {};
+    const api = makeApi({
+      steer: vi.fn(() => new Promise<{ status: string; subagentId: string; text: string }>((r) => (answerSteer = r))),
+      stop: vi.fn(() => new Promise<{ found: boolean; subagentId: string }>((r) => (answerStop = r))),
+    });
+    render([worker(), worker({ subagentId: 'sub-c', goal: 'Second running task' })], { api });
+    click(pill('sub-a'));
+    await settle();
+
+    const type = (text: string) => {
+      const input = q<HTMLInputElement>('[data-stream-steer]')!;
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    };
+    type('For the first one');
+    click(q<HTMLButtonElement>('[data-stream-steer-send]')!);
+    click(q<HTMLButtonElement>('[data-stream-stop]')!);
+    expect(q<HTMLButtonElement>('[data-stream-stop]')!.disabled).toBe(true);
+
+    // Swapped before either answer: the new worker's controls are its own.
+    click(pill('sub-c'));
+    await settle();
+    expect(q<HTMLButtonElement>('[data-stream-stop]')!.disabled).toBe(false);
+    expect(q<HTMLInputElement>('[data-stream-steer]')!.disabled).toBe(false);
+    type('For the second one');
+
+    answerSteer({ status: 'queued', subagentId: 'sub-a', text: 'For the first one' });
+    answerStop({ found: true, subagentId: 'sub-a' });
+    await settle();
+    expect(q('[data-stream-notice]')).toBeNull();
+    expect(q<HTMLInputElement>('[data-stream-steer]')!.value).toBe('For the second one');
+    expect(q<HTMLButtonElement>('[data-stream-steer-send]')!.disabled).toBe(false);
+  });
+
   it('disables steering for a sub-agent that is not taking it yet but still offers Stop', async () => {
     render([worker({ status: 'queued', acceptingSteer: false })]);
     click(pill('sub-a'));
