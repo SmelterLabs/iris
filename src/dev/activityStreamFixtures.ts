@@ -40,7 +40,15 @@ const STORED_ID_SHIFT = 60;
 /** Stored messages the check starts with: every shape the transcript has to handle. */
 export function initialMessages(): PersistedMessage[] {
   return [
-    { id: 1, role: 'user', content: 'What does the demo app do?', timestamp: T0 },
+    {
+      id: 1,
+      role: 'user',
+      // Model mentions: known models are drawn as pills, the unknown route stays text.
+      content:
+        'What does the demo app do? Ask @model:google/gemini-3-pro, @model:anthropic/claude-opus-5-5,\n' +
+        '@model:openai/gpt-5.4 and @model:xai/grok-4 if you are unsure (not @model:fast).',
+      timestamp: T0,
+    },
     {
       id: 2,
       role: 'assistant',
