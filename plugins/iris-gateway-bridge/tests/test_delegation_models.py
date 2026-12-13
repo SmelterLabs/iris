@@ -109,3 +109,54 @@ def test_install_delegation_provider_registers_when_supported():
     assert len(registered) == 1
     assert registered[0].name == "iris_models"
     assert mod.install_delegation_provider(object()) is False
+
+
+def test_default_catalog_loader_uses_inventory_load_picker_context(monkeypatch):
+    import sys
+    import types
+
+    mod = _load_module()
+    sentinel_ctx = object()
+    seen_calls = []
+
+    fake_inventory = types.ModuleType("hermes_cli.inventory")
+    setattr(fake_inventory, "load_picker_context", lambda: sentinel_ctx)
+
+    def fake_build(ctx, **kwargs):
+        seen_calls.append((ctx, kwargs))
+        return {"providers": CATALOG}
+
+    setattr(fake_inventory, "build_model_options_payload", fake_build)
+    fake_pkg = types.ModuleType("hermes_cli")
+    setattr(fake_pkg, "inventory", fake_inventory)
+
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.inventory", fake_inventory)
+
+    provider = mod.IrisModelsDelegationProvider()
+    assert provider.is_available() is True
+    rows = mod._default_catalog_loader()
+    assert rows == CATALOG
+    assert seen_calls == [
+        (
+            sentinel_ctx,
+            {"explicit_only": False, "include_unconfigured": False, "refresh": False},
+        )
+    ]
+
+
+def test_is_available_fails_closed_when_catalog_api_missing(monkeypatch):
+    import sys
+    import types
+
+    mod = _load_module()
+    broken_inventory = types.ModuleType("hermes_cli.inventory")
+    fake_pkg = types.ModuleType("hermes_cli")
+    setattr(fake_pkg, "inventory", broken_inventory)
+
+    monkeypatch.setitem(sys.modules, "hermes_cli", fake_pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.inventory", broken_inventory)
+    monkeypatch.delitem(sys.modules, "hermes_cli.model_switch_providers", raising=False)
+
+    provider = mod.IrisModelsDelegationProvider()
+    assert provider.is_available() is False

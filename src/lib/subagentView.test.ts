@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { SubagentState } from './subagents';
+import type { Turn } from './transcript';
 import {
+  anchorSubagentBatchesToTurns,
   formatCompactTokens,
   formatSubagentActivityLine,
   formatSubagentDuration,
@@ -86,5 +88,122 @@ describe('subagentView', () => {
     expect(formatCompactTokens(850)).toBe('850');
     expect(formatCompactTokens(14_200)).toBe('14.2k');
     expect(formatCompactTokens(1_500_000)).toBe('1.5M');
+  });
+
+  it('anchors sub-agent batches to the dispatching turn even after newer turns arrive', () => {
+    const makeTurn = (id: string, atMs: number, delegateResult?: string): Turn => ({
+      id,
+      outcome: 'completed',
+      live: false,
+      startedAtMs: null,
+      needsInput: null,
+      blocks: [
+        {
+          kind: 'user',
+          id: `${id}:u`,
+          text: 'hi',
+          images: [],
+          files: [],
+          pictures: [],
+          matchText: 'hi',
+          steer: false,
+          atMs,
+        },
+        ...(delegateResult
+          ? [
+              {
+                kind: 'activity' as const,
+                id: `${id}:a`,
+                state: 'completed' as const,
+                durationSec: 1,
+                items: [
+                  {
+                    kind: 'tool' as const,
+                    id: `${id}:t`,
+                    name: 'delegate_task',
+                    summary: '2 tasks',
+                    state: 'done' as const,
+                    durationSec: 1,
+                    args: null,
+                    result: delegateResult,
+                  },
+                ],
+              },
+            ]
+          : []),
+        {
+          kind: 'reply',
+          id: `${id}:r`,
+          text: 'done',
+          images: [],
+          roleLabel: null,
+          tokenCount: null,
+          atMs: atMs + 500,
+        },
+      ],
+    });
+
+    const turns: Turn[] = [
+      makeTurn('turn-1', 10_000, '{"status":"dispatched","delegation_id":"deleg_abc"}'),
+      makeTurn('turn-2', 20_000),
+      makeTurn('turn-3', 30_000),
+    ];
+    const batches = groupSubagentBatches([
+      makeWorker({ subagentId: 's1', delegationId: 'deleg_abc', startedAt: 10_200 }),
+      makeWorker({ subagentId: 's2', delegationId: 'deleg_abc', startedAt: 10_250 }),
+    ]);
+
+    const anchored = anchorSubagentBatchesToTurns(batches, turns);
+    expect(anchored.unanchored).toHaveLength(0);
+    expect(anchored.byTurnId.get('turn-1')?.map((b) => b.delegationId)).toEqual(['deleg_abc']);
+    expect(anchored.byTurnId.has('turn-2')).toBe(false);
+    expect(anchored.byTurnId.has('turn-3')).toBe(false);
+  });
+
+  it('falls back to turn timestamps while a live delegate_task has no result yet', () => {
+    const turns: Turn[] = [
+      {
+        id: 'turn-1',
+        outcome: 'completed',
+        live: false,
+        startedAtMs: null,
+        needsInput: null,
+        blocks: [
+          {
+            kind: 'user',
+            id: 't1:u',
+            text: 'earlier',
+            images: [],
+            files: [],
+            pictures: [],
+            matchText: 'earlier',
+            steer: false,
+            atMs: 10_000,
+          },
+        ],
+      },
+      {
+        id: 'live-2',
+        outcome: 'running',
+        live: true,
+        startedAtMs: 50_000,
+        needsInput: null,
+        blocks: [],
+      },
+    ];
+    const batches = groupSubagentBatches([
+      makeWorker({ subagentId: 's1', delegationId: 'deleg_live', startedAt: 50_800 }),
+    ]);
+
+    const anchored = anchorSubagentBatchesToTurns(batches, turns);
+    expect(anchored.byTurnId.get('live-2')?.map((b) => b.delegationId)).toEqual(['deleg_live']);
+    expect(anchored.byTurnId.has('turn-1')).toBe(false);
+  });
+
+  it('keeps batches unanchored only when no turns are loaded yet', () => {
+    const batches = groupSubagentBatches([makeWorker({ subagentId: 's1', delegationId: 'deleg_0' })]);
+    const anchored = anchorSubagentBatchesToTurns(batches, []);
+    expect(anchored.byTurnId.size).toBe(0);
+    expect(anchored.unanchored).toHaveLength(1);
   });
 });
