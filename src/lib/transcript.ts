@@ -1081,13 +1081,14 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
       }
       case 'steer': {
         closeActivity(open, at);
+        const view = sentViewOfChips(part.attachments ?? []);
         turn.blocks.push({
           kind: 'user',
           id: `${turn.id}/${part.id}`,
           text: part.text,
           images: [],
-          files: [],
-          pictures: [],
+          files: view.files,
+          pictures: view.pictures,
           matchText: part.text,
           steer: true,
           atMs: validTimeMs(part.at),
