@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AgentWorkingPane from '../lib/components/AgentWorkingPane.svelte';
   import SubagentActivityGroup from '../lib/components/SubagentActivityGroup.svelte';
   import { subagentInspection } from '../lib/subagentInspection.svelte';
   import type { SubagentState } from '../lib/subagents';
@@ -59,6 +60,8 @@
   let mode = $state<Mode>('working');
   let supported = $state(true);
   let narrow = $state(false);
+  let autoTuck = $state(false);
+  let reserve = $state(false);
   let lastEvent = $state('none yet');
 
   function build(source: (typeof WORKERS)[number], index: number): SubagentState {
@@ -87,21 +90,21 @@
 
 <main class="mx-auto flex min-h-screen max-w-4xl flex-col gap-5 p-6 text-sm iris-text">
   <header class="space-y-1">
-    <h1 class="text-base font-semibold iris-ink">Sub-agent pills</h1>
+    <h1 class="text-base font-semibold iris-ink">Sub-agent pills and the agent pane</h1>
     <p class="iris-muted">
-      The workers a turn delegated to, as they appear under it in the chat. Click a pill to
-      inspect it, again to stop, another to swap.
+      The workers a turn delegated to, as they appear under it in the chat and in the pane
+      floating over it. Click a pill or a row to inspect it, again to stop, another to swap.
     </p>
   </header>
 
   <div class="flex flex-wrap items-center gap-2">
-    {#each [2, 4, 6] as n (n)}
+    {#each [0, 1, 2, 4, 6] as n (n)}
       <button
         type="button"
         class="iris-control px-2.5 py-1 {count === n ? 'iris-control-active' : ''}"
         onclick={() => (count = n)}
       >
-        {n} workers
+        {n} {n === 1 ? 'worker' : 'workers'}
       </button>
     {/each}
     <span class="iris-dim">·</span>
@@ -122,9 +125,22 @@
     <label class="flex items-center gap-1.5">
       <input type="checkbox" bind:checked={narrow} /> Narrow column
     </label>
+    <label class="flex items-center gap-1.5">
+      <input type="checkbox" bind:checked={autoTuck} /> Narrow stage (pane tucks itself)
+    </label>
+    <label class="flex items-center gap-1.5">
+      <input type="checkbox" bind:checked={reserve} /> Reserve 382px right of the pane
+    </label>
   </div>
 
-  <section class="space-y-3" style={narrow ? 'max-width: 340px' : ''}>
+  <!-- A stand-in for the chat stage: the pills in the transcript, the agent pane over its
+       top right. Set 0 workers, then some, to watch the pane slide out. -->
+  <div
+    class="relative overflow-hidden rounded-2xl p-5"
+    style="min-height: 460px; box-shadow: inset 0 0 0 1px var(--glass-hairline)"
+    data-stage
+  >
+  <section class="space-y-3" style={narrow ? 'max-width: 340px' : 'max-width: 460px'}>
     <div class="iris-card-subtle rounded-2xl px-4 py-3 leading-relaxed">
       I have dispatched the models in parallel to critique the forecast and cross-examine each
       other's strongest claims.
@@ -134,7 +150,19 @@
       onInspect={(id) => (lastEvent = id ?? 'cleared')}
       onCompare={(left, right) => (lastEvent = `compare ${left} / ${right}`)}
     />
+    <p class="leading-relaxed iris-muted">
+      The agent pane on the right lists the same workers. Its rows and these pills share one
+      inspected worker; a pill pulls a tucked pane back out.
+    </p>
   </section>
+    <AgentWorkingPane
+      roster={{ supported, items }}
+      shift={reserve ? 382 : 0}
+      {autoTuck}
+      onInspect={(id) => (lastEvent = id ?? 'cleared')}
+      onCompare={(left, right) => (lastEvent = `compare ${left} / ${right}`)}
+    />
+  </div>
 
   <section class="space-y-3">
     <h2 class="text-xs font-semibold uppercase tracking-wider iris-dim">

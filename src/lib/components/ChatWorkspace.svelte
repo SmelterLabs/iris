@@ -142,6 +142,7 @@
   import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
   import QuestionCard from './QuestionCard.svelte';
+  import AgentWorkingPane from './AgentWorkingPane.svelte';
   import SubagentActivityGroup from './SubagentActivityGroup.svelte';
   import type { SessionSubagentRoster } from '../subagents';
   import { anchorSubagentBatchesToTurns, groupSubagentBatches } from '../subagentView';
@@ -1716,6 +1717,8 @@
     </div>
   {/if}
 
+  <!-- The chat stage: the transcript, and the agent pane floating over its top right. -->
+  <div class="relative flex min-h-0 flex-1 flex-col" data-chat-stage>
   <!-- Transcript Scroll Container -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1998,6 +2001,16 @@
         ↓ Jump to latest
       </button>
     {/if}
+  </div>
+  {#if onInspectSubagent}
+    {#key viewKey}
+      <AgentWorkingPane
+        roster={subagentRoster}
+        onInspect={onInspectSubagent}
+        onCompare={onCompareSubagents}
+      />
+    {/key}
+  {/if}
   </div>
 
   <!-- Composer Area -->

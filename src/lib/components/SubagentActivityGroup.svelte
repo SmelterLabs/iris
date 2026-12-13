@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { describeModel } from '../modelDisplay';
   import { modelTint, modelTintStyle } from '../modelTint';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
@@ -8,6 +7,8 @@
     formatSubagentActivityLine,
     formatSubagentDuration,
     isApprovalBlockedSummary,
+    subagentDisplayState,
+    subagentModelName,
     subagentStatusLabel,
     subagentTitle,
   } from '../subagentView';
@@ -43,24 +44,6 @@
     if (hasAnyActive) return holdSecondTick();
   });
 
-  type PillState = 'working' | 'queued' | 'returned' | 'failed' | 'stopped';
-
-  function pillState(worker: SubagentState): PillState {
-    if (isApprovalBlockedSummary(worker.summary)) return 'failed';
-    switch (worker.status) {
-      case 'running':
-        return 'working';
-      case 'queued':
-        return 'queued';
-      case 'completed':
-        return 'returned';
-      case 'failed':
-        return 'failed';
-      case 'interrupted':
-        return 'stopped';
-    }
-  }
-
   /** The few words a finished worker shows when it did not simply return. */
   function outcomeLabel(worker: SubagentState): string | null {
     if (isApprovalBlockedSummary(worker.summary)) return 'Needs approval';
@@ -68,11 +51,6 @@
       return subagentStatusLabel(worker.status);
     }
     return null;
-  }
-
-  function modelName(worker: SubagentState): string {
-    const id = worker.model?.trim();
-    return id ? describeModel(id, { provider: worker.provider }).name : 'Sub-agent';
   }
 
   function handleClick(worker: SubagentState) {
@@ -84,10 +62,10 @@
   <div class="iris-subagent-pills" role="group" aria-label="Delegated sub-agents" data-subagent-groups>
     <div class="iris-subagent-pill-cluster">
       {#each roster.items as worker (worker.subagentId)}
-        {@const state = pillState(worker)}
+        {@const state = subagentDisplayState(worker)}
         {@const active = isSubagentActive(worker.status)}
         {@const inspected = subagentInspection.inspectedId === worker.subagentId}
-        {@const name = modelName(worker)}
+        {@const name = subagentModelName(worker)}
         {@const title = subagentTitle(worker)}
         {@const line = formatSubagentActivityLine(worker)}
         {@const outcome = outcomeLabel(worker)}
