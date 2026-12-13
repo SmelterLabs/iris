@@ -167,4 +167,118 @@ describe('AgentsTab', () => {
     expect(api.getTail).toHaveBeenCalled();
     expect(document.body.textContent).toContain('tail line 1');
   });
+
+  it('shows the worker the host has selected and returns to the roster when the host clears it', () => {
+    const worker: SessionSubagentRoster['items'][number] = {
+      subagentId: 'sub-1',
+      depth: 0,
+      goal: 'Subagent: CONTEXT: #88 **Compare** gateway contracts',
+      status: 'completed',
+      live: false,
+      acceptingSteer: false,
+      toolCount: 0,
+      recentTools: [],
+      filesRead: [],
+      filesWritten: [],
+      startedAt: Date.now() - 4000,
+      updatedAt: Date.now(),
+    };
+    const onSelectSubagent = vi.fn();
+    const context = $state({
+      session: demoSession,
+      subagents: { supported: true, items: [worker] } as SessionSubagentRoster,
+      selectedSubagentId: 'sub-1' as string | null,
+      onSelectSubagent,
+    });
+
+    mounted = mount(AgentsTab, {
+      target: document.body,
+      props: { active: true, context, api: makeApi() },
+    });
+    flushSync();
+
+    // The detail view, titled without the prompt's labels or markdown.
+    expect(document.querySelector('input[aria-label="Steer worker"]')).not.toBeNull();
+    expect(document.body.textContent).toContain('#88 Compare gateway contracts');
+    expect(document.body.textContent).not.toContain('**');
+    expect(document.body.textContent).not.toContain('CONTEXT');
+
+    // Cleared from outside the tab, as a second click on the worker's pill does.
+    context.selectedSubagentId = null;
+    flushSync();
+    expect(document.querySelector('input[aria-label="Steer worker"]')).toBeNull();
+    expect(document.querySelector('[data-rail-subagent="sub-1"]')).not.toBeNull();
+
+    // A click in the roster asks the host, which owns the selection.
+    document.querySelector<HTMLButtonElement>('[data-rail-subagent="sub-1"]')!.click();
+    flushSync();
+    expect(onSelectSubagent).toHaveBeenLastCalledWith('sub-1');
+    expect(document.querySelector('input[aria-label="Steer worker"]')).toBeNull();
+  });
+
+  it('drops one worker\'s notices, draft and log when the host swaps to another worker', async () => {
+    const make = (subagentId: string, goal: string): SessionSubagentRoster['items'][number] => ({
+      subagentId,
+      depth: 0,
+      goal,
+      status: 'running',
+      live: true,
+      acceptingSteer: true,
+      toolCount: 0,
+      recentTools: [],
+      filesRead: [],
+      filesWritten: [],
+      startedAt: Date.now() - 4000,
+      updatedAt: Date.now(),
+    });
+    const api = makeApi({
+      getTail: vi.fn(async () => {
+        throw new Error('tail unavailable');
+      }),
+    });
+    const context = $state({
+      session: demoSession,
+      subagents: {
+        supported: true,
+        items: [make('sub-1', 'Audit the transport'), make('sub-2', 'Check test coverage')],
+      } as SessionSubagentRoster,
+      selectedSubagentId: 'sub-1' as string | null,
+      onSelectSubagent: vi.fn(),
+    });
+
+    mounted = mount(AgentsTab, {
+      target: document.body,
+      props: { active: true, context, api },
+    });
+    flushSync();
+
+    const button = (label: string) =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+        (el) => el.textContent?.trim() === label,
+      )!;
+    const steerInput = () =>
+      document.querySelector<HTMLInputElement>('input[aria-label="Steer worker"]')!;
+
+    // A stop notice, a failed live log and a half-written steer, all for the first worker.
+    button('Stop').click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Stop requested'));
+    button('Live log').click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('tail unavailable'));
+    steerInput().value = 'narrow the scope';
+    steerInput().dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    // Swapped from outside the tab, as a click on another worker's pill does.
+    context.selectedSubagentId = 'sub-2';
+    flushSync();
+    await Promise.resolve();
+    flushSync();
+
+    expect(document.body.textContent).toContain('Check test coverage');
+    expect(document.body.textContent).not.toContain('Stop requested');
+    expect(document.body.textContent).not.toContain('tail unavailable');
+    expect(steerInput().value).toBe('');
+    expect(button('Activity').getAttribute('aria-selected')).toBe('true');
+    expect(api.getTail).toHaveBeenCalledTimes(1);
+  });
 });
