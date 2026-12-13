@@ -5,6 +5,8 @@ pub mod attachment_host;
 pub mod attachment_send;
 pub mod attachments;
 pub mod background_tasks;
+#[cfg(test)]
+mod build_git;
 #[cfg(feature = "desktop")]
 pub mod browser;
 #[cfg(feature = "desktop")]
@@ -243,7 +245,7 @@ pub struct AppBootstrap {
     pub build_sha: String,
     /// Build date stamped into the running binary (`unstamped` when unavailable).
     pub build_date: String,
-    /// Latest release tag reachable from this build (e.g. `v0.1.1`), when stamped.
+    /// Release tag for this app version if reachable from the build commit.
     pub latest_tag: Option<String>,
     /// Number of commits this build is ahead of `latest_tag` (`0` on an exact tag).
     pub commits_ahead_of_tag: Option<u32>,

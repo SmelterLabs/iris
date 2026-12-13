@@ -5,12 +5,14 @@
     getDeployStatus,
     openConfigFolder,
   } from '../../ipc';
+  import { formatAppVersion } from '../../statusBar';
   import type { UpdateChannel, UpdateCheckResult } from '../../types';
   import { formatBuildCommit, formatBuildStamp } from '../options';
   import SettingRow from '../SettingRow.svelte';
   import type { SettingsSectionProps } from '../types';
 
   let { ui, app, onUiChange, onOpenUpdate }: SettingsSectionProps = $props();
+  const build = $derived(formatAppVersion(app));
 
   let opening = $state(false);
   let openError = $state<string | null>(null);
@@ -108,10 +110,9 @@
   <dl class="mt-2 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-xs">
     <dt class="iris-muted">App version</dt>
     <dd class="font-mono iris-text">
-      v{app.appVersion}{#if app.commitsAheadOfTag && app.commitsAheadOfTag > 0}+{app.commitsAheadOfTag}
-        <span class="font-sans iris-muted">
-          ({app.commitsAheadOfTag} commit{app.commitsAheadOfTag === 1 ? '' : 's'} ahead of {app.latestTag ?? `v${app.appVersion}`})
-        </span>
+      {build.version}
+      {#if build.aheadLine}
+        <span class="font-sans iris-muted">({build.aheadLine})</span>
       {/if}
     </dd>
     <dt class="iris-muted">Build commit</dt>

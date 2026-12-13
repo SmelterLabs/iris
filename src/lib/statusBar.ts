@@ -440,7 +440,7 @@ export interface VersionInput {
   checkedAtMs: number | null;
   /** Optional channel-aware update check result (`Stable` or `Main`). */
   updateCheck?: UpdateCheckResult | null;
-  /** Latest release tag reachable from this build (e.g. `v0.1.1`). */
+  /** Release tag used to measure the build's commit count. */
   latestTag?: string | null;
   /** Commits this build is ahead of `latestTag` (`0` on an exact tag). */
   commitsAheadOfTag?: number | null;
@@ -490,21 +490,26 @@ export function describeHermesVersion(
   };
 }
 
+/** Older builds can report a count measured from a different release. */
+export function formatAppVersion({
+  appVersion, latestTag, commitsAheadOfTag: count,
+}: Pick<VersionInput, 'appVersion' | 'latestTag' | 'commitsAheadOfTag'>) {
+  const tag = `v${appVersion}`;
+  if ((latestTag && latestTag !== tag) || !count || !Number.isFinite(count) || count < 1) {
+    return { version: tag, aheadLine: null };
+  }
+  const ahead = Math.floor(count);
+  return {
+    version: `${tag}+${ahead}`,
+    aheadLine: `${ahead} commit${ahead === 1 ? '' : 's'} ahead of ${tag}`,
+  };
+}
+
 export function describeVersion(input: VersionInput): StatusSegment {
   const sha = shortSha(input.status?.runningBuildSha ?? input.buildSha);
-  const ahead =
-    typeof input.commitsAheadOfTag === 'number' &&
-    Number.isFinite(input.commitsAheadOfTag) &&
-    input.commitsAheadOfTag > 0
-      ? Math.floor(input.commitsAheadOfTag)
-      : 0;
-  const version = ahead > 0 ? `v${input.appVersion}+${ahead}` : `v${input.appVersion}`;
+  const { version, aheadLine } = formatAppVersion(input);
   const status = input.status;
   const updateCheck = input.updateCheck ?? null;
-  const aheadLine =
-    ahead > 0
-      ? `${ahead} commit${ahead === 1 ? '' : 's'} ahead of ${input.latestTag || `v${input.appVersion}`}`
-      : null;
 
   const built = formatDateTime(input.buildDate === 'unstamped' ? null : input.buildDate);
   const installed = formatDateTime(

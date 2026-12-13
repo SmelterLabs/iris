@@ -545,7 +545,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](TECHNICAL-GUIDE.md#updates-and-recovery) · [Updater tests](src/lib/updater.test.ts)
 
-- **Installation details** — distinguish Iris version, build date, commit and tag distance from gateway versions; locate config.
+- **Installation details** — see the Iris version, build date, commit and distance from the matching release tag separately from gateway versions. Locate the configuration file.
 - **Channel selection** — follow Stable tags or Main commits, with scheduled and on-demand checks.
 - **Update preview** — inspect version delta, action, active runs and plugin impact from the status bar.
 - **Installer or external link** — download a matching Windows installer or open the release or source page when offered.

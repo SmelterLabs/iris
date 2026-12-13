@@ -1,6 +1,9 @@
+#[path = "src/build_git.rs"]
+mod build_git;
+
+use build_git::run_git;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
@@ -64,14 +67,9 @@ fn stamp_build_metadata() {
     .unwrap_or_else(|| "unstamped".to_string());
 
     let repo_dir_str = repo_dir.to_string_lossy().to_string();
-    let latest_tag = run_git(&repo_dir, &["describe", "--tags", "--abbrev=0", "--match", "v*"])
+    let (latest_tag, commits_ahead_of_tag) = build_git::release_distance(&repo_dir)
+        .map(|(tag, count)| (tag, count.to_string()))
         .unwrap_or_default();
-    let commits_ahead_of_tag = if !latest_tag.is_empty() {
-        let range = format!("{latest_tag}..HEAD");
-        run_git(&repo_dir, &["rev-list", "--count", &range]).unwrap_or_else(|| "0".to_string())
-    } else {
-        "0".to_string()
-    };
 
     println!("cargo:rustc-env=IRIS_BUILD_SHA={build_sha}");
     println!("cargo:rustc-env=IRIS_BUILD_DATE={build_date}");
@@ -83,24 +81,7 @@ fn stamp_build_metadata() {
     println!("cargo:rustc-env=IRIS_COMMITS_AHEAD_OF_TAG={commits_ahead_of_tag}");
 }
 
-fn run_git(repo_dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .current_dir(repo_dir)
-        .args(args)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-/// Emit targeted rerun-if-changed hints for `.git/HEAD` (and the active branch ref)
+/// Watch HEAD, the active branch and release tags (loose or packed)
 /// without triggering unnecessary rebuilds on unrelated file edits. Supports both
 /// standard `.git/` directories and git worktrees where `.git` is a gitdir pointer file.
 fn emit_git_rerun_hints(repo_dir: &Path) {
@@ -124,28 +105,22 @@ fn emit_git_rerun_hints(repo_dir: &Path) {
         return;
     };
 
+    let common = fs::read_to_string(git_dir.join("commondir"))
+        .map(|path| git_dir.join(path.trim()))
+        .unwrap_or_else(|_| git_dir.clone());
+    let watch = |path: &Path| {
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    };
     let head_path = git_dir.join("HEAD");
-    if head_path.exists() {
-        println!("cargo:rerun-if-changed={}", head_path.display());
-    }
+    watch(&head_path);
+    watch(&common.join("refs/tags"));
+    watch(&common.join("packed-refs"));
 
     if let Ok(head_contents) = fs::read_to_string(&head_path) {
         if let Some(ref_rel) = head_contents.trim().strip_prefix("ref:") {
-            let ref_rel = ref_rel.trim();
-            let direct_ref = git_dir.join(ref_rel);
-            if direct_ref.exists() {
-                println!("cargo:rerun-if-changed={}", direct_ref.display());
-            } else if let Ok(commondir) = fs::read_to_string(git_dir.join("commondir")) {
-                let common = git_dir.join(commondir.trim());
-                let common_ref = common.join(ref_rel);
-                if common_ref.exists() {
-                    println!("cargo:rerun-if-changed={}", common_ref.display());
-                }
-                let packed_refs = common.join("packed-refs");
-                if packed_refs.exists() {
-                    println!("cargo:rerun-if-changed={}", packed_refs.display());
-                }
-            }
+            watch(&common.join(ref_rel.trim()));
         }
     }
 }
