@@ -221,3 +221,67 @@ export function hasIrisModelsBackend(routing: DelegationRoutingResponse | null):
   if (!routing?.supported) return false;
   return routing.backends.some((b) => b.name === 'iris_models' && b.available !== false);
 }
+
+// --- Sent messages: `@model:` tokens shown as pills ---
+
+/** One run of a sent message: plain text, or an `@model:` token that names a known model. */
+export type SentTextSegment =
+  | { kind: 'text'; text: string }
+  | {
+      kind: 'mention';
+      /** The token exactly as it was typed (`@model:anthropic/claude-opus-5-5`). */
+      text: string;
+      /** Everything after `@model:`; the id a model's name, logo and tint are worked out from. */
+      target: string;
+      /** Provider prefix when the target is written `provider/model`. */
+      provider: string | null;
+      /** The target without that prefix. */
+      model: string;
+    };
+
+const SENT_MENTION_RE = /@model:([^\s`"')\]}]*)/g;
+/** What a model identifier may consist of, with every `/` between two non-empty parts. */
+const MENTION_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:@+-]*)*$/;
+
+/**
+ * Split the text of a sent message into plain text and `@model:` mentions, in order.
+ *
+ * The `text` of the segments, joined, is always the input: nothing is trimmed, collapsed or
+ * reordered, so what is rendered from the segments copies as what was typed. A token becomes
+ * a mention only when it starts the text or follows white space or an opening bracket, its
+ * identifier is well formed, and the identifier names a model whose maker Iris knows. Every
+ * other token (a named route, an unknown or mistyped model, `name@model:...`) stays plain
+ * text. Punctuation that ends a sentence right after a token is text, not part of the token.
+ */
+export function splitModelMentions(text: string): SentTextSegment[] {
+  if (!text) return [];
+  if (!text.includes('@model:')) return [{ kind: 'text', text }];
+  const out: SentTextSegment[] = [];
+  let plainFrom = 0;
+  SENT_MENTION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SENT_MENTION_RE.exec(text)) !== null) {
+    const start = match.index;
+    if (start > 0 && !/[\s(\[{]/.test(text[start - 1])) continue;
+    const target = match[1].replace(/[.,;:!?]+$/, '');
+    // Two tokens run together are a typing slip, not one model id.
+    if (!MENTION_TARGET_RE.test(target) || target.includes('@model:')) continue;
+    const slash = target.indexOf('/');
+    const provider = slash > 0 ? target.slice(0, slash) : null;
+    if (!describeModel(target, { provider }).lab) continue;
+    const token = `@model:${target}`;
+    if (start > plainFrom) out.push({ kind: 'text', text: text.slice(plainFrom, start) });
+    out.push({
+      kind: 'mention',
+      text: token,
+      target,
+      provider,
+      model: slash > 0 ? target.slice(slash + 1) : target,
+    });
+    plainFrom = start + token.length;
+    // Punctuation stripped from the token is scanned again as text.
+    SENT_MENTION_RE.lastIndex = plainFrom;
+  }
+  if (plainFrom < text.length) out.push({ kind: 'text', text: text.slice(plainFrom) });
+  return out;
+}

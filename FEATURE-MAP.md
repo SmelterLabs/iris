@@ -390,6 +390,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Right-rail Agents tab** — Session-scoped worker roster (live + historical via bridge plugin) with worker drill-down (`Esc` back), Activity, Transcript, Live log, Steer and Stop.
 - **2-up Compare modal** — Side-by-side comparison of any two workers' final answers or full transcripts with metadata badges and Copy (`Esc` closes).
 - **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; configurable per agent in Settings → Agents.
+- **Model mention pills in sent messages** — `@model:` mentions of recognised models in a sent user message render as static model-tinted pills with the model's logo and readable name; the typed text stays what is selected and copied, and unknown or malformed mentions stay plain text.
 
 ## Workspace rail frame
 
@@ -400,7 +401,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Resize the rail** — Drag, keyboard or double-click the left edge, within 320–900 px clamped to the window; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
 - **Overlay in narrow windows** — Below 768 px the rail covers the workspace and cannot be resized.
-- **Remembered rail state** — Open state, width and tab are saved in `ui` and restored at launch.
+- **Remembered rail state** — Open state, width and tab are saved in `ui` and restored at launch; the Sandbox tab is per session and never starts open.
 
 ## Artifacts
 
@@ -493,6 +494,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Sandbox connection test** — Reachability plus a framing verdict from `X-Frame-Options`, `frame-ancestors`, certificates and mixed content.
 - **Embedded or window display** — Sandboxes show inside the rail or in a dedicated window, as tested or chosen.
 - **Sandbox toolbar** — Selector, reachability, Reload, Wide, dedicated window, external browser, Disconnect/Connect and Settings.
+- **Open per chat session** — The Sandbox tab is open only in the sessions it was opened in, each with its own selected sandbox; other sessions do not load it, and the state is not kept across restarts.
 - **Keep connected** — Optionally keeps the frame loaded across tab switches for the current run of Iris.
 - **Open for agent tools** — Matching tool names open the rail on the sandbox once per reply in the chat on screen.
 - **Manage sandboxes** — Settings → Sandboxes adds, tests, renames, edits and removes entries.

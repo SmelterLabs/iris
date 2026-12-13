@@ -41,6 +41,12 @@
     reservedWidth?: number;
     context?: RightRailContext;
     bodies?: RightRailTabBodies;
+    /**
+     * Tabs whose bodies may not stay mounted behind another tab: such a body is unmounted as
+     * soon as its tab is not the one shown. Used for the Sandbox tab while the session on
+     * screen does not use the Sandbox.
+     */
+    unloadedTabs?: readonly RightRailTabId[];
     /** Called once when a drag, key press, preset or reset settles on a new width. */
     onWidthChange: (width: number) => void;
     onTabChange: (tab: RightRailTabId) => void;
@@ -54,6 +60,7 @@
     reservedWidth = 0,
     context = { session: null },
     bodies = RIGHT_RAIL_TAB_BODIES,
+    unloadedTabs = [],
     onWidthChange,
     onTabChange,
     onClose,
@@ -99,6 +106,7 @@
 
   $effect(() => {
     const current = tab;
+    const unloaded = unloadedTabs;
     if (!open || overlay) untrack(() => endDrag(false));
     if (!open) {
       untrack(() => {
@@ -107,7 +115,10 @@
       return;
     }
     untrack(() => {
-      if (!visited.includes(current)) visited = [...visited, current];
+      const kept = visited.filter((id) => id === current || !unloaded.includes(id));
+      if (kept.length !== visited.length || !kept.includes(current)) {
+        visited = kept.includes(current) ? kept : [...kept, current];
+      }
       loadBody(current);
     });
   });

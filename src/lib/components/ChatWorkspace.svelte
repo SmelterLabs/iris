@@ -62,6 +62,7 @@
     hasIrisModelsBackend,
     mentionScopeAt,
     removeModelMention,
+    splitModelMentions,
     type ModelMentionCandidate,
   } from '../modelMentions';
   import { watchDayChange } from '../messageTime';
@@ -126,6 +127,7 @@
   import AttachmentPreviewDialog, { type PreviewSubject } from './AttachmentPreviewDialog.svelte';
   import MentionPalette from './MentionPalette.svelte';
   import ModelLabel from './ModelLabel.svelte';
+  import ModelMentionPill from './ModelMentionPill.svelte';
   import MessageTime from './MessageTime.svelte';
   import ProjectFilePicker from './ProjectFilePicker.svelte';
   import AttachUrlDialog from './AttachUrlDialog.svelte';
@@ -1828,7 +1830,8 @@
                     </div>
                   {/if}
                   {#if block.text}
-                    <div class="whitespace-pre-wrap break-words leading-relaxed">{block.text}</div>
+                    <!-- One line on purpose: this text keeps its white space, so the markup adds none. -->
+                    <div class="whitespace-pre-wrap break-words leading-relaxed" data-sent-text>{#each splitModelMentions(block.text) as segment, segmentIndex (segmentIndex)}{#if segment.kind === 'mention'}<ModelMentionPill token={segment.text} target={segment.target} provider={segment.provider} />{:else}{segment.text}{/if}{/each}</div>
                   {/if}
                   <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user"
                     {boundary} {forking} onFork={forkHere} reason={boundary && forkReason(boundary)} />

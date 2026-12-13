@@ -349,12 +349,16 @@ let requestedSandboxId: string | null = null;
 let showRequested: ((id: string) => void) | null = null;
 
 /**
- * Ask the Sandbox tab to show this sandbox, connected. A tab that is on screen switches at
+ * Ask the Sandbox tab to show this sandbox, connected. A tab that is mounted switches at
  * once; otherwise the request waits for the next time the tab opens.
+ *
+ * With `onlyIfMounted` nothing waits: a caller that has already recorded the selection for
+ * the tab to read when it mounts (the app, per chat session) must not leave a request behind
+ * that a later mount, possibly for another session, would pick up.
  */
-export function showSandbox(id: string): void {
+export function showSandbox(id: string, options: { onlyIfMounted?: boolean } = {}): void {
   if (showRequested) showRequested(id);
-  else requestedSandboxId = id;
+  else if (!options.onlyIfMounted) requestedSandboxId = id;
 }
 
 /**
