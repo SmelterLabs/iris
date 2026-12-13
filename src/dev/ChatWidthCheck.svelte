@@ -38,6 +38,7 @@
     { name: 'No panels', left: 0, right: 0 },
     { name: 'Sidebar 320', left: 320, right: 0 },
     { name: 'Sidebar 520 (dragged wider)', left: 520, right: 0 },
+    { name: 'Side panel 360', left: 0, right: 360 },
     { name: 'Sidebar 320 + side panel 360', left: 320, right: 360 },
     { name: 'Sidebar 320 + side panel 640', left: 320, right: 640 },
     { name: 'Chat area squeezed small', left: 320, right: -1 },
@@ -74,8 +75,9 @@
     const problems: string[] = [];
     const area = rowEl?.querySelector<HTMLElement>('.iris-chat-area');
     const scroller = area?.querySelector<HTMLElement>('.iris-chat-scroll-gutter');
+    const composer = area?.querySelector<HTMLElement>('[data-composer]');
     const columns = Array.from(area?.querySelectorAll<HTMLElement>('.iris-chat-column') ?? []);
-    if (!area || !scroller || columns.length < 2) {
+    if (!area || !scroller || !composer || columns.length < 2) {
       return {
         scenario,
         mode: current,
@@ -94,9 +96,14 @@
     const available =
       scroller.clientWidth - px(scrollerStyle.paddingLeft) - px(scrollerStyle.paddingRight);
     const expectedWidth = resolveChatColumnWidth(current, available, remPx);
+    const expectedLeft = areaBox.left + px(scrollerStyle.paddingLeft) + (available - expectedWidth) / 2;
 
     const boxes = columns.map((el) => el.getBoundingClientRect());
+    boxes.push(composer.getBoundingClientRect());
     const first = boxes[0];
+    if (Math.abs(first.left - expectedLeft) > TOLERANCE) {
+      problems.push('transcript is not centered between the chat gutters');
+    }
     for (const box of boxes) {
       if (Math.abs(box.width - expectedWidth) > TOLERANCE) {
         problems.push(`column is ${box.width.toFixed(1)}px, expected ${expectedWidth.toFixed(1)}px`);
@@ -113,7 +120,7 @@
     if (Math.abs(areaBox.width - (rowBox.width - panelsWidth)) > TOLERANCE) {
       problems.push('chat area did not take exactly the space the panels left');
     }
-    if (area.scrollWidth > area.clientWidth + 1 || scroller.scrollWidth > scroller.clientWidth + 1) {
+    if ([document.documentElement, area, scroller, composer].some((el) => el.scrollWidth > el.clientWidth + 1)) {
       problems.push('content overflows sideways');
     }
 

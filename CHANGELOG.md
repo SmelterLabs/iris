@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Changed
+- **Full chat width** now centers the conversation and message box together on large screens. It remains the widest option and shrinks to fit smaller windows and open side panels.
 - **Agent pane:** in a chat where the agent delegated more than once, the pane now lists only the latest run of sub-agents, and its count describes that run, instead of mixing in every earlier one. Finished older runs are under **Earlier in this chat (N)** at the bottom, with a heading per run. The pane grows to fit its rows up to the height of the chat, and a handle on its bottom edge sets the height by dragging or with the arrow keys (double-click or `Enter` to fit again); the height is remembered.
 - **Compare view:** restyled as a glass panel. Each column's heading carries its model's colour and logo, a status pill with a coloured dot and the status in words, and chips for time, tool calls and tokens. Every column has its own **Copy**, dimmed while there is nothing to copy. **Full transcript** now reaches the whole run: it opens on the newest 200 rows with **Load earlier** for the rest. Focus stays inside the view, and **Final answer** / **Full transcript** are keyboard tabs.
 - **Attachments while a turn runs:** a picture or file attached while the agent works is no longer left behind without a word when you steer. A note offers **Stop & send**, which stops the turn and sends your text and attachments as a normal message, or **Keep for next message**.

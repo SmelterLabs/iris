@@ -17,8 +17,8 @@ export interface ChatWidthOption {
   id: ChatWidthMode;
   label: string;
   description: string;
-  /** Value for the CSS `max-width` of the chat column; `none` fills the chat area. */
-  maxWidth: string;
+  /** Column limit in rem, independent of the chat text zoom. */
+  maxWidth: `${number}rem`;
 }
 
 export const DEFAULT_CHAT_WIDTH: ChatWidthMode = 'comfortable';
@@ -48,8 +48,8 @@ export const CHAT_WIDTH_OPTIONS: readonly ChatWidthOption[] = [
   {
     id: 'full',
     label: 'Full',
-    description: 'Fills the chat area from edge to edge.',
-    maxWidth: 'none',
+    description: 'The widest column, with balanced margins on large screens.',
+    maxWidth: '80rem',
   },
 ];
 
@@ -92,6 +92,5 @@ export function resolveChatColumnWidth(
 ): number {
   const available = Math.max(0, availablePx);
   const limit = chatWidthMaxWidth(mode);
-  if (limit === 'none') return available;
   return Math.min(available, Number.parseFloat(limit) * remPx);
 }

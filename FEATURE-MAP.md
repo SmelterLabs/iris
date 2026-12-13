@@ -534,7 +534,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](TECHNICAL-GUIDE.md#interface-contracts) · [Shortcut registry](src/lib/shortcuts.ts)
 
 - **Settings navigation** — switch sections by mouse or keyboard; preferences and explicit forms save separately.
-- **Chat width** — size the transcript and composer together, including a full-width option.
+- **Chat width** — choose one of four centered widths for the transcript and composer. Full is the widest and shrinks to fit beside open panels.
 - **Regional text zoom** — adjust and reset sidebar and chat independently by key, wheel or setting.
 - **Surface contrast** — select popup transparency with system accessibility overrides.
 - **Status bar layout** — show, hide or compact indicators as width changes; the message count of the open session sits with the session figures.
