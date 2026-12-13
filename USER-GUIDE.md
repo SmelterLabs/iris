@@ -556,6 +556,7 @@ When an agent delegates work to sub-agents over a native session connection, Iri
 - **Agents tab in the rail:** lists every worker for the open session (live and completed, including after restarts when the `iris-gateway-bridge` plugin is installed). Click a worker to view its **Activity**, **Transcript**, or **Live log**, send a **Steer** message while it runs, or **Stop** it (`Esc` returns to the roster).
 - **Compare two workers:** when a session has two or more workers, click **Compare** from the inline group or the Agents tab to read their final answers or full transcripts side by side with model, duration, tool count, and token badges (`Esc` closes).
 - **Per-worker `@model` routing:** enable **Iris `@model` routing (`iris_models`)** in **Settings → Agents** (or from the one-click prompt when you pick a model in the composer). Type `@` in the composer to pick any configured model and insert an `@model:<provider>/<model>` chip so the agent delegates that worker to that exact model, failing closed if a model is unknown or unauthenticated.
+- **Model mentions in sent messages:** once a message is sent, each `@model:` mention of a model Iris recognises is shown as a rounded pill in that model's colour, with its logo and readable name (for example **Opus 5.5** for `@model:anthropic/claude-opus-5-5`). Hover a pill to see the identifier as you typed it. Selecting and copying the message still gives the original `@model:...` text. A named route, a model Iris does not recognise or a mistyped mention stays as the plain text you wrote.
 
 ### Artifacts
 
