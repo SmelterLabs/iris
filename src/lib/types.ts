@@ -1064,3 +1064,141 @@ export interface AccountPoolSnapshot {
   hostName: string;
   providers: ProviderAccountPool[];
 }
+
+// --- Background tasks -------------------------------------------------------------------------
+
+/** `paused` is a task Iris suspended; `killed` one that was stopped rather than ending itself. */
+export type BackgroundTaskStatus = 'running' | 'paused' | 'exited' | 'killed';
+
+/**
+ * Why background tasks cannot be read from a gateway. `legacy_http_api`: the host is on the
+ * HTTP API. `bridge_missing`: the gateway has no (or an older) Iris bridge plugin.
+ * `process_registry_unavailable` / `process_registry_failed`: its Hermes version does not
+ * expose background processes. `connecting`: Iris is not connected to it yet.
+ * `gateway_unavailable`: it did not answer. Other values come from newer gateways.
+ */
+export type BackgroundTaskUnsupportedReason =
+  | 'legacy_http_api'
+  | 'bridge_missing'
+  | 'process_registry_unavailable'
+  | 'process_registry_failed'
+  | 'connecting'
+  | 'gateway_unavailable'
+  | (string & {});
+
+export interface BackgroundTaskCapabilities {
+  stop: boolean;
+  pause: boolean;
+  log: boolean;
+}
+
+/** A long-running command an agent started in the background, with the agent it belongs to. */
+export interface BackgroundTask {
+  /** Unique per gateway (`hostId`), not across gateways. */
+  id: string;
+  agentId: string;
+  agentName: string;
+  agentColor: string;
+  hostId: string;
+  hostName: string;
+  profile: string | null;
+  /** The session that started the task; null when the gateway does not know it. */
+  sessionId: string | null;
+  sessionKey: string | null;
+  command: string;
+  /** The first line of the command, shortened. */
+  label: string;
+  cwd: string | null;
+  status: BackgroundTaskStatus;
+  /** Seconds since the epoch. */
+  startedAt: number | null;
+  exitedAt: number | null;
+  /** Run time so far, or the whole run time of a finished task. */
+  elapsedSecs: number | null;
+  pid: number | null;
+  exitCode: number | null;
+  /** `exited`, `killed` or `lost` for a finished task. */
+  completionReason: string | null;
+  /** Found again after a gateway restart: its earlier output is not available. */
+  detached: boolean;
+  lastOutputLine: string;
+  canStop: boolean;
+  canPause: boolean;
+  canResume: boolean;
+}
+
+/** What one agent's gateway answered when asked for its background tasks. */
+export interface BackgroundTaskSource {
+  agentId: string;
+  agentName: string;
+  agentColor: string;
+  hostId: string;
+  hostName: string;
+  profile: string | null;
+  supported: boolean;
+  reason: BackgroundTaskUnsupportedReason | null;
+  message: string | null;
+  capabilities: BackgroundTaskCapabilities;
+  /** The gateway had more tasks than it lists. */
+  truncated: boolean;
+}
+
+export interface BackgroundTaskList {
+  /** True when at least one source can list tasks. */
+  supported: boolean;
+  /** Running and paused tasks first (newest first), then finished ones. */
+  tasks: BackgroundTask[];
+  truncated: boolean;
+  /** One entry per agent asked, also for those that cannot list tasks. */
+  sources: BackgroundTaskSource[];
+}
+
+export interface BackgroundTaskOutputOptions {
+  /** Lines of the tail to return (the gateway's default is 200, its limit 2000). */
+  tailLines?: number;
+  maxBytes?: number;
+  /** The `cursor` of an earlier answer: return only what was written after it. */
+  since?: number;
+}
+
+export interface BackgroundTaskOutput {
+  supported: boolean;
+  reason: BackgroundTaskUnsupportedReason | null;
+  message: string | null;
+  /** False when the gateway no longer knows the task. */
+  found: boolean;
+  id: string;
+  status: BackgroundTaskStatus | 'not_found' | null;
+  exitCode: number | null;
+  /** Combined stdout and stderr, without terminal colour codes. */
+  output: string;
+  /** Pass as `since` to read on from here. */
+  cursor: number;
+  /** `since` was too old: `output` is the tail again and replaces what was shown. */
+  reset: boolean;
+  /** Earlier output exists that is not in `output`. */
+  truncated: boolean;
+  task: BackgroundTask | null;
+}
+
+export type BackgroundTaskAction = 'stop' | 'pause' | 'resume';
+
+export interface BackgroundTaskControlResult {
+  supported: boolean;
+  reason: BackgroundTaskUnsupportedReason | null;
+  found: boolean;
+  /** The task is now in the state the action asks for. */
+  ok: boolean;
+  id: string;
+  action: BackgroundTaskAction;
+  status: BackgroundTaskStatus | 'not_found' | null;
+  /**
+   * `stopped`, `already_exited`, `paused`, `already_paused`, `resumed`, `not_paused` when `ok`;
+   * otherwise `not_found`, `unsupported`, `stop_failed`, `pause_failed`, `resume_failed` or an
+   * unsupported reason.
+   */
+  code: string;
+  message: string;
+  /** The task after the action; null when it is not known any more. */
+  task: BackgroundTask | null;
+}

@@ -464,6 +464,38 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "list_background_tasks" => map_cmd(
+            super::list_background_tasks(
+                state,
+                req_arg(&args, "agentId")?,
+                opt_arg(&args, "sessionId")?,
+                opt_arg(&args, "includeExited")?,
+            )
+            .await,
+        ),
+        "list_all_background_tasks" => map_cmd(
+            super::list_all_background_tasks(state, opt_arg(&args, "includeExited")?).await,
+        ),
+        "get_background_task_output" => map_cmd(
+            super::get_background_task_output(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "taskId")?,
+                opt_arg(&args, "tailLines")?,
+                opt_arg(&args, "maxBytes")?,
+                opt_arg(&args, "since")?,
+            )
+            .await,
+        ),
+        "control_background_task" => map_cmd(
+            super::control_background_task(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "taskId")?,
+                req_arg(&args, "action")?,
+            )
+            .await,
+        ),
         "get_delegation_routing" => map_cmd(
             super::get_delegation_routing(state, req_arg(&args, "agentId")?).await,
         ),

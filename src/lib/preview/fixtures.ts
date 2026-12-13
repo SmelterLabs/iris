@@ -711,6 +711,138 @@ export const SAMPLE_JOBS: SampleJob[] = [
   },
 ];
 
+// --- Background tasks -------------------------------------------------------------------------
+
+export interface SampleBackgroundTask {
+  id: string;
+  agentId: string;
+  sessionId: string;
+  command: string;
+  cwd: string;
+  pid: number;
+  status: 'running' | 'exited' | 'killed';
+  /** Minutes before load time the task was started. */
+  startedMinutesAgo: number;
+  /** A finished task: how long it ran and how it ended. */
+  ranForSecs?: number;
+  exitCode?: number;
+  /** False for a task the sample gateway cannot suspend. */
+  canPause: boolean;
+  /** What the task had printed at load time. */
+  output: string[];
+  /** Lines a running task keeps printing, one every few seconds, in a loop. */
+  ticker?: string[];
+}
+
+/** Seconds between two lines of a running sample task. */
+export const SAMPLE_TASK_TICK_SECS = 3;
+
+/** The host whose agents report that background tasks are not available, as a remote host does. */
+export const SAMPLE_TASKS_UNSUPPORTED_HOST = 'host-studio';
+
+export const SAMPLE_BACKGROUND_TASKS: SampleBackgroundTask[] = [
+  {
+    id: 'proc_devserver001',
+    agentId: 'agent-alpha',
+    sessionId: 'session-dark-mode',
+    command: 'pnpm run dev --port 5173',
+    cwd: '/workspace/demo-app',
+    pid: 48210,
+    status: 'running',
+    startedMinutesAgo: 42,
+    canPause: true,
+    output: [
+      '> demo-app@0.4.0 dev',
+      '> vite --port 5173',
+      '',
+      '  VITE ready in 412 ms',
+      '  Local:   http://localhost:5173/',
+      'hmr update /src/settings/ThemeToggle.tsx',
+    ],
+    ticker: [
+      'hmr update /src/settings/ThemeToggle.tsx',
+      'hmr update /src/theme/tokens.css',
+      'page reload src/main.tsx',
+    ],
+  },
+  {
+    id: 'proc_checkout0002',
+    agentId: 'agent-alpha',
+    sessionId: 'session-flaky-checkout',
+    command: 'pnpm exec playwright test checkout --repeat-each 40 --reporter line',
+    cwd: '/workspace/demo-app',
+    pid: 48977,
+    status: 'running',
+    startedMinutesAgo: 6,
+    canPause: true,
+    output: [
+      'Running 40 tests using 2 workers',
+      '  ok  checkout › pays with a saved card (2.1s)',
+      '  ok  checkout › pays with a saved card (1.9s)',
+      '  x   checkout › pays with a saved card (30.0s)',
+      '      Timeout 30000ms exceeded waiting for the order number',
+    ],
+    ticker: [
+      '  ok  checkout › pays with a saved card (2.0s)',
+      '  ok  checkout › pays with a saved card (2.2s)',
+      '  ok  checkout › pays with a saved card (1.8s)',
+      '  x   checkout › pays with a saved card (30.0s)',
+    ],
+  },
+  {
+    id: 'proc_docsbuild003',
+    agentId: 'agent-beta',
+    sessionId: 'session-migration-guide',
+    command: 'python -m http.server 8000 --directory build/html',
+    cwd: '/workspace/docs-site',
+    pid: 51302,
+    status: 'running',
+    startedMinutesAgo: 95,
+    canPause: false,
+    output: [
+      'Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ...',
+      '127.0.0.1 - - "GET /guides/migration.html HTTP/1.1" 200 -',
+    ],
+    ticker: ['127.0.0.1 - - "GET /guides/migration.html HTTP/1.1" 304 -'],
+  },
+  {
+    id: 'proc_benchmark004',
+    agentId: 'agent-beta',
+    sessionId: 'session-csv-libraries',
+    command: 'python bench/parse_csv.py --rows 1000000 --libraries all',
+    cwd: '/workspace/data-pipeline',
+    pid: 50114,
+    status: 'exited',
+    startedMinutesAgo: 18,
+    ranForSecs: 214,
+    exitCode: 0,
+    canPause: false,
+    output: [
+      'library-a   1,000,000 rows   3.82 s',
+      'library-b   1,000,000 rows   1.47 s',
+      'library-c   1,000,000 rows   0.96 s',
+      'wrote bench/results.json',
+    ],
+  },
+  {
+    id: 'proc_typecheck005',
+    agentId: 'agent-alpha',
+    sessionId: 'session-websocket-spike',
+    command: 'pnpm exec tsc --noEmit --watch',
+    cwd: '/workspace/demo-app',
+    pid: 47730,
+    status: 'exited',
+    startedMinutesAgo: 27,
+    ranForSecs: 38,
+    exitCode: 2,
+    canPause: false,
+    output: [
+      "src/realtime/socket.ts(41,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+      'Found 1 error.',
+    ],
+  },
+];
+
 // --- Files of the sample folders --------------------------------------------------------------
 
 /** Files below every sample project folder, by path relative to it. */

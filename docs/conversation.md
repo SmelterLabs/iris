@@ -432,6 +432,24 @@ The **Crons** view (`activeView === 'crons'`) manages the gateway's scheduled jo
 - **The dialog:** **+ New Job** opens it with **Target Agent** (grouped by host; the agent filter's choice, else the first agent), **Name**, **Schedule (cron or interval)** prefilled `0 9 * * *`, **Timezone (optional)** and **Prompt**. Name, schedule and prompt are required. The body is `{ name, schedule, prompt, timezone? }`; the schedule string is passed through for the gateway to parse. **Edit** opens the same dialog (`role="dialog"`, `aria-modal="true"`, `Esc` closes when not saving) with the agent fixed and the expression, saved timezone (if any) and prompt filled in; clearing a previously saved timezone sends `timezone: ""` so the gateway resets it to the profile default. A job's model cannot be chosen here: an unpinned job runs on its profile's model and fallback chain.
 - **Delete** asks first through the shared confirmation dialog ("Delete scheduled job?", naming the job and its agent, "This cannot be undone.").
 
+## Background tasks
+
+A background task is a long-running command an agent started with a background terminal call (a dev server, a test run, a build). Hermes keeps them in its process registry; Iris reads and controls them through the bridge plugin's `background_processes_list`, `background_process_log` and `background_process_control` methods ([plugin README](../plugins/iris-gateway-bridge/README.md#background-processes)) over the host's session connection. [background_tasks.rs](../src-tauri/src/background_tasks.rs) holds the commands; the types are in [types.ts](../src/lib/types.ts) and the callers in [ipc.ts](../src/lib/ipc.ts).
+
+| Command | Arguments | Answer |
+|---|---|---|
+| `list_background_tasks` | `agentId`, optional `sessionId`, optional `includeExited` | `BackgroundTaskList` for one agent, or for one of its sessions |
+| `list_all_background_tasks` | optional `includeExited` | `BackgroundTaskList` for every configured agent, asked in parallel |
+| `get_background_task_output` | `agentId`, `taskId`, optional `tailLines`, `maxBytes`, `since` | `BackgroundTaskOutput` |
+| `control_background_task` | `agentId`, `taskId`, `action` (`stop`, `pause`, `resume`; `terminate` and `kill` are read as `stop`) | `BackgroundTaskControlResult` |
+
+- **A task** carries the agent it belongs to (`agentId`, `agentName`, `agentColor`, `hostId`, `hostName`, `profile`), the session that started it (`sessionId`, null when the gateway does not know it), `command`, `label`, `cwd`, `status` (`running`, `paused`, `exited`, `killed`), `startedAt`, `exitedAt`, `elapsedSecs`, `pid`, `exitCode`, `lastOutputLine` and `canStop`, `canPause`, `canResume`. A task id is unique per host, not across hosts: address a task by `agentId` and `id`.
+- **A list** is `{ supported, tasks, truncated, sources }`: running and paused tasks first (newest first), then finished ones (Hermes keeps those for about half an hour). `sources` has one entry per agent asked, with `supported`, `reason`, `message` and `capabilities` (`stop`, `pause`, `log`). A process that one gateway reports to two of its profiles is listed once.
+- **Nothing here fails because a gateway cannot serve tasks.** The reason is in the answer: `legacy_http_api` (the host is on the HTTP API, which every remote host is), `bridge_missing` (no plugin, or one from before these methods), `process_registry_unavailable` (the Hermes version has no registry), `connecting` (the all-agents list does not wait for a gateway that is still starting) and `gateway_unavailable` (it did not answer; `message` says why). A view can poll the list without raising an error per tick. Only a malformed request (unknown agent, empty task id, unknown action) is rejected.
+- **Output** is the tail of the combined stdout and stderr, or with `since` (the `cursor` of the last answer) only what was written after it; `reset: true` means the cursor was too old and `output` replaces what was shown. Reading it does not change what the agent is told about the task.
+- **Control** resolves with `ok` and a `code` (`stopped`, `already_exited`, `paused`, `already_paused`, `resumed`, `not_paused`; or `not_found`, `unsupported`, `stop_failed`, `pause_failed`, `resume_failed`) and the task as it is afterwards. Stopping waits for the process tree to end, so the call can take several seconds. Pause exists only where the gateway can suspend the process (`canPause`).
+- **Preview mode** serves sample tasks for two agents with output that grows while the page is open, and answers stop, pause and resume from memory; the sample remote host reports `legacy_http_api`.
+
 ## Bridge routes
 
 Routes of `plugins/iris-gateway-bridge` this area uses. All are registered through the gateway's route table (so they also exist under `/p/<profile>`) and run the gateway's bearer check first. A gateway without the plugin answers 404 and Iris degrades as described in each section.
