@@ -382,6 +382,16 @@ async fn bridge_call(
         if matches!(link_state.as_str(), "idle" | "connecting") {
             // A list that covers every agent must not hold the whole answer back for one
             // gateway that is still starting; the next poll picks it up.
+            if link_state == "idle" {
+                // Nothing is dialling this host (a gateway that was down at startup, after
+                // its retry delay). Dial in the background so the next poll finds it
+                // connected, or finds the reason it cannot be reached, instead of reporting
+                // "connecting" for as long as nothing else needs the host.
+                let link = std::sync::Arc::clone(&host_link);
+                tokio::spawn(async move {
+                    let _ = link.ensure_connected().await;
+                });
+            }
             return Err((REASON_CONNECTING.to_string(), MSG_CONNECTING.to_string()));
         }
     }
