@@ -1041,7 +1041,9 @@
       (mentionModels.length > 0 || canSearchProjectFiles || mentionScope === 'model'),
   );
   const mentionTotalCount = $derived(mentionModels.length + mentionItems.length);
-  const draftModelMentions = $derived(extractModelMentions(draft));
+  // Read with the targets the sent message is read with, so a route known by its name alone
+  // is a chip in the draft exactly when it will be a pill once sent.
+  const draftModelMentions = $derived(extractModelMentions(draft, sentMentionTargets));
 
   $effect(() => {
     const query = mentionQuery?.query ?? null;
@@ -1683,6 +1685,13 @@
   async function handleStopAndSend() {
     if (stopSend) return;
     const key = viewKey;
+    // An attachment that failed or is still uploading would block the send after the turn
+    // had been stopped for it: say so first, and leave the turn running.
+    const waiting = sendBlocker(attachments);
+    if (waiting) {
+      composerError = waiting;
+      return;
+    }
     composerError = null;
     stopSend = { sessionKey: key };
     if (!isRunning) return;

@@ -151,11 +151,15 @@
   let ceiling = $state<number | null>(null);
   let drag: { startY: number; startHeight: number } | null = null;
 
-  /** Reads the stage once, at the start of a drag or a key press, never while moving. */
+  /**
+   * Reads the stage once, at the start of a drag or a key press, never while moving. Returns
+   * the height the pane is shown at: a height kept from a taller window is capped by the
+   * stage, so resizing starts from what is on screen and not from the stored figure.
+   */
   function measure(): number {
     const stage = layerEl?.clientHeight ?? 0;
     ceiling = stage > 0 ? Math.max(MIN_HEIGHT, stage - STAGE_MARGIN) : null;
-    return userHeight ?? glowEl?.getBoundingClientRect().height ?? MIN_HEIGHT;
+    return clampHeight(userHeight ?? glowEl?.getBoundingClientRect().height ?? MIN_HEIGHT);
   }
 
   function clampHeight(value: number): number {

@@ -342,6 +342,27 @@ describe('attachments while a turn runs on a gateway that steers with text only'
     expect(q(NOTE)).toBeNull();
   });
 
+  it('does not stop the run while an attachment cannot be sent yet', async () => {
+    for (const blocked of [
+      { ...picture, status: 'uploading' as const, progress: 0.4 },
+      { ...picture, status: 'error' as const, error: 'The upload failed' },
+    ]) {
+      const { state, onStop, onSend } = renderComposer({ attachments: [blocked], draft: 'Match this layout' });
+      await settle();
+      click(q('[data-steer-stop-send]'));
+      await settle();
+      // The turn keeps running, nothing is sent, and the composer says what is in the way.
+      expect(onStop).not.toHaveBeenCalled();
+      expect(onSend).not.toHaveBeenCalled();
+      expect(q('[data-steer-stop-send]')!.textContent).toContain('Stop & send');
+      expect(document.body.textContent).toMatch(/still uploading|could not be attached/);
+      expect(state.chips).toEqual([blocked]);
+      expect(state.draft).toBe('Match this layout');
+      for (const instance of mounted) unmount(instance);
+      mounted = [];
+    }
+  });
+
   it('sends normally when the run ends on its own before the stop completes', async () => {
     const { onStop, onSend, endRun } = renderComposer({ attachments: [picture] });
     let failStop: (reason: Error) => void = () => {};

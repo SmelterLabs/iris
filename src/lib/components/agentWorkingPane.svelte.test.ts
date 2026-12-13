@@ -1003,6 +1003,29 @@ describe('the height of the agent pane', () => {
     expect(sized()).toBe(false);
   });
 
+  it('resizes from the height on screen when the stored one is taller than the stage', () => {
+    // Kept from a taller window: the stage caps what is shown at 400px.
+    localStorage.setItem(HEIGHT_KEY, '600');
+    render([running(), returned()]);
+    measureAs(428, 400);
+
+    key('ArrowUp');
+    expect(height()).toBe('376px');
+
+    for (const component of mounted) unmount(component);
+    mounted = [];
+    document.body.innerHTML = '';
+
+    localStorage.setItem(HEIGHT_KEY, '600');
+    render([running(), returned()]);
+    measureAs(428, 400);
+    pointer('pointerdown', 400);
+    pointer('pointermove', 390);
+    expect(height()).toBe('380px');
+    pointer('pointerup', 390);
+    expect(localStorage.getItem(HEIGHT_KEY)).toBe('380');
+  });
+
   it('applies the height to the open list only: a collapsed or tucked pane keeps its own size', () => {
     localStorage.setItem(HEIGHT_KEY, '260');
     render([running(), returned()]);
