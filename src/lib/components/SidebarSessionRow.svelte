@@ -242,7 +242,7 @@
   role="presentation"
   bind:this={rowEl}
   data-session-row
-  use:menuTarget={menu ? { label: 'Session actions', exclusive: true, items: menu } : null}
+  use:menuTarget={menu && !renaming ? { label: 'Session actions', exclusive: true, items: menu } : null}
 >
   {#if renaming}
     <div class="flex min-w-0 items-center gap-1.5 py-0.5 pl-2 pr-1.5">

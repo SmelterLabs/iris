@@ -233,9 +233,17 @@ it('the composer has the editing commands and the two attach shortcuts', async (
   await choose('Paste as plain text');
   expect(composer().value).toBe('pasted text');
 
+  // A clipboard without text: Paste as plain text changes nothing, selection included.
+  vi.mocked(attachmentsIpc.readClipboard).mockResolvedValue({ kind: 'empty', text: null, attachments: [], folders: [], errors: [] });
+  composer().setSelectionRange(0, 6);
+  rightClick(composer());
+  await choose('Paste as plain text');
+  expect(composer().value).toBe('pasted text');
+  expect([composer().selectionStart, composer().selectionEnd]).toEqual([0, 6]);
+
   rightClick(composer());
   await choose('Paste');
-  expect(attachmentsIpc.readClipboard).toHaveBeenCalledTimes(2);
+  expect(attachmentsIpc.readClipboard).toHaveBeenCalledTimes(3);
 
   vi.mocked(attachmentsIpc.pickFiles).mockResolvedValue([]);
   rightClick(composer());

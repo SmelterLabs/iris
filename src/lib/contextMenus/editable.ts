@@ -48,6 +48,15 @@ export function insertText(el: HTMLElement, text: string): void {
   el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: single ? 'insertText' : 'deleteContentBackward', data: single }));
 }
 
+/**
+ * Paste the clipboard's text into the field. A clipboard that holds no text (empty, a
+ * picture, files) changes nothing: an empty insert would delete the selection instead.
+ */
+export async function pasteClipboardText(el: HTMLElement): Promise<void> {
+  const text = await readClipboardText();
+  if (text) insertText(el, text);
+}
+
 function selectedText(el: HTMLElement): string {
   if (isField(el)) {
     const range = fieldRange(el);
@@ -77,7 +86,7 @@ export function editableMenuItems(el: HTMLElement, options: EditableMenuOptions 
     el.focus({ preventScroll: true });
     if (!command('copy')) await copyText(selectedText(el));
   };
-  const pastePlain = async () => insertText(el, await readClipboardText());
+  const pastePlain = () => pasteClipboardText(el);
 
   return [
     {

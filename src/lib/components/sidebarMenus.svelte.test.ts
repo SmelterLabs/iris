@@ -226,4 +226,15 @@ describe('session row', () => {
     await tick();
     expect(root.querySelector('input[aria-label="Session title"]')).not.toBeNull();
   });
+
+  it('leaves the rename field to the browser menu in the browser client', async () => {
+    _resetContextMenuForTest({ desktop: false });
+    const { root } = renderSidebar();
+    rightClick(rows(root)[0]);
+    choose('Rename');
+    await tick();
+    const event = rightClick(root.querySelector('input[aria-label="Session title"]')!);
+    expect(menu()).toBeNull();
+    expect(event.defaultPrevented).toBe(false);
+  });
 });

@@ -6,8 +6,8 @@
 import type { MenuArea, MenuContext, MenuEntry, MenuSource } from '../contextMenu.svelte';
 import { registerMenuArea } from '../contextMenu.svelte';
 import { detectPlatform, formatChord } from '../shortcuts';
-import { canCopyImage, copyImage, copyText, readClipboardText } from './clipboard';
-import { editableMenuItems, insertText } from './editable';
+import { canCopyImage, copyImage, copyText } from './clipboard';
+import { editableMenuItems, pasteClipboardText } from './editable';
 
 export interface ChatMenuActions {
   /** Add quoted text to the message being written. */
@@ -231,9 +231,7 @@ export function registerChatMenus(actions: () => ChatMenuActions): () => void {
             entry && 'id' in entry && entry.id === 'paste-plain'
               ? {
                   ...entry,
-                  run: guarded(act, 'Could not read the clipboard.', async () =>
-                    insertText(field, await readClipboardText()),
-                  ),
+                  run: guarded(act, 'Could not read the clipboard.', () => pasteClipboardText(field)),
                 }
               : entry,
           ),

@@ -104,6 +104,43 @@ describe('text field menu', () => {
     expect(clipboard.discard).toHaveBeenCalledExactlyOnceWith('staged-1');
   });
 
+  it.each([
+    ['an empty clipboard', { kind: 'empty', text: null, attachments: [] }],
+    ['a copied picture', { kind: 'image', text: null, attachments: [{ id: 'staged-2' }] }],
+    ['copied files', { kind: 'files', text: null, attachments: [{ id: 'staged-3' }] }],
+    ['empty text', { kind: 'text', text: '', attachments: [] }],
+  ])('pasting %s leaves the selection and the text alone', async (_name, found) => {
+    // The webview's editing commands are available here, as in the desktop app.
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+    try {
+      const input = field('<input value="hello world" />') as HTMLInputElement;
+      const changed = vi.fn();
+      input.addEventListener('input', changed);
+      input.setSelectionRange(0, 5);
+      clipboard.read.mockResolvedValue({ ...found, folders: [], errors: [] });
+      await run(input, 'paste');
+      await run(input, 'paste-plain', { plainPaste: true });
+      expect(execCommand).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+      expect(input.value).toBe('hello world');
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, 5]);
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
+    }
+  });
+
+  it('pastes through the webview editing command when there is text', async () => {
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+    try {
+      await run(field('<input value="ab" />'), 'paste');
+      expect(execCommand).toHaveBeenCalledExactlyOnceWith('insertText', false, 'pasted');
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
+    }
+  });
+
   it('uses the field own paste when it has one', async () => {
     const paste = vi.fn();
     await run(field('<textarea></textarea>'), 'paste', { paste });
