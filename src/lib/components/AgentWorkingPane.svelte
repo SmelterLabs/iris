@@ -128,12 +128,15 @@
 </script>
 
 {#if items.length > 0}
-  <div class="iris-agent-pane-layer" data-agent-pane-layer>
+  <div
+    class="iris-agent-pane-layer"
+    style="--agent-pane-shift:{Math.max(0, shift)}px"
+    data-agent-pane-layer
+  >
     <div
       class="iris-agent-pane"
       class:iris-agent-pane-tucked={tucked}
       class:iris-agent-pane-collapsed={!listOpen}
-      style="--agent-pane-shift:{Math.max(0, shift)}px"
       data-agent-pane
       data-tucked={tucked ? 'true' : 'false'}
     >
@@ -202,7 +205,7 @@
               aria-label="Sub-agent list"
               aria-expanded={listOpen}
               aria-controls={listId}
-              title={listOpen ? 'Collapse the list' : 'Expand the list'}
+              title={`${summary}\n${listOpen ? 'Collapse the list' : 'Expand the list'}`}
               data-agent-pane-collapse
               onclick={() => (listOpen = !listOpen)}
             >
@@ -232,22 +235,25 @@
 
 <style>
   /* Covers the stage without taking its clicks, and clips the part of a tucked pane that
-     is past the right edge. */
+     is past its right edge. That edge stands off the stage's by the width the host
+     reserves there, so a tucked pane is never drawn over what is docked in that room. */
   .iris-agent-pane-layer {
+    --agent-pane-ease: cubic-bezier(0.2, 0.85, 0.25, 1);
     position: absolute;
     inset: 0;
+    right: var(--agent-pane-shift, 0px);
     z-index: 30;
     overflow: hidden;
     overflow: clip;
     pointer-events: none;
+    transition: right 300ms var(--agent-pane-ease);
   }
 
   .iris-agent-pane {
     --agent-pane-tick: 26px;
-    --agent-pane-ease: cubic-bezier(0.2, 0.85, 0.25, 1);
     position: absolute;
     top: 14px;
-    right: calc(16px + var(--agent-pane-shift, 0px));
+    right: 16px;
     display: flex;
     align-items: center;
     max-width: calc(100% - 24px);
@@ -258,7 +264,7 @@
   }
   /* Tucked: everything but the tick is past the edge the pane stands against. */
   .iris-agent-pane-tucked {
-    right: var(--agent-pane-shift, 0px);
+    right: 0;
     transform: translateX(calc(100% - var(--agent-pane-tick)));
   }
   /* A pane that has just appeared comes in from past the right edge. */
@@ -448,6 +454,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .iris-agent-pane-layer,
     .iris-agent-pane,
     .iris-agent-pane-island,
     .iris-agent-pane-tick-chevron,

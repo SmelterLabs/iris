@@ -377,6 +377,8 @@ describe('AgentWorkingPane', () => {
     render([running(), returned()]);
     const chevron = document.querySelector<HTMLButtonElement>('[data-agent-pane-collapse]')!;
     expect(chevron.getAttribute('aria-expanded')).toBe('true');
+    // The chevron's hit area covers the header, so its tooltip carries the count line too.
+    expect(chevron.title).toBe('1 working · 1 returned\nCollapse the list');
     expect(chevron.getAttribute('aria-controls')).toBe(
       document.querySelector('[data-agent-pane-list]')!.id,
     );
@@ -395,11 +397,15 @@ describe('AgentWorkingPane', () => {
 
   it('stands off the right edge by the width its host reserves there', () => {
     const view = render([running()]);
-    expect(pane()!.style.getPropertyValue('--agent-pane-shift')).toBe('0px');
+    // The reserve is taken off the clipping layer, so a tucked pane is cut at that edge.
+    const layer = () => document.querySelector<HTMLElement>('[data-agent-pane-layer]')!;
+    expect(layer().style.getPropertyValue('--agent-pane-shift')).toBe('0px');
 
     view.props.shift = 382;
     flushSync();
-    expect(pane()!.style.getPropertyValue('--agent-pane-shift')).toBe('382px');
+    expect(layer().style.getPropertyValue('--agent-pane-shift')).toBe('382px');
+    expect(pane()!.style.getPropertyValue('--agent-pane-shift')).toBe('');
+    expect(layer().contains(pane())).toBe(true);
     expect(tucked()).toBe(false);
   });
 
