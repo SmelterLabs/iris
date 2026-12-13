@@ -3,12 +3,15 @@ import type { SubagentState } from './subagents';
 import type { Turn } from './transcript';
 import {
   anchorSubagentBatchesToTurns,
+  cleanSubagentText,
   formatCompactTokens,
   formatSubagentActivityLine,
   formatSubagentDuration,
   groupSubagentBatches,
   isApprovalBlockedSummary,
   shortModelLabel,
+  SUBAGENT_FALLBACK_TITLE,
+  subagentTitle,
   summarizeSubagentBatch,
 } from './subagentView';
 
@@ -205,5 +208,90 @@ describe('subagentView', () => {
     const anchored = anchorSubagentBatchesToTurns(batches, []);
     expect(anchored.byTurnId.size).toBe(0);
     expect(anchored.unanchored).toHaveLength(1);
+  });
+});
+
+describe('cleanSubagentText', () => {
+  it('drops the worker label and template section labels a prompt opens with', () => {
+    expect(cleanSubagentText('Subagent: CONTEXT: #88')).toBe('');
+    expect(cleanSubagentText('Subagent: CONTEXT: #88 Fix the login redirect')).toBe(
+      '#88 Fix the login redirect',
+    );
+    expect(cleanSubagentText('Sub-agent task: Audit the reconnect logic')).toBe(
+      'Audit the reconnect logic',
+    );
+    expect(cleanSubagentText('Delegated task - BACKGROUND: check the cache')).toBe('check the cache');
+  });
+
+  it('prefers the task section to the context written before it', () => {
+    const prompt = [
+      'Subagent: CONTEXT: #88 The demo app drops sessions after a restart.',
+      '',
+      'TASK: Review the reconnect path in **/workspace/demo-app**.',
+      '',
+      'CONSTRAINTS: read only',
+    ].join('\n');
+    expect(cleanSubagentText(prompt)).toBe('Review the reconnect path in /workspace/demo-app.');
+    expect(cleanSubagentText('GOAL:\nSummarise the changelog\n\nOUTPUT: three bullets')).toBe(
+      'Summarise the changelog',
+    );
+  });
+
+  it('removes markdown markers and keeps the words', () => {
+    expect(cleanSubagentText('**Pushback:** tests catch *regressions*, not `drift`')).toBe(
+      'Pushback: tests catch regressions, not drift',
+    );
+    expect(cleanSubagentText('## Summary\n\n- [x] Coverage is ~~now~~ solid\n- See [the report](https://example.test/r)')).toBe(
+      'Summary Coverage is now solid See the report',
+    );
+    expect(cleanSubagentText('> ***Done*** in two steps')).toBe('Done in two steps');
+  });
+
+  it('removes a marker whose partner was cut off', () => {
+    expect(cleanSubagentText('**Weighing the pricing point')).toBe('Weighing the pricing point');
+    expect(cleanSubagentText('Drafting the verdict**')).toBe('Drafting the verdict');
+  });
+
+  it('leaves names, globs and issue numbers alone', () => {
+    expect(cleanSubagentText('Read src/__init__.py and call read_file')).toBe(
+      'Read src/__init__.py and call read_file',
+    );
+    expect(cleanSubagentText('Search src/**/*.ts for #88')).toBe('Search src/**/*.ts for #88');
+    expect(cleanSubagentText('Check C:/workspace/demo-app and http://host-local:8642')).toBe(
+      'Check C:/workspace/demo-app and http://host-local:8642',
+    );
+  });
+
+  it('collapses whitespace to one line and is empty for nothing readable', () => {
+    expect(cleanSubagentText('  Compare\r\n\r\n  both   answers \n')).toBe('Compare both answers');
+    expect(cleanSubagentText('Subagent: CONTEXT:')).toBe('');
+    expect(cleanSubagentText('**  **')).toBe('');
+    expect(cleanSubagentText(undefined)).toBe('');
+    expect(cleanSubagentText(null)).toBe('');
+  });
+
+  it('titles a worker by its cleaned goal, with a fallback', () => {
+    expect(subagentTitle({ goal: 'Subagent: **Audit** the transport' })).toBe('Audit the transport');
+    expect(subagentTitle({ goal: 'Subagent: CONTEXT:' })).toBe(SUBAGENT_FALLBACK_TITLE);
+    expect(subagentTitle({ goal: 'Subagent: CONTEXT: #88' })).toBe(SUBAGENT_FALLBACK_TITLE);
+  });
+
+  it('cleans thoughts and summaries in the activity line but not tool arguments', () => {
+    expect(
+      formatSubagentActivityLine(makeWorker({ lastThinking: '**Weighing** the pricing point…' })),
+    ).toBe('Weighing the pricing point…');
+    expect(
+      formatSubagentActivityLine(
+        makeWorker({ status: 'completed', summary: '## Result\n**Coverage** looks solid.' }),
+      ),
+    ).toBe('Result Coverage looks solid.');
+    expect(
+      formatSubagentActivityLine(
+        makeWorker({ lastTool: 'search_files', lastToolPreview: 'src/**/*.ts\n  __init__' }),
+      ),
+    ).toBe('search_files: src/**/*.ts __init__');
+    expect(formatSubagentActivityLine(makeWorker({ status: 'completed', summary: '** **' }))).toBe(
+      'Returned',
+    );
   });
 });

@@ -7,7 +7,17 @@
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RightRailTabProps } from '../rightRailTabs';
+import type { RightRailTabId } from '../rightRail';
+import type { RightRailContext, RightRailTabProps } from '../rightRailTabs';
+import {
+  SANDBOX_TAB,
+  initialRailState,
+  selectSandbox,
+  selectedSandboxId,
+  setRail,
+  shownRail,
+  usesSandbox,
+} from '../sandboxSessions';
 import {
   showSandbox,
   type SandboxConfig,
@@ -16,6 +26,7 @@ import {
 } from '../sandboxes';
 import SandboxesSection from '../settings/SandboxesSection.svelte';
 import ConfirmDialogHost from './ConfirmDialogHost.svelte';
+import RightRailFrame from './RightRailFrame.svelte';
 import SandboxBrowserTab, { _resetSandboxTabMemoryForTest } from './SandboxBrowserTab.svelte';
 
 const ipc = vi.hoisted(() => ({
@@ -496,6 +507,20 @@ describe('Sandbox tab with a sandbox', () => {
     expect(frame()!.getAttribute('src')).toBe(SECOND.url);
   });
 
+  it('leaves nothing waiting for a later mount when asked only for a mounted tab', async () => {
+    store = [MAIN, SECOND];
+    // The tab is not mounted: the request is dropped instead of reaching the next mount,
+    // which may be for another chat session.
+    showSandbox(SECOND.id, { onlyIfMounted: true });
+    await renderTab();
+    expect(frame()!.getAttribute('src')).toBe(MAIN.url);
+
+    // Mounted, it switches at once.
+    showSandbox(SECOND.id, { onlyIfMounted: true });
+    await settle();
+    expect(frame()!.getAttribute('src')).toBe(SECOND.url);
+  });
+
   it('shows an action that failed', async () => {
     store = [MAIN];
     ipc.openSandboxWindow.mockRejectedValueOnce({ message: 'The sandbox window could not be opened.', fields: [] });
@@ -503,6 +528,174 @@ describe('Sandbox tab with a sandbox', () => {
     action('window')!.click();
     await settle();
     expect(text(q('[role="alert"]'))).toBe('The sandbox window could not be opened.');
+  });
+});
+
+describe('Sandbox tab across chat sessions', () => {
+  const A = 'agent-alpha:session-a';
+  const B = 'agent-alpha:session-b';
+
+  /** The rail and the real Sandbox tab, fed the way the app feeds them. */
+  async function renderRail(open = false, tab: RightRailTabId = 'artifacts') {
+    let state = initialRailState(open, tab);
+    let key = A;
+    const props = $state({
+      open: false,
+      width: 420,
+      tab: 'artifacts' as RightRailTabId,
+      unloadedTabs: [] as RightRailTabId[],
+      context: { session: null } as RightRailContext,
+      bodies: { browser: async () => ({ default: SandboxBrowserTab }) },
+      onWidthChange: () => {},
+      onTabChange: (next: RightRailTabId) => rail.set(true, next),
+      onClose: () => rail.set(false),
+    });
+    const apply = () => {
+      const shown = shownRail(state, key);
+      props.open = shown.open;
+      props.tab = shown.tab;
+      props.unloadedTabs = usesSandbox(state, key) ? [] : [SANDBOX_TAB];
+      props.context = {
+        session: null,
+        sandboxSelection: {
+          selectedId: selectedSandboxId(state, key),
+          onSelect: (id) => {
+            state = selectSandbox(state, key, id);
+            apply();
+          },
+        },
+      };
+    };
+    const rail = {
+      set(nextOpen: boolean, nextTab: RightRailTabId | null = null) {
+        state = setRail(state, key, nextOpen, nextTab);
+        apply();
+      },
+      async show(session: string) {
+        key = session;
+        apply();
+        await settle();
+      },
+    };
+    apply();
+    mounted.push(mount(RightRailFrame, { target: document.body, props }));
+    await settle();
+    return rail;
+  }
+
+  const railEl = () => q('[data-right-rail]');
+  const tabEl = (id: RightRailTabId) => q<HTMLButtonElement>(`#right-rail-tab-${id}`)!;
+  const selectedTab = () => q('[role="tab"][aria-selected="true"]')?.id ?? null;
+
+  it('is open only in the session it was opened in, and comes back with the same sandbox', async () => {
+    store = [MAIN, SECOND];
+    const rail = await renderRail();
+    expect(railEl()).toBeNull();
+
+    // Session A: open the Sandbox and choose the second sandbox.
+    rail.set(true, SANDBOX_TAB);
+    await settle();
+    const selector = q<HTMLSelectElement>('[data-sandbox-selector]')!;
+    selector.value = SECOND.id;
+    selector.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(frame()!.getAttribute('src')).toBe(SECOND.url);
+
+    // Session B: no rail, no Sandbox tab body, no frame.
+    await rail.show(B);
+    expect(railEl()).toBeNull();
+    expect(q('[data-sandbox-tab]')).toBeNull();
+    expect(frame()).toBeNull();
+
+    // Back in A: the Sandbox tab, on the same sandbox.
+    await rail.show(A);
+    expect(selectedTab()).toBe('right-rail-tab-browser');
+    expect(q<HTMLSelectElement>('[data-sandbox-selector]')!.value).toBe(SECOND.id);
+    expect(frame()!.getAttribute('src')).toBe(SECOND.url);
+
+    // A session that is new starts closed.
+    await rail.show('agent-alpha:session-new');
+    expect(railEl()).toBeNull();
+    expect(frame()).toBeNull();
+  });
+
+  it('gives a session without it the rail on its other tab, with the Sandbox unloaded', async () => {
+    store = [MAIN];
+    const rail = await renderRail(true, 'files');
+    tabEl('browser').click();
+    await settle();
+    expect(frame()).not.toBeNull();
+
+    await rail.show(B);
+    expect(selectedTab()).toBe('right-rail-tab-files');
+    expect(q('[data-sandbox-tab]')).toBeNull();
+    expect(frame()).toBeNull();
+
+    await rail.show(A);
+    expect(selectedTab()).toBe('right-rail-tab-browser');
+    expect(frame()!.getAttribute('src')).toBe(MAIN.url);
+  });
+
+  it('keeps the frame behind another tab in the session that uses it', async () => {
+    store = [MAIN];
+    const rail = await renderRail();
+    rail.set(true, SANDBOX_TAB);
+    await settle();
+    const first = frame();
+    expect(first).not.toBeNull();
+
+    tabEl('files').click();
+    await settle();
+    expect(selectedTab()).toBe('right-rail-tab-files');
+    expect(frame()).toBe(first);
+
+    // Another session shows Files too, without the frame.
+    await rail.show(B);
+    expect(selectedTab()).toBe('right-rail-tab-files');
+    expect(frame()).toBeNull();
+  });
+
+  it('is cleared by closing the rail in that session', async () => {
+    store = [MAIN];
+    const rail = await renderRail();
+    rail.set(true, SANDBOX_TAB);
+    await settle();
+    expect(frame()).not.toBeNull();
+
+    q<HTMLButtonElement>('[data-close]')!.click();
+    await settle();
+    expect(railEl()).toBeNull();
+
+    await rail.show(B);
+    await rail.show(A);
+    expect(railEl()).toBeNull();
+    expect(frame()).toBeNull();
+    // Another tab opened there loads no sandbox behind it.
+    rail.set(true, 'files');
+    await settle();
+    expect(selectedTab()).toBe('right-rail-tab-files');
+    expect(q('[data-sandbox-tab]')).toBeNull();
+    expect(frame()).toBeNull();
+  });
+
+  it('reopens from the toolbar button on the Sandbox, for the session on screen only', async () => {
+    store = [MAIN];
+    const rail = await renderRail();
+    rail.set(true, SANDBOX_TAB);
+    await settle();
+    rail.set(false);
+    await settle();
+
+    // The button (no tab named) opens the tab used last: here, in session B.
+    await rail.show(B);
+    rail.set(true);
+    await settle();
+    expect(selectedTab()).toBe('right-rail-tab-browser');
+    expect(frame()).not.toBeNull();
+
+    await rail.show(A);
+    expect(railEl()).toBeNull();
+    expect(frame()).toBeNull();
   });
 });
 

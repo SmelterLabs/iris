@@ -1,209 +1,289 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { describeModel } from '../modelDisplay';
+  import { modelTint, modelTintStyle } from '../modelTint';
+  import { holdSecondTick, secondTick } from '../secondTick.svelte';
+  import { subagentInspection } from '../subagentInspection.svelte';
   import { isSubagentActive, type SessionSubagentRoster, type SubagentState } from '../subagents';
   import {
     formatSubagentActivityLine,
     formatSubagentDuration,
-    groupSubagentBatches,
     isApprovalBlockedSummary,
     subagentStatusLabel,
-    subagentStatusTone,
-    summarizeSubagentBatch,
-    type SubagentTone,
+    subagentTitle,
   } from '../subagentView';
-  import ModelLabel from './ModelLabel.svelte';
-  import RightRailIcon from './RightRailIcon.svelte';
+  import ModelLogo from './ModelLogo.svelte';
 
+  /**
+   * The sub-agents a turn delegated to, as a wrapping row of pills in the transcript.
+   *
+   * Each pill is one worker in its model's tint: the model's logo and name, then what it is
+   * doing and for how long while it works, or a completion dot and the time it took once it
+   * has returned. A click inspects that worker; a click on the inspected one stops
+   * inspecting it. Which worker is inspected is shared state (`subagentInspection`), so
+   * every row of pills on screen marks the same one.
+   */
   interface Props {
     roster: SessionSubagentRoster;
-    /** Open the right-rail Agents tab, optionally focused on one worker. */
-    onInspect: (subagentId?: string) => void;
-    /** Open the 2-up compare view for two workers in a batch. */
+    /**
+     * Called after a click changed the inspected worker, with its id, or null when the
+     * click stopped the inspection. The host shows or hides the worker's detail view.
+     */
+    onInspect: (subagentId: string | null) => void;
+    /** Open the 2-up compare view for two of these workers. */
     onCompare?: (leftId?: string, rightId?: string) => void;
   }
 
   let { roster, onInspect, onCompare }: Props = $props();
 
-  const batches = $derived(groupSubagentBatches(roster.items));
   const hasAnyActive = $derived(roster.items.some((item) => isSubagentActive(item.status)));
 
-  // Manual collapse/expand overrides keyed by batch id. Without an override, a batch stays
-  // expanded while any worker is active or needs attention, and collapses once all return cleanly.
-  let openChoice = $state<Record<string, boolean>>({});
-
-  let nowMs = $state(Date.now());
-  let ticker: ReturnType<typeof setInterval> | null = null;
-
+  // The clock runs only while a worker shown here is running, and is shared with every
+  // other surface that shows a timer.
   $effect(() => {
-    if (hasAnyActive) {
-      nowMs = Date.now();
-      if (!ticker) {
-        ticker = setInterval(() => {
-          nowMs = Date.now();
-        }, 1000);
-      }
-    } else if (ticker) {
-      clearInterval(ticker);
-      ticker = null;
+    if (hasAnyActive) return holdSecondTick();
+  });
+
+  type PillState = 'working' | 'queued' | 'returned' | 'failed' | 'stopped';
+
+  function pillState(worker: SubagentState): PillState {
+    if (isApprovalBlockedSummary(worker.summary)) return 'failed';
+    switch (worker.status) {
+      case 'running':
+        return 'working';
+      case 'queued':
+        return 'queued';
+      case 'completed':
+        return 'returned';
+      case 'failed':
+        return 'failed';
+      case 'interrupted':
+        return 'stopped';
     }
-  });
-
-  onDestroy(() => {
-    if (ticker) clearInterval(ticker);
-  });
-
-  function isBatchOpen(batchId: string, active: number, needsAttention: boolean): boolean {
-    const explicit = openChoice[batchId];
-    if (explicit !== undefined) return explicit;
-    return active > 0 || needsAttention;
   }
 
-  function toggleBatch(batchId: string, currentlyOpen: boolean) {
-    openChoice = { ...openChoice, [batchId]: !currentlyOpen };
+  /** The few words a finished worker shows when it did not simply return. */
+  function outcomeLabel(worker: SubagentState): string | null {
+    if (isApprovalBlockedSummary(worker.summary)) return 'Needs approval';
+    if (worker.status === 'failed' || worker.status === 'interrupted') {
+      return subagentStatusLabel(worker.status);
+    }
+    return null;
   }
 
-  function dotClass(tone: SubagentTone, pulsing: boolean): string {
-    const base =
-      tone === 'info'
-        ? 'bg-sky-400'
-        : tone === 'ok'
-          ? 'bg-emerald-400'
-          : tone === 'err'
-            ? 'bg-rose-400'
-            : tone === 'warn'
-              ? 'bg-amber-400'
-              : 'bg-zinc-400';
-    return pulsing ? `${base} animate-pulse` : base;
+  function modelName(worker: SubagentState): string {
+    const id = worker.model?.trim();
+    return id ? describeModel(id, { provider: worker.provider }).name : 'Sub-agent';
   }
 
-  function toneTextClass(tone: SubagentTone): string {
-    if (tone === 'err') return 'text-rose-400';
-    if (tone === 'warn') return 'text-amber-400';
-    if (tone === 'ok') return 'text-emerald-400';
-    if (tone === 'info') return 'text-sky-400';
-    return 'iris-dim';
+  function handleClick(worker: SubagentState) {
+    onInspect(subagentInspection.toggle(worker.subagentId));
   }
 </script>
 
-{#if batches.length > 0}
-  <div class="space-y-2" data-subagent-groups>
-    {#each batches as batch (batch.id)}
-      {@const summary = summarizeSubagentBatch(batch.items)}
-      {@const open = isBatchOpen(batch.id, summary.active, summary.needsAttention)}
-      <section
-        class="iris-card-subtle overflow-hidden rounded-xl border"
-        style="border-color: {summary.needsAttention ? 'var(--iris-err-border, rgba(244,63,94,0.35))' : 'var(--glass-hairline-strong)'};"
-        aria-label="Delegated sub-agents"
-        data-subagent-batch={batch.id}
-      >
-        <div class="flex items-center justify-between gap-2 px-3 py-2">
-          <button
-            type="button"
-            class="iris-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded text-left"
-            aria-expanded={open}
-            onclick={() => toggleBatch(batch.id, open)}
-          >
+{#if roster.items.length > 0}
+  <div class="iris-subagent-pills" role="group" aria-label="Delegated sub-agents" data-subagent-groups>
+    <div class="iris-subagent-pill-cluster">
+      {#each roster.items as worker (worker.subagentId)}
+        {@const state = pillState(worker)}
+        {@const active = isSubagentActive(worker.status)}
+        {@const inspected = subagentInspection.inspectedId === worker.subagentId}
+        {@const name = modelName(worker)}
+        {@const title = subagentTitle(worker)}
+        {@const line = formatSubagentActivityLine(worker)}
+        {@const outcome = outcomeLabel(worker)}
+        {@const elapsed = formatSubagentDuration(worker, secondTick.now)}
+        <button
+          type="button"
+          class="iris-subagent-pill iris-focus-ring"
+          class:iris-subagent-pill-inspected={inspected}
+          style={modelTintStyle(modelTint(worker.model, { provider: worker.provider }))}
+          aria-pressed={inspected}
+          aria-label="{name}, {subagentStatusLabel(worker.status)} {elapsed}: {title}"
+          title="{title}{line && line !== title ? `\n${line}` : ''}"
+          data-subagent-pill={worker.subagentId}
+          data-subagent-state={state}
+          data-inspected={inspected ? 'true' : 'false'}
+          onclick={() => handleClick(worker)}
+        >
+          <ModelLogo
+            model={worker.model}
+            provider={worker.provider}
+            size={19}
+            working={state === 'working'}
+            decorative
+          />
+          <span class="iris-subagent-pill-name text-scaled-[12.5px]" data-subagent-model>{name}</span>
+          {#if active}
+            <span class="iris-subagent-pill-verb text-scaled-[11.5px]" data-subagent-verb>· {line}</span>
+          {:else}
             <span
-              class="inline-block h-2 w-2 shrink-0 rounded-full {dotClass(
-                summary.needsAttention ? 'err' : summary.active > 0 ? 'info' : 'ok',
-                summary.active > 0,
-              )}"
+              class="iris-subagent-pill-dot iris-subagent-pill-dot-{state}"
+              data-subagent-dot={state}
               aria-hidden="true"
             ></span>
-            <RightRailIcon name="agents" class="h-3.5 w-3.5 iris-dim" />
-            <span class="truncate text-scaled-[11.5px] font-medium iris-ink">
-              {summary.headline}
-            </span>
-            {#if summary.needsAttention}
-              <span
-                class="iris-tint-err shrink-0 rounded px-1.5 py-0.5 text-scaled-[10px] font-medium"
-              >
-                Needs attention
+            {#if outcome}
+              <span class="iris-subagent-pill-outcome iris-subagent-pill-outcome-{state} text-scaled-[11.5px]">
+                {outcome}
               </span>
             {/if}
-            <span class="ml-auto shrink-0 text-scaled-[10px] iris-dim">
-              {open ? 'Hide' : 'Show'}
-            </span>
-          </button>
-          {#if batch.items.length >= 2 && onCompare}
-            <button
-              type="button"
-              class="iris-control iris-focus-ring shrink-0 px-2 py-0.5 text-scaled-[10.5px]"
-              title="Compare two workers side by side"
-              data-compare-batch={batch.id}
-              onclick={() => onCompare(batch.items[0]?.subagentId, batch.items[1]?.subagentId)}
-            >
-              Compare
-            </button>
           {/if}
-          <button
-            type="button"
-            class="iris-control iris-focus-ring shrink-0 px-2 py-0.5 text-scaled-[10.5px]"
-            title="Open sub-agents in the right rail"
-            onclick={() => onInspect(batch.items.length === 1 ? batch.items[0].subagentId : undefined)}
-          >
-            Inspect
-          </button>
-        </div>
-
-        {#if open}
-          <div class="iris-hairline-t divide-y" style="--tw-divide-opacity: 1;">
-            {#each batch.items as worker (worker.subagentId)}
-              {@const tone = subagentStatusTone(worker.status)}
-              {@const active = isSubagentActive(worker.status)}
-              {@const blocked = isApprovalBlockedSummary(worker.summary)}
-              <button
-                type="button"
-                class="iris-wash-hover iris-focus-ring flex w-full flex-col gap-1 px-3 py-2 text-left transition-colors"
-                data-subagent-row={worker.subagentId}
-                onclick={() => onInspect(worker.subagentId)}
-              >
-                <div class="flex items-center gap-2">
-                  <span
-                    class="inline-block h-1.5 w-1.5 shrink-0 rounded-full {dotClass(tone, active)}"
-                    aria-hidden="true"
-                  ></span>
-                  <span class="min-w-0 flex-1 truncate text-scaled-[12px] font-medium iris-ink">
-                    {worker.goal}
-                  </span>
-                  {#if worker.model}
-                    <span
-                      class="iris-pill shrink-0 px-1.5 py-0.5 text-scaled-[10px] iris-muted"
-                      data-subagent-model
-                    >
-                      <ModelLabel model={worker.model} provider={worker.provider} size="dense" />
-                    </span>
-                  {/if}
-                  <span class="shrink-0 text-scaled-[10.5px] font-medium {toneTextClass(tone)}">
-                    {subagentStatusLabel(worker.status)}
-                  </span>
-                  <span class="shrink-0 font-mono text-scaled-[10px] iris-dim">
-                    {formatSubagentDuration(worker, nowMs)}
-                  </span>
-                </div>
-                <div class="flex items-center justify-between gap-2 pl-3.5 text-scaled-[11px]">
-                  <span
-                    class="min-w-0 flex-1 truncate {blocked || worker.status === 'failed' ? 'text-rose-400' : 'iris-muted'}"
-                  >
-                    {formatSubagentActivityLine(worker)}
-                  </span>
-                  {#if worker.toolCount > 0}
-                    <span class="shrink-0 font-mono text-scaled-[10px] iris-dim">
-                      {worker.toolCount} {worker.toolCount === 1 ? 'tool' : 'tools'}
-                    </span>
-                  {/if}
-                </div>
-              </button>
-            {/each}
-          </div>
-        {/if}
-
-        {#if !roster.supported}
-          <div class="iris-hairline-t px-3 py-1.5 text-scaled-[10.5px] iris-dim">
-            Read-only over legacy HTTP API. Switch this host to the native session connection for live tails, transcripts, steer, and stop.
-          </div>
-        {/if}
-      </section>
-    {/each}
+          <span class="iris-subagent-pill-time text-scaled-[11px]" data-subagent-elapsed>{elapsed}</span>
+        </button>
+      {/each}
+      {#if roster.items.length >= 2 && onCompare}
+        <button
+          type="button"
+          class="iris-subagent-compare iris-focus-ring text-scaled-[11.5px]"
+          title="Compare two workers side by side"
+          data-compare-subagents
+          onclick={() => onCompare(roster.items[0]?.subagentId, roster.items[1]?.subagentId)}
+        >
+          Compare
+        </button>
+      {/if}
+    </div>
+    {#if !roster.supported}
+      <div class="iris-subagent-pill-note text-scaled-[10.5px] iris-dim" data-subagent-legacy-note>
+        Read-only over legacy HTTP API. Switch this host to the native session connection for live
+        tails, transcripts, steer, and stop.
+      </div>
+    {/if}
   </div>
 {/if}
+
+<style>
+  .iris-subagent-pills {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .iris-subagent-pill-cluster {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding-left: 2px;
+  }
+
+  /* A pill of translucent glass in its model's tint: the chat shows through it. */
+  .iris-subagent-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 6px 15px 6px 8px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--model-tint-bg);
+    color: var(--model-tint-ink);
+    box-shadow:
+      inset 0 0 0 1px var(--model-tint-edge),
+      inset 0 1px 0 var(--subagent-pill-sheen);
+    font-weight: 500;
+    line-height: 1.5;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      box-shadow 160ms ease,
+      filter 160ms ease;
+  }
+  .iris-subagent-pill:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.1);
+    box-shadow:
+      inset 0 0 0 1px var(--model-tint-halo),
+      0 8px 20px -10px var(--model-tint-glow);
+  }
+  /* The inspected worker: a ring in the model's own colour, lifted off the chat. */
+  .iris-subagent-pill-inspected,
+  .iris-subagent-pill-inspected:hover {
+    box-shadow:
+      inset 0 0 0 1.5px var(--model-tint-halo),
+      0 0 0 3px var(--model-tint-bg),
+      0 10px 24px -10px var(--model-tint-glow);
+  }
+
+  .iris-subagent-pill-name {
+    flex: none;
+    white-space: nowrap;
+  }
+  .iris-subagent-pill-verb {
+    min-width: 0;
+    max-width: 175px;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .iris-subagent-pill-time {
+    flex: none;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .iris-subagent-pill-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-dim);
+  }
+  .iris-subagent-pill-dot-returned {
+    background: var(--ok);
+    box-shadow: 0 0 8px var(--ok-edge);
+  }
+  .iris-subagent-pill-dot-failed {
+    background: var(--err);
+    box-shadow: 0 0 8px var(--err-edge);
+  }
+  .iris-subagent-pill-dot-stopped {
+    background: var(--warn);
+    box-shadow: 0 0 8px var(--warn-edge);
+  }
+  .iris-subagent-pill-outcome {
+    flex: none;
+    font-weight: 400;
+    white-space: nowrap;
+  }
+  .iris-subagent-pill-outcome-failed {
+    color: var(--err-ink);
+  }
+  .iris-subagent-pill-outcome-stopped {
+    color: var(--warn-ink);
+  }
+
+  .iris-subagent-compare {
+    padding: 5px 12px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--subagent-pill-quiet);
+    color: var(--text-muted);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background 150ms ease,
+      color 150ms ease;
+  }
+  .iris-subagent-compare:hover {
+    background: var(--subagent-pill-quiet-hover);
+    color: var(--ink);
+  }
+  .iris-subagent-pill-note {
+    padding-left: 4px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .iris-subagent-pill {
+      transition: none;
+    }
+    .iris-subagent-pill:hover {
+      transform: none;
+    }
+  }
+</style>
