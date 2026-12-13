@@ -366,15 +366,23 @@ pub async fn all_hosts_health_hybrid(
 // Sessions list & single session (`native-http /api/sessions` with ETag)
 // ---------------------------------------------------------------------------------------
 
-fn build_sessions_query(profile: Option<&str>, query: &SessionListQuery) -> String {
-    let mut parts: Vec<String> = vec!["archived=include".to_string()];
+const MAX_ACTIVE_SESSION_PAGES: u32 = 5;
+
+fn build_sessions_query_with(
+    profile: Option<&str>,
+    query: &SessionListQuery,
+    archived: &str,
+    offset_override: Option<u32>,
+) -> String {
+    let mut parts: Vec<String> = vec![format!("archived={archived}"), "order=recent".to_string()];
     let pq = profile_query(profile);
     if !pq.is_empty() {
         parts.push(pq);
     }
     let limit = query.limit.unwrap_or(100);
     parts.push(format!("limit={limit}"));
-    if let Some(offset) = query.offset {
+    let effective_offset = offset_override.or(query.offset);
+    if let Some(offset) = effective_offset.filter(|&o| o > 0 || query.offset.is_some()) {
         parts.push(format!("offset={offset}"));
     }
     if let Some(source) = query.source.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -389,23 +397,20 @@ fn build_sessions_query(profile: Option<&str>, query: &SessionListQuery) -> Stri
     format!("/api/sessions?{}", parts.join("&"))
 }
 
-pub async fn list_sessions_native(
+fn build_sessions_query(profile: Option<&str>, query: &SessionListQuery) -> String {
+    build_sessions_query_with(profile, query, "include", None)
+}
+
+async fn fetch_sessions_page_native(
     state: &AppState,
-    cfg: &IrisConfig,
-    agent_id: &str,
-    query: &SessionListQuery,
-) -> Result<Option<SessionListPage>, String> {
-    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
-        return Ok(None);
-    };
-    let path = build_sessions_query(profile.as_deref(), query);
+    host_link: &std::sync::Arc<crate::session_link::HostLink>,
+    profile: Option<&str>,
+    path: &str,
+    default_limit: u32,
+    default_offset: u32,
+) -> Result<(Vec<Value>, u32, u32, bool), String> {
     let raw = match host_link
-        .native_http_get_cached(
-            state.gateway.http_client(),
-            &path,
-            profile.as_deref(),
-            HTTP_TIMEOUT,
-        )
+        .native_http_get_cached(state.gateway.http_client(), path, profile, HTTP_TIMEOUT)
         .await
     {
         Ok(val) => val,
@@ -421,22 +426,127 @@ pub async fn list_sessions_native(
         .get("limit")
         .and_then(Value::as_u64)
         .map(|n| n as u32)
-        .unwrap_or_else(|| query.limit.unwrap_or(100));
+        .unwrap_or(default_limit);
     let offset = raw
         .get("offset")
         .and_then(Value::as_u64)
         .map(|n| n as u32)
-        .unwrap_or_else(|| query.offset.unwrap_or(0));
+        .unwrap_or(default_offset);
     let total = raw
         .get("total")
         .and_then(Value::as_u64)
         .unwrap_or(rows.len() as u64);
     let has_more = (offset as u64) + (rows.len() as u64) < total;
-    let is_full_unfiltered = offset == 0
-        && !has_more
+    Ok((rows, limit, offset, has_more))
+}
+
+fn row_session_id(row: &Value) -> Option<&str> {
+    row.get("id")
+        .or_else(|| row.get("session_id"))
+        .and_then(Value::as_str)
+}
+
+pub async fn list_sessions_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    query: &SessionListQuery,
+) -> Result<Option<SessionListPage>, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(None);
+    };
+    let page_limit = query.limit.unwrap_or(100);
+    let split_active_archived = query.offset.is_none()
         && query.source.is_none()
         && query.title.is_none()
-        && query.include_hidden != Some(false);
+        && query.include_hidden != Some(true);
+
+    let (rows, limit, offset, has_more, is_full_unfiltered) = if split_active_archived {
+        let mut combined: Vec<Value> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut effective_limit = page_limit;
+        let mut active_offset: u32 = 0;
+        let mut active_has_more = false;
+
+        for _ in 0..MAX_ACTIVE_SESSION_PAGES {
+            let path = build_sessions_query_with(
+                profile.as_deref(),
+                query,
+                "exclude",
+                Some(active_offset),
+            );
+            let (page_rows, returned_limit, returned_offset, page_has_more) =
+                fetch_sessions_page_native(
+                    state,
+                    &host_link,
+                    profile.as_deref(),
+                    &path,
+                    page_limit,
+                    active_offset,
+                )
+                .await?;
+            effective_limit = returned_limit;
+            let page_count = page_rows.len() as u32;
+            let mut added = 0usize;
+            for row in page_rows {
+                if let Some(id) = row_session_id(&row) {
+                    if !seen_ids.insert(id.to_string()) {
+                        continue;
+                    }
+                }
+                combined.push(row);
+                added += 1;
+            }
+            active_has_more = page_has_more;
+            if !page_has_more || page_count == 0 || added == 0 {
+                break;
+            }
+            active_offset = returned_offset.saturating_add(page_count);
+        }
+
+        // Fetch the most recently active archived sessions separately so archived chats
+        // never consume active-session slots while keeping the sidebar Archived toggle instant.
+        let archived_path =
+            build_sessions_query_with(profile.as_deref(), query, "only", None);
+        let (archived_rows, _, _, archived_has_more) = fetch_sessions_page_native(
+            state,
+            &host_link,
+            profile.as_deref(),
+            &archived_path,
+            page_limit,
+            0,
+        )
+        .await?;
+        for row in archived_rows {
+            if let Some(id) = row_session_id(&row) {
+                if !seen_ids.insert(id.to_string()) {
+                    continue;
+                }
+            }
+            combined.push(row);
+        }
+        let has_more = active_has_more || archived_has_more;
+        let is_full_unfiltered = !has_more && query.include_hidden != Some(false);
+        (combined, effective_limit, 0, has_more, is_full_unfiltered)
+    } else {
+        let path = build_sessions_query(profile.as_deref(), query);
+        let (rows, limit, offset, has_more) = fetch_sessions_page_native(
+            state,
+            &host_link,
+            profile.as_deref(),
+            &path,
+            page_limit,
+            query.offset.unwrap_or(0),
+        )
+        .await?;
+        let is_full_unfiltered = offset == 0
+            && !has_more
+            && query.source.is_none()
+            && query.title.is_none()
+            && query.include_hidden != Some(false);
+        (rows, limit, offset, has_more, is_full_unfiltered)
+    };
+
     let sessions = state
         .gateway
         .normalize_native_sessions(cfg, agent_id, rows, is_full_unfiltered)
@@ -2738,6 +2848,38 @@ mod tests {
         assert_eq!(
             build_session_messages_path("local-1", Some("worker"), Some(50), Some(200)),
             "/api/sessions/local-1/messages?order=latest&profile=worker&limit=50&offset=200"
+        );
+    }
+
+    #[test]
+    fn sessions_list_query_uses_recent_order_and_archive_scopes() {
+        let default_q = SessionListQuery {
+            limit: Some(100),
+            ..SessionListQuery::default()
+        };
+        assert_eq!(
+            build_sessions_query_with(None, &default_q, "exclude", Some(0)),
+            "/api/sessions?archived=exclude&order=recent&limit=100"
+        );
+        assert_eq!(
+            build_sessions_query_with(None, &default_q, "exclude", Some(100)),
+            "/api/sessions?archived=exclude&order=recent&limit=100&offset=100"
+        );
+        assert_eq!(
+            build_sessions_query_with(Some("worker"), &default_q, "only", None),
+            "/api/sessions?archived=only&order=recent&profile=worker&limit=100"
+        );
+        let filtered_q = SessionListQuery {
+            limit: Some(50),
+            offset: Some(0),
+            source: Some("api_server".to_string()),
+            title: Some("demo".to_string()),
+            include_hidden: Some(true),
+            include_children: None,
+        };
+        assert_eq!(
+            build_sessions_query(Some("worker"), &filtered_q),
+            "/api/sessions?archived=include&order=recent&profile=worker&limit=50&offset=0&source=api_server&search=demo&include_hidden=true"
         );
     }
 
