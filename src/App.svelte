@@ -2100,7 +2100,10 @@
         sandboxShownForRun = next.runId;
         setRightRailOpen(true, SANDBOX_TAB);
         railState = selectSandbox(railState, key, sandbox.id);
-        showSandbox(sandbox.id);
+        // A mounted tab switches and reconnects now. One that is still loading reads the
+        // selection just recorded for this session, so nothing is left waiting for a mount
+        // that could happen in another session.
+        showSandbox(sandbox.id, { onlyIfMounted: true });
       }
     }
 

@@ -507,6 +507,20 @@ describe('Sandbox tab with a sandbox', () => {
     expect(frame()!.getAttribute('src')).toBe(SECOND.url);
   });
 
+  it('leaves nothing waiting for a later mount when asked only for a mounted tab', async () => {
+    store = [MAIN, SECOND];
+    // The tab is not mounted: the request is dropped instead of reaching the next mount,
+    // which may be for another chat session.
+    showSandbox(SECOND.id, { onlyIfMounted: true });
+    await renderTab();
+    expect(frame()!.getAttribute('src')).toBe(MAIN.url);
+
+    // Mounted, it switches at once.
+    showSandbox(SECOND.id, { onlyIfMounted: true });
+    await settle();
+    expect(frame()!.getAttribute('src')).toBe(SECOND.url);
+  });
+
   it('shows an action that failed', async () => {
     store = [MAIN];
     ipc.openSandboxWindow.mockRejectedValueOnce({ message: 'The sandbox window could not be opened.', fields: [] });
