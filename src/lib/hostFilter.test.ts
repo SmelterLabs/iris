@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   agentFilterForHost,
+  agentOrderAfterMove,
+  applyAgentOrder,
   layoutAgentChips,
+  parseAgentOrder,
   parseHostFilter,
   parseStartupAgentId,
   resolveStartupView,
@@ -135,6 +138,146 @@ describe('layoutAgentChips', () => {
     const layout = layoutAgentChips(AGENTS, HOSTS, 'host-remote');
     expect(layout.showHosts).toBe(false);
     expect(ids(layout)).toEqual([['Remote Host', ['agent-gamma', 'agent-delta']]]);
+  });
+});
+
+describe('parseAgentOrder', () => {
+  it('keeps agent ids and drops anything else', () => {
+    expect(parseAgentOrder(['agent-beta', ' agent-alpha ', 'agent-beta', '', 7, null])).toEqual([
+      'agent-beta',
+      'agent-alpha',
+    ]);
+    expect(parseAgentOrder(undefined)).toEqual([]);
+    expect(parseAgentOrder('agent-alpha')).toEqual([]);
+  });
+});
+
+describe('applyAgentOrder', () => {
+  const ids = (list: readonly { id: string }[]) => list.map((a) => a.id);
+
+  it('leaves the configured order alone when nothing is saved', () => {
+    expect(ids(applyAgentOrder(AGENTS, []))).toEqual(['agent-alpha', 'agent-gamma', 'agent-beta', 'agent-delta']);
+  });
+
+  it('puts the saved agents first, in the saved order', () => {
+    expect(ids(applyAgentOrder(AGENTS, ['agent-delta', 'agent-beta', 'agent-gamma', 'agent-alpha']))).toEqual([
+      'agent-delta',
+      'agent-beta',
+      'agent-gamma',
+      'agent-alpha',
+    ]);
+  });
+
+  it('lists agents added since the order was saved after it, in configured order', () => {
+    expect(ids(applyAgentOrder(AGENTS, ['agent-beta', 'agent-alpha']))).toEqual([
+      'agent-beta',
+      'agent-alpha',
+      'agent-gamma',
+      'agent-delta',
+    ]);
+  });
+
+  it('ignores ids of removed agents and repeated ids', () => {
+    expect(ids(applyAgentOrder(AGENTS.slice(0, 2), ['agent-removed', 'agent-gamma', 'agent-gamma']))).toEqual([
+      'agent-gamma',
+      'agent-alpha',
+    ]);
+  });
+});
+
+describe('agentOrderAfterMove', () => {
+  const ALL = ['agent-alpha', 'agent-gamma', 'agent-beta', 'agent-delta'];
+
+  it('moves a chip among all chips when one host holds them', () => {
+    expect(agentOrderAfterMove(AGENTS, [], ALL, 'agent-delta', 0)).toEqual([
+      'agent-delta',
+      'agent-alpha',
+      'agent-gamma',
+      'agent-beta',
+    ]);
+    expect(agentOrderAfterMove(AGENTS, [], ALL, 'agent-alpha', 2)).toEqual([
+      'agent-gamma',
+      'agent-beta',
+      'agent-alpha',
+      'agent-delta',
+    ]);
+  });
+
+  it('edits the saved order, not the configured one', () => {
+    const saved = ['agent-delta', 'agent-gamma', 'agent-beta', 'agent-alpha'];
+    expect(agentOrderAfterMove(AGENTS, saved, saved, 'agent-alpha', 1)).toEqual([
+      'agent-delta',
+      'agent-alpha',
+      'agent-gamma',
+      'agent-beta',
+    ]);
+  });
+
+  it('changes only the places of the moved chip\'s host', () => {
+    // Local Host shows alpha, beta. Gamma and delta (Remote Host) keep their places,
+    // whether they are on screen in another group or hidden by the host selection.
+    const next = agentOrderAfterMove(AGENTS, [], ['agent-alpha', 'agent-beta'], 'agent-beta', 0);
+    expect(next).toEqual(['agent-beta', 'agent-gamma', 'agent-alpha', 'agent-delta']);
+    expect(layoutAgentChips(AGENTS, HOSTS, 'host-remote', next).groups[0].agents.map((a) => a.id)).toEqual([
+      'agent-gamma',
+      'agent-delta',
+    ]);
+  });
+
+  it('gives new agents a place and prunes removed ones', () => {
+    const saved = ['agent-removed', 'agent-beta', 'agent-alpha'];
+    expect(agentOrderAfterMove(AGENTS, saved, ['agent-beta', 'agent-alpha'], 'agent-alpha', 0)).toEqual([
+      'agent-alpha',
+      'agent-beta',
+      'agent-gamma',
+      'agent-delta',
+    ]);
+  });
+
+  it('clamps the target and ignores a chip that is not in the group', () => {
+    expect(agentOrderAfterMove(AGENTS, [], ['agent-alpha', 'agent-beta'], 'agent-alpha', 9)).toEqual([
+      'agent-beta',
+      'agent-gamma',
+      'agent-alpha',
+      'agent-delta',
+    ]);
+    expect(agentOrderAfterMove(AGENTS, [], ['agent-alpha', 'agent-beta'], 'agent-gamma', 0)).toEqual(ALL);
+  });
+});
+
+describe('layoutAgentChips with a saved chip order', () => {
+  const ids = (layout: ReturnType<typeof layoutAgentChips>) =>
+    layout.groups.map((g) => [g.hostName, g.agents.map((a) => a.id)]);
+  const SAVED = ['agent-delta', 'agent-beta', 'agent-gamma', 'agent-alpha'];
+
+  it('orders the chips inside each host and keeps the hosts in host order', () => {
+    expect(ids(layoutAgentChips(AGENTS, HOSTS, null, SAVED))).toEqual([
+      ['Local Host', ['agent-beta', 'agent-alpha']],
+      ['Remote Host', ['agent-delta', 'agent-gamma']],
+    ]);
+  });
+
+  it('shows a host in the same order whether or not it is the selected one', () => {
+    expect(ids(layoutAgentChips(AGENTS, HOSTS, 'host-local', SAVED))).toEqual([
+      ['Local Host', ['agent-beta', 'agent-alpha']],
+    ]);
+    expect(ids(layoutAgentChips(AGENTS, HOSTS, 'host-remote', SAVED))).toEqual([
+      ['Remote Host', ['agent-delta', 'agent-gamma']],
+    ]);
+  });
+
+  it('orders the whole row when one host is configured', () => {
+    const oneHost = AGENTS.map((a) => ({ ...a, hostId: 'host-local' }));
+    expect(ids(layoutAgentChips(oneHost, HOSTS.slice(0, 1), null, SAVED))).toEqual([['Local Host', SAVED]]);
+  });
+
+  it('keeps a move made under one host selection when the selection changes', () => {
+    // Remote Host selected: gamma, delta. Delta is moved first.
+    const next = agentOrderAfterMove(AGENTS, [], ['agent-gamma', 'agent-delta'], 'agent-delta', 0);
+    expect(ids(layoutAgentChips(AGENTS, HOSTS, null, next))).toEqual([
+      ['Local Host', ['agent-alpha', 'agent-beta']],
+      ['Remote Host', ['agent-delta', 'agent-gamma']],
+    ]);
   });
 });
 
