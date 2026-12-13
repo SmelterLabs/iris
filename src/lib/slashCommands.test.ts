@@ -43,4 +43,12 @@ describe('slashCommands', () => {
     });
     expect(parseBuiltinCommand('/deep-dive quantum')).toBeNull();
   });
+
+  it('offers /clear as a built-in command', () => {
+    expect(parseBuiltinCommand('/clear')).toEqual({ command: 'clear' });
+    expect(parseBuiltinCommand('/CLEAR now')).toEqual({ command: 'clear' });
+    const found = filterSlashItems('clear', SKILLS);
+    expect(found[0]).toMatchObject({ kind: 'command', name: 'clear', usage: '/clear' });
+    expect(found[0].description).toContain('earlier messages stay visible');
+  });
 });

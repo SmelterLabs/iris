@@ -944,6 +944,151 @@ pub async fn mutate_session_action_native(
 }
 
 // ---------------------------------------------------------------------------------------
+// Clear context (`session.mutate reset` + bridge `context_history`)
+// ---------------------------------------------------------------------------------------
+
+/// Why a session's context cannot be cleared; `None` in `ContextHistory::reason` when it can.
+pub const CLEAR_REASON_NOT_NATIVE: &str = "not_session_connection";
+pub const CLEAR_REASON_PLUGIN_MISSING: &str = "plugin_missing";
+
+fn context_history_unsupported(session_id: &str, reason: &str) -> Value {
+    json!({
+        "sessionId": session_id,
+        "supported": false,
+        "reason": reason,
+        "segments": [],
+        "truncated": false,
+    })
+}
+
+/// Shapes the bridge's `context_history` answer for the frontend: camelCase keys, only
+/// segments that hold messages, and a reason whenever clearing is not supported.
+fn normalize_context_history(session_id: &str, raw: &Value) -> Value {
+    let supported = raw.get("supported").and_then(Value::as_bool).unwrap_or(false);
+    if !supported {
+        let reason = raw
+            .get("reason")
+            .and_then(Value::as_str)
+            .filter(|r| !r.trim().is_empty())
+            .unwrap_or("not_resettable");
+        return context_history_unsupported(session_id, reason);
+    }
+    let segments: Vec<Value> = raw
+        .get("segments")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|segment| {
+                    let messages = segment.get("messages").and_then(Value::as_array)?;
+                    if messages.is_empty() {
+                        return None;
+                    }
+                    Some(json!({
+                        "segmentId": segment.get("segment_id").and_then(Value::as_str).unwrap_or_default(),
+                        "clearedAt": segment.get("cleared_at").and_then(Value::as_f64),
+                        "messages": messages,
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "sessionId": session_id,
+        "supported": true,
+        "reason": Value::Null,
+        "segments": segments,
+        "truncated": raw.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// The messages of a session from before its context was cleared, and whether its context
+/// can be cleared at all. Never an error for a host that cannot answer: the action is then
+/// reported as unsupported with the reason.
+pub async fn get_context_history_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+    limit: Option<u32>,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(context_history_unsupported(session_id, CLEAR_REASON_NOT_NATIVE));
+    };
+    let mut params = Map::new();
+    params.insert("session_id".into(), json!(session_id));
+    if let Some(limit) = limit {
+        params.insert("limit".into(), json!(limit));
+    }
+    match host_link
+        .rpc_call(
+            profile.as_deref(),
+            &bridge_method("context_history"),
+            Value::Object(params),
+            RPC_TIMEOUT,
+        )
+        .await
+    {
+        Ok(raw) => Ok(normalize_context_history(session_id, &raw)),
+        Err(err) if is_method_not_found(&err) => Ok(context_history_unsupported(
+            session_id,
+            CLEAR_REASON_PLUGIN_MISSING,
+        )),
+        Err(err) => Err(map_native_err(err)),
+    }
+}
+
+/// What the user reads when the gateway refuses to clear a session's context.
+fn clear_context_refusal(reason: &str) -> Option<&'static str> {
+    match reason {
+        "session_busy" | "unknown_execution" => {
+            Some("This session is still working. Wait for the turn to finish, then clear its context.")
+        }
+        "runtime_coordination_required" | "storage_unavailable" | "admission_conflict" => {
+            Some("This gateway cannot clear the context of this session. Start a new session instead.")
+        }
+        _ => None,
+    }
+}
+
+/// Clears a session's context with the gateway's own `session.mutate` `reset`: the session
+/// keeps its id and settings, and the next message starts from an empty context window.
+pub async fn clear_session_context_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Err(
+            "Clearing context needs the session connection of a gateway on this computer."
+                .to_string(),
+        );
+    };
+    match mutate_with_fence_retry(
+        &host_link,
+        state.gateway.http_client(),
+        profile.as_deref(),
+        session_id,
+        "reset",
+        json!({}),
+        true,
+        None,
+    )
+    .await
+    {
+        Ok(result) => Ok(json!({
+            "sessionId": session_id,
+            "cleared": true,
+            "previousSegmentId": result.get("previous_target_session_id"),
+        })),
+        Err(LinkError::Refused { reason, data }) => Err(clear_context_refusal(&reason)
+            .map(str::to_string)
+            .unwrap_or_else(|| LinkError::Refused { reason, data }.to_string())),
+        Err(err) => Err(map_native_err(err)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // Models, skills, and vision (`model.options`, `/api/skills`)
 // ---------------------------------------------------------------------------------------
 
@@ -2674,6 +2819,53 @@ mod tests {
         reloaded.set_host("host-local", &[]);
         let after_clear = SessionCacheStore::beside_config(&config_path);
         assert!(after_clear.get_host("host-local").is_none());
+    }
+
+    #[test]
+    fn context_history_is_shaped_for_the_frontend_and_drops_empty_segments() {
+        let raw = json!({
+            "session_id": "session-1",
+            "supported": true,
+            "reason": null,
+            "truncated": true,
+            "segments": [
+                { "segment_id": "session-1", "cleared_at": 100.5, "messages": [{ "id": 1, "role": "user", "content": "hello" }] },
+                { "segment_id": "segment-2", "cleared_at": 200.0, "messages": [] },
+            ],
+        });
+        let out = normalize_context_history("session-1", &raw);
+        assert_eq!(out["supported"], json!(true));
+        assert_eq!(out["reason"], Value::Null);
+        assert_eq!(out["truncated"], json!(true));
+        let segments = out["segments"].as_array().unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0]["segmentId"], json!("session-1"));
+        assert_eq!(segments[0]["clearedAt"], json!(100.5));
+        assert_eq!(segments[0]["messages"][0]["content"], json!("hello"));
+    }
+
+    #[test]
+    fn context_history_that_is_not_supported_always_carries_a_reason() {
+        let out = normalize_context_history(
+            "session-1",
+            &json!({ "supported": false, "reason": "not_resettable", "segments": [{ "messages": [{}] }] }),
+        );
+        assert_eq!(out["supported"], json!(false));
+        assert_eq!(out["reason"], json!("not_resettable"));
+        assert!(out["segments"].as_array().unwrap().is_empty());
+
+        let bare = normalize_context_history("session-1", &json!({}));
+        assert_eq!(bare["supported"], json!(false));
+        assert_eq!(bare["reason"], json!("not_resettable"));
+    }
+
+    #[test]
+    fn clear_context_refusals_are_explained() {
+        assert!(clear_context_refusal("session_busy").unwrap().contains("still working"));
+        assert!(clear_context_refusal("runtime_coordination_required")
+            .unwrap()
+            .contains("cannot clear"));
+        assert!(clear_context_refusal("revision_conflict").is_none());
     }
 
     #[test]

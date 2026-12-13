@@ -39,6 +39,12 @@ export const BUILTIN_COMMANDS: SlashItem[] = [
     usage: '/title <new title>',
     description: 'Rename the current session',
   },
+  {
+    kind: 'command',
+    name: 'clear',
+    usage: '/clear',
+    description: 'Clear this session\'s context; earlier messages stay visible',
+  },
 ];
 
 export type ParsedBuiltinCommand =
@@ -46,7 +52,8 @@ export type ParsedBuiltinCommand =
   | { command: 'model' }
   | { command: 'fork' }
   | { command: 'stop' }
-  | { command: 'title'; title: string };
+  | { command: 'title'; title: string }
+  | { command: 'clear' };
 
 /**
  * Extracts the slash query if the composer starts with `/<word>` and has no spaces yet
@@ -114,7 +121,7 @@ export function filterSlashItems(query: string, skills: SkillInfo[], limit = 16)
 
 /**
  * Checks whether the submitted prompt is a built-in Iris command (`/new`, `/model`, `/fork`,
- * `/stop`, `/title ...`). Skills like `/deep-dive ...` return `null` so they are sent straight
+ * `/stop`, `/title ...`, `/clear`). Skills like `/deep-dive ...` return `null` so they are sent straight
  * to Hermes `/v1/runs`.
  */
 export function parseBuiltinCommand(text: string): ParsedBuiltinCommand | null {
@@ -136,6 +143,8 @@ export function parseBuiltinCommand(text: string): ParsedBuiltinCommand | null {
       return { command: 'stop' };
     case 'title':
       return arg ? { command: 'title', title: arg } : null;
+    case 'clear':
+      return { command: 'clear' };
     default:
       return null;
   }

@@ -102,7 +102,7 @@ it('follows the selected chat through live usage, a background completion and a 
   expect(tokens()).toBe('— in · — out');
   await select('First');
   expect(tokens()).toBe('12.4k in · 830 out');
-  expect(query('[role="tooltip"]').textContent).toContain('Last reported turn');
+  expect(query('.iris-statusbar [role="tooltip"]').textContent).toContain('Last reported turn');
 });
 
 it('keeps turn usage out of the header even with the bar disabled', async () => {

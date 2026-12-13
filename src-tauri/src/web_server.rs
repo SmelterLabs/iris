@@ -371,6 +371,23 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "clear_session_context" => map_cmd(
+            super::clear_session_context(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
+        "get_session_context_history" => map_cmd(
+            super::get_session_context_history(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                opt_arg(&args, "limit")?,
+            )
+            .await,
+        ),
         "get_session_messages" => map_cmd(
             super::get_session_messages(
                 state,

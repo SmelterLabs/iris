@@ -203,6 +203,9 @@
     toSessionMetricsView,
     type SessionMetricsView,
   } from './lib/statusBar';
+  import { clearSessionContext } from './lib/contextIpc';
+  import { CLEAR_CONTEXT_CONFIRM, type ClearContextState } from './lib/contextRing';
+  import { confirmDialog, quoteSubject } from './lib/confirmDialog.svelte';
   import { railRequests } from './lib/railRequests.svelte';
   import { settingsFocus } from './lib/settings/settingsFocus.svelte';
   import { terminalAvailable } from './lib/terminalIpc';
@@ -544,6 +547,10 @@
   let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
   let historyVersions = $state<Record<string, number>>({});
   let loadingHistory = $state(false);
+  /** Whether Clear context can run for the session in view; set by the chat (`bind:clearContext`). */
+  let clearContextState = $state<ClearContextState>({ available: false, reason: null });
+  /** Bumped per session when its context was cleared, so the chat reads the earlier messages again. */
+  let contextEpochs = $state<Record<string, number>>({});
   let lastUsageBySession = $state<Record<string, RunUsage>>({});
   let draftsBySession = $state<Record<string, string>>({});
   let attachmentsBySession = $state<Record<string, ChatAttachment[]>>({});
@@ -559,6 +566,8 @@
   const metricsFetchedAt = new Map<string, number>();
   const metricsInFlight = new Set<string>();
   const metricsQueued = new Set<string>();
+  /** Bumped when a session's figures are dropped (its context was cleared): a read begun before is discarded. */
+  const metricsGeneration = new Map<string, number>();
   /** Least time between two fetches triggered by tool activity in one session. */
   const METRICS_TOOL_INTERVAL_MS = 5000;
 
@@ -1460,8 +1469,11 @@
     }
     metricsInFlight.add(key);
     metricsFetchedAt.set(key, Date.now());
+    const generation = metricsGeneration.get(key) ?? 0;
     try {
       const raw = await getSessionMetrics(agentId, sessionId);
+      // The context was cleared while this read was under way: its figures are of the old context.
+      if ((metricsGeneration.get(key) ?? 0) !== generation) return;
       const view = toSessionMetricsView(raw, Date.now());
       metricsBySession = {
         ...metricsBySession,
@@ -2757,6 +2769,45 @@
     }
   }
 
+  /**
+   * Clear the context of the session in view: the agent continues in the same session with
+   * an empty context window, and the earlier messages stay in the transcript above a
+   * "Context cleared" line. Asks first. Rejects with the reason when it cannot be done, so
+   * each entry point (the ring, `/clear`, the session menu) shows it in its own place.
+   */
+  async function handleClearContext(s: SessionSummary) {
+    const key = sessionKey(s);
+    if (s.localOnly || key !== sessionInView) return;
+    const busy = () => hasLiveRun(key) || remoteRunning.has(key);
+    const BUSY = 'Wait for the running turn to finish, then clear the context.';
+    if (!clearContextState.available) {
+      throw new Error(clearContextState.reason ?? 'Clear context is not available for this session.');
+    }
+    if (busy()) throw new Error(BUSY);
+    const confirmed = await confirmDialog({
+      title: CLEAR_CONTEXT_CONFIRM.title,
+      message: `${quoteSubject(s.title, 'This session')} continues with an empty context window.`,
+      detail: CLEAR_CONTEXT_CONFIRM.detail,
+      confirmLabel: CLEAR_CONTEXT_CONFIRM.confirmLabel,
+      destructive: true,
+    });
+    if (!confirmed) return;
+    // A turn may have started while the dialog was open.
+    if (busy()) throw new Error(BUSY);
+    await clearSessionContext(s.agentId, s.id);
+    // The figures on screen describe the context that is gone: drop them, then read again.
+    metricsGeneration.set(key, (metricsGeneration.get(key) ?? 0) + 1);
+    metricsFetchedAt.delete(key);
+    if (key in metricsBySession) {
+      const next = { ...metricsBySession };
+      delete next[key];
+      metricsBySession = next;
+    }
+    contextEpochs = { ...contextEpochs, [key]: (contextEpochs[key] ?? 0) + 1 };
+    invalidateHistory(key);
+    void refreshSessionMetrics(s.agentId, s.id);
+  }
+
   async function handleMessageFork(source: SessionSummary, messageId: number, revision: string, requestId: string) {
     const key = sessionKey(source);
     if (source.localOnly || selectedSessionKey !== key || hasLiveRun(key) || remoteRunning.has(key)) {
@@ -3609,6 +3660,8 @@
         onRefresh={refreshAll}
         onReloadTranscript={sessionInView ? reloadTranscript : undefined}
         {loadingHistory}
+        onClearContext={sessionInView ? handleClearContext : null}
+        clearContext={sessionInView ? clearContextState : null}
         onHostFilterChange={setHostFilter}
         initialAgentFilter={sidebarAgentFilter}
         onAgentFilterChange={(id) => (sidebarAgentFilter = id)}
@@ -3677,6 +3730,10 @@
             : null}
           historyVersion={historyVersions[selKey] ?? 0}
           bind:loadingHistory
+          contextMetrics={metricsBySession[selKey] ?? null}
+          bind:clearContext={clearContextState}
+          contextEpoch={contextEpochs[selKey] ?? 0}
+          onClearContext={() => handleClearContext(selectedSession)}
           onReloadTranscript={reloadTranscript}
           modelNotices={modelNoticesBySession[selKey] ?? []}
           onNoticeAnchored={(runId, turnId) => handleNoticeAnchored(selKey, runId, turnId)}

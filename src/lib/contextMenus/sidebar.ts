@@ -25,6 +25,13 @@ export interface SessionMenuActions {
   /** Whether the session's gateway can write names. */
   canRegenerateTitle?: boolean;
   fork: () => void;
+  /**
+   * Clear the session's context. Present only for the session on screen, the one whose
+   * gateway has said whether it can; asks for confirmation itself.
+   */
+  clearContext?: (() => void) | null;
+  /** Why Clear context cannot run now; the item is then shown disabled with this reason. */
+  clearContextBlocked?: string | null;
   copyLink: () => void;
   archiveToggle: () => void;
   /** Asks for confirmation itself. */
@@ -67,6 +74,17 @@ export function sessionMenuItems(session: SessionSummary, actions: SessionMenuAc
         run: regenerate,
       },
     saved && { id: 'fork', label: 'Fork session', icon: 'fork', run: actions.fork },
+    saved &&
+      actions.clearContext && {
+        id: 'clear-context',
+        label: 'Clear context…',
+        icon: 'refresh',
+        disabled: Boolean(actions.clearContextBlocked),
+        title:
+          actions.clearContextBlocked ??
+          'Continue in this session with an empty context window; earlier messages stay visible',
+        run: actions.clearContext,
+      },
     saved && { id: 'copy-link', label: 'Copy session link', icon: 'link', run: actions.copyLink },
     saved && {
       id: 'archive',

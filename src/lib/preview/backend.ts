@@ -68,6 +68,8 @@ interface StoredSession {
   updatedAt: number;
   source: string | null;
   messages: PersistedMessage[];
+  /** What the session held before each Clear context, oldest first. */
+  cleared?: Array<{ segmentId: string; clearedAt: number; messages: PersistedMessage[] }>;
   nextMessageId: number;
 }
 
@@ -875,6 +877,34 @@ const handlers: Record<string, Handler> = {
     return null;
   },
   compress_session: () => null,
+  clear_session_context: ({ agentId, sessionId }) => {
+    const session = findSession(agentId, sessionId);
+    if ([...state.runs.values()].some((run) => run.sessionId === session.id && run.status === 'running')) {
+      throw new Error('This session is still working. Wait for the turn to finish, then clear its context.');
+    }
+    const cleared = session.cleared ?? [];
+    if (session.messages.length > 0) {
+      cleared.push({
+        segmentId: `${session.id}-segment-${cleared.length + 1}`,
+        clearedAt: nowSecs(),
+        messages: session.messages,
+      });
+    }
+    session.cleared = cleared;
+    session.messages = [];
+    session.updatedAt = nowSecs();
+    return { sessionId: session.id, cleared: true };
+  },
+  get_session_context_history: ({ agentId, sessionId }) => {
+    const session = findSession(agentId, sessionId);
+    return {
+      sessionId: session.id,
+      supported: true,
+      reason: null,
+      segments: clone(session.cleared ?? []),
+      truncated: false,
+    };
+  },
   get_session_metrics: ({ agentId, sessionId }) => {
     const session = findSession(agentId, sessionId);
     const chars = session.messages.reduce((sum, m) => sum + messageText(m).length, 0);
@@ -898,7 +928,11 @@ const handlers: Record<string, Handler> = {
         total: prompt + output,
         apiCalls: session.messages.filter((m) => m.role === 'assistant').length,
       },
-      context: { used: prompt, max: 200_000, estimated: false, maxDefaulted: false, compressions: 0 },
+      // An empty context (a session just cleared) has no size yet, as on a real gateway.
+      context:
+        session.messages.length > 0
+          ? { used: prompt, max: 200_000, estimated: false, maxDefaulted: false, compressions: 0 }
+          : null,
       cache: { warmUntil: null, tier: null, confidence: null, reason: null },
     };
   },

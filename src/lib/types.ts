@@ -694,6 +694,29 @@ export interface PersistedMessage {
   display_metadata?: { display_text?: unknown } | null;
 }
 
+/** The messages a session held before one **Clear context**, oldest first. */
+export interface ClearedSegment {
+  segmentId: string;
+  /** When the context was cleared, in epoch seconds; null when the gateway did not record it. */
+  clearedAt: number | null;
+  messages: PersistedMessage[];
+}
+
+/**
+ * Whether a session's context can be cleared, and what it held before each clear. From the
+ * gateway bridge plugin over the session connection (`get_session_context_history`).
+ */
+export interface ContextHistory {
+  sessionId: string;
+  /** False when this session's context cannot be cleared; `reason` then says why. */
+  supported: boolean;
+  /** `not_session_connection`, `plugin_missing`, `not_resettable` or `store_unavailable`. */
+  reason: string | null;
+  segments: ClearedSegment[];
+  /** Older cleared messages exist than the ones returned. */
+  truncated: boolean;
+}
+
 export interface RunUsage {
   input_tokens?: number;
   output_tokens?: number;

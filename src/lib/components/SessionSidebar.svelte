@@ -2,6 +2,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { flip } from 'svelte/animate';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
+  import type { ClearContextState } from '../contextRing';
   import { menuTarget, openContextMenu, type MenuEntry } from '../contextMenu.svelte';
   import { copyText } from '../contextMenus/clipboard';
   import { agentChipMenuItems, projectMenuItems, sessionLink, sessionMenuItems } from '../contextMenus/sidebar';
@@ -101,6 +102,10 @@
     onRefresh: () => void | Promise<void>;
     onReloadTranscript?: (session: SessionSummary) => void;
     loadingHistory?: boolean;
+    /** Clear the context of the session on screen; asks for confirmation itself. */
+    onClearContext?: ((session: SessionSummary) => Promise<void>) | null;
+    /** Whether that can run now, and why not (`describeClearContext`). */
+    clearContext?: ClearContextState | null;
     onHostFilterChange: (hostId: string | null) => void;
     onAgentFilterChange?: (agentId: string | null) => void;
     onDialsChange: (next: {
@@ -175,6 +180,8 @@
     onRefresh,
     onReloadTranscript,
     loadingHistory = false,
+    onClearContext = null,
+    clearContext = null,
     onHostFilterChange,
     onAgentFilterChange,
     onDialsChange,
@@ -944,6 +951,16 @@
     }
   }
 
+  /** Clear context from the menu; a refusal is shown where the other sidebar notices are. */
+  async function clearFromMenu(session: SessionSummary) {
+    if (!onClearContext) return;
+    try {
+      await runAction(session, onClearContext);
+    } catch (err) {
+      showOrderNotice(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   /**
    * The session actions menu, for a right-click on the row and for the row's actions button.
    * The same session may have several rows; `folderId` says which one renames in place.
@@ -962,6 +979,11 @@
       regenerateTitle: onRegenerateTitle ? () => void onRegenerateTitle(session) : null,
       canRegenerateTitle: canRegenerateTitle(session),
       fork: () => void runAction(session, onFork),
+      clearContext:
+        onClearContext && clearContext && sessionKey(session) === selectedSessionKey
+          ? () => void clearFromMenu(session)
+          : null,
+      clearContextBlocked: clearContext?.reason ?? null,
       copyLink: () => void copySessionLink(session),
       archiveToggle: () => void runAction(session, onArchiveToggle),
       delete: () => void confirmDelete(session),
