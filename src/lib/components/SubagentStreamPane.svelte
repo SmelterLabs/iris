@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { getSubagentTail, getSubagentTranscript, steerSubagent, stopSubagent } from '../ipc';
   import { modelTint, modelTintStyle } from '../modelTint';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
@@ -271,6 +271,20 @@
   function close() {
     subagentInspection.clear();
   }
+
+  // A request made from a right-click menu (a pill, a row) is carried out once its worker
+  // is the one shown: Stop is asked for, or the cursor is put in the steer field.
+  let steerInput = $state<HTMLInputElement | null>(null);
+  $effect(() => {
+    const id = openId;
+    const pending = subagentInspection.command;
+    if (!id || !pending || pending.subagentId !== id) return;
+    untrack(() => {
+      const kind = subagentInspection.takeCommand(id);
+      if (kind === 'stop') void handleStop();
+      else if (kind === 'steer') void tick().then(() => steerInput?.focus());
+    });
+  });
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape' && open && !event.defaultPrevented) {
@@ -586,6 +600,7 @@
               type="text"
               class="iris-stream-steer text-scaled-[12px]"
               bind:value={steerText}
+              bind:this={steerInput}
               disabled={!worker.acceptingSteer || steering}
               placeholder={worker.acceptingSteer
                 ? `Steer ${subagentModelName(worker)}…`

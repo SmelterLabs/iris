@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
+  import { copyText } from '../contextMenus/clipboard';
+  import { statusBarMenuItems } from '../contextMenus/statusBar';
   import {
     cacheNextChangeDelayMs,
     describeBehind,
@@ -11,6 +14,8 @@
     describeUpdate,
     describeVersion,
     resolveSegmentModes,
+    toggleHiddenStatusItem,
+    usageFiguresText,
     type SessionMetricsView,
     type StatusSegment,
   } from '../statusBar';
@@ -55,6 +60,10 @@
     hermesVersion?: string | null;
     hermesHostName?: string | null;
     onOpenUpdate: () => void;
+    /** Ids of the items the user took off the bar (`HIDEABLE_STATUS_ITEMS`). */
+    hiddenItems?: readonly string[];
+    /** Save a new choice of hidden items. Without it the menu offers no show or hide. */
+    onHiddenItemsChange?: ((next: string[]) => void) | null;
   }
 
   let {
@@ -78,6 +87,8 @@
     hermesVersion = null,
     hermesHostName = null,
     onOpenUpdate,
+    hiddenItems = [],
+    onHiddenItemsChange = null,
   }: Props = $props();
 
   let countdownTick = $state(0);
@@ -114,7 +125,7 @@
     if (countdownTimer) clearTimeout(countdownTimer);
   });
 
-  const segments = $derived.by<StatusSegment[]>(() => {
+  const allSegments = $derived.by<StatusSegment[]>(() => {
     const list: Array<StatusSegment | null> = [];
     if (sessionActive) {
       const session = { metrics, lastUsage, sessionModel };
@@ -142,6 +153,22 @@
     );
     return list.filter((segment): segment is StatusSegment => segment !== null);
   });
+
+  // What the user hid is left out before the bar decides what fits.
+  const segments = $derived(allSegments.filter((segment) => !hiddenItems.includes(segment.id)));
+
+  /** What a right-click on the bar offers (`contextMenus/statusBar.ts`). */
+  function barMenu(): MenuEntry[] {
+    const usage = usageFiguresText(allSegments);
+    const change = onHiddenItemsChange;
+    return statusBarMenuItems(
+      { usage, hidden: hiddenItems },
+      {
+        copyUsage: () => copyText(usage).catch(() => {}),
+        toggleItem: change ? (id) => change(toggleHiddenStatusItem(hiddenItems, id)) : null,
+      },
+    );
+  }
 
   const modes = $derived(resolveSegmentModes(segments, barWidth));
   const visible = $derived(segments.filter((segment) => (modes[segment.id] ?? 'full') !== 'hidden'));
@@ -240,6 +267,7 @@
   class="iris-statusbar {density === 'compact' ? 'iris-statusbar-compact' : ''}"
   aria-label="Status bar"
   bind:clientWidth={barWidth}
+  use:menuTarget={{ label: 'Status bar', exclusive: true, items: barMenu }}
 >
   <div class="iris-statusbar-side">
     {#each leftSegments as segment (segment.id)}

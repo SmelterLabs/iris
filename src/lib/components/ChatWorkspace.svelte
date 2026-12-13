@@ -55,7 +55,16 @@
   } from '../attachmentsIpc';
   import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
   import { menuTarget } from '../contextMenu.svelte';
-  import { messageMenu, quoteMarkdown, registerChatMenus, type ChatMenuActions } from '../contextMenus/chat';
+  import {
+    messageMenu,
+    modelMenuItems,
+    quoteMarkdown,
+    registerChatMenus,
+    type ChatMenuActions,
+  } from '../contextMenus/chat';
+  import { sameModel } from '../agentModels';
+  import { isFavorite } from '../modelPicker';
+  import { canSaveFiles, codeFileName, saveTextAsFile } from '../saveFile';
   import { appendBlockToDraft } from '../terminal';
   import { getDelegationRouting, setDelegationBackend } from '../delegationIpc';
   import { getSessionMessages } from '../ipc';
@@ -244,6 +253,12 @@
     onRefreshSubagents?: () => void;
     /** Open the 2-up compare view for two workers in this chat. */
     onCompareSubagents?: (leftId?: string, rightId?: string) => void;
+    /** Put text on the command line of the Terminal tab; a code block's menu offers it when given. */
+    onSendToTerminal?: ((text: string) => void) | null;
+    /** The default model this session's agent has of its own, if it has one. */
+    agentDefaultModel?: FavoriteModel | null;
+    /** Make a model the one new sessions of this session's agent start on. */
+    onSetAgentDefaultModel?: ((model: FavoriteModel) => Promise<void>) | null;
   }
 
   let {
@@ -301,6 +316,9 @@
     subagentRoster = null,
     onRefreshSubagents,
     onCompareSubagents,
+    onSendToTerminal = null,
+    agentDefaultModel = null,
+    onSetAgentDefaultModel = null,
   }: Props = $props();
 
   let messages = $state<PersistedMessage[]>([]);
@@ -774,7 +792,50 @@
           title: entry.reason ?? undefined,
           run: () => handleAttachAction(entry.id),
         })),
+    sendToTerminal: onSendToTerminal,
+    saveAsFile: canSaveFiles()
+      ? async (code, language) => {
+          composerError = null;
+          await saveTextAsFile(codeFileName(language), code);
+        }
+      : null,
+    model: modelButtonMenu,
   });
+
+  /** What a right-click on the model button offers; the same handlers as the picker's rows. */
+  function modelButtonMenu() {
+    const model = activeRun?.servedModel ?? session.model ?? null;
+    const provider =
+      activeRun?.servedProvider ??
+      session.provider ??
+      (model && model === modelOptions?.model ? (modelOptions.provider ?? null) : null);
+    const current = model && provider ? { provider, model } : null;
+    const setDefault = onSetAgentDefaultModel;
+    return modelMenuItems(
+      {
+        current,
+        modelName: composerModelName,
+        agentName: session.agentName,
+        isFavorite: current ? isFavorite(favoriteModels, current.provider, current.model) : false,
+        isAgentDefault: sameModel(current, agentDefaultModel),
+        busy: savingModel,
+      },
+      {
+        switchModel: () => (modelPickerOpen = true),
+        setAgentDefault: setDefault
+          ? async (picked) => {
+              modelError = null;
+              try {
+                await setDefault(picked);
+              } catch (err) {
+                composerError = `Could not save the default model: ${err instanceof Error ? err.message : String(err)}`;
+              }
+            }
+          : null,
+        toggleFavorite: (picked) => handleToggleFavorite(picked),
+      },
+    );
+  }
   $effect(() => untrack(() => registerChatMenus(chatMenuActions)));
 
   function attachPage(url: string) {

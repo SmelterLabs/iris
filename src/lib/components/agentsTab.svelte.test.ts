@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { _resetContextMenuForTest } from '../contextMenu.svelte';
+import { chooseMenuItem, menuItemById, menuLabels, rightClick } from '../contextMenus/menuTestKit';
+import { SUBAGENT_NEEDS_SESSION_CONNECTION } from '../contextMenus/subagents';
 import type { RightRailContext } from '../rightRailTabs';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
@@ -16,6 +19,11 @@ afterEach(() => {
   }
   document.body.innerHTML = '';
   subagentInspection.clear();
+  _resetContextMenuForTest();
+});
+
+beforeEach(() => {
+  _resetContextMenuForTest({ desktop: true });
 });
 
 const demoSession: SessionSummary = {
@@ -140,5 +148,57 @@ describe('AgentsTab', () => {
     expect(onRefreshSubagents).toHaveBeenCalledTimes(1);
     document.querySelector<HTMLButtonElement>('[data-rail-compare-subagents]')!.click();
     expect(onCompareSubagents).toHaveBeenCalledWith('sub-a', 'sub-b');
+  });
+});
+
+describe('right-click on a sub-agent row', () => {
+  it('offers the same items as a pill in the chat', () => {
+    render({ subagents: twoWorkers(), onCompareSubagents: vi.fn() });
+    rightClick(row('sub-a'));
+    expect(menuLabels()).toEqual(['Open stream', 'Steer…', 'Compare…', 'Copy output', '—', 'Stop']);
+    expect(menuItemById('stop')!.classList.contains('iris-context-danger')).toBe(true);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    rightClick(row('sub-b'));
+    expect(menuLabels()).toEqual(['Open stream', 'Compare…', 'Copy output']);
+  });
+
+  it('opens the stream of the sub-agent', () => {
+    render({ subagents: twoWorkers() });
+    rightClick(row('sub-b'));
+    chooseMenuItem('open-stream');
+    expect(subagentInspection.inspectedId).toBe('sub-b');
+    expect(subagentInspection.command).toBeNull();
+  });
+
+  it('inspects the sub-agent and leaves Steer or Stop to the stream pane', () => {
+    render({ subagents: twoWorkers() });
+    rightClick(row('sub-a'));
+    chooseMenuItem('steer');
+    expect(subagentInspection.inspectedId).toBe('sub-a');
+    expect(subagentInspection.command).toEqual({ subagentId: 'sub-a', kind: 'steer' });
+
+    rightClick(row('sub-a'));
+    chooseMenuItem('stop');
+    expect(subagentInspection.command).toEqual({ subagentId: 'sub-a', kind: 'stop' });
+  });
+
+  it('compares the sub-agent with the next one', () => {
+    const onCompareSubagents = vi.fn();
+    render({ subagents: twoWorkers(), onCompareSubagents });
+    rightClick(row('sub-b'));
+    chooseMenuItem('compare');
+    expect(onCompareSubagents).toHaveBeenCalledExactlyOnceWith('sub-b', 'sub-a');
+  });
+
+  it('shows Steer and Stop off, with the reason, without the session connection', () => {
+    render({ subagents: { supported: false, items: [worker()] } });
+    rightClick(row('sub-a'));
+    for (const id of ['steer', 'stop']) {
+      expect(menuItemById(id)!.disabled).toBe(true);
+      expect(menuItemById(id)!.title).toBe(SUBAGENT_NEEDS_SESSION_CONNECTION);
+    }
+    expect(subagentInspection.command).toBeNull();
   });
 });

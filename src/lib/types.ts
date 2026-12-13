@@ -131,6 +131,8 @@ export interface UiPreferences {
   sidebarTextSize?: number;
   /** Whether the bottom status bar is shown; missing means shown. */
   statusBarVisible?: boolean;
+  /** Ids of the status bar items the user hid; missing means none (see `statusBar.ts`). */
+  statusBarHiddenItems?: string[];
   /** How see-through menus and dialogs are; missing means `glass` (see `menuGlass.ts`). */
   menuTransparency?: MenuTransparency;
   /** Update channel (`stable` default, or `main`). */

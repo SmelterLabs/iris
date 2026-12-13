@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { menuTarget } from '../contextMenu.svelte';
+  import { chatSubagentMenu } from '../contextMenus/subagents';
   import { modelTint, modelTintStyle } from '../modelTint';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
@@ -58,6 +60,7 @@
     const id = subagentInspection.toggle(worker.subagentId);
     onInspect?.(id);
   }
+
 </script>
 
 {#if roster.items.length > 0}
@@ -83,6 +86,7 @@
           data-subagent-pill={worker.subagentId}
           data-subagent-state={state}
           data-inspected={inspected ? 'true' : 'false'}
+          use:menuTarget={{ label: `Sub-agent ${name}`, exclusive: true, items: () => chatSubagentMenu(worker, roster, onInspect, onCompare) }}
           onclick={() => handleClick(worker)}
         >
           <ModelLogo

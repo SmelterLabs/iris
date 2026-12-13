@@ -463,6 +463,23 @@ describe('SubagentStreamPane', () => {
     expect(q<HTMLButtonElement>('[data-stream-steer-send]')!.disabled).toBe(false);
   });
 
+  it('carries out a Steer or Stop asked for from a right-click menu', async () => {
+    const view = render([worker(), returned()]);
+    subagentInspection.request('sub-a', 'steer');
+    flushSync();
+    await settle();
+    expect(isOpen()).toBe(true);
+    expect(document.activeElement).toBe(q('[data-stream-steer]'));
+    expect(subagentInspection.command).toBeNull();
+    expect(view.api.steer).not.toHaveBeenCalled();
+
+    subagentInspection.request('sub-a', 'stop');
+    flushSync();
+    await settle();
+    expect(view.api.stop).toHaveBeenCalledExactlyOnceWith('agent-alpha', 'sess-1', 'sub-a');
+    expect(subagentInspection.command).toBeNull();
+  });
+
   it('disables steering for a sub-agent that is not taking it yet but still offers Stop', async () => {
     render([worker({ status: 'queued', acceptingSteer: false })]);
     click(pill('sub-a'));

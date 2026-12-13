@@ -109,6 +109,12 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Code, links, pictures and attachments** — Copy code; open a link in the Browser pane or the external browser, or copy it; preview or copy a picture.
 - **Text fields** — Cut, Copy, Paste and Select all; the message box adds plain-text paste and the attach shortcuts.
 - **Sessions and agent chips** — the session actions; a new session with an agent, the agent filter and its settings.
+- **Projects** — from a project heading: new session, rename in place, change folder, open the folder in Files, collapse the others, remove the project.
+- **Code blocks** — send the code to the terminal's command line, or save it as a file.
+- **Model button** — switch model, make it the agent's default, star it.
+- **Files, terminal and rail tabs** — file actions and paths; copy, paste, clear, new and end shell, send the selection to the chat; reload or close a tab.
+- **Status bar** — copy the usage figures; hide or show single items, remembered between starts.
+- **Sub-agents** — open the stream, steer, compare, copy the output or stop, from a pill, the agent pane or the Agents tab.
 
 ## Start a new session
 

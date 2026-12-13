@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { provideRailTabActions } from '../contextMenus/rightRail';
+  import { chatSubagentMenu } from '../contextMenus/subagents';
   import type { RightRailTabProps } from '../rightRailTabs';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
   import { isSubagentActive } from '../subagents';
-  import { summarizeSubagentBatch } from '../subagentView';
+  import { subagentTitle, summarizeSubagentBatch } from '../subagentView';
   import SubagentRow from './SubagentRow.svelte';
 
   /**
@@ -12,7 +14,8 @@
    *
    * A row is the same control as a pill in the chat or a row of the agent pane: it toggles
    * the shared inspected worker (`subagentInspection`), and the stream pane beside the chat
-   * shows that worker. The tab keeps no selection and reads nothing about a single worker.
+   * shows that worker. A right-click offers the same items as a pill. The tab keeps no
+   * selection and reads nothing about a single worker.
    */
   let { active, context }: RightRailTabProps = $props();
 
@@ -27,6 +30,14 @@
   $effect(() => {
     if (active && hasAnyActive) return holdSecondTick();
   });
+
+  // The tab's header in the rail offers Reload while this body is mounted.
+  $effect(() =>
+    provideRailTabActions('agents', () => {
+      const refresh = context.onRefreshSubagents;
+      return { reload: session && refresh ? { run: refresh } : null };
+    }),
+  );
 </script>
 
 <div class="flex h-full min-h-0 flex-col" role="region" aria-label="Sub-agents" data-agents-tab>
@@ -88,6 +99,12 @@
               selected={subagentInspection.inspectedId === worker.subagentId}
               nowMs={secondTick.now}
               data-rail-subagent={worker.subagentId}
+              menu={{
+                label: `Sub-agent ${subagentTitle(worker)}`,
+                exclusive: true,
+                items: () =>
+                  chatSubagentMenu(worker, { supported, items }, null, context.onCompareSubagents),
+              }}
               onclick={() => subagentInspection.toggle(worker.subagentId)}
             />
           {/each}

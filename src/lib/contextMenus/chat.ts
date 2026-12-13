@@ -1,12 +1,13 @@
 /**
  * Right-click in the chat: a message, selected text, a code block, a picture, an attached
- * file and the composer. `ChatWorkspace.svelte` supplies the actions; nothing here keeps
- * state of its own.
+ * file, the composer and its model button. `ChatWorkspace.svelte` supplies the actions;
+ * nothing here keeps state of its own.
  */
 import type { MenuArea, MenuContext, MenuEntry, MenuSource } from '../contextMenu.svelte';
 import { registerMenuArea } from '../contextMenu.svelte';
 import { detectPlatform, formatChord } from '../shortcuts';
 import { canCopyImage, copyImage, copyText } from './clipboard';
+import type { FavoriteModel } from '../types';
 import { editableMenuItems, pasteClipboardText } from './editable';
 
 export interface ChatMenuActions {
@@ -20,6 +21,61 @@ export interface ChatMenuActions {
   paste: () => void | Promise<void>;
   /** Entries of the attach menu the composer's right-click repeats. */
   attach: () => MenuEntry[];
+  /** Put code on the command line of the Terminal tab. Absent where there is no terminal. */
+  sendToTerminal?: ((code: string) => void) | null;
+  /** Save code as a file the user names; `language` is the block's label. Absent: no item. */
+  saveAsFile?: ((code: string, language: string) => void | Promise<void>) | null;
+  /** What a right-click on the composer's model button offers. Absent: no menu there. */
+  model?: (() => MenuEntry[]) | null;
+}
+
+export interface ModelMenuInput {
+  /** The model the session runs on, with its provider; null when neither is known yet. */
+  current: FavoriteModel | null;
+  /** How the model reads in the interface. */
+  modelName: string;
+  agentName: string;
+  isFavorite: boolean;
+  /** The agent's own default model already is this one. */
+  isAgentDefault: boolean;
+  /** A change is being saved. */
+  busy: boolean;
+}
+
+export interface ModelMenuActions {
+  /** Open the model picker. */
+  switchModel: () => void;
+  /** Make the current model the one new sessions of this agent start on. Absent: no item. */
+  setAgentDefault?: ((model: FavoriteModel) => void | Promise<void>) | null;
+  toggleFavorite: (model: FavoriteModel) => void | Promise<void>;
+}
+
+/** What a right-click on the composer's model button offers. */
+export function modelMenuItems(input: ModelMenuInput, actions: ModelMenuActions): MenuEntry[] {
+  const current = input.current;
+  const setDefault = actions.setAgentDefault;
+  return [
+    { id: 'switch-model', label: 'Switch model…', icon: 'refresh', run: actions.switchModel },
+    { separator: true },
+    current &&
+      setDefault && {
+        id: 'set-agent-default',
+        label: `Set as default for ${input.agentName}`,
+        icon: 'check',
+        disabled: input.isAgentDefault || input.busy,
+        title: input.isAgentDefault
+          ? `${input.modelName} already is the default model of ${input.agentName}`
+          : `New sessions with ${input.agentName} start on ${input.modelName}`,
+        run: () => setDefault(current),
+      },
+    current && {
+      id: 'toggle-favorite',
+      label: input.isFavorite ? 'Remove from favorites' : 'Add to favorites',
+      icon: 'star',
+      disabled: input.busy,
+      run: () => actions.toggleFavorite(current),
+    },
+  ];
 }
 
 /** Text as a Markdown quote, ready to be answered underneath. */
@@ -150,12 +206,29 @@ export function registerChatMenus(actions: () => ChatMenuActions): () => void {
       items: ({ element }) => {
         const encoded = element.querySelector<HTMLElement>('.iris-code-copy')?.dataset.copyCode;
         if (encoded === undefined) return null;
+        const act = actions();
+        const code = () => decodeURIComponent(encoded);
+        const language = element.querySelector('.iris-code-lang')?.textContent?.trim() ?? '';
+        const toTerminal = act.sendToTerminal;
+        const save = act.saveAsFile;
         return [
           {
             id: 'copy-code',
             label: 'Copy code',
             icon: 'code',
-            run: guarded(actions(), 'Could not copy the code.', () => copyText(decodeURIComponent(encoded))),
+            run: guarded(act, 'Could not copy the code.', () => copyText(code())),
+          },
+          toTerminal && {
+            id: 'send-to-terminal',
+            label: 'Send to terminal',
+            title: 'Put this code on the command line of the Terminal tab. One line waits for Enter; Iris asks before several lines are run.',
+            run: () => toTerminal(code()),
+          },
+          save && {
+            id: 'save-as-file',
+            label: 'Save as file…',
+            icon: 'file',
+            run: guarded(act, 'Could not save the file.', () => save(code(), language)),
           },
         ];
       },
@@ -239,6 +312,13 @@ export function registerChatMenus(actions: () => ChatMenuActions): () => void {
           ...act.attach(),
         ];
       },
+    },
+    {
+      id: 'chat.model',
+      selector: '[data-composer] [data-model-picker-trigger]',
+      label: 'Model',
+      exclusive: true,
+      items: () => actions().model?.() ?? null,
     },
   ];
   const undo = areas.map(registerMenuArea);

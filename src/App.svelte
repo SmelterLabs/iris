@@ -113,6 +113,7 @@
   import {
     EMPTY_AGENT_SETTINGS,
     findAgentOverride,
+    setAgentDefaultModel,
     parseAgentSettings,
     resolveSessionStartModel,
   } from './lib/agentModels';
@@ -164,7 +165,7 @@
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
-  import { listenConfigChanged } from './lib/settings/workspaceIpc';
+  import { listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
   import { isPreviewRuntime, onEventStreamReconnected } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
@@ -198,9 +199,13 @@
   import { TITLE_FIELDS, mergeSessionList, withFields } from './lib/sessionList';
   import {
     mergeSessionMetrics,
+    parseHiddenStatusItems,
     toSessionMetricsView,
     type SessionMetricsView,
   } from './lib/statusBar';
+  import { railRequests } from './lib/railRequests.svelte';
+  import { settingsFocus } from './lib/settings/settingsFocus.svelte';
+  import { terminalAvailable } from './lib/terminalIpc';
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
   import {
     canSendDirectly,
@@ -356,6 +361,8 @@
   let zoomSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let textZoomInput: TextZoomInput | null = null;
   let statusBarVisible = $state(true);
+  /** Items taken off the status bar from its right-click menu. */
+  let statusBarHiddenItems = $state<string[]>([]);
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
   let updateChannel = $state<UpdateChannel>(DEFAULT_UPDATE_CHANNEL);
   let updateCheck = $state<UpdateCheckResult | null>(null);
@@ -419,6 +426,7 @@
       chatTextSize,
       sidebarTextSize,
       statusBarVisible,
+      statusBarHiddenItems,
       menuTransparency,
       updateChannel,
       rightRailOpen: railState.open,
@@ -2226,6 +2234,7 @@
       rightRailWidth = parseRightRailWidth(data.config.ui.rightRailWidth);
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
+      statusBarHiddenItems = parseHiddenStatusItems(data.config.ui.statusBarHiddenItems);
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       updateChannel = parseUpdateChannel(data.config.ui.updateChannel);
       startupAgentId = parseStartupAgentId(data.config.ui.startupAgentId);
@@ -2554,6 +2563,53 @@
   function closeRightRail() {
     setRightRailOpen(false);
     rightRailToggle?.focus();
+  }
+
+  // ---- Actions of the right-click menus that reach across panes ----
+
+  /** A code block's "Send to terminal": the Terminal tab takes the text once it is shown. */
+  function sendToTerminal(text: string) {
+    railRequests.sendToTerminal(text);
+    setRightRailOpen(true, 'terminal');
+  }
+
+  /** A project's "Open folder in Files": the Files tab of the open session shows the folder. */
+  function openProjectInFiles(project: ProjectConfig) {
+    if (!railSession) return;
+    railRequests.showFolderInFiles(project.path);
+    setRightRailOpen(true, 'files');
+  }
+
+  /** A project's "Change folder": its editor in Settings, where the folder is chosen. */
+  function editProjectInSettings(project: ProjectConfig) {
+    settingsFocus.editProject(project.id);
+    openSettingsSection('agents');
+  }
+
+  // The rest of the app follows a project change through `iris://config-changed`.
+  async function renameProject(project: ProjectConfig, name: string) {
+    await updateProject(project.id, {
+      name,
+      path: project.path,
+      defaultAgentId: project.defaultAgentId ?? null,
+    });
+  }
+
+  async function removeProjectFromSidebar(project: ProjectConfig) {
+    await removeProject(project.id, null);
+  }
+
+  /** The model button's "Set as default for this agent" (Settings, Agents holds the same value). */
+  async function setAgentDefaultModelFor(session: SessionSummary, model: FavoriteModel) {
+    const agent = bootstrap?.config.agents.find((a) => a.id === session.agentId);
+    if (!agent) throw new Error('This agent is no longer configured.');
+    await handleAgentSettingsChange(setAgentDefaultModel(agentSettings, agent, model));
+  }
+
+  /** The default model a session's agent has of its own (not the one for all agents). */
+  function agentOwnDefaultModel(session: SessionSummary): FavoriteModel | null {
+    const agent = bootstrap?.config.agents.find((a) => a.id === session.agentId);
+    return agent ? (findAgentOverride(agentSettings, agent)?.defaultModel ?? null) : null;
   }
 
   /** Focus the session search box, showing the sidebar first when it is hidden. */
@@ -3561,6 +3617,11 @@
         onArchiveToggle={handleArchiveToggle}
         onDelete={handleDelete}
         onOpenSettings={openSettingsSection}
+        onRenameProject={renameProject}
+        onChangeProjectFolder={editProjectInSettings}
+        onOpenProjectInFiles={openProjectInFiles}
+        projectFilesBlocked={railSession ? null : 'Open a session to browse files in the Files tab'}
+        onRemoveProject={removeProjectFromSidebar}
       />
     {:else}
       <aside class="iris-sidebar flex w-full min-w-0 items-center justify-center p-4 text-xs iris-dim">
@@ -3689,6 +3750,9 @@
           onRefreshSubagents={() =>
             void refreshSessionSubagents(selectedSession.agentId, selectedSession.id)}
           onCompareSubagents={openCompareSubagents}
+          onSendToTerminal={terminalAvailable() ? sendToTerminal : null}
+          agentDefaultModel={agentOwnDefaultModel(selectedSession)}
+          onSetAgentDefaultModel={(model) => setAgentDefaultModelFor(selectedSession, model)}
         />
         </ChatArea>
       {:else}
@@ -3826,6 +3890,11 @@
       hermesVersion={activeHermesHost?.version ?? null}
       hermesHostName={activeHermesHost?.name ?? null}
       onOpenUpdate={() => openUpdateDialog()}
+      hiddenItems={statusBarHiddenItems}
+      onHiddenItemsChange={(next) => {
+        statusBarHiddenItems = next;
+        void persistUiQuietly();
+      }}
     />
   {/if}
 </div>
