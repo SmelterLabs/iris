@@ -1,10 +1,11 @@
 /**
- * Pure view helpers for sub-agent inline groups and the right-rail Agents tab.
+ * Pure view helpers for the sub-agent pills, the agent pane and the right-rail Agents tab.
  *
  * Kept free of Svelte and DOM imports so every grouping, summary, and status rule
  * is straightforward to unit test.
  */
 
+import { describeModel } from './modelDisplay';
 import { isSubagentActive, type SubagentState, type SubagentStatus } from './subagents';
 import type { Turn } from './transcript';
 
@@ -397,4 +398,67 @@ export function anchorSubagentBatchesToTurns(
   }
 
   return { byTurnId, unanchored };
+}
+
+/** The readable name of a worker's model; **Sub-agent** when it reported none. */
+export function subagentModelName(item: Pick<SubagentState, 'model' | 'provider'>): string {
+  const id = item.model?.trim();
+  return id ? describeModel(id, { provider: item.provider }).name : 'Sub-agent';
+}
+
+/** How a worker reads at a glance, on a pill or a row. */
+export type SubagentDisplayState = 'working' | 'queued' | 'returned' | 'failed' | 'stopped';
+
+/** A worker blocked on an approval reads as failed, whatever status it still reports. */
+export function subagentDisplayState(
+  item: Pick<SubagentState, 'status' | 'summary'>,
+): SubagentDisplayState {
+  if (isApprovalBlockedSummary(item.summary)) return 'failed';
+  switch (item.status) {
+    case 'running':
+      return 'working';
+    case 'queued':
+      return 'queued';
+    case 'completed':
+      return 'returned';
+    case 'failed':
+      return 'failed';
+    case 'interrupted':
+      return 'stopped';
+  }
+}
+
+/**
+ * The count line of the agent pane's header: `2 agents working`, `1 working · 1 returned`,
+ * `2 agents returned`. Queued workers count as working; one that failed or was stopped is
+ * named apart from those that returned. Empty for no workers.
+ */
+export function summarizeAgentPane(items: readonly SubagentState[]): string {
+  const summary = summarizeSubagentBatch(items);
+  const parts = (
+    [
+      [summary.active, 'working'],
+      [summary.completed, 'returned'],
+      [summary.failed, 'failed'],
+      [summary.interrupted, 'stopped'],
+    ] as const
+  ).filter(([count]) => count > 0);
+  if (parts.length === 0) return '';
+  if (parts.length === 1) {
+    const [count, verb] = parts[0];
+    return `${count} ${count === 1 ? 'agent' : 'agents'} ${verb}`;
+  }
+  return parts.map(([count, verb]) => `${count} ${verb}`).join(' · ');
+}
+
+/**
+ * The one line under a worker's name in a row: what it is doing while it works, and once
+ * it has finished how it ended and in how many steps (`Returned · 3 steps`).
+ */
+export function formatSubagentRowLine(item: SubagentState): string {
+  if (isSubagentActive(item.status)) return formatSubagentActivityLine(item);
+  if (isApprovalBlockedSummary(item.summary)) return 'Needs approval';
+  const label = subagentStatusLabel(item.status);
+  if (!(item.toolCount > 0)) return label;
+  return `${label} · ${item.toolCount} ${item.toolCount === 1 ? 'step' : 'steps'}`;
 }

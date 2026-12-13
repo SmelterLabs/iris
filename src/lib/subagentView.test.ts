@@ -7,9 +7,13 @@ import {
   formatCompactTokens,
   formatSubagentActivityLine,
   formatSubagentDuration,
+  formatSubagentRowLine,
   groupSubagentBatches,
   isApprovalBlockedSummary,
   shortModelLabel,
+  subagentDisplayState,
+  subagentModelName,
+  summarizeAgentPane,
   SUBAGENT_FALLBACK_TITLE,
   subagentTitle,
   summarizeSubagentBatch,
@@ -293,5 +297,61 @@ describe('cleanSubagentText', () => {
     expect(formatSubagentActivityLine(makeWorker({ status: 'completed', summary: '** **' }))).toBe(
       'Returned',
     );
+  });
+});
+
+describe('agent pane helpers', () => {
+  const done = { status: 'completed', live: false } as const;
+
+  it('counts the workers for the pane header', () => {
+    expect(summarizeAgentPane([])).toBe('');
+    expect(summarizeAgentPane([makeWorker()])).toBe('1 agent working');
+    expect(summarizeAgentPane([makeWorker(), makeWorker({ status: 'queued' })])).toBe(
+      '2 agents working',
+    );
+    expect(summarizeAgentPane([makeWorker(), makeWorker(done)])).toBe('1 working · 1 returned');
+    expect(summarizeAgentPane([makeWorker(done), makeWorker(done)])).toBe('2 agents returned');
+    expect(summarizeAgentPane([makeWorker(done)])).toBe('1 agent returned');
+    expect(
+      summarizeAgentPane([
+        makeWorker(),
+        makeWorker(done),
+        makeWorker({ status: 'failed' }),
+        makeWorker({ status: 'interrupted' }),
+      ]),
+    ).toBe('1 working · 1 returned · 1 failed · 1 stopped');
+    expect(summarizeAgentPane([makeWorker({ status: 'failed' })])).toBe('1 agent failed');
+  });
+
+  it('writes one line for a row: the live verb, then how the worker ended and its steps', () => {
+    expect(
+      formatSubagentRowLine(makeWorker({ lastThinking: '**Weighing** the pricing point…' })),
+    ).toBe('Weighing the pricing point…');
+    expect(formatSubagentRowLine(makeWorker({ ...done, toolCount: 3, summary: 'All good.' }))).toBe(
+      'Returned · 3 steps',
+    );
+    expect(formatSubagentRowLine(makeWorker({ ...done, toolCount: 1 }))).toBe('Returned · 1 step');
+    expect(formatSubagentRowLine(makeWorker({ ...done, toolCount: 0 }))).toBe('Returned');
+    expect(formatSubagentRowLine(makeWorker({ status: 'failed', toolCount: 2 }))).toBe(
+      'Failed · 2 steps',
+    );
+    expect(formatSubagentRowLine(makeWorker({ status: 'interrupted', toolCount: 0 }))).toBe('Stopped');
+    expect(
+      formatSubagentRowLine(makeWorker({ ...done, toolCount: 2, summary: 'BLOCKED: no approval channel' })),
+    ).toBe('Needs approval');
+  });
+
+  it('names how a worker reads at a glance, and its model', () => {
+    expect(subagentDisplayState(makeWorker())).toBe('working');
+    expect(subagentDisplayState(makeWorker({ status: 'queued' }))).toBe('queued');
+    expect(subagentDisplayState(makeWorker(done))).toBe('returned');
+    expect(subagentDisplayState(makeWorker({ status: 'interrupted' }))).toBe('stopped');
+    expect(subagentDisplayState(makeWorker({ ...done, summary: 'approval_blocked' }))).toBe('failed');
+
+    expect(subagentModelName({ model: 'anthropic/claude-opus-5-5', provider: 'anthropic' })).toBe(
+      'Opus 5.5',
+    );
+    expect(subagentModelName({ model: '  ' })).toBe('Sub-agent');
+    expect(subagentModelName({})).toBe('Sub-agent');
   });
 });
