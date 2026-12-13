@@ -193,8 +193,6 @@ Each entry describes one capability in the current source. Start with the workfl
 - **List continuation** — Shift+Enter continues numbered, bulleted and task lists, renumbers following items and undoes in one step.
 - **Edited line stays visible** — the box scrolls just enough to show the line being edited.
 - **Code copy** — every code block in a reply has a Copy button.
-- **Context ring** — a small ring left of Send fills with the session's context use, amber and red when nearly full; hover or focus for percent and tokens, click for the figures and Clear context.
-- **Clear context** — continue in the same session with an empty context window; earlier messages stay above a "Context cleared" line (local gateways over the session connection, needs the bridge plugin).
 
 ## Use commands and skills
 
@@ -322,7 +320,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#session-metrics)
 
-- **Context ring** — the provider's context use against the model's window, with warning colours, on the status bar and beside Send (needs the bridge plugin).
+- **Context ring** — beside Send in the composer: the provider's context use against the model's window, green, amber from 50% and red from 80%, with a popover of the figures on hover, focus or click (needs the bridge plugin).
 - **Prompt cache countdown** — time left on the provider's cached prompt (needs the bridge plugin).
 - **Turn tokens** — input and output tokens of one turn with cache reads and writes.
 - **Tokens per second** — live estimate and measured generation rate with time to first token.

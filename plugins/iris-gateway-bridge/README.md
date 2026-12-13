@@ -132,7 +132,7 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 
 ## Session Metrics Route
 
-`GET /api/iris/sessions/{id}/metrics` (and `/p/<profile>/api/iris/sessions/{id}/metrics`) feeds the context and prompt-cache items of Iris's status bar. The stock API server reports only a turn's token totals, when the turn ends; this route adds the figures Hermes already keeps on the agent that ran the turn:
+`GET /api/iris/sessions/{id}/metrics` (and `/p/<profile>/api/iris/sessions/{id}/metrics`) feeds the context ring in Iris's composer and the prompt-cache item of its status bar. The stock API server reports only a turn's token totals, when the turn ends; this route adds the figures Hermes already keeps on the agent that ran the turn:
 
 | Field | Meaning |
 |---|---|
@@ -308,18 +308,8 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 | `plugin.iris-gateway-bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
 | `plugin.iris-gateway-bridge.account_pool_list` / `_priority` / `_reset` / `_label` / `_order` | List or edit pooled provider accounts. |
 | `plugin.iris-gateway-bridge.title_capabilities` / `title_generate` | Query custom title generation capabilities or generate a session title. |
-| `plugin.iris-gateway-bridge.subagents_list` | The stored sub-agents of a conversation. |
-| `plugin.iris-gateway-bridge.context_history` (`0.10.0`) | The messages a conversation held before its context was cleared (`session_id`, optional `limit` up to 500, default 200). Read-only; see below. |
 
 When a local gateway has not yet synced `0.9.0`, Iris falls back to native WS `approval.pending`, WS `llm.oneshot` for title generation, and `native-http GET /api/credentials/pool` for read-only account pool display.
-
-### Context history (`context_history.py`)
-
-Hermes clears a conversation's context with `session.mutate` `reset`: the conversation keeps its id, its transcript moves to a new segment, and the earlier segment is ended `session_reset`. The gateway's own transcript reads then return the new segment only. Iris keeps showing the earlier messages above a **Context cleared** line, and reads them here.
-
-`context_history` answers `{ session_id, supported, reason, segments, truncated }`. Each segment is one cleared stretch, oldest first: `{ segment_id, cleared_at, messages }`, with messages in the shape of the gateway's `/api/sessions/{id}/messages` rows, less the model-only columns. A stretch joined by compression is read whole. The `limit` is spent from the newest stretch backwards, and `truncated` says that older messages were left out. `supported` is `false` with `reason: "not_resettable"` for a conversation without a local creation receipt (an HTTP API chat), and with `"store_unavailable"` when the store cannot be read. The method changes nothing.
-
-Iris offers **Clear context** only when this method answers `supported: true`; without the plugin (or with one older than `0.10.0`) the action is shown disabled with that explanation. The clearing itself is done by Hermes, not by the plugin.
 
 ## Tests
 

@@ -7,11 +7,27 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetContextMenuForTest } from '../contextMenu.svelte';
 import { chooseMenuItem, menuItemById, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
+import { parseHiddenStatusItems, toSessionMetricsView } from '../statusBar';
 import type { RunUsage } from '../types';
 import StatusBar from './StatusBar.svelte';
 
 const writeText = vi.fn(async (_text: string) => {});
 const USAGE: RunUsage = { input_tokens: 1200, output_tokens: 640, total_tokens: 1840 };
+const METRICS = toSessionMetricsView(
+  {
+    bridgeAvailable: true,
+    source: 'last_turn',
+    capturedAt: 1_700_000_000,
+    gatewayNow: 1_700_000_000,
+    model: 'model-one',
+    provider: 'provider-one',
+    tokenScope: 'turn',
+    tokens: { input: 1200, prompt: 84000, output: 640, cacheRead: null, cacheWrite: null, reasoning: null, total: 84640, apiCalls: 1 },
+    context: { used: 84000, max: 200000, estimated: false, maxDefaulted: false, compressions: 0 },
+    cache: { warmUntil: null, tier: null, confidence: null, reason: null },
+  },
+  1_700_000_000_000,
+);
 let mounted: Record<string, unknown> | null = null;
 
 function render(initial: Record<string, unknown> = {}) {
@@ -74,7 +90,6 @@ describe('status bar right-click', () => {
     expect(menuLabels()).toEqual([
       'Copy usage figures',
       '—',
-      'Hide context window',
       'Hide prompt cache',
       'Hide turn tokens',
       'Hide tokens per second',
@@ -121,13 +136,41 @@ describe('status bar right-click', () => {
   });
 
   it('leaves hidden figures out of the bar and still copies them', async () => {
-    render({ hiddenItems: ['context', 'turn-tokens'] });
-    expect(segmentIds()).not.toContain('context');
+    render({ hiddenItems: ['turn-tokens'] });
     expect(segmentIds()).not.toContain('turn-tokens');
     rightClick(bar());
     chooseMenuItem('copy-usage');
     await Promise.resolve();
-    expect(writeText.mock.calls[0][0]).toMatch(/context/i);
+    expect(writeText.mock.calls[0][0]).toMatch(/Turn tokens: 1\.2k in/);
+  });
+
+  it('has no context item: the ring lives in the composer', async () => {
+    render({ metrics: METRICS });
+    expect(segmentIds()).toEqual(['cache', 'turn-tokens', 'rate', 'hermes-version', 'version']);
+    expect(bar().querySelector('[data-context-ring]')).toBeNull();
+    expect(bar().textContent).not.toMatch(/42%|Context/);
+    rightClick(bar());
+    expect(menuItemById('toggle-context')).toBeNull();
+    expect(menuLabels().join('\n')).not.toMatch(/context/i);
+    // The copied figures still give the context window, as text.
+    chooseMenuItem('copy-usage');
+    await Promise.resolve();
+    expect(writeText.mock.calls[0][0].split('\n')[0]).toBe('Context window: 42% (84k of 200k tokens)');
+  });
+
+  it('ignores a stored choice to hide the context item', () => {
+    // What a config saved by an older version still holds, read the way the app reads it.
+    const { changes } = render({ hiddenItems: parseHiddenStatusItems(['context', 'rate']) });
+    expect(segmentIds()).toEqual(['cache', 'turn-tokens', 'hermes-version', 'version']);
+    rightClick(bar());
+    expect(menuItemById('toggle-context')).toBeNull();
+    chooseMenuItem('toggle-rate');
+    expect(changes).toEqual([[]]);
+  });
+
+  it('draws the bar unchanged when a raw stored list still names the context item', () => {
+    render({ hiddenItems: ['context'] });
+    expect(segmentIds()).toEqual(['cache', 'turn-tokens', 'rate', 'hermes-version', 'version']);
   });
 
   it('offers no show or hide where the choice cannot be saved', () => {

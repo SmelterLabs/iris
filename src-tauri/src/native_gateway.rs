@@ -366,15 +366,23 @@ pub async fn all_hosts_health_hybrid(
 // Sessions list & single session (`native-http /api/sessions` with ETag)
 // ---------------------------------------------------------------------------------------
 
-fn build_sessions_query(profile: Option<&str>, query: &SessionListQuery) -> String {
-    let mut parts: Vec<String> = vec!["archived=include".to_string()];
+const MAX_ACTIVE_SESSION_PAGES: u32 = 5;
+
+fn build_sessions_query_with(
+    profile: Option<&str>,
+    query: &SessionListQuery,
+    archived: &str,
+    offset_override: Option<u32>,
+) -> String {
+    let mut parts: Vec<String> = vec![format!("archived={archived}"), "order=recent".to_string()];
     let pq = profile_query(profile);
     if !pq.is_empty() {
         parts.push(pq);
     }
     let limit = query.limit.unwrap_or(100);
     parts.push(format!("limit={limit}"));
-    if let Some(offset) = query.offset {
+    let effective_offset = offset_override.or(query.offset);
+    if let Some(offset) = effective_offset.filter(|&o| o > 0 || query.offset.is_some()) {
         parts.push(format!("offset={offset}"));
     }
     if let Some(source) = query.source.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -389,23 +397,20 @@ fn build_sessions_query(profile: Option<&str>, query: &SessionListQuery) -> Stri
     format!("/api/sessions?{}", parts.join("&"))
 }
 
-pub async fn list_sessions_native(
+fn build_sessions_query(profile: Option<&str>, query: &SessionListQuery) -> String {
+    build_sessions_query_with(profile, query, "include", None)
+}
+
+async fn fetch_sessions_page_native(
     state: &AppState,
-    cfg: &IrisConfig,
-    agent_id: &str,
-    query: &SessionListQuery,
-) -> Result<Option<SessionListPage>, String> {
-    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
-        return Ok(None);
-    };
-    let path = build_sessions_query(profile.as_deref(), query);
+    host_link: &std::sync::Arc<crate::session_link::HostLink>,
+    profile: Option<&str>,
+    path: &str,
+    default_limit: u32,
+    default_offset: u32,
+) -> Result<(Vec<Value>, u32, u32, bool), String> {
     let raw = match host_link
-        .native_http_get_cached(
-            state.gateway.http_client(),
-            &path,
-            profile.as_deref(),
-            HTTP_TIMEOUT,
-        )
+        .native_http_get_cached(state.gateway.http_client(), path, profile, HTTP_TIMEOUT)
         .await
     {
         Ok(val) => val,
@@ -421,22 +426,127 @@ pub async fn list_sessions_native(
         .get("limit")
         .and_then(Value::as_u64)
         .map(|n| n as u32)
-        .unwrap_or_else(|| query.limit.unwrap_or(100));
+        .unwrap_or(default_limit);
     let offset = raw
         .get("offset")
         .and_then(Value::as_u64)
         .map(|n| n as u32)
-        .unwrap_or_else(|| query.offset.unwrap_or(0));
+        .unwrap_or(default_offset);
     let total = raw
         .get("total")
         .and_then(Value::as_u64)
         .unwrap_or(rows.len() as u64);
     let has_more = (offset as u64) + (rows.len() as u64) < total;
-    let is_full_unfiltered = offset == 0
-        && !has_more
+    Ok((rows, limit, offset, has_more))
+}
+
+fn row_session_id(row: &Value) -> Option<&str> {
+    row.get("id")
+        .or_else(|| row.get("session_id"))
+        .and_then(Value::as_str)
+}
+
+pub async fn list_sessions_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    query: &SessionListQuery,
+) -> Result<Option<SessionListPage>, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(None);
+    };
+    let page_limit = query.limit.unwrap_or(100);
+    let split_active_archived = query.offset.is_none()
         && query.source.is_none()
         && query.title.is_none()
-        && query.include_hidden != Some(false);
+        && query.include_hidden != Some(true);
+
+    let (rows, limit, offset, has_more, is_full_unfiltered) = if split_active_archived {
+        let mut combined: Vec<Value> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut effective_limit = page_limit;
+        let mut active_offset: u32 = 0;
+        let mut active_has_more = false;
+
+        for _ in 0..MAX_ACTIVE_SESSION_PAGES {
+            let path = build_sessions_query_with(
+                profile.as_deref(),
+                query,
+                "exclude",
+                Some(active_offset),
+            );
+            let (page_rows, returned_limit, returned_offset, page_has_more) =
+                fetch_sessions_page_native(
+                    state,
+                    &host_link,
+                    profile.as_deref(),
+                    &path,
+                    page_limit,
+                    active_offset,
+                )
+                .await?;
+            effective_limit = returned_limit;
+            let page_count = page_rows.len() as u32;
+            let mut added = 0usize;
+            for row in page_rows {
+                if let Some(id) = row_session_id(&row) {
+                    if !seen_ids.insert(id.to_string()) {
+                        continue;
+                    }
+                }
+                combined.push(row);
+                added += 1;
+            }
+            active_has_more = page_has_more;
+            if !page_has_more || page_count == 0 || added == 0 {
+                break;
+            }
+            active_offset = returned_offset.saturating_add(page_count);
+        }
+
+        // Fetch the most recently active archived sessions separately so archived chats
+        // never consume active-session slots while keeping the sidebar Archived toggle instant.
+        let archived_path =
+            build_sessions_query_with(profile.as_deref(), query, "only", None);
+        let (archived_rows, _, _, archived_has_more) = fetch_sessions_page_native(
+            state,
+            &host_link,
+            profile.as_deref(),
+            &archived_path,
+            page_limit,
+            0,
+        )
+        .await?;
+        for row in archived_rows {
+            if let Some(id) = row_session_id(&row) {
+                if !seen_ids.insert(id.to_string()) {
+                    continue;
+                }
+            }
+            combined.push(row);
+        }
+        let has_more = active_has_more || archived_has_more;
+        let is_full_unfiltered = !has_more && query.include_hidden != Some(false);
+        (combined, effective_limit, 0, has_more, is_full_unfiltered)
+    } else {
+        let path = build_sessions_query(profile.as_deref(), query);
+        let (rows, limit, offset, has_more) = fetch_sessions_page_native(
+            state,
+            &host_link,
+            profile.as_deref(),
+            &path,
+            page_limit,
+            query.offset.unwrap_or(0),
+        )
+        .await?;
+        let is_full_unfiltered = offset == 0
+            && !has_more
+            && query.source.is_none()
+            && query.title.is_none()
+            && query.include_hidden != Some(false);
+        (rows, limit, offset, has_more, is_full_unfiltered)
+    };
+
     let sessions = state
         .gateway
         .normalize_native_sessions(cfg, agent_id, rows, is_full_unfiltered)
@@ -941,151 +1051,6 @@ pub async fn mutate_session_action_native(
     )
     .await
     .map_err(|e| e.to_string())
-}
-
-// ---------------------------------------------------------------------------------------
-// Clear context (`session.mutate reset` + bridge `context_history`)
-// ---------------------------------------------------------------------------------------
-
-/// Why a session's context cannot be cleared; `None` in `ContextHistory::reason` when it can.
-pub const CLEAR_REASON_NOT_NATIVE: &str = "not_session_connection";
-pub const CLEAR_REASON_PLUGIN_MISSING: &str = "plugin_missing";
-
-fn context_history_unsupported(session_id: &str, reason: &str) -> Value {
-    json!({
-        "sessionId": session_id,
-        "supported": false,
-        "reason": reason,
-        "segments": [],
-        "truncated": false,
-    })
-}
-
-/// Shapes the bridge's `context_history` answer for the frontend: camelCase keys, only
-/// segments that hold messages, and a reason whenever clearing is not supported.
-fn normalize_context_history(session_id: &str, raw: &Value) -> Value {
-    let supported = raw.get("supported").and_then(Value::as_bool).unwrap_or(false);
-    if !supported {
-        let reason = raw
-            .get("reason")
-            .and_then(Value::as_str)
-            .filter(|r| !r.trim().is_empty())
-            .unwrap_or("not_resettable");
-        return context_history_unsupported(session_id, reason);
-    }
-    let segments: Vec<Value> = raw
-        .get("segments")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|segment| {
-                    let messages = segment.get("messages").and_then(Value::as_array)?;
-                    if messages.is_empty() {
-                        return None;
-                    }
-                    Some(json!({
-                        "segmentId": segment.get("segment_id").and_then(Value::as_str).unwrap_or_default(),
-                        "clearedAt": segment.get("cleared_at").and_then(Value::as_f64),
-                        "messages": messages,
-                    }))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    json!({
-        "sessionId": session_id,
-        "supported": true,
-        "reason": Value::Null,
-        "segments": segments,
-        "truncated": raw.get("truncated").and_then(Value::as_bool).unwrap_or(false),
-    })
-}
-
-/// The messages of a session from before its context was cleared, and whether its context
-/// can be cleared at all. Never an error for a host that cannot answer: the action is then
-/// reported as unsupported with the reason.
-pub async fn get_context_history_native(
-    state: &AppState,
-    cfg: &IrisConfig,
-    agent_id: &str,
-    session_id: &str,
-    limit: Option<u32>,
-) -> Result<Value, String> {
-    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
-        return Ok(context_history_unsupported(session_id, CLEAR_REASON_NOT_NATIVE));
-    };
-    let mut params = Map::new();
-    params.insert("session_id".into(), json!(session_id));
-    if let Some(limit) = limit {
-        params.insert("limit".into(), json!(limit));
-    }
-    match host_link
-        .rpc_call(
-            profile.as_deref(),
-            &bridge_method("context_history"),
-            Value::Object(params),
-            RPC_TIMEOUT,
-        )
-        .await
-    {
-        Ok(raw) => Ok(normalize_context_history(session_id, &raw)),
-        Err(err) if is_method_not_found(&err) => Ok(context_history_unsupported(
-            session_id,
-            CLEAR_REASON_PLUGIN_MISSING,
-        )),
-        Err(err) => Err(map_native_err(err)),
-    }
-}
-
-/// What the user reads when the gateway refuses to clear a session's context.
-fn clear_context_refusal(reason: &str) -> Option<&'static str> {
-    match reason {
-        "session_busy" | "unknown_execution" => {
-            Some("This session is still working. Wait for the turn to finish, then clear its context.")
-        }
-        "runtime_coordination_required" | "storage_unavailable" | "admission_conflict" => {
-            Some("This gateway cannot clear the context of this session. Start a new session instead.")
-        }
-        _ => None,
-    }
-}
-
-/// Clears a session's context with the gateway's own `session.mutate` `reset`: the session
-/// keeps its id and settings, and the next message starts from an empty context window.
-pub async fn clear_session_context_native(
-    state: &AppState,
-    cfg: &IrisConfig,
-    agent_id: &str,
-    session_id: &str,
-) -> Result<Value, String> {
-    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
-        return Err(
-            "Clearing context needs the session connection of a gateway on this computer."
-                .to_string(),
-        );
-    };
-    match mutate_with_fence_retry(
-        &host_link,
-        state.gateway.http_client(),
-        profile.as_deref(),
-        session_id,
-        "reset",
-        json!({}),
-        true,
-        None,
-    )
-    .await
-    {
-        Ok(result) => Ok(json!({
-            "sessionId": session_id,
-            "cleared": true,
-            "previousSegmentId": result.get("previous_target_session_id"),
-        })),
-        Err(LinkError::Refused { reason, data }) => Err(clear_context_refusal(&reason)
-            .map(str::to_string)
-            .unwrap_or_else(|| LinkError::Refused { reason, data }.to_string())),
-        Err(err) => Err(map_native_err(err)),
-    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2822,53 +2787,6 @@ mod tests {
     }
 
     #[test]
-    fn context_history_is_shaped_for_the_frontend_and_drops_empty_segments() {
-        let raw = json!({
-            "session_id": "session-1",
-            "supported": true,
-            "reason": null,
-            "truncated": true,
-            "segments": [
-                { "segment_id": "session-1", "cleared_at": 100.5, "messages": [{ "id": 1, "role": "user", "content": "hello" }] },
-                { "segment_id": "segment-2", "cleared_at": 200.0, "messages": [] },
-            ],
-        });
-        let out = normalize_context_history("session-1", &raw);
-        assert_eq!(out["supported"], json!(true));
-        assert_eq!(out["reason"], Value::Null);
-        assert_eq!(out["truncated"], json!(true));
-        let segments = out["segments"].as_array().unwrap();
-        assert_eq!(segments.len(), 1);
-        assert_eq!(segments[0]["segmentId"], json!("session-1"));
-        assert_eq!(segments[0]["clearedAt"], json!(100.5));
-        assert_eq!(segments[0]["messages"][0]["content"], json!("hello"));
-    }
-
-    #[test]
-    fn context_history_that_is_not_supported_always_carries_a_reason() {
-        let out = normalize_context_history(
-            "session-1",
-            &json!({ "supported": false, "reason": "not_resettable", "segments": [{ "messages": [{}] }] }),
-        );
-        assert_eq!(out["supported"], json!(false));
-        assert_eq!(out["reason"], json!("not_resettable"));
-        assert!(out["segments"].as_array().unwrap().is_empty());
-
-        let bare = normalize_context_history("session-1", &json!({}));
-        assert_eq!(bare["supported"], json!(false));
-        assert_eq!(bare["reason"], json!("not_resettable"));
-    }
-
-    #[test]
-    fn clear_context_refusals_are_explained() {
-        assert!(clear_context_refusal("session_busy").unwrap().contains("still working"));
-        assert!(clear_context_refusal("runtime_coordination_required")
-            .unwrap()
-            .contains("cannot clear"));
-        assert!(clear_context_refusal("revision_conflict").is_none());
-    }
-
-    #[test]
     fn map_native_err_formats_unavailable_with_explicit_older_mode_guidance() {
         let msg = map_native_err(LinkError::Unavailable("old hermes".into()));
         assert!(msg.contains("HTTP API (older mode)"));
@@ -2930,6 +2848,38 @@ mod tests {
         assert_eq!(
             build_session_messages_path("local-1", Some("worker"), Some(50), Some(200)),
             "/api/sessions/local-1/messages?order=latest&profile=worker&limit=50&offset=200"
+        );
+    }
+
+    #[test]
+    fn sessions_list_query_uses_recent_order_and_archive_scopes() {
+        let default_q = SessionListQuery {
+            limit: Some(100),
+            ..SessionListQuery::default()
+        };
+        assert_eq!(
+            build_sessions_query_with(None, &default_q, "exclude", Some(0)),
+            "/api/sessions?archived=exclude&order=recent&limit=100"
+        );
+        assert_eq!(
+            build_sessions_query_with(None, &default_q, "exclude", Some(100)),
+            "/api/sessions?archived=exclude&order=recent&limit=100&offset=100"
+        );
+        assert_eq!(
+            build_sessions_query_with(Some("worker"), &default_q, "only", None),
+            "/api/sessions?archived=only&order=recent&profile=worker&limit=100"
+        );
+        let filtered_q = SessionListQuery {
+            limit: Some(50),
+            offset: Some(0),
+            source: Some("api_server".to_string()),
+            title: Some("demo".to_string()),
+            include_hidden: Some(true),
+            include_children: None,
+        };
+        assert_eq!(
+            build_sessions_query(Some("worker"), &filtered_q),
+            "/api/sessions?archived=include&order=recent&profile=worker&limit=50&offset=0&source=api_server&search=demo&include_hidden=true"
         );
     }
 

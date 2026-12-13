@@ -67,18 +67,7 @@
   import { canSaveFiles, codeFileName, saveTextAsFile } from '../saveFile';
   import { appendBlockToDraft } from '../terminal';
   import { getDelegationRouting, setDelegationBackend } from '../delegationIpc';
-  import { getSessionContextHistory } from '../contextIpc';
   import { getSessionMessages } from '../ipc';
-  import {
-    buildEarlierTranscript,
-    clearedDividerLabel,
-    describeClearContext,
-    ringFitsStage,
-    type ClearContextState,
-  } from '../contextRing';
-  import type { SessionMetricsView } from '../statusBar';
-  import type { ContextHistory } from '../types';
-  import ContextRing from './ContextRing.svelte';
   import {
     extractModelMentions,
     filterModelMentionCandidates,
@@ -140,10 +129,13 @@
     ProjectConfig,
     PersistedMessage,
     RunApprovalRequest,
+    RunUsage,
     SessionSummary,
     SkillInfo,
   } from '../types';
+  import type { SessionMetricsView } from '../statusBar';
   import ActivityStream from './ActivityStream.svelte';
+  import ContextRing from './ContextRing.svelte';
   import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
   import AttachMenu from './AttachMenu.svelte';
@@ -271,17 +263,10 @@
     agentDefaultModel?: FavoriteModel | null;
     /** Make a model the one new sessions of this session's agent start on. */
     onSetAgentDefaultModel?: ((model: FavoriteModel) => Promise<void>) | null;
-    /**
-     * The context figures of this session, the ones the status bar shows. The composer's
-     * context ring draws them; nothing is fetched for it.
-     */
-    contextMetrics?: SessionMetricsView | null;
-    /** Whether Clear context can run for this session, for the session menu outside the chat. */
-    clearContext?: ClearContextState;
-    /** Changes when this session's context was cleared: the earlier messages are read again. */
-    contextEpoch?: number;
-    /** Clear this session's context. Asks for confirmation itself; rejects with the gateway's reason. */
-    onClearContext?: (() => Promise<void>) | null;
+    /** This session's figures from the gateway, for the context ring beside Send. */
+    sessionMetrics?: SessionMetricsView | null;
+    /** Token totals of this session's last turn, for the same ring. */
+    lastUsage?: RunUsage | null;
   }
 
   let {
@@ -342,10 +327,8 @@
     onSendToTerminal = null,
     agentDefaultModel = null,
     onSetAgentDefaultModel = null,
-    contextMetrics = null,
-    clearContext = $bindable({ available: false, reason: null }),
-    contextEpoch = 0,
-    onClearContext = null,
+    sessionMetrics = null,
+    lastUsage = null,
   }: Props = $props();
 
   let messages = $state<PersistedMessage[]>([]);
@@ -1244,49 +1227,6 @@
     };
   });
 
-  // --- Clear context: what the session held before each clear, and whether it can be cleared ---
-
-  /** The gateway's answer for the session in view; null until it has answered. */
-  let contextHistory = $state<ContextHistory | null>(null);
-  let contextHistoryFailed = $state(false);
-  let contextHistoryKey: string | null = null;
-  let contextHistoryEpoch = 0;
-
-  // Read once when a session is opened and again after its context was cleared
-  // (`contextEpoch`), never per turn: a turn cannot change what was cleared before it.
-  $effect(() => {
-    const aid = historyAgentId;
-    const sid = historySessionId;
-    const epoch = contextEpoch;
-    const key = `${aid}:${sid}`;
-    const cleared = contextHistoryKey === key && epoch !== contextHistoryEpoch;
-    if (contextHistoryKey !== key) {
-      contextHistory = null;
-      contextHistoryFailed = false;
-    }
-    contextHistoryKey = key;
-    contextHistoryEpoch = epoch;
-    if (historyLocalOnly) return;
-    // The context was just cleared: what is on screen is the earlier transcript now, and
-    // the read below brings it back above the divider.
-    if (cleared) messages = [];
-    let cancelled = false;
-    getSessionContextHistory(aid, sid, 200)
-      .then((res) => {
-        if (cancelled) return;
-        contextHistory = res;
-        contextHistoryFailed = false;
-      })
-      .catch(() => {
-        if (cancelled) return;
-        // What was read before stays on screen; only the action is held back.
-        contextHistoryFailed = contextHistory === null;
-      });
-    return () => {
-      cancelled = true;
-    };
-  });
-
   // --- Transcript model: stored turns plus the turn in progress, in one structure ---
 
   /** The user's own open or closed choice per activity block; it always wins. */
@@ -1330,7 +1270,7 @@
   $effect(() => {
     const agentId = session.agentId;
     const wanted: string[] = [];
-    for (const turn of [...earlier.turns, ...historyTurns]) {
+    for (const turn of historyTurns) {
       for (const block of turn.blocks) {
         if (block.kind !== 'user') continue;
         for (const picture of block.pictures) {
@@ -1358,12 +1298,7 @@
     if (!anchorByRun.has(activeRun.runId)) anchorByRun.set(activeRun.runId, anchorFor(activeRun));
     return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId) ?? null, messages);
   });
-  const currentTurns = $derived(mergeTurns(historyTurns, liveTurn, liveContext));
-  /** The turns from before each Clear context. They are shown, never sent to the model. */
-  const earlier = $derived(
-    buildEarlierTranscript(contextHistory, new Set(currentTurns.map((turn) => turn.id))),
-  );
-  const turns = $derived(earlier.turns.length > 0 ? [...earlier.turns, ...currentTurns] : currentTurns);
+  const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext));
   // The stage's width decides how the sub-agent panes share it, and whether the transcript
   // moves aside for the stream pane or is covered by it (`layoutSubagentStage`).
   let stageEl = $state<HTMLDivElement | null>(null);
@@ -1592,38 +1527,6 @@
       case 'title':
         await onRenameSession(parsed.title);
         return true;
-      case 'clear':
-        await requestClearContext();
-        return true;
-    }
-  }
-
-  // --- Clear context: the ring's popover, /clear and the session menu share one path ---
-
-  const clearState = $derived(
-    describeClearContext({
-      localOnly: Boolean(session.localOnly),
-      running: isRunning || sending || pendingSend !== null,
-      history: contextHistory,
-      historyFailed: contextHistoryFailed,
-    }),
-  );
-  $effect(() => {
-    clearContext = clearState;
-  });
-  const ringShown = $derived(ringFitsStage(stageWidth));
-
-  /** Ask to clear this session's context; says why when it cannot be cleared. */
-  async function requestClearContext() {
-    composerError = null;
-    if (!clearState.available || !onClearContext) {
-      composerError = clearState.reason ?? 'Clear context is not available here.';
-      return;
-    }
-    try {
-      await onClearContext();
-    } catch (err) {
-      composerError = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -1994,16 +1897,11 @@
       <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
            turns and the turn in progress are the same structure and render the same way. -->
       <div class="iris-chat-column space-y-4" data-zoom-anchors>
-        {#if earlier.truncated}
-          <p class="text-center text-scaled-[11px] iris-dim" data-context-truncated>
-            Older messages from before the context was cleared are not shown.
-          </p>
-        {/if}
         {#each turns as turn (turn.id)}
           {@const tail = tailBlock(turn)}
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
             {#each turn.blocks as block, blockIndex (block.id)}
-              {@const boundary = block.kind !== 'activity' && onForkMessage && !session.localOnly && !earlier.ids.has(turn.id) ? block.boundary : undefined}
+              {@const boundary = block.kind !== 'activity' && onForkMessage && !session.localOnly ? block.boundary : undefined}
               {#if block.kind === 'user'}
                 {@const userTimeMs = showTimestamps ? block.atMs : null}
                 <div
@@ -2238,18 +2136,6 @@
               {/if}
             {/if}
           </div>
-          {#if earlier.dividerAfter.has(turn.id)}
-            <!-- Everything above this line was cleared from the context: shown, not sent. -->
-            <div
-              class="iris-context-divider"
-              role="separator"
-              aria-label="{clearedDividerLabel(earlier.dividerAfter.get(turn.id))}. Earlier messages are not sent to the model."
-              data-context-cleared
-            >
-              <span>{clearedDividerLabel(earlier.dividerAfter.get(turn.id))}</span>
-              <span class="iris-context-divider-note">earlier messages are not sent to the model</span>
-            </div>
-          {/if}
         {/each}
         {#if subagentRoster && anchoredSubagents && anchoredSubagents.unanchored.length > 0}
           <SubagentActivityGroup
@@ -2537,16 +2423,8 @@
             </span>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5">
-            <!-- The ring gives way first in a narrow window; Send keeps its place. -->
-            {#if ringShown}
-              <ContextRing
-                metrics={contextMetrics}
-                clear={clearState}
-                onClear={() => void requestClearContext()}
-                focusOnClose={() => textareaEl}
-              />
-            {/if}
+          <div class="flex shrink-0 items-center gap-1.5" data-composer-actions>
+            <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} />
             {#if isRunning}
               <button
                 type="button"

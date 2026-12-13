@@ -426,25 +426,6 @@ def rpc_subagents_list(
     }
 
 
-def rpc_context_history(
-    params: dict[str, Any], *, session_id: Optional[str] = None
-) -> dict[str, Any]:
-    """The messages from before a conversation's context was cleared (``context_history.py``)."""
-    from . import context_history
-
-    sid = str(params.get("session_id") or session_id or "").strip()
-    if not sid:
-        raise ValueError("Expected 'session_id'.")
-    store = getattr(_active_authority(), "persistence", None)
-    if store is None:
-        return context_history.unsupported(sid, "store_unavailable")
-    try:
-        return context_history.context_history(store, sid, params.get("limit"))
-    except Exception as exc:
-        logger.warning("iris-gateway-bridge: context_history(%s) failed: %s", sid, exc)
-        return context_history.unsupported(sid, "store_unavailable")
-
-
 RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("approvals", rpc_approvals),
     ("approval_respond", rpc_approval_respond),
@@ -458,7 +439,6 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("title_capabilities", rpc_title_capabilities),
     ("title_generate", rpc_title_generate),
     ("subagents_list", rpc_subagents_list),
-    ("context_history", rpc_context_history),
 )
 
 

@@ -86,37 +86,6 @@ describe('session row menu', () => {
     expect(find(sessionMenuItems(session(), actions()), 'regenerate-title')!.disabled).toBe(false);
   });
 
-  it('offers Clear context only for the session on screen, after Fork session', () => {
-    expect(shown(sessionMenuItems(session(), actions()))).not.toContain('Clear context…');
-    const clearContext = vi.fn();
-    const items = sessionMenuItems(session(), actions({ clearContext }));
-    const labels = shown(items);
-    expect(labels.slice(labels.indexOf('Fork session'), labels.indexOf('Fork session') + 3)).toEqual([
-      'Fork session',
-      'Clear context…',
-      'Copy session link',
-    ]);
-    const item = find(items, 'clear-context')!;
-    expect(item.disabled).toBe(false);
-    expect(item.title).toContain('empty context window');
-    void item.run!();
-    expect(clearContext).toHaveBeenCalledTimes(1);
-    // A new session without a first message has no context to clear.
-    expect(shown(sessionMenuItems(session({ localOnly: true }), actions({ clearContext })))).not.toContain(
-      'Clear context…',
-    );
-  });
-
-  it('shows Clear context disabled, with the reason, when it cannot run', () => {
-    const reason = 'Wait for the running turn to finish, then clear the context.';
-    const item = find(
-      sessionMenuItems(session(), actions({ clearContext: vi.fn(), clearContextBlocked: reason })),
-      'clear-context',
-    )!;
-    expect(item.disabled).toBe(true);
-    expect(item.title).toBe(reason);
-  });
-
   it('hides what the surrounding view cannot do', () => {
     const items = sessionMenuItems(session(), actions({ unreadToggle: null, regenerateTitle: null }));
     expect(shown(items)).toEqual(['Pin', 'Rename', 'Fork session', 'Copy session link', 'Archive', '—', 'Delete']);

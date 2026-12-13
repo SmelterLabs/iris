@@ -168,7 +168,6 @@ Right-click a session, or use **Session actions** at the end of its row:
 - **Reload transcript** (only for the open session): loads messages saved elsewhere and keeps your draft and reading position. If it fails, choose **Retry** above the conversation.
 - **Regenerate title:** asks for a new name from the conversation so far. Not available while **Naming…** shows, or when the agent's gateway lacks the `iris-gateway-bridge` plugin.
 - **Fork session:** a copy of the conversation to continue separately. The copy is selected.
-- **Clear context…** (only for the open session): continues in the same session with an empty context window; see [Clear a session's context](#clear-a-sessions-context). When it cannot run, the item is dimmed and says why.
 - **Copy session link:** copies an `iris://session/…` address that [opens this session in Iris](#opening-a-session-from-a-link).
 - **Archive** / **Unarchive.**
 - **Delete:** asks first, then removes the session from its agent. This cannot be undone.
@@ -306,10 +305,9 @@ Type `/` at the start of the message box to open **Commands & Agent Skills**: Ir
 | `/fork` | Copies this session into a new one |
 | `/stop` | Stops the turn the agent is working on |
 | `/title <name>` | Renames the session |
-| `/clear` | Clears this session's context after you confirm; see [Clear a session's context](#clear-a-sessions-context) |
 
 - `Up` / `Down` move, `Tab` or `Enter` inserts the highlighted item, `Esc` closes the list and clears what you typed.
-- `/new`, `/model`, `/fork`, `/stop` and `/clear` run as soon as you pick them (`/clear` asks first). `/title` puts `/title ` in the box for you to type the name.
+- `/new`, `/model`, `/fork` and `/stop` run as soon as you pick them. `/title` puts `/title ` in the box for you to type the name.
 - Picking a skill puts `/skill-name ` in the box; add your request and send it. The agent runs the skill.
 - The list is not shown while the agent is working, but `/stop` and `Enter` still stop the turn.
 - A command typed together with attachments is sent to the agent as text, and so is `/title` without a name.
@@ -416,39 +414,22 @@ When another app or another agent's message starts a turn in one of your session
 
 ### Context, cache and speed
 
+**Context ring.** A small ring beside **Send** (or **Steer** while a turn runs) shows how much of the model's context window the session uses. It fills clockwise from the top: green below 50%, amber from 50%, red from 80%.
+
+![The context ring beside Send, with its details open](docs/images/context-ring.jpg)
+
+- **Details:** hover the ring, or `Tab` to it, for the percent used, the tokens in context against the window size (for example `76.8k of 400k tokens`), the tokens remaining, the model the window belongs to and the token counts of the last turn. Hover a shortened figure for the exact one. Click the ring, or press `Enter` or `Space` on it, to keep the details open; `Esc`, a click elsewhere or a second click closes them.
+- **Not known yet:** an empty gray ring means Iris has no figure, never that the context is empty: a new session before its first reply, a gateway without the Iris bridge plugin, or the first moments after a gateway restart. The details say which.
+- **Approximate and unusual figures:** a leading `~` means the gateway estimated the size or the model declares no window. If another model answered the last turn than the one the session is set to (a fallback, or a model you just picked), the details name both, and the figures move to the new model's window after its first turn. A full red ring above 100% means the provider counted more tokens than the reported limit.
+- The ring is in every session and does not depend on the status bar being shown.
+
 The left end of the status bar describes the open session (turn the bar off in **Settings → Appearance → Status bar**):
 
-- **Context window** — a ring and percent, amber from 70% and red from 90%. Hover for tokens used, the model's limit, the model and a token breakdown. A leading `~` means approximate; an empty ring with a dash means the figure is not known, and the tooltip says what is needed (the bridge plugin, or one more turn after a gateway restart).
 - **Prompt cache** — `Cache warm · 4m` counting down while your next message can reuse the provider's cached prompt, then `Cache cold`. `Cache —` means the expiry is not known.
 - **Turn tokens** — for example `12.4k in · 830 out` for one turn. Hover or `Tab` to it for the exact figures and any cache reads and writes; `Esc` closes the tooltip.
 - **Tokens per second** — an estimate such as `~37 t/s` while a reply streams, then the measured rate, such as `42 t/s`. Waiting for the first token, tool runs and approval waits are not counted. The tooltip shows the time to first token.
 
-A dash (`—`) means Iris does not have the figure, never that it is zero. Context and cache need the Iris bridge plugin on the gateway; turn tokens and speed work with any gateway.
-
-### Context ring beside Send
-
-A small ring just left of **Send** shows how much of the open session's context window is in use. It is in every session, with or without a project, and it shows the same figure as **Context window** on the status bar, so it works with the status bar turned off.
-
-- **Reading it:** the ring fills clockwise. It is violet while there is room, amber from 70% and red from 90%.
-- **Hover or `Tab` to it** for the percentage and the tokens used out of the window, for example `19% used` and `76.8k of 400k tokens`. `Esc` closes the tooltip. A leading `~` means approximate.
-- **An empty grey ring** means the size is not known yet: a new session before its first reply, a session whose context was just cleared, or a gateway that does not report it. It is never shown as 0%, and it never keeps the figure of the session you had open before.
-- **Click it** for a small panel with the exact figures and **Clear context**.
-- In a very narrow window the ring is hidden so the row keeps **Send**; the status bar still has the figure.
-
-### Clear a session's context
-
-**Clear context** lets the agent continue in the same session with an empty context window. Use it when a long session is close to full, or when you want to start a new topic without losing the session.
-
-- **Where:** click the context ring and choose **Clear context**, choose **Clear context…** in the open session's actions menu, or type `/clear`.
-- **Iris asks first.** The dialog says what will happen; **Cancel** changes nothing.
-- **What stays:** the session itself, with its title, project, agent, model and pin. The earlier messages stay in the transcript above a **Context cleared** line with the time.
-- **What changes:** messages above that line are no longer sent to the model, so the agent does not remember them. The ring goes back to empty until the next reply. This cannot be undone. Earlier messages can still be read, copied and quoted, but **Fork from here** is offered only below the line.
-- **Not while a turn is running.** Wait for it to finish or stop it first.
-- **When it is not available**, the button and menu item are dimmed and say why:
-  - The session's agent must be on a gateway on this computer that Iris reaches over the session connection (see **Settings → Hosts & gateways**). Remote gateways and hosts set to **HTTP API — older mode** cannot clear context; start a new session there instead.
-  - The gateway needs the `iris-gateway-bridge` plugin, version 0.10.0 or newer. It is what lets Iris keep showing the earlier messages.
-  - An **Older chat** (created over the HTTP API) cannot be cleared by the gateway.
-- Iris shows up to the 200 most recent messages from before the line, and says so when older ones are left out.
+A dash (`—`) means Iris does not have the figure, never that it is zero. The context ring and the cache item need the Iris bridge plugin on the gateway; turn tokens and speed work with any gateway.
 
 ### Scheduled jobs (Crons)
 
@@ -936,7 +917,7 @@ An item that cannot be used right now is dimmed; hover it for the reason. The ar
 
 - **Remove project** takes the project off the list. Its folder and its sessions are kept.
 - **Close tab** ends what that tab was running (a shell, a page) and frees its memory; the tab starts afresh the next time you open it.
-- **Hide** takes one item off the status bar on this computer until you show it again. The update notice cannot be hidden. **Copy usage figures** copies every figure of the open session, hidden or not.
+- **Hide** takes one item off the status bar on this computer until you show it again. The update notice cannot be hidden. **Copy usage figures** copies every figure of the open session, hidden or not, and the context window figure shown by the ring beside **Send**.
 - **Open stream** opens the worker's stream pane beside the chat. **Steer…** opens it with the cursor in its steer field, and **Stop** opens it and stops the worker. **Steer…** and **Stop** appear while the worker runs and need a host with the session connection. **Steer…** is dimmed until the worker takes steering, as its steer field is. **Compare…** is offered only when the session has two or more sub-agents; it opens the comparison on the worker you clicked beside another one. If **Copy output** cannot reach the clipboard, a short note says so where the menu was.
 - **Send to terminal** leaves one line on the command line for you to run with Enter. Most shells run each line of a longer block as it arrives, so Iris asks before it sends several lines to such a shell.
 - **Save as file…** asks where to save in the desktop app and downloads the file in the browser client. The Browser and Sandbox tabs show web pages and keep the pages' own menus.

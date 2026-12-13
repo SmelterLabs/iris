@@ -1,34 +1,34 @@
 <script lang="ts">
-  import { tick } from 'svelte';
-  import { describeContextRing, type ClearContextState } from '../contextRing';
+  import { untrack } from 'svelte';
+  import { describeContextUsage } from '../contextUsage';
   import { portal } from '../menuKeys';
+  import { computePopoverPlacement, POPOVER_EDGE_GAP } from '../modelPicker';
   import type { SessionMetricsView } from '../statusBar';
+  import type { RunUsage } from '../types';
 
   /**
-   * The context ring beside the composer's Send button.
+   * The context-window ring beside the composer's Send button.
    *
-   * A small ring that fills clockwise with the share of the session's context window in
-   * use: calm by default, amber when it is getting full, red when nearly full, empty and
-   * muted while the size is not known. Hover or keyboard focus shows the figures in a glass
-   * tooltip; a click opens a popover with the same figures and **Clear context**.
+   * A borderless button whose outline is drawn clockwise from 12 o'clock for the share of the
+   * model's context window in use: green, amber from `CONTEXT_AMBER_PERCENT`, red from
+   * `CONTEXT_RED_PERCENT` (`contextUsage.ts`). Hover or keyboard focus shows the figures in a
+   * glass popover for as long as the pointer or the focus stays; a click, Enter or Space pins
+   * it until Esc, a press outside or a second click.
    *
-   * It draws what it is given. The figures are the ones `App.svelte` already holds for the
-   * status bar, so the ring starts no request and no timer.
+   * Everything is derived from the props. The ring starts no request and runs no timer.
    */
   interface Props {
-    /** The figures of the session in view; null while none are known. */
+    /** The session's figures from the gateway bridge plugin; null until they are known. */
     metrics: SessionMetricsView | null;
-    /** Whether Clear context can run, and the reason shown when it cannot. */
-    clear: ClearContextState;
-    /** Ask to clear the context. The caller confirms first. */
-    onClear: () => void;
-    /** Where the focus goes when the popover is dismissed from the keyboard. */
-    focusOnClose?: (() => HTMLElement | null) | null;
+    /** Token totals of the session's last turn from the run stream. */
+    lastUsage?: RunUsage | null;
+    /** The model the session is set to. */
+    sessionModel?: string | null;
   }
 
-  let { metrics, clear, onClear, focusOnClose = null }: Props = $props();
+  let { metrics, lastUsage = null, sessionModel = null }: Props = $props();
 
-  const view = $derived(describeContextRing(metrics));
+  const view = $derived(describeContextUsage({ metrics, lastUsage, sessionModel }));
 
   /** A share above zero is drawn at least this long, so 1% is told apart from an empty ring. */
   const MIN_ARC = 4;
@@ -36,283 +36,304 @@
     view.percent === null || view.percent <= 0 ? 0 : Math.min(100, Math.max(MIN_ARC, view.percent)),
   );
 
-  const tooltipId = $props.id();
-  let buttonEl = $state<HTMLButtonElement | null>(null);
+  const PANEL_WIDTH = 288;
+  const panelId = $props.id();
+
+  let rootEl = $state<HTMLSpanElement | null>(null);
   let panelEl = $state<HTMLDivElement | null>(null);
   let hovered = $state(false);
   let focused = $state(false);
+  let pinned = $state(false);
+  /** Closed by Esc or a second click while the pointer or the focus is still on the ring. */
   let dismissed = $state(false);
-  let open = $state(false);
-  const showTip = $derived((hovered || focused) && !dismissed && !open);
+  const shown = $derived(pinned || ((hovered || focused) && !dismissed));
 
-  const POPOVER_WIDTH = 264;
-  const EDGE_GAP = 8;
-  const ANCHOR_GAP = 8;
-  let place = $state({ left: EDGE_GAP, bottom: EDGE_GAP });
+  let place = $state({ right: POPOVER_EDGE_GAP, top: null as number | null, bottom: 0 as number | null, width: PANEL_WIDTH, maxHeight: 320 });
 
   function reposition() {
-    const rect = buttonEl?.getBoundingClientRect();
-    if (!rect) return;
-    const width = Math.min(POPOVER_WIDTH, window.innerWidth - EDGE_GAP * 2);
-    // Right edges aligned: the ring sits at the right end of the composer.
-    const left = Math.max(EDGE_GAP, Math.min(rect.right - width, window.innerWidth - width - EDGE_GAP));
-    place = { left, bottom: Math.max(EDGE_GAP, window.innerHeight - rect.top + ANCHOR_GAP) };
+    const rect = rootEl?.getBoundingClientRect() ?? null;
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const vertical = computePopoverPlacement(rect, viewport, 'above');
+    const width = Math.min(PANEL_WIDTH, viewport.width - POPOVER_EDGE_GAP * 2);
+    // The popover's right edge follows the ring's, kept inside the window.
+    const right = Math.max(
+      POPOVER_EDGE_GAP,
+      Math.min(viewport.width - (rect?.right ?? viewport.width), viewport.width - width - POPOVER_EDGE_GAP),
+    );
+    place = { right, top: vertical.top, bottom: vertical.bottom, width, maxHeight: vertical.maxHeight };
   }
 
-  function close(restoreFocus: boolean) {
-    if (!open) return;
-    open = false;
-    if (restoreFocus) (focusOnClose?.() ?? buttonEl)?.focus();
+  function inside(target: EventTarget | null): boolean {
+    const node = target instanceof Node ? target : null;
+    return Boolean(node && (rootEl?.contains(node) || panelEl?.contains(node)));
+  }
+
+  function enter() {
+    hovered = true;
+    dismissed = false;
+  }
+
+  /** The pointer may cross from the ring to its popover and back without closing it. */
+  function leave(event: PointerEvent) {
+    if (!inside(event.relatedTarget)) hovered = false;
   }
 
   function toggle() {
-    dismissed = true;
-    if (open) {
-      close(false);
-      return;
+    if (shown && pinned) {
+      pinned = false;
+      dismissed = true;
+    } else {
+      pinned = true;
+      dismissed = false;
     }
-    reposition();
-    open = true;
-    void tick().then(() => panelEl?.focus());
   }
 
-  function requestClear() {
-    if (!clear.available) return;
-    close(false);
-    onClear();
-  }
-
+  // While the popover is up it follows the ring: the window resizes, the page scrolls, or the
+  // buttons beside the ring change between Send, Steer and Stop.
   $effect(() => {
-    if (!open) return;
-    const handlePointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (!target || panelEl?.contains(target) || buttonEl?.contains(target)) return;
-      close(false);
+    if (!shown) return;
+    untrack(reposition);
+    const onScroll = (event: Event) => {
+      if (!panelEl?.contains(event.target as Node | null)) reposition();
     };
-    const handleKeydown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      close(true);
-    };
-    // Captured on the window, so Esc closes only this popover.
-    document.addEventListener('pointerdown', handlePointerDown, true);
-    window.addEventListener('keydown', handleKeydown, true);
     window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', onScroll, true);
+    const row = rootEl?.parentElement;
+    const observer = row && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(reposition) : null;
+    if (row) observer?.observe(row);
     return () => {
-      document.removeEventListener('pointerdown', handlePointerDown, true);
-      window.removeEventListener('keydown', handleKeydown, true);
       window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', onScroll, true);
+      observer?.disconnect();
     };
   });
 
-  function dismissTipOnEscape(event: KeyboardEvent) {
-    if (event.key === 'Escape' && showTip) dismissed = true;
-  }
+  $effect(() => {
+    if (!shown) return;
+    const wasPinned = pinned;
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      // A pinned popover takes the key; a passing one only steps aside.
+      if (wasPinned) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      pinned = false;
+      dismissed = true;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!wasPinned || inside(event.target)) return;
+      // The press may leave the focus on the ring (a drag handle, a control that keeps the
+      // focus where it was), so the popover is closed outright, not left to the blur.
+      pinned = false;
+      dismissed = true;
+    };
+    window.addEventListener('keydown', onKeydown, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeydown, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  });
 </script>
 
-<svelte:window onkeydown={dismissTipOnEscape} />
-
 <span
+  bind:this={rootEl}
   role="presentation"
-  class="context-ring relative inline-flex shrink-0"
-  data-context-ring
-  data-tone={view.tone}
-  onpointerenter={() => {
-    hovered = true;
-    dismissed = false;
-  }}
-  onpointerleave={() => {
-    hovered = false;
-  }}
+  class="inline-flex shrink-0"
+  onpointerenter={enter}
+  onpointerleave={leave}
 >
   <button
-    bind:this={buttonEl}
     type="button"
-    class="context-ring-button"
-    aria-label={view.label}
-    aria-describedby={showTip ? tooltipId : undefined}
-    aria-haspopup="dialog"
-    aria-expanded={open}
-    onfocus={() => {
-      focused = true;
-      dismissed = false;
-    }}
-    onblur={() => {
-      focused = false;
-    }}
+    class="context-ring"
+    data-context-ring
+    data-level={view.level}
+    data-percent={view.percent ?? ''}
+    aria-label={view.accessibleName}
+    aria-expanded={pinned}
+    aria-controls={shown ? panelId : undefined}
+    onfocus={() => { focused = true; dismissed = false; }}
+    onblur={() => { focused = false; }}
     onclick={toggle}
   >
-    <svg viewBox="0 0 16 16" class="h-4 w-4" fill="none" stroke="currentColor" aria-hidden="true">
-      <circle class="context-ring-track" cx="8" cy="8" r="6" stroke-width="2.2" />
-      {#if arc > 0}
-        <circle
-          class="context-ring-arc"
-          cx="8"
-          cy="8"
-          r="6"
-          stroke-width="2.2"
-          stroke-linecap="butt"
-          pathLength="100"
-          stroke-dasharray="{arc} 100"
-          transform="rotate(-90 8 8)"
-          data-arc={arc}
-        />
-      {/if}
+    <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
+      <circle class="context-ring-track" cx="9" cy="9" r="6.7" />
+      <circle
+        class="context-ring-arc"
+        cx="9"
+        cy="9"
+        r="6.7"
+        pathLength="100"
+        stroke-dasharray="{arc} 100"
+        transform="rotate(-90 9 9)"
+      />
     </svg>
   </button>
-  <span id={tooltipId} role="tooltip" hidden={!showTip} class:iris-float={showTip} class="context-ring-tip"
-    >{view.tooltip}</span
-  >
 </span>
 
-{#if open}
+{#if shown}
   <div
     bind:this={panelEl}
-    role="dialog"
-    aria-label="Context window"
-    tabindex="-1"
+    id={panelId}
     use:portal
+    role="group"
+    aria-label="Context window usage"
     data-context-popover
-    class="iris-float fixed z-[60] flex flex-col gap-2 p-3 text-xs iris-text focus:outline-none"
-    style="left: {place.left}px; bottom: {place.bottom}px; width: {POPOVER_WIDTH}px; max-width: calc(100vw - {EDGE_GAP *
-      2}px);"
+    data-pinned={pinned}
+    data-level={view.level}
+    data-side={place.top === null ? 'above' : 'below'}
+    class="iris-float context-ring-panel fixed z-[60] text-xs iris-text"
+    style="right: {place.right}px; {place.top === null
+      ? `bottom: ${place.bottom}px`
+      : `top: ${place.top}px`}; width: {place.width}px;"
+    onpointerenter={enter}
+    onpointerleave={leave}
   >
-    <div class="flex items-baseline justify-between gap-2">
-      <h3 class="text-xs font-semibold iris-ink">Context window</h3>
-      <span class="context-ring-figure" data-tone={view.tone}>{view.percentText ?? '—'}</span>
-    </div>
-    <div class="context-ring-bar" data-tone={view.tone} aria-hidden="true">
-      <span style="width: {view.percent ?? 0}%"></span>
-    </div>
-    <ul class="space-y-0.5 text-[11px] leading-snug iris-muted">
-      {#each view.details as line (line)}
-        <li class="whitespace-pre-line">{line}</li>
-      {/each}
-    </ul>
-    <div class="iris-hairline-t flex flex-col gap-1.5 pt-2">
-      <button
-        type="button"
-        class="iris-btn-danger px-3 py-1 text-xs font-medium disabled:opacity-50"
-        disabled={!clear.available}
-        aria-describedby={clear.reason ? `${tooltipId}-why` : undefined}
-        onclick={requestClear}
-      >
-        Clear context
-      </button>
-      <p id="{tooltipId}-why" class="text-[11px] leading-snug iris-dim">
-        {clear.reason ??
-          'The agent continues in this session with an empty context window. Earlier messages stay visible.'}
-      </p>
-    </div>
+   <div class="context-ring-body" style="max-height: {place.maxHeight}px;">
+    <p class="text-[11px] iris-dim">Context window</p>
+    <p class="context-ring-headline iris-ink" data-context-headline>
+      <span class="context-ring-dot" aria-hidden="true"></span>{view.headline}
+    </p>
+    {#if view.rows.length > 0}
+      <dl class="context-ring-rows">
+        {#each view.rows as row (row.label)}
+          <dt class="iris-dim">{row.label}</dt>
+          <dd class="iris-ink" title={row.exact}>{row.value}</dd>
+        {/each}
+      </dl>
+    {/if}
+    {#each view.notes as note (note)}
+      <p class="context-ring-note iris-muted">{note}</p>
+    {/each}
+   </div>
   </div>
 {/if}
 
 <style>
-  .context-ring-button {
+  .context-ring {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 1.125rem;
-    height: 1.125rem;
+    width: 1.5rem;
+    height: 1.5rem;
     border-radius: 9999px;
-    color: var(--text-muted);
     cursor: pointer;
+    transition: background-color 120ms ease;
   }
 
-  .context-ring[data-tone='calm'] .context-ring-button {
-    color: var(--accent);
+  .context-ring:hover,
+  .context-ring[aria-expanded='true'] {
+    background: var(--glass-wash-active);
   }
 
-  .context-ring[data-tone='warn'] .context-ring-button {
-    color: var(--warn-ink);
-  }
-
-  .context-ring[data-tone='danger'] .context-ring-button {
-    color: var(--err-ink);
-  }
-
-  .context-ring[data-tone='unknown'] .context-ring-button {
-    color: var(--text-dim);
-  }
-
-  .context-ring-button:hover {
-    filter: brightness(1.15);
-  }
-
-  .context-ring-button:focus-visible {
+  .context-ring:focus-visible {
     outline: 2px solid var(--glass-input-focus);
-    outline-offset: 2px;
+    outline-offset: -1px;
   }
 
+  .context-ring svg {
+    width: 1.0625rem;
+    height: 1.0625rem;
+  }
+
+  /* The level colours the ring and the dot beside the number; the number is always given. */
+  [data-level='ok'] {
+    --context-ring-color: var(--ok);
+  }
+
+  [data-level='warn'] {
+    --context-ring-color: var(--warn);
+  }
+
+  [data-level='danger'] {
+    --context-ring-color: var(--err);
+  }
+
+  [data-level='unknown'] {
+    --context-ring-color: var(--text-dim);
+  }
+
+  .context-ring {
+    color: var(--context-ring-color);
+  }
+
+  /* A faint full circle, and over it the arc in the level's colour. */
   .context-ring-track {
-    opacity: 0.28;
+    stroke: var(--text-dim);
+    opacity: 0.38;
   }
 
   .context-ring-arc {
     transition: stroke-dasharray 240ms ease;
   }
 
-  .context-ring-tip {
-    position: absolute;
-    right: 0;
-    bottom: calc(100% + 0.4rem);
-    z-index: 40;
-    width: max-content;
-    max-width: 16rem;
-    padding: 0.4rem 0.65rem;
-    white-space: pre-line;
-    font-size: 11px;
+  /* The panel itself must not clip: its bridge to the ring lies outside it. */
+  .context-ring-panel {
+    overflow: visible;
+  }
+
+  .context-ring-body {
+    overflow-y: auto;
+    padding: 0.625rem 0.75rem;
     line-height: 1.45;
-    color: var(--text);
-    pointer-events: none;
   }
 
-  .context-ring-figure {
-    font-variant-numeric: tabular-nums;
+  /* Bridges the gap to the ring, so the pointer can reach the popover without leaving it. */
+  .context-ring-panel::after {
+    content: '';
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 0.5rem;
+  }
+
+  .context-ring-panel[data-side='below']::after {
+    inset: auto 0 100%;
+  }
+
+  .context-ring-headline {
+    display: flex;
+    align-items: center;
+    gap: 0.4375rem;
+    margin-top: 0.0625rem;
+    font-size: 0.875rem;
     font-weight: 600;
-    color: var(--text);
   }
 
-  .context-ring-figure[data-tone='warn'] {
-    color: var(--warn-ink);
-  }
-
-  .context-ring-figure[data-tone='danger'] {
-    color: var(--err-ink);
-  }
-
-  .context-ring-figure[data-tone='unknown'] {
-    color: var(--text-dim);
-  }
-
-  .context-ring-bar {
-    height: 4px;
-    overflow: hidden;
+  .context-ring-dot {
+    flex-shrink: 0;
+    width: 0.5rem;
+    height: 0.5rem;
     border-radius: 9999px;
-    background: color-mix(in srgb, var(--text-muted) 22%, transparent);
-    color: var(--accent);
+    background: var(--context-ring-color);
   }
 
-  .context-ring-bar[data-tone='warn'] {
-    color: var(--warn-ink);
+  [data-level='unknown'] .context-ring-dot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--text-dim);
   }
 
-  .context-ring-bar[data-tone='danger'] {
-    color: var(--err-ink);
+  .context-ring-rows {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.125rem 0.75rem;
+    margin-top: 0.4375rem;
   }
 
-  .context-ring-bar > span {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: currentColor;
-    transition: width 240ms ease;
+  .context-ring-rows dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .context-ring-note {
+    margin-top: 0.4375rem;
+    font-size: 0.6875rem;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .context-ring-arc,
-    .context-ring-bar > span {
+    .context-ring,
+    .context-ring-arc {
       transition: none;
     }
   }

@@ -685,29 +685,6 @@ async fn compress_session(
     .await
 }
 
-/// Clear a session's context: it continues with an empty context window, under the same id.
-#[cfg_attr(feature = "desktop", tauri::command)]
-async fn clear_session_context(
-    state: State<'_, AppState>,
-    agent_id: String,
-    session_id: String,
-) -> Result<Value, String> {
-    let cfg = state.snapshot_config()?;
-    native_gateway::clear_session_context_native(&state, &cfg, &agent_id, &session_id).await
-}
-
-/// The messages from before a session's context was cleared, and whether it can be cleared.
-#[cfg_attr(feature = "desktop", tauri::command)]
-async fn get_session_context_history(
-    state: State<'_, AppState>,
-    agent_id: String,
-    session_id: String,
-    limit: Option<u32>,
-) -> Result<Value, String> {
-    let cfg = state.snapshot_config()?;
-    native_gateway::get_context_history_native(&state, &cfg, &agent_id, &session_id, limit).await
-}
-
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_session_messages(
     state: State<'_, AppState>,
@@ -1616,8 +1593,6 @@ pub fn run() {
             set_session_workspace,
             rewind_session,
             compress_session,
-            clear_session_context,
-            get_session_context_history,
             get_session_messages,
             list_skills,
             get_model_options,
