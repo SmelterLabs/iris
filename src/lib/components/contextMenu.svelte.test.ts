@@ -182,6 +182,28 @@ describe('what the menu offers', () => {
     expect(menu()).toBeNull();
   });
 
+  it('offers Open picture, without Copy image, on a picture from another site that has a preview', async () => {
+    vi.stubGlobal('ClipboardItem', class {});
+    await page(
+      '<div id="reply"><img id="remote" src="https://example.org/chart.png" data-media-preview-url="https://example.org/chart.png" alt="Chart" />' +
+        '<a href="https://example.org/"><img id="linked" src="https://example.org/badge.png" data-media-preview-url="https://example.org/badge.png" alt="Badge" /></a></div>',
+    );
+    const opened = vi.fn();
+    document.querySelector('#reply')!.addEventListener('click', (event) => {
+      event.preventDefault();
+      opened((event.target as HTMLElement).id);
+    });
+    await rightClick(document.querySelector('#remote')!);
+    expect(labels()).toEqual(['Open picture']);
+    item('open-image').click();
+    await tick();
+    expect(opened).toHaveBeenCalledExactlyOnceWith('remote');
+
+    // A linked picture follows its link, so only the link's own item is offered.
+    await rightClick(document.querySelector('#linked')!);
+    expect(labels()).toEqual(['Copy link']);
+  });
+
   it('adds the items a view registers for its region, after the built-in ones', async () => {
     await page('<article data-message><p id="text">A reply</p></article><aside id="else">Elsewhere</aside>');
     const fork = vi.fn();

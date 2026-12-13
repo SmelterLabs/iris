@@ -851,7 +851,7 @@ In the desktop app, right-clicking shows an Iris menu with the actions that appl
 | A message in a chat | **Copy message** (the whole message, as Markdown for a reply) and, on a saved message, **Fork from here**. **Copy** is added when text is selected. |
 | A web link | **Copy link**, plus **Open in Browser pane** (Windows) and **Open in external browser** for a link in a reply. |
 | A code block in a reply | **Copy code**. |
-| A picture in a chat | **Open picture** and **Copy image**. |
+| A picture in a chat | **Open picture** and **Copy image**. A picture loaded from a web address offers **Open picture** only. |
 | The terminal | **Copy** (when text is selected) and **Paste**. |
 
 - **Paste in the message box** behaves like `Ctrl+V`: a copied picture or long text becomes an attachment.

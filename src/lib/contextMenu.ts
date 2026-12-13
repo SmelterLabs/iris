@@ -222,14 +222,20 @@ export function buildContextMenu(target: Element): ContextMenuItem[][] {
     groups.push([{ id: 'copy-link', label: 'Copy link', run: () => copyText(anchor.href) }]);
   }
 
-  const image = copyableImage(target);
-  if (image && typeof ClipboardItem !== 'undefined') {
-    const opener = anchor ? null : image.closest<HTMLButtonElement>('button:enabled');
-    groups.push([
-      // The picture's own button already opens it larger; the menu presses that button.
+  if (target instanceof HTMLImageElement) {
+    // The picture already opens larger on a click (its own button, or the reply's handler
+    // for a picture with a preview address); the menu makes that click. A linked picture
+    // follows its link instead.
+    const opener = anchor
+      ? null
+      : (target.closest<HTMLButtonElement>('button:enabled') ?? (target.dataset.mediaPreviewUrl ? target : null));
+    // A picture from another site can be opened but not copied: its pixels are not readable.
+    const image = typeof ClipboardItem !== 'undefined' ? copyableImage(target) : null;
+    const items: ContextMenuItem[] = [
       ...(opener ? [{ id: 'open-image', label: 'Open picture', run: () => opener.click() }] : []),
-      { id: 'copy-image', label: 'Copy image', run: () => copyImage(image) },
-    ]);
+      ...(image ? [{ id: 'copy-image', label: 'Copy image', run: () => copyImage(image) }] : []),
+    ];
+    if (items.length > 0) groups.push(items);
   }
 
   const code = target.closest('.iris-code-block')?.querySelector<HTMLElement>('[data-copy-code]');
