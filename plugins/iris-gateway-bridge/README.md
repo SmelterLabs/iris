@@ -18,13 +18,15 @@ Install it on every gateway host whose agents you use from Iris. HTTP routes mou
 2. Enable it: `hermes plugins enable iris-gateway-bridge` (and `hermes -p <name> plugins enable iris-gateway-bridge` for named profiles), or add `iris-gateway-bridge` to `plugins.enabled` in each profile's `config.yaml`. Hermes finds user plugins on its own but loads none until they are enabled.
 3. Restart the gateway: `hermes gateway restart`.
 
-For a gateway on the same computer as an Iris checkout, Iris checks the root Hermes home and every non-disabled named profile under `<HERMES_HOME>/profiles/`. When files differ or a profile is missing or hasn't enabled the bridge yet, Iris offers **Sync & Restart Gateway**, which copies the top-level files (never `tests/`), adds `iris-gateway-bridge` to `plugins.enabled` when unlisted (respecting `plugins.disabled`), and restarts the gateway. That sync does not remove files that were deleted from the checkout.
+With a local checkout, Iris can [sync the bridge](../../docs/transport.md#installing-and-syncing-the-bridge) across the root home and eligible named profiles. Check root enablement separately: matching files do not establish that the gateway loaded the plugin.
 
 The plugin needs nothing beyond Hermes itself. It is a standard directory plugin (`plugin.yaml` plus `register(ctx)` in `__init__.py`); `plugin.yaml` carries its version.
 
 ## Without the Plugin
 
-Iris works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second, and for an agent on another computer it sends pictures and small text files inside the message while leaving out the project file picker and refusing other files with an explanation, and sessions keep the name Hermes writes on its own (or the start of the first message), without **Regenerate title** or a choice of naming model. Approvals of turns Iris did not start are not listed, the **Accounts** menu shows connected providers only, inline media from another computer shows an unavailable badge, and the Files, Artifacts and Changes tabs explain that the host cannot serve them yet.
+**Native hosts** can use stock gateway metrics, provider sign-in and live worker data. The bridge adds stored worker history, model routing and profile-specific commands. See [native gateway RPCs](#native-gateway-rpcs-plugin-rpc-v1) for fallbacks. Check the installed methods, not just the manifest version.
+
+**HTTP API mode** works without this plugin installed: it falls back to each agent's configured `defaultProject` (marking folderless sessions as inferred) or `Unassigned` when no default is configured, its provider settings show connection status and the sign-in command to run on the host, a project folder on another computer is typed instead of browsed, and its status bar shows a dash for context usage and cache expiry while still measuring tokens per second, and for an agent on another computer it sends pictures and small text files inside the message while leaving out the project file picker and refusing other files with an explanation, and sessions keep the name Hermes writes on its own (or the start of the first message), without **Regenerate title** or a choice of naming model. Approvals of turns Iris did not start are not listed, the **Accounts** menu shows connected providers only, inline media from another computer shows an unavailable badge, and the Files, Artifacts and Changes tabs explain that the host cannot serve them yet.
 
 ## How It Attaches to the Gateway
 
@@ -32,7 +34,7 @@ Iris works without this plugin installed: it falls back to each agent's configur
 - **Additive.** A route whose method and path the gateway already serves is not added, so a future Hermes route of the same name wins.
 - **Idempotent.** Every wrapper marks itself; loading the plugin twice changes nothing.
 - **Degrades per module.** Each group of routes is installed on its own. If a Hermes version renames an internal the plugin relies on, that group logs `iris-gateway-bridge: ... unavailable` and is skipped while the rest keeps working; Iris sees a 404 for the missing routes and falls back.
-- **Authentication.** Every route calls the gateway's own API-key check, so it accepts exactly the key the rest of `:8642` accepts. All routes except the approval routes refuse with 503 when the gateway offers no such check.
+- **Authentication.** Every route calls the gateway's own API-key check, so it accepts exactly the key the rest of `:8642` accepts. The approval routes also fail closed: if `_check_auth` is missing or not callable, they return HTTP `503` (`auth_unavailable`). See the [approval tests](tests/test_approvals.py).
 - **Answers.** Most routes include `"bridge": { "version": 1 }` and report errors as `{ "error": { "message", "type": "iris_bridge_error", "code" } }`. The `type` is how Iris tells a real "not found" from a gateway without the route. The account pool routes report `bridge_api_version: 1` instead, and the account pool and approval routes send errors without `type`.
 
 ## Route Index
@@ -308,6 +310,9 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 | `plugin.iris-gateway-bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
 | `plugin.iris-gateway-bridge.account_pool_list` / `_priority` / `_reset` / `_label` / `_order` | List or edit pooled provider accounts. |
 | `plugin.iris-gateway-bridge.title_capabilities` / `title_generate` | Query custom title generation capabilities or generate a session title. |
+| `plugin.iris-gateway-bridge.subagents_list` | Read stored worker history for the parent session. Iris merges these rows with live `subagent.list` results by worker ID. |
+
+The bridge also registers the [`iris_models` delegation provider](delegation_models.py) when Hermes supports delegation providers. Select it per agent in **Settings → Agents**. It checks each requested `target_model` against that profile’s authenticated catalog; a missing, ambiguous or unavailable target fails rather than silently changing models. Omitting the target inherits the default route. See [worker routing and display](../../docs/conversation.md#sub-agents).
 
 When a local gateway has not yet synced `0.9.0`, Iris falls back to native WS `approval.pending`, WS `llm.oneshot` for title generation, and `native-http GET /api/credentials/pool` for read-only account pool display.
 
