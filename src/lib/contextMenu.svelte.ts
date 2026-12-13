@@ -28,8 +28,12 @@ export interface MenuItem {
   icon?: SidebarIconName;
   /** Keyboard shortcut shown at the right edge; the menu does not bind it. */
   shortcut?: string;
-  /** Tooltip, for example why the item is disabled. */
+  /** Tooltip, for example why the item is disabled. A disabled item is described by it. */
   title?: string;
+  /**
+   * Shown dimmed and never run. The row stays reachable with the arrow keys and is announced
+   * as unavailable together with its `title`, so the reason is not for the pointer alone.
+   */
   disabled?: boolean;
   /** Placed last, under a separator, in the destructive colour. */
   destructive?: boolean;
@@ -93,8 +97,22 @@ export interface OpenMenu {
   keepFocus: boolean;
 }
 
-/** The menu on screen, if any. Read by `ContextMenuHost.svelte`. */
-export const contextMenuState = $state<{ open: OpenMenu | null }>({ open: null });
+/** Something an item of the menu could not do, said where the menu was. */
+export interface MenuProblem {
+  id: number;
+  message: string;
+  x: number;
+  y: number;
+}
+
+/** The menu on screen, if any, and the last problem. Read by `ContextMenuHost.svelte`. */
+export const contextMenuState = $state<{ open: OpenMenu | null; problem: MenuProblem | null }>({
+  open: null,
+  problem: null,
+});
+
+/** How long a problem stays on screen. */
+export const MENU_PROBLEM_MS = 5000;
 
 const areas: MenuArea[] = [];
 const targets = new WeakMap<Element, MenuSource>();
@@ -102,6 +120,9 @@ const targets = new WeakMap<Element, MenuSource>();
 let environment = { desktop: isTauriRuntime(), dev: import.meta.env.DEV };
 let nextId = 1;
 let host: { component: Record<string, unknown>; element: HTMLElement } | null = null;
+/** Where the last menu was opened: a problem of one of its items is shown there. */
+let lastOpenedAt = { x: 16, y: 16 };
+let problemTimer: ReturnType<typeof setTimeout> | null = null;
 let installed: (() => void) | null = null;
 /** A menu opened from the keyboard is followed by the webview's own event; it is dropped. */
 let keyboardOpenedAt = -Infinity;
@@ -258,6 +279,8 @@ export function openContextMenu(request: {
     return false;
   }
   ensureHost();
+  dismissMenuProblem();
+  lastOpenedAt = { x: request.x, y: request.y };
   const active = document.activeElement;
   const opener =
     request.opener ?? (active instanceof HTMLElement && active !== document.body ? active : null);
@@ -280,6 +303,29 @@ export function closeContextMenu(options: { restoreFocus?: boolean } = {}): void
   if (!open) return;
   contextMenuState.open = null;
   if (options.restoreFocus && open.opener?.isConnected) open.opener.focus({ preventScroll: true });
+}
+
+/**
+ * Tell the user that a menu item failed (the clipboard refused, for example), for an area
+ * that has no place of its own to say so. The message is shown where the menu was, announced
+ * to assistive technology, and goes away by itself, on a press or when another menu opens.
+ */
+export function reportMenuProblem(message: string): void {
+  const text = message.trim();
+  if (!text || typeof document === 'undefined') return;
+  ensureHost();
+  if (problemTimer) clearTimeout(problemTimer);
+  const problem: MenuProblem = { id: nextId++, message: text, ...lastOpenedAt };
+  contextMenuState.problem = problem;
+  problemTimer = setTimeout(() => {
+    if (contextMenuState.problem?.id === problem.id) dismissMenuProblem();
+  }, MENU_PROBLEM_MS);
+}
+
+export function dismissMenuProblem(): void {
+  if (problemTimer) clearTimeout(problemTimer);
+  problemTimer = null;
+  contextMenuState.problem = null;
 }
 
 function insideMenu(target: EventTarget | null): boolean {
@@ -340,6 +386,7 @@ export function installContextMenu(): () => void {
     document.removeEventListener('contextmenu', handleContextMenu);
     document.removeEventListener('keydown', handleKeydown);
     contextMenuState.open = null;
+    dismissMenuProblem();
     if (host) {
       void unmount(host.component);
       host.element.remove();

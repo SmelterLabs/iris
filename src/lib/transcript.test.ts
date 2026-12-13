@@ -1088,3 +1088,76 @@ describe('gateway display_content projection', () => {
     }
   });
 });
+
+describe('buildHistoryTurns of work that is still going', () => {
+  const call = (id: string, name = 'read_file') => ({ id, function: { name, arguments: '{"path":"src/a.ts"}' } });
+  const tools = (turns: ReturnType<typeof buildHistoryTurns>) =>
+    turns.flatMap((turn) =>
+      turn.blocks.flatMap((block) =>
+        block.kind === 'activity' ? block.items.flatMap((item) => (item.kind === 'tool' ? [item] : [])) : [],
+      ),
+    );
+  const running: PersistedMessage[] = [
+    { id: 1, role: 'user', content: 'Audit the module', timestamp: 100 },
+    { id: 2, role: 'assistant', content: '', timestamp: 101, tool_calls: [call('call-1')] },
+    { id: 3, role: 'tool', tool_call_id: 'call-1', content: 'ok', timestamp: 102 },
+    // Its result never came, and the model was asked again all the same.
+    { id: 4, role: 'assistant', content: '', timestamp: 103, tool_calls: [call('call-lost', 'terminal')] },
+    { id: 5, role: 'assistant', content: '', timestamp: 104, tool_calls: [call('call-2'), call('call-3', 'search_files')] },
+    { id: 6, role: 'tool', tool_call_id: 'call-3', content: '2 matches', timestamp: 105 },
+  ];
+
+  it('reads every unanswered call of a stored transcript as unknown', () => {
+    const turns = buildHistoryTurns(running);
+    expect(turns[turns.length - 1].outcome).toBe('completed');
+    expect(tools(turns).map((item) => [item.id, item.state])).toEqual([
+      ['call-1', 'done'],
+      ['call-lost', 'unknown'],
+      ['call-2', 'unknown'],
+      ['call-3', 'done'],
+    ]);
+  });
+
+  it('keeps only the unanswered calls of the newest assistant message running when open-ended', () => {
+    const turns = buildHistoryTurns(running, { openEnded: true });
+    expect(turns[turns.length - 1].outcome).toBe('running');
+    expect(tools(turns).map((item) => [item.id, item.state])).toEqual([
+      ['call-1', 'done'],
+      // Left behind by an earlier message: not in flight, whatever became of it.
+      ['call-lost', 'unknown'],
+      // One of two made together is still out; the other has answered.
+      ['call-2', 'running'],
+      ['call-3', 'done'],
+    ]);
+  });
+
+  it('has nothing running once the newest assistant message made no call', () => {
+    const answered: PersistedMessage[] = [
+      ...running.slice(0, 4),
+      { id: 7, role: 'assistant', content: 'Still looking.', timestamp: 106 },
+    ];
+    expect(tools(buildHistoryTurns(answered, { openEnded: true })).map((item) => item.state)).toEqual([
+      'done',
+      'unknown',
+    ]);
+  });
+
+  it('leaves the turns before the last one as they are stored, and a stopped last turn stopped', () => {
+    const two: PersistedMessage[] = [
+      { id: 1, role: 'user', content: 'First', timestamp: 100 },
+      { id: 2, role: 'assistant', content: '', timestamp: 101, tool_calls: [call('call-a')] },
+      { id: 3, role: 'user', content: 'Second', timestamp: 110 },
+      { id: 4, role: 'assistant', content: '', timestamp: 111, tool_calls: [call('call-b')] },
+    ];
+    const turns = buildHistoryTurns(two, { openEnded: true });
+    expect(turns.map((turn) => turn.outcome)).toEqual(['completed', 'running']);
+    expect(tools(turns).map((item) => item.state)).toEqual(['unknown', 'running']);
+
+    const stopped = buildHistoryTurns(
+      [...two, { id: 5, role: 'assistant', content: '', display_kind: 'hidden', finish_reason: 'interrupted', timestamp: 112 }],
+      { openEnded: true },
+    );
+    expect(stopped[1].outcome).toBe('stopped');
+    expect(tools(stopped).map((item) => item.state)).toEqual(['unknown', 'unknown']);
+  });
+});

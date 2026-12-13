@@ -195,7 +195,7 @@ it('blocks overlapping manual reads and ignores a late response after switching 
   reload()!.click();
   await settle();
   openMenu();
-  expect(reload()!.disabled).toBe(true);
+  expect(reload()!.getAttribute('aria-disabled')).toBe('true');
   reload()!.click();
   expect(messages).toHaveBeenCalledTimes(2);
   messages.mockRejectedValueOnce(new Error('Second unavailable'));

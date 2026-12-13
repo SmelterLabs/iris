@@ -1114,11 +1114,6 @@ select optgroup {
   white-space: nowrap;
 }
 
-.iris-context-item:disabled {
-  color: var(--text-dim);
-  opacity: 0.55;
-}
-
 /* Hover follows the highlight, so a row the keyboard left is not still lit. */
 .iris-float .iris-context-item:hover:not([data-active]) {
   background: transparent;
@@ -1130,6 +1125,30 @@ select optgroup {
   outline: none;
   background: color-mix(in srgb, var(--accent) 22%, var(--glass-wash-hover));
   color: var(--ink);
+}
+
+/*
+ * An unavailable row is marked aria-disabled, not disabled: the keyboard still stops on it
+ * and its reason is read. It stays dimmed under the pointer and under the highlight.
+ */
+.iris-float .iris-context-item[aria-disabled='true'],
+.iris-float .iris-context-item[aria-disabled='true']:hover:not([data-active]) {
+  color: var(--text-dim);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.iris-float .iris-context-item[aria-disabled='true'][data-active] {
+  color: var(--text-dim);
+  opacity: 0.8;
+}
+
+/* What a menu item could not do, shown where the menu was (reportMenuProblem). */
+.iris-context-problem {
+  max-width: min(17rem, calc(100vw - 16px));
+  padding: 6px 10px;
+  color: var(--err-ink);
+  animation: iris-context-in 110ms ease-out both;
 }
 
 .iris-context-icon {

@@ -591,7 +591,7 @@ describe('row actions', () => {
     await click(row('bundle.zip'));
     expect(openArtifact).not.toHaveBeenCalled();
     await openMenu('bundle.zip');
-    expect(menuItem('open')?.disabled).toBe(true);
+    expect(menuItem('open')?.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('attaches a file to the chat without opening it', async () => {
@@ -623,7 +623,7 @@ describe('row actions', () => {
     await settle();
     expect(row('README.md').querySelector<HTMLButtonElement>('[data-file-action="attach"]')?.disabled).toBe(true);
     await openMenu('README.md');
-    expect(menuItem('attach')?.disabled).toBe(true);
+    expect(menuItem('attach')?.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('copies the relative or the full path', async () => {
@@ -710,7 +710,7 @@ describe('row actions', () => {
     render(backend(), { context: { session: SESSION, sessionIsLocal: false } });
     await settle();
     await openMenu('src');
-    expect(menuItem('reveal')?.disabled).toBe(true);
+    expect(menuItem('reveal')?.getAttribute('aria-disabled')).toBe('true');
     expect(menuItem('reveal')?.title).toBe('This folder is on another computer');
   });
 

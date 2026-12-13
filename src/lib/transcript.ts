@@ -594,6 +594,8 @@ interface OpenTurn {
   activityStart: number | null;
   lastAt: number | null;
   serial: number;
+  /** Ids of the calls made by the newest assistant message of the turn. */
+  lastCalls: Set<string>;
 }
 
 function newTurn(id: string): OpenTurn {
@@ -605,6 +607,7 @@ function newTurn(id: string): OpenTurn {
     activityStart: null,
     lastAt: null,
     serial: 0,
+    lastCalls: new Set(),
   };
 }
 
@@ -697,17 +700,34 @@ function messageKey(msg: PersistedMessage, index: number): string {
   return msg.id !== undefined && msg.id !== null ? `m${msg.id}` : `i${index}`;
 }
 
+export interface HistoryTurnsOptions {
+  /**
+   * The messages are of work that is still going (a sub-agent that runs): the last turn is
+   * `running`, and the calls its newest assistant message made that have no result yet stay
+   * `running`. A call left unanswered by an earlier message is not in flight any more, since
+   * a model is only asked again once every result is in, and reads `unknown` as in a stored
+   * turn.
+   */
+  openEnded?: boolean;
+}
+
 /**
  * Groups stored messages into turns. A turn starts at a user message; everything up to
  * the next one belongs to it. A window that starts in the middle of a turn yields a first
  * turn without a user bubble.
  */
-export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
+export function buildHistoryTurns(messages: PersistedMessage[], options: HistoryTurnsOptions = {}): Turn[] {
   const turns: Turn[] = [];
   let open: OpenTurn | null = null;
 
-  const flush = () => {
+  const flush = (last = false) => {
     if (!open) return;
+    if (last && options.openEnded && open.turn.outcome === 'completed') {
+      open.turn.outcome = 'running';
+      for (const { item } of open.pending.values()) {
+        if (!open.lastCalls.has(item.id)) item.state = 'unknown';
+      }
+    }
     const done = finishTurn(open, null);
     if (done) turns.push(done);
     open = null;
@@ -858,6 +878,7 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
     }
 
     const calls = msg.tool_calls ?? [];
+    current.lastCalls = new Set();
     calls.forEach((call, callIndex) => {
       const rawArgs =
         call.function?.arguments ??
@@ -878,11 +899,12 @@ export function buildHistoryTurns(messages: PersistedMessage[]): Turn[] {
       };
       openActivity(current).items.push(item);
       current.pending.set(item.id, { item, calledAt: at });
+      current.lastCalls.add(item.id);
     });
     current.lastAt = at ?? current.lastAt;
   });
 
-  flush();
+  flush(true);
   return turns;
 }
 

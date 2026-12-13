@@ -53,7 +53,8 @@ export function formatRouteMention(routeName: string): string {
   return name ? `@model:${name}` : '';
 }
 
-const MODEL_MENTION_RE = /(?:^|[\s(\[{])(@model:([^\s`"')\]}]+))/g;
+/** A target ends at white space, a quote or any bracket: `@model:a(@model:b)` is two tokens. */
+const MODEL_MENTION_RE = /(?:^|[\s(\[{])(@model:([^\s`"'()\[\]{}]+))/g;
 
 /** Extract unique `@model:...` mentions present in a draft string, in order of appearance. */
 export function extractModelMentions(text: string): ParsedModelMention[] {
@@ -150,14 +151,14 @@ function scoreCandidate(c: ModelMentionCandidate, needle: string): number {
 }
 
 /**
- * Build and filter `@model` palette candidates from the agent's live `model.options`
- * (and configured `model_map` named routes when `model_map` is active).
+ * Every `@model:` token the composer offers for an agent: the named `model_map` routes while
+ * that backend is active, then the models of each signed-in provider. The sent-message pills
+ * (`knownMentionTargets`) are built from the same list, so a token the composer inserted is
+ * always drawn as a pill.
  */
-export function filterModelMentionCandidates(
+export function modelMentionCandidates(
   options: ModelOptionsResponse | null,
-  query: string,
   routing: DelegationRoutingResponse | null = null,
-  limit = 8,
 ): ModelMentionCandidate[] {
   const candidates: ModelMentionCandidate[] = [];
   const seen = new Set<string>();
@@ -206,6 +207,20 @@ export function filterModelMentionCandidates(
       }
     }
   }
+  return candidates;
+}
+
+/**
+ * Build and filter `@model` palette candidates from the agent's live `model.options`
+ * (and configured `model_map` named routes when `model_map` is active).
+ */
+export function filterModelMentionCandidates(
+  options: ModelOptionsResponse | null,
+  query: string,
+  routing: DelegationRoutingResponse | null = null,
+  limit = 8,
+): ModelMentionCandidate[] {
+  const candidates = modelMentionCandidates(options, routing);
 
   const needle = query.trim().toLowerCase();
   const scored = candidates
@@ -231,15 +246,54 @@ export type SentTextSegment =
       kind: 'mention';
       /** The token exactly as it was typed (`@model:anthropic/claude-opus-5-5`). */
       text: string;
-      /** Everything after `@model:`; the id a model's name, logo and tint are worked out from. */
+      /** Everything after `@model:`: a model id, or the name of a route. */
       target: string;
-      /** Provider prefix when the target is written `provider/model`. */
+      /** Provider of the model: the prefix of a `provider/model` target, or the route's. */
       provider: string | null;
-      /** The target without that prefix. */
+      /** The model without that prefix; for a named route, the model the route runs. */
       model: string;
+      /** Set when the target is a named `model_map` route: the name as configured. */
+      routeName?: string;
     };
 
-const SENT_MENTION_RE = /@model:([^\s`"')\]}]*)/g;
+/** What a target the agent offers stands for. */
+export interface KnownMentionTarget {
+  model: string;
+  provider: string | null;
+  routeName?: string;
+}
+
+/** Targets (lower case, without `@model:`) the agent offers, as `knownMentionTargets` builds them. */
+export type KnownMentionTargets = ReadonlyMap<string, KnownMentionTarget>;
+
+const MENTION_PREFIX = '@model:';
+
+/**
+ * The targets a sent message may name beyond the models Iris recognises by itself: every
+ * token of the composer's list (`modelMentionCandidates`), so a named route and a model of a
+ * custom provider are pills too. A model is also known by its bare id, as the gateway
+ * accepts it; a route of the same name comes first, as it does in the composer.
+ */
+export function knownMentionTargets(
+  options: ModelOptionsResponse | null,
+  routing: DelegationRoutingResponse | null = null,
+): KnownMentionTargets {
+  const known = new Map<string, KnownMentionTarget>();
+  const bare: Array<[string, KnownMentionTarget]> = [];
+  for (const candidate of modelMentionCandidates(options, routing)) {
+    const key = candidate.token.slice(MENTION_PREFIX.length).toLowerCase();
+    if (!key || known.has(key)) continue;
+    const entry: KnownMentionTarget = { model: candidate.model, provider: candidate.provider || null };
+    if (candidate.routeName) entry.routeName = candidate.routeName;
+    else bare.push([candidate.model.toLowerCase(), entry]);
+    known.set(key, entry);
+  }
+  for (const [key, entry] of bare) if (!known.has(key)) known.set(key, entry);
+  return known;
+}
+
+/** A target ends at white space, a quote or any bracket, opening ones included. */
+const SENT_MENTION_RE = /@model:([^\s`"'()\[\]{}]*)/g;
 /** What a model identifier may consist of, with every `/` between two non-empty parts. */
 const MENTION_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:@+-]*)*$/;
 
@@ -248,40 +302,72 @@ const MENTION_TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*(?:\/[A-Za-z0-9][A-Za-z
  *
  * The `text` of the segments, joined, is always the input: nothing is trimmed, collapsed or
  * reordered, so what is rendered from the segments copies as what was typed. A token becomes
- * a mention only when it starts the text or follows white space or an opening bracket, its
- * identifier is well formed, and the identifier names a model whose maker Iris knows. Every
- * other token (a named route, an unknown or mistyped model, `name@model:...`) stays plain
- * text. Punctuation that ends a sentence right after a token is text, not part of the token.
+ * a mention only when it starts the text or follows white space or an opening bracket, and
+ * its target is one the agent offers (`known`: a named route, or a model of any provider the
+ * composer lists) or a well-formed identifier of a model whose maker Iris knows. Every other
+ * token (an unknown or mistyped model, `name@model:...`) stays plain text. Punctuation that
+ * ends a sentence right after a token is text, not part of the token.
  */
-export function splitModelMentions(text: string): SentTextSegment[] {
+export function splitModelMentions(text: string, known: KnownMentionTargets | null = null): SentTextSegment[] {
   if (!text) return [];
-  if (!text.includes('@model:')) return [{ kind: 'text', text }];
+  if (!text.includes(MENTION_PREFIX)) return [{ kind: 'text', text }];
   const out: SentTextSegment[] = [];
   let plainFrom = 0;
   SENT_MENTION_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = SENT_MENTION_RE.exec(text)) !== null) {
     const start = match.index;
-    if (start > 0 && !/[\s(\[{]/.test(text[start - 1])) continue;
-    const target = match[1].replace(/[.,;:!?]+$/, '');
-    // Two tokens run together are a typing slip, not one model id.
-    if (!MENTION_TARGET_RE.test(target) || target.includes('@model:')) continue;
-    const slash = target.indexOf('/');
-    const provider = slash > 0 ? target.slice(0, slash) : null;
-    if (!describeModel(target, { provider }).lab) continue;
-    const token = `@model:${target}`;
+    const mention = sentMention(text, start, match[1], known);
+    if (!mention) {
+      // Only the prefix is given up: a token inside the rejected one is still looked at.
+      SENT_MENTION_RE.lastIndex = start + MENTION_PREFIX.length;
+      continue;
+    }
     if (start > plainFrom) out.push({ kind: 'text', text: text.slice(plainFrom, start) });
-    out.push({
-      kind: 'mention',
-      text: token,
-      target,
-      provider,
-      model: slash > 0 ? target.slice(slash + 1) : target,
-    });
-    plainFrom = start + token.length;
+    out.push(mention);
+    plainFrom = start + mention.text.length;
     // Punctuation stripped from the token is scanned again as text.
     SENT_MENTION_RE.lastIndex = plainFrom;
   }
   if (plainFrom < text.length) out.push({ kind: 'text', text: text.slice(plainFrom) });
   return out;
+}
+
+/** The mention that starts at `start`, or null when the token there is not one. */
+function sentMention(
+  text: string,
+  start: number,
+  raw: string,
+  known: KnownMentionTargets | null,
+): Extract<SentTextSegment, { kind: 'mention' }> | null {
+  if (start > 0 && !/[\s(\[{]/.test(text[start - 1])) return null;
+  // An opening bracket ends the token but is not what follows a mention: `id[1m]`, `id(...)`.
+  if (/[(\[{]/.test(text[start + MENTION_PREFIX.length + raw.length] ?? '')) return null;
+  const target = raw.replace(/[.,;:!?]+$/, '');
+  // Two tokens run together are a typing slip, not one model id.
+  if (!target || target.includes(MENTION_PREFIX)) return null;
+  const token = `${MENTION_PREFIX}${target}`;
+
+  const offered = known?.get(target.toLowerCase());
+  if (offered?.routeName) {
+    return {
+      kind: 'mention',
+      text: token,
+      target,
+      provider: offered.provider,
+      model: offered.model,
+      routeName: offered.routeName,
+    };
+  }
+  if (!MENTION_TARGET_RE.test(target)) return null;
+  const slash = target.indexOf('/');
+  const provider = slash > 0 ? target.slice(0, slash) : (offered?.provider ?? null);
+  if (!offered && !describeModel(target, { provider }).lab) return null;
+  return {
+    kind: 'mention',
+    text: token,
+    target,
+    provider,
+    model: slash > 0 ? target.slice(slash + 1) : target,
+  };
 }

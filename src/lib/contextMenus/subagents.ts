@@ -6,7 +6,7 @@
  * steer field, the stop button and its notice) opens that view, which already has the
  * handlers; nothing is steered or stopped from here directly.
  */
-import type { MenuEntry } from '../contextMenu.svelte';
+import { reportMenuProblem, type MenuEntry } from '../contextMenu.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
 import { copyText } from './clipboard';
@@ -15,8 +15,11 @@ import { copyText } from './clipboard';
 export const SUBAGENT_NEEDS_SESSION_CONNECTION =
   'Needs the native session connection. This host is connected over the legacy HTTP API.';
 
+/** Why Steer is off for a worker that has not started taking course corrections. */
+export const SUBAGENT_NOT_TAKING_STEER = 'This worker is not taking steering yet';
+
 export interface SubagentMenuInput {
-  worker: Pick<SubagentState, 'subagentId' | 'live' | 'summary'>;
+  worker: Pick<SubagentState, 'subagentId' | 'live' | 'summary' | 'acceptingSteer'>;
   /** The transport can tail, steer and stop workers (`SessionSubagentRoster.supported`). */
   supported: boolean;
   /** Workers in this chat; comparing needs two. */
@@ -38,6 +41,12 @@ export interface SubagentMenuActions {
 export function subagentMenuItems(input: SubagentMenuInput, actions: SubagentMenuActions): MenuEntry[] {
   const { worker, supported } = input;
   const output = worker.summary?.trim() ?? '';
+  // The steer field of the detail view is off under the same two conditions.
+  const steerOff = !supported
+    ? SUBAGENT_NEEDS_SESSION_CONNECTION
+    : worker.acceptingSteer
+      ? null
+      : SUBAGENT_NOT_TAKING_STEER;
   return [
     { id: 'open-stream', label: 'Open stream', icon: 'eye', run: actions.open },
     // A finished worker has nothing left to steer or stop.
@@ -45,8 +54,8 @@ export function subagentMenuItems(input: SubagentMenuInput, actions: SubagentMen
       id: 'steer',
       label: 'Steer…',
       icon: 'pencil',
-      disabled: !supported,
-      title: supported ? 'Send a course correction to this worker' : SUBAGENT_NEEDS_SESSION_CONNECTION,
+      disabled: steerOff !== null,
+      title: steerOff ?? 'Send a course correction to this worker',
       run: actions.steer,
     },
     actions.compare &&
@@ -114,7 +123,8 @@ export function chatSubagentMenu(
       steer: ask('steer'),
       stop: ask('stop'),
       compare: onCompare ? () => onCompare(id, compareCounterpart(roster.items, id)) : null,
-      copyOutput: () => copyText(worker.summary ?? '').catch(() => {}),
+      copyOutput: () =>
+        copyText(worker.summary ?? '').catch(() => reportMenuProblem('Could not copy the output.')),
     },
   );
 }

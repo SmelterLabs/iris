@@ -6,6 +6,7 @@
 import { flushSync, tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MENU_PROBLEM_MS,
   _resetContextMenuForTest,
   closeContextMenu,
   contextMenuState,
@@ -14,6 +15,7 @@ import {
   normalizeMenu,
   openContextMenu,
   registerMenuArea,
+  reportMenuProblem,
   resolveMenu,
   type MenuEntry,
 } from './contextMenu.svelte';
@@ -92,8 +94,15 @@ describe('what a right-click shows', () => {
     expect(menu()!.style.left).toBe('40px');
     expect(menu()!.style.top).toBe('60px');
     expect(labels()).toEqual(['Open', 'Rename', 'Locked', '—', 'Archive']);
-    expect(item('Locked').disabled).toBe(true);
+    expect(item('Locked').getAttribute('aria-disabled')).toBe('true');
     expect(item('Locked').title).toBe('Not now');
+    // Off for assistive technology and the keyboard too, not only for the pointer: the row
+    // is not natively disabled, and its reason is its description, not part of its name.
+    expect(item('Locked').disabled).toBe(false);
+    const why = document.getElementById(item('Locked').getAttribute('aria-describedby')!)!;
+    expect(why.textContent).toBe('Not now');
+    expect(why.getAttribute('aria-hidden')).toBe('true');
+    expect(item('Open').hasAttribute('aria-describedby')).toBe(false);
     expect(item('Open').textContent).toContain('Enter');
     expect(item('Rename').querySelector('[data-icon="pencil"]')).not.toBeNull();
   });
@@ -346,7 +355,7 @@ describe('keyboard', () => {
     registerMenuArea({ id: 'box', selector: '#box', label: 'Box actions', items: entries });
   });
 
-  it('moves with the arrow keys, Home and End, skipping disabled items and separators', async () => {
+  it('moves with the arrow keys, Home and End, stopping on disabled items and skipping separators', async () => {
     rightClick(box);
     await settle();
     // Opened with the pointer: nothing is highlighted until a key is pressed.
@@ -357,6 +366,14 @@ describe('keyboard', () => {
     expect(document.activeElement).toBe(item('Open'));
     key('ArrowDown');
     expect(activeLabel()).toBe('Rename');
+    // A disabled row takes the highlight and the focus, so its reason can be read.
+    key('ArrowDown');
+    expect(activeLabel()).toBe('Locked');
+    expect(document.activeElement).toBe(item('Locked'));
+    // Choosing it does nothing and leaves the menu open.
+    key('Enter');
+    expect(run).not.toHaveBeenCalled();
+    expect(menu()).not.toBeNull();
     key('ArrowDown');
     expect(activeLabel()).toBe('Archive');
     key('ArrowDown');
@@ -494,5 +511,52 @@ describe('submenu', () => {
     expect(menu()).not.toBeNull();
     key('Escape');
     expect(menu()).toBeNull();
+  });
+});
+
+describe('a problem reported by a menu item', () => {
+  const problem = () => document.querySelector<HTMLElement>('[data-context-problem]');
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('is announced where the menu was and goes away by itself', () => {
+    openContextMenu({ x: 120, y: 90, items: entries() });
+    closeContextMenu();
+    reportMenuProblem('Could not copy the output.');
+    flushSync();
+    expect(problem()!.getAttribute('role')).toBe('alert');
+    expect(problem()!.textContent?.trim()).toBe('Could not copy the output.');
+    expect(problem()!.style.left).toBe('120px');
+    expect(problem()!.style.top).toBe('90px');
+
+    vi.advanceTimersByTime(MENU_PROBLEM_MS - 1);
+    flushSync();
+    expect(problem()).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    flushSync();
+    expect(problem()).toBeNull();
+  });
+
+  it('goes away on a press and when another menu opens', () => {
+    reportMenuProblem('Could not copy the output.');
+    flushSync();
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    flushSync();
+    expect(problem()).toBeNull();
+
+    reportMenuProblem('Could not copy the output.');
+    flushSync();
+    expect(problem()).not.toBeNull();
+    openContextMenu({ x: 10, y: 10, items: entries() });
+    flushSync();
+    expect(problem()).toBeNull();
+    expect(contextMenuState.problem).toBeNull();
+  });
+
+  it('says nothing for an empty message', () => {
+    reportMenuProblem('  ');
+    flushSync();
+    expect(problem()).toBeNull();
   });
 });
