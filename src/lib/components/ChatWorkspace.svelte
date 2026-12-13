@@ -129,10 +129,13 @@
     ProjectConfig,
     PersistedMessage,
     RunApprovalRequest,
+    RunUsage,
     SessionSummary,
     SkillInfo,
   } from '../types';
+  import type { SessionMetricsView } from '../statusBar';
   import ActivityStream from './ActivityStream.svelte';
+  import ContextRing from './ContextRing.svelte';
   import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
   import AttachMenu from './AttachMenu.svelte';
@@ -260,6 +263,10 @@
     agentDefaultModel?: FavoriteModel | null;
     /** Make a model the one new sessions of this session's agent start on. */
     onSetAgentDefaultModel?: ((model: FavoriteModel) => Promise<void>) | null;
+    /** This session's figures from the gateway, for the context ring beside Send. */
+    sessionMetrics?: SessionMetricsView | null;
+    /** Token totals of this session's last turn, for the same ring. */
+    lastUsage?: RunUsage | null;
   }
 
   let {
@@ -320,6 +327,8 @@
     onSendToTerminal = null,
     agentDefaultModel = null,
     onSetAgentDefaultModel = null,
+    sessionMetrics = null,
+    lastUsage = null,
   }: Props = $props();
 
   let messages = $state<PersistedMessage[]>([]);
@@ -2414,7 +2423,8 @@
             </span>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5">
+          <div class="flex shrink-0 items-center gap-1.5" data-composer-actions>
+            <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} />
             {#if isRunning}
               <button
                 type="button"

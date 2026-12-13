@@ -7,11 +7,8 @@ import {
   cacheState,
   cacheTimeLeftLabel,
   commitsBehindLabel,
-  contextPercent,
-  contextTone,
   describeBehind,
   describeCache,
-  describeContext,
   describeHermesVersion,
   describeRate,
   describeTurnTokens,
@@ -145,138 +142,6 @@ describe('token formatting', () => {
     expect(formatSeconds(800)).toBe('0.8s');
     expect(formatSeconds(12_400)).toBe('12s');
     expect(formatSeconds(65_000)).toBe('1m 05s');
-  });
-});
-
-describe('context window', () => {
-  it('computes a whole percentage clamped to 0–100', () => {
-    expect(contextPercent(84_000, 200_000)).toBe(42);
-    expect(contextPercent(0, 200_000)).toBe(0);
-    expect(contextPercent(250_000, 200_000)).toBe(100);
-    expect(contextPercent(1, 200_000)).toBe(0);
-  });
-
-  it('has no percentage without a usable limit', () => {
-    expect(contextPercent(10, 0)).toBeNull();
-    expect(contextPercent(10, Number.NaN)).toBeNull();
-    expect(contextPercent(-1, 100)).toBeNull();
-  });
-
-  it('shifts tone as the limit approaches', () => {
-    expect(contextTone(42)).toBe('normal');
-    expect(contextTone(69)).toBe('normal');
-    expect(contextTone(70)).toBe('warn');
-    expect(contextTone(89)).toBe('warn');
-    expect(contextTone(90)).toBe('danger');
-    expect(contextTone(100)).toBe('danger');
-  });
-
-  it('shows a ring filled to the percentage, with the percentage beside it', () => {
-    const segment = describeContext({ metrics: view(), lastUsage: null, sessionModel: null });
-    expect(segment.icon).toBe('ring');
-    expect(segment.text.trim()).toBe('42%');
-    // The ring alone in a narrow window.
-    expect(segment.compactText).toBe('');
-    expect(segment.meter).toBe(42);
-    expect(segment.tone).toBe('normal');
-    expect(segment.tooltip).toContain('84,000 of 200,000 tokens (42%)');
-    expect(segment.tooltip).toContain('Model: alpha-large');
-    expect(segment.tooltip).toContain(
-      'Last turn: input 1,200 · output 640 · cached 80,000 · cache write 2,800 · reasoning 120',
-    );
-  });
-
-  it('marks an estimated size', () => {
-    const segment = describeContext({
-      metrics: view({ context: { used: 150_000, max: 200_000, estimated: true, maxDefaulted: false, compressions: 2 } }),
-      lastUsage: null,
-      sessionModel: null,
-    });
-    expect(segment.text.trim()).toBe('~75%');
-    expect(segment.tone).toBe('warn');
-    expect(segment.tooltip).toContain('~150,000 of 200,000 tokens (~75%)');
-    expect(segment.tooltip).toContain('gateway’s estimate');
-    expect(segment.tooltip).toContain('Compressed 2 times.');
-  });
-
-  it('says the size is the provider’s count when it is', () => {
-    const segment = describeContext({ metrics: view(), lastUsage: null, sessionModel: null });
-    expect(segment.text.trim()).toBe('42%');
-    expect(segment.tooltip).toContain('84,000 of 200,000 tokens (42%)');
-    expect(segment.tooltip).toContain('provider’s token count for the latest model request');
-  });
-
-  it('marks the percent approximate when the model’s window is the gateway’s default', () => {
-    const segment = describeContext({
-      metrics: view({ context: { used: 64_000, max: 256_000, estimated: false, maxDefaulted: true, compressions: 0 } }),
-      lastUsage: null,
-      sessionModel: null,
-    });
-    expect(segment.text.trim()).toBe('~25%');
-    // The size itself is exact; only the limit, and so the percent, is not.
-    expect(segment.tooltip).toContain('Context window: 64,000 of 256,000 tokens (~25%)');
-    expect(segment.tooltip).toContain('No context window is declared for this model');
-  });
-
-  it('shows a full ring and says so when the provider counted more than the limit', () => {
-    const segment = describeContext({
-      metrics: view({ context: { used: 110_012, max: 64_000, estimated: false, maxDefaulted: false, compressions: 0 } }),
-      lastUsage: null,
-      sessionModel: null,
-    });
-    expect(segment.text.trim()).toBe('100%');
-    expect(segment.meter).toBe(100);
-    expect(segment.tone).toBe('danger');
-    expect(segment.tooltip).toContain('110,012 of 64,000 tokens (172%)');
-    expect(segment.tooltip).toContain('The provider counted more tokens than this limit.');
-  });
-
-  it('keeps the same width from 0% to 100%, so nothing beside it moves', () => {
-    const at = (used: number) =>
-      describeContext({
-        metrics: view({ context: { used, max: 200_000, estimated: false, maxDefaulted: false, compressions: 0 } }),
-        lastUsage: null,
-        sessionModel: null,
-      });
-    const shown = [0, 2000, 84_000, 140_000, 180_000, 200_000].map(at);
-    expect(shown.map((segment) => segment.text.trim())).toEqual(['0%', '1%', '42%', '70%', '90%', '100%']);
-    expect(shown.map((segment) => segment.meter)).toEqual([0, 1, 42, 70, 90, 100]);
-    expect(shown.map((segment) => segment.tone)).toEqual([
-      'normal', 'normal', 'normal', 'warn', 'danger', 'danger',
-    ]);
-    expect(new Set(shown.map((segment) => segment.text.length))).toEqual(new Set([4]));
-  });
-
-  it('shows a dash and names the plugin when the gateway lacks it', () => {
-    const segment = describeContext({
-      metrics: toSessionMetricsView(ABSENT, NOW),
-      lastUsage: { input_tokens: 900, output_tokens: 50, cache_read_tokens: 700 },
-      sessionModel: 'alpha-small',
-    });
-    // An empty ring and a dash: nothing is drawn for a figure that is not known.
-    expect(segment.icon).toBe('ring');
-    expect(segment.text.trim()).toBe(DASH);
-    expect(segment.meter).toBeNull();
-    expect(segment.tone).toBe('dim');
-    expect(segment.tooltip).toContain(BRIDGE_PLUGIN);
-    expect(segment.tooltip).toContain('Model: alpha-small');
-    // The stock gateway's own totals are still listed, labelled as what they are.
-    expect(segment.tooltip).toContain('Last turn: prompt 900 · output 50 · cached 700');
-  });
-
-  it('shows a dash, not a number, when the plugin has no context size yet', () => {
-    const segment = describeContext({
-      metrics: view({ source: 'stored', context: null, tokenScope: 'session' }),
-      lastUsage: null,
-      sessionModel: null,
-    });
-    expect(segment.text.trim()).toBe(DASH);
-    expect(segment.tooltip).toContain('after the next turn');
-    expect(segment.tooltip).toContain('Whole session:');
-  });
-
-  it('shows a dash before anything has loaded', () => {
-    expect(describeContext({ metrics: null, lastUsage: null, sessionModel: null }).text.trim()).toBe(DASH);
   });
 });
 
@@ -658,7 +523,6 @@ describe('narrow windows', () => {
   const rate: TurnRate = { tokensPerSecond: 42, approximate: false, timeToFirstTokenMs: 900, outputTokens: 600, generationMs: 14_000 };
   const status = deploy({ appStale: true, commitsBehind: 3, repoHeadSha: 'cccc2222dddd' });
   const all: StatusSegment[] = [
-    describeContext(session),
     describeCache(session, NOW),
     describeTurnTokens(null, { input_tokens: 12_432, output_tokens: 830 }, false),
     describeRate({ live: null, last: rate, streaming: false }),
@@ -718,7 +582,6 @@ describe('narrow windows', () => {
   it('keeps the version on screen however narrow the window is', () => {
     const modes = resolveSegmentModes(all, 40);
     expect(modes.version).toBe('compact');
-    expect(modes.context).toBe('hidden');
     expect(modes.cache).toBe('hidden');
     expect(modes.rate).toBe('hidden');
     expect(modes['turn-tokens']).toBe('hidden');
@@ -749,10 +612,18 @@ describe('items the user takes off the bar', () => {
     expect(parseHiddenStatusItems('cache')).toEqual([]);
   });
 
+  it('ignores a saved choice for the context item, which left the bar for the composer', () => {
+    expect(HIDEABLE_STATUS_ITEMS.map((item) => item.id)).not.toContain('context');
+    expect(parseHiddenStatusItems(['context'])).toEqual([]);
+    expect(parseHiddenStatusItems(['context', 'rate'])).toEqual(['rate']);
+    expect(toggleHiddenStatusItem(['context', 'rate'], 'cache')).toEqual(['cache', 'rate']);
+    expect(COLLAPSE_STEPS.map(([id]) => id)).not.toContain('context');
+  });
+
   it('hides an item and shows it again', () => {
     const hidden = toggleHiddenStatusItem([], 'rate');
     expect(hidden).toEqual(['rate']);
-    expect(toggleHiddenStatusItem(hidden, 'context')).toEqual(['context', 'rate']);
+    expect(toggleHiddenStatusItem(hidden, 'cache')).toEqual(['cache', 'rate']);
     expect(toggleHiddenStatusItem(hidden, 'rate')).toEqual([]);
     expect(toggleHiddenStatusItem(hidden, 'unknown')).toEqual(['rate']);
   });
@@ -769,11 +640,11 @@ describe('usage figures as text', () => {
   it('gives one line per session figure and leaves the versions out', () => {
     expect(
       usageFiguresText([
-        segment('context', 'left', 'Context window', ' 42% '),
+        segment('cache', 'left', 'Prompt cache', ' Cache warm · 4m '),
         segment('turn-tokens', 'left', 'Turn tokens', '1.8k'),
         segment('version', 'right', 'Iris version', 'v1.2.3'),
       ]),
-    ).toBe('Context window: 42%\nTurn tokens: 1.8k');
+    ).toBe('Prompt cache: Cache warm · 4m\nTurn tokens: 1.8k');
   });
 
   it('is empty when no session is in view', () => {

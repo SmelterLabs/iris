@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Changed
+- **Context ring in the composer:** the context-window ring moved from the status bar to the message box, beside **Send**. It fills clockwise with the share of the model's context window in use and is green below 50%, amber from 50% and red from 80%. Hover it or `Tab` to it for the percent, the tokens in context against the window size, the tokens remaining and the model; click it (or press `Enter` or `Space`) to keep the details open until `Esc`, a click elsewhere or a second click. An empty gray ring means the usage is not known yet, never zero. The status bar no longer has a context item or a **Hide context window** entry in its right-click menu; a saved choice to hide it is ignored.
 - **Sub-agent stream pane:** the pane now follows a running sub-agent, keeping its newest step in view until you scroll up, with **Jump to latest** to catch up again. Tool calls are slim single lines, and older finished steps fold into one line that counts them by tool (**18 completed steps (11 read_file, 7 search_files)**); click it to list them. A long run opens on its newest steps and its real final answer, with **Show earlier steps** for the rest.
 
 ### Fixed

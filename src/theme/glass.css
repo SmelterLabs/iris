@@ -1501,17 +1501,7 @@ select optgroup {
   color: var(--accent-ink);
 }
 
-/* Ring icon: a faint full circle, and over it an arc in the segment's tone. */
-.iris-status-ring-track {
-  opacity: 0.28;
-}
-
-.iris-status-ring-arc {
-  transition: stroke-dasharray 240ms ease;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .iris-status-ring-arc,
   .iris-status-action {
     transition: none;
   }
