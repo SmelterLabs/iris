@@ -1,4 +1,6 @@
 <script lang="ts" module>
+  import type { CompareStatus } from '../subagentCompare';
+
   let pickerCount = 0;
 
   export interface ComparePickerOption {
@@ -7,6 +9,11 @@
     label: string;
     /** Longer text for the tooltip, e.g. the whole task. */
     title?: string;
+    /** The worker's model, for its logo; a worker without one shows the neutral icon. */
+    model?: string | null;
+    provider?: string | null;
+    /** The worker's status, for its dot. The status is also written in `label`. */
+    status?: CompareStatus | null;
   }
 </script>
 
@@ -15,8 +22,12 @@
    * The worker picker of a compare column: a button that opens a listbox exactly as wide
    * as the button, so the list never leaves its column however long a worker's task is.
    * Arrow keys, Home and End move, Enter or Space chooses, Escape, Tab or a click
-   * elsewhere closes.
+   * elsewhere closes. The button and every option show the worker's model logo and a dot
+   * in the colour of its status, in front of the label that names both.
    */
+  import ModelLogo from './ModelLogo.svelte';
+  import SubagentStatusDot from './SubagentStatusDot.svelte';
+
   interface Props {
     options: ComparePickerOption[];
     selectedId: string;
@@ -97,6 +108,17 @@
     e.stopPropagation();
   }
 
+  // The roster can shrink while the list is open: the highlight stays on an option that
+  // exists, and a list left with nothing to offer closes.
+  $effect(() => {
+    if (!open) return;
+    if (options.length === 0) {
+      closeList();
+    } else if (activeIndex > options.length - 1) {
+      activeIndex = options.length - 1;
+    }
+  });
+
   $effect(() => {
     if (!open) return;
     listEl?.focus();
@@ -129,19 +151,30 @@
     onclick={() => (open ? closeList() : openList())}
     onkeydown={handleButtonKeydown}
   >
-    <span class="min-w-0 flex-1 truncate">{selected?.label ?? 'Select a worker'}</span>
+    {#if selected}
+      <ModelLogo model={selected.model} provider={selected.provider} size={13} ring={false} decorative />
+      {#if selected.status}
+        <SubagentStatusDot tone={selected.status.tone} pulsing={selected.status.pulsing} />
+      {/if}
+    {/if}
+    <span class="min-w-0 flex-1 truncate" data-compare-picker-label>{selected?.label ?? 'Select a worker'}</span>
     <span class="shrink-0 iris-dim" aria-hidden="true">▾</span>
   </button>
 
   {#if open}
+    <!-- Anchored to both edges of the button, and opaque: the answers under the list do
+         not show through its glass. -->
+    <div class="iris-compare-picker-pop absolute inset-x-0 top-full z-20 mt-1" data-compare-picker-pop>
     <div
       bind:this={listEl}
       id="{uid}-list"
-      class="iris-card absolute inset-x-0 top-full z-20 mt-1 max-h-64 overflow-x-hidden overflow-y-auto rounded-lg p-1 shadow-xl outline-none"
+      class="iris-float max-h-64 overflow-x-hidden overflow-y-auto p-1 outline-none"
       role="listbox"
       tabindex="-1"
       aria-label={label}
-      aria-activedescendant="{uid}-option-{activeIndex}"
+      aria-activedescendant={options.length > 0
+        ? `${uid}-option-${Math.min(activeIndex, options.length - 1)}`
+        : undefined}
       data-compare-picker-list
       onkeydown={handleListKeydown}
     >
@@ -160,9 +193,21 @@
           onclick={() => choose(i)}
           onkeydown={handleListKeydown}
         >
+          <ModelLogo model={option.model} provider={option.provider} size={13} ring={false} decorative />
+          {#if option.status}
+            <SubagentStatusDot tone={option.status.tone} pulsing={option.status.pulsing} class="mx-1" />
+          {/if}
           {option.label}
         </div>
       {/each}
     </div>
+    </div>
   {/if}
 </div>
+
+<style>
+  .iris-compare-picker-pop {
+    border-radius: var(--g-radius-pane);
+    background: var(--glass-option-bg);
+  }
+</style>
