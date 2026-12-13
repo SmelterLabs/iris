@@ -3518,6 +3518,7 @@
         onFork={handleFork}
         onArchiveToggle={handleArchiveToggle}
         onDelete={handleDelete}
+        onOpenSettings={openSettingsSection}
       />
     {:else}
       <aside class="iris-sidebar flex w-full min-w-0 items-center justify-center p-4 text-xs iris-dim">
@@ -3619,6 +3620,23 @@
               projectName: selectedSession.projectName,
               projectInferred: Boolean(selectedSession.projectInferred),
             })}
+          onAskInNewSession={(text) => {
+            const from = selectedSessionKey;
+            startNewSession({
+              agentId: selectedSession.agentId,
+              projectPath: resolveProjectPathForSession(
+                selectedSession,
+                bootstrap?.config.projects ?? [],
+                bootstrap?.config.agents ?? [],
+              ),
+              projectName: selectedSession.projectName,
+              projectInferred: Boolean(selectedSession.projectInferred),
+            });
+            // The new session is the one in view now; its message starts with the quote.
+            if (selectedSessionKey && selectedSessionKey !== from) {
+              draftsBySession = { ...draftsBySession, [selectedSessionKey]: text };
+            }
+          }}
           onForkSession={() => handleFork(selectedSession)}
           onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}

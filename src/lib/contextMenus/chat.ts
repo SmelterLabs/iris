@@ -1,0 +1,248 @@
+/**
+ * Right-click in the chat: a message, selected text, a code block, a picture, an attached
+ * file and the composer. `ChatWorkspace.svelte` supplies the actions; nothing here keeps
+ * state of its own.
+ */
+import type { MenuArea, MenuContext, MenuEntry, MenuSource } from '../contextMenu.svelte';
+import { registerMenuArea } from '../contextMenu.svelte';
+import { detectPlatform, formatChord } from '../shortcuts';
+import { canCopyImage, copyImage, copyText, readClipboardText } from './clipboard';
+import { editableMenuItems, insertText } from './editable';
+
+export interface ChatMenuActions {
+  /** Add quoted text to the message being written. */
+  quote: (text: string) => void;
+  /** Start a new session whose message begins with the quoted text. Absent: no item. */
+  askInNewSession?: ((text: string) => void) | null;
+  /** Show a problem beside the composer. */
+  report: (message: string) => void;
+  /** The composer's own paste: copied files and pictures become attachments. */
+  paste: () => void | Promise<void>;
+  /** Entries of the attach menu the composer's right-click repeats. */
+  attach: () => MenuEntry[];
+}
+
+/** Text as a Markdown quote, ready to be answered underneath. */
+export function quoteMarkdown(text: string): string {
+  return text
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => (line ? `> ${line}` : '>'))
+    .join('\n');
+}
+
+const copyChord = () => formatChord({ key: 'c', mod: true }, detectPlatform());
+
+/** Run an action; a failure is shown instead of being lost. */
+function guarded(actions: Pick<ChatMenuActions, 'report'>, failure: string, run: () => void | Promise<void>) {
+  return async () => {
+    try {
+      await run();
+    } catch {
+      actions.report(failure);
+    }
+  };
+}
+
+function selectionItems(selection: string, actions: ChatMenuActions): MenuEntry[] {
+  if (!selection) return [];
+  const ask = actions.askInNewSession;
+  return [
+    {
+      id: 'copy',
+      label: 'Copy',
+      icon: 'copy',
+      shortcut: copyChord(),
+      run: guarded(actions, 'Could not copy the selection.', () => copyText(selection)),
+    },
+    { id: 'quote-selection', label: 'Quote in reply', icon: 'quote', run: () => actions.quote(selection) },
+    ask && {
+      id: 'ask-new-session',
+      label: 'Ask about this in a new session',
+      icon: 'plus',
+      run: () => ask(selection),
+    },
+  ];
+}
+
+/** The text a reader sees in a rendered element, without the headers of its code blocks. */
+export function visibleText(el: Element): string {
+  if (!(el instanceof HTMLElement) || typeof el.innerText !== 'string') {
+    // Nothing is laid out here: read the text of a copy without the headers.
+    const copy = el.cloneNode(true) as Element;
+    for (const node of copy.querySelectorAll('.iris-code-header')) node.remove();
+    return (copy.textContent ?? '').trim();
+  }
+  const chrome = [...el.querySelectorAll<HTMLElement>('.iris-code-header')];
+  const previous = chrome.map((node) => node.style.display);
+  for (const node of chrome) node.style.display = 'none';
+  try {
+    return el.innerText.trim();
+  } finally {
+    chrome.forEach((node, index) => (node.style.display = previous[index]));
+  }
+}
+
+export interface MessageMenuInput {
+  kind: 'user' | 'reply';
+  /** The message as written: plain text of the user's, Markdown of the agent's. */
+  text: string;
+  /** "Fork from here" for this message; absent when the session cannot fork by message. */
+  fork?: { reason: string | null; busy: boolean; run: () => void } | null;
+}
+
+/** What a right-click on one message offers. */
+export function messageMenu(input: () => MessageMenuInput, actions: () => ChatMenuActions): MenuSource {
+  return {
+    label: 'Message',
+    exclusive: true,
+    desktopOnly: true,
+    items: ({ element, selection }: MenuContext) => {
+      const message = input();
+      const act = actions();
+      const body = element.querySelector('.iris-md');
+      const plain = () => (message.kind === 'reply' && body ? visibleText(body) : message.text);
+      const hasText = message.text.trim().length > 0;
+      const fork = message.fork;
+      return [
+        ...selectionItems(selection, act),
+        { separator: true },
+        hasText && {
+          id: 'copy-message',
+          label: 'Copy message',
+          icon: 'copy',
+          run: guarded(act, 'Could not copy the message.', () => copyText(plain())),
+        },
+        hasText &&
+          message.kind === 'reply' && {
+            id: 'copy-markdown',
+            label: 'Copy as Markdown',
+            icon: 'code',
+            run: guarded(act, 'Could not copy the message.', () => copyText(message.text)),
+          },
+        hasText &&
+          !selection && {
+            id: 'quote-message',
+            label: 'Quote in reply',
+            icon: 'quote',
+            run: () => act.quote(plain()),
+          },
+        fork && {
+          id: 'fork-here',
+          label: 'Fork from here',
+          icon: 'fork',
+          disabled: fork.busy || fork.reason !== null,
+          title: fork.reason ?? 'Start a new session from the conversation up to this message',
+          run: fork.run,
+        },
+      ];
+    },
+  };
+}
+
+/** The areas of the chat a selector can name. Returns the undo. */
+export function registerChatMenus(actions: () => ChatMenuActions): () => void {
+  const areas: MenuArea[] = [
+    {
+      id: 'chat.code',
+      selector: '.iris-code-block',
+      label: 'Code',
+      items: ({ element }) => {
+        const encoded = element.querySelector<HTMLElement>('.iris-code-copy')?.dataset.copyCode;
+        if (encoded === undefined) return null;
+        return [
+          {
+            id: 'copy-code',
+            label: 'Copy code',
+            icon: 'code',
+            run: guarded(actions(), 'Could not copy the code.', () => copyText(decodeURIComponent(encoded))),
+          },
+        ];
+      },
+    },
+    {
+      id: 'chat.image',
+      selector: '[data-transcript-scroll] img',
+      label: 'Picture',
+      exclusive: true,
+      desktopOnly: true,
+      items: ({ element }) => {
+        const img = element as HTMLImageElement;
+        const opener = img.closest('button');
+        const local = /^(data|blob):/i.test(img.currentSrc || img.src);
+        return [
+          opener && { id: 'open-preview', label: 'Open preview', icon: 'eye', run: () => opener.click() },
+          local &&
+            canCopyImage() && {
+              id: 'copy-image',
+              label: 'Copy image',
+              icon: 'copy',
+              run: guarded(actions(), 'Could not copy the picture.', () => copyImage(img)),
+            },
+          !local && {
+            id: 'copy-image-address',
+            label: 'Copy image address',
+            icon: 'link',
+            run: guarded(actions(), 'Could not copy the address.', () => copyText(img.src)),
+          },
+        ];
+      },
+    },
+    {
+      id: 'chat.attachment',
+      selector: '[data-transcript-scroll] :is(button[data-sent-file], button.iris-media-file-btn)',
+      label: 'Attachment',
+      exclusive: true,
+      items: ({ element }) => {
+        const button = element as HTMLButtonElement;
+        const sent = button.matches('[data-sent-file]');
+        return [
+          {
+            id: 'open-attachment',
+            label: sent ? 'Open preview' : 'Open',
+            icon: 'eye',
+            title: button.title || undefined,
+            run: () => button.click(),
+          },
+        ];
+      },
+    },
+    {
+      // Selected text outside a message bubble (the activity between messages).
+      id: 'chat.selection',
+      selector: '[data-transcript-scroll]',
+      label: 'Selection',
+      exclusive: true,
+      desktopOnly: true,
+      items: ({ selection }) => selectionItems(selection, actions()),
+    },
+    {
+      id: 'chat.composer',
+      selector: '[data-composer] textarea',
+      label: 'Message',
+      priority: 1,
+      exclusive: true,
+      desktopOnly: true,
+      items: ({ element }) => {
+        const act = actions();
+        const field = element as HTMLTextAreaElement;
+        return [
+          ...editableMenuItems(field, { paste: act.paste, plainPaste: true }).map((entry) =>
+            entry && 'id' in entry && entry.id === 'paste-plain'
+              ? {
+                  ...entry,
+                  run: guarded(act, 'Could not read the clipboard.', async () =>
+                    insertText(field, await readClipboardText()),
+                  ),
+                }
+              : entry,
+          ),
+          { separator: true },
+          ...act.attach(),
+        ];
+      },
+    },
+  ];
+  const undo = areas.map(registerMenuArea);
+  return () => undo.forEach((remove) => remove());
+}

@@ -54,6 +54,9 @@
     type StageOutcome,
   } from '../attachmentsIpc';
   import { assistantBubbleWidth, bubbleClass } from '../chatBubbles';
+  import { menuTarget } from '../contextMenu.svelte';
+  import { messageMenu, quoteMarkdown, registerChatMenus, type ChatMenuActions } from '../contextMenus/chat';
+  import { appendBlockToDraft } from '../terminal';
   import { getDelegationRouting, setDelegationBackend } from '../delegationIpc';
   import { getSessionMessages } from '../ipc';
   import {
@@ -227,6 +230,8 @@
     onForkSession: () => Promise<void>;
     onForkMessage?: (source: SessionSummary, messageId: number, revision: string, requestId: string) => Promise<void>;
     onRenameSession: (title: string) => Promise<void>;
+    /** Start a new session whose message begins with `text`; the selection menu offers it when given. */
+    onAskInNewSession?: (text: string) => void;
     onHistoryLoaded?: () => void;
     /** Session-scoped delegated sub-agents for this chat. */
     subagentRoster?: SessionSubagentRoster | null;
@@ -286,6 +291,7 @@
     onForkSession,
     onForkMessage,
     onRenameSession,
+    onAskInNewSession,
     onHistoryLoaded,
     subagentRoster = null,
     onInspectSubagent,
@@ -735,6 +741,36 @@
         return;
     }
   }
+
+  // Right-click menus of the transcript and the composer (`contextMenus/chat.ts`).
+  const chatMenuActions = (): ChatMenuActions => ({
+    quote: (text) => {
+      composerError = null;
+      const next = appendBlockToDraft(draft, quoteMarkdown(text));
+      onDraftChange(next);
+      caret = next.length;
+      void restoreCaret(next.length);
+    },
+    askInNewSession: onAskInNewSession ? (text) => onAskInNewSession(`${quoteMarkdown(text)}\n\n`) : null,
+    report: (message) => (composerError = message),
+    paste: () => {
+      composerError = null;
+      return attachFromClipboard();
+    },
+    attach: () =>
+      attachMenuEntries
+        .filter((entry) => entry.id === 'files' || entry.id === 'screenshot')
+        .map((entry) => ({
+          id: `attach-${entry.id}`,
+          label: entry.label,
+          icon: entry.icon,
+          shortcut: entry.hint ?? undefined,
+          disabled: entry.disabled,
+          title: entry.reason ?? undefined,
+          run: () => handleAttachAction(entry.id),
+        })),
+  });
+  $effect(() => untrack(() => registerChatMenus(chatMenuActions)));
 
   function attachPage(url: string) {
     addToSession(viewKey, session.agentId, [chipFromUrl(url)]);
@@ -1754,6 +1790,14 @@
                   class:iris-bubble-timed={userTimeMs !== null || !!boundary}
                   class:iris-bubble-fork={!!boundary}
                   data-block="user"
+                  use:menuTarget={messageMenu(
+                    () => ({
+                      kind: 'user',
+                      text: block.text,
+                      fork: boundary && { reason: forkReason(boundary), busy: forking, run: () => void forkHere(boundary) },
+                    }),
+                    chatMenuActions,
+                  )}
                 >
                   <div class="mb-1 text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
                     {block.steer ? 'You · steer' : 'You'}
@@ -1845,6 +1889,14 @@
                   class:iris-bubble-timed={replyTimeMs !== null || !!boundary}
                   class:iris-bubble-fork={!!boundary}
                   data-block="reply"
+                  use:menuTarget={messageMenu(
+                    () => ({
+                      kind: 'reply',
+                      text: block.text,
+                      fork: boundary && { reason: forkReason(boundary), busy: forking, run: () => void forkHere(boundary) },
+                    }),
+                    chatMenuActions,
+                  )}
                 >
                   {#if isFirstReply(turn, blockIndex) || block.roleLabel}
                     <div class="mb-1.5 flex items-center justify-between gap-3 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">

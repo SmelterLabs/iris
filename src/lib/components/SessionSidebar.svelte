@@ -2,7 +2,9 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { flip } from 'svelte/animate';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
-  import { clampPopupPosition, moveMenuFocus } from '../menuKeys';
+  import { menuTarget, openContextMenu, type MenuEntry } from '../contextMenu.svelte';
+  import { copyText } from '../contextMenus/clipboard';
+  import { agentChipMenuItems, sessionLink, sessionMenuItems } from '../contextMenus/sidebar';
   import { matchesShortcut } from '../shortcuts';
   import {
     DEFAULT_SESSION_VIEW,
@@ -115,6 +117,8 @@
     onFork: (session: SessionSummary) => Promise<void>;
     onArchiveToggle: (session: SessionSummary) => Promise<void>;
     onDelete: (session: SessionSummary) => Promise<void>;
+    /** Open Settings on one section; the agent chips' menu offers it when given. */
+    onOpenSettings?: ((sectionId: string) => void) | null;
   }
 
   let {
@@ -163,6 +167,7 @@
     onFork,
     onArchiveToggle,
     onDelete,
+    onOpenSettings = null,
   }: Props = $props();
 
   // Identifiers under which the two section headers remember their collapsed state.
@@ -204,8 +209,6 @@
   // The same session may have several rows. Only the one that opened the menu edits.
   let renaming = $state<{ key: string; folderId?: string } | null>(null);
   let busyKey = $state<string | null>(null);
-  let contextMenu = $state<{ x: number; y: number; session: SessionSummary; folderId?: string } | null>(null);
-  let contextMenuEl = $state<HTMLDivElement | null>(null);
 
   // The chips in display order: by host, each host introduced by its name, in the All
   // hosts view of several hosts; as configured otherwise.
@@ -374,7 +377,7 @@
   let reorderAnnouncement = $state('');
   let endActiveDrag: (() => void) | null = null;
 
-  // One-line note shown for a few seconds after a move changed the project order mode.
+  // One-line note shown for a few seconds: a move changed the project order mode, a link was copied.
   const ORDER_NOTICE_MS = 5000;
   let orderNotice = $state('');
   let orderNoticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -672,9 +675,8 @@
     expandedGroups = { ...expandedGroups, [key]: !expandedGroups[key] };
   }
 
-  function beginRename(session: SessionSummary) {
-    renaming = { key: sessionKey(session), folderId: contextMenu?.folderId };
-    contextMenu = null;
+  function beginRename(session: SessionSummary, folderId?: string) {
+    renaming = { key: sessionKey(session), folderId };
   }
 
   async function commitRename(session: SessionSummary, title: string) {
@@ -689,13 +691,11 @@
     }
   }
 
-  // The action receives the session as an argument: closing the menu below discards the
-  // menu's own reference to it, so the action must not read that reference afterwards.
+  /** Run an action that changes the session; its row is dimmed until it has finished. */
   async function runAction(
     session: SessionSummary,
     fn: (session: SessionSummary) => Promise<void>,
   ) {
-    contextMenu = null;
     busyKey = sessionKey(session);
     try {
       await fn(session);
@@ -704,72 +704,57 @@
     }
   }
 
-  /** Close the actions menu, then ask before deleting. */
+  /** Ask before deleting. The menu has closed and given the focus back by now. */
   async function confirmDelete(session: SessionSummary) {
-    const returnFocus = contextMenuOpener;
-    contextMenu = null;
     const confirmed = await confirmDialog({
       title: 'Delete session?',
       message: `${quoteSubject(session.title, 'This session')} will be deleted from ${session.agentName}.`,
       detail: 'This cannot be undone.',
       confirmLabel: 'Delete',
       destructive: true,
-      // The menu item that was clicked is gone by now.
-      returnFocus: returnFocus?.isConnected ? returnFocus : null,
     });
     if (confirmed) await runAction(session, () => onDelete(session));
   }
 
-  const CONTEXT_MENU_SIZE = { width: 160, height: 250 };
-
-  /** These actions don't block the row while the menu closes. */
-  function runMenuAction(session: SessionSummary, action: (session: SessionSummary) => void) {
-    const returnFocus = contextMenuOpener;
-    contextMenu = null;
-    action(session);
-    if (returnFocus?.isConnected) returnFocus.focus();
-  }
-
-  /** Naming runs in the background: the row shows its own placeholder, not the busy state. */
-  function regenerateTitle(session: SessionSummary) {
-    contextMenu = null;
-    void onRegenerateTitle?.(session);
-  }
-  /** What had focus when the actions menu opened (the row's actions button, if used). */
-  let contextMenuOpener: HTMLElement | null = null;
-
-  async function openContextMenu(
-    session: SessionSummary,
-    at: { x: number; y: number },
-    viaKeyboard: boolean,
-    folderId?: string,
-  ) {
-    const active = document.activeElement;
-    contextMenuOpener = active instanceof HTMLElement && active !== document.body ? active : null;
-    contextMenu = {
-      ...clampPopupPosition(at, CONTEXT_MENU_SIZE, {
-        width: window.innerWidth,
-        height: window.innerHeight,
-      }),
-      session,
-      folderId,
-    };
-    if (viaKeyboard) {
-      await tick();
-      contextMenuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  async function copySessionLink(session: SessionSummary) {
+    try {
+      await copyText(sessionLink(session));
+      showOrderNotice('Session link copied.');
+    } catch {
+      showOrderNotice('Could not copy the session link.');
     }
   }
 
-  function handleContextMenuKeydown(e: KeyboardEvent) {
-    if (!contextMenuEl) return;
-    if (e.key === 'Escape' || e.key === 'Tab') {
-      e.preventDefault();
-      e.stopPropagation();
-      if (contextMenu?.folderId) contextMenuOpener?.focus();
-      contextMenu = null;
-      return;
-    }
-    moveMenuFocus(contextMenuEl, e);
+  /**
+   * The session actions menu, for a right-click on the row and for the row's actions button.
+   * The same session may have several rows; `folderId` says which one renames in place.
+   */
+  function sessionMenu(session: SessionSummary, folderId?: string): MenuEntry[] {
+    return sessionMenuItems(session, {
+      pinToggle: () => void runAction(session, onPinToggle),
+      unreadToggle: onUnreadToggle ? () => onUnreadToggle(session) : null,
+      rename: () => beginRename(session, folderId),
+      reloadTranscript:
+        onReloadTranscript && sessionKey(session) === selectedSessionKey
+          ? () => onReloadTranscript(session)
+          : null,
+      loadingHistory,
+      // Naming runs in the background: the row shows its own placeholder, not the busy state.
+      regenerateTitle: onRegenerateTitle ? () => void onRegenerateTitle(session) : null,
+      canRegenerateTitle: canRegenerateTitle(session),
+      fork: () => void runAction(session, onFork),
+      copyLink: () => void copySessionLink(session),
+      archiveToggle: () => void runAction(session, onArchiveToggle),
+      delete: () => void confirmDelete(session),
+    });
+  }
+
+  function agentChipMenu(agent: AgentConfig): MenuEntry[] {
+    return agentChipMenuItems(agent, agentFilter === agent.id, {
+      newSession: () => onNewSession({ agentId: agent.id }),
+      toggleFilter: () => (agentFilter = agentFilter === agent.id ? null : agent.id),
+      openSettings: onOpenSettings,
+    });
   }
 
   function quickNewForGroup(group: { key: string; label: string; sessions: SessionSummary[] }) {
@@ -859,15 +844,6 @@
   }
 </script>
 
-<svelte:window
-  onclick={() => {
-    contextMenu = null;
-  }}
-  onblur={() => {
-    contextMenu = null;
-  }}
-/>
-
 {#snippet sessionRow(s: SessionSummary, underGroupHeader: boolean, folderId?: string)}
   {@const key = sessionKey(s)}
   <SidebarSessionRow
@@ -887,7 +863,9 @@
       onSelectSession(s);
     }}
     onPinToggle={() => runAction(s, onPinToggle)}
-    onOpenMenu={(at, viaKeyboard) => openContextMenu(s, at, viaKeyboard, folderId)}
+    menu={() => sessionMenu(s, folderId)}
+    onOpenMenu={(at, viaKeyboard) =>
+      openContextMenu({ ...at, viaKeyboard, label: 'Session actions', items: sessionMenu(s, folderId) })}
     onCommitRename={(title) => commitRename(s, title)}
     onCancelRename={() => (renaming = null)}
     onNeedsTitle={onTitleWanted}
@@ -1205,6 +1183,8 @@
             aria-pressed={agentFilter === a.id}
             data-overflow-current={agentFilter === a.id ? '' : undefined}
             title={chipLayout.showHosts && group.hostName ? `${a.name} on ${group.hostName}` : undefined}
+            data-agent-chip={a.id}
+            use:menuTarget={{ label: `${a.name} agent`, exclusive: true, items: () => agentChipMenu(a) }}
             onclick={() => (agentFilter = agentFilter === a.id ? null : a.id)}
           >
             <span class="h-1.5 w-1.5 rounded-full" style="background-color: {a.color};"></span>
@@ -1430,104 +1410,3 @@
   </div>
   </div>
 </aside>
-
-<!-- Session actions menu (right-click, or the row's actions button) -->
-{#if contextMenu}
-  {@const s = contextMenu.session}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <div
-    bind:this={contextMenuEl}
-    class="iris-float fixed z-50 max-h-[calc(100vh-16px)] w-40 overflow-y-auto p-1 text-xs"
-    style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
-    role="menu"
-    aria-label="Session actions"
-    tabindex="-1"
-    onclick={(e) => e.stopPropagation()}
-    onkeydown={handleContextMenuKeydown}
-  >
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item justify-between"
-      onclick={() => runAction(s, onPinToggle)}
-    >
-      <span>{s.pinned ? 'Unpin' : 'Pin'}</span>
-      <SidebarIcon name="pin" size={12} class="iris-dim" />
-    </button>
-    <!-- A new session without a first message has nothing to read. -->
-    {#if onUnreadToggle && !s.localOnly}
-      <button
-        type="button"
-        role="menuitem"
-        class="iris-menu-item justify-between"
-        onclick={() => runMenuAction(s, onUnreadToggle)}
-      >
-        <span>{s.unread ? 'Mark as read' : 'Mark as unread'}</span>
-        <SidebarIcon name="unread" size={12} class="iris-dim" />
-      </button>
-    {/if}
-    <button type="button" role="menuitem" class="iris-menu-item justify-between" onclick={() => beginRename(s)}>
-      <span>Rename</span>
-      <span class="iris-dim">✎</span>
-    </button>
-    <!-- A new session without a first message has nothing to name, fork or archive. -->
-    {#if !s.localOnly}
-      {#if onReloadTranscript && sessionKey(s) === selectedSessionKey}
-        <button
-          type="button"
-          role="menuitem"
-          class="iris-menu-item justify-between disabled:opacity-50"
-          disabled={loadingHistory}
-          onclick={() => runMenuAction(s, onReloadTranscript)}
-        >
-          <span>Reload transcript</span>
-          <SidebarIcon name="text" size={12} class="iris-dim" />
-        </button>
-      {/if}
-      {#if onRegenerateTitle}
-        {@const canName = canRegenerateTitle(s)}
-        <button
-          type="button"
-          role="menuitem"
-          class="iris-menu-item justify-between disabled:opacity-50"
-          disabled={!canName || s.titlePending}
-          title={canName
-            ? 'Write a new name from the conversation so far'
-            : "This agent's gateway cannot write names. Install the Iris gateway bridge plugin to enable it."}
-          onclick={() => regenerateTitle(s)}
-        >
-          <span>Regenerate title</span>
-          <span class="iris-dim" aria-hidden="true">↻</span>
-        </button>
-      {/if}
-      <button
-        type="button"
-        role="menuitem"
-        class="iris-menu-item justify-between"
-        onclick={() => runAction(s, onFork)}
-      >
-        <span>Fork session</span>
-        <span class="iris-dim">⑂</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        class="iris-menu-item justify-between"
-        onclick={() => runAction(s, onArchiveToggle)}
-      >
-        <span>{s.archived ? 'Unarchive' : 'Archive'}</span>
-        <SidebarIcon name="archive" size={12} class="iris-dim" />
-      </button>
-    {/if}
-    <div class="iris-hairline-t my-1" role="separator"></div>
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-btn-danger flex w-full items-center justify-between px-2.5 py-1.5 text-left"
-      onclick={() => void confirmDelete(s)}
-    >
-      <span>Delete</span>
-      <span>×</span>
-    </button>
-  </div>
-{/if}

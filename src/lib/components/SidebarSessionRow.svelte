@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { matchesShortcut } from '../shortcuts';
   import { modelDisplayName } from '../modelDisplay';
   import { resolveSessionIndicator } from '../sessionStatus';
@@ -27,7 +28,9 @@
     modelTag?: string | null;
     onSelect: () => void;
     onPinToggle: () => void;
-    /** Open the session's action menu at a window position. */
+    /** The session's actions, shown on a right-click of the row. */
+    menu?: (() => MenuEntry[]) | null;
+    /** Open the session's action menu at a window position (the row's actions button). */
     onOpenMenu: (at: { x: number; y: number }, viaKeyboard: boolean) => void;
     onCommitRename: (title: string) => void;
     onCancelRename: () => void;
@@ -49,6 +52,7 @@
     modelTag = null,
     onSelect,
     onPinToggle,
+    menu = null,
     onOpenMenu,
     onCommitRename,
     onCancelRename,
@@ -237,10 +241,8 @@
     : 'min-h-6.5'} {selected ? 'iris-row-selected' : 'iris-row'} {busy ? 'opacity-50' : ''}"
   role="presentation"
   bind:this={rowEl}
-  oncontextmenu={(e) => {
-    e.preventDefault();
-    onOpenMenu({ x: e.clientX, y: e.clientY }, false);
-  }}
+  data-session-row
+  use:menuTarget={menu ? { label: 'Session actions', exclusive: true, items: menu } : null}
 >
   {#if renaming}
     <div class="flex min-w-0 items-center gap-1.5 py-0.5 pl-2 pr-1.5">

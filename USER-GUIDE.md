@@ -156,6 +156,7 @@ Right-click a session, or use **Session actions** at the end of its row:
 - **Reload transcript** (only for the open session): loads messages saved elsewhere and keeps your draft and reading position. If it fails, choose **Retry** above the conversation.
 - **Regenerate title:** asks for a new name from the conversation so far. Not available while **Naming…** shows, or when the agent's gateway lacks the `iris-gateway-bridge` plugin.
 - **Fork session:** a copy of the conversation to continue separately. The copy is selected.
+- **Copy session link:** copies an `iris://session/…` address that [opens this session in Iris](#opening-a-session-from-a-link).
 - **Archive** / **Unarchive.**
 - **Delete:** asks first, then removes the session from its agent. This cannot be undone.
 
@@ -355,7 +356,7 @@ Only what was written to be read sits in a bubble: your message on the right, th
 
 ### Replies: formatting, files and media
 
-- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. On Windows, right-click and choose **Open in Browser pane** to see the page alongside your chat, or **Open in external browser** to use your default browser.
+- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. Right-click a link for **Open in Browser pane** (on Windows, to see the page alongside your chat), **Open in external browser** and **Copy link**. A link never opens in the Iris window itself.
 - **Files in replies:** a file path or a link to a file that the Artifacts tab can show opens there when clicked.
 - **Media from the agent:** when an agent includes media (a Hermes `MEDIA:<path>` tag, a Markdown image pointing at a file or an `https://` address, or an image part), Iris shows it in the reply:
   - **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.avif`, `.svg`, `.ico`) appear where they are mentioned; large ones are scaled down. Click an image for the full-size preview with its dimensions, size and path.
@@ -839,6 +840,26 @@ Open **Settings → Appearance**. Appearance choices take effect as you make the
 - **Show message timestamps** puts the send time under your message and the finish time under a reply. Hover or focus a time for the full date. **Session list density** offers two-line **Comfortable** or one-line **Compact** rows.
 - **Menu transparency** offers **Glass**, **More solid** and **Solid**. System contrast and transparency preferences can force solid surfaces. **Status bar** shows or hides the bottom strip. If figures disappear in a small window, give the strip more room.
 
+### Right-click menus
+
+Right-click shows the actions of what is under the pointer, in an Iris menu. `Shift+F10` or the context-menu key opens the same menu for the focused item; the arrow keys, `Home`, `End` and `Enter` operate it, and `Esc` closes it. Where nothing applies, no menu appears.
+
+| Right-click on | Menu |
+|---|---|
+| A message | **Copy message**, **Copy as Markdown** (agent replies), **Quote in reply**, **Fork from here** ([when available](#fork-from-here)) |
+| Selected text in the conversation | **Copy**, **Quote in reply**, **Ask about this in a new session** (a new session with the same agent, its message starting with the quote) |
+| A code block | **Copy code**, then the message's items |
+| A link | **Open in Browser pane**, **Open in external browser**, **Copy link** |
+| A picture in the conversation | **Open preview**, **Copy image** |
+| An attached file in the conversation | **Open preview**, or **Open** for a file in a reply |
+| The message box | **Cut**, **Copy**, **Paste** (copied files and pictures become attachments), **Paste as plain text**, **Select all**, **Upload files**, **Take a screenshot** |
+| Any other text field (search, Settings) | **Cut**, **Copy**, **Paste**, **Select all** |
+| A session in the sidebar | [Session actions](#session-actions) |
+| An agent chip above the session list | **New session with** the agent, **Show only** the agent (or **Show all agents**), **Set default model…**, **Agent settings…** |
+| Selected text anywhere else | **Copy** |
+
+An item that cannot be used right now is dimmed; hover it for the reason. **Delete** is last, in red, and asks before it acts. The Browser and Sandbox tabs show web pages and keep the pages' own menus.
+
 ### Shortcut reference
 
 Open **Settings → Keyboard shortcuts** for platform-specific labels. Use Command in place of Ctrl on macOS. Browser or operating-system shortcuts can take precedence, particularly for new windows, closing windows and reloads; use the onscreen controls instead.
@@ -888,6 +909,7 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 | Sandbox opened in its own window | Opens in a new browser window instead. |
 | Attaching a file or picture from your device (paste, drop, file picker, screenshot) | Not available. Long pasted text is still attached, and project files on the server can be added by path or with `@`. |
 | Opening a folder or file in your file manager, opening the config folder | Not available. |
+| Right-click menus | Sessions and agent chips have the Iris menu. Text, links, pictures and text fields keep your browser's own menu. |
 | `iris://session/...` links | Open the desktop app, not the web app. |
 | Desktop rebuild | Not available. A server update in About can still interrupt all connected users. |
 

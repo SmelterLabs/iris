@@ -78,9 +78,38 @@ The same directory scopes [session state](src-tauri/src/local_state.rs), [seen m
 
 [Settings registry](src/lib/settings/sections.ts) orders sections and supplies titles, summaries and components. [SettingsView](src/lib/settings/SettingsView.svelte) uses stable IDs, falls back to the first section and supports wrapping arrow navigation. Keep roster editing distinct from model policy. Add a preference to Rust serialization/defaults, [frontend types](src/lib/types.ts), bootstrap parsing, save/clear handling and the relevant control. Test absent, old, invalid and cleared values; check that unrelated settings survive.
 
-`ChatLinks.svelte` intercepts desktop Markdown web links before default navigation. It sends external links to `browser_open_external` and passes a one-shot pane URL through the rail context to `BrowserTab` (tab `web`, not Sandbox). The tab consumes the URL after opening; closing or switching tabs cancels pending navigation.
+`ChatLinks.svelte` intercepts desktop Markdown web links before default navigation and registers their right-click menu (**Open in Browser pane**, **Open in external browser**, **Copy link**). It sends external links to `browser_open_external` and passes a one-shot pane URL through the rail context to `BrowserTab` (tab `web`, not Sandbox). The tab consumes the URL after opening; closing or switching tabs cancels pending navigation.
 
 [Shortcuts](src/lib/shortcuts.ts) holds scoped chords and built-in text behavior, shared with the reference screen. Unspecified modifiers are not checked. Keep focus-sensitive handling in the owning view; test menus, text fields, dialogs and the terminal before adding a global chord. [Confirmation dialogs](src/lib/confirmDialog.svelte.ts) are in-app, not blocking browser dialogs. [Menu keys](src/lib/menuKeys.ts) and [overflow rows](src/lib/overflowRow.ts) handle focus, placement and constrained space.
+
+**Right-click menu.** The window has one context menu: [contextMenu.svelte.ts](src/lib/contextMenu.svelte.ts) holds the registry and the single delegated `contextmenu` / `keydown` listener (installed from [main.ts](src/main.ts)), and [ContextMenuHost.svelte](src/lib/components/ContextMenuHost.svelte) renders the one `.iris-float` menu under `<body>`: placed at the pointer, flipped and clamped inside the window, closed by `Esc`, a press outside, scrolling, a resize, the window losing focus and after a choice. An area declares its items in one of two ways and never touches the core:
+
+```ts
+// Anything a selector can name. Returns the function that removes the area.
+registerMenuArea({
+  id: 'files.row',
+  selector: '[data-file-row]',
+  label: 'File actions',          // accessible name of the menu
+  exclusive: true,                // stop here: do not add the items of enclosing areas
+  desktopOnly: true,              // the browser client keeps the browser's own menu here
+  items: ({ element, target, selection, viaKeyboard }) => [
+    { id: 'open', label: 'Open', icon: 'eye', shortcut: 'Enter', run: () => open(element) },
+    canRename && { id: 'rename', label: 'Rename', run: rename },
+    { id: 'move', label: 'Move to', submenu: folders.map(folderItem) },   // one level
+    { separator: true },
+    { id: 'delete', label: 'Delete', destructive: true, run: confirmThenDelete },
+  ],
+});
+```
+
+```svelte
+<!-- An element whose items depend on the data it shows. -->
+<div use:menuTarget={{ label: 'Session actions', exclusive: true, items: () => sessionMenu(session) }}>
+```
+
+On a right-click the listener walks from the target to the root. On each element it asks the bound `menuTarget` first, then the matching areas by `priority`, and joins the non-empty sections with separators, the innermost first, until an `exclusive` one. Falsy entries, items without `run` and stray separators are dropped, destructive items are moved to the end under a separator, and an empty result shows no menu. An item's `run` is called after the menu has closed and the focus is back where it was, so it can open a dialog or use the selection; a destructive item reuses the area's own confirmation. `openContextMenu({ x, y, items, label, viaKeyboard })` shows the same menu from a button (the row's **Session actions**). `Shift+F10` and the context-menu key open the menu of the focused element. The menu takes the focus, except when the opener is a text field: then the focus stays in the field (its caret, selection and blur handlers are undisturbed) and the menu takes the keys through a window listener.
+
+In the desktop app the listener cancels every `contextmenu` event it sees, with or without items, so the webview's own menu (Back, Refresh, Save as, Print) never appears. A development build (`import.meta.env.DEV`) leaves `Shift`+right-click to the webview, for **Inspect**. In the browser client an area marked `desktopOnly` and a place without items keep the browser's menu. A handler that calls `preventDefault` on `contextmenu` first (a pane with a menu of its own) is left alone. The Browser tab is a separate native webview and the Sandbox an iframe; neither is reached by the listener. The item sets live in [contextMenus/](src/lib/contextMenus): `editable.ts` (text fields, selected text), `chat.ts` (message, selection, code block, picture, attachment, composer; wired in `ChatWorkspace.svelte`), `sidebar.ts` (session row, agent chip; wired in `SessionSidebar.svelte`), and the link area in `ChatLinks.svelte`. They call the handlers the buttons already use. Copying writes through `navigator.clipboard`; pasting reads through the Rust `attachments_read_clipboard` command ([clipboard.ts](src/lib/contextMenus/clipboard.ts)), so the webview is never granted clipboard read access.
 
 [Model tints](src/lib/modelTint.ts) give a surface that stands for one model (a pill, a row, a pane) that model's colour: `modelTint(model)` resolves the lab's tint, or the Iris accent when the lab has none, as references to the `--model-tint-<id>-*` tokens in [Dusk](src/theme/dusk.css), and `modelTintStyle` writes them as `--model-tint-bg`, `-edge`, `-ink`, `-halo`, `-glow` and `-mark`. [ModelLogo.svelte](src/lib/components/ModelLogo.svelte) draws a model's logo with no backing shape and, while `working`, an orbiting ring and glow in that tint; the motion is CSS only and stops under reduced motion. Details are in [models](docs/models.md#model-tints-and-the-borderless-logo).
 
