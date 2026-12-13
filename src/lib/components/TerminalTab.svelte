@@ -1,5 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
+  import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
+  import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
+  import { readClipboardText } from '../contextMenus/clipboard';
+  import { shellTabMenuItems, terminalMenuItems } from '../contextMenus/terminal';
+  import { railRequests, terminalInputText } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import { matchesShortcut } from '../shortcuts';
   import {
@@ -406,21 +411,151 @@
   });
 
   // --- Toolbar ------------------------------------------------------------------------
-  function clearActive() {
-    if (activeKey === null) return;
-    const view = views.get(activeKey);
+  function clearShell(key: number | null) {
+    if (key === null) return;
+    const view = views.get(key);
     view?.term.clear();
     view?.term.focus();
   }
 
-  function sendSelection() {
-    if (activeKey === null || !context.insertIntoComposer) return;
-    const view = views.get(activeKey);
+  function clearActive() {
+    clearShell(activeKey);
+  }
+
+  function sendSelectionOf(key: number | null) {
+    if (key === null || !context.insertIntoComposer) return;
+    const view = views.get(key);
     const block = fencedCodeBlock(view?.term.getSelection() ?? '');
     if (!block) return;
     context.insertIntoComposer(block);
     view?.term.clearSelection();
   }
+
+  function sendSelection() {
+    sendSelectionOf(activeKey);
+  }
+
+  // --- Right-click menu ---------------------------------------------------------------
+  /** Whether the shell of a sub-tab takes input: started, and not ended. */
+  function isRunning(tab: ShellTab | undefined): boolean {
+    return Boolean(tab?.ptyId) && tab?.state === 'running';
+  }
+
+  /**
+   * Put text on the shell's command line, as the terminal's own paste does: through the
+   * terminal, so a shell that asked for bracketed paste gets it and nothing runs by itself.
+   */
+  function pasteText(key: number, text: string) {
+    const view = views.get(key);
+    if (!view || !text || !isRunning(findTab(key))) return;
+    view.term.paste(text);
+    view.term.focus();
+  }
+
+  /**
+   * Text sent from elsewhere in Iris. One line waits on the command line for Enter. A shell
+   * that did not ask for bracketed paste runs every line but the last as it arrives, so
+   * several lines are sent to such a shell only after the user agreed.
+   */
+  async function pasteSentText(key: number, text: string) {
+    const view = views.get(key);
+    if (!view || !text) return;
+    const lines = text.split('\n').length;
+    if (lines > 1 && !view.term.modes.bracketedPasteMode) {
+      const running = lines === 2 ? 'The first line runs' : `The first ${lines - 1} lines run`;
+      const confirmed = await confirmDialog({
+        title: 'Run these lines in the terminal?',
+        message: `This shell runs a line as soon as it arrives. ${running} at once; the last one waits for Enter.`,
+        confirmLabel: 'Send',
+      });
+      if (!confirmed) return;
+    }
+    pasteText(key, text);
+  }
+
+  /** The menu's Paste. The clipboard is read by the desktop app, not by the webview. */
+  async function pasteClipboard(key: number) {
+    let text = '';
+    try {
+      text = await readClipboardText();
+    } catch {
+      // Nothing to paste: the clipboard could not be read.
+    }
+    pasteText(key, text);
+  }
+
+  /** End a shell from the menu. One that is still running is asked about first. */
+  async function endShellFromMenu(key: number) {
+    const tab = findTab(key);
+    if (!tab) return;
+    if (tab.state === 'running' || tab.state === 'starting') {
+      const confirmed = await confirmDialog({
+        title: 'End shell?',
+        message: `${quoteSubject(tab.title, 'This shell')} will be closed and whatever is running in it stopped.`,
+        confirmLabel: 'End shell',
+        destructive: true,
+      });
+      if (!confirmed) return;
+    }
+    closeTab(key);
+  }
+
+  /** What a right-click on a terminal offers (`contextMenus/terminal.ts`). */
+  function terminalMenu(key: number): MenuEntry[] {
+    const view = views.get(key);
+    const tab = findTab(key);
+    if (!view || !tab) return [];
+    return terminalMenuItems(
+      { hasSelection: view.term.hasSelection(), running: isRunning(tab), canSend },
+      {
+        copy: () => {
+          copySelection(view.term);
+          view.term.focus();
+        },
+        paste: () => pasteClipboard(key),
+        clear: () => clearShell(key),
+        sendSelection: () => sendSelectionOf(key),
+        newShell: openShell,
+        endShell: () => endShellFromMenu(key),
+      },
+    );
+  }
+
+  function shellTabMenu(key: number): MenuEntry[] {
+    const tab = findTab(key);
+    if (!tab) return [];
+    return shellTabMenuItems(tab.state === 'running' || tab.state === 'starting', {
+      newShell: openShell,
+      endShell: () => endShellFromMenu(key),
+    });
+  }
+
+  // Text someone sent here (a code block's "Send to terminal") goes to the shell on screen,
+  // as soon as there is one that takes input. Without one, a new shell is started for it:
+  // one, and only one. If that shell does not start either, or ends at once, the text is
+  // dropped rather than starting shell after shell.
+  let shellOpenedForSentText = false;
+  $effect(() => {
+    if (!active || phase !== 'ready' || !railRequests.terminalInput) return;
+    const tab = activeTab;
+    const state = tab?.state ?? null;
+    untrack(() => {
+      if (!tab || state === 'exited' || state === 'failed') {
+        if (shellOpenedForSentText) {
+          shellOpenedForSentText = false;
+          railRequests.takeTerminalInput();
+          return;
+        }
+        shellOpenedForSentText = true;
+        openShell();
+        return;
+      }
+      if (state !== 'running') return;
+      shellOpenedForSentText = false;
+      const text = railRequests.takeTerminalInput();
+      if (text) void pasteSentText(tab.key, terminalInputText(text));
+    });
+  });
 
   const sendHint = $derived(
     !canSend
@@ -473,6 +608,7 @@
           class="iris-rail-tab group pr-0.5 {selected ? 'iris-rail-tab-active' : ''}"
           data-terminal-subtab={tab.key}
           data-state={tab.state}
+          use:menuTarget={{ label: `Shell ${tab.title}`, exclusive: true, items: () => shellTabMenu(tab.key) }}
         >
           <button
             type="button"
@@ -563,7 +699,9 @@
       role="tabpanel"
       aria-labelledby="terminal-subtab-{tab.key}"
       class="relative min-h-0 min-w-0 flex-1 {selected ? 'flex' : 'hidden'}"
+      data-terminal-panel={tab.key}
       onkeydown={keepKeysInTerminal}
+      use:menuTarget={{ label: 'Terminal', exclusive: true, items: () => terminalMenu(tab.key) }}
     >
       <div
         id="terminal-view-{tab.key}"

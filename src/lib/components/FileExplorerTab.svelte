@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { isArtifactPreviewable, detectArtifactFormat, openInArtifacts } from '../artifacts';
   import {
     EMPTY_GIT_INDEX,
@@ -21,8 +21,11 @@
     type GitDot,
     type GitIndex,
   } from '../fileExplorer';
+  import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
+  import { fileEntryMenuItems } from '../contextMenus/files';
+  import { provideRailTabActions } from '../contextMenus/rightRail';
   import { fileExplorerBackend, type FileExplorerBackend } from '../fileExplorerIpc';
-  import { clampPopupPosition, moveMenuFocus, portal } from '../menuKeys';
+  import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import FileExplorerIcon from './FileExplorerIcon.svelte';
   import RightRailIcon from './RightRailIcon.svelte';
@@ -124,7 +127,6 @@
     listedRoot = null;
     selectedPath = null;
     filter = '';
-    menu = null;
     stale = true;
     if (untrack(() => active)) loadRoot();
   }
@@ -338,48 +340,48 @@
     if (isArtifactPreviewable(entry.name)) openEntry(entry);
   }
 
-  // --- Context menu -----------------------------------------------------------------------
-  const MENU_SIZE = { width: 208, height: 196 };
-  let menu = $state.raw<{ x: number; y: number; target: Target } | null>(null);
-  let menuEl = $state<HTMLElement | null>(null);
-  let menuOpener: HTMLElement | null = null;
-
-  async function openMenu(target: Target, at: { x: number; y: number }, viaKeyboard: boolean) {
-    const focused = document.activeElement;
-    menuOpener = focused instanceof HTMLElement && focused !== document.body ? focused : null;
-    selectedPath = target.entry.path;
-    menu = {
-      ...clampPopupPosition(at, MENU_SIZE, { width: window.innerWidth, height: window.innerHeight }),
-      target,
-    };
-    if (viaKeyboard) {
-      await tick();
-      menuEl?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
-    }
+  // --- Right-click menu ------------------------------------------------------------------
+  /** The folder the file manager shows for an entry: a folder itself, a file's own folder. */
+  function folderOf(entry: DirEntry): string | null {
+    if (entry.kind === 'folder') return entry.path;
+    const crumbs = breadcrumbs(entry.path);
+    return crumbs[crumbs.length - 2]?.path ?? null;
   }
 
-  function closeMenu(returnFocus = false) {
-    if (!menu) return;
-    menu = null;
-    if (returnFocus && menuOpener?.isConnected) menuOpener.focus();
+  /** What a right-click on a row offers (`contextMenus/files.ts`); the row becomes the selected one. */
+  function entryMenu(target: Target): MenuEntry[] {
+    const entry = target.entry;
+    selectedPath = entry.path;
+    return fileEntryMenuItems(
+      { kind: entry.kind, canOpen: canOpen(entry), canAttach, canReveal, revealTitle },
+      {
+        open: () => openEntry(entry),
+        attach: () => attachEntry(target),
+        copyPath: () => copyPath(target, 'absolute'),
+        copyRelativePath: () => copyPath(target, 'relative'),
+        browse: () => browse(entry.path),
+        reveal: () => reveal(folderOf(entry)),
+      },
+    );
   }
 
-  function menuAction(run: (target: Target) => void | Promise<void>) {
-    const target = menu?.target;
-    closeMenu(true);
-    if (target) void run(target);
-  }
+  // The tab's header in the rail offers Reload while this body is mounted.
+  $effect(() =>
+    provideRailTabActions('files', () => ({
+      reload: root && agentId ? { run: refresh, disabled: refreshing } : null,
+    })),
+  );
 
-  function handleMenuKeydown(e: KeyboardEvent) {
-    if (!menuEl) return;
-    if (e.key === 'Escape' || e.key === 'Tab') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeMenu(true);
-      return;
-    }
-    moveMenuFocus(menuEl, e);
-  }
+  // A folder someone asked to see here (a project's "Open folder in Files").
+  $effect(() => {
+    if (!active || !agentId || !railRequests.filesFolder) return;
+    // The session's own root is settled by the effect above before this one runs.
+    void scope;
+    untrack(() => {
+      const path = railRequests.takeFilesFolder();
+      if (path) browse(path);
+    });
+  });
 
   // --- Keyboard in the tree ---------------------------------------------------------------
   let treeEl = $state<HTMLElement | null>(null);
@@ -427,13 +429,6 @@
       case ' ':
         activate(entry);
         break;
-      case 'ContextMenu':
-      case 'F10': {
-        if (e.key === 'F10' && !e.shiftKey) return;
-        const box = row.getBoundingClientRect();
-        void openMenu(target, { x: box.left + 24, y: box.bottom - 2 }, true);
-        break;
-      }
       default:
         return;
     }
@@ -447,8 +442,6 @@
     clearTimeout(noticeTimer);
   });
 </script>
-
-<svelte:window onclick={() => closeMenu()} onblur={() => closeMenu()} />
 
 {#snippet entryRow(
   entry: DirEntry,
@@ -476,10 +469,7 @@
     data-hidden={entry.hidden || undefined}
     onclick={() => activate(entry)}
     onkeydown={(e) => handleRowKeydown(e, target, isExpanded)}
-    oncontextmenu={(e) => {
-      e.preventDefault();
-      void openMenu(target, { x: e.clientX, y: e.clientY }, false);
-    }}
+    use:menuTarget={{ label: `Actions for ${entry.name}`, exclusive: true, items: () => entryMenu(target) }}
   >
     <span class="iris-file-twist {isExpanded ? 'iris-file-twist-open' : ''}">
       {#if isFolder && !query}
@@ -820,86 +810,3 @@
     <p class="iris-file-status" role="status" aria-live="polite" data-files-notice>{notice}</p>
   {/if}
 </div>
-
-{#if menu}
-  {@const entry = menu.target.entry}
-  {@const isFolder = entry.kind === 'folder'}
-  <!-- Rendered under <body>: the rail's backdrop filter would re-base a fixed position. -->
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <div
-    use:portal
-    bind:this={menuEl}
-    class="iris-float fixed z-50 w-52 p-1 text-xs"
-    style="left: {menu.x}px; top: {menu.y}px;"
-    role="menu"
-    aria-label="Actions for {entry.name}"
-    tabindex="-1"
-    data-files-menu
-    onclick={(e) => e.stopPropagation()}
-    onkeydown={handleMenuKeydown}
-  >
-    {#if !isFolder}
-      <button
-        type="button"
-        role="menuitem"
-        class="iris-menu-item"
-        disabled={!canOpen(entry)}
-        title={canOpen(entry) ? undefined : 'Iris has no viewer for this kind of file'}
-        data-menu-action="open"
-        onclick={() => menuAction((target) => openEntry(target.entry))}
-      >
-        Open in Artifacts
-      </button>
-    {/if}
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item"
-      disabled={!canAttach}
-      data-menu-action="attach"
-      onclick={() => menuAction(attachEntry)}
-    >
-      Attach to chat
-    </button>
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item"
-      data-menu-action="copy-relative"
-      onclick={() => menuAction((target) => copyPath(target, 'relative'))}
-    >
-      Copy relative path
-    </button>
-    <button
-      type="button"
-      role="menuitem"
-      class="iris-menu-item"
-      data-menu-action="copy-absolute"
-      onclick={() => menuAction((target) => copyPath(target, 'absolute'))}
-    >
-      Copy full path
-    </button>
-    {#if isFolder}
-      <button
-        type="button"
-        role="menuitem"
-        class="iris-menu-item"
-        data-menu-action="browse"
-        onclick={() => menuAction((target) => browse(target.entry.path))}
-      >
-        Show only this folder
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        class="iris-menu-item"
-        disabled={!canReveal}
-        title={canReveal ? undefined : revealTitle}
-        data-menu-action="reveal"
-        onclick={() => menuAction((target) => reveal(target.entry.path))}
-      >
-        Open in the file manager
-      </button>
-    {/if}
-  </div>
-{/if}

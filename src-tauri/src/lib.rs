@@ -27,6 +27,8 @@ pub mod session_link;
 pub mod session_models;
 pub mod session_seen;
 pub mod running_sessions;
+#[cfg(feature = "desktop")]
+pub mod save_file;
 pub mod session_metrics;
 pub mod session_titles;
 #[cfg(feature = "desktop")]
@@ -1706,6 +1708,7 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_kill,
+            save_file::save_text_file,
             browser::browser_support,
             browser::browser_open,
             browser::browser_close,

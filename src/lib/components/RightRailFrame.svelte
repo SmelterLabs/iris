@@ -20,6 +20,8 @@
     type RightRailTabBodies,
     type RightRailTabProps,
   } from '../rightRailTabs';
+  import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
+  import { railTabActions, railTabMenuItems } from '../contextMenus/rightRail';
   import RightRailIcon from './RightRailIcon.svelte';
 
   /**
@@ -122,6 +124,23 @@
       loadBody(current);
     });
   });
+
+  /** What a right-click on a tab of the strip offers (`contextMenus/rightRail.ts`). */
+  function tabMenu(id: RightRailTabId, label: string): MenuEntry[] {
+    return railTabMenuItems(
+      {
+        label,
+        selected: id === tab,
+        mounted: Boolean(loaded[id]) && visited.includes(id),
+        actions: railTabActions(id),
+      },
+      {
+        // Unmounting the body ends what it runs; it starts afresh the next time it is shown.
+        closeTab: () => (visited = visited.filter((item) => item !== id)),
+        closeRail: onClose,
+      },
+    );
+  }
 
   // --- Width ----------------------------------------------------------------------------
   let drag: { pointerId: number; startX: number; startWidth: number; pending: number } | null =
@@ -274,6 +293,11 @@
               title={showLabels ? undefined : item.label}
               tabindex={selected ? 0 : -1}
               bind:this={tabButtons[item.id]}
+              use:menuTarget={{
+                label: `${item.label} tab`,
+                exclusive: true,
+                items: () => tabMenu(item.id, item.label),
+              }}
               onclick={() => {
                 if (!selected) onTabChange(item.id);
               }}

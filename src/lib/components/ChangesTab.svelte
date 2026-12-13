@@ -19,6 +19,7 @@
     type SessionChanges,
   } from '../changes';
   import { changesApi, errorText, type ChangesApi } from '../changesIpc';
+  import { provideRailTabActions } from '../contextMenus/rightRail';
   import type { RightRailTabProps } from '../rightRailTabs';
   import type { SessionStatus } from '../types';
 
@@ -64,6 +65,13 @@
   );
   const files = $derived(changes?.status === 'ok' ? changes.files : []);
   const totals = $derived(changeTotals(files));
+
+  // The tab's header in the rail offers Reload while this body is mounted.
+  $effect(() =>
+    provideRailTabActions('changes', () => ({
+      reload: session ? { run: refresh, disabled: loading } : null,
+    })),
+  );
 
   async function refresh() {
     stale = false;

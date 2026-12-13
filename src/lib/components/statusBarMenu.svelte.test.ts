@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+/**
+ * Right-click on the status bar: copy the usage figures, and take single items off the bar
+ * or put them back.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { _resetContextMenuForTest } from '../contextMenu.svelte';
+import { chooseMenuItem, menuItemById, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
+import type { RunUsage } from '../types';
+import StatusBar from './StatusBar.svelte';
+
+const writeText = vi.fn(async (_text: string) => {});
+const USAGE: RunUsage = { input_tokens: 1200, output_tokens: 640, total_tokens: 1840 };
+let mounted: Record<string, unknown> | null = null;
+
+function render(initial: Record<string, unknown> = {}) {
+  const changes: string[][] = [];
+  const props = $state({
+    density: 'comfortable',
+    sessionActive: true,
+    metrics: null,
+    lastUsage: USAGE,
+    sessionModel: 'model-one',
+    liveRate: null,
+    lastRate: null,
+    streaming: false,
+    appVersion: '1.2.3',
+    buildSha: 'abc1234',
+    buildDate: '2026-01-01',
+    deployStatus: null,
+    deployCheckedAtMs: null,
+    hermesVersion: '0.9.0',
+    hermesHostName: 'Local Host',
+    onOpenUpdate: () => {},
+    hiddenItems: [] as string[],
+    // The owner applies and saves the choice, as the app does.
+    onHiddenItemsChange: ((next: string[]) => {
+      changes.push(next);
+      props.hiddenItems = next;
+    }) as ((next: string[]) => void) | null,
+    ...initial,
+  });
+  mounted = mount(StatusBar as never, { target: document.body, props } as never);
+  flushSync();
+  return { props, changes };
+}
+
+const bar = () => document.querySelector<HTMLElement>('footer')!;
+const segmentIds = () =>
+  [...new Set([...document.querySelectorAll<HTMLElement>('[data-segment]')].map((el) => el.dataset.segment))];
+
+beforeEach(() => {
+  _resetContextMenuForTest({ desktop: true });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  writeText.mockClear();
+});
+
+afterEach(() => {
+  if (mounted) void unmount(mounted);
+  mounted = null;
+  _resetContextMenuForTest();
+  vi.unstubAllGlobals();
+  document.body.innerHTML = '';
+});
+
+describe('status bar right-click', () => {
+  it('offers the usage figures and one show or hide item per status item', () => {
+    render();
+    const event = rightClick(bar());
+    expect(event.defaultPrevented).toBe(true);
+    expect(shownMenu()!.getAttribute('aria-label')).toBe('Status bar');
+    expect(menuLabels()).toEqual([
+      'Copy usage figures',
+      '—',
+      'Hide context window',
+      'Hide prompt cache',
+      'Hide turn tokens',
+      'Hide tokens per second',
+      'Hide commits behind',
+      'Hide Hermes version',
+      'Hide Iris version',
+    ]);
+  });
+
+  it('copies the session figures as lines of text', async () => {
+    render();
+    rightClick(bar());
+    chooseMenuItem('copy-usage');
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = writeText.mock.calls[0][0];
+    expect(copied.split('\n').length).toBeGreaterThan(1);
+    for (const line of copied.split('\n')) expect(line).toMatch(/^[^:]+: \S/);
+    // The versions on the right are not usage figures.
+    expect(copied).not.toContain('1.2.3');
+  });
+
+  it('shows Copy usage figures off while no session is in view', () => {
+    render({ sessionActive: false });
+    rightClick(bar());
+    expect(menuItemById('copy-usage')!.disabled).toBe(true);
+    expect(menuItemById('copy-usage')!.title).toBe('Open a session to see its figures');
+  });
+
+  it('takes an item off the bar, reports the choice, and offers to show it again', () => {
+    const { changes } = render();
+    expect(segmentIds()).toContain('hermes-version');
+    rightClick(bar());
+    chooseMenuItem('toggle-hermes-version');
+    expect(changes).toEqual([['hermes-version']]);
+    expect(segmentIds()).not.toContain('hermes-version');
+    expect(segmentIds()).toContain('version');
+
+    rightClick(bar());
+    expect(menuItemById('toggle-hermes-version')!.textContent).toContain('Show Hermes version');
+    chooseMenuItem('toggle-hermes-version');
+    expect(changes.at(-1)).toEqual([]);
+    expect(segmentIds()).toContain('hermes-version');
+  });
+
+  it('leaves hidden figures out of the bar and still copies them', async () => {
+    render({ hiddenItems: ['context', 'turn-tokens'] });
+    expect(segmentIds()).not.toContain('context');
+    expect(segmentIds()).not.toContain('turn-tokens');
+    rightClick(bar());
+    chooseMenuItem('copy-usage');
+    await Promise.resolve();
+    expect(writeText.mock.calls[0][0]).toMatch(/context/i);
+  });
+
+  it('offers no show or hide where the choice cannot be saved', () => {
+    render({ onHiddenItemsChange: null });
+    rightClick(bar());
+    expect(menuLabels()).toEqual(['Copy usage figures']);
+  });
+});

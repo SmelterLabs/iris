@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { _resetContextMenuForTest } from '../contextMenu.svelte';
+import { SUBAGENT_NEEDS_SESSION_CONNECTION } from '../contextMenus/subagents';
+import { chooseMenuItem, menuItemById, menuLabels, rightClick } from '../contextMenus/menuTestKit';
+import { subagentInspection } from '../subagentInspection.svelte';
 import type { AgentsTabApi, SessionSubagentRoster } from '../subagents';
 import type { SessionSummary } from '../types';
 import AgentsTab from './AgentsTab.svelte';
@@ -13,6 +17,12 @@ afterEach(() => {
     mounted = null;
   }
   document.body.innerHTML = '';
+  subagentInspection.bindSession(null);
+  _resetContextMenuForTest();
+});
+
+beforeEach(() => {
+  _resetContextMenuForTest({ desktop: true });
 });
 
 const demoSession: SessionSummary = {
@@ -280,5 +290,99 @@ describe('AgentsTab', () => {
     expect(steerInput().value).toBe('');
     expect(button('Activity').getAttribute('aria-selected')).toBe('true');
     expect(api.getTail).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('right-click on a worker row', () => {
+  const liveWorker = {
+    subagentId: 'sub-1',
+    depth: 0,
+    goal: 'Compare gateway contracts',
+    model: 'provider-a/model-one',
+    status: 'running' as const,
+    live: true,
+    acceptingSteer: true,
+    toolCount: 3,
+    recentTools: [],
+    filesRead: [],
+    filesWritten: [],
+    startedAt: 1_797_000_000_000,
+    updatedAt: 1_797_000_004_000,
+  };
+  const doneWorker = {
+    ...liveWorker,
+    subagentId: 'sub-2',
+    goal: 'Check test coverage',
+    status: 'completed' as const,
+    live: false,
+    acceptingSteer: false,
+    summary: 'Coverage looks solid.',
+  };
+  const row = (id: string) => document.querySelector<HTMLButtonElement>(`[data-rail-subagent="${id}"]`)!;
+
+  function renderTab(roster: SessionSubagentRoster, extra: Record<string, unknown> = {}) {
+    const api = makeApi();
+    mounted = mount(AgentsTab, {
+      target: document.body,
+      props: { active: true, context: { session: demoSession, subagents: roster, ...extra }, api },
+    });
+    flushSync();
+    return api;
+  }
+
+  async function settle() {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    flushSync();
+  }
+
+  it('offers the same items as a pill in the chat', () => {
+    renderTab({ supported: true, items: [liveWorker, doneWorker] }, { onCompareSubagents: vi.fn() });
+    rightClick(row('sub-1'));
+    expect(menuLabels()).toEqual(['Open stream', 'Steer…', 'Compare…', 'Copy output', '—', 'Stop']);
+    expect(menuItemById('stop')!.classList.contains('iris-context-danger')).toBe(true);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    rightClick(row('sub-2'));
+    expect(menuLabels()).toEqual(['Open stream', 'Compare…', 'Copy output']);
+  });
+
+  it('opens the worker and puts the cursor in its steer field', async () => {
+    const api = renderTab({ supported: true, items: [liveWorker, doneWorker] });
+    rightClick(row('sub-1'));
+    chooseMenuItem('steer');
+    await settle();
+    const field = document.querySelector<HTMLInputElement>('input[aria-label="Steer worker"]')!;
+    expect(field).not.toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(api.steer).not.toHaveBeenCalled();
+    expect(api.stop).not.toHaveBeenCalled();
+  });
+
+  it('stops the worker through the same request as the Stop button', async () => {
+    const api = renderTab({ supported: true, items: [liveWorker, doneWorker] });
+    rightClick(row('sub-1'));
+    chooseMenuItem('stop');
+    await settle();
+    expect(api.stop).toHaveBeenCalledExactlyOnceWith('agent-alpha', 'sess-1', 'sub-1');
+    expect(subagentInspection.command).toBeNull();
+  });
+
+  it('compares the worker with the next one', () => {
+    const onCompareSubagents = vi.fn();
+    renderTab({ supported: true, items: [liveWorker, doneWorker] }, { onCompareSubagents });
+    rightClick(row('sub-2'));
+    chooseMenuItem('compare');
+    expect(onCompareSubagents).toHaveBeenCalledExactlyOnceWith('sub-2', 'sub-1');
+  });
+
+  it('shows Steer and Stop off, with the reason, without the session connection', () => {
+    const api = renderTab({ supported: false, items: [liveWorker] });
+    rightClick(row('sub-1'));
+    for (const id of ['steer', 'stop']) {
+      expect(menuItemById(id)!.disabled).toBe(true);
+      expect(menuItemById(id)!.title).toBe(SUBAGENT_NEEDS_SESSION_CONNECTION);
+    }
+    expect(api.stop).not.toHaveBeenCalled();
   });
 });

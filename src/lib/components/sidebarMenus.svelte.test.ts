@@ -238,3 +238,151 @@ describe('session row', () => {
     expect(event.defaultPrevented).toBe(false);
   });
 });
+
+describe('project header', () => {
+  const header = (root: ParentNode, key: string) =>
+    root.querySelector<HTMLElement>(`[data-group-header="${key}"]`) ??
+    [...root.querySelectorAll<HTMLElement>('[data-group-header]')].find((el) => el.textContent?.includes(key))!;
+  const projectHandlers = () => ({
+    onRenameProject: vi.fn(async () => {}),
+    onChangeProjectFolder: vi.fn(),
+    onOpenProjectInFiles: vi.fn(),
+    onRemoveProject: vi.fn(async () => {}),
+  });
+  const twoGroups = () => [
+    session(),
+    session({ id: 'session-2', title: 'Loose session', projectName: undefined, cwd: null }),
+  ];
+
+  it('offers the project its actions, with Remove project last and marked destructive', () => {
+    const { root } = renderSidebar({ ...projectHandlers(), sessions: twoGroups() });
+    const event = rightClick(header(root, 'Demo App'));
+    expect(event.defaultPrevented).toBe(true);
+    expect(menu()!.getAttribute('aria-label')).toBe('Demo App actions');
+    expect(labels()).toEqual([
+      'New session here',
+      '—',
+      'Rename',
+      'Change folder…',
+      'Open folder in Files',
+      '—',
+      'Collapse others',
+      '—',
+      'Remove project',
+    ]);
+    expect(item('Remove project').classList.contains('iris-context-danger')).toBe(true);
+  });
+
+  it('starts a session in the project, opens its folder and its settings', () => {
+    const handlers = projectHandlers();
+    const { root, onNewSession } = renderSidebar({ ...handlers, sessions: twoGroups() });
+    rightClick(header(root, 'Demo App'));
+    choose('New session here');
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+
+    rightClick(header(root, 'Demo App'));
+    choose('Open folder in Files');
+    expect(handlers.onOpenProjectInFiles).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'demo-app' }));
+
+    rightClick(header(root, 'Demo App'));
+    choose('Change folder…');
+    expect(handlers.onChangeProjectFolder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'demo-app' }));
+  });
+
+  it('shows Open folder in Files off, with the reason, while the Files tab has no session', () => {
+    const handlers = projectHandlers();
+    const { root } = renderSidebar({
+      ...handlers,
+      projectFilesBlocked: 'Open a session to browse files in the Files tab',
+    });
+    rightClick(header(root, 'Demo App'));
+    expect(item('Open folder in Files').disabled).toBe(true);
+    expect(item('Open folder in Files').title).toBe('Open a session to browse files in the Files tab');
+  });
+
+  it('gives a group that is no configured project only the items that apply', () => {
+    const { root } = renderSidebar({ ...projectHandlers(), sessions: twoGroups() });
+    const loose = [...root.querySelectorAll<HTMLElement>('[data-group-header]')].find(
+      (el) => !el.textContent?.includes('Demo App'),
+    )!;
+    rightClick(loose);
+    expect(labels()).toEqual(['New session here', '—', 'Collapse others']);
+  });
+
+  it('has no project items where the app cannot change projects', () => {
+    const { root } = renderSidebar();
+    rightClick(header(root, 'Demo App'));
+    expect(labels()).toEqual(['New session here']);
+  });
+
+  it('collapses every other group and leaves this one open', () => {
+    const onCollapsedGroupsChange = vi.fn();
+    const { root } = renderSidebar({ ...projectHandlers(), sessions: twoGroups(), onCollapsedGroupsChange });
+    rightClick(header(root, 'Demo App'));
+    choose('Collapse others');
+    expect(onCollapsedGroupsChange).toHaveBeenCalledTimes(1);
+    const collapsed = onCollapsedGroupsChange.mock.calls[0][0] as string[];
+    expect(collapsed).toHaveLength(1);
+    expect(collapsed[0]).not.toContain('demo app');
+  });
+
+  it('renames in place and saves on Enter', async () => {
+    const handlers = projectHandlers();
+    const { root } = renderSidebar(handlers);
+    rightClick(header(root, 'Demo App'));
+    choose('Rename');
+    await tick();
+    const field = root.querySelector<HTMLInputElement>('[data-project-rename]')!;
+    expect(field.value).toBe('Demo App');
+    field.value = 'Demo Site';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await tick();
+    expect(handlers.onRenameProject).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'demo-app' }),
+      'Demo Site',
+    );
+    flushSync();
+    expect(root.querySelector('[data-project-rename]')).toBeNull();
+  });
+
+  it('keeps the name when the rename is cancelled with Escape', async () => {
+    const handlers = projectHandlers();
+    const { root } = renderSidebar(handlers);
+    rightClick(header(root, 'Demo App'));
+    choose('Rename');
+    await tick();
+    const field = root.querySelector<HTMLInputElement>('[data-project-rename]')!;
+    field.value = 'Something else';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await tick();
+    flushSync();
+    expect(handlers.onRenameProject).not.toHaveBeenCalled();
+    expect(root.querySelector('[data-project-rename]')).toBeNull();
+  });
+
+  it('asks before removing a project and removes it only when confirmed', async () => {
+    const handlers = projectHandlers();
+    const { root } = renderSidebar(handlers);
+    rightClick(header(root, 'Demo App'));
+    choose('Remove project');
+    expect(menu()).toBeNull();
+    expect(confirmDialogState.current?.options).toMatchObject({
+      title: 'Remove project?',
+      confirmLabel: 'Remove',
+      destructive: true,
+    });
+    expect(confirmDialogState.current?.options.detail).toContain('Its folder and its sessions are kept.');
+    settleConfirmDialog(false);
+    await tick();
+    expect(handlers.onRemoveProject).not.toHaveBeenCalled();
+
+    rightClick(header(root, 'Demo App'));
+    choose('Remove project');
+    settleConfirmDialog(true);
+    await tick();
+    await tick();
+    expect(handlers.onRemoveProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'demo-app' }));
+  });
+});

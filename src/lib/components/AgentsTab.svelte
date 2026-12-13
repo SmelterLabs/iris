@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import type { MenuEntry } from '../contextMenu.svelte';
+  import { copyText } from '../contextMenus/clipboard';
+  import { provideRailTabActions } from '../contextMenus/rightRail';
+  import { compareCounterpart, subagentMenuItems } from '../contextMenus/subagents';
+  import { subagentInspection } from '../subagentInspection.svelte';
   import {
     getSubagentTail,
     getSubagentTranscript,
@@ -219,6 +224,52 @@
       stopping = false;
     }
   }
+
+  // --- Right-click menu and requests from it ---------------------------------------------
+  let steerInput = $state<HTMLInputElement | null>(null);
+
+  /** Show a worker and ask its detail view for one thing (see `subagentInspection.request`). */
+  function ask(subagentId: string, kind: 'steer' | 'stop') {
+    subagentInspection.request(subagentId, kind);
+    selectWorker(subagentId);
+  }
+
+  /** What a right-click on a worker's row offers (`contextMenus/subagents.ts`). */
+  function workerMenu(worker: SubagentState): MenuEntry[] {
+    const id = worker.subagentId;
+    const compare = context.onCompareSubagents;
+    return subagentMenuItems(
+      { worker, supported, workerCount: items.length },
+      {
+        open: () => selectWorker(id),
+        steer: () => ask(id, 'steer'),
+        stop: () => ask(id, 'stop'),
+        compare: compare ? () => compare(id, compareCounterpart(items, id)) : null,
+        copyOutput: () => copyText(worker.summary ?? '').catch(() => {}),
+      },
+    );
+  }
+
+  // A request made from a menu (this tab's rows, the pills in the chat) is carried out once
+  // its worker is the one shown. Declared after the reset above, so its notice is kept.
+  $effect(() => {
+    const worker = selectedWorker;
+    const pending = subagentInspection.command;
+    if (!active || !worker || !pending || pending.subagentId !== worker.subagentId) return;
+    untrack(() => {
+      const kind = subagentInspection.takeCommand(worker.subagentId);
+      if (kind === 'stop') void handleStop();
+      else if (kind === 'steer') void tick().then(() => steerInput?.focus());
+    });
+  });
+
+  // The tab's header in the rail offers Reload while this body is mounted.
+  $effect(() =>
+    provideRailTabActions('agents', () => {
+      const refresh = context.onRefreshSubagents;
+      return { reload: session && refresh ? { run: refresh } : null };
+    }),
+  );
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape' && selectedWorker) {
@@ -579,6 +630,7 @@
         <input
           type="text"
           bind:value={steerText}
+          bind:this={steerInput}
           disabled={!supported || !selectedWorker.live || steering}
           placeholder={!supported
             ? 'Steer requires native session connection'
@@ -641,6 +693,11 @@
               {worker}
               {nowMs}
               data-rail-subagent={worker.subagentId}
+              menu={{
+                label: `Sub-agent ${subagentTitle(worker)}`,
+                exclusive: true,
+                items: () => workerMenu(worker),
+              }}
               onclick={() => selectWorker(worker.subagentId)}
             />
           {/each}
