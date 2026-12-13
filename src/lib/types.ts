@@ -239,7 +239,7 @@ export interface AppBootstrap {
   buildSha: string;
   /** Build date stamped into the running binary, or `unstamped`. */
   buildDate: string;
-  /** Latest release tag reachable from this build (e.g. `v0.1.1`). */
+  /** Release tag for this app version if reachable from the build commit. */
   latestTag?: string | null;
   /** Commits this build is ahead of `latestTag` (`0` on an exact tag). */
   commitsAheadOfTag?: number | null;

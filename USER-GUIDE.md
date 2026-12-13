@@ -962,7 +962,7 @@ Open **Settings → Keyboard shortcuts** for platform-specific labels. Use Comma
 
 ## Versions and updates
 
-Use **Settings → About** to see the Iris build and configuration location. **Open containing folder** is a desktop action. The Hermes version belongs to the connected gateway. A `+` count after the Iris version means commits since a tag, not updates waiting to install.
+Use **Settings → About** to see the Iris build and configuration location. **Open containing folder** is a desktop action. The Hermes version belongs to the connected gateway. In About and the status bar, `v0.3.1+28` means the build is 28 commits past `v0.3.1`. Iris omits the count on the release itself or when it can’t verify that release tag in the build’s history.
 
 Choose **Stable** for tagged releases (default), or **Main** to follow the latest source. **Check** looks for an update; changing channels alone isn't an install. A standalone installation may open GitHub instead of rebuilding. A Main rebuild needs an accessible source checkout and build tools.
 

@@ -388,6 +388,11 @@ async fn check_stable(
     Err("Could not reach GitHub Releases to check for updates.".to_string())
 }
 
+// A release tag can arrive after the commit it names, even when main hasn't moved.
+fn fetch_main(repo_dir: &Path) -> Result<String, String> {
+    run_git(repo_dir, &["fetch", "--tags", "origin", "main"])
+}
+
 async fn check_main(
     current_version: &str,
     current_sha: &str,
@@ -401,7 +406,7 @@ async fn check_main(
         let dir_owned = dir.to_path_buf();
         let current_sha_owned = current_sha.to_string();
         let git_info = tokio::task::spawn_blocking(move || {
-            let _ = run_git(&dir_owned, &["fetch", "origin", "main"]);
+            let _ = fetch_main(&dir_owned);
             let target_ref = if run_git(&dir_owned, &["rev-parse", "--verify", "origin/main"]).is_ok() {
                 "origin/main"
             } else {
@@ -734,7 +739,7 @@ fn prepare_git_checkout(
     let dirty = run_git(repo_dir, &["status", "--porcelain"])?;
     match channel {
         UpdateChannel::Main => {
-            let _ = run_git(repo_dir, &["fetch", "origin", "main"]);
+            let _ = fetch_main(repo_dir);
             let head = run_git(repo_dir, &["rev-parse", "HEAD"]).unwrap_or_default();
             let origin_main = run_git(repo_dir, &["rev-parse", "origin/main"]).unwrap_or_default();
             if !origin_main.is_empty() && head != origin_main {
@@ -749,6 +754,7 @@ fn prepare_git_checkout(
                 if branch != "main" {
                     run_git(repo_dir, &["checkout", "main"])?;
                 }
+                // Tags were requested above. A conflicting tag must not block the fast-forward.
                 run_git(repo_dir, &["pull", "--ff-only", "origin", "main"])?;
             }
             Ok(())
@@ -881,6 +887,77 @@ pub fn open_https_url(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_git::release_distance;
+
+    fn test_repo() -> tempfile::TempDir {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        run_git(dir, &["init", "-b", "main"]).unwrap();
+        run_git(dir, &["config", "user.name", "Test"]).unwrap();
+        run_git(dir, &["config", "user.email", "test@example.invalid"]).unwrap();
+        run_git(dir, &["config", "commit.gpgSign", "false"]).unwrap();
+        run_git(dir, &["commit", "--allow-empty", "-m", "Release"]).unwrap();
+        repo
+    }
+
+    #[tokio::test]
+    async fn main_check_and_rebuild_fetch_release_tags_even_on_an_unchanged_branch() {
+        let origin = test_repo();
+        let dir = origin.path();
+        let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+        run_git(dir, &["tag", "-a", &tag, "-m", "Release"]).unwrap();
+        assert_eq!(release_distance(dir), Some((tag.clone(), 0)));
+        run_git(dir, &["commit", "--allow-empty", "-m", "Next"]).unwrap();
+        let head = run_git(dir, &["rev-parse", "HEAD"]).unwrap();
+
+        // Disable implicit tag following so both paths must request tags explicitly.
+        let checkout = tempfile::tempdir().unwrap();
+        let copy = checkout.path();
+        run_git(copy, &["clone", "--no-tags", dir.to_str().unwrap(), "."]).unwrap();
+        assert_eq!(release_distance(copy), None);
+        check_main(env!("CARGO_PKG_VERSION"), &head, Some(copy), false, false, false, 0)
+            .await
+            .unwrap();
+        assert_eq!(release_distance(copy), Some((tag.clone(), 1)));
+
+        run_git(copy, &["tag", "-d", &tag]).unwrap();
+        prepare_git_checkout(copy, UpdateChannel::Main, None).unwrap();
+        assert_eq!(release_distance(copy), Some((tag, 1)));
+    }
+
+    #[test]
+    fn main_fast_forwards_without_overwriting_a_conflicting_tag() {
+        let origin = test_repo();
+        let dir = origin.path();
+        run_git(dir, &["tag", "v0.1.0"]).unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let copy = checkout.path();
+        run_git(copy, &["clone", dir.to_str().unwrap(), "."]).unwrap();
+        let original = run_git(copy, &["rev-parse", "v0.1.0"]).unwrap();
+
+        run_git(dir, &["commit", "--allow-empty", "-m", "Next"]).unwrap();
+        run_git(dir, &["tag", "-f", "v0.1.0"]).unwrap();
+        let target = run_git(dir, &["rev-parse", "HEAD"]).unwrap();
+
+        prepare_git_checkout(copy, UpdateChannel::Main, None).unwrap();
+        assert_eq!(run_git(copy, &["rev-parse", "HEAD"]).unwrap(), target);
+        assert_eq!(run_git(copy, &["rev-parse", "v0.1.0"]).unwrap(), original);
+    }
+
+    #[test]
+    fn build_ignores_other_versions_and_a_release_on_a_divergent_branch() {
+        let repo = test_repo();
+        let dir = repo.path();
+        run_git(dir, &["tag", "v0.0.1"]).unwrap();
+        run_git(dir, &["checkout", "-b", "release"]).unwrap();
+        run_git(dir, &["commit", "--allow-empty", "-m", "Release only"]).unwrap();
+        run_git(dir, &["checkout", "main"]).unwrap();
+        run_git(dir, &["commit", "--allow-empty", "-m", "Main only"]).unwrap();
+        assert_eq!(release_distance(dir), None);
+        let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+        run_git(dir, &["tag", &tag, "release"]).unwrap();
+        assert_eq!(release_distance(dir), None);
+    }
 
     #[test]
     fn parses_semver_variants() {
