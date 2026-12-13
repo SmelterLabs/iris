@@ -15,10 +15,11 @@
 
   /**
    * One sub-agent as a compact row with no card around it: the model's borderless logo
-   * (orbited by its halo while the worker runs), the model's name and the elapsed time,
-   * and under them one line saying what the worker is doing, or how it ended and in how
-   * many steps. The row is a button; `selected` marks the worker being inspected with a
-   * wash and a ring in the model's tint.
+   * (orbited by its halo while the worker runs) and, beside it, two tight lines: the
+   * model's name with the elapsed time, and what the worker is doing, or how it ended and
+   * in how many steps. The logo is centred on the two lines, so the row is no taller than
+   * its text. The row is a button; `selected` marks the worker being inspected with a wash
+   * and a ring in the model's tint.
    *
    * The row keeps no state and starts no timer: the host passes the clock (`nowMs`) and
    * decides what a click does and what a right-click offers (`menu`). Other attributes (a `data-` mark, for example) go on the
@@ -55,44 +56,46 @@
   use:menuTarget={menu}
   {...rest}
 >
-  <span class="iris-subagent-row-top">
-    <span class="iris-subagent-row-who">
-      <ModelLogo
-        model={worker.model}
-        provider={worker.provider}
-        size={19}
-        working={look === 'working'}
-        decorative
-      />
-      <span class="iris-subagent-row-name text-scaled-[12.5px]" data-subagent-model>{name}</span>
+  <ModelLogo
+    model={worker.model}
+    provider={worker.provider}
+    size={15}
+    working={look === 'working'}
+    decorative
+  />
+  <span class="iris-subagent-row-body">
+    <span class="iris-subagent-row-top">
+      <span class="iris-subagent-row-name text-scaled-[12px]" data-subagent-model>{name}</span>
+      <span class="iris-subagent-row-meta">
+        <span class="iris-subagent-row-time text-scaled-[10.5px]" data-subagent-elapsed>{elapsed}</span>
+        <svg class="iris-subagent-row-arrow" viewBox="0 0 8 12" width="5" height="8" aria-hidden="true">
+          <path d="M1.5 1.5 6 6l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </span>
     </span>
-    <span class="iris-subagent-row-meta">
-      <span class="iris-subagent-row-time text-scaled-[11px]" data-subagent-elapsed>{elapsed}</span>
-      <svg class="iris-subagent-row-arrow" viewBox="0 0 8 12" width="6" height="9" aria-hidden="true">
-        <path d="M1.5 1.5 6 6l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
+    <span
+      class="iris-subagent-row-line iris-subagent-row-line-{look} text-scaled-[11px]"
+      data-subagent-line
+    >
+      {line}
     </span>
-  </span>
-  <span
-    class="iris-subagent-row-line iris-subagent-row-line-{look} text-scaled-[11.5px]"
-    data-subagent-line
-  >
-    {line}
   </span>
 </button>
 
 <style>
+  /* The logo, then the two lines beside it. */
   .iris-subagent-row {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
+    align-items: center;
+    gap: 7px;
     width: 100%;
     min-width: 0;
-    padding: 9px 11px;
+    padding: 4px 9px 4px 6px;
     border: 0;
-    border-radius: 18px;
+    border-radius: 12px;
     background: var(--subagent-row-wash);
     color: inherit;
+    line-height: 1.3;
     text-align: left;
     cursor: pointer;
     transition:
@@ -109,17 +112,17 @@
     box-shadow: inset 0 0 0 1px var(--model-tint-halo);
   }
 
+  .iris-subagent-row-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
   .iris-subagent-row-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    min-width: 0;
-  }
-  .iris-subagent-row-who {
-    display: flex;
-    align-items: center;
-    gap: 9px;
     min-width: 0;
   }
   .iris-subagent-row-name {
@@ -133,7 +136,7 @@
     display: inline-flex;
     flex: none;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     color: var(--text-dim);
   }
   .iris-subagent-row-time {
@@ -152,11 +155,10 @@
     transform: translateX(2px);
   }
 
-  /* Under the name, in line with it: the logo's box is 30px and the gap 9px. */
+  /* Under the name and in line with it: both are in the column beside the logo. */
   .iris-subagent-row-line {
     display: block;
     overflow: hidden;
-    padding-left: 39px;
     color: var(--text-muted);
     text-overflow: ellipsis;
     white-space: nowrap;

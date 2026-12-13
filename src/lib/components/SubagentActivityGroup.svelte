@@ -92,13 +92,13 @@
           <ModelLogo
             model={worker.model}
             provider={worker.provider}
-            size={19}
+            size={14}
             working={state === 'working'}
             decorative
           />
-          <span class="iris-subagent-pill-name text-scaled-[12.5px]" data-subagent-model>{name}</span>
+          <span class="iris-subagent-pill-name text-scaled-[12px]" data-subagent-model>{name}</span>
           {#if active}
-            <span class="iris-subagent-pill-verb text-scaled-[11.5px]" data-subagent-verb>· {line}</span>
+            <span class="iris-subagent-pill-verb text-scaled-[11px]" data-subagent-verb>· {line}</span>
           {:else}
             <span
               class="iris-subagent-pill-dot iris-subagent-pill-dot-{state}"
@@ -106,18 +106,18 @@
               aria-hidden="true"
             ></span>
             {#if outcome}
-              <span class="iris-subagent-pill-outcome iris-subagent-pill-outcome-{state} text-scaled-[11.5px]">
+              <span class="iris-subagent-pill-outcome iris-subagent-pill-outcome-{state} text-scaled-[11px]">
                 {outcome}
               </span>
             {/if}
           {/if}
-          <span class="iris-subagent-pill-time text-scaled-[11px]" data-subagent-elapsed>{elapsed}</span>
+          <span class="iris-subagent-pill-time text-scaled-[10.5px]" data-subagent-elapsed>{elapsed}</span>
         </button>
       {/each}
       {#if roster.items.length >= 2 && onCompare}
         <button
           type="button"
-          class="iris-subagent-compare iris-focus-ring text-scaled-[11.5px]"
+          class="iris-subagent-compare iris-focus-ring text-scaled-[11px]"
           title="Compare two workers side by side"
           data-compare-subagents
           onclick={() => onCompare(roster.items[0]?.subagentId, roster.items[1]?.subagentId)}
@@ -139,26 +139,28 @@
   .iris-subagent-pills {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
     min-width: 0;
   }
   .iris-subagent-pill-cluster {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     min-width: 0;
     padding-left: 2px;
   }
 
-  /* A pill of translucent glass in its model's tint: the chat shows through it. */
+  /* A pill of translucent glass in its model's tint: the chat shows through it. It is as
+     tall as its logo's halo and no wider than the column: in a narrow one the verb gives
+     way first, then the model's name, and the status and the timer are never pushed out. */
   .iris-subagent-pill {
     display: inline-flex;
     align-items: center;
-    gap: 9px;
+    gap: 6px;
     min-width: 0;
     max-width: 100%;
-    padding: 6px 15px 6px 8px;
+    padding: 2px 10px 2px 4px;
     border: 0;
     border-radius: 999px;
     background: var(--model-tint-bg);
@@ -167,7 +169,7 @@
       inset 0 0 0 1px var(--model-tint-edge),
       inset 0 1px 0 var(--subagent-pill-sheen);
     font-weight: 500;
-    line-height: 1.5;
+    line-height: 1.25;
     text-align: left;
     cursor: pointer;
     transition:
@@ -180,22 +182,26 @@
     filter: brightness(1.1);
     box-shadow:
       inset 0 0 0 1px var(--model-tint-halo),
-      0 8px 20px -10px var(--model-tint-glow);
+      0 6px 16px -10px var(--model-tint-glow);
   }
   /* The inspected worker: a ring in the model's own colour, lifted off the chat. */
   .iris-subagent-pill-inspected,
   .iris-subagent-pill-inspected:hover {
     box-shadow:
       inset 0 0 0 1.5px var(--model-tint-halo),
-      0 0 0 3px var(--model-tint-bg),
-      0 10px 24px -10px var(--model-tint-glow);
+      0 0 0 2px var(--model-tint-bg),
+      0 8px 18px -10px var(--model-tint-glow);
   }
 
   .iris-subagent-pill-name {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
   .iris-subagent-pill-verb {
+    flex: 0 100 auto;
     min-width: 0;
     max-width: 175px;
     overflow: hidden;
@@ -213,22 +219,22 @@
 
   .iris-subagent-pill-dot {
     flex: none;
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     background: var(--text-dim);
   }
   .iris-subagent-pill-dot-returned {
     background: var(--ok);
-    box-shadow: 0 0 8px var(--ok-edge);
+    box-shadow: 0 0 6px var(--ok-edge);
   }
   .iris-subagent-pill-dot-failed {
     background: var(--err);
-    box-shadow: 0 0 8px var(--err-edge);
+    box-shadow: 0 0 6px var(--err-edge);
   }
   .iris-subagent-pill-dot-stopped {
     background: var(--warn);
-    box-shadow: 0 0 8px var(--warn-edge);
+    box-shadow: 0 0 6px var(--warn-edge);
   }
   .iris-subagent-pill-outcome {
     flex: none;
@@ -243,12 +249,14 @@
   }
 
   .iris-subagent-compare {
-    padding: 5px 12px;
+    flex: none;
+    padding: 3px 10px;
     border: 0;
     border-radius: 999px;
     background: var(--subagent-pill-quiet);
     color: var(--text-muted);
     font-weight: 500;
+    line-height: 1.25;
     cursor: pointer;
     transition:
       background 150ms ease,

@@ -203,8 +203,8 @@
     </label>
   </div>
 
-  <!-- A stand-in for the chat stage: the pills in the transcript, the agent pane over its
-       top right and the stream pane down its right edge. Set 0 workers, then some, to watch
+  <!-- A stand-in for the chat stage: the pills in the transcript, the agent pane centred on
+       its right edge and the stream pane down that edge. Set 0 workers, then some, to watch
        the agent pane slide out. -->
   <div
     class="relative overflow-hidden rounded-2xl p-5"

@@ -8,10 +8,29 @@ import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
 import SubagentActivityGroup from './SubagentActivityGroup.svelte';
+import source from './SubagentActivityGroup.svelte?raw';
 
 const NOW = 1_800_000_000_000;
 
 let mounted: Record<string, unknown>[] = [];
+
+/** The component's stylesheet. */
+const styleOf = (source: string) => source.slice(source.indexOf('<style>'));
+
+/** The declarations of one rule of a component's stylesheet. */
+function rule(source: string, selector: string): string {
+  const css = styleOf(source);
+  const start = css.indexOf(`${selector} {`);
+  expect([selector, start >= 0]).toEqual([selector, true]);
+  return css.slice(start, css.indexOf('}', start));
+}
+
+/** One length of a rule, in pixels: `px(rule, 'gap')`. For `padding`, its values in order. */
+function px(declarations: string, property: string): number[] {
+  const match = new RegExp(`(?:^|[\\s;{])${property}:\\s*([^;]+);`).exec(declarations);
+  expect([property, match !== null]).toEqual([property, true]);
+  return match![1].trim().split(/\s+/).map((value) => Number.parseFloat(value));
+}
 
 function worker(overrides: Partial<SubagentState> = {}): SubagentState {
   return {
@@ -292,6 +311,64 @@ describe('SubagentActivityGroup', () => {
     document.body.innerHTML = '';
     render([running()], { onCompare });
     expect(document.querySelector('[data-compare-subagents]')).toBeNull();
+  });
+});
+
+describe('how light a cluster of sub-agent pills is', () => {
+  it('draws a pill barely taller than its small logo', () => {
+    render([running(), returned()]);
+    for (const logo of document.querySelectorAll<HTMLElement>('[data-subagent-pill] [data-model-logo]')) {
+      expect(Number.parseFloat(logo.style.getPropertyValue('--model-logo-size'))).toBeLessThanOrEqual(14);
+    }
+
+    const base = rule(source, '.iris-subagent-pill');
+    const [top, right, bottom, left] = px(base, 'padding');
+    expect(Math.max(top, bottom)).toBeLessThanOrEqual(3);
+    expect(right).toBeLessThanOrEqual(10);
+    expect(left).toBeLessThanOrEqual(5);
+    expect(px(base, 'gap')[0]).toBeLessThanOrEqual(6);
+    expect(px(base, 'line-height')[0]).toBeLessThanOrEqual(1.3);
+  });
+
+  it('keeps the pills of several workers close together', () => {
+    expect(px(rule(source, '.iris-subagent-pill-cluster'), 'gap')[0]).toBeLessThanOrEqual(6);
+    expect(rule(source, '.iris-subagent-pill-cluster')).toMatch(/flex-wrap:\s*wrap;/);
+    const compare = px(rule(source, '.iris-subagent-compare'), 'padding');
+    expect(compare[0]).toBeLessThanOrEqual(3);
+    expect(compare[1]).toBeLessThanOrEqual(10);
+  });
+
+  it('shortens a long model name before the status or the timer leaves the pill', () => {
+    render([
+      running({ model: 'vendor-x/an-exceptionally-long-experimental-model-name-preview-2026-11-30' }),
+      worker({ subagentId: 'sub-failed', status: 'failed', live: false, summary: 'Timed out' }),
+    ]);
+    // The whole name is still in the pill; only its drawing is cut.
+    const el = pill('sub-a');
+    expect(text(el, '[data-subagent-model]')!.length).toBeGreaterThan(20);
+    expect(el.getAttribute('aria-label')).toContain(text(el, '[data-subagent-model]')!);
+
+    const base = rule(source, '.iris-subagent-pill');
+    expect(base).toMatch(/max-width:\s*100%;/);
+    expect(base).toMatch(/min-width:\s*0;/);
+
+    const name = rule(source, '.iris-subagent-pill-name');
+    expect(name).not.toMatch(/flex:\s*none;/);
+    expect(name).toMatch(/flex:\s*0 1 auto;/);
+    expect(name).toMatch(/min-width:\s*0;/);
+    expect(name).toMatch(/overflow:\s*hidden;/);
+    expect(name).toMatch(/text-overflow:\s*ellipsis;/);
+    expect(name).toMatch(/white-space:\s*nowrap;/);
+
+    // The verb gives way long before the name does.
+    const verb = rule(source, '.iris-subagent-pill-verb');
+    expect(verb).toMatch(/flex:\s*0 100 auto;/);
+    expect(verb).toMatch(/min-width:\s*0;/);
+
+    // What must stay readable keeps its width.
+    for (const fixed of ['.iris-subagent-pill-time', '.iris-subagent-pill-dot', '.iris-subagent-pill-outcome']) {
+      expect([fixed, /flex:\s*none;/.test(rule(source, fixed))]).toEqual([fixed, true]);
+    }
   });
 });
 
