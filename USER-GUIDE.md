@@ -355,7 +355,7 @@ Only what was written to be read sits in a bubble: your message on the right, th
 
 ### Replies: formatting, files and media
 
-- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. On Windows, right-click and choose **Open in Browser pane** to see the page alongside your chat, or **Open in external browser** to use your default browser.
+- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. Right-click a link for **Copy link** and **Open in external browser**; on Windows the menu also has **Open in Browser pane**, which shows the page alongside your chat. See [the right-click menu](#the-right-click-menu).
 - **Files in replies:** a file path or a link to a file that the Artifacts tab can show opens there when clicked.
 - **Media from the agent:** when an agent includes media (a Hermes `MEDIA:<path>` tag, a Markdown image pointing at a file or an `https://` address, or an image part), Iris shows it in the reply:
   - **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.avif`, `.svg`, `.ico`) appear where they are mentioned; large ones are scaled down. Click an image for the full-size preview with its dimensions, size and path.
@@ -665,7 +665,7 @@ A real terminal on your computer. It is part of the desktop app only; Iris in a 
 - **When a shell ends on its own** (for example after `exit`), its sub-tab stays open, marked **(ended)**, with the exit code on the last line. If every sub-tab is closed, **New shell** starts one.
 - **Clear** empties the screen and scrollback of the shown terminal.
 - **Send selection to chat:** select text with the mouse, then click **Send selection to chat**. The text is added to the end of your message as a code block, and the cursor moves to the message box. Nothing is sent. The button is off until text is selected and a session is open.
-- **Copy and paste:** `Ctrl+C` copies when text is selected and interrupts the program when nothing is. `Ctrl+Shift+C` always copies. `Ctrl+V` pastes.
+- **Copy and paste:** `Ctrl+C` copies when text is selected and interrupts the program when nothing is. `Ctrl+Shift+C` always copies. `Ctrl+V` pastes. Right-click offers **Copy** and **Paste** too.
 - **Shortcuts:** while you type in a terminal, keys go to the shell, so Iris shortcuts do not fire. `Ctrl+Shift+R` still closes the rail, and that ends its shells.
 - **Sessions on another computer:** the tab says the agent runs elsewhere. Shells open on your computer, in your home folder. Opening a shell on the remote host over SSH is not available.
 - **If a shell does not start,** the sub-tab says why (for example, the session's folder no longer exists on this computer) and offers **Try again**.
@@ -840,6 +840,27 @@ Open **Settings → Appearance**. Appearance choices take effect as you make the
 - **Show message timestamps** puts the send time under your message and the finish time under a reply. Hover or focus a time for the full date. **Session list density** offers two-line **Comfortable** or one-line **Compact** rows.
 - **Menu transparency** offers **Glass**, **More solid** and **Solid**. System contrast and transparency preferences can force solid surfaces. **Status bar** shows or hides the bottom strip. If figures disappear in a small window, give the strip more room.
 
+### The right-click menu
+
+In the desktop app, right-clicking shows an Iris menu with the actions that apply where you clicked. Where nothing applies (empty space, a heading, a toolbar), no menu appears.
+
+| Where you right-click | What the menu offers |
+|---|---|
+| Selected text, anywhere | **Copy**. |
+| A text field: the message box, a search box, a field in Settings | **Cut**, **Copy**, **Paste** and **Select all**. Each is greyed out when it does not apply: nothing selected, nothing to select, or a field you cannot change. Cut and Copy stay off in password and token fields. |
+| A message in a chat | **Copy message** (the whole message, as Markdown for a reply) and, on a saved message, **Fork from here**. **Copy** is added when text is selected. |
+| A web link | **Copy link**, plus **Open in Browser pane** (Windows) and **Open in external browser** for a link in a reply. |
+| A code block in a reply | **Copy code**. |
+| A picture in a chat | **Open picture** and **Copy image**. |
+| The terminal | **Copy** (when text is selected) and **Paste**. |
+
+- **Paste in the message box** behaves like `Ctrl+V`: a copied picture or long text becomes an attachment.
+- **Keyboard:** `Up` and `Down` move through the items, `Home` and `End` jump to the first and last, `Enter` chooses, `Esc` closes. The usual shortcuts (`Ctrl+X`, `Ctrl+C`, `Ctrl+V`, `Ctrl+A`) keep working and are shown beside the items.
+- **Closing:** the menu closes when you choose an item, click or scroll elsewhere, press `Esc`, or switch to another window.
+- **Menus that were already there** are unchanged: right-click a session in the sidebar for its [session actions](#session-actions), or a row in the [Files](#files) tab for its file actions.
+- **Web pages** in the Browser tab and in a sandbox keep their own page menus.
+- **In a browser** (Iris on the web), right-click shows your browser's own menu.
+
 ### Shortcut reference
 
 Open **Settings → Keyboard shortcuts** for platform-specific labels. Use Command in place of Ctrl on macOS. Browser or operating-system shortcuts can take precedence, particularly for new windows, closing windows and reloads; use the onscreen controls instead.
@@ -890,6 +911,7 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 | Attaching a file or picture from your device (paste, drop, file picker, screenshot) | Not available. Long pasted text is still attached, and project files on the server can be added by path or with `@`. |
 | Opening a folder or file in your file manager, opening the config folder | Not available. |
 | `iris://session/...` links | Open the desktop app, not the web app. |
+| The Iris right-click menu | Not shown; your browser's own menu appears. Session and file rows keep their Iris menus. |
 | Desktop rebuild | Not available. A server update in About can still interrupt all connected users. |
 
 **"This computer" means the server.** Folder choosers, local file previews and **Sync & Restart Gateway** act on the computer that runs `iris-web`, not on the device in your hand.

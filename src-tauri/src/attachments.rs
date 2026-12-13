@@ -683,6 +683,33 @@ pub fn read_clipboard(store: &AttachmentStore, image_name: &str) -> Result<Clipb
     }
 }
 
+/// What a paste would bring, read without staging anything.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardPeek {
+    /// Clipboard text, when there is any.
+    pub text: Option<String>,
+    /// Copied files, or a picture with no text beside it.
+    pub has_files: bool,
+}
+
+/// Look at the system clipboard for the right-click menu's Paste, which cannot read it from the
+/// webview without a permission prompt.
+#[cfg(feature = "desktop")]
+pub fn peek_clipboard() -> Result<ClipboardPeek, String> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|e| format!("The clipboard could not be opened: {e}"))?;
+    let copied_files = clipboard.get().file_list().map(|files| !files.is_empty()).unwrap_or(false);
+    let text = clipboard.get_text().ok().filter(|text| !text.is_empty());
+    let has_files = copied_files || (text.is_none() && clipboard.get_image().is_ok());
+    Ok(ClipboardPeek { text, has_files })
+}
+
+#[cfg(not(feature = "desktop"))]
+pub fn peek_clipboard() -> Result<ClipboardPeek, String> {
+    Err("System clipboard access is only available in the Iris desktop app.".to_string())
+}
+
 // --- Screenshots -----------------------------------------------------------------------------
 
 /// A screen or window that can be captured.

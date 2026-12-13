@@ -10,8 +10,8 @@ use crate::attachment_send::{
 #[cfg(feature = "desktop")]
 use crate::attachments::capture_target;
 use crate::attachments::{
-    list_capture_targets, read_clipboard, AttachmentKind, AttachmentPreview,
-    AttachmentStore, CaptureTarget, ClipboardContent, StageOutcome, StagedAttachment, UploadedCopy,
+    list_capture_targets, peek_clipboard, read_clipboard, AttachmentKind, AttachmentPreview,
+    AttachmentStore, CaptureTarget, ClipboardContent, ClipboardPeek, StageOutcome, StagedAttachment, UploadedCopy,
 };
 use crate::deploy::is_local_base_url;
 use crate::project_files::{self, ProjectFilesOutcome};
@@ -103,6 +103,12 @@ pub async fn attachments_read_clipboard(
 ) -> Result<ClipboardContent, String> {
     let store = Arc::clone(&attachments.store);
     blocking(move || read_clipboard(&store, &image_name)).await?
+}
+
+/// The clipboard's text, and whether it holds files or a picture, for the right-click menu's Paste.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn attachments_peek_clipboard() -> Result<ClipboardPeek, String> {
+    blocking(peek_clipboard).await?
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

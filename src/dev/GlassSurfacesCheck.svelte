@@ -1,7 +1,9 @@
 <script lang="ts">
   import ChatArea from '../lib/components/ChatArea.svelte';
+  import ChatLinks from '../lib/components/ChatLinks.svelte';
   import ChatWorkspace from '../lib/components/ChatWorkspace.svelte';
   import ConfirmDialogHost from '../lib/components/ConfirmDialogHost.svelte';
+  import ContextMenu from '../lib/components/ContextMenu.svelte';
   import SessionSidebar from '../lib/components/SessionSidebar.svelte';
   import TextZoomIndicator from '../lib/components/TextZoomIndicator.svelte';
   import { confirmDialog } from '../lib/confirmDialog.svelte';
@@ -183,3 +185,5 @@
 {/if}
 
 <ConfirmDialogHost />
+<ChatLinks onPane={noop} onError={noop} />
+<ContextMenu enabled />

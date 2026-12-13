@@ -119,6 +119,7 @@
     SessionSummary,
     SkillInfo,
   } from '../types';
+  import { copyText, registerContextMenuItems } from '../contextMenu';
   import ActivityStream from './ActivityStream.svelte';
   import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
@@ -1061,6 +1062,35 @@
     }
   }
 
+  // Right-click on a message: its actions join the window's shared menu (ContextMenu.svelte).
+  $effect(() =>
+    registerContextMenuItems((target) => {
+      const bubble = target.closest<HTMLElement>('[data-block-id]');
+      if (!bubble || !transcriptEl?.contains(bubble)) return null;
+      const id = bubble.dataset.blockId;
+      for (const turn of turns) {
+        for (const block of turn.blocks) {
+          if (block.id !== id || block.kind === 'activity') continue;
+          const text = block.text;
+          const boundary = onForkMessage && !session.localOnly ? block.boundary : undefined;
+          return [
+            ...(text ? [{ id: 'copy-message', label: 'Copy message', run: () => copyText(text) }] : []),
+            ...(boundary
+              ? [{
+                  id: 'fork-message',
+                  label: 'Fork from here',
+                  disabled: forking,
+                  title: forkReason(boundary) ?? undefined,
+                  run: () => forkHere(boundary),
+                }]
+              : []),
+          ];
+        }
+      }
+      return null;
+    }),
+  );
+
   // Load persisted messages whenever session or historyVersion changes
   $effect(() => {
     const aid = historyAgentId;
@@ -1756,6 +1786,7 @@
                   class:iris-bubble-timed={userTimeMs !== null || !!boundary}
                   class:iris-bubble-fork={!!boundary}
                   data-block="user"
+                  data-block-id={block.id}
                 >
                   <div class="mb-1 text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
                     {block.steer ? 'You · steer' : 'You'}
@@ -1848,6 +1879,7 @@
                   class:iris-bubble-timed={replyTimeMs !== null || !!boundary}
                   class:iris-bubble-fork={!!boundary}
                   data-block="reply"
+                  data-block-id={block.id}
                 >
                   {#if isFirstReply(turn, blockIndex) || block.roleLabel}
                     <div class="mb-1.5 flex items-center justify-between gap-3 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">

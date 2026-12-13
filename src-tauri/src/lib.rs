@@ -1678,6 +1678,7 @@ pub fn run() {
             attachment_commands::attachments_stage_paths,
             attachment_commands::attachments_stage_text,
             attachment_commands::attachments_read_clipboard,
+            attachment_commands::attachments_peek_clipboard,
             attachment_commands::attachments_capture_targets,
             attachment_commands::attachments_capture,
             attachment_commands::attachments_preview,

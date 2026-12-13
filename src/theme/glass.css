@@ -1066,6 +1066,49 @@ select optgroup {
   outline: none;
 }
 
+/* The right-click menu (ContextMenu.svelte): shortcut hints, separators, muted disabled rows. */
+.iris-menu-shortcut {
+  flex: none;
+  padding-left: 18px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.iris-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--glass-hairline-strong);
+}
+
+.iris-context-menu {
+  outline: none;
+  transform-origin: top left;
+  animation: iris-context-menu-in 110ms ease-out both;
+}
+
+.iris-context-menu .iris-menu-item {
+  padding-inline: 10px;
+}
+
+.iris-context-menu .iris-menu-item:disabled {
+  color: var(--text-dim);
+  opacity: 0.5;
+  cursor: default;
+}
+
+@keyframes iris-context-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-context-menu {
+    animation: none;
+  }
+}
+
 /* Behind a modal dialog: the app is dimmed and lightly blurred. */
 .iris-modal-backdrop {
   background: var(--float-scrim);

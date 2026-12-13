@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import * as ipc from './lib/ipc';
 import { sendTurn } from './lib/attachmentsIpc';
+import { buildContextMenu } from './lib/contextMenu';
 import type { RunStreamPayload, SessionSummary } from './lib/types';
 
 vi.mock('./lib/ipc', { spy: true });
@@ -232,4 +233,17 @@ it('deduplicates a live turn on reload and still loads saved history at completi
   expect(messages).toHaveBeenCalledTimes(3);
   expect(transcript().textContent).toContain('Saved answer');
   expect(transcript().textContent?.match(/Continue/g)).toHaveLength(1);
+});
+
+it('adds a message\'s own actions to the right-click menu, and nothing outside the transcript', async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const bubble = document.querySelector<HTMLElement>('[data-block="user"]')!;
+  const groups = buildContextMenu(bubble.querySelector('div:last-of-type') ?? bubble);
+  expect(groups).toHaveLength(1);
+  expect(groups[0][0].label).toBe('Copy message');
+  await groups[0][0].run();
+  expect(writeText).toHaveBeenCalledWith('Saved first');
+  expect(buildContextMenu(row('Second'))).toEqual([]);
+  expect(buildContextMenu(document.querySelector('.iris-chat-header')!)).toEqual([]);
 });

@@ -826,6 +826,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "attachments_peek_clipboard" => {
+            map_cmd(attachment_commands::attachments_peek_clipboard().await)
+        }
         "attachments_capture_targets" => {
             map_cmd(attachment_commands::attachments_capture_targets().await)
         }

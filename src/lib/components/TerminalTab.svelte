@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
+  import { peekClipboard } from '../attachmentsIpc';
+  import { registerContextMenuItems } from '../contextMenu';
   import { matchesShortcut } from '../shortcuts';
   import {
     exitNotice,
@@ -279,6 +281,34 @@
       // The terminal was disposed between the size change and this call.
     }
   }
+
+  // Right-click in a terminal: copy and paste join the window's shared menu (ContextMenu.svelte).
+  onMount(() =>
+    registerContextMenuItems((target) => {
+      const term = [...views.values()].find((view) => view.term.element?.contains(target))?.term;
+      if (!term) return null;
+      return [
+        {
+          id: 'copy',
+          label: 'Copy',
+          disabled: !term.hasSelection(),
+          run: () => {
+            copySelection(term);
+            term.focus();
+          },
+        },
+        {
+          id: 'paste',
+          label: 'Paste',
+          run: async () => {
+            const text = await peekClipboard().then((held) => held.text ?? '', () => '');
+            if (text) term.paste(text);
+            term.focus();
+          },
+        },
+      ];
+    }),
+  );
 
   function copySelection(term: Terminal): boolean {
     const text = term.getSelection();

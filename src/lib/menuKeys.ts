@@ -51,3 +51,18 @@ export function clampPopupPosition(
     y: Math.round(Math.max(margin, Math.min(preferred.y, maxY))),
   };
 }
+
+/**
+ * Top-left corner for a menu opened at the pointer: below and to the right of it, flipped
+ * to the other side of the pointer when it would overflow, and never past the margin.
+ */
+export function pointerPopupPosition(
+  at: { x: number; y: number },
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+  margin = 8,
+): { x: number; y: number } {
+  const x = at.x + size.width + margin > viewport.width ? at.x - size.width : at.x;
+  const y = at.y + size.height + margin > viewport.height ? at.y - size.height : at.y;
+  return clampPopupPosition({ x, y }, size, viewport, margin);
+}

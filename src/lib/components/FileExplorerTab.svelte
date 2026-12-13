@@ -448,7 +448,7 @@
   });
 </script>
 
-<svelte:window onclick={() => closeMenu()} onblur={() => closeMenu()} />
+<svelte:window onclick={() => closeMenu()} oncontextmenucapture={() => closeMenu()} onblur={() => closeMenu()} />
 
 {#snippet entryRow(
   entry: DirEntry,

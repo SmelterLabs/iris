@@ -8,6 +8,7 @@
   import ChatArea from './lib/components/ChatArea.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
   import ConfirmDialogHost from './lib/components/ConfirmDialogHost.svelte';
+  import ContextMenu from './lib/components/ContextMenu.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
@@ -3824,3 +3825,4 @@
 
 <!-- Every confirmation in the app is shown here; see lib/confirmDialog.svelte.ts. -->
 <ConfirmDialogHost />
+<ContextMenu />

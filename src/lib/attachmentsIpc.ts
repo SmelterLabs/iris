@@ -83,6 +83,18 @@ export async function readClipboard(imageName: string): Promise<ClipboardContent
   return invokeCommand<ClipboardContent>('attachments_read_clipboard', { imageName });
 }
 
+export interface ClipboardPeek {
+  text: string | null;
+  /** Copied files, or a picture with no text beside it. */
+  hasFiles: boolean;
+}
+
+/** What a paste would bring, read in Rust so the webview asks for no clipboard permission. */
+export async function peekClipboard(): Promise<ClipboardPeek> {
+  requireApp();
+  return invokeCommand<ClipboardPeek>('attachments_peek_clipboard');
+}
+
 export interface CaptureTarget {
   kind: 'screen' | 'window';
   id: number;

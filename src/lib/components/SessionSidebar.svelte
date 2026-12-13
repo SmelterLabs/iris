@@ -863,6 +863,10 @@
   onclick={() => {
     contextMenu = null;
   }}
+  oncontextmenucapture={() => {
+    // A right-click anywhere starts a new menu; a session row then opens this one again.
+    contextMenu = null;
+  }}
   onblur={() => {
     contextMenu = null;
   }}
