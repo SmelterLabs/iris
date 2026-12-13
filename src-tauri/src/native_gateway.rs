@@ -2237,6 +2237,181 @@ pub async fn get_subagent_tail_native(
     }))
 }
 
+/// Rows `session.transcript` returns when no `limit` is asked for.
+const SUBAGENT_TRANSCRIPT_DEFAULT_LIMIT: usize = 200;
+/// The gateway refuses a `session.transcript` page larger than this.
+const SUBAGENT_TRANSCRIPT_MAX_LIMIT: usize = 500;
+
+/// Params of a sub-agent `session.transcript` read.
+///
+/// The gateway reads oldest first unless told otherwise, so `order: "latest"` is always sent:
+/// the first page is then the newest rows (in display order) and `next_cursor` pages back
+/// towards the start, null once the oldest row was served. A cursor is bound to the order it
+/// was issued for, so the same order goes with every page.
+fn subagent_transcript_params(
+    session_id: &str,
+    subagent_id: &str,
+    limit: Option<usize>,
+    cursor: Option<&str>,
+) -> Value {
+    let limit = limit
+        .unwrap_or(SUBAGENT_TRANSCRIPT_DEFAULT_LIMIT)
+        .clamp(1, SUBAGENT_TRANSCRIPT_MAX_LIMIT);
+    let mut params = Map::new();
+    params.insert("session_id".into(), json!(session_id));
+    params.insert("subagent_id".into(), json!(subagent_id));
+    params.insert("order".into(), json!("latest"));
+    params.insert("limit".into(), json!(limit));
+    if let Some(c) = cursor.map(str::trim).filter(|s| !s.is_empty()) {
+        params.insert("cursor".into(), json!(c));
+    }
+    Value::Object(params)
+}
+
+fn non_null<'a>(row: &'a Value, key: &str) -> Option<&'a Value> {
+    row.get(key).filter(|v| !v.is_null())
+}
+
+/// The call a gateway tool row describes (`name` + `args`), in the stored `tool_calls` shape.
+fn tool_call_from_row(row: &Value) -> Option<Value> {
+    let name = row
+        .get("name")
+        .or_else(|| row.get("tool_name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let arguments = match non_null(row, "args") {
+        Some(Value::String(raw)) => raw.clone(),
+        Some(args) => args.to_string(),
+        None => "{}".to_string(),
+    };
+    let mut call = Map::new();
+    if let Some(id) = non_null(row, "tool_call_id") {
+        call.insert("id".into(), id.clone());
+    }
+    call.insert("type".into(), json!("function"));
+    call.insert(
+        "function".into(),
+        json!({ "name": name, "arguments": arguments }),
+    );
+    Some(Value::Object(call))
+}
+
+/// Gateway transcript rows as the stored-message shape the transcript builder reads.
+///
+/// Reasoning, `display_content` and `tool_calls` are carried over as they are. The gateway's
+/// display rows describe a call on its tool row (`name`, `args`) rather than on the assistant
+/// row, so a tool row whose call no earlier `tool_calls` names gets that call added to the
+/// assistant message it follows, or to an empty assistant message when there is none in the
+/// page (the reply had no text of its own, or it lies on an older page).
+fn map_subagent_transcript_rows(rows: &[Value]) -> Vec<Value> {
+    let mut messages: Vec<Value> = Vec::with_capacity(rows.len());
+    let mut known_calls: HashSet<String> = HashSet::new();
+    // The assistant message the calls of the tool rows that follow belong to.
+    let mut carrier: Option<usize> = None;
+    for row in rows {
+        let role = row
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("assistant");
+        let mut msg = Map::new();
+        msg.insert("id".into(), row.get("row_id").cloned().unwrap_or(Value::Null));
+        msg.insert("role".into(), json!(role));
+        msg.insert(
+            "content".into(),
+            row.get("text")
+                .or_else(|| row.get("content"))
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new())),
+        );
+        for (to, from) in [
+            ("tool_name", "name"),
+            ("tool_call_id", "tool_call_id"),
+            ("timestamp", "timestamp"),
+            ("display_kind", "display_kind"),
+            ("display_metadata", "display_metadata"),
+        ] {
+            msg.insert(to.into(), row.get(from).cloned().unwrap_or(Value::Null));
+        }
+        for key in [
+            "display_content",
+            "tool_calls",
+            "reasoning",
+            "reasoning_content",
+            "finish_reason",
+            "token_count",
+        ] {
+            if let Some(value) = non_null(row, key) {
+                msg.insert(key.into(), value.clone());
+            }
+        }
+        if let Some(calls) = row.get("tool_calls").and_then(Value::as_array) {
+            known_calls.extend(
+                calls
+                    .iter()
+                    .filter_map(|call| call.get("id").and_then(Value::as_str))
+                    .map(str::to_string),
+            );
+        }
+
+        if role != "tool" {
+            messages.push(Value::Object(msg));
+            carrier = (role == "assistant").then(|| messages.len() - 1);
+            continue;
+        }
+
+        let call_id = row.get("tool_call_id").and_then(Value::as_str);
+        let already_named = call_id.is_some_and(|id| known_calls.contains(id));
+        if !already_named {
+            if let Some(call) = tool_call_from_row(row) {
+                let index = *carrier.get_or_insert_with(|| {
+                    messages.push(json!({
+                        "id": null,
+                        "role": "assistant",
+                        "content": "",
+                        "timestamp": null,
+                    }));
+                    messages.len() - 1
+                });
+                if let Some(holder) = messages[index].as_object_mut() {
+                    let calls = holder
+                        .entry("tool_calls")
+                        .or_insert_with(|| Value::Array(Vec::new()));
+                    if !calls.is_array() {
+                        *calls = Value::Array(Vec::new());
+                    }
+                    if let Some(list) = calls.as_array_mut() {
+                        list.push(call);
+                    }
+                }
+                if let Some(id) = call_id {
+                    known_calls.insert(id.to_string());
+                }
+            }
+        }
+        messages.push(Value::Object(msg));
+    }
+    messages
+}
+
+/// The `get_subagent_transcript` reply for one `session.transcript` page.
+fn subagent_transcript_response(session_id: &str, subagent_id: &str, val: &Value) -> Value {
+    let rows = val
+        .get("rows")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    json!({
+        "sessionId": session_id,
+        "subagentId": val.get("subagent_id").and_then(Value::as_str).unwrap_or(subagent_id),
+        "childSessionId": val.get("child_session_id").cloned().unwrap_or(Value::Null),
+        "available": val.get("available").and_then(Value::as_bool).unwrap_or(false),
+        "running": val.get("running").and_then(Value::as_bool).unwrap_or(false),
+        // Older rows: null once the page holds the start of the transcript.
+        "nextCursor": val.get("next_cursor").cloned().unwrap_or(Value::Null),
+        "messages": map_subagent_transcript_rows(rows),
+    })
+}
+
 pub async fn get_subagent_transcript_native(
     state: &AppState,
     cfg: &IrisConfig,
@@ -2257,55 +2432,17 @@ pub async fn get_subagent_transcript_native(
             "messages": [],
         }));
     };
-    let mut params = Map::new();
-    params.insert("session_id".into(), json!(session_id));
-    params.insert("subagent_id".into(), json!(subagent_id));
-    params.insert("limit".into(), json!(limit.unwrap_or(200)));
-    if let Some(c) = cursor.filter(|s| !s.is_empty()) {
-        params.insert("cursor".into(), json!(c));
-    }
+    let params = subagent_transcript_params(session_id, subagent_id, limit, cursor);
     let val = host_link
         .rpc_call(
             profile.as_deref(),
             "session.transcript",
-            Value::Object(params),
+            params,
             RPC_TIMEOUT,
         )
         .await
         .map_err(map_native_err)?;
-    let rows = val
-        .get("rows")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let messages: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            let role = row
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or("assistant");
-            json!({
-                "id": row.get("row_id"),
-                "role": role,
-                "content": row.get("text").or_else(|| row.get("content")).cloned().unwrap_or(Value::String(String::new())),
-                "tool_name": row.get("name"),
-                "tool_call_id": row.get("tool_call_id"),
-                "timestamp": row.get("timestamp"),
-                "display_kind": row.get("display_kind"),
-                "display_metadata": row.get("display_metadata"),
-            })
-        })
-        .collect();
-    Ok(json!({
-        "sessionId": session_id,
-        "subagentId": val.get("subagent_id").and_then(Value::as_str).unwrap_or(subagent_id),
-        "childSessionId": val.get("child_session_id").cloned().unwrap_or(Value::Null),
-        "available": val.get("available").and_then(Value::as_bool).unwrap_or(false),
-        "running": val.get("running").and_then(Value::as_bool).unwrap_or(false),
-        "nextCursor": val.get("next_cursor").cloned().unwrap_or(Value::Null),
-        "messages": messages,
-    }))
+    Ok(subagent_transcript_response(session_id, subagent_id, &val))
 }
 
 pub async fn steer_subagent_native(
@@ -2655,5 +2792,211 @@ mod tests {
         assert_eq!(merged[1]["acceptingSteer"], true);
         assert_eq!(merged[2]["subagentId"], "sub-3");
         assert_eq!(merged[2]["live"], true);
+    }
+
+    #[test]
+    fn subagent_transcript_params_ask_for_the_latest_page_and_page_back_by_cursor() {
+        let first = subagent_transcript_params("sess-1", "sub-1", None, None);
+        assert_eq!(
+            first,
+            json!({
+                "session_id": "sess-1",
+                "subagent_id": "sub-1",
+                "order": "latest",
+                "limit": 200,
+            })
+        );
+        // An empty cursor is the first page, not a cursor.
+        let blank = subagent_transcript_params("sess-1", "sub-1", Some(50), Some("  "));
+        assert!(blank.get("cursor").is_none());
+        assert_eq!(blank["limit"], 50);
+
+        // An older page keeps the order its cursor was issued for.
+        let older = subagent_transcript_params("sess-1", "sub-1", Some(50), Some("cursor-abc"));
+        assert_eq!(older["order"], "latest");
+        assert_eq!(older["cursor"], "cursor-abc");
+
+        // The gateway refuses a limit outside 1..=500.
+        assert_eq!(
+            subagent_transcript_params("sess-1", "sub-1", Some(0), None)["limit"],
+            1
+        );
+        assert_eq!(
+            subagent_transcript_params("sess-1", "sub-1", Some(5000), None)["limit"],
+            500
+        );
+
+        // Every field sent is one the gateway contract knows.
+        let spec = crate::gateway_contract::IRIS_CONTRACT_METHODS
+            .iter()
+            .find(|m| m.method == "session.transcript")
+            .expect("session.transcript in the contract manifest");
+        for key in older.as_object().unwrap().keys() {
+            assert!(
+                key == "subagent_id" || spec.required_fields.contains(&key.as_str()),
+                "unexpected session.transcript field {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn subagent_transcript_rows_keep_tool_calls_reasoning_and_display_content() {
+        let rows = vec![
+            json!({
+                "row_id": 11,
+                "role": "user",
+                "text": "[wrapped] Check the API",
+                "display_content": "Check the API",
+                "timestamp": 100.0,
+                "display_kind": "steer",
+                "display_metadata": { "display_text": "Steer" }
+            }),
+            json!({
+                "row_id": 12,
+                "role": "assistant",
+                "text": "Looking at the routes.",
+                "reasoning": "The routes file is the place to start.",
+                "reasoning_content": "Start with routes.",
+                "timestamp": 101.0,
+                "tool_calls": [{
+                    "id": "call-1",
+                    "type": "function",
+                    "function": { "name": "read_file", "arguments": "{\"path\":\"/workspace/demo-app/routes.py\"}" }
+                }]
+            }),
+            json!({
+                "role": "tool",
+                "name": "read_file",
+                "tool_call_id": "call-1",
+                "args": { "path": "/workspace/demo-app/routes.py" },
+                "timestamp": 103.5
+            }),
+        ];
+        let messages = map_subagent_transcript_rows(&rows);
+        assert_eq!(messages.len(), 3);
+
+        assert_eq!(messages[0]["id"], 11);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "[wrapped] Check the API");
+        assert_eq!(messages[0]["display_content"], "Check the API");
+        assert_eq!(messages[0]["display_kind"], "steer");
+        assert_eq!(messages[0]["display_metadata"]["display_text"], "Steer");
+
+        assert_eq!(messages[1]["reasoning"], "The routes file is the place to start.");
+        assert_eq!(messages[1]["reasoning_content"], "Start with routes.");
+        assert_eq!(messages[1]["timestamp"], 101.0);
+        // The call is already named: carried over once, not doubled from the tool row.
+        assert_eq!(messages[1]["tool_calls"], rows[1]["tool_calls"]);
+
+        assert_eq!(messages[2]["role"], "tool");
+        assert_eq!(messages[2]["tool_name"], "read_file");
+        assert_eq!(messages[2]["tool_call_id"], "call-1");
+        assert_eq!(messages[2]["timestamp"], 103.5);
+        // Absent fields are not invented.
+        assert!(messages[2].get("reasoning").is_none());
+        assert!(messages[2].get("display_content").is_none());
+        assert!(messages[2].get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn subagent_transcript_tool_rows_give_their_call_to_the_assistant_message() {
+        // The gateway's display rows: no `tool_calls` on the assistant row, name and args on
+        // the tool row.
+        let rows = vec![
+            json!({ "row_id": 1, "role": "user", "text": "Check the API", "timestamp": 100.0 }),
+            json!({
+                "role": "tool",
+                "name": "search_files",
+                "tool_call_id": "call-0",
+                "args": { "pattern": "route" },
+                "timestamp": 101.0
+            }),
+            json!({ "row_id": 3, "role": "assistant", "text": "Reading two files.", "timestamp": 102.0 }),
+            json!({
+                "role": "tool",
+                "name": "read_file",
+                "tool_call_id": "call-1",
+                "args": { "path": "/workspace/demo-app/a.py" },
+                "timestamp": 104.0
+            }),
+            json!({
+                "role": "tool",
+                "name": "read_file",
+                "tool_call_id": "call-2",
+                "timestamp": 105.0
+            }),
+            json!({ "row_id": 6, "role": "assistant", "text": "Done.", "timestamp": 106.0 }),
+        ];
+        let messages = map_subagent_transcript_rows(&rows);
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            ["user", "assistant", "tool", "assistant", "tool", "tool", "assistant"]
+        );
+
+        // No assistant row before the first tool row: an empty one carries its call.
+        assert_eq!(messages[1]["content"], "");
+        assert!(messages[1]["timestamp"].is_null());
+        assert_eq!(
+            messages[1]["tool_calls"],
+            json!([{
+                "id": "call-0",
+                "type": "function",
+                "function": { "name": "search_files", "arguments": "{\"pattern\":\"route\"}" }
+            }])
+        );
+
+        // The assistant row the tool rows follow carries both of their calls.
+        assert_eq!(messages[3]["content"], "Reading two files.");
+        let calls = messages[3]["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["id"], "call-1");
+        assert_eq!(
+            calls[0]["function"]["arguments"],
+            "{\"path\":\"/workspace/demo-app/a.py\"}"
+        );
+        assert_eq!(calls[1]["id"], "call-2");
+        assert_eq!(calls[1]["function"]["arguments"], "{}");
+
+        // The final reply stays the last message and gains no calls.
+        assert_eq!(messages[6]["content"], "Done.");
+        assert!(messages[6].get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn subagent_transcript_response_maps_the_page_and_its_cursor() {
+        let page = json!({
+            "session_id": "sess-1",
+            "subagent_id": "sub-1",
+            "child_session_id": "child-1",
+            "available": true,
+            "running": true,
+            "next_cursor": "older-page",
+            "rows": [{ "row_id": 9, "role": "assistant", "text": "Final answer", "reasoning": "Checked." }]
+        });
+        let res = subagent_transcript_response("sess-1", "sub-1", &page);
+        assert_eq!(res["sessionId"], "sess-1");
+        assert_eq!(res["subagentId"], "sub-1");
+        assert_eq!(res["childSessionId"], "child-1");
+        assert_eq!(res["available"], true);
+        assert_eq!(res["running"], true);
+        assert_eq!(res["nextCursor"], "older-page");
+        assert_eq!(res["messages"][0]["content"], "Final answer");
+        assert_eq!(res["messages"][0]["reasoning"], "Checked.");
+
+        // An unknown worker: no rows, no cursor.
+        let missing = subagent_transcript_response(
+            "sess-1",
+            "sub-2",
+            &json!({ "available": false, "running": false, "rows": [], "next_cursor": null }),
+        );
+        assert_eq!(missing["subagentId"], "sub-2");
+        assert_eq!(missing["available"], false);
+        assert!(missing["nextCursor"].is_null());
+        assert!(missing["childSessionId"].is_null());
+        assert_eq!(missing["messages"], json!([]));
     }
 }
