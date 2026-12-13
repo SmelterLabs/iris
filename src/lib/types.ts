@@ -51,6 +51,8 @@ export interface SessionLinkStatus {
   refused?: boolean;
   /** Named warning when the installed Hermes gateway contract differs from what Iris expects. */
   contractWarning?: string | null;
+  /** True only when the gateway is known to accept attachments on a steer; absent means no. */
+  steerAttachments?: boolean;
 }
 
 /**
@@ -854,7 +856,7 @@ export type RunPart =
   | { kind: 'text'; id: string; text: string; at?: number; endAt?: number }
   | { kind: 'reasoning'; id: string; text: string; at?: number }
   | { kind: 'note'; id: string; text: string; at?: number }
-  | { kind: 'steer'; id: string; text: string; at?: number }
+  | { kind: 'steer'; id: string; text: string; at?: number; attachments?: ChatAttachment[] }
   | { kind: 'tool'; id: string; at?: number };
 
 export type ActiveRunStatus =
