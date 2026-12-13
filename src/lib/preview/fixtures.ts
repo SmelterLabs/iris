@@ -1,0 +1,832 @@
+/**
+ * Sample data for standalone Preview mode (see `backend.ts`). Everything here is invented:
+ * the hosts answer nowhere, the agents run nothing and the folders do not exist. The data is
+ * the same on every load; only the clock it is dated from moves, so the sessions always read
+ * as recent.
+ */
+import type {
+  AccountPoolSnapshot,
+  AgentConfig,
+  HostConfig,
+  IrisConfig,
+  ModelOptionsResponse,
+  PersistedMessage,
+  ProjectConfig,
+  ProviderAuthSnapshot,
+  SkillInfo,
+} from '../types';
+
+export const PREVIEW_VERSION = '0.0.0-preview';
+export const PREVIEW_CONFIG_PATH = 'Preview mode: sample data only, nothing is saved';
+
+export const PREVIEW_HOSTS: HostConfig[] = [
+  {
+    id: 'host-local',
+    name: 'Local Gateway',
+    baseUrl: 'http://127.0.0.1:8642',
+    secretRef: 'iris:host:host-local',
+  },
+  {
+    id: 'host-studio',
+    name: 'Studio Server',
+    baseUrl: 'https://studio.example.test:8642',
+    secretRef: 'iris:host:host-studio',
+  },
+];
+
+export const PREVIEW_AGENTS: AgentConfig[] = [
+  {
+    id: 'agent-alpha',
+    hostId: 'host-local',
+    profile: null,
+    name: 'Atlas',
+    color: '#7c8cff',
+    defaultProject: '/workspace/demo-app',
+  },
+  {
+    id: 'agent-beta',
+    hostId: 'host-local',
+    profile: 'research',
+    name: 'Juniper',
+    color: '#34d399',
+    defaultProject: null,
+  },
+  {
+    id: 'agent-gamma',
+    hostId: 'host-studio',
+    profile: null,
+    name: 'Orion',
+    color: '#f59e0b',
+    defaultProject: '/workspace/data-pipeline',
+  },
+];
+
+export const PREVIEW_PROJECTS: ProjectConfig[] = [
+  { id: 'demo-app', name: 'Demo App', path: '/workspace/demo-app', defaultAgentId: 'agent-alpha' },
+  { id: 'docs-site', name: 'Docs Site', path: '/workspace/docs-site', defaultAgentId: null },
+  { id: 'data-pipeline', name: 'Data Pipeline', path: '/workspace/data-pipeline', defaultAgentId: 'agent-gamma' },
+];
+
+export function previewConfig(): IrisConfig {
+  return {
+    version: 1,
+    hosts: PREVIEW_HOSTS.map((h) => ({ ...h })),
+    agents: PREVIEW_AGENTS.map((a) => ({ ...a })),
+    projects: PREVIEW_PROJECTS.map((p) => ({ ...p })),
+    sandboxes: [],
+    ui: {
+      groupBy: 'project',
+      orderBy: 'updated',
+      orderDirection: 'desc',
+      density: 'comfortable',
+      projectOrder: [],
+      chatWidth: 'comfortable',
+      activityDetail: 'compact',
+      sidebarWidth: 320,
+      sidebarCollapsed: false,
+      collapsedGroups: [],
+      chatTextSize: 100,
+      sidebarTextSize: 100,
+      menuTransparency: 'glass',
+      favoriteModels: [{ provider: 'anthropic', model: 'claude-fable-5-2' }],
+    },
+    agentSettings: null,
+  };
+}
+
+// --- Sessions and transcripts -----------------------------------------------------------
+
+/** One step of a sample transcript; `tool` adds a tool call and its result to a reply. */
+export type SampleStep =
+  | { user: string }
+  | {
+      assistant: string;
+      reasoning?: string;
+      tool?: { name: string; args: Record<string, unknown>; result: string };
+    };
+
+export interface SampleSession {
+  id: string;
+  agentId: string;
+  title: string;
+  /** Null for a session without a folder. */
+  cwd: string | null;
+  gitBranch: string | null;
+  provider: string;
+  model: string;
+  reasoningEffort: string | null;
+  pinned?: boolean;
+  archived?: boolean;
+  /** Minutes before load time the session was last active. */
+  minutesAgo: number;
+  /** Listed as unread on a fresh load. */
+  unread?: boolean;
+  steps: SampleStep[];
+}
+
+const FENCE = '```';
+
+export const SAMPLE_SESSIONS: SampleSession[] = [
+  {
+    id: 'session-dark-mode',
+    agentId: 'agent-alpha',
+    title: 'Add a dark mode toggle to settings',
+    cwd: '/workspace/demo-app',
+    gitBranch: 'feature/dark-mode',
+    provider: 'anthropic',
+    model: 'claude-fable-5-2',
+    reasoningEffort: 'high',
+    pinned: true,
+    minutesAgo: 6,
+    steps: [
+      {
+        user: 'The settings page needs a dark mode toggle. It should follow the system setting until the user picks one, and the choice has to survive a reload.',
+      },
+      {
+        assistant: 'I will look at how the theme is applied today before changing anything.',
+        reasoning:
+          'The toggle needs three states (system, light, dark), not two, or "follow the system" is lost after the first click.',
+        tool: {
+          name: 'read_file',
+          args: { path: 'src/theme.ts' },
+          result:
+            "export const theme = { mode: 'light' };\n\nexport function applyTheme() {\n  document.documentElement.dataset.theme = theme.mode;\n}\n",
+        },
+      },
+      {
+        assistant: [
+          'The theme is a constant today, so there is nothing to persist yet. I changed three things:',
+          '',
+          '1. **`src/theme.ts`** keeps the choice in `localStorage` and falls back to the system setting.',
+          '2. **`src/settings/ThemeToggle.tsx`** is a new three-way control: System, Light, Dark.',
+          '3. **`README.md`** documents the new setting.',
+          '',
+          'The core of it:',
+          '',
+          `${FENCE}ts`,
+          "export type ThemeChoice = 'system' | 'light' | 'dark';",
+          '',
+          "const STORAGE_KEY = 'demo-app.theme';",
+          '',
+          'export function resolveTheme(choice: ThemeChoice): "light" | "dark" {',
+          "  if (choice !== 'system') return choice;",
+          "  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';",
+          '}',
+          '',
+          'export function saveTheme(choice: ThemeChoice): void {',
+          '  localStorage.setItem(STORAGE_KEY, choice);',
+          '  document.documentElement.dataset.theme = resolveTheme(choice);',
+          '}',
+          FENCE,
+          '',
+          'While the choice is **System**, the page also listens for the system setting changing, so it switches at sunset without a reload.',
+        ].join('\n'),
+      },
+      { user: 'Good. Does the first paint flash white for someone who chose dark?' },
+      {
+        assistant: [
+          'It did. The theme was applied after the bundle loaded, which is one frame too late. I moved the lookup into a small inline script in `index.html` that runs before the first paint:',
+          '',
+          `${FENCE}html`,
+          '<script>',
+          "  const choice = localStorage.getItem('demo-app.theme') ?? 'system';",
+          "  const dark = choice === 'dark' ||",
+          "    (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);",
+          "  document.documentElement.dataset.theme = dark ? 'dark' : 'light';",
+          '</script>',
+          FENCE,
+          '',
+          '| Case | Before | After |',
+          '| --- | --- | --- |',
+          '| Dark chosen, reload | White flash | Dark from the first frame |',
+          '| System, dark OS | White flash | Dark from the first frame |',
+          '| Light chosen | Correct | Correct |',
+          '',
+          'All 14 theme tests pass, including two new ones for the stored choice.',
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    id: 'session-flaky-checkout',
+    agentId: 'agent-alpha',
+    title: 'Fix the flaky checkout test',
+    cwd: '/workspace/demo-app',
+    gitBranch: 'main',
+    provider: 'anthropic',
+    model: 'claude-fable-5-2',
+    reasoningEffort: 'medium',
+    minutesAgo: 95,
+    steps: [
+      { user: '`tests/checkout.spec.ts` fails about one run in ten on CI. Find out why.' },
+      {
+        assistant: 'I ran the test in a loop to catch a failure instead of guessing.',
+        tool: {
+          name: 'terminal',
+          args: { command: 'for i in $(seq 1 40); do pnpm vitest run tests/checkout.spec.ts || break; done' },
+          result:
+            'run 1..27 passed\nrun 28 FAILED\n  AssertionError: expected total to be 42.50, received 40.00\n    at tests/checkout.spec.ts:61:25',
+        },
+      },
+      {
+        assistant: [
+          'It failed on run 28. The total was read before the discount request had answered: the test waits for the cart, not for the price.',
+          '',
+          `${FENCE}diff`,
+          '- await screen.findByTestId("cart");',
+          '- expect(total()).toBe(42.5);',
+          '+ await waitFor(() => expect(total()).toBe(42.5));',
+          FENCE,
+          '',
+          'With that change the test passed 200 times in a row. The product code is not at fault; only the test was racing.',
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    id: 'session-iso-dates',
+    agentId: 'agent-alpha',
+    title: 'Regex for ISO dates',
+    cwd: null,
+    gitBranch: null,
+    provider: 'openai',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: null,
+    minutesAgo: 60 * 26,
+    steps: [
+      { user: 'Give me a regex that matches an ISO 8601 calendar date like 2026-03-09.' },
+      {
+        assistant: [
+          'This matches the shape and keeps the month and day in range:',
+          '',
+          `${FENCE}regex`,
+          '^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$',
+          FENCE,
+          '',
+          'It still accepts dates that do not exist, such as `2026-02-30`. A regex is the wrong tool for that part: parse the match and compare it with the date you get back.',
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    id: 'session-migration-guide',
+    agentId: 'agent-beta',
+    title: 'Draft the 2.0 migration guide',
+    cwd: '/workspace/docs-site',
+    gitBranch: 'docs/migration-2.0',
+    provider: 'anthropic',
+    model: 'claude-sonnet-5-5',
+    reasoningEffort: 'medium',
+    minutesAgo: 34,
+    steps: [
+      {
+        user: 'Draft a migration guide for 2.0. Readers are on 1.x and mostly care about what breaks.',
+      },
+      {
+        assistant: [
+          'I put the breaking changes first and kept everything optional for the end. Here is the outline with the first section written:',
+          '',
+          '## Before you upgrade',
+          '',
+          '- Upgrade to **1.9** first. It prints a warning for every call that 2.0 removes.',
+          '- Node 20 or later is required.',
+          '',
+          '## What breaks',
+          '',
+          '1. `createClient(url, key)` takes one options object: `createClient({ url, key })`.',
+          '2. Callbacks are gone. Every method returns a promise.',
+          '3. The `legacy` export was removed.',
+          '',
+          `${FENCE}js`,
+          '// 1.x',
+          'client.fetch("orders", (err, rows) => { /* ... */ });',
+          '',
+          '// 2.0',
+          'const rows = await client.fetch("orders");',
+          FENCE,
+          '',
+          '> A codemod covers changes 1 and 2: `npx demo-codemod v2 ./src`.',
+          '',
+          'Still to write: the configuration changes and the troubleshooting list.',
+        ].join('\n'),
+      },
+      { user: 'Add a short troubleshooting list.' },
+      {
+        assistant: [
+          '## Troubleshooting',
+          '',
+          '- **`TypeError: callback is not a function`**: a 1.x call was missed. Search for `, (err,`.',
+          '- **`Unknown option "key"`**: the client is still created with two arguments.',
+          '- **Tests hang**: an unawaited promise. Turn on `no-floating-promises` in the linter.',
+          '',
+          'The draft is in `guides/migrating-to-2.0.md`.',
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    id: 'session-csv-libraries',
+    agentId: 'agent-beta',
+    title: 'Compare CSV parsing libraries',
+    cwd: '/workspace/data-pipeline',
+    gitBranch: 'main',
+    provider: 'google',
+    model: 'gemini-4-neon',
+    reasoningEffort: 'low',
+    minutesAgo: 190,
+    unread: true,
+    steps: [
+      { user: 'We parse 2 GB CSV exports nightly. Compare three parsing options for that size.' },
+      {
+        assistant: [
+          'I measured all three on a 2 GB export with 14 columns.',
+          '',
+          '| Option | Time | Peak memory | Streams |',
+          '| --- | --- | --- | --- |',
+          '| Built-in `csv` module | 61 s | 90 MB | Yes |',
+          '| Columnar reader | 9 s | 2.4 GB | No |',
+          '| Columnar reader, batched | 11 s | 310 MB | Yes |',
+          '',
+          'The batched columnar reader is the one to use: nearly the fastest, and its memory stays flat as the files grow.',
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    id: 'session-ingest-triage',
+    agentId: 'agent-gamma',
+    title: 'Nightly ingest failure triage',
+    cwd: '/workspace/data-pipeline',
+    gitBranch: 'main',
+    provider: 'anthropic',
+    model: 'claude-fable-5-2',
+    reasoningEffort: 'high',
+    minutesAgo: 12,
+    steps: [
+      { user: 'Last night’s ingest stopped at 02:14. What happened?' },
+      {
+        assistant: 'I checked the run log first.',
+        tool: {
+          name: 'terminal',
+          args: { command: 'tail -n 6 logs/ingest.log' },
+          result:
+            '02:13:58 batch 412 ok (50000 rows)\n02:14:03 batch 413 ok (50000 rows)\n02:14:09 batch 414 FAILED: value too long for column "region" (max 32)\n02:14:09 run aborted, 20,650,000 rows committed',
+        },
+      },
+      {
+        assistant: [
+          'One row in batch 414 has a `region` value of 47 characters and the column allows 32. The run stops on the first bad batch, so the remaining 86 batches never ran.',
+          '',
+          'Two things to decide:',
+          '',
+          '- **Tonight:** widen the column to 64 and re-run from batch 414. Nothing committed has to be redone.',
+          '- **Later:** send rows that fail validation to a reject table, so one bad row cannot stop a night’s ingest.',
+          '',
+          `${FENCE}sql`,
+          'ALTER TABLE ingest.events ALTER COLUMN region TYPE varchar(64);',
+          FENCE,
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    id: 'session-release-notes',
+    agentId: 'agent-gamma',
+    title: 'Summarise release notes for the newsletter',
+    cwd: '/workspace/docs-site',
+    gitBranch: 'main',
+    provider: 'openai',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: 'medium',
+    minutesAgo: 60 * 49,
+    steps: [
+      { user: 'Turn the 2.0 release notes into three sentences for the newsletter.' },
+      {
+        assistant:
+          'Version 2.0 replaces callbacks with promises throughout and creates the client from a single options object. A codemod converts most 1.x code by itself, and version 1.9 warns about everything that will change. The release needs Node 20 or later.',
+      },
+    ],
+  },
+  {
+    id: 'session-websocket-spike',
+    agentId: 'agent-alpha',
+    title: 'Spike: websocket prototype',
+    cwd: '/workspace/demo-app',
+    gitBranch: 'spike/websocket',
+    provider: 'anthropic',
+    model: 'claude-sonnet-5-5',
+    reasoningEffort: null,
+    archived: true,
+    minutesAgo: 60 * 24 * 9,
+    steps: [
+      { user: 'Can the live order list use a websocket instead of polling every five seconds?' },
+      {
+        assistant:
+          'Yes, and the prototype on `spike/websocket` does. It cut requests by 96% in the test session, but it needs a reconnect path before it can ship: a dropped connection currently leaves the list frozen with no sign that it is stale.',
+      },
+    ],
+  },
+];
+
+/** The stored rows of a sample transcript, dated to end `endsAt` (epoch seconds). */
+export function sampleMessages(session: SampleSession, endsAt: number): PersistedMessage[] {
+  const rows: PersistedMessage[] = [];
+  let id = 1;
+  const push = (row: PersistedMessage) => {
+    rows.push({ ...row, id, session_id: session.id });
+    id += 1;
+  };
+  session.steps.forEach((step, index) => {
+    if ('user' in step) {
+      push({ role: 'user', content: step.user });
+      return;
+    }
+    if (step.tool) {
+      const callId = `${session.id}-call-${index}`;
+      push({
+        role: 'assistant',
+        content: step.assistant,
+        reasoning: step.reasoning ?? null,
+        tool_calls: [
+          {
+            id: callId,
+            type: 'function',
+            function: { name: step.tool.name, arguments: JSON.stringify(step.tool.args) },
+          },
+        ],
+        finish_reason: 'tool_calls',
+      });
+      push({ role: 'tool', tool_call_id: callId, tool_name: step.tool.name, content: step.tool.result });
+      return;
+    }
+    push({
+      role: 'assistant',
+      content: step.assistant,
+      reasoning: step.reasoning ?? null,
+      finish_reason: 'stop',
+    });
+  });
+  // Rows are spaced 40 seconds apart and end at the session's last activity.
+  return rows.map((row, index) => ({ ...row, timestamp: endsAt - (rows.length - 1 - index) * 40 }));
+}
+
+// --- Replies to messages sent in Preview mode ---------------------------------------------
+
+/** The scripted answers a sent message gets, used in turn. `{prompt}` is the message. */
+export const SAMPLE_REPLIES: string[] = [
+  [
+    'This is **Preview mode**, so no agent read that. Iris is showing sample data and this reply is scripted.',
+    '',
+    'You wrote:',
+    '',
+    '> {prompt}',
+    '',
+    'A real reply streams in the same way, and can carry code:',
+    '',
+    `${FENCE}ts`,
+    'export function greet(name: string): string {',
+    '  return `Hello, ${name}!`;',
+    '}',
+    FENCE,
+    '',
+    'Connect Iris to a gateway to talk to a real agent.',
+  ].join('\n'),
+  [
+    'Another scripted reply, this time with a list and a table, so their layout can be checked:',
+    '',
+    '1. Messages you send here are kept in memory only.',
+    '2. Reloading the page restores the sample sessions.',
+    '3. Nothing reaches a configuration file or a gateway.',
+    '',
+    '| Area | In Preview mode |',
+    '| --- | --- |',
+    '| Sessions | Sample transcripts, editable in memory |',
+    '| Scheduled jobs | Sample jobs that never run |',
+    '| Settings | Applied until the page reloads |',
+  ].join('\n'),
+  'A short scripted reply. Preview mode answers every message from a small fixed set, whatever you ask.',
+];
+
+export const SAMPLE_REPLY_TOOL = {
+  name: 'search_files',
+  args: { query: 'preview' },
+  result: 'src/lib/preview/fixtures.ts\nsrc/lib/preview/backend.ts',
+};
+
+// --- Models, skills, providers ------------------------------------------------------------
+
+export function previewModelOptions(): ModelOptionsResponse {
+  return {
+    provider: 'anthropic',
+    model: 'claude-fable-5-2',
+    providers: [
+      {
+        slug: 'anthropic',
+        name: 'Anthropic',
+        isCurrent: true,
+        isUserDefined: false,
+        authenticated: true,
+        models: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+        featuredModels: ['claude-fable-5-2', 'claude-sonnet-5-5'],
+        capabilities: {
+          'claude-fable-5-2': { reasoning: true, reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+          'claude-opus-5-5': { reasoning: true, reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+          'claude-sonnet-5-5': { reasoning: true, reasoning_efforts: ['low', 'medium', 'high'] },
+          'claude-haiku-5-5': { reasoning: false },
+        },
+        authType: 'oauth_device_code',
+        totalModels: 4,
+      },
+      {
+        slug: 'openai',
+        name: 'OpenAI',
+        isCurrent: false,
+        isUserDefined: false,
+        authenticated: true,
+        models: ['gpt-6.2-sol', 'gpt-6.1-terra'],
+        featuredModels: ['gpt-6.2-sol'],
+        capabilities: {
+          'gpt-6.2-sol': { reasoning: true, reasoning_efforts: ['none', 'low', 'medium', 'high', 'xhigh'] },
+          'gpt-6.1-terra': { reasoning: true, reasoning_efforts: ['low', 'medium', 'high'] },
+        },
+        authType: 'api_key',
+        keyEnv: 'OPENAI_API_KEY',
+        totalModels: 2,
+      },
+      {
+        slug: 'google',
+        name: 'Google',
+        isCurrent: false,
+        isUserDefined: false,
+        authenticated: true,
+        models: ['gemini-4-neon'],
+        featuredModels: ['gemini-4-neon'],
+        capabilities: {
+          'gemini-4-neon': { reasoning: true, reasoning_efforts: ['low', 'medium', 'high'] },
+        },
+        authType: 'api_key',
+        keyEnv: 'GEMINI_API_KEY',
+        totalModels: 1,
+      },
+      {
+        slug: 'xai',
+        name: 'xAI',
+        isCurrent: false,
+        isUserDefined: false,
+        authenticated: false,
+        models: [],
+        featuredModels: [],
+        authType: 'api_key',
+        keyEnv: 'XAI_API_KEY',
+        warning: 'Set XAI_API_KEY on the gateway to use this provider.',
+        totalModels: 0,
+      },
+    ],
+  };
+}
+
+export const PREVIEW_SKILLS: SkillInfo[] = [
+  { name: 'code-review', description: 'Review a diff for bugs and unclear code.', category: 'engineering' },
+  { name: 'release-notes', description: 'Write release notes from merged changes.', category: 'writing' },
+  { name: 'triage', description: 'Sort a failure into cause, impact and next step.', category: 'operations' },
+];
+
+export function previewProviderAuth(): ProviderAuthSnapshot {
+  const row = (
+    id: string,
+    name: string,
+    flow: 'device_code' | 'api_key',
+    keyEnv: string | null,
+    loggedIn: boolean,
+  ) => ({
+    id,
+    name,
+    authType: flow === 'api_key' ? 'api_key' : 'oauth_device_code',
+    flow,
+    accountCard: flow === 'device_code',
+    keyEnv,
+    cliCommand: null,
+    docsUrl: null,
+    canDeviceLogin: false,
+    canSetApiKey: false,
+    loggedIn,
+    sourceLabel: loggedIn ? 'Sample sign-in' : null,
+    expiresAt: null,
+    hasRefreshToken: null,
+    error: null,
+  });
+  return {
+    bridgeAvailable: true,
+    deviceLogin: false,
+    apiKeyWrite: false,
+    providers: [
+      row('anthropic', 'Anthropic', 'device_code', null, true),
+      row('openai', 'OpenAI', 'api_key', 'OPENAI_API_KEY', true),
+      row('google', 'Google', 'api_key', 'GEMINI_API_KEY', true),
+      row('xai', 'xAI', 'api_key', 'XAI_API_KEY', false),
+    ],
+  };
+}
+
+export function previewAccountPool(agentId: string, hostName: string): AccountPoolSnapshot {
+  return {
+    bridgeAvailable: true,
+    agentId,
+    hostName,
+    providers: [
+      {
+        provider: 'anthropic',
+        name: 'Anthropic',
+        accounts: [
+          {
+            id: 'account-team',
+            label: 'Team account',
+            authType: 'oauth',
+            priority: 1,
+            active: true,
+            status: 'ready',
+            statusDetail: null,
+            requestCount: 128,
+          },
+          {
+            id: 'account-backup',
+            label: 'Backup account',
+            authType: 'oauth',
+            priority: 2,
+            active: false,
+            status: 'cooldown',
+            statusDetail: 'Rate limited; ready again in 12 minutes.',
+            requestCount: 41,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+// --- Scheduled jobs -------------------------------------------------------------------------
+
+export interface SampleJob {
+  id: string;
+  agentId: string;
+  name: string;
+  prompt: string;
+  expr: string;
+  enabled: boolean;
+  /** Hours from load time to the next run; null for a paused job. */
+  nextInHours: number | null;
+  lastHoursAgo: number | null;
+}
+
+export const SAMPLE_JOBS: SampleJob[] = [
+  {
+    id: 'job-dependency-audit',
+    agentId: 'agent-alpha',
+    name: 'Morning dependency audit',
+    prompt: 'Check the Demo App dependencies for security advisories and summarise anything new.',
+    expr: '0 9 * * 1-5',
+    enabled: true,
+    nextInHours: 14,
+    lastHoursAgo: 10,
+  },
+  {
+    id: 'job-ingest-check',
+    agentId: 'agent-gamma',
+    name: 'Nightly ingest check',
+    prompt: 'Read the ingest log of the last night and report failed batches with their cause.',
+    expr: '30 6 * * *',
+    enabled: true,
+    nextInHours: 11,
+    lastHoursAgo: 13,
+  },
+  {
+    id: 'job-link-sweep',
+    agentId: 'agent-beta',
+    name: 'Weekly docs link sweep',
+    prompt: 'Follow every link on the Docs Site and list the ones that no longer answer.',
+    expr: '0 7 * * 1',
+    enabled: false,
+    nextInHours: null,
+    lastHoursAgo: 24 * 12,
+  },
+];
+
+// --- Files of the sample folders --------------------------------------------------------------
+
+/** Files below every sample project folder, by path relative to it. */
+export const SAMPLE_FILES: Record<string, string> = {
+  'README.md': [
+    '# Sample project',
+    '',
+    'This folder exists only in Preview mode. Its files are part of the sample data.',
+    '',
+    '## Settings',
+    '',
+    '- **Theme**: System, Light or Dark. The choice is kept across reloads.',
+  ].join('\n'),
+  'package.json': JSON.stringify(
+    { name: 'sample-project', version: '1.4.0', scripts: { dev: 'vite', test: 'vitest run' } },
+    null,
+    2,
+  ),
+  'src/main.ts': "import { applyTheme } from './theme';\n\napplyTheme();\n",
+  'src/theme.ts': [
+    "export type ThemeChoice = 'system' | 'light' | 'dark';",
+    '',
+    "const STORAGE_KEY = 'demo-app.theme';",
+    '',
+    'export function resolveTheme(choice: ThemeChoice): "light" | "dark" {',
+    "  if (choice !== 'system') return choice;",
+    "  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';",
+    '}',
+    '',
+  ].join('\n'),
+  'src/settings/ThemeToggle.tsx': [
+    "import { saveTheme, type ThemeChoice } from '../theme';",
+    '',
+    "const CHOICES: ThemeChoice[] = ['system', 'light', 'dark'];",
+    '',
+    'export function ThemeToggle() {',
+    '  return CHOICES.map((choice) => (',
+    '    <button key={choice} onClick={() => saveTheme(choice)}>{choice}</button>',
+    '  ));',
+    '}',
+    '',
+  ].join('\n'),
+  'tests/checkout.spec.ts': [
+    "import { expect, it } from 'vitest';",
+    '',
+    "it('applies the discount to the total', async () => {",
+    '  await waitFor(() => expect(total()).toBe(42.5));',
+    '});',
+    '',
+  ].join('\n'),
+};
+
+/** Uncommitted changes the Changes tab shows for every sample project folder. */
+export const SAMPLE_CHANGES = [
+  {
+    path: 'src/theme.ts',
+    kind: 'modified' as const,
+    added: 9,
+    deleted: 2,
+    diff: [
+      'diff --git a/src/theme.ts b/src/theme.ts',
+      '--- a/src/theme.ts',
+      '+++ b/src/theme.ts',
+      '@@ -1,5 +1,12 @@',
+      "-export const theme = { mode: 'light' };",
+      "+export type ThemeChoice = 'system' | 'light' | 'dark';",
+      '+',
+      "+const STORAGE_KEY = 'demo-app.theme';",
+      ' ',
+      '-export function applyTheme() {',
+      '+export function resolveTheme(choice: ThemeChoice): "light" | "dark" {',
+      "+  if (choice !== 'system') return choice;",
+      "+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';",
+      '+}',
+      '',
+    ].join('\n'),
+  },
+  {
+    path: 'README.md',
+    kind: 'modified' as const,
+    added: 4,
+    deleted: 0,
+    diff: [
+      'diff --git a/README.md b/README.md',
+      '--- a/README.md',
+      '+++ b/README.md',
+      '@@ -3,3 +3,7 @@',
+      ' This folder exists only in Preview mode. Its files are part of the sample data.',
+      '+',
+      '+## Settings',
+      '+',
+      '+- **Theme**: System, Light or Dark. The choice is kept across reloads.',
+      '',
+    ].join('\n'),
+  },
+  {
+    path: 'src/settings/ThemeToggle.tsx',
+    kind: 'untracked' as const,
+    added: 10,
+    deleted: 0,
+    diff: [
+      'diff --git a/src/settings/ThemeToggle.tsx b/src/settings/ThemeToggle.tsx',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ b/src/settings/ThemeToggle.tsx',
+      '@@ -0,0 +1,10 @@',
+      "+import { saveTheme, type ThemeChoice } from '../theme';",
+      '+',
+      "+const CHOICES: ThemeChoice[] = ['system', 'light', 'dark'];",
+      '+',
+      '+export function ThemeToggle() {',
+      '+  return CHOICES.map((choice) => (',
+      '+    <button key={choice} onClick={() => saveTheme(choice)}>{choice}</button>',
+      '+  ));',
+      '+}',
+      '',
+    ].join('\n'),
+  },
+];

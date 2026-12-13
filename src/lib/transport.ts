@@ -6,8 +6,12 @@
  * - Inside a browser / PWA served by `iris-web`, sends commands to
  *   `POST /api/cmd/{name}` and multiplexes server-sent events from
  *   `GET /api/events`.
+ * - Inside a browser where no `iris-web` API is mounted at the page's origin (a bare
+ *   `pnpm run dev` Vite server, or the built files on a plain static server), switches to
+ *   standalone Preview mode: commands are answered from in-memory sample data
+ *   (`preview/backend.ts`) and nothing reaches a config file or a gateway.
  * - In jsdom / unit tests without a Tauri mock or browser EventSource, reports
- *   `hasBackendRuntime() === false` so preview fallbacks keep working.
+ *   `hasBackendRuntime() === false` so the callers' own fallbacks keep working.
  */
 
 import { invoke } from '@tauri-apps/api/core';
@@ -19,15 +23,108 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-export function isWebBackendRuntime(): boolean {
+/** A browser page that could talk to an `iris-web` server: http(s) with an event stream. */
+function isBrowserPage(): boolean {
   if (typeof window === 'undefined' || isTauriRuntime()) return false;
   if (typeof EventSource === 'undefined') return false;
   const proto = window.location?.protocol ?? '';
   return proto === 'http:' || proto === 'https:';
 }
 
+/**
+ * What answers commands for a browser page: an `iris-web` server (`web`) or the standalone
+ * sample data (`preview`). Null until the first command or listener asks (see
+ * `resolveBrowserBackend`).
+ */
+export type BrowserBackend = 'web' | 'preview';
+let browserBackend: BrowserBackend | null = null;
+let browserBackendProbe: Promise<BrowserBackend> | null = null;
+
+const HEALTH_PROBE_TIMEOUT_MS = 5_000;
+
+/**
+ * Read the answer to `GET /api/health`. Preview is chosen only when the answer shows that no
+ * API is mounted at this origin: a 404/405 that is not a JSON API error, or a page (a dev
+ * server's or static host's `index.html` fallback) where JSON belongs. Anything else that is
+ * not a healthy answer (a 5xx, a sign-in wall, a proxy with its target down) is `unknown`:
+ * the page then keeps talking to the server and shows its real errors. A redirect never
+ * gets here (see `probeBrowserBackend`).
+ */
+export function classifyHealthProbe(status: number, body: string): BrowserBackend | 'unknown' {
+  let json: unknown;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    json = undefined;
+  }
+  const isJsonObject = typeof json === 'object' && json !== null;
+  if (status >= 200 && status < 300) return isJsonObject ? 'web' : 'preview';
+  if (status === 404 || status === 405) return isJsonObject ? 'web' : 'preview';
+  return 'unknown';
+}
+
+async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
+  const controller = typeof AbortController === 'undefined' ? null : new AbortController();
+  const timer = controller ? setTimeout(() => controller.abort(), HEALTH_PROBE_TIMEOUT_MS) : null;
+  try {
+    const resp = await fetch('/api/health', {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      // A sign-in proxy in front of the server answers an expired session with a redirect to
+      // its login page. Followed, that page would read as "a page where JSON belongs".
+      redirect: 'manual',
+      signal: controller?.signal,
+    });
+    if (resp.type === 'opaqueredirect' || resp.redirected) return 'unknown';
+    return classifyHealthProbe(resp.status, await resp.text());
+  } catch {
+    // No answer at all says nothing about what is mounted here.
+    return 'unknown';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Decide once per page load what answers commands. An inconclusive probe is remembered as
+ * `web`: a dev server or static host without an API answers at once with a 404 or its page,
+ * so an error, a redirect or silence means something is there, and asking again before every
+ * startup listener would only add requests (or waits) in front of the first command. The
+ * page therefore never switches to sample data after its first decision.
+ */
+function resolveBrowserBackend(): Promise<BrowserBackend> {
+  if (browserBackend) return Promise.resolve(browserBackend);
+  browserBackendProbe ??= probeBrowserBackend().then((outcome) => {
+    browserBackendProbe = null;
+    browserBackend ??= outcome === 'unknown' ? 'web' : outcome;
+    return browserBackend;
+  });
+  return browserBackendProbe;
+}
+
+/** True once the page has switched to standalone sample data. Never true in the desktop app. */
+export function isPreviewRuntime(): boolean {
+  return browserBackend === 'preview' && isBrowserPage();
+}
+
+export function isWebBackendRuntime(): boolean {
+  return isBrowserPage() && browserBackend !== 'preview';
+}
+
 export function hasBackendRuntime(): boolean {
-  return isTauriRuntime() || isWebBackendRuntime();
+  return isTauriRuntime() || isBrowserPage();
+}
+
+type PreviewBackend = typeof import('./preview/backend');
+let previewBackend: Promise<PreviewBackend> | null = null;
+
+/** The sample-data backend is loaded on first use, so a real session never downloads it. */
+function loadPreviewBackend(): Promise<PreviewBackend> {
+  previewBackend ??= import('./preview/backend').then((mod) => {
+    mod.connectPreviewEvents(emitLocalEvent);
+    return mod;
+  });
+  return previewBackend;
 }
 
 export async function invokeCommand<T>(
@@ -37,8 +134,12 @@ export async function invokeCommand<T>(
   if (isTauriRuntime()) {
     return invoke<T>(cmd, args);
   }
-  if (!isWebBackendRuntime()) {
+  if (!isBrowserPage()) {
     throw new Error(`No Iris backend runtime available for '${cmd}'.`);
+  }
+  if ((await resolveBrowserBackend()) === 'preview') {
+    const backend = await loadPreviewBackend();
+    return backend.handlePreviewCommand(cmd, args ?? {}) as Promise<T>;
   }
   const resp = await fetch(`/api/cmd/${encodeURIComponent(cmd)}`, {
     method: 'POST',
@@ -63,6 +164,8 @@ export async function invokeCommand<T>(
           : `Request failed (${resp.status})`;
     throw errMsg;
   }
+  // A command the server answered settles it: this origin has an Iris API.
+  browserBackend ??= 'web';
   return parsed as T;
 }
 
@@ -199,6 +302,19 @@ function detachLifecycle(): void {
 
 const reconnectListeners = new Set<() => void>();
 
+/** Deliver an event made on this page (Preview mode) to its listeners. */
+function emitLocalEvent(eventName: string, payload: unknown): void {
+  const set = eventListeners.get(eventName);
+  if (!set) return;
+  for (const fn of [...set]) {
+    try {
+      fn({ payload });
+    } catch {
+      // Isolate listener failures so other subscribers still receive events.
+    }
+  }
+}
+
 /**
  * Called each time the web event stream comes back after a drop (the server restarted, the
  * network blinked, a tablet woke up). Never called in the desktop app, whose events do not
@@ -249,7 +365,7 @@ export async function listenEvent<T>(
   if (isTauriRuntime()) {
     return listen<T>(eventName, handler);
   }
-  if (!isWebBackendRuntime()) {
+  if (!isBrowserPage()) {
     return () => {};
   }
   let set = eventListeners.get(eventName);
@@ -259,8 +375,11 @@ export async function listenEvent<T>(
   }
   const wrapped = handler as EventHandler;
   set.add(wrapped);
-  const es = ensureEventSource();
-  if (es) attachEventType(es, eventName);
+  // In Preview mode the events come from this page, so no stream is opened.
+  if ((await resolveBrowserBackend()) === 'web' && eventListeners.get(eventName)?.has(wrapped)) {
+    const es = ensureEventSource();
+    if (es) attachEventType(es, eventName);
+  }
 
   return () => {
     const current = eventListeners.get(eventName);
@@ -274,7 +393,7 @@ export async function listenEvent<T>(
   };
 }
 
-/** Test-only helper to tear down any shared EventSource between unit tests. */
+/** Test-only helper: tear down the shared EventSource and forget which backend answers. */
 export function _resetWebEventSourceForTest(): void {
   if (sharedEventSource) {
     sharedEventSource.close();
@@ -284,4 +403,7 @@ export function _resetWebEventSourceForTest(): void {
   attachedTypes.clear();
   reconnectListeners.clear();
   detachLifecycle();
+  browserBackend = null;
+  browserBackendProbe = null;
+  previewBackend = null;
 }
