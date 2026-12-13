@@ -4,6 +4,11 @@ All notable changes to Iris are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Iris adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Right-click menus:** Right-click now shows an Iris menu with the actions of what is under the pointer instead of the webview's own menu (Back, Refresh, Save as, Print). Messages offer **Copy message**, **Copy as Markdown**, **Quote in reply** and **Fork from here**; selected text adds **Ask about this in a new session**; code blocks, links, pictures, text fields, the message box, sessions and agent chips each have their own items. `Shift+F10` or the context-menu key opens the menu for the focused item, and places with nothing to offer show no menu. Sessions gain **Copy session link**.
+
 ## [0.3.1] - 2026-12-12
 
 ### Fixed

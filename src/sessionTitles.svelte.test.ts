@@ -223,7 +223,14 @@ it.each(['Welcome', null])('a stale Regenerate action preserves the first result
   await drain();
   const regenerate = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
     .find((button) => button.textContent?.includes('Regenerate title'))!;
-  await send('hello');
+  // The open menu owns the keyboard, so this message goes out through the Send button.
+  const input = document.querySelector('textarea')!;
+  input.value = 'hello';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
+    .find((button) => button.textContent?.trim() === 'Send')!.click();
+  await drain();
   expect(document.querySelectorAll('[data-title-state="naming"]')).toHaveLength(2);
   expect(regenerate.isConnected).toBe(true);
   regenerate.click();
