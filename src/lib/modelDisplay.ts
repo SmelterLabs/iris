@@ -155,7 +155,7 @@ export const MODEL_ICONS: {
 } = {
   family: {
     claude: 'claude',
-    gemini: 'antigravity',
+    gemini: 'gemini',
     gemma: 'gemma',
     grok: 'grok',
     kimi: 'kimi',
@@ -769,8 +769,8 @@ interface ProviderRule {
 const PROVIDERS: ProviderRule[] = [
   { match: /^(anthropic|claude)([-_:].*)?$/, lab: 'anthropic', firstParty: true },
   { match: /^openai([-_:].*)?$/, lab: 'openai', firstParty: true },
-  // The Gemini logo of this set is the Antigravity one, as on the Gemini model rows.
-  { match: /^(gemini|google)([-_:].*)?$/, lab: 'google', icon: 'antigravity', firstParty: true },
+  // The Gemini sparkle, as on the Gemini model rows; Antigravity keeps its own mark.
+  { match: /^(gemini|google)([-_:].*)?$/, lab: 'google', icon: 'gemini', firstParty: true },
   { match: /^antigravity([-_:].*)?$/, icon: 'antigravity' },
   { match: /^vertex([-_:].*)?$/, icon: 'vertexai' },
   { match: /^xai([-_:].*)?$/, lab: 'xai', firstParty: true },

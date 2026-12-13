@@ -121,10 +121,10 @@ describe('LabIcon', () => {
     expect(icon.hasAttribute('role')).toBe(false);
   });
 
-  it('draws the Antigravity mark for a Gemini model and the Grok mark for a Grok model', () => {
+  it('draws the Gemini mark for a Gemini model and the Grok mark for a Grok model', () => {
     const gemini = render(ModelLabel, { model: 'google/gemini-4-neon', provider: 'openrouter' });
     const grok = render(ModelLabel, { model: 'grok-4.7' });
-    expect(gemini.querySelector('svg')!.getAttribute('data-lab-icon')).toBe('antigravity');
+    expect(gemini.querySelector('svg')!.getAttribute('data-lab-icon')).toBe('gemini');
     expect(gemini.querySelector('svg')!.getAttribute('aria-label')).toBe('Google');
     expect(grok.querySelector('svg')!.getAttribute('data-lab-icon')).toBe('grok');
     expect(grok.querySelector('svg')!.getAttribute('aria-label')).toBe('xAI');

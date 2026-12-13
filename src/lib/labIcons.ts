@@ -21,6 +21,7 @@ import cohereColor from '../assets/lab-icons/cohere-color.svg?raw';
 import deepinfraColor from '../assets/lab-icons/deepinfra-color.svg?raw';
 import deepseekColor from '../assets/lab-icons/deepseek-color.svg?raw';
 import fireworksColor from '../assets/lab-icons/fireworks-color.svg?raw';
+import geminiColor from '../assets/lab-icons/gemini-color.svg?raw';
 import gemmaColor from '../assets/lab-icons/gemma-color.svg?raw';
 import githubcopilot from '../assets/lab-icons/githubcopilot.svg?raw';
 import gmicloud from '../assets/lab-icons/gmicloud.svg?raw';
@@ -65,6 +66,7 @@ export const ICON_SOURCES = {
   openai,
   antigravity: antigravityColor,
   google: googleColor,
+  gemini: geminiColor,
   gemma: gemmaColor,
   grok,
   meta: metaColor,

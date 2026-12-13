@@ -82,6 +82,8 @@ The same directory scopes [session state](src-tauri/src/local_state.rs), [seen m
 
 [Shortcuts](src/lib/shortcuts.ts) holds scoped chords and built-in text behavior, shared with the reference screen. Unspecified modifiers are not checked. Keep focus-sensitive handling in the owning view; test menus, text fields, dialogs and the terminal before adding a global chord. [Confirmation dialogs](src/lib/confirmDialog.svelte.ts) are in-app, not blocking browser dialogs. [Menu keys](src/lib/menuKeys.ts) and [overflow rows](src/lib/overflowRow.ts) handle focus, placement and constrained space.
 
+[Model tints](src/lib/modelTint.ts) give a surface that stands for one model (a pill, a row, a pane) that model's colour: `modelTint(model)` resolves the lab's tint, or the Iris accent when the lab has none, as references to the `--model-tint-<id>-*` tokens in [Dusk](src/theme/dusk.css), and `modelTintStyle` writes them as `--model-tint-bg`, `-edge`, `-ink`, `-halo`, `-glow` and `-mark`. [ModelLogo.svelte](src/lib/components/ModelLogo.svelte) draws a model's logo with no backing shape and, while `working`, an orbiting ring and glow in that tint; the motion is CSS only and stops under reduced motion. Details are in [models](docs/models.md#model-tints-and-the-borderless-logo).
+
 [Chat width](src/lib/chatWidth.ts) applies to composer and transcript together. [Text zoom](src/lib/textZoom.ts) scales the last targeted region through `--iris-text-scale`, not webview page zoom. Wheel accumulation, scroll anchoring, 70–200% bounds, 10-point steps, delayed save and a transient indicator prevent layout jumps and repeated disk writes. [App styles](src/app.css), [Dusk](src/theme/dusk.css) and [glass surfaces](src/theme/glass.css) govern contrast and overlays; increased contrast or reduced transparency overrides the saved glass choice. Keep popup surfaces out of ancestors that clip them or change their backdrop. [Status bar](src/lib/statusBar.ts) compacts and hides segments as space shrinks; absent metrics are not zeros.
 
 ## Updates and recovery
@@ -128,7 +130,7 @@ Vitest uses [the shared setup](src/testSetup.ts) and browser resolution under te
 | [Session status](dev-checks/session-status.html) | Row states, density, labels and contrast. |
 | [Settings](dev-checks/settings-sections.html) | Defaults and shortcuts; try `?missing=1` and `?agents=1` for stale choices. |
 | [Model picker](dev-checks/model-picker.html) | Search, favorites, provider groups, each model's effort levels, keyboard; `?default=1`, `?favorites=0` and `?list=error` for the other states. |
-| [Model logos](dev-checks/model-logos.html) | Provider versus model identity, fallback marks and [asset rules](src/assets/lab-icons/README.md). |
+| [Model logos](dev-checks/model-logos.html) | Provider versus model identity, fallback marks, [asset rules](src/assets/lab-icons/README.md), and the borderless logo with its working halo in every [model tint](docs/models.md#model-tints-and-the-borderless-logo). |
 | [Glass](dev-checks/glass-surfaces.html) | Dialogs, menus, light backdrops and opaque accessibility overrides. |
 | [Status](dev-checks/status-bar.html) | Missing metrics, countdowns, update state and narrow widths. |
 

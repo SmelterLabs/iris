@@ -28,7 +28,8 @@ file and remove the logo from `INK_ICONS` in `src/lib/labIcons.test.ts`.
 |---|---|---|---|
 | `claude-color.svg` | Claude | Claude models and Anthropic providers | colour |
 | `openai.svg` | OpenAI | GPT, ChatGPT, Codex and o-series models; OpenAI providers | ink |
-| `antigravity-color.svg` | Google Antigravity | Gemini models; Gemini, Google and Antigravity providers | colour |
+| `gemini-color.svg` | Gemini | Gemini models; Gemini and Google providers | colour |
+| `antigravity-color.svg` | Google Antigravity | Antigravity providers | colour |
 | `gemma-color.svg` | Gemma | Gemma models | colour |
 | `google-color.svg` | Google | other Google models | colour |
 | `grok.svg` | Grok | Grok models and xAI providers | ink |
