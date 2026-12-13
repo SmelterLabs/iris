@@ -531,17 +531,27 @@
   }
 
   // Text someone sent here (a code block's "Send to terminal") goes to the shell on screen,
-  // as soon as there is one that takes input. Without one, a new shell is started for it.
+  // as soon as there is one that takes input. Without one, a new shell is started for it:
+  // one, and only one. If that shell does not start either, or ends at once, the text is
+  // dropped rather than starting shell after shell.
+  let shellOpenedForSentText = false;
   $effect(() => {
     if (!active || phase !== 'ready' || !railRequests.terminalInput) return;
     const tab = activeTab;
     const state = tab?.state ?? null;
     untrack(() => {
       if (!tab || state === 'exited' || state === 'failed') {
+        if (shellOpenedForSentText) {
+          shellOpenedForSentText = false;
+          railRequests.takeTerminalInput();
+          return;
+        }
+        shellOpenedForSentText = true;
         openShell();
         return;
       }
       if (state !== 'running') return;
+      shellOpenedForSentText = false;
       const text = railRequests.takeTerminalInput();
       if (text) void pasteSentText(tab.key, terminalInputText(text));
     });

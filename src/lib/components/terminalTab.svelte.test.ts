@@ -701,6 +701,37 @@ describe('TerminalTab text sent from the chat', () => {
     expect(terminals()[1].pasted).toEqual(['echo again']);
   });
 
+  it('starts one shell for the text, not shell after shell, when shells cannot start', async () => {
+    backend.spawnFailure = 'The folder /workspace/demo-app does not exist on this computer.';
+    railRequests.sendToTerminal('echo never');
+    await render();
+    for (let i = 0; i < 5; i += 1) await settle();
+    // The shell the tab opens with, and one more for the text.
+    expect(subtabs()).toHaveLength(2);
+    expect(railRequests.terminalInput).toBeNull();
+    expect(terminals().flatMap((terminal) => terminal.pasted)).toEqual([]);
+
+    // Text sent later gets one attempt of its own, and reaches a shell that does start.
+    backend.spawnFailure = null;
+    railRequests.sendToTerminal('echo later');
+    for (let i = 0; i < 5; i += 1) await settle();
+    expect(subtabs()).toHaveLength(3);
+    expect(terminals().at(-1)!.pasted).toEqual(['echo later']);
+    expect(railRequests.terminalInput).toBeNull();
+  });
+
+  it('drops the text when the shell on screen has ended and a new one cannot start', async () => {
+    await render();
+    backend.onExit!({ id: 'term-1', exitCode: 0 });
+    await settle();
+    backend.spawnFailure = 'The shell could not be started.';
+    railRequests.sendToTerminal('echo again');
+    for (let i = 0; i < 5; i += 1) await settle();
+    expect(subtabs()).toHaveLength(2);
+    expect(backend.spawns).toHaveLength(2);
+    expect(railRequests.terminalInput).toBeNull();
+  });
+
   it('takes text that arrives while the tab is already open', async () => {
     await render();
     railRequests.sendToTerminal('echo later\n\n');
