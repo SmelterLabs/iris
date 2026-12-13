@@ -1,12 +1,15 @@
 /**
- * Right-click on a sub-agent: a pill in the transcript and a row of the Agents tab.
+ * Right-click on a sub-agent: a pill in the transcript, a row of the agent pane over the chat
+ * and a row of the Agents tab.
  *
- * Both surfaces show the same items. What needs the worker's detail view (its stream, the
+ * Every surface shows the same items. What needs the worker's detail view (its stream, the
  * steer field, the stop button and its notice) opens that view, which already has the
  * handlers; nothing is steered or stopped from here directly.
  */
 import type { MenuEntry } from '../contextMenu.svelte';
-import type { SubagentState } from '../subagents';
+import { subagentInspection } from '../subagentInspection.svelte';
+import type { SessionSubagentRoster, SubagentState } from '../subagents';
+import { copyText } from './clipboard';
 
 /** Why live control is not offered on a host that reaches its gateway over the HTTP API. */
 export const SUBAGENT_NEEDS_SESSION_CONNECTION =
@@ -82,4 +85,35 @@ export function compareCounterpart(
   const index = items.findIndex((item) => item.subagentId === subagentId);
   if (index < 0 || items.length < 2) return undefined;
   return items[(index + 1) % items.length].subagentId;
+}
+
+/**
+ * The menu of a worker shown in the chat (a pill, a row of the agent pane). These surfaces
+ * have no steer field or stop button of their own: the items open the worker's detail view
+ * through `onInspect` and leave it the request (`subagentInspection.request`).
+ */
+export function chatSubagentMenu(
+  worker: SubagentState,
+  roster: SessionSubagentRoster,
+  onInspect: (subagentId: string | null) => void,
+  onCompare?: ((leftId?: string, rightId?: string) => void) | null,
+): MenuEntry[] {
+  const id = worker.subagentId;
+  const ask = (kind: 'steer' | 'stop') => () => {
+    subagentInspection.request(id, kind);
+    onInspect(id);
+  };
+  return subagentMenuItems(
+    { worker, supported: roster.supported, workerCount: roster.items.length },
+    {
+      open: () => {
+        subagentInspection.select(id);
+        onInspect(id);
+      },
+      steer: ask('steer'),
+      stop: ask('stop'),
+      compare: onCompare ? () => onCompare(id, compareCounterpart(roster.items, id)) : null,
+      copyOutput: () => copyText(worker.summary ?? '').catch(() => {}),
+    },
+  );
 }

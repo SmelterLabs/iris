@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
-  import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
+  import type { MenuEntry } from '../contextMenu.svelte';
   import { copyText } from '../contextMenus/clipboard';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import { compareCounterpart, subagentMenuItems } from '../contextMenus/subagents';
@@ -693,7 +693,7 @@
               {worker}
               {nowMs}
               data-rail-subagent={worker.subagentId}
-              use:menuTarget={{
+              menu={{
                 label: `Sub-agent ${subagentTitle(worker)}`,
                 exclusive: true,
                 items: () => workerMenu(worker),

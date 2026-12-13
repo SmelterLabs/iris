@@ -114,7 +114,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Model button** — switch model, make it the agent's default, star it.
 - **Files, terminal and rail tabs** — file actions and paths; copy, paste, clear, new and end shell, send the selection to the chat; reload or close a tab.
 - **Status bar** — copy the usage figures; hide or show single items, remembered between starts.
-- **Sub-agents** — open the stream, steer, compare, copy the output or stop, from a pill or from the Agents tab.
+- **Sub-agents** — open the stream, steer, compare, copy the output or stop, from a pill, the agent pane or the Agents tab.
 
 ## Start a new session
 

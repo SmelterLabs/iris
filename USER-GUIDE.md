@@ -877,7 +877,7 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | A shell's tab in the Terminal tab | **New shell**, **End shell** |
 | A tab at the top of the workspace rail | **Reload** (Files, Browser, Sandbox, Changes, Agents), **Open in dedicated window** (Sandbox), and **Close tab** for a tab left open behind the one in view or **Close workspace rail** for the one in view |
 | The status bar | **Copy usage figures**, and **Hide** or **Show** for each item of the bar |
-| A sub-agent pill in the conversation, or a worker in the Agents tab | **Open stream**, **Steer…**, **Compare…**, **Copy output**, **Stop** |
+| A sub-agent pill in the conversation, or a worker in the agent pane or the Agents tab | **Open stream**, **Steer…**, **Compare…**, **Copy output**, **Stop** |
 | Selected text anywhere else | **Copy** |
 
 An item that cannot be used right now is dimmed; hover it for the reason. An item that removes or ends something (**Delete**, **Remove project**, **End shell**, **Stop**) is last, in red. **Delete**, **Remove project** and **End shell** on a running shell ask before they act; **Stop** acts at once, like the **Stop** button of the worker.

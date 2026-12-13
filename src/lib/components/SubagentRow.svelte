@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { HTMLButtonAttributes } from 'svelte/elements';
+  import { menuTarget, type MenuSource } from '../contextMenu.svelte';
   import { modelTint, modelTintStyle } from '../modelTint';
   import type { SubagentState } from '../subagents';
   import {
@@ -20,7 +21,7 @@
    * wash and a ring in the model's tint.
    *
    * The row keeps no state and starts no timer: the host passes the clock (`nowMs`) and
-   * decides what a click does. Other attributes (a `data-` mark, for example) go on the
+   * decides what a click does and what a right-click offers (`menu`). Other attributes (a `data-` mark, for example) go on the
    * button.
    */
   interface Props extends Omit<HTMLButtonAttributes, 'type' | 'class' | 'style'> {
@@ -28,9 +29,11 @@
     selected?: boolean;
     /** The current time, for a running worker's elapsed time. */
     nowMs: number;
+    /** What a right-click on the row offers. Absent: no menu of its own. */
+    menu?: MenuSource | null;
   }
 
-  let { worker, selected = false, nowMs, ...rest }: Props = $props();
+  let { worker, selected = false, nowMs, menu = null, ...rest }: Props = $props();
 
   const look = $derived(subagentDisplayState(worker));
   const name = $derived(subagentModelName(worker));
@@ -49,6 +52,7 @@
   title="{title}{line && line !== title ? `\n${line}` : ''}"
   data-subagent-state={look}
   data-inspected={selected ? 'true' : 'false'}
+  use:menuTarget={menu}
   {...rest}
 >
   <span class="iris-subagent-row-top">
