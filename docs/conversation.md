@@ -48,12 +48,12 @@ Session state is keyed by `<agentId>:<sessionId>` (`sessionKey` in `App.svelte`)
 **First message of a new session (`sendFirstTurn`):** a new session exists only in Iris until its first message (pending sessions are covered in the sidebar guide). While the message is on its way the session is locked (`sendingPendingKeys`): it is not discarded on leave and its agent, folder and model cannot change.
 
 1. If no model was chosen and the agent's model list is not loaded yet, it is fetched once so the first message goes out on the default model the Agents settings name (`withDefaultModel`, `startModelFor`). A model or effort picked during that wait is kept.
-2. `POST /api/sessions` creates the session (`createSession`). For an agent on a gateway on this computer the Rust command creates it over the session connection instead (`session.create`) and falls back to this route when the connection is not available.
-3. If a model is chosen, `POST /api/sessions/{id}/model` sets it with `model_options.reasoning_effort`: the level picked, else the level the user last chose, else Medium, fitted to the levels that model offers, and nothing for a model without a reasoning control. An effort the user picked must succeed before the message goes out; the default level never blocks a first message.
+2. `createSession` uses `session.create` on a native host or `POST /api/sessions` in HTTP API mode. A native failure is reported, not retried against the older API.
+3. For a chosen model, fit the explicit effort, last chosen level or Medium (in that order) to the model, omitting effort for models without a control. Native mode remembers the choice and can send a `model_override` if the session cannot be changed immediately. HTTP API mode uses `POST /api/sessions/{id}/model` with `model_options.reasoning_effort`.
 4. `requestRun`. On any failure the just-created gateway session is removed again (`removeUnusedGatewaySession`), the placeholder stays, and if the user has moved to another session the text and chips are kept as that placeholder's draft.
 5. On success the placeholder is replaced by the real session; anything typed or attached meanwhile moves with it; a pin set on the placeholder is applied with `PATCH`; naming starts; `trackRun` follows the run.
 
-**Two ways to the gateway.** `send_turn` (`attachment_commands.rs`) composes the message once and then sends it one of two ways. A session of a gateway on this computer goes over the gateway's shared native connection (`session_link.rs` + `native_gateway.rs`: `prompt.submit`, pictures through `image.attach_bytes`, the run id is `adm_<admission id>`); remote hosts go over `POST /v1/runs`. `runs.ts` consumes Hermes's native event names (`message.start`, `tool.start`, `tool.complete`, `approval.settled`, `message.complete`) directly for local hosts alongside HTTP-API SSE event names for remote hosts. Opening a local session that already has a turn running replays `session.events.since(last_sequence: 0)` (with `snapshot.inflight.assistant` fallback) so accumulated text and tools stream immediately. Older `api_server` chats on a local native host still open and accept messages, keep HTTP-API background behavior, and show a subtle **Older chat** badge in the sidebar and chat header. The [transport guide](transport.md#session-connection-gateways-on-this-computer) owns the details.
+**Two ways to the gateway.** `send_turn` (`attachment_commands.rs`) composes the message once and then sends it one of two ways. Native hosts use the shared connection (`prompt.submit`, `image.attach_bytes` for pictures, run ID `adm_<admission id>`). Remote and explicitly older-mode hosts use `POST /v1/runs`. `runs.ts` consumes native events (`message.start`, `tool.start`, `tool.complete`, `approval.settled`, `message.complete`) alongside HTTP API SSE names. When you join a running turn, Rust attempts to replay `session.events.since(last_sequence: 0)` or recover `snapshot.inflight.assistant`; see [joined-turn rendering](#turns-started-elsewhere). Existing `api_server` chats remain writable and show **Older chat** on native hosts. The [transport guide](transport.md#session-connection-gateways-on-this-computer) owns the details.
 
 **Pictures in stored messages.** Either way the gateway stores a picture as a path on its own host, and the transcript shows the local copy Iris kept of what it sent, found by the content hash in that path (`storedImageHash`, `hash_from_stored_path`): the HTTP API names the file `api_<hash>.png`; an upload over the session connection keeps its own name in a folder named by the SHA-256 of its content, whose first half is the same hash. A picture Iris did not send is read from that path only on a gateway on this computer, and for the folder form only when the file really is the content its folder names.
 
@@ -204,7 +204,7 @@ Every terminal event, and a polled terminal status, clears an open question.
 
 `transcript.ts` is plain TypeScript with no Svelte or DOM dependency. Two builders produce the same structure:
 
-- `buildHistoryTurns(messages)` groups the rows of `GET /api/sessions/{id}/messages` (the last 200). A turn starts at a user message and runs to the next one.
+- `buildHistoryTurns(messages)` groups the latest page (normally 200 messages). [Native reads](../src-tauri/src/native_gateway.rs) request `order=latest` and can use `session.transcript` over the socket. The transcript and [title generator](../src/lib/sessionTitles.ts) prefer `display_content` to model-facing wrappers; the transcript retains images from the original content. A turn starts at a user message and runs to the next one.
 - `buildLiveTurn(run)` builds the turn of an `ActiveRunState` from its timeline (`run.parts`). `buildPendingTurn` draws a message that has not been accepted yet.
 
 A `Turn` is a list of blocks in the order things happened: `user` (a bubble; `steer: true` for a mid-turn steer), `reply` (a bubble, never empty) and `activity` (the stream). Text, tools, text is three blocks. `mergeTurns` appends the live turn to the stored ones.
@@ -245,7 +245,7 @@ For message forks, Rust opts into `X-Iris-Fork-Revision: 1` on the existing late
 
 `buildHistoryTurns` carries the saved row id and owning session on each user or assistant bubble. A multipart row has one boundary. Live blocks, tool lines and notices have none. `MessageTime` places a 14px icon in a 28px button beside the bubble, reserving 36px plus the scaled label width. With no time it reserves just 36px. The focused date hint opens towards available space inside the scroll area.
 
-Desktop and web dispatch `fork_through_message` to the same authenticated profile route. A retry of the same cut after an error reuses the request id. Rust checks the echoed cutoff, revision, parent and writable child before inheriting the source folder fallback and model choice, reasoning effort included. The app keeps the source and its draft, and selects the child only if the source is still selected. The handler never enters the send path. Coverage includes the mounted chat and app, the Rust scripted gateway and the bridge’s SQLite fixtures.
+Both desktop and web dispatch `fork_through_message`. The HTTP API path uses the authenticated profile route. A retry of the same cut after an error reuses the request id. On that path Rust checks the echoed cutoff, revision, parent and writable child before inheriting the source folder fallback and model choice, reasoning effort included. The native handler instead uses `session.mutate` with `branch`, `through_message_id` and the request ID, then copies the model choice. Check that the loaded page supplies the required `forkRevision` before testing the native command; the existence of the RPC alone does not make the action available. The app keeps the source and its draft, and selects the child only if the source is still selected. The handler never enters the send path. Coverage includes the mounted chat and app, the Rust scripted gateway and the bridge’s SQLite fixtures.
 
 ## Message times and bubbles
 
@@ -321,6 +321,8 @@ The task and the full status line are the pill's tooltip. **Compare** follows th
 
 ## Approvals
 
+On native hosts, live turns use `approval.respond`. For gateway-wide discovery, [`list_pending_approvals_hybrid`](../src-tauri/src/native_gateway.rs) tries the bridge RPC per profile and, if the method is absent, queries `approval.pending` for live sessions. That narrower fallback need not cover scheduled or messaging work. The `/v1/runs` and `/api/iris` paths here and below are specific to HTTP API mode; see [native turn controls](transport.md#session-connection-gateways-on-this-computer) for steering and stopping.
+
 **Approvals of runs Iris follows.** `approval.request` puts the run in `waiting_for_approval`; `ApprovalCard.svelte` is docked above the composer inside the chat column (`role="region"`, label "Approval required") with the tool, the reason, the description, the command with a **Copy** button, and one button per choice the gateway offers, ordered **Deny**, **Always Allow**, **Allow Session**, **Approve Once** (primary). Unknown choices keep their raw name.
 
 `handleApproveTurn`:
@@ -347,7 +349,7 @@ The task and the full status line are the pill's tooltip. **Compare** follows th
 
 ## Run recovery
 
-Runs execute on the gateway through `/v1/runs` and keep going whatever Iris does: switching sessions only changes what is drawn, and every run in `activeRuns` keeps its own subscription.
+Switching sessions changes what is drawn, not which runs are followed. Native hosts recover the [shared session connection](transport.md#session-connection-gateways-on-this-computer) in Rust, with replay and receipt reconciliation. The five-attempt limit below belongs to the UI’s per-run recovery, not to that socket. The HTTP paths describe the older API; native `get_run` and subscriptions use the link instead.
 
 - **A dropped stream** (`closed` or `error` before a terminal event) calls `recoverStreamDisconnect`: `GET /v1/runs/{id}` is applied with `applyPolledRunStatus` (status, output, usage, runtime, approval, error, `pending_steer`). A terminal status finalises the run; the last generating stretch is closed at the last event seen and the rate stays approximate. Otherwise the stream is reopened with `Last-Event-ID` set to `lastSeq`, after 0.5, 1, 2, 4 and 4 seconds for up to five attempts; frames already applied are dropped by sequence number.
 - **When the status request itself fails** (the gateway is restarting), it is retried after 1, 2, 3, 4 and 5 seconds, five times. Any frame that arrives resets the count.
@@ -362,7 +364,7 @@ Runs execute on the gateway through `/v1/runs` and keep going whatever Iris does
 
 - **A turn the gateway started** opens with the same gray line the stored turn has and no user bubble (`buildLiveTurn`, `noticeItem`). The line is the gateway's own wording of the notice (`display_text` of the event, `display_metadata.display_text` of the stored row; for example **Subagent Task Completed: …**), with the text the model was given as the line's detail. A notice without such wording shows a label and the start of that text (**Delegated task finished: …**, **Background process finished: …**, or **Gateway notice: …** for any other turn the gateway starts for itself).
 - **A turn another client's message started** streams without its message; the transcript is reloaded once so the message is there, and `mergeTurns` keeps the stored message in front of the live turn.
-- **A turn followed from the middle** (`joined`) shows only its state: the status line, its approval or question, **Stop**. The stored transcript is re-read as its steps finish (at most every 3 s, for the session in view), because what it did before Iris attached never streams.
+- **Joining a running turn:** Rust attempts to rebuild the turn from replay or an in-flight snapshot ([link tests](../src-tauri/src/session_link/tests.rs)). Check this separately from rendering: [`buildLiveTurn`](../src/lib/transcript.ts) has a `stateOnly` branch for joined turns from elsewhere, and `App.svelte` also refreshes the visible transcript as steps finish (at most every 3 s). Test both the status controls and the text shown before completion.
 - **Telling the stored copy from the live turn.** Such a turn has no sent text to compare. Its stored copy is the last stored turn when that turn opens the same way (the same kind of notice, or a message) and was written after the run began: by message id when the transcript on screen was read before the run started (`anchorFor`), otherwise by time within 15 s (both clocks are this computer's).
 - **A message sent from here that has not ended keeps the view.** An announcement for the same session is then ignored; the other turn is read from the stored transcript when this one ends.
 - A turn in a session the user is not looking at is followed the same way: the sidebar shows it working, and it turns unread when it ends.
@@ -374,6 +376,8 @@ Runs execute on the gateway through `/v1/runs` and keep going whatever Iris does
 - **Frontend (`pollRemoteRunning`, `remoteRunning.ts`):** polls every 4 seconds while something runs elsewhere and every 12 seconds otherwise, and skips the request while the window is hidden. `overlayRemoteRunning` shows an idle or archived session as running unless Iris streams it itself. `applyRemoteRunning` asks for a list refresh when a turn elsewhere ended (new messages to count) or one runs in a session the list does not hold yet (once per such session).
 
 ## Session metrics
+
+[Native metrics](../src-tauri/src/native_gateway.rs) combine `session.stats` and `session.context_breakdown`. Context use falls back to `context_tokens` then `last_prompt_tokens` when the breakdown lacks `context_used`; the cache figure depends on `prompt_cache`. The plugin routes and measurements below describe HTTP API mode.
 
 The left side of the status bar describes the session in view: context window, prompt cache, turn tokens and tokens per second. (The bar's frame, version items and narrow-width rules belong to the status bar section of the technical guide.)
 
@@ -404,6 +408,8 @@ The left side of the status bar describes the session in view: context window, p
 - Session segments appear only while a session is in view (Sessions view, Settings closed, a session selected).
 
 ## Scheduled jobs
+
+The routes below describe HTTP API mode. [Native jobs](../src-tauri/src/native_gateway.rs) use the selected profile on `/api/cron/jobs`, with `PUT` for edit and `POST …/{id}/trigger` for **Run Now**. The native link also forwards `cron.changed` notifications.
 
 The **Crons** view (`activeView === 'crons'`) manages the gateway's scheduled jobs across every configured agent. Iris only edits job records; the gateways run them.
 
@@ -450,9 +456,9 @@ Gateway routes used without the plugin: `POST /api/sessions`, `POST /api/session
 
 - A run whose stream cannot be resumed within its five attempts stays on screen unfinished until Iris restarts; a gateway restart usually takes longer than the retry window.
 - Gateway-wide approvals are read only on a full refresh and raise no system notification; an answer given elsewhere clears the card when it is next clicked or on the next refresh.
-- Without a backend (a preview page with neither the desktop app nor the web server), the IPC wrappers in `ipc.ts` return empty answers and no-op listeners; `ipc.ts`'s local `isTauriRuntime` means "has a backend", desktop or web.
-- Turns started elsewhere are seen only when the gateway runs them through the API server adapter and has the bridge plugin, or, on a gateway on this computer, in a session Iris is attached to over the session connection.
-- Over the HTTP API (every remote gateway, and sessions the HTTP API created) the client owns every next turn: when a background sub-agent or process finishes, the gateway stores the result and the agent says nothing until the next message. Only the session connection lets the gateway carry on by itself.
+- [Standalone Preview mode](transport.md#standalone-preview-mode) uses in-memory sample commands and events. It does not exercise Rust or a gateway; unsupported commands report a preview error.
+- Native hosts can list live sessions; full turn announcements require attachment. HTTP API hosts need the bridge to report work started elsewhere.
+- Over the HTTP API (remote hosts and local hosts explicitly in older mode) the client owns every next turn: when a background sub-agent or process finishes, the gateway stores the result and the agent says nothing until the next message. Only the session connection lets the gateway carry on by itself.
 - A question from the agent (the clarify tool) reaches Iris only over the session connection.
 - Steering carries text only. The slash palette is hidden while a turn runs.
 - The whole reply is re-rendered as Markdown on each streamed update.

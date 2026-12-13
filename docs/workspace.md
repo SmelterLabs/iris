@@ -1,6 +1,6 @@
 # Workspace Rail
 
-The workspace rail is the resizable pane on the right of the chat. It holds six tabs: Artifacts, Files, Terminal, Browser, Sandbox and Changes. This guide covers the rail frame, how `App.svelte` feeds it, every tab body, the backend commands and bridge plugin routes behind them, their tests and their limits. Global shortcuts, the Settings view as a whole and the project-wide build and test commands are described in [TECHNICAL-GUIDE.md](../TECHNICAL-GUIDE.md).
+The workspace rail is the resizable pane on the right of the chat. Its seven tabs are listed in [registry order](../src/lib/rightRail.ts) below. This guide covers the rail frame, how `App.svelte` feeds it, every tab body, the backend commands and bridge plugin routes behind them, their tests and their limits. Global shortcuts, the Settings view as a whole and the project-wide build and test commands are described in [TECHNICAL-GUIDE.md](../TECHNICAL-GUIDE.md).
 
 ## Overview
 
@@ -12,6 +12,7 @@ The workspace rail is the resizable pane on the right of the chat. It holds six 
 | Browser | `web` | [`BrowserTab.svelte`](../src/lib/components/BrowserTab.svelte) | `browser_*` ([`browser.rs`](../src-tauri/src/browser.rs)) |
 | Sandbox | `browser` | [`SandboxBrowserTab.svelte`](../src/lib/components/SandboxBrowserTab.svelte) | `sandboxes_*` ([`sandboxes.rs`](../src-tauri/src/sandboxes.rs)) |
 | Changes | `changes` | [`ChangesTab.svelte`](../src/lib/components/ChangesTab.svelte) | `get_session_changes`, `get_session_change_diff`, `get_project_note`, `save_project_note` |
+| [Agents](conversation.md#sub-agents) | `agents` | [`AgentsTab.svelte`](../src/lib/components/AgentsTab.svelte) | Native worker roster, transcript, log, steer and stop; optional bridge history |
 
 The Sandbox tab was built first and kept the id `browser`. The built-in browser that came later is `web`. Saved configs depend on these ids, so do not rename them.
 
@@ -38,7 +39,7 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 | `RIGHT_RAIL_MIN_WIDTH` / `RIGHT_RAIL_MAX_WIDTH` | 320 / 900 | Fixed limits. |
 | `RIGHT_RAIL_KEYBOARD_STEP` | 16 | Pixels per arrow-key press on the handle. |
 | `RIGHT_RAIL_WIDE_FRACTION` | 0.5 | **Wide** is half the window. |
-| `RIGHT_RAIL_LABELS_MIN_WIDTH` | 496 | Narrower than this, the tab strip shows icons only. The six labels need 482 px beside the rail's own buttons. |
+| `RIGHT_RAIL_LABELS_MIN_WIDTH` | 568 | Below this width the seven tabs show icons only. |
 | `RIGHT_RAIL_OVERLAY_BELOW` | 768 | Window width below which the rail covers the workspace instead of docking. |
 
 - **The width shown is the saved width clamped to the window.** `clampRightRailWidth(width, viewportWidth, reservedWidth)` leaves room for the sidebar (`reservedWidth`, 0 while the sidebar is collapsed or the viewport is mobile) and for `MAIN_PANE_MIN_WIDTH`. It never goes below the rail's own minimum. A small window does not rewrite the saved value.
@@ -478,7 +479,7 @@ Artifacts, Files and Changes read on the computer the agent runs on. For a host 
 - **The same rules on that computer:** absolute paths only, network paths refused, checks on the resolved path, the same refused folders and secret files, the same hidden names, the same git settings, and the gateway's own bearer check (a missing check answers 503 rather than serving unauthenticated). Unexpected errors answer 500 without the exception text.
 - **Plugin vs. local differences.** The plugin's git calls for Changes have a 30 s timeout (`git_timeout`, HTTP 504). The local Changes path has no time limit. The plugin does not special-case git's "dubious ownership" refusal; it reports it as a generic failure.
 - **Telling "no plugin" from "not found".** A 404, 405 or 501 without the plugin's error marker (`error.type == "iris_bridge_error"`) is `no_bridge`, and the tab explains the optional plugin. With the marker, a 404 is `missing`. A 401 is "The host rejected the access token." Transport failure is `unreachable`.
-- The plugin manifest ([`plugin.yaml`](../plugins/iris-gateway-bridge/plugin.yaml)) is at 0.8.1 and serves all routes above. The plugin README does not state the minimum version per route.
+- The plugin manifest ([`plugin.yaml`](../plugins/iris-gateway-bridge/plugin.yaml)) identifies the checkout’s version. A remote installation can differ; check the required route on the target profile.
 
 ## Path safety shared by Artifacts, Files and Changes
 

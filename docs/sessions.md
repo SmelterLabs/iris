@@ -39,7 +39,7 @@ A session is identified everywhere by its **session key**, `<agentId>:<sessionId
 
 ## Loading and refreshing the list
 
-`refreshAll` in `App.svelte` asks every configured agent in parallel for `GET /api/sessions?limit=100` (`SESSION_PAGE_LIMIT`), together with host health and the gateway-wide approval list. An agent whose request fails is reported in `fetchErrors` and the others stay usable. There is no pagination: each agent contributes the first 100 rows its gateway returns.
+`refreshAll` in `App.svelte` requests up to 100 sessions per agent (`SESSION_PAGE_LIMIT`). [Native hosts](transport.md#session-connection-gateways-on-this-computer) use ticketed `/api/sessions` with ETags and can show cached metadata while connecting; other hosts use the HTTP API. The list is fetched in parallel, together with host health and the gateway-wide approval list. An agent whose request fails is reported in `fetchErrors` and the others stay usable. There is no pagination: each agent contributes the first 100 rows its gateway returns.
 
 `mergeSessionList` (`sessionList.ts`) handles answers that are older than the screen: a session Iris created after the list was requested is kept (`createdHereAtMs`), a session with a running turn keeps the message count Iris already counted (`mergeLiveSummary`), and a title given after the request survives (`reviewTitle`, `renamedAt`). Answers to pin, archive and rename go through `applySessionChange`, which copies only the fields that were asked to change (`withFields`).
 
@@ -141,6 +141,8 @@ The gateway's session list has no running flag, so a turn started by another cli
 
 ## Session actions
 
+The HTTP routes below apply to older-mode and remote hosts. Native hosts use [`session.mutate`](../src-tauri/src/native_gateway.rs) for sidebar edits, deletion and branching, with revision and generation checks. A whole-session fork does not specify a cutoff.
+
 [**Fork from here**](conversation.md#forking-at-a-saved-message) copies a saved prefix rather than the entire session. Only that action uses the bridge revision and cutoff contract.
 
 The actions menu opens from right-click, `Shift+F10` on the focused row or the row's **Session actions** button (focus moves into the menu when opened from the keyboard; `Esc` or `Tab` closes it). `sessionMenuItems` in `contextMenus/sidebar.ts` builds the items for all three. **Copy session link** copies `iris://session/<id>?agent=<agent>&host=<host>` ([deep links](#deep-links)) and is not offered for a pending session.
@@ -198,7 +200,7 @@ The actions menu opens from right-click, `Shift+F10` on the focused row or the r
 
 ## Sessions from other surfaces
 
-`/v1/runs` admits turns only for sessions owned by `api_server` or `bot_room` (`isWritableApiSession`; an empty source counts as writable). `canSendDirectly` adds the gateway's own sessions (`source` `local`, `tui` or `gui`: Hermes's terminal and desktop chats, and the sessions Iris creates over the session connection) when their agent runs over the [session connection](transport.md#session-connection-gateways-on-this-computer) (`sessionConnectionAgents`, from `get_session_links`, refreshed with every list load): those take a message as they are. Any other session (a messaging app, the gateway's own sessions on a remote host or with the connection unavailable) is shown normally, but its composer shows a note that it originated in that source and is read-only over the API, and the send button reads **Fork & Send**. Sending forks it (`POST /api/sessions/{id}/fork`), replaces the original row with the fork in place (keeping project, folder, pin and reasoning effort), selects the fork and sends the message there. The original session is not deleted on the gateway.
+`/v1/runs` admits turns only for sessions owned by `api_server` or `bot_room` (`isWritableApiSession`; an empty source counts as writable). `canSendDirectly` adds the gateway's own sessions (`source` `local`, `tui` or `gui`: Hermes's terminal and desktop chats, and the sessions Iris creates over the session connection) when their agent runs over the [session connection](transport.md#session-connection-gateways-on-this-computer) (`sessionConnectionAgents`, from `get_session_links`, refreshed with every list load): those take a message as they are. A temporary native outage does not change this decision. For other sources (such as messaging apps or terminal chats on HTTP API hosts), the composer explains the source and offers **Fork & Send**. Sending forks it (`session.mutate` with `branch` on native hosts, `POST /api/sessions/{id}/fork` otherwise), replaces the original row with the fork in place (keeping project, folder, pin and reasoning effort), selects the fork and sends the message there. The original session is not deleted on the gateway.
 
 ## Projects and folders
 
@@ -295,8 +297,8 @@ Run them with `pnpm run test`, `cargo test --manifest-path src-tauri/Cargo.toml`
 - **Search is local.** It matches titles, previews and metadata of loaded sessions, not message text.
 - **Filters reset on restart.** Search text, the agent chip (apart from the startup agent), **Archived** and **Bot and cron sessions** are not saved.
 - **Unread is per installation.** It is not stored on the gateway and does not follow the user to another computer.
-- **Turns started elsewhere need the bridge plugin** and cover only turns that go through the gateway's API server (plus, on a gateway on this computer, the sessions its session connection reports as running); without it they appear after a manual refresh. A turn that never reports its end stops counting after 6 hours.
-- **Agent and folder are fixed after the first message**, because the gateway has no route to move a session.
+- **Turns started elsewhere** are listed through the native live-session query or the HTTP bridge’s running-sessions route. The bridge stops counting a turn after six hours if it never reports its end.
+- **Agent and folder are fixed in the composer after the first message.** A native workspace command exists, but the composer does not offer it.
 - **Gateway-wide approvals** (approvals of runs Iris is not streaming) mark Smart Folder rows and counts, but regular sidebar rows show the approval symbol only for runs Iris streams.
 - **Project groups are keyed by name**, so two unconfigured folders with the same final folder name share one group.
 - **Deep links** register only on Windows, only for an executable named `iris.exe`, and the last copy launched takes over the protocol.

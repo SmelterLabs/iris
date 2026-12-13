@@ -10,7 +10,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Connection test** — separate reachability, authorization and degraded service before saving.
 - **Token management** — set, replace or clear stored access; environment references are read-only.
 - **Local gateway settings** — point to a Hermes home and configure the restart command and time budget.
-- **Native gateway connection for local hosts** — one shared native gateway connection per local host (opened via Hermes's ticket channel at startup) carries turns, session lists, history, models, skills, crons, metrics, approvals, health checks, and live push updates for every agent on that host without port `:8642`. A host can be switched explicitly to **HTTP API — older mode (:8642)** in Settings; native hosts never fall back silently, and their card shows the shared connection status, any refusal or unavailability, and any gateway contract drift warning. [Details](docs/transport.md#session-connection-gateways-on-this-computer)
+- **Native gateway connection** — Share one connection per local host across agents, inspect refusals and contract warnings, or explicitly select older HTTP mode. [Details](docs/transport.md#session-connection-gateways-on-this-computer)
 - **Agent roster** — assign a host, root or named profile, label, color and optional default folder.
 - **Profile suggestions** — discover local profiles or enter an existing remote profile manually.
 - **Dependent agents** — move or remove a host’s agents with profile conflict checks, not data migration.
@@ -177,10 +177,10 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#sending-a-turn)
 
-- **Send a turn** — Enter or Send starts a durable gateway run with an idempotency key; the message appears at once as Sending.
+- **Send a turn** — Enter or Send submits once with a native submission ID or HTTP idempotency key; the message appears at once as Sending.
 - **Failed send recovery** — a refused send puts the text and attachments back with the reason.
 - **First message creates the session** — a new session is created on the gateway with its first message, with its chosen model and reasoning effort applied first.
-- **Fork & Send** — a session started on another surface is forked with full history before sending.
+- **Fork & Send** — Copy the full history before sending when a session’s source does not support direct replies on this host.
 - **Continue the gateway's own chats** — Hermes terminal and desktop sessions on this computer take a message as they are over the session connection.
 - **Per-session drafts** — typed text and attachments stay with their session when switching.
 
@@ -281,7 +281,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/conversation.md#approvals)
 
 - **Approval card** — Approve Once, Allow Session, Always Allow and Deny on a card above the composer.
-- **Gateway-wide approvals** — approvals from other clients and scheduled jobs appear and can be answered (needs the bridge plugin).
+- **Gateway-wide approvals** — Discover and answer requests beyond the current turn. The bridge extends coverage to scheduled and messaging work.
 - **Approval pill and jump** — the top bar counts pending approvals and jumps to the next one, also with Ctrl+Shift+A.
 - **Approval notifications** — followed background runs can prompt on the desktop; other approvals update the window title.
 
@@ -305,22 +305,22 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#run-recovery)
 
-- **Stream resume** — a dropped run stream is polled and reopened from the last event seen, up to five times.
+- **Stream resume** — Recover a native connection with replay, or poll and reopen a dropped HTTP stream from the last event (up to five per-run attempts).
 - **Gateway restart handling** — interrupted runs say so and finished runs reload from history.
 
 ## See work started elsewhere
 
 [Technical details](docs/conversation.md#turns-started-elsewhere)
 
-- **Working sessions from other clients** — the sidebar marks sessions with a turn started elsewhere and refreshes when it ends (needs the bridge plugin).
+- **Working sessions from other clients** — See active sessions through the native live list or the HTTP bridge, then refresh their history when work ends.
 - **Live turns from other clients** — on a local gateway, a turn another client starts in an attached session streams in the chat; one already running shows its state and can be stopped.
 
 ## Watch session figures
 
 [Technical details](docs/conversation.md#session-metrics)
 
-- **Context ring** — the provider's context use against the model's window, with warning colours (needs the bridge plugin).
-- **Prompt cache countdown** — time left on the provider's cached prompt (needs the bridge plugin).
+- **Context ring** — context use against the model's window, with warning colours (native metrics or HTTP bridge).
+- **Prompt cache countdown** — time left on a cached prompt when the gateway reports it.
 - **Turn tokens** — input and output tokens of one turn with cache reads and writes.
 - **Tokens per second** — live estimate and measured generation rate with time to first token.
 
@@ -416,7 +416,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/workspace.md#rail-frame)
 
 - **Open and close the rail** — Topbar panel button, `Ctrl+Shift+R`, or the rail's ×; tab content loads on demand.
-- **Switch tabs** — Seven tabs (Artifacts, Files, Agents, Terminal, Browser, Sandbox, Changes) by click or arrow keys, `Home` and `End`; icon-only below 496 px.
+- **Switch tabs** — Seven tabs (Artifacts, Files, Terminal, Browser, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; icon-only below 568 px.
 - **Resize the rail** — Drag, keyboard or double-click the left edge, within 320–900 px clamped to the window; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
 - **Overlay in narrow windows** — Below 768 px the rail covers the workspace and cannot be resized.
@@ -547,21 +547,22 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Installer or external link** — download a matching Windows installer or open the release or source page when offered.
 - **Source updates** — switch to the selected tag or fast-forward Main, rebuild and relaunch where supported.
 - **Local build detection** — distinguish a development reload, a ready executable and a required rebuild.
-- **Bridge synchronization** — detect installed file changes and sync the optional plugin on the local host.
+- **Bridge synchronization** — Check files and enablement across the local Hermes home and named profiles; respect explicit exclusions.
 - **Gateway recovery** — track restart stages and late health recovery without treating degraded status alone as a restart request.
 
 ## Connecting to gateways
 
 [Technical details](docs/transport.md#gateway-client)
 
-- **Multi-host gateway connection** — One window reaches every configured host over HTTP, with each agent at the host's address or its `/p/<profile>` prefix.
-- **Native gateway client** — Local gateways run end-to-end over one shared WebSocket (`/api/ws`) and authenticated loopback `native-http` tickets minted from the local `hermes` ticket channel, with zero `:8642` HTTP API traffic; remote hosts and hosts explicitly set to **HTTP API — older mode (:8642)** use the HTTP API.
+- **HTTP API connections** — Reach remote hosts or explicitly selected older gateways at the root or a named `/p/<profile>` address.
+- **Older chat badge** — Recognize existing HTTP API conversations on a native host and continue them without forking.
 - **Cross-agent lists** — Sessions, jobs, approvals and running turns are fetched from every agent in parallel. An offline agent is reported and doesn't break the list.
 
 ## Using Iris in a browser
 
 [Technical details](docs/transport.md#web-transport-iris-web)
 
+- **[Standalone Preview](docs/transport.md#standalone-preview-mode)** — Explore sample sessions in a browser without a gateway. Reload to reset, or configure a development proxy for real data.
 - **Web server** — `iris-web` serves the Iris interface and supported commands over HTTP, with live events over SSE.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
 - **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network, and unfinished runs catch up.

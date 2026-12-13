@@ -7,10 +7,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Follow sub-agents from tinted pills or the floating agent pane. Inspect, steer, stop and compare workers in **Agents** on native hosts. With the bridge’s `iris_models` provider, request a model for a worker using `@model:`.
+- Open desktop chat links externally or choose the Browser pane on Windows. Recognized model mentions now show a model logo and color while preserving the original text when copied.
+- Preview the interface with sample data from the development server, or proxy it to a live `iris-web` backend.
 - **Right-click menus:** Right-click now shows an Iris menu with the actions of what is under the pointer instead of the webview's own menu (Back, Refresh, Save as, Print). Messages offer **Copy message**, **Copy as Markdown**, **Quote in reply** and **Fork from here**; selected text adds **Ask about this in a new session**; code blocks, links, pictures, text fields, the message box, sessions and agent chips each have their own items. `Shift+F10` or the context-menu key opens the menu for the focused item, and places with nothing to offer show no menu. Sessions gain **Copy session link**.
 - **Right-click menus in more places:** project headings in the sidebar (**New session here**, **Rename**, **Change folder…**, **Open folder in Files**, **Collapse others**, **Remove project**), the model button under the message box (**Switch model…**, **Set as default for** the agent, favorites), files and folders in the Files tab, the terminal (**Copy**, **Paste**, **Send selection to chat**, **Clear**, **New shell**, **End shell**), the tabs of the workspace rail (**Reload**, **Close tab**), the status bar and sub-agents (**Open stream**, **Steer…**, **Compare…**, **Copy output**, **Stop**; on pills, in the agent pane and in the Agents tab).
 - **Code blocks:** **Send to terminal** puts the code on the command line of the Terminal tab (Iris asks first when a shell would run several lines at once), and **Save as file…** saves it under a name you choose.
 - **Status bar:** right-click to copy the usage figures of the open session, or to hide and show single items of the bar. The choice is remembered.
+
+### Changed
+- Sandbox selection and visibility now follow the open chat. Other workspace tabs remain shared across chats.
+- The **Accounts** button lists active accounts on hover. Local bridge sync now covers named profiles and respects explicit plugin exclusions.
+
+### Fixed
+- Native account switching uses the registered bridge ID. The model picker retries a cold catalog when a favorite provider is missing.
 
 ## [0.3.1] - 2026-12-12
 

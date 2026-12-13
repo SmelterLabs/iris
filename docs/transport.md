@@ -4,13 +4,12 @@ How the Iris interface reaches its Rust backend, how the backend reaches Hermes 
 
 ## Overview
 
-Iris has three layers, and every request crosses them in the same order:
+Live gateway requests cross two boundaries. The first depends on where the UI runs; the second depends on the host. [Preview mode](#standalone-preview-mode) uses neither gateway path.
 
 ```text
-Svelte interface ──(transport.ts)──► Rust backend ──(gateway.rs, reqwest)──► Hermes gateway :8642
-                    Tauri IPC                           HTTP + SSE               root or /p/<profile>
-                 or POST /api/cmd/*                     Bearer token             + iris-gateway-bridge routes
-                 + GET /api/events
+Desktop (Tauri IPC) ───────────────┐          ┌─ Native: /api/ws + ticketed loopback HTTP
+                                  ├─ Rust ───┤
+Browser (/api/cmd/*, /api/events) ─┘          └─ Older HTTP API: root or /p/<profile> + SSE
 ```
 
 - **The interface never talks to a gateway.** It calls named backend commands (`list_all_sessions`, `start_run`, …) and listens for named events (`iris://run-event`, `iris://config-changed`, …). The same command names and argument shapes are used in the desktop app and in the browser.
@@ -104,7 +103,7 @@ The last row is the important one: a server that is failing, starting, behind a 
 
 ## Gateway client
 
-`GatewayClient` (`src-tauri/src/gateway.rs`) is shared by both runtimes.
+`GatewayClient` (`src-tauri/src/gateway.rs`) is shared by both runtimes. The bearer, URL and SSE rules below apply to the older HTTP API. The separate [Settings connection test](../src-tauri/src/workspace_settings.rs) probes the entered HTTP endpoint even when the saved host uses native tickets; it does not exercise ticket negotiation.
 
 - **Base URL.** `IrisConfig::agent_base_url`: the host's `baseUrl` without a trailing slash, plus `/p/<profile>` when the agent names a profile. Switching agent or host is a URL prefix change; nothing is started or stopped.
 - **Authentication.** `authed_request` resolves `secretRef` and adds bearer authorization in Rust. Without a stored token, normal gateway requests fail with `MissingSecret`. Health checks use `/health` without a key or `/health/detailed` with one; an authorization failure still proves reachability.
@@ -153,7 +152,7 @@ So Iris runs the conversations of agents **whose gateway is on this computer** o
 - `HostTransportMode::Native`: a host with a loopback address (`is_local_base_url`) whose `sessionConnection` is not `api` (and `IRIS_SESSION_CONNECTION` is not `api`). All conversations, session lists, history, models, skills, crons, metrics, provider auth, approvals, and deploy/restart health checks run exclusively over the host's single shared `HostLink` (`/api/ws` + authenticated loopback `native-http`). Iris **never** silently falls back to `:8642` and **never** mixes native and HTTP-API traffic on the same host.
 - `HostTransportMode::LegacyHttpApi`: a remote host, or a local host explicitly switched to **HTTP API — older mode (:8642)** in **Settings → Hosts & gateways → Edit → Connection mode** (stored as `sessionConnection: "api"`).
 
-**Which sessions can be sent directly (`runsOverSessionConnection`).** On a native host, Hermes's own sessions (`local`, `tui`, `gui`) and older HTTP-API (`api_server`) chats all open and accept turns over the native connection without forking; `api_server` chats carry a subtle **Older chat** badge so they stay visually distinct. On a legacy HTTP-API host, only `api_server` and `bot_room` sessions accept direct turns over `POST /v1/runs`, and other sources use **Fork & Send**.
+**Direct send versus transport.** [`canSendDirectly`](../src/lib/sessions.ts) accepts `api_server`, `bot_room` and blank sources. `runsOverSessionConnection` additionally permits `local`, `tui` and `gui` on native hosts, even while the connection is starting. Other sources require **Fork & Send**. The [backend](../src-tauri/src/attachment_commands.rs) selects the send path by host mode, not by the **Older chat** badge.
 
 **Opening the host connection (`HostLink::dial`, `ticket_client.rs`).** Iris follows Hermes's local gateway client rules:
 
@@ -198,15 +197,15 @@ So Iris runs the conversations of agents **whose gateway is on this computer** o
 
 A turn of a message Iris itself just sent is not announced, even when its first event overtakes the receipt of `prompt.submit` (`expecting`).
 
-**Liveness, reconnect, and replay (`on_disconnect`, `recover`).** Heartbeats run every 15 s with a 45 s silent-socket deadline (reset by any inbound frame). If a heartbeat tick fires ≥ 22.5 s late (such as after OS sleep), Iris sends a grace `gateway.ping` before declaring the socket dead. Pending RPCs run a 5 s stall probe: an idle socket closes immediately on a failed probe, while a busy socket requires two consecutive failed probes (with a 3 s re-probe) before force-closing. `approval.respond` allows a 300 s timeout. While a run is unfinished or a session is being watched, Iris reconnects with full-jitter exponential backoff (`300 ms` up to `15 s`, resetting only after 5 s of stable open state), minting a fresh ticket from the open ticket channel without re-running `attach`. During `session.resume`, a per-session replay barrier (`attach_holds`) queues live events behind replay so frames stay ordered. After reconnecting, Iris brings every unfinished run up to date via `session.events.since` and `prompt.receipt`. When the gateway restarted, a turn that was running is lost for good and holds the session's queue until a client acknowledges it: Iris ends the run with `run.interrupted` and calls `prompt.resolve_unknown`. If the connection does not come back, each unfinished run gets a `kind: "error"` payload and the interface's own recovery keeps asking `get_run`.
+**Liveness, reconnect, and replay (`on_disconnect`, `recover`).** Heartbeats run every 15 s with a 45 s silent-socket deadline (reset by any inbound frame). If a heartbeat tick fires ≥ 22.5 s late (such as after OS sleep), Iris sends a grace `gateway.ping` before declaring the socket dead. Pending RPCs run a 5 s stall probe: an idle socket closes immediately on a failed probe, while a busy socket requires two consecutive failed probes (with a 3 s re-probe) before force-closing. `approval.respond` allows a 300 s timeout. After a successful native probe Iris reconnects even while idle to restore push events. It uses up to 40 attempts with full-jitter exponential backoff (`300 ms` up to `15 s`, resetting after 5 s of stable open state), minting a fresh ticket from a healthy channel or reattaching if the channel went stale. During `session.resume`, a per-session replay barrier (`attach_holds`) queues live events behind replay so frames stay ordered. After reconnecting, Iris brings every unfinished run up to date via `session.events.since` and `prompt.receipt`. When the gateway restarted, a turn that was running is lost for good and holds the session's queue until a client acknowledges it: Iris ends the run with `run.interrupted` and calls `prompt.resolve_unknown`. If the connection does not come back, each unfinished run gets a `kind: "error"` payload and the interface's own recovery keeps asking `get_run`.
 
 **A question from the gateway Iris did not offer to answer** (a server request with an `id`, such as a password prompt) is declined at once with JSON-RPC error `-32601`, so the turn does not wait for it.
 
 **Limits.**
 
 - Local gateways only. A remote gateway's agents use the HTTP API, where a finished background sub-agent does not start a turn.
-- A session created over the HTTP API stays there. It is not moved to the connection; only sessions created after the connection was in use, and the gateway's own sessions, run over it.
-- A turn followed from the middle shows its state, its approval or question and **Stop**, and its transcript is re-read as steps finish; its text does not stream.
+- Do not infer transport from a session’s original source. The host chooses the send path; **Older chat** identifies `api_server` history, not a second HTTP connection.
+- Mid-turn replay in Rust and [rendering a joined turn](conversation.md#turns-started-elsewhere) are separate. Verify the transcript as well as the status line and pending controls.
 - Iris is told about a turn the gateway started only in sessions it is attached to (sessions it sent to or opened since the connection was made). In any other session the turn still runs, and shows as working through the running-sessions check.
 - `iris-web` opens the connection from the computer it runs on, like every other "this computer" feature.
 
@@ -222,7 +221,7 @@ A turn of a message Iris itself just sent is not announced, even when its first 
 
 ## Gateway route map
 
-Every gateway route Iris calls, with the backend command that calls it. Bridge routes are also served under `/p/<profile>`; "Without the bridge" is what Iris does when the route answers 404.
+The following tables cover **HTTP API mode**. For the native path see [Session connection](#session-connection-gateways-on-this-computer). `set_session_workspace`, `rewind_session` and `compress_session` have command wrappers in [ipc.ts](../src/lib/ipc.ts), not corresponding user controls. Bridge routes are also served under `/p/<profile>`; "Without the bridge" is what Iris does when the route answers 404.
 
 **Stock Hermes routes**
 
@@ -274,9 +273,9 @@ For agents on the computer Iris runs on, several of these features read the disk
 - **New routes.** Every other module appends `(method, path, handler)` rows to `_http_route_table`, skipping a method and path the table already has. The gateway registers each row at the root and under `/p/<profile>`, so one installation serves every profile of that gateway.
 - **Idempotent.** Each wrapper marks itself (`_iris_bridge_patched`, `_iris_<module>_patched`), so a second `register` call changes nothing.
 - **Fails open, per module.** Each module is installed in its own `try`; an import error or a renamed Hermes internal logs `iris-gateway-bridge: … unavailable` and leaves the rest working. If the adapter's layout changed, the session patches are skipped with a warning.
-- **Authentication.** Routes call the adapter's own `_check_auth(request)`, so they accept exactly the gateway's API key. Most modules refuse (503) when the adapter has no `_check_auth`; `approvals.py` does not (see [Known gaps](#known-gaps)).
+- **Authentication.** Routes call the adapter's own `_check_auth(request)`, so they accept exactly the gateway's API key. The [approval handler](../plugins/iris-gateway-bridge/approvals.py) returns `503 auth_unavailable` if that check is missing or not callable.
 - **Answer envelope.** Most routes answer `bridge: { version: 1 }` and errors as `{ error: { message, type: "iris_bridge_error", code } }`; the `type` lets Iris tell a real "not found" from a gateway without the route. `account_pool.py` uses a top-level `bridge_api_version: 1` and `approvals.py` none; both send errors without `type`.
-- **Version.** `plugin.yaml` carries the plugin version (currently 0.8.1). Iris does not read it; features detect a route by asking it.
+- **Version.** Use the [manifest](../plugins/iris-gateway-bridge/plugin.yaml) for the version and probe the required route or [native method](../plugins/iris-gateway-bridge/README.md#native-gateway-rpcs-plugin-rpc-v1) for availability.
 
 ## Installing and syncing the bridge
 
@@ -286,7 +285,9 @@ The plugin is a directory plugin for the gateway's Hermes home (and each named p
 2. Enable it: `hermes plugins enable iris-gateway-bridge` (and `hermes -p <name> plugins enable iris-gateway-bridge` for named profiles), or add it to `plugins.enabled` in each profile's `config.yaml`. Hermes discovers user plugins but loads none until enabled.
 3. Restart the gateway (`hermes gateway restart`).
 
-**From Iris, for the gateway on the same computer** (`deploy.rs`): the local host is the first configured host whose address is `127.0.0.1`, `localhost` or `::1`, and its Hermes home is the host's `hermesHome`, else `~/.hermes`. Iris compares the installed copy with its checkout byte for byte over the files a sync copies (top-level, non-hidden files; `tests/` is never copied) across the root Hermes home and every non-disabled named profile under `<HERMES_HOME>/profiles/`, and checks that `iris-gateway-bridge` is enabled in each synced profile's `config.yaml`. A difference, missing profile copy, or unlisted config raises the gateway-restart prompt; **Sync & Restart Gateway** copies the files to the root home and all non-disabled named profiles, adds `iris-gateway-bridge` to `plugins.enabled` when unlisted (respecting `plugins.disabled`), runs the host's `gatewayRestartCommand` (default `hermes gateway restart`), and waits for `/health`. The sync does not delete files removed from the checkout, and does nothing for gateways on other computers; install those by hand.
+**From a local checkout** ([deploy.rs](../src-tauri/src/deploy.rs)): Iris targets the first loopback host (`127.0.0.1`, `localhost` or `::1`), using `hermesHome` or `~/.hermes`. With no root copy, installation requires an explicit home. Otherwise drift detection compares top-level non-hidden files in the root and eligible named profiles, and flags unlisted enablement in named profiles. A matching root copy alone does not prove the plugin is enabled there.
+
+**Sync & Restart Gateway** copies those files (not `tests/`), adds the plugin to `plugins.enabled` where unlisted and skips named profiles that explicitly disable it. It does not remove obsolete files. Iris runs `gatewayRestartCommand` (default `hermes gateway restart`) and checks health using the host’s transport, including ticketed `/api/status` in native mode. Manage remote installations separately.
 
 ## Web and PWA limitations
 
@@ -334,7 +335,6 @@ What the tests cover:
 ## Known gaps
 
 - `iris-web` has no authentication, CSRF protection or `Origin` check (see [Security notes](#security-notes)).
-- `approvals.py` serves its routes without a check when the gateway adapter lacks `_check_auth`; do not rely on this fallback for access control. Its tests cover a denied check but not a missing one.
 - `SseParser` decodes each network chunk with `from_utf8_lossy`, so a multi-byte character split across two chunks becomes `U+FFFD` in streamed text.
 - A browser client that lags more than 256 events loses them without being told; only a stream drop triggers recovery.
 - `dispatch_command` duplicates the desktop command list by hand; nothing checks that the two stay in step.
