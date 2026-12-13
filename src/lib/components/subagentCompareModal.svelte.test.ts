@@ -258,6 +258,9 @@ describe('SubagentCompareModal', () => {
     flushSync();
     const list = pickerList()!;
     expect(list.getAttribute('role')).toBe('listbox');
+    expect(list.classList).toContain('iris-float');
+    expect(list.classList).not.toContain('iris-card');
+    expect(list.classList).not.toContain('shadow-xl');
     // The list is anchored to both edges of the button, so it is exactly as wide.
     const pop = list.closest('[data-compare-picker-pop]')!;
     expect(pop.className).toContain('absolute');
@@ -337,9 +340,14 @@ describe('SubagentCompareModal look', () => {
     await open(WORKERS);
 
     const backdrop = document.querySelector('[data-subagent-compare-modal]')!;
-    expect(backdrop.className).toContain('iris-modal-backdrop');
-    expect(dialog().className).toContain('iris-float');
-    expect(dialog().className).not.toContain('iris-card');
+    expect(backdrop.classList).toContain('iris-modal-backdrop');
+    expect(backdrop.classList).not.toContain('iris-compare-backdrop');
+    expect(backdrop.classList).not.toContain('bg-black/60');
+    expect(backdrop.classList).not.toContain('backdrop-blur-xs');
+    expect(dialog().classList).toContain('iris-float');
+    expect(dialog().classList).not.toContain('iris-card');
+    expect(dialog().classList).not.toContain('rounded-xl');
+    expect(dialog().classList).not.toContain('shadow-2xl');
     expect(dialog().getAttribute('role')).toBe('dialog');
     expect(dialog().getAttribute('aria-modal')).toBe('true');
     expect(document.getElementById(dialog().getAttribute('aria-labelledby')!)?.textContent).toBe(
