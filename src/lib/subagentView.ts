@@ -182,21 +182,100 @@ export function formatCompactTokens(count: number | undefined): string | null {
   return `${(count / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
 }
 
+/** The title of a worker whose prompt leaves nothing readable. */
+export const SUBAGENT_FALLBACK_TITLE = 'Sub-agent task';
+
+/** Labels a delegation prompt opens with that name the worker, not the work. */
+const WORKER_LABEL = /^(?:sub-?agent(?:\s+task)?|delegated\s+task|worker)\s*(?:#?\d+\s*)?[:\-–—]\s*/i;
+/** A section label of a prompt template, written in capitals: `CONTEXT:`, `YOUR TASK:`. */
+const SECTION_LABEL = /^[A-Z][A-Z0-9 _/-]{1,24}:(?:\s+|$)/;
+/** The section labels whose text says what the worker is to do. */
+const TASK_SECTION = /(?:^|\n)[ \t]*(?:YOUR[ _])?(?:TASK|GOAL|OBJECTIVE|ASSIGNMENT|REQUEST|ASK)S?:[ \t]*/;
+const NEXT_SECTION = /\n[ \t]*[A-Z][A-Z0-9 _/-]{1,24}:/;
+
+/** Markdown read as the plain text it stands for; one line at a time is not assumed. */
+function stripMarkdown(text: string): string {
+  return (
+    text
+      // Fenced code keeps its content, loses its fences.
+      .replace(/```[\w-]*\n?/g, '')
+      // Images and links read as their text.
+      .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+      // Line-leading marks: headings, quotes, list bullets, rules.
+      .replace(/^[ \t]*(?:[-*_]{3,}|={3,})[ \t]*$/gm, '')
+      .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+      .replace(/^[ \t]*>+[ \t]?/gm, '')
+      .replace(/^[ \t]*[-*+][ \t]+(?:\[[ xX]\][ \t]+)?/gm, '')
+      // Emphasis written with asterisks, strongest first, so `***x***` unwraps in one pass.
+      // Underscores are left alone: they are part of names (`read_file`, `__init__.py`)
+      // far more often than they are emphasis.
+      .replace(/(\*{2,3})(?=\S)([^\n]*?\S)\1/g, '$2')
+      .replace(/(^|[\s(])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?=[\s.,;:!?)]|$)/gm, '$1$2')
+      .replace(/~~(?=\S)([^\n]*?\S)~~/g, '$1')
+      .replace(/`([^`\n]+)`/g, '$1')
+      // A marker left without its partner, as in a preview cut off mid-phrase.
+      .replace(/(^|[\s(])\*{2,3}(?=\w)/gm, '$1')
+      .replace(/(?<=[\w.!?:…])\*{2,3}(?=[\s.,;:!?)]|$)/gm, '')
+      .replace(/`/g, '')
+  );
+}
+
+/**
+ * A worker's title, status verb or summary as one line of plain text.
+ *
+ * Text that comes from a worker is prompt and model output, not interface copy: a goal can
+ * open with a template's own labels (`Subagent: CONTEXT: #88 …`) and a summary or a thought
+ * can carry markdown (`**Done**`). Neither is shown: the worker label and capitalised
+ * section labels are dropped from the front, a `TASK:` or `GOAL:` section is preferred to
+ * the context written before it, markdown markers are removed, and the whitespace is
+ * collapsed. The result is empty when nothing readable is left (a placeholder such as
+ * `Subagent: CONTEXT: #88` is nothing but labels and a counter); the caller supplies the
+ * fallback. Used by every surface that names a worker or previews what it is doing.
+ */
+export function cleanSubagentText(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let text = stripMarkdown(raw.replace(/\r\n?/g, '\n')).trim();
+
+  const task = TASK_SECTION.exec(text);
+  if (task) {
+    const rest = text.slice(task.index + task[0].length);
+    const end = NEXT_SECTION.exec(rest);
+    const body = (end ? rest.slice(0, end.index) : rest).trim();
+    if (body) text = body;
+  }
+
+  for (let previous = ''; previous !== text; ) {
+    previous = text;
+    text = text.replace(WORKER_LABEL, '').replace(SECTION_LABEL, '').trimStart();
+  }
+
+  // Markers and punctuation alone say nothing, and neither does the bare counter a
+  // placeholder title ends in (`Subagent: CONTEXT: #88`).
+  if (!/[\p{L}\p{N}]/u.test(text) || /^#\d+$/.test(text.trim())) return '';
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** The title a worker is shown under: its goal, cleaned. */
+export function subagentTitle(item: Pick<SubagentState, 'goal'>): string {
+  return cleanSubagentText(item.goal) || SUBAGENT_FALLBACK_TITLE;
+}
+
 export function formatSubagentActivityLine(item: SubagentState): string {
   if (isApprovalBlockedSummary(item.summary)) {
     return 'Blocked on approval — ask the parent chat to run this interactively.';
   }
   if (isSubagentActive(item.status)) {
     if (item.lastTool) {
-      return item.lastToolPreview
-        ? `${item.lastTool}: ${item.lastToolPreview}`
-        : item.lastTool;
+      // A tool preview is an argument (a path, a pattern, a command), not prose: it is put
+      // on one line and otherwise left as the tool received it.
+      const preview = item.lastToolPreview?.replace(/\s+/g, ' ').trim();
+      return preview ? `${item.lastTool}: ${preview}` : item.lastTool;
     }
-    if (item.lastThinking) return item.lastThinking;
+    const thought = cleanSubagentText(item.lastThinking);
+    if (thought) return thought;
     return item.status === 'queued' ? 'Waiting to start…' : 'Working…';
   }
-  if (item.summary) return item.summary;
-  return subagentStatusLabel(item.status);
+  return cleanSubagentText(item.summary) || subagentStatusLabel(item.status);
 }
 
 export interface AnchoredSubagentBatches {

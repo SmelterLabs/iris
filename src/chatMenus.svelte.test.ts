@@ -1,0 +1,264 @@
+// @vitest-environment jsdom
+/**
+ * Right-click in the chat of the running app: a message, selected text, a code block, a
+ * picture, the composer, and a place with nothing to offer.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import App from './App.svelte';
+import * as ipc from './lib/ipc';
+import * as attachmentsIpc from './lib/attachmentsIpc';
+import { _resetContextMenuForTest } from './lib/contextMenu.svelte';
+import type { SessionSummary } from './lib/types';
+
+vi.mock('./lib/ipc', { spy: true });
+vi.mock('./lib/attachmentsIpc', { spy: true });
+
+const PICTURE = 'data:image/png;base64,iVBORw0KGgo=';
+const REPLY = 'Run the **checks** first:\n\n```sh\npnpm run check\n```\n\nThen tag the release.';
+const sessions: SessionSummary[] = [{
+  id: 'first', title: 'First', hostId: 'host-local', agentId: 'agent-alpha', agentName: 'Alpha',
+  agentColor: '#6366f1', projectName: 'Demo', cwd: null, gitBranch: 'main', model: null,
+  provider: null, preview: '', status: 'idle', pinned: false, archived: false,
+  createdAt: 1, updatedAt: 1, messageCount: 2, source: 'api_server',
+}];
+const history = (forkRevision?: string) => ({
+  session_id: 'first',
+  forkRevision,
+  data: [
+    { id: 1, role: 'user', content: [{ type: 'text', text: 'How do I release?' }, { type: 'image_url', image_url: { url: PICTURE } }] },
+    { id: 2, role: 'assistant', content: REPLY },
+  ],
+});
+const messages = vi.mocked(ipc.getSessionMessages);
+const writeText = vi.fn(async (_text: string) => {});
+let app: ReturnType<typeof mount>;
+
+async function settle() {
+  await vi.advanceTimersByTimeAsync(0);
+  flushSync();
+}
+
+const menu = () => document.querySelector<HTMLElement>('[data-context-menu]');
+const labels = () =>
+  [...(menu()?.children ?? [])].map((el) =>
+    el.getAttribute('role') === 'separator' ? '—' : el.querySelector('span')?.textContent?.trim(),
+  );
+const item = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>('[data-context-menu] [role="menuitem"]')].find(
+    (el) => el.querySelector('span')?.textContent?.trim() === label,
+  )!;
+const composer = () => document.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+const reply = () => document.querySelector<HTMLElement>('[data-block="reply"]')!;
+const user = () => document.querySelector<HTMLElement>('[data-block="user"]')!;
+
+function rightClick(target: Element) {
+  const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 30, clientY: 30 });
+  target.dispatchEvent(event);
+  flushSync();
+  return event;
+}
+
+async function choose(label: string) {
+  item(label).click();
+  await settle();
+}
+
+function select(node: Node) {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+}
+
+async function start(revision?: string) {
+  messages.mockImplementation(async () => history(revision) as never);
+  app = mount(App, { target: document.body });
+  await settle();
+  document.querySelector<HTMLButtonElement>('[data-session-row] button')!.click();
+  await settle();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  _resetContextMenuForTest({ desktop: true });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText }, platform: 'Win32' });
+  vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions, errors: [] });
+  vi.mocked(ipc.getSession).mockImplementation(async () => sessions[0]);
+  vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });
+  vi.mocked(ipc.listenRunEvents).mockResolvedValue(() => {});
+});
+
+afterEach(async () => {
+  await unmount(app);
+  _resetContextMenuForTest();
+  window.getSelection()?.removeAllRanges();
+  document.body.innerHTML = '';
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+it('an agent reply offers both copies, a quote and the fork, with the reason when it cannot fork', async () => {
+  await start();
+  const event = rightClick(reply().querySelector('p')!);
+  expect(event.defaultPrevented).toBe(true);
+  expect(menu()!.getAttribute('aria-label')).toBe('Message');
+  expect(labels()).toEqual(['Copy message', 'Copy as Markdown', 'Quote in reply', 'Fork from here']);
+  expect(item('Fork from here').disabled).toBe(true);
+  expect(item('Fork from here').title).toContain('compatible Iris gateway bridge');
+
+  await choose('Copy as Markdown');
+  expect(writeText).toHaveBeenLastCalledWith(REPLY);
+  expect(menu()).toBeNull();
+
+  rightClick(reply().querySelector('p')!);
+  await choose('Copy message');
+  const copied = writeText.mock.calls.at(-1)![0];
+  expect(copied).toContain('Run the checks first:');
+  expect(copied).toContain('pnpm run check');
+  // Neither the Markdown marks nor the code block's own header are part of the text.
+  expect(copied).not.toContain('**');
+  expect(copied).not.toMatch(/shCopy|Copy\s*pnpm/);
+});
+
+it('a message of your own has no Markdown copy', async () => {
+  await start();
+  rightClick(user().querySelector('.whitespace-pre-wrap')!);
+  expect(labels()).toEqual(['Copy message', 'Quote in reply', 'Fork from here']);
+  await choose('Copy message');
+  expect(writeText).toHaveBeenLastCalledWith('How do I release?');
+});
+
+it('forks from the message through the existing fork when the gateway supports it', async () => {
+  const revision = 'a'.repeat(64);
+  await start(revision);
+  vi.mocked(ipc.forkThroughMessage).mockResolvedValueOnce({ ...sessions[0], id: 'branch', title: 'Branch' });
+  rightClick(reply().querySelector('p')!);
+  expect(item('Fork from here').disabled).toBe(false);
+  await choose('Fork from here');
+  expect(ipc.forkThroughMessage).toHaveBeenCalledExactlyOnceWith(
+    'agent-alpha', 'first', 2, revision, expect.stringMatching(/^[0-9a-f]{32}$/),
+  );
+});
+
+it('quotes a message into the composer after what is already written', async () => {
+  await start();
+  const input = composer();
+  input.value = 'Draft so far';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  rightClick(user().querySelector('.whitespace-pre-wrap')!);
+  await choose('Quote in reply');
+  expect(composer().value).toBe('Draft so far\n\n> How do I release?\n');
+});
+
+it('selected text gets Copy, Quote in reply and a new session that starts with the quote', async () => {
+  await start();
+  const paragraph = reply().querySelectorAll('p')[1];
+  select(paragraph);
+  rightClick(paragraph);
+  expect(labels()).toEqual([
+    'Copy',
+    'Quote in reply',
+    'Ask about this in a new session',
+    '—',
+    'Copy message',
+    'Copy as Markdown',
+    'Fork from here',
+  ]);
+  await choose('Copy');
+  expect(writeText).toHaveBeenLastCalledWith('Then tag the release.');
+
+  select(paragraph);
+  rightClick(paragraph);
+  await choose('Quote in reply');
+  expect(composer().value).toBe('> Then tag the release.\n');
+
+  select(paragraph);
+  rightClick(paragraph);
+  await choose('Ask about this in a new session');
+  expect(document.querySelector('[data-transcript-scroll]')!.textContent).toContain('Fresh session with');
+  expect(composer().value).toBe('> Then tag the release.\n\n');
+});
+
+it('a code block adds Copy code above the message items', async () => {
+  await start();
+  rightClick(reply().querySelector('pre code')!);
+  expect(labels()).toEqual(['Copy code', '—', 'Copy message', 'Copy as Markdown', 'Quote in reply', 'Fork from here']);
+  await choose('Copy code');
+  expect(writeText).toHaveBeenLastCalledWith('pnpm run check');
+});
+
+it('a picture opens its preview and can be copied where the webview allows it', async () => {
+  await start();
+  const picture = user().querySelector('img')!;
+  rightClick(picture);
+  expect(menu()!.getAttribute('aria-label')).toBe('Picture');
+  expect(labels()).toEqual(['Open preview']);
+  await choose('Open preview');
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+  vi.stubGlobal('ClipboardItem', class {});
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText, write: vi.fn() } });
+  rightClick(picture);
+  expect(labels()).toEqual(['Open preview', 'Copy image']);
+});
+
+it('the composer has the editing commands and the two attach shortcuts', async () => {
+  await start();
+  const input = composer();
+  input.value = 'Some text';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.focus();
+  input.setSelectionRange(0, 4);
+  rightClick(input);
+  expect(menu()!.getAttribute('aria-label')).toBe('Message');
+  expect(labels()).toEqual([
+    'Cut',
+    'Copy',
+    'Paste',
+    'Paste as plain text',
+    '—',
+    'Select all',
+    '—',
+    'Upload files',
+    'Take a screenshot',
+  ]);
+  // The focus, and with it the selection, stays in the message.
+  expect(document.activeElement).toBe(input);
+
+  vi.mocked(attachmentsIpc.readClipboard).mockResolvedValue({ kind: 'text', text: 'pasted', attachments: [], folders: [], errors: [] });
+  await choose('Paste as plain text');
+  expect(composer().value).toBe('pasted text');
+
+  // A clipboard without text: Paste as plain text changes nothing, selection included.
+  vi.mocked(attachmentsIpc.readClipboard).mockResolvedValue({ kind: 'empty', text: null, attachments: [], folders: [], errors: [] });
+  composer().setSelectionRange(0, 6);
+  rightClick(composer());
+  await choose('Paste as plain text');
+  expect(composer().value).toBe('pasted text');
+  expect([composer().selectionStart, composer().selectionEnd]).toEqual([0, 6]);
+
+  rightClick(composer());
+  await choose('Paste');
+  expect(attachmentsIpc.readClipboard).toHaveBeenCalledTimes(3);
+
+  vi.mocked(attachmentsIpc.pickFiles).mockResolvedValue([]);
+  rightClick(composer());
+  await choose('Upload files');
+  expect(attachmentsIpc.pickFiles).toHaveBeenCalledTimes(1);
+
+  expect(document.body.textContent).not.toContain('Choose what to capture');
+  rightClick(composer());
+  await choose('Take a screenshot');
+  expect(document.body.textContent).toContain('Choose what to capture');
+});
+
+it('a place with nothing to offer shows no menu and no webview menu', async () => {
+  await start();
+  const event = rightClick(document.querySelector('.iris-chat-header')!);
+  expect(menu()).toBeNull();
+  expect(event.defaultPrevented).toBe(true);
+});

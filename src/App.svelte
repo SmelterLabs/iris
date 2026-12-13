@@ -79,6 +79,7 @@
     type SessionSubagentRoster,
     type SubagentEventEnvelope,
   } from './lib/subagents';
+  import { subagentInspection } from './lib/subagentInspection.svelte';
   import {
     appendRunSteer,
     applyPolledRunStatus,
@@ -231,6 +232,19 @@
     parseRightRailTab,
     parseRightRailWidth,
   } from './lib/rightRail';
+  import {
+    NO_SESSION_KEY,
+    SANDBOX_TAB,
+    forgetSandboxUse,
+    initialRailState,
+    moveSandboxUse,
+    selectSandbox,
+    selectedSandboxId,
+    setRail,
+    shownRail,
+    usesSandbox,
+    type RailState,
+  } from './lib/sandboxSessions';
   import { appendBlockToDraft, isLocalBaseUrl } from './lib/terminal';
   import {
     TEXT_ZOOM_DEFAULT,
@@ -329,9 +343,10 @@
   let collapsedGroups = $state<string[]>([]);
   // The right rail beside the chat. While it is closed nothing of it is mounted.
   let pendingBrowserUrl = $state<string | null>(null);
-  let rightRailOpen = $state(false);
+  // The rail's window-wide open state and tab, plus the chat sessions that have the Sandbox
+  // tab open (see `sandboxSessions.ts`). What is on screen is `shownRightRail`.
+  let railState = $state.raw<RailState>(initialRailState(false, RIGHT_RAIL_DEFAULT_TAB));
   let rightRailWidth = $state(RIGHT_RAIL_DEFAULT_WIDTH);
-  let rightRailTab = $state<RightRailTabId>(RIGHT_RAIL_DEFAULT_TAB);
   let rightRailToggle = $state<HTMLButtonElement | null>(null);
   // Text size of the two regions that are sized independently, in percent.
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
@@ -406,9 +421,9 @@
       statusBarVisible,
       menuTransparency,
       updateChannel,
-      rightRailOpen,
+      rightRailOpen: railState.open,
       rightRailWidth,
-      rightRailTab,
+      rightRailTab: railState.tab,
       hostFilter,
       // An empty string clears the saved value; leaving the key out would keep it.
       startupAgentId: startupAgentId ?? '',
@@ -543,7 +558,6 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let subagentsBySession = $state<Record<string, SessionSubagentRoster>>({});
-  let selectedSubagentId = $state<string | null>(null);
   let compareSubagents = $state<{ leftId?: string; rightId?: string } | null>(null);
   let lastSubagentSessionKey: string | null = null;
 
@@ -566,6 +580,8 @@
   // The configured sandboxes, to open the rail when an agent starts working in one.
   let agentSandboxes: SandboxConfig[] = [];
   let unlistenSandboxes: (() => void) | null = null;
+  const NO_TABS: readonly RightRailTabId[] = [];
+  const SANDBOX_ONLY: readonly RightRailTabId[] = [SANDBOX_TAB];
   /** The run the Sandbox tab was last opened for: once per reply, so closing the rail sticks. */
   let sandboxShownForRun: string | null = null;
   // Sessions with a turn in progress that this window is not streaming (see remoteRunning.ts).
@@ -653,6 +669,7 @@
     pendingSessions = next.pending;
     draftsBySession = next.drafts;
     attachmentsBySession = next.attachments;
+    railState = forgetSandboxUse(railState, key);
     if (selectedSessionKey === key) selectedSessionKey = null;
   }
 
@@ -923,6 +940,11 @@
   // What the right rail's tabs are told about the chat: the session on screen, and whether
   // its agent runs on this computer (so that the session's folder exists here).
   const railSession = $derived(activeView === 'sessions' ? selectedSession : null);
+  /** The key the Sandbox tab's open state is kept under for what is on screen. */
+  const railKey = $derived(railSession ? sessionKey(railSession) : NO_SESSION_KEY);
+  const shownRightRail = $derived(shownRail(railState, railKey));
+  /** The Sandbox is unloaded in a session that does not use it. */
+  const railUnloadedTabs = $derived(usesSandbox(railState, railKey) ? NO_TABS : SANDBOX_ONLY);
   const railProject = $derived(scratchpadProject(railSession, bootstrap?.config.projects ?? []));
   const railSessionIsLocal = $derived(
     isLocalBaseUrl(bootstrap?.config.hosts.find((h) => h.id === railSession?.hostId)?.baseUrl),
@@ -2078,8 +2100,12 @@
       const sandbox = sandboxForTool(agentSandboxes, call.tool, call.preview);
       if (sandbox) {
         sandboxShownForRun = next.runId;
-        showSandbox(sandbox.id);
-        setRightRailOpen(true, 'browser');
+        setRightRailOpen(true, SANDBOX_TAB);
+        railState = selectSandbox(railState, key, sandbox.id);
+        // A mounted tab switches and reconnects now. One that is still loading reads the
+        // selection just recorded for this session, so nothing is left waiting for a mount
+        // that could happen in another session.
+        showSandbox(sandbox.id, { onlyIfMounted: true });
       }
     }
 
@@ -2193,9 +2219,11 @@
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
-      rightRailOpen = parseRightRailOpen(data.config.ui.rightRailOpen);
+      railState = initialRailState(
+        parseRightRailOpen(data.config.ui.rightRailOpen),
+        parseRightRailTab(data.config.ui.rightRailTab),
+      );
       rightRailWidth = parseRightRailWidth(data.config.ui.rightRailWidth);
-      rightRailTab = parseRightRailTab(data.config.ui.rightRailTab);
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
@@ -2299,7 +2327,7 @@
     } else if (matchesShortcut(e, 'app.toggleRightRail')) {
       // Always cancelled, so the webview never reloads the window on this key.
       e.preventDefault();
-      setRightRailOpen(!rightRailOpen);
+      setRightRailOpen(!shownRightRail.open);
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       startNewSession(null);
@@ -2429,12 +2457,19 @@
    */
   function setRightRailOpen(open: boolean, tab: RightRailTabId | null = null) {
     if (open && !bootstrap) return;
-    const nextTab = tab ?? rightRailTab;
-    if (open === rightRailOpen && nextTab === rightRailTab) return;
+    const shown = shownRightRail;
+    const nextTab = tab ?? shown.tab;
+    if (open === shown.open && nextTab === shown.tab) return;
     if (!open || nextTab !== 'web') pendingBrowserUrl = null;
-    rightRailOpen = open;
-    rightRailTab = nextTab;
-    void persistUiQuietly();
+    // A worker is inspected in the Agents tab: leaving that tab ends the inspection.
+    if (!open || nextTab !== 'agents') {
+      subagentInspection.clear();
+      railBeforeInspect = null;
+    }
+    const before = railState;
+    railState = setRail(before, railKey, open, nextTab);
+    // Only the window-wide pair is saved; the Sandbox tab's sessions are not.
+    if (railState.open !== before.open || railState.tab !== before.tab) void persistUiQuietly();
   }
 
   /** Add text from a rail tab to the message being written in the open session. */
@@ -2469,9 +2504,31 @@
     return project?.path?.trim() || null;
   });
 
-  function openSubagentInRail(subagentId?: string) {
-    selectedSubagentId = subagentId ?? null;
-    setRightRailOpen(true, 'agents');
+  /**
+   * Where the rail was before a sub-agent pill opened a worker in it, so that ending the
+   * inspection from the pill puts the rail back. Dropped once the rail is used directly.
+   */
+  let railBeforeInspect: { open: boolean; tab: RightRailTabId } | null = null;
+
+  /**
+   * A sub-agent pill changed the inspected worker (`subagentInspection`). The worker is shown
+   * in the rail's Agents tab, which follows the same state; with no worker inspected the
+   * rail goes back to how the pill found it.
+   */
+  function showInspectedSubagent(subagentId: string | null) {
+    if (subagentId) {
+      const shown = shownRightRail;
+      if (!(shown.open && shown.tab === 'agents')) {
+        railBeforeInspect ??= { open: shown.open, tab: shown.tab };
+      }
+      setRightRailOpen(true, 'agents');
+      return;
+    }
+    const before = railBeforeInspect;
+    railBeforeInspect = null;
+    if (before && shownRightRail.open && shownRightRail.tab === 'agents') {
+      setRightRailOpen(before.open, before.tab);
+    }
   }
 
   function openCompareSubagents(leftId?: string, rightId?: string) {
@@ -2480,9 +2537,10 @@
 
   $effect(() => {
     const key = railSession ? subagentSessionKey(railSession.agentId, railSession.id) : null;
+    subagentInspection.bindSession(key);
     if (key !== lastSubagentSessionKey) {
       lastSubagentSessionKey = key;
-      selectedSubagentId = null;
+      railBeforeInspect = null;
       compareSubagents = null;
     }
   });
@@ -2704,6 +2762,7 @@
       renamedAt.delete(key);
       settleTitle(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+      railState = forgetSandboxUse(railState, key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -2876,6 +2935,7 @@
     pendingSessions = pendingSessions.map((p) => (sessionKey(p) === oldKey ? next : p));
     draftsBySession = composer.drafts;
     attachmentsBySession = composer.attachments;
+    railState = moveSandboxUse(railState, oldKey, newKey);
     if (selectedSessionKey === oldKey) {
       // Not a leave: the session in view is the same one under its new key.
       previousSessionInView = newKey;
@@ -3058,6 +3118,8 @@
     const draft = draftsBySession[oldKey];
     const queued = attachmentsBySession[oldKey];
     const wasSelected = selectedSessionKey === oldKey;
+    // So does the Sandbox tab, when the draft had it open.
+    railState = moveSandboxUse(railState, oldKey, newKey);
     forgetPending(oldKey);
     if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
@@ -3398,16 +3460,16 @@
 
       <button
         type="button"
-        class="inline-flex h-6 w-6 shrink-0 items-center justify-center {rightRailOpen
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center {shownRightRail.open
           ? 'iris-pill-active'
           : 'iris-pill'}"
         disabled={!bootstrap}
         aria-label="Toggle workspace rail"
-        aria-pressed={rightRailOpen}
+        aria-pressed={shownRightRail.open}
         aria-keyshortcuts="Control+Shift+R"
         title="Toggle workspace rail ({rightRailShortcut})"
         bind:this={rightRailToggle}
-        onclick={() => setRightRailOpen(!rightRailOpen)}
+        onclick={() => setRightRailOpen(!shownRightRail.open)}
       >
         <RightRailIcon name="rail" />
       </button>
@@ -3531,6 +3593,7 @@
         onFork={handleFork}
         onArchiveToggle={handleArchiveToggle}
         onDelete={handleDelete}
+        onOpenSettings={openSettingsSection}
       />
     {:else}
       <aside class="iris-sidebar flex w-full min-w-0 items-center justify-center p-4 text-xs iris-dim">
@@ -3632,6 +3695,23 @@
               projectName: selectedSession.projectName,
               projectInferred: Boolean(selectedSession.projectInferred),
             })}
+          onAskInNewSession={(text) => {
+            const from = selectedSessionKey;
+            startNewSession({
+              agentId: selectedSession.agentId,
+              projectPath: resolveProjectPathForSession(
+                selectedSession,
+                bootstrap?.config.projects ?? [],
+                bootstrap?.config.agents ?? [],
+              ),
+              projectName: selectedSession.projectName,
+              projectInferred: Boolean(selectedSession.projectInferred),
+            });
+            // The new session is the one in view now; its message starts with the quote.
+            if (selectedSessionKey && selectedSessionKey !== from) {
+              draftsBySession = { ...draftsBySession, [selectedSessionKey]: text };
+            }
+          }}
           onForkSession={() => handleFork(selectedSession)}
           onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}
@@ -3639,7 +3719,7 @@
           subagentRoster={subagentsBySession[
             subagentSessionKey(selectedSession.agentId, selectedSession.id)
           ] ?? null}
-          onInspectSubagent={openSubagentInRail}
+          onInspectSubagent={showInspectedSubagent}
           onCompareSubagents={openCompareSubagents}
         />
         </ChatArea>
@@ -3672,9 +3752,10 @@
       onError={(message) => (actionError = message)}
     />
     <RightRailFrame
-      open={rightRailOpen}
+      open={shownRightRail.open}
       width={rightRailWidth}
-      tab={rightRailTab}
+      tab={shownRightRail.tab}
+      unloadedTabs={railUnloadedTabs}
       reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
       context={{
         session: railSession,
@@ -3686,9 +3767,16 @@
         openSettings: openSettingsSection,
         pendingBrowserUrl,
         onBrowserUrlTaken: () => (pendingBrowserUrl = null),
+        sandboxSelection: {
+          selectedId: selectedSandboxId(railState, railKey),
+          onSelect: (id) => (railState = selectSandbox(railState, railKey, id)),
+        },
         subagents: railSubagentRoster,
-        selectedSubagentId,
-        onSelectSubagent: (id) => (selectedSubagentId = id),
+        selectedSubagentId: subagentInspection.inspectedId,
+        onSelectSubagent: (id) => {
+          railBeforeInspect = null;
+          subagentInspection.select(id);
+        },
         onRefreshSubagents: railSession
           ? () => void refreshSessionSubagents(railSession.agentId, railSession.id)
           : undefined,

@@ -54,7 +54,7 @@ When a refresh shows that the open session gained messages or activity while no 
 - **Contents (`SessionSidebar.svelte`), top to bottom:** search box and **+ New**; agent chips in an `OverflowRow`; the offline banner; then either the flat **Results** list (while searching) or the **Pinned** section, the **Sessions** section (titled **Projects** when grouped by project) and **Smart Folders**. The Pinned section is always shown and reads "Shift-click a session to pin" when empty.
 - **Collapse state:** `ui.collapsedGroups` holds `<groupBy>:<group key>` per group and `section:pinned` / `section:sessions` for the two section headers, so collapse state is separate per grouping mode. It is capped at 200 entries, oldest dropped first.
 - **Offline banner:** shown while any agent's list failed. **Retry** calls `refreshAll` and stays disabled with a spinner and `Retrying…` until the promise settles and at least `MIN_RETRYING_MS` has passed. Under reduced motion the spinner is a still dot.
-- **Menus:** the view menu and the session actions menu are rendered under `<body>` and placed with `clampPopupPosition`, because the sidebar's backdrop filter would re-base `position: fixed`. The view menu opens below its button or above it when there is more room above. Arrow keys move through items (`moveMenuFocus`).
+- **Menus:** the view menu is rendered under `<body>` and placed with `clampPopupPosition`, because the sidebar's backdrop filter would re-base `position: fixed`. The session actions menu and the agent chips' menu are the window's [shared right-click menu](../TECHNICAL-GUIDE.md#interface-contracts); their items come from `contextMenus/sidebar.ts`. An agent chip offers a new session with the agent, the filter toggle and shortcuts to **Settings → Agents** (default model) and **Settings → Agents & projects**. The view menu opens below its button or above it when there is more room above. Arrow keys move through items (`moveMenuFocus`).
 - **Pull to refresh (`pullToRefresh.ts`):** a one-finger touch drag down from the top of the list past 72 pixels calls `refreshAll`. Touch only, disabled during a project drag, and ignored while a refresh runs. The browser's own pull-to-refresh never fires because the list scrolls inside the window.
 - **Empty states:** "No sessions yet", "No sessions match these filters", "Everything here is pinned…" and "Matching sessions are in Smart Folders below." are chosen by `SessionSidebar.svelte` from what the filters left.
 
@@ -143,7 +143,7 @@ The gateway's session list has no running flag, so a turn started by another cli
 
 [**Fork from here**](conversation.md#forking-at-a-saved-message) copies a saved prefix rather than the entire session. Only that action uses the bridge revision and cutoff contract.
 
-The actions menu opens from right-click or the row's **Session actions** button (focus moves into the menu when opened from the keyboard; `Esc` or `Tab` closes it).
+The actions menu opens from right-click, `Shift+F10` on the focused row or the row's **Session actions** button (focus moves into the menu when opened from the keyboard; `Esc` or `Tab` closes it). `sessionMenuItems` in `contextMenus/sidebar.ts` builds the items for all three. **Copy session link** copies `iris://session/<id>?agent=<agent>&host=<host>` ([deep links](#deep-links)) and is not offered for a pending session.
 
 | Item | Gateway session | Pending session |
 |---|---|---|

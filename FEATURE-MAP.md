@@ -97,6 +97,18 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Fork session** — continue a copy of a conversation.
 - **Archive and unarchive** — hide a session without deleting it.
 - **Delete** — remove a session from its agent after confirmation.
+- **Copy session link** — an `iris://session/…` address that opens the session in Iris.
+
+## Right-click menus
+
+[Technical details](TECHNICAL-GUIDE.md#interface-contracts)
+
+- **One Iris menu** — right-click shows the actions of what was clicked in a glass menu; the webview's own menu never appears in the desktop app.
+- **Keyboard** — Shift+F10 or the context-menu key opens it; arrows, Home, End, Enter and Esc operate it.
+- **Messages and selections** — copy a message as text or Markdown, quote into the reply, fork from a message, ask about a selection in a new session.
+- **Code, links, pictures and attachments** — Copy code; open a link in the Browser pane or the external browser, or copy it; preview or copy a picture.
+- **Text fields** — Cut, Copy, Paste and Select all; the message box adds plain-text paste and the attach shortcuts.
+- **Sessions and agent chips** — the session actions; a new session with an agent, the agent filter and its settings.
 
 ## Start a new session
 
@@ -386,7 +398,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#sub-agents)
 
-- **Inline activity group** — Collapsible per-batch summary in the chat showing active/completed counts, model badges, duration, tool count, attention badges, Inspect and Compare.
+- **Sub-agent pills** — One model-tinted pill per worker under the turn that delegated it: logo with a working halo, model name, live status and timer, then a completion dot and final duration. Click to inspect in the Agents tab, again to stop, another to swap; Compare beside them.
 - **Right-rail Agents tab** — Session-scoped worker roster (live + historical via bridge plugin) with worker drill-down (`Esc` back), Activity, Transcript, Live log, Steer and Stop.
 - **2-up Compare modal** — Side-by-side comparison of any two workers' final answers or full transcripts with metadata badges and Copy (`Esc` closes).
 - **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; configurable per agent in Settings → Agents.
@@ -401,7 +413,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Resize the rail** — Drag, keyboard or double-click the left edge, within 320–900 px clamped to the window; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
 - **Overlay in narrow windows** — Below 768 px the rail covers the workspace and cannot be resized.
-- **Remembered rail state** — Open state, width and tab are saved in `ui` and restored at launch.
+- **Remembered rail state** — Open state, width and tab are saved in `ui` and restored at launch; the Sandbox tab is per session and never starts open.
 
 ## Artifacts
 
@@ -460,7 +472,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Embedded web page** — One persistent-profile page inside the Iris window on Windows.
 - **Address and search** — Site names get https (http for local and private addresses); other text searches DuckDuckGo.
-- **Chat links** — Click for the external browser, or right-click on Windows to open in the Browser pane alongside chat.
+- **Chat links** — Click for the external browser, or right-click to open in the Browser pane alongside chat (Windows), open externally or copy the link.
 - **Navigation controls** — Back, Forward, Reload/Stop and Open in system browser.
 - **Persistent sign-ins** — Cookies, storage and cache in the Browser tab's own data folder, kept across restarts.
 - **Safe page handling** — Downloads cancelled, new windows kept in the pane, unsupported addresses refused.
@@ -494,6 +506,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Sandbox connection test** — Reachability plus a framing verdict from `X-Frame-Options`, `frame-ancestors`, certificates and mixed content.
 - **Embedded or window display** — Sandboxes show inside the rail or in a dedicated window, as tested or chosen.
 - **Sandbox toolbar** — Selector, reachability, Reload, Wide, dedicated window, external browser, Disconnect/Connect and Settings.
+- **Open per chat session** — The Sandbox tab is open only in the sessions it was opened in, each with its own selected sandbox; other sessions do not load it, and the state is not kept across restarts.
 - **Keep connected** — Optionally keeps the frame loaded across tab switches for the current run of Iris.
 - **Open for agent tools** — Matching tool names open the rail on the sandbox once per reply in the chat on screen.
 - **Manage sandboxes** — Settings → Sandboxes adds, tests, renames, edits and removes entries.

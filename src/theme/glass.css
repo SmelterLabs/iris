@@ -1066,6 +1066,86 @@ select optgroup {
   outline: none;
 }
 
+/*
+ * The right-click menu (ContextMenuHost.svelte): an .iris-float surface with compact rows.
+ * The highlighted row is one at a time, whether the pointer or the keyboard chose it.
+ */
+.iris-context-menu {
+  min-width: 11rem;
+  max-width: min(20rem, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  user-select: none;
+  transform-origin: top left;
+  animation: iris-context-in 110ms ease-out both;
+}
+
+.iris-context-menu:focus {
+  outline: none;
+}
+
+.iris-context-item {
+  gap: 8px;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.iris-context-item:disabled {
+  color: var(--text-dim);
+  opacity: 0.55;
+}
+
+/* Hover follows the highlight, so a row the keyboard left is not still lit. */
+.iris-float .iris-context-item:hover:not([data-active]) {
+  background: transparent;
+  color: var(--text);
+}
+
+.iris-float .iris-context-item[data-active] {
+  --text-dim: var(--text-muted);
+  outline: none;
+  background: color-mix(in srgb, var(--accent) 22%, var(--glass-wash-hover));
+  color: var(--ink);
+}
+
+.iris-context-icon {
+  display: grid;
+  width: 14px;
+  flex: none;
+  place-items: center;
+  color: var(--text-dim);
+}
+
+.iris-context-shortcut {
+  flex: none;
+  padding-left: 16px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.iris-context-danger,
+.iris-context-danger .iris-context-icon {
+  color: var(--err-ink);
+}
+
+.iris-float .iris-context-danger[data-active] {
+  background: var(--err-soft);
+  color: var(--err-ink);
+}
+
+@keyframes iris-context-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-context-menu {
+    animation: none;
+  }
+}
+
 /* Behind a modal dialog: the app is dimmed and lightly blurred. */
 .iris-modal-backdrop {
   background: var(--float-scrim);

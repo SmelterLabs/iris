@@ -1,114 +1,290 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SessionSubagentRoster } from '../subagents';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { secondTick } from '../secondTick.svelte';
+import { subagentInspection } from '../subagentInspection.svelte';
+import type { SessionSubagentRoster, SubagentState } from '../subagents';
 import SubagentActivityGroup from './SubagentActivityGroup.svelte';
 
-let mounted: Record<string, unknown> | null = null;
+const NOW = 1_800_000_000_000;
+
+let mounted: Record<string, unknown>[] = [];
+
+function worker(overrides: Partial<SubagentState> = {}): SubagentState {
+  return {
+    subagentId: 'sub-a',
+    delegationId: 'del-1',
+    depth: 0,
+    goal: 'Audit transport reconnect logic',
+    status: 'running',
+    live: true,
+    acceptingSteer: true,
+    toolCount: 0,
+    recentTools: [],
+    filesRead: [],
+    filesWritten: [],
+    startedAt: NOW - 8000,
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+const running = (overrides: Partial<SubagentState> = {}) =>
+  worker({
+    model: 'anthropic/claude-opus-5-5',
+    provider: 'anthropic',
+    toolCount: 4,
+    lastTool: 'read_file',
+    lastToolPreview: 'src-tauri/src/session_link.rs',
+    ...overrides,
+  });
+
+const returned = (overrides: Partial<SubagentState> = {}) =>
+  worker({
+    subagentId: 'sub-b',
+    goal: 'Check test coverage',
+    model: 'openai/gpt-5.4',
+    status: 'completed',
+    live: false,
+    acceptingSteer: false,
+    summary: 'Coverage looks solid across 14 suites.',
+    durationSeconds: 12,
+    startedAt: NOW - 15000,
+    endedAt: NOW - 3000,
+    updatedAt: NOW - 3000,
+    ...overrides,
+  });
+
+function render(
+  items: SubagentState[],
+  props: Partial<{
+    supported: boolean;
+    onInspect: (id: string | null) => void;
+    onCompare: (leftId?: string, rightId?: string) => void;
+  }> = {},
+) {
+  const roster: SessionSubagentRoster = { supported: props.supported ?? true, items };
+  const onInspect = props.onInspect ?? vi.fn();
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  mounted.push(
+    mount(SubagentActivityGroup, {
+      target,
+      props: { roster, onInspect, onCompare: props.onCompare },
+    }),
+  );
+  flushSync();
+  return { target, onInspect };
+}
+
+const pill = (id: string, root: ParentNode = document) =>
+  root.querySelector<HTMLButtonElement>(`[data-subagent-pill="${id}"]`)!;
+
+const text = (el: Element, selector: string) =>
+  el.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
 
 afterEach(() => {
-  if (mounted) {
-    unmount(mounted);
-    mounted = null;
-  }
+  for (const component of mounted) unmount(component);
+  mounted = [];
   document.body.innerHTML = '';
+  subagentInspection.bindSession(null);
+  vi.useRealTimers();
 });
 
 describe('SubagentActivityGroup', () => {
-  it('renders a quiet inline group with actual model badges and click-through inspect', () => {
-    const onInspect = vi.fn();
-    const roster: SessionSubagentRoster = {
-      supported: true,
-      items: [
-        {
-          subagentId: 'sub-a',
-          delegationId: 'del-1',
-          depth: 0,
-          goal: 'Audit transport reconnect logic',
-          model: 'anthropic/claude-opus-5-5',
-          provider: 'anthropic',
-          status: 'running',
-          live: true,
-          acceptingSteer: true,
-          toolCount: 4,
-          lastTool: 'read_file',
-          lastToolPreview: 'src-tauri/src/session_link.rs',
-          recentTools: [],
-          filesRead: [],
-          filesWritten: [],
-          startedAt: Date.now() - 8000,
-          updatedAt: Date.now(),
-        },
-        {
-          subagentId: 'sub-b',
-          delegationId: 'del-1',
-          depth: 0,
-          goal: 'Check test coverage',
-          model: 'openai/gpt-5.4',
-          status: 'completed',
-          live: false,
-          acceptingSteer: false,
-          toolCount: 2,
-          recentTools: [],
-          filesRead: [],
-          filesWritten: [],
-          summary: 'Coverage looks solid across 14 suites.',
-          durationSeconds: 12,
-          startedAt: Date.now() - 15000,
-          endedAt: Date.now() - 3000,
-          updatedAt: Date.now() - 3000,
-        },
-      ],
-    };
+  it('renders one pill per worker, not a boxed summary behind a toggle', () => {
+    render([running(), returned()]);
 
-    mounted = mount(SubagentActivityGroup, {
-      target: document.body,
-      props: { roster, onInspect },
-    });
-    flushSync();
-
-    expect(document.body.textContent).toContain('2 workers · 1 working · 1 returned');
-    const modelNodes = Array.from(document.querySelectorAll('[data-model-id]')).map((el) =>
-      el.getAttribute('data-model-id'),
-    );
-    expect(modelNodes).toEqual(['anthropic/claude-opus-5-5', 'openai/gpt-5.4']);
-    expect(document.body.textContent).toContain('read_file: src-tauri/src/session_link.rs');
-
-    const row = document.querySelector<HTMLButtonElement>('[data-subagent-row="sub-b"]');
-    expect(row).not.toBeNull();
-    row!.click();
-    expect(onInspect).toHaveBeenCalledWith('sub-b');
+    expect(document.querySelectorAll('[data-subagent-pill]')).toHaveLength(2);
+    expect(document.querySelector('[data-subagent-batch]')).toBeNull();
+    expect(document.querySelector('[aria-expanded]')).toBeNull();
+    const all = document.body.textContent ?? '';
+    expect(all).not.toMatch(/\bworkers?\b/);
+    expect(all).not.toContain('Show');
+    expect(all).not.toContain('Hide');
   });
 
-  it('surfaces approval-blocked failures as Needs attention even when no worker is running', () => {
-    const roster: SessionSubagentRoster = {
-      supported: true,
-      items: [
-        {
-          subagentId: 'sub-err',
-          depth: 0,
-          goal: 'Run destructive cleanup',
-          status: 'failed',
-          live: false,
-          acceptingSteer: false,
-          toolCount: 1,
-          recentTools: [],
-          filesRead: [],
-          filesWritten: [],
-          summary: 'BLOCKED: no approval channel',
-          startedAt: Date.now() - 5000,
-          updatedAt: Date.now(),
-        },
-      ],
-    };
+  it('shows a running worker with its model, an orbiting logo, a live verb and a live timer', () => {
+    render([running()]);
+    const el = pill('sub-a');
 
-    mounted = mount(SubagentActivityGroup, {
-      target: document.body,
-      props: { roster, onInspect: vi.fn() },
-    });
+    expect(el.getAttribute('data-subagent-state')).toBe('working');
+    expect(text(el, '[data-subagent-model]')).toBe('Opus 5.5');
+    expect(el.querySelector('[data-model-logo]')?.getAttribute('data-working')).toBe('true');
+    expect(el.querySelector('[data-model-tint]')?.getAttribute('data-model-tint')).toBe('claude');
+    expect(el.style.getPropertyValue('--model-tint-bg')).toBe('var(--model-tint-claude-bg)');
+    expect(text(el, '[data-subagent-verb]')).toBe('· read_file: src-tauri/src/session_link.rs');
+    expect(text(el, '[data-subagent-elapsed]')).toBe('8s');
+    expect(el.querySelector('[data-subagent-dot]')).toBeNull();
+
+    vi.advanceTimersByTime(3000);
+    flushSync();
+    expect(text(el, '[data-subagent-elapsed]')).toBe('11s');
+  });
+
+  it('shows a returned worker with a completion dot, its final duration and a still logo', () => {
+    render([returned()]);
+    const el = pill('sub-b');
+
+    expect(el.getAttribute('data-subagent-state')).toBe('returned');
+    expect(text(el, '[data-subagent-model]')).toBe('GPT-5.4');
+    expect(el.querySelector('[data-model-logo]')?.getAttribute('data-working')).toBe('false');
+    expect(el.querySelector('[data-subagent-dot]')?.getAttribute('data-subagent-dot')).toBe('returned');
+    expect(el.querySelector('[data-subagent-verb]')).toBeNull();
+    expect(text(el, '[data-subagent-elapsed]')).toBe('12s');
+
+    vi.advanceTimersByTime(5000);
+    flushSync();
+    expect(text(el, '[data-subagent-elapsed]')).toBe('12s');
+  });
+
+  it('runs the clock only while a worker is running', () => {
+    render([returned()]);
+    expect(secondTick.running).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+
+    render([running()]);
+    render([running({ subagentId: 'sub-c' })]);
+    expect(secondTick.running).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    for (const component of mounted) unmount(component);
+    mounted = [];
+    expect(secondTick.running).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps prompt boilerplate and markdown out of the verb and the tooltip', () => {
+    render([
+      running({
+        goal: 'Subagent: CONTEXT: #88 **Audit** the reconnect logic',
+        lastTool: undefined,
+        lastToolPreview: undefined,
+        lastThinking: '**Weighing** the `metered` pricing point…',
+      }),
+    ]);
+    const el = pill('sub-a');
+
+    expect(text(el, '[data-subagent-verb]')).toBe('· Weighing the metered pricing point…');
+    expect(el.title).toBe('#88 Audit the reconnect logic\nWeighing the metered pricing point…');
+    expect(el.getAttribute('aria-label')).toBe(
+      'Opus 5.5, Working 8s: #88 Audit the reconnect logic',
+    );
+    expect(el.outerHTML).not.toContain('**');
+    expect(el.outerHTML).not.toContain('Subagent:');
+    expect(el.outerHTML).not.toContain('CONTEXT');
+  });
+
+  it('selects a worker on click and marks it with the active ring', () => {
+    const { onInspect } = render([running(), returned()]);
+
+    pill('sub-b').click();
     flushSync();
 
-    expect(document.body.textContent).toContain('Needs attention');
-    expect(document.body.textContent).toContain('Blocked on approval');
+    expect(onInspect).toHaveBeenLastCalledWith('sub-b');
+    expect(subagentInspection.inspectedId).toBe('sub-b');
+    const selected = pill('sub-b');
+    expect(selected.classList.contains('iris-subagent-pill-inspected')).toBe(true);
+    expect(selected.getAttribute('aria-pressed')).toBe('true');
+    expect(selected.getAttribute('data-inspected')).toBe('true');
+    expect(pill('sub-a').classList.contains('iris-subagent-pill-inspected')).toBe(false);
+    expect(pill('sub-a').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('clears the selection when the inspected pill is clicked again', () => {
+    const { onInspect } = render([running(), returned()]);
+
+    pill('sub-a').click();
+    flushSync();
+    pill('sub-a').click();
+    flushSync();
+
+    expect(onInspect).toHaveBeenNthCalledWith(1, 'sub-a');
+    expect(onInspect).toHaveBeenNthCalledWith(2, null);
+    expect(subagentInspection.inspectedId).toBeNull();
+    expect(document.querySelector('.iris-subagent-pill-inspected')).toBeNull();
+  });
+
+  it('swaps straight to another worker without clearing first', () => {
+    const { onInspect } = render([running(), returned()]);
+
+    pill('sub-a').click();
+    flushSync();
+    pill('sub-b').click();
+    flushSync();
+
+    expect(onInspect).toHaveBeenCalledTimes(2);
+    expect(onInspect).toHaveBeenLastCalledWith('sub-b');
+    expect(document.querySelectorAll('.iris-subagent-pill-inspected')).toHaveLength(1);
+    expect(pill('sub-b').getAttribute('data-inspected')).toBe('true');
+    expect(pill('sub-a').getAttribute('data-inspected')).toBe('false');
+  });
+
+  it('follows the shared inspection state across groups and when another surface changes it', () => {
+    const first = render([running()]);
+    const second = render([returned()]);
+
+    subagentInspection.select('sub-b');
+    flushSync();
+    expect(pill('sub-b', second.target).getAttribute('data-inspected')).toBe('true');
+
+    pill('sub-a', first.target).click();
+    flushSync();
+    expect(pill('sub-a', first.target).getAttribute('data-inspected')).toBe('true');
+    expect(pill('sub-b', second.target).getAttribute('data-inspected')).toBe('false');
+
+    subagentInspection.clear();
+    flushSync();
+    expect(document.querySelector('.iris-subagent-pill-inspected')).toBeNull();
+  });
+
+  it('marks failed, approval-blocked and stopped workers without an orbit', () => {
+    render([
+      worker({ subagentId: 'sub-failed', status: 'failed', live: false, summary: 'Timed out' }),
+      worker({
+        subagentId: 'sub-blocked',
+        status: 'failed',
+        live: false,
+        summary: 'BLOCKED: no approval channel',
+      }),
+      worker({ subagentId: 'sub-stopped', status: 'interrupted', live: false }),
+    ]);
+
+    expect(pill('sub-failed').querySelector('[data-subagent-dot]')?.getAttribute('data-subagent-dot')).toBe('failed');
+    expect(pill('sub-failed').textContent).toContain('Failed');
+    expect(pill('sub-blocked').textContent).toContain('Needs approval');
+    expect(pill('sub-blocked').title).toContain('Blocked on approval');
+    expect(pill('sub-stopped').querySelector('[data-subagent-dot]')?.getAttribute('data-subagent-dot')).toBe('stopped');
+    expect(pill('sub-stopped').textContent).toContain('Stopped');
+    expect(document.querySelector('[data-working="true"]')).toBeNull();
+    // A worker with no model reported still gets a named pill, in the accent tint.
+    expect(text(pill('sub-failed'), '[data-subagent-model]')).toBe('Sub-agent');
+    expect(pill('sub-failed').querySelector('[data-model-tint]')?.getAttribute('data-model-tint')).toBe('accent');
+  });
+
+  it('keeps the read-only note for hosts without the native session connection', () => {
+    render([returned()], { supported: false });
+    expect(text(document.body, '[data-subagent-legacy-note]')).toContain('Read-only over legacy HTTP API');
+
+    document.body.innerHTML = '';
+    render([returned()]);
+    expect(document.querySelector('[data-subagent-legacy-note]')).toBeNull();
+  });
+
+  it('offers Compare for two or more workers', () => {
+    const onCompare = vi.fn();
+    render([running(), returned()], { onCompare });
+
+    document.querySelector<HTMLButtonElement>('[data-compare-subagents]')!.click();
+    expect(onCompare).toHaveBeenCalledWith('sub-a', 'sub-b');
+
+    document.body.innerHTML = '';
+    render([running()], { onCompare });
+    expect(document.querySelector('[data-compare-subagents]')).toBeNull();
   });
 });
