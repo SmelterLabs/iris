@@ -519,10 +519,10 @@ describe('TerminalTab right-click menu', () => {
       '—',
       'End shell',
     ]);
-    expect(menuItemById('copy')!.disabled).toBe(true);
-    expect(menuItemById('send-selection')!.disabled).toBe(true);
+    expect(menuItemById('copy')!.getAttribute('aria-disabled')).toBe('true');
+    expect(menuItemById('send-selection')!.getAttribute('aria-disabled')).toBe('true');
     expect(menuItemById('send-selection')!.title).toBe('Select text in the terminal first');
-    expect(menuItemById('paste')!.disabled).toBe(false);
+    expect(menuItemById('paste')!.getAttribute('aria-disabled')).toBeNull();
     expect(menuItemById('end-shell')!.classList.contains('iris-context-danger')).toBe(true);
   });
 
@@ -534,7 +534,7 @@ describe('TerminalTab right-click menu', () => {
     // Opening the menu neither clears the selection nor types anything into the shell.
     expect(terminals()[0].selection).toBe('error: build failed');
     expect(backend.writes).toEqual([]);
-    expect(menuItemById('copy')!.disabled).toBe(false);
+    expect(menuItemById('copy')!.getAttribute('aria-disabled')).toBeNull();
     chooseMenuItem('copy');
     await settle();
     expect(copied).toEqual(['error: build failed']);
@@ -586,7 +586,7 @@ describe('TerminalTab right-click menu', () => {
     terminals()[0].select('some text');
     flushSync();
     rightClick(view());
-    expect(menuItemById('send-selection')!.disabled).toBe(true);
+    expect(menuItemById('send-selection')!.getAttribute('aria-disabled')).toBe('true');
     expect(menuItemById('send-selection')!.title).toContain('Open a session');
   });
 
@@ -616,7 +616,7 @@ describe('TerminalTab right-click menu', () => {
     backend.onExit!({ id: 'term-1', exitCode: 0 });
     await settle();
     rightClick(view());
-    expect(menuItemById('paste')!.disabled).toBe(true);
+    expect(menuItemById('paste')!.getAttribute('aria-disabled')).toBe('true');
     expect(menuItemById('paste')!.title).toBe('This shell has ended');
     expect(menuItemById('end-shell')!.textContent).toContain('Close shell tab');
     chooseMenuItem('end-shell');
@@ -642,7 +642,7 @@ describe('TerminalTab right-click menu', () => {
     terminals()[0].select('from the first shell');
     flushSync();
     rightClick(view(2));
-    expect(menuItemById('copy')!.disabled).toBe(true);
+    expect(menuItemById('copy')!.getAttribute('aria-disabled')).toBe('true');
     expect(panel(2).classList.contains('flex')).toBe(true);
   });
 

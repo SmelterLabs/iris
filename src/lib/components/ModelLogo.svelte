@@ -11,8 +11,10 @@
    *
    * `size` is the logo's edge in CSS pixels: about 19 in a pill or a row, 16 in a compact
    * header. With `ring` (the default) the component keeps room for the halo around the
-   * logo, so nothing moves when the work starts or stops; without it the box is the logo
-   * alone, for a logo that sits inside a line of text and never shows a halo.
+   * logo, so nothing moves when the work starts or stops. Without it the logo is part of a
+   * line of text and never shows a halo: the wrapper is a plain inline box and the drawing
+   * an inline image in it, with no flex or block box that a webview would put line breaks
+   * around when the line is selected and copied.
    *
    * The motion is CSS only and stops under `prefers-reduced-motion`, where a still ring
    * and glow mark the working state instead.
@@ -51,6 +53,7 @@
 <span
   class="iris-model-logo {klass}"
   class:iris-model-logo-ring={ring}
+  class:iris-model-logo-inline={!ring}
   class:iris-model-logo-working={orbiting}
   class:iris-model-logo-ink={isInkIcon(display.icon)}
   style="--model-logo-size:{size}px;{modelTintStyle(tint)}"
@@ -87,6 +90,17 @@
     width: var(--model-logo-size);
     height: var(--model-logo-size);
     filter: drop-shadow(0 1px 4px var(--model-logo-shadow));
+  }
+  /* In a line of text: an inline box around an inline image, and nothing else. */
+  .iris-model-logo-inline {
+    display: inline;
+    width: auto;
+    height: auto;
+    vertical-align: baseline;
+  }
+  .iris-model-logo-inline :global(.iris-lab-icon) {
+    display: inline-block;
+    vertical-align: middle;
   }
   /* A logo with no colour of its own takes the one its tint names for it. */
   .iris-model-logo-ink {

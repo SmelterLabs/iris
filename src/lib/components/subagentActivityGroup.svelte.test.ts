@@ -2,16 +2,35 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetContextMenuForTest } from '../contextMenu.svelte';
-import { SUBAGENT_NEEDS_SESSION_CONNECTION } from '../contextMenus/subagents';
+import { SUBAGENT_NEEDS_SESSION_CONNECTION, SUBAGENT_NOT_TAKING_STEER } from '../contextMenus/subagents';
 import { chooseMenuItem, menuItemById, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
 import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
 import SubagentActivityGroup from './SubagentActivityGroup.svelte';
+import source from './SubagentActivityGroup.svelte?raw';
 
 const NOW = 1_800_000_000_000;
 
 let mounted: Record<string, unknown>[] = [];
+
+/** The component's stylesheet. */
+const styleOf = (source: string) => source.slice(source.indexOf('<style>'));
+
+/** The declarations of one rule of a component's stylesheet. */
+function rule(source: string, selector: string): string {
+  const css = styleOf(source);
+  const start = css.indexOf(`${selector} {`);
+  expect([selector, start >= 0]).toEqual([selector, true]);
+  return css.slice(start, css.indexOf('}', start));
+}
+
+/** One length of a rule, in pixels: `px(rule, 'gap')`. For `padding`, its values in order. */
+function px(declarations: string, property: string): number[] {
+  const match = new RegExp(`(?:^|[\\s;{])${property}:\\s*([^;]+);`).exec(declarations);
+  expect([property, match !== null]).toEqual([property, true]);
+  return match![1].trim().split(/\s+/).map((value) => Number.parseFloat(value));
+}
 
 function worker(overrides: Partial<SubagentState> = {}): SubagentState {
   return {
@@ -295,6 +314,64 @@ describe('SubagentActivityGroup', () => {
   });
 });
 
+describe('how light a cluster of sub-agent pills is', () => {
+  it('draws a pill barely taller than its small logo', () => {
+    render([running(), returned()]);
+    for (const logo of document.querySelectorAll<HTMLElement>('[data-subagent-pill] [data-model-logo]')) {
+      expect(Number.parseFloat(logo.style.getPropertyValue('--model-logo-size'))).toBeLessThanOrEqual(14);
+    }
+
+    const base = rule(source, '.iris-subagent-pill');
+    const [top, right, bottom, left] = px(base, 'padding');
+    expect(Math.max(top, bottom)).toBeLessThanOrEqual(3);
+    expect(right).toBeLessThanOrEqual(10);
+    expect(left).toBeLessThanOrEqual(5);
+    expect(px(base, 'gap')[0]).toBeLessThanOrEqual(6);
+    expect(px(base, 'line-height')[0]).toBeLessThanOrEqual(1.3);
+  });
+
+  it('keeps the pills of several workers close together', () => {
+    expect(px(rule(source, '.iris-subagent-pill-cluster'), 'gap')[0]).toBeLessThanOrEqual(6);
+    expect(rule(source, '.iris-subagent-pill-cluster')).toMatch(/flex-wrap:\s*wrap;/);
+    const compare = px(rule(source, '.iris-subagent-compare'), 'padding');
+    expect(compare[0]).toBeLessThanOrEqual(3);
+    expect(compare[1]).toBeLessThanOrEqual(10);
+  });
+
+  it('shortens a long model name before the status or the timer leaves the pill', () => {
+    render([
+      running({ model: 'vendor-x/an-exceptionally-long-experimental-model-name-preview-2026-11-30' }),
+      worker({ subagentId: 'sub-failed', status: 'failed', live: false, summary: 'Timed out' }),
+    ]);
+    // The whole name is still in the pill; only its drawing is cut.
+    const el = pill('sub-a');
+    expect(text(el, '[data-subagent-model]')!.length).toBeGreaterThan(20);
+    expect(el.getAttribute('aria-label')).toContain(text(el, '[data-subagent-model]')!);
+
+    const base = rule(source, '.iris-subagent-pill');
+    expect(base).toMatch(/max-width:\s*100%;/);
+    expect(base).toMatch(/min-width:\s*0;/);
+
+    const name = rule(source, '.iris-subagent-pill-name');
+    expect(name).not.toMatch(/flex:\s*none;/);
+    expect(name).toMatch(/flex:\s*0 1 auto;/);
+    expect(name).toMatch(/min-width:\s*0;/);
+    expect(name).toMatch(/overflow:\s*hidden;/);
+    expect(name).toMatch(/text-overflow:\s*ellipsis;/);
+    expect(name).toMatch(/white-space:\s*nowrap;/);
+
+    // The verb gives way long before the name does.
+    const verb = rule(source, '.iris-subagent-pill-verb');
+    expect(verb).toMatch(/flex:\s*0 100 auto;/);
+    expect(verb).toMatch(/min-width:\s*0;/);
+
+    // What must stay readable keeps its width.
+    for (const fixed of ['.iris-subagent-pill-time', '.iris-subagent-pill-dot', '.iris-subagent-pill-outcome']) {
+      expect([fixed, /flex:\s*none;/.test(rule(source, fixed))]).toEqual([fixed, true]);
+    }
+  });
+});
+
 describe('right-click on a sub-agent pill', () => {
   it('offers a running worker its stream, Steer, Compare, its output and Stop', () => {
     render([running(), returned()], { onCompare: vi.fn() });
@@ -303,9 +380,9 @@ describe('right-click on a sub-agent pill', () => {
     expect(shownMenu()!.getAttribute('aria-label')).toMatch(/^Sub-agent /);
     expect(menuLabels()).toEqual(['Open stream', 'Steer…', 'Compare…', 'Copy output', '—', 'Stop']);
     expect(menuItemById('stop')!.classList.contains('iris-context-danger')).toBe(true);
-    expect(menuItemById('stop')!.disabled).toBe(false);
+    expect(menuItemById('stop')!.getAttribute('aria-disabled')).toBeNull();
     // It has returned nothing yet.
-    expect(menuItemById('copy-output')!.disabled).toBe(true);
+    expect(menuItemById('copy-output')!.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('hides Steer and Stop on a worker that has finished, and copies what it returned', async () => {
@@ -319,12 +396,47 @@ describe('right-click on a sub-agent pill', () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith('Coverage looks solid across 14 suites.');
   });
 
+  it('says so when the clipboard refuses the output', async () => {
+    const writeText = vi.fn(async (_text: string) => {
+      throw new Error('Write permission denied.');
+    });
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    render([running(), returned()]);
+    rightClick(pill('sub-b'));
+    chooseMenuItem('copy-output');
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    flushSync();
+    expect(writeText).toHaveBeenCalledOnce();
+    const problem = document.querySelector<HTMLElement>('[data-context-problem]')!;
+    expect(problem.getAttribute('role')).toBe('alert');
+    expect(problem.textContent?.trim()).toBe('Could not copy the output.');
+  });
+
+  it('shows Steer off, with the reason, while the worker is not taking steering', () => {
+    const { onInspect } = render([running({ status: 'queued', acceptingSteer: false })]);
+    rightClick(pill('sub-a'));
+    const steer = menuItemById('steer')!;
+    expect(steer.getAttribute('aria-disabled')).toBe('true');
+    expect(steer.title).toBe(SUBAGENT_NOT_TAKING_STEER);
+    expect(document.getElementById(steer.getAttribute('aria-describedby')!)!.textContent).toBe(
+      SUBAGENT_NOT_TAKING_STEER,
+    );
+    // Choosing it does not open the worker's view on a steer field that is off.
+    steer.click();
+    flushSync();
+    expect(onInspect).not.toHaveBeenCalled();
+    expect(subagentInspection.command).toBeNull();
+    expect(subagentInspection.inspectedId).toBeNull();
+    // Stop does not depend on it.
+    expect(menuItemById('stop')!.getAttribute('aria-disabled')).toBeNull();
+  });
+
   it('shows Steer and Stop off, with the reason, on a host without the session connection', () => {
     const { onInspect } = render([running()], { supported: false });
     rightClick(pill('sub-a'));
     expect(menuLabels()).toEqual(['Open stream', 'Steer…', 'Copy output', '—', 'Stop']);
     for (const id of ['steer', 'stop']) {
-      expect(menuItemById(id)!.disabled).toBe(true);
+      expect(menuItemById(id)!.getAttribute('aria-disabled')).toBe('true');
       expect(menuItemById(id)!.title).toBe(SUBAGENT_NEEDS_SESSION_CONNECTION);
     }
     menuItemById('stop')!.click();

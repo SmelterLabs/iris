@@ -10,7 +10,12 @@ import { fileEntryMenuItems, type FileEntryMenuInput } from './files';
 import { provideRailTabActions, railTabActions, railTabMenuItems } from './rightRail';
 import { projectMenuItems } from './sidebar';
 import { statusBarMenuItems } from './statusBar';
-import { SUBAGENT_NEEDS_SESSION_CONNECTION, compareCounterpart, subagentMenuItems } from './subagents';
+import {
+  SUBAGENT_NEEDS_SESSION_CONNECTION,
+  SUBAGENT_NOT_TAKING_STEER,
+  compareCounterpart,
+  subagentMenuItems,
+} from './subagents';
 import { shellTabMenuItems, terminalMenuItems } from './terminal';
 
 const labels = (entries: MenuEntry[]) =>
@@ -242,8 +247,8 @@ describe('the status bar', () => {
 
 describe('a sub-agent', () => {
   const actions = () => ({ open: vi.fn(), steer: vi.fn(), stop: vi.fn(), compare: vi.fn(), copyOutput: vi.fn() });
-  const live = { subagentId: 'sub-a', live: true, summary: undefined };
-  const done = { subagentId: 'sub-b', live: false, summary: 'Coverage looks solid.' };
+  const live = { subagentId: 'sub-a', live: true, acceptingSteer: true, summary: undefined };
+  const done = { subagentId: 'sub-b', live: false, acceptingSteer: false, summary: 'Coverage looks solid.' };
 
   it('offers a running worker everything, with Stop last as the destructive item', () => {
     const items = subagentMenuItems({ worker: live, supported: true, workerCount: 2 }, actions());
@@ -266,6 +271,18 @@ describe('a sub-agent', () => {
     expect(find(items, 'stop')).toMatchObject({ disabled: true, title: SUBAGENT_NEEDS_SESSION_CONNECTION });
     // Reading stays available there.
     expect(find(items, 'open-stream')?.disabled).toBeFalsy();
+  });
+
+  it('shows Steer off, with the reason, until the worker takes steering', () => {
+    // Queued, or between two steps: the steer field of the detail view is off as well.
+    const queued = { ...live, acceptingSteer: false };
+    const items = subagentMenuItems({ worker: queued, supported: true, workerCount: 1 }, actions());
+    expect(find(items, 'steer')).toMatchObject({ disabled: true, title: SUBAGENT_NOT_TAKING_STEER });
+    // It can still be stopped.
+    expect(find(items, 'stop')).toMatchObject({ disabled: false });
+    // Without the session connection that reason comes first.
+    const legacy = subagentMenuItems({ worker: queued, supported: false, workerCount: 1 }, actions());
+    expect(find(legacy, 'steer')).toMatchObject({ disabled: true, title: SUBAGENT_NEEDS_SESSION_CONNECTION });
   });
 
   it('offers Compare only with a second worker and a compare view', () => {
