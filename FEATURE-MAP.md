@@ -97,6 +97,18 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Fork session** — continue a copy of a conversation.
 - **Archive and unarchive** — hide a session without deleting it.
 - **Delete** — remove a session from its agent after confirmation.
+- **Copy session link** — an `iris://session/…` address that opens the session in Iris.
+
+## Right-click menus
+
+[Technical details](TECHNICAL-GUIDE.md#interface-contracts)
+
+- **One Iris menu** — right-click shows the actions of what was clicked in a glass menu; the webview's own menu never appears in the desktop app.
+- **Keyboard** — Shift+F10 or the context-menu key opens it; arrows, Home, End, Enter and Esc operate it.
+- **Messages and selections** — copy a message as text or Markdown, quote into the reply, fork from a message, ask about a selection in a new session.
+- **Code, links, pictures and attachments** — Copy code; open a link in the Browser pane or the external browser, or copy it; preview or copy a picture.
+- **Text fields** — Cut, Copy, Paste and Select all; the message box adds plain-text paste and the attach shortcuts.
+- **Sessions and agent chips** — the session actions; a new session with an agent, the agent filter and its settings.
 
 ## Start a new session
 
@@ -461,7 +473,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Embedded web page** — One persistent-profile page inside the Iris window on Windows.
 - **Address and search** — Site names get https (http for local and private addresses); other text searches DuckDuckGo.
-- **Chat links** — Click for the external browser, or right-click on Windows to open in the Browser pane alongside chat.
+- **Chat links** — Click for the external browser, or right-click to open in the Browser pane alongside chat (Windows), open externally or copy the link.
 - **Navigation controls** — Back, Forward, Reload/Stop and Open in system browser.
 - **Persistent sign-ins** — Cookies, storage and cache in the Browser tab's own data folder, kept across restarts.
 - **Safe page handling** — Downloads cancelled, new windows kept in the pane, unsupported addresses refused.

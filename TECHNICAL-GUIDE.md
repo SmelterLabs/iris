@@ -22,11 +22,31 @@ pnpm install --frozen-lockfile
 pnpm run tauri dev
 ```
 
-[Tauri configuration](src-tauri/tauri.conf.json) starts Vite on port 1420; [Vite](vite.config.ts) uses a strict port and 1421 for HMR when `TAURI_DEV_HOST` is set. Do not start a second Vite server on that port. `pnpm run dev` alone is for frontend development and [fixture pages](#verification), not a substitute for the Rust backend. A browser with EventSource expects a same-origin command API.
+[Tauri configuration](src-tauri/tauri.conf.json) starts Vite on port 1420; [Vite](vite.config.ts) uses a strict port and 1421 for HMR when `TAURI_DEV_HOST` is set. Do not start a second Vite server on that port. `pnpm run dev` alone is for frontend development: it serves the app in [standalone Preview mode](#standalone-preview-mode) and the [fixture pages](#verification), and is not a substitute for the Rust backend.
 
 For a second desktop window, set `IRIS_ALLOW_MULTI_INSTANCE=1` in the test process only. Set `IRIS_CONFIG_PATH` to a new file in a separate directory; on Windows use a separate `WEBVIEW2_USER_DATA_FOLDER` for the app webview, especially with different webview flags. The embedded Browser has its own profile. A different config file alone does **not** isolate OS credentials, the local gateway, OS protocol registration or external accounts. Use disposable host references and a test gateway. Close the test instance when finished.
 
 For a native build use `pnpm run tauri build --no-bundle` for the executable or `pnpm run tauri build` for platform bundles. The CLI runs the frontend build and embeds `dist/`; a bare Cargo build is not equivalent. Standard output is under `src-tauri/target/release/` unless the Cargo target directory was overridden. The Windows installer is under `bundle/nsis/` there. A local build does not publish a release.
+
+### Standalone Preview mode
+
+Open the Vite origin of `pnpm run dev` in a browser and Iris runs on sample data: two hosts, three agents, three projects, sessions with multi-turn transcripts, scheduled jobs, model lists, project files and git changes. A **Preview mode** badge beside the version in the top bar says so. Selecting, renaming, pinning, forking, archiving and creating sessions, sending a message (a scripted reply streams back), editing jobs and changing settings all work against an in-memory copy that a reload restores. No config file, credential or gateway is read or written. Use it to inspect layout and interaction, **not** to judge gateway behavior.
+
+| Piece | Role |
+| --- | --- |
+| [transport.ts](src/lib/transport.ts) | Asks `GET /api/health` once per page load, before the first command or event listener. Only an answer that shows no API is mounted at the origin selects Preview mode. |
+| [preview/backend.ts](src/lib/preview/backend.ts) | Answers commands from memory and emits `iris://run-event`, `iris://config-changed` and `iris://sandboxes-changed` through the same listeners the app uses. Loaded on first use, so a page with a real backend never downloads it. |
+| [preview/fixtures.ts](src/lib/preview/fixtures.ts) | The sample data. Invented names and paths only; dated relative to load time. |
+
+Preview mode is never a fallback for a failing backend. The rules, in [docs/transport.md](docs/transport.md#standalone-preview-mode): a JSON answer from `/api/health` means `iris-web`; a 404 or 405 without a JSON body, or a page where JSON belongs, means no API; a 5xx, 401, 403, redirect (never followed), timeout or network failure means something is there, so commands go to the server and their real errors are shown. The decision is made once and holds until the page is reloaded. The desktop app never probes. A command without sample data (terminal, native browser, uploads, provider sign-in) is rejected with a message that starts `Preview mode:` and is logged once to the console as `[Iris preview] no sample data for '<command>'`; when you add a command the UI needs at startup or in a main view, add a handler to `preview/backend.ts`.
+
+To develop the frontend against a live backend instead, start `iris-web` (below) and point the dev server at it with one variable. `/api`, including the `/api/events` stream, is proxied to it and Preview mode stays off:
+
+```sh
+VITE_IRIS_API_TARGET=http://127.0.0.1:8765 pnpm run dev
+```
+
+In PowerShell: `$env:VITE_IRIS_API_TARGET = 'http://127.0.0.1:8765'; pnpm run dev`. `IRIS_API_TARGET` is read as well, and either can be set in a git-ignored `.env.local`. The proxy carries the server's full authority to anything that can reach the Vite port; keep both on loopback. If the target is down the page shows the proxy's error, not sample data.
 
 ### Web server
 
@@ -78,9 +98,38 @@ The same directory scopes [session state](src-tauri/src/local_state.rs), [seen m
 
 [Settings registry](src/lib/settings/sections.ts) orders sections and supplies titles, summaries and components. [SettingsView](src/lib/settings/SettingsView.svelte) uses stable IDs, falls back to the first section and supports wrapping arrow navigation. Keep roster editing distinct from model policy. Add a preference to Rust serialization/defaults, [frontend types](src/lib/types.ts), bootstrap parsing, save/clear handling and the relevant control. Test absent, old, invalid and cleared values; check that unrelated settings survive.
 
-`ChatLinks.svelte` intercepts desktop Markdown web links before default navigation. It sends external links to `browser_open_external` and passes a one-shot pane URL through the rail context to `BrowserTab` (tab `web`, not Sandbox). The tab consumes the URL after opening; closing or switching tabs cancels pending navigation.
+`ChatLinks.svelte` intercepts desktop Markdown web links before default navigation and registers their right-click menu (**Open in Browser pane**, **Open in external browser**, **Copy link**). It sends external links to `browser_open_external` and passes a one-shot pane URL through the rail context to `BrowserTab` (tab `web`, not Sandbox). The tab consumes the URL after opening; closing or switching tabs cancels pending navigation.
 
 [Shortcuts](src/lib/shortcuts.ts) holds scoped chords and built-in text behavior, shared with the reference screen. Unspecified modifiers are not checked. Keep focus-sensitive handling in the owning view; test menus, text fields, dialogs and the terminal before adding a global chord. [Confirmation dialogs](src/lib/confirmDialog.svelte.ts) are in-app, not blocking browser dialogs. [Menu keys](src/lib/menuKeys.ts) and [overflow rows](src/lib/overflowRow.ts) handle focus, placement and constrained space.
+
+**Right-click menu.** The window has one context menu: [contextMenu.svelte.ts](src/lib/contextMenu.svelte.ts) holds the registry and the single delegated `contextmenu` / `keydown` listener (installed from [main.ts](src/main.ts)), and [ContextMenuHost.svelte](src/lib/components/ContextMenuHost.svelte) renders the one `.iris-float` menu under `<body>`: placed at the pointer, flipped and clamped inside the window, closed by `Esc`, a press outside, scrolling, a resize, the window losing focus and after a choice. An area declares its items in one of two ways and never touches the core:
+
+```ts
+// Anything a selector can name. Returns the function that removes the area.
+registerMenuArea({
+  id: 'files.row',
+  selector: '[data-file-row]',
+  label: 'File actions',          // accessible name of the menu
+  exclusive: true,                // stop here: do not add the items of enclosing areas
+  desktopOnly: true,              // the browser client keeps the browser's own menu here
+  items: ({ element, target, selection, viaKeyboard }) => [
+    { id: 'open', label: 'Open', icon: 'eye', shortcut: 'Enter', run: () => open(element) },
+    canRename && { id: 'rename', label: 'Rename', run: rename },
+    { id: 'move', label: 'Move to', submenu: folders.map(folderItem) },   // one level
+    { separator: true },
+    { id: 'delete', label: 'Delete', destructive: true, run: confirmThenDelete },
+  ],
+});
+```
+
+```svelte
+<!-- An element whose items depend on the data it shows. -->
+<div use:menuTarget={{ label: 'Session actions', exclusive: true, items: () => sessionMenu(session) }}>
+```
+
+On a right-click the listener walks from the target to the root. On each element it asks the bound `menuTarget` first, then the matching areas by `priority`, and joins the non-empty sections with separators, the innermost first, until an `exclusive` one. Falsy entries, items without `run` and stray separators are dropped, destructive items are moved to the end under a separator, and an empty result shows no menu. An item's `run` is called after the menu has closed and the focus is back where it was, so it can open a dialog or use the selection; a destructive item reuses the area's own confirmation. `openContextMenu({ x, y, items, label, viaKeyboard })` shows the same menu from a button (the row's **Session actions**). `Shift+F10` and the context-menu key open the menu of the focused element. The menu takes the focus, except when the opener is a text field: then the focus stays in the field (its caret, selection and blur handlers are undisturbed) and the menu takes the keys through a window listener.
+
+In the desktop app the listener cancels every `contextmenu` event it sees, with or without items, so the webview's own menu (Back, Refresh, Save as, Print) never appears. A development build (`import.meta.env.DEV`) leaves `Shift`+right-click to the webview, for **Inspect**. In the browser client an area marked `desktopOnly` and a place without items keep the browser's menu. A handler that calls `preventDefault` on `contextmenu` first (a pane with a menu of its own) is left alone. The Browser tab is a separate native webview and the Sandbox an iframe; neither is reached by the listener. The item sets live in [contextMenus/](src/lib/contextMenus): `editable.ts` (text fields, selected text), `chat.ts` (message, selection, code block, picture, attachment, composer; wired in `ChatWorkspace.svelte`), `sidebar.ts` (session row, agent chip; wired in `SessionSidebar.svelte`), and the link area in `ChatLinks.svelte`. They call the handlers the buttons already use. Copying writes through `navigator.clipboard`; pasting reads through the Rust `attachments_read_clipboard` command ([clipboard.ts](src/lib/contextMenus/clipboard.ts)), so the webview is never granted clipboard read access.
 
 [Model tints](src/lib/modelTint.ts) give a surface that stands for one model (a pill, a row, a pane) that model's colour: `modelTint(model)` resolves the lab's tint, or the Iris accent when the lab has none, as references to the `--model-tint-<id>-*` tokens in [Dusk](src/theme/dusk.css), and `modelTintStyle` writes them as `--model-tint-bg`, `-edge`, `-ink`, `-halo`, `-glow` and `-mark`. [ModelLogo.svelte](src/lib/components/ModelLogo.svelte) draws a model's logo with no backing shape and, while `working`, an orbiting ring and glow in that tint; the motion is CSS only and stops under reduced motion. Details are in [models](docs/models.md#model-tints-and-the-borderless-logo). The first surface built on both is the `@model:` mention in a sent user message: `splitModelMentions` in [modelMentions.ts](src/lib/modelMentions.ts) splits the text and [ModelMentionPill.svelte](src/lib/components/ModelMentionPill.svelte) draws each recognised mention as a static tinted pill, while the typed token stays the text that is selected and copied ([conversation](docs/conversation.md#sub-agents)).
 
@@ -123,7 +172,7 @@ python scripts/check_private_terms.py
 
 Use a Python environment with pytest. Inspect skipped or ignored tests: link creation can require OS rights, and live gateway and model-turn probes are not ordinary unit tests. Do not enable those against real accounts as part of routine verification. The targeted web command avoids compiling the [desktop keyring example](src-tauri/examples/set_secret.rs), which imports a desktop-only type. Default and web-only Rust results overlap. The [private-terms check](scripts/check_private_terms.py) needs a populated local denylist or `IRIS_PRIVATE_TERMS_FILE`; without one it exits successfully without scanning.
 
-Vitest uses [the shared setup](src/testSetup.ts) and browser resolution under test. Component tests use jsdom; they cannot prove webview behavior, native dialogs, shell integration or real geometry. Under `pnpm run dev`, open the following [development pages](dev-checks) on the Vite origin. They exercise components with sample data, not authenticated end-to-end sessions.
+Vitest uses [the shared setup](src/testSetup.ts) and browser resolution under test. [transport.test.ts](src/lib/transport.test.ts) holds the Preview mode contract (entered without a backend, never on a server error, never in the desktop app) and [preview/backend.test.ts](src/lib/preview/backend.test.ts) the sample backend's behavior. Component tests use jsdom; they cannot prove webview behavior, native dialogs, shell integration or real geometry. Under `pnpm run dev`, the root page is the whole app in [Preview mode](#standalone-preview-mode); the following [development pages](dev-checks) on the same origin each exercise one component with sample data. Neither is an authenticated end-to-end session.
 
 | Page | Inspect |
 | --- | --- |

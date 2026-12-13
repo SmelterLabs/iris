@@ -166,7 +166,7 @@
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
-  import { onEventStreamReconnected } from './lib/transport';
+  import { isPreviewRuntime, onEventStreamReconnected } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
     AUTO_MODEL_BACKOFF_MS,
@@ -305,6 +305,8 @@
   } from './lib/types';
 
   let bootstrap = $state<AppBootstrap | null>(null);
+  /** The page runs on sample data because no Iris backend is mounted at its origin. */
+  let previewMode = $state(false);
   let error = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let activeView = $state<'sessions' | 'crons'>('sessions');
@@ -2200,6 +2202,8 @@
       unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
       unlistenFolderDrops = await listenFolderDrops(handleFolderDrop);
       const data = await getAppBootstrap();
+      // Known once the first command was answered: sample data, or a real backend.
+      previewMode = isPreviewRuntime();
       bootstrap = data;
       groupBy = data.config.ui.groupBy;
       orderBy = data.config.ui.orderBy;
@@ -3395,6 +3399,15 @@
             v{bootstrap.appVersion}
           </span>
         {/if}
+        {#if previewMode}
+          <span
+            class="iris-tint-info inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+            data-testid="preview-mode-badge"
+            title="Preview mode: Iris is showing sample data. Nothing here reaches a gateway, and changes are lost when the page reloads."
+          >
+            Preview<span class="hidden sm:inline">&nbsp;mode</span>
+          </span>
+        {/if}
       </div>
 
       <nav class="flex items-center gap-1 text-xs sm:ml-2">
@@ -3580,6 +3593,7 @@
         onFork={handleFork}
         onArchiveToggle={handleArchiveToggle}
         onDelete={handleDelete}
+        onOpenSettings={openSettingsSection}
       />
     {:else}
       <aside class="iris-sidebar flex w-full min-w-0 items-center justify-center p-4 text-xs iris-dim">
@@ -3681,6 +3695,23 @@
               projectName: selectedSession.projectName,
               projectInferred: Boolean(selectedSession.projectInferred),
             })}
+          onAskInNewSession={(text) => {
+            const from = selectedSessionKey;
+            startNewSession({
+              agentId: selectedSession.agentId,
+              projectPath: resolveProjectPathForSession(
+                selectedSession,
+                bootstrap?.config.projects ?? [],
+                bootstrap?.config.agents ?? [],
+              ),
+              projectName: selectedSession.projectName,
+              projectInferred: Boolean(selectedSession.projectInferred),
+            });
+            // The new session is the one in view now; its message starts with the quote.
+            if (selectedSessionKey && selectedSessionKey !== from) {
+              draftsBySession = { ...draftsBySession, [selectedSessionKey]: text };
+            }
+          }}
           onForkSession={() => handleFork(selectedSession)}
           onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}
