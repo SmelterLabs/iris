@@ -543,8 +543,9 @@ The workspace rail is a panel on the right of the chat for the things you work o
 - **Resize:** drag the rail's left edge to any width between 320 and 900 pixels. In a smaller window the limit is lower, so the chat always keeps room. Double-click the edge to return to the default 420 pixels. With the edge focused, `←` widens, `→` narrows, `Home` and `End` jump to the narrowest and widest sizes, `Enter` restores the default, and `Esc` cancels a drag in progress.
 - **Normal and Wide:** the button left of the **×** switches to **Wide**, which is half the window. Click it again for **Normal**.
 - **Narrow windows:** below 768 pixels the rail covers the chat instead of sitting beside it, and it cannot be resized. Close it to get back to the chat.
-- **Remembered:** whether the rail is open, its width and its tab are restored at the next launch.
-- **Closed means off:** while the rail is closed, nothing in it is loaded or running. Closing it ends its shells, unloads the sandbox and stops the Browser tab's engine.
+- **Remembered:** whether the rail is open, its width and its tab are restored at the next launch. The **Sandbox** tab is the exception: Iris never starts with it open. If it was the tab you used last, the rail starts closed and the panel button opens the Sandbox in the session you are in.
+- **The Sandbox tab belongs to the chat session:** the rail's open state and tab are the same for every session, except for **Sandbox**. It is open only in the sessions you opened it in (or where Iris opened it for an agent). Switch to another session and the rail is as it would be without the Sandbox: on its other tab if you had the rail open on one before you went to the Sandbox, otherwise closed. Switch back and the Sandbox is there again, on the same sandbox. See [Using the Sandbox tab](#using-the-sandbox-tab).
+- **Closed means off:** while the rail is closed, nothing in it is loaded or running. Closing it ends its shells, unloads the sandbox and stops the Browser tab's engine. A sandbox is also unloaded while you look at a session that does not have the Sandbox tab open.
 - **Session-based tabs** (Artifacts, Files, Agents, Changes, and the Terminal's start folder) follow the chat session you have open. With Scheduled jobs (Crons) on screen, they behave as if no session is open.
 
 ### Sub-agents and @model routing
@@ -790,13 +791,23 @@ The bar at the top has, left to right:
 
 The footer shows the address and **Keep connected when I switch tabs**. It is on by default, so the sandbox stays loaded while you look at another tab. Switch it off to disconnect when you leave the tab and reconnect when you return; the choice lasts until you quit Iris. Closing the rail always unloads the sandbox. A sandbox with an address Iris cannot use shows **Open Settings**.
 
+The Sandbox tab is open per chat session:
+
+- **Opened where you use it:** clicking **Sandbox** opens it for the session on screen only. A session where an agent's tool opened it counts the same way. So does opening the rail with the panel button or `Ctrl+Shift+R` when the Sandbox was the tab you used last.
+- **Other sessions do not show it:** when you switch to a session that does not have it open, the sandbox is unloaded. The rail is closed there, unless you had it open on another tab (Files, for example) before you clicked **Sandbox**: that tab is shared by all sessions, so it is what the other session shows. New sessions start without the Sandbox.
+- **It comes back:** switching back to a session that has it open shows the Sandbox tab again with the sandbox you had selected there. The sandbox is loaded again at that moment; because it runs where it is hosted, its pages and sign-ins are as you left them. Each session remembers its own selected sandbox.
+- **Another tab in the same session:** looking at Files or another tab in that session keeps the sandbox loaded behind it, as **Keep connected when I switch tabs** says. Come back to that session later and click **Sandbox** to see it again.
+- **Closing ends it:** closing the rail in a session closes the Sandbox for that session and unloads it. Other sessions that have the Sandbox in front keep it.
+- **Not kept across restarts:** after you quit and reopen Iris, no session has the Sandbox open. Click **Sandbox** again where you need it.
+- **Dedicated windows are separate:** a sandbox opened in its own window stays open whichever session you look at.
+
 #### Open the sandbox when an agent starts using it
 
 1. **Settings → Sandboxes → Edit** on the sandbox.
 2. In **Open when an agent uses these tools (optional)**, enter tool names separated by commas. Part of a name is enough: `remote_browser` covers every tool with `remote_browser` in its name. Case and punctuation do not matter.
 3. Click **Save changes**.
 
-When the agent in the chat you are looking at starts one of those tools, the rail opens on the **Sandbox** tab with that sandbox selected and connected. This happens once per reply: if you close the rail, it stays closed until the agent's next reply uses the sandbox again. Chats you are not looking at never open it. A sandbox set to its own window shows its **Open in dedicated window** button; Iris never opens a window by itself. Leave the field empty to open the sandbox only yourself.
+When the agent in the chat you are looking at starts one of those tools, the rail opens on the **Sandbox** tab with that sandbox selected and connected. This happens once per reply: if you close the rail, it stays closed until the agent's next reply uses the sandbox again. Chats you are not looking at never open it, and it opens for that chat only: other chats keep the rail as it was. A sandbox set to its own window shows its **Open in dedicated window** button; Iris never opens a window by itself. Leave the field empty to open the sandbox only yourself.
 
 #### Managing sandboxes (Settings → Sandboxes)
 

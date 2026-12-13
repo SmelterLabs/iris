@@ -51,6 +51,11 @@ export interface RightRailContext {
    * while no chat is on screen.
    */
   attachToChat?: (files: RailAttachment[]) => void;
+  /**
+   * The sandbox the open session has selected in the Sandbox tab, and how the tab reports a
+   * new choice. Missing where the tab keeps the choice itself.
+   */
+  sandboxSelection?: SandboxSelection;
   /** Live and historical delegated sub-agents for the active session. */
   subagents?: SessionSubagentRoster | null;
   /** Currently focused sub-agent id inside the Agents tab, or null for the roster list. */
@@ -61,6 +66,13 @@ export interface RightRailContext {
   onRefreshSubagents?: () => void;
   /** Open the 2-up compare view for two sub-agents in the active session. */
   onCompareSubagents?: (leftId?: string, rightId?: string) => void;
+}
+
+/** The Sandbox tab's selection, kept by the app for each chat session. */
+export interface SandboxSelection {
+  /** Null shows the first configured sandbox. */
+  selectedId: string | null;
+  onSelect: (sandboxId: string) => void;
 }
 
 /** A file or folder on the session's host that a rail tab attaches to the chat. */
@@ -85,7 +97,8 @@ export interface RightRailWidthControl {
 export interface RightRailTabProps {
   /**
    * Whether this tab is the one on screen. A body stays mounted while the rail is open and
-   * another tab is shown, and is unmounted when the rail closes.
+   * another tab is shown, and is unmounted when the rail closes (the Sandbox tab's body also
+   * when the session on screen does not use the Sandbox).
    */
   active: boolean;
   context: RightRailContext;
