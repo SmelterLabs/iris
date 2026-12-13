@@ -20,7 +20,7 @@
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
   import { sandboxForTool, showSandbox, type SandboxConfig } from './lib/sandboxes';
   import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
-  import RightRailIcon from './lib/components/RightRailIcon.svelte';
+  import RailToggleButton from './lib/components/RailToggleButton.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import TextZoomIndicator from './lib/components/TextZoomIndicator.svelte';
@@ -354,7 +354,6 @@
   // tab open (see `sandboxSessions.ts`). What is on screen is `shownRightRail`.
   let railState = $state.raw<RailState>(initialRailState(false, RIGHT_RAIL_DEFAULT_TAB));
   let rightRailWidth = $state(RIGHT_RAIL_DEFAULT_WIDTH);
-  let rightRailToggle = $state<HTMLButtonElement | null>(null);
   // Text size of the two regions that are sized independently, in percent.
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
   let sidebarTextSize = $state(TEXT_ZOOM_DEFAULT);
@@ -517,7 +516,6 @@
   let settingsOpen = $state(false);
   let settingsSectionId = $state('appearance');
   const settingsShortcut = shortcutLabel('app.openSettings');
-  const rightRailShortcut = shortcutLabel('app.toggleRightRail');
   let focusBeforeSettings: HTMLElement | null = null;
 
   /** Open or close Settings. Closing hands focus back to where it was before opening. */
@@ -2341,7 +2339,7 @@
     } else if (matchesShortcut(e, 'app.toggleRightRail')) {
       // Always cancelled, so the webview never reloads the window on this key.
       e.preventDefault();
-      setRightRailOpen(!shownRightRail.open);
+      toggleRightRail();
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       startNewSession(null);
@@ -2472,7 +2470,8 @@
 
   /**
    * Open or close the right rail, optionally on a given tab. This is the one way in for the
-   * topbar button, the shortcut, the rail's own close button and anything that opens a tab.
+   * toggle at the top right of the main pane, the shortcut, the rail's own close button and
+   * anything that opens a tab.
    */
   function setRightRailOpen(open: boolean, tab: RightRailTabId | null = null) {
     if (open && !bootstrap) return;
@@ -2563,16 +2562,20 @@
     );
   });
 
-  /** Close from inside the rail: its button is gone, so focus goes to the topbar toggle. */
   /** Open Settings on one section; used by rail tabs that have a page there. */
   function openSettingsSection(sectionId: string) {
     settingsSectionId = sectionId;
     setSettingsOpen(true);
   }
 
+  function toggleRightRail() {
+    setRightRailOpen(!shownRightRail.open);
+  }
+
+  /** Close from inside the rail: its button is gone, so focus goes to the rail toggle. */
   function closeRightRail() {
     setRightRailOpen(false);
-    rightRailToggle?.focus();
+    document.querySelector<HTMLElement>('[data-rail-toggle]')?.focus();
   }
 
   // ---- Actions of the right-click menus that reach across panes ----
@@ -3476,36 +3479,23 @@
       {/if}
     </div>
 
-    <!-- Live Host Health Strip. The host pills scroll inside their own slot when the window
-         is narrow; All, Accounts and Settings keep their place. -->
-    <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5 text-[11px]">
+    <!-- Live Host Health Strip, on the left after the view tabs. The host pills scroll inside
+         their own slot when the window is narrow; All, Accounts and Settings keep their place,
+         and the actions on the right always stand clear of the hosts. -->
+    <div class="flex min-w-0 flex-1 items-center pl-1 text-[11px] sm:pl-3" data-topbar-hosts>
       <HostFilterStrip
         hosts={hostHealth}
         {hostFilter}
         configuredCount={bootstrap ? bootstrap.config.hosts.length : null}
         onHostFilterChange={setHostFilter}
       />
+    </div>
 
+    <div class="ml-2 flex shrink-0 items-center gap-1.5 text-[11px] sm:ml-5" data-topbar-actions>
       <AccountSwitcherPill
         agentId={selectedSession?.agentId ?? null}
         onReconnected={refreshAll}
       />
-
-      <button
-        type="button"
-        class="inline-flex h-6 w-6 shrink-0 items-center justify-center {shownRightRail.open
-          ? 'iris-pill-active'
-          : 'iris-pill'}"
-        disabled={!bootstrap}
-        aria-label="Toggle workspace rail"
-        aria-pressed={shownRightRail.open}
-        aria-keyshortcuts="Control+Shift+R"
-        title="Toggle workspace rail ({rightRailShortcut})"
-        bind:this={rightRailToggle}
-        onclick={() => setRightRailOpen(!shownRightRail.open)}
-      >
-        <RightRailIcon name="rail" />
-      </button>
 
       <button
         type="button"
@@ -3649,10 +3639,15 @@
     </SidebarFrame>
 
     <!-- Main Content Surface -->
-    <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
+    <main class="relative flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
       {#if activeView === 'crons'}
         {#if bootstrap}
-          <CronsWorkspace hosts={bootstrap.config.hosts} agents={bootstrap.config.agents} />
+          <CronsWorkspace
+            hosts={bootstrap.config.hosts}
+            agents={bootstrap.config.agents}
+            railOpen={shownRightRail.open}
+            onToggleRail={toggleRightRail}
+          />
         {/if}
       {:else if selectedSession}
         {@const selKey = sessionKey(selectedSession)}
@@ -3767,9 +3762,18 @@
           onSetAgentDefaultModel={(model) => setAgentDefaultModelFor(selectedSession, model)}
           sessionMetrics={metricsBySession[selKey] ?? null}
           lastUsage={lastUsageBySession[selKey] ?? null}
+          railOpen={shownRightRail.open}
+          onToggleRail={toggleRightRail}
         />
         </ChatArea>
       {:else}
+        <!-- No chat header here: the rail toggle keeps its corner of the main pane. -->
+        <RailToggleButton
+          open={shownRightRail.open}
+          onToggle={toggleRightRail}
+          disabled={!bootstrap}
+          class="absolute right-4 top-2 z-10"
+        />
         <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <div class="iris-card max-w-md space-y-3 p-6">
             <h1 class="text-xl font-semibold tracking-tight iris-ink">Iris Workspace</h1>
@@ -3893,6 +3897,7 @@
       liveRate={selectedLiveRate}
       lastRate={barKey ? (lastRateBySession[barKey] ?? null) : null}
       streaming={selectedRunStreaming}
+      messageCount={barSession?.messageCount ?? null}
       appVersion={bootstrap.appVersion}
       buildSha={bootstrap.buildSha}
       buildDate={bootstrap.buildDate}

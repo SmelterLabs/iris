@@ -93,6 +93,7 @@ describe('status bar right-click', () => {
       'Hide prompt cache',
       'Hide turn tokens',
       'Hide tokens per second',
+      'Hide message count',
       'Hide commits behind',
       'Hide Hermes version',
       'Hide Iris version',
@@ -171,6 +172,25 @@ describe('status bar right-click', () => {
   it('draws the bar unchanged when a raw stored list still names the context item', () => {
     render({ hiddenItems: ['context'] });
     expect(segmentIds()).toEqual(['cache', 'turn-tokens', 'rate', 'hermes-version', 'version']);
+  });
+
+  it('shows the message count of the open session, on by default, and lets it be hidden', () => {
+    const { changes } = render({ messageCount: 201 });
+    expect(segmentIds()).toEqual(['cache', 'turn-tokens', 'rate', 'messages', 'hermes-version', 'version']);
+    const item = bar().querySelector<HTMLElement>('[data-segment="messages"]')!;
+    expect(item.querySelector('[aria-hidden]')!.textContent).toBe('201 msgs');
+    expect(item.title).toBe('201 messages in this session.');
+    rightClick(bar());
+    chooseMenuItem('toggle-messages');
+    expect(changes).toEqual([['messages']]);
+    expect(segmentIds()).not.toContain('messages');
+    rightClick(bar());
+    expect(menuItemById('toggle-messages')!.textContent).toContain('Show message count');
+  });
+
+  it('has no message count while no session is in view', () => {
+    render({ sessionActive: false, messageCount: null });
+    expect(segmentIds()).toEqual(['hermes-version', 'version']);
   });
 
   it('offers no show or hide where the choice cannot be saved', () => {

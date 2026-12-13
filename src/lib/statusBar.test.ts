@@ -10,6 +10,7 @@ import {
   describeBehind,
   describeCache,
   describeHermesVersion,
+  describeMessageCount,
   describeRate,
   describeTurnTokens,
   describeUpdate,
@@ -526,6 +527,7 @@ describe('narrow windows', () => {
     describeCache(session, NOW),
     describeTurnTokens(null, { input_tokens: 12_432, output_tokens: 830 }, false),
     describeRate({ live: null, last: rate, streaming: false }),
+    describeMessageCount(201) as StatusSegment,
     describeUpdate(status) as StatusSegment,
     describeBehind(status) as StatusSegment,
     describeHermesVersion('2026.12.1', 'Local') as StatusSegment,
@@ -649,5 +651,26 @@ describe('usage figures as text', () => {
 
   it('is empty when no session is in view', () => {
     expect(usageFiguresText([segment('version', 'right', 'Iris version', 'v1.2.3')])).toBe('');
+  });
+});
+
+describe('message count', () => {
+  it('reads like the count it replaces in the chat header', () => {
+    const segment = describeMessageCount(201)!;
+    expect(segment).toMatchObject({ id: 'messages', side: 'left', text: '201 msgs', label: 'Messages' });
+    expect(segment.tooltip).toBe('201 messages in this session.');
+    expect(describeMessageCount(1)!.text).toBe('1 msg');
+    expect(describeMessageCount(0)!.text).toBe('0 msgs');
+  });
+
+  it('is left out when the count is not known', () => {
+    expect(describeMessageCount(null)).toBeNull();
+    expect(describeMessageCount(undefined)).toBeNull();
+    expect(describeMessageCount(Number.NaN)).toBeNull();
+  });
+
+  it('can be hidden from the menu and gives way in a narrow bar', () => {
+    expect(HIDEABLE_STATUS_ITEMS.map((item) => item.id)).toContain('messages');
+    expect(COLLAPSE_STEPS).toContainEqual(['messages', 'hidden']);
   });
 });

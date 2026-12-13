@@ -222,9 +222,49 @@ describe('header host pills', () => {
 
   it('keeps the All pill outside the slot that scrolls', () => {
     const { root } = renderStrip(null);
-    const slot = root.querySelector('[aria-label="Hosts"]')!;
+    const slot = root.querySelector('[aria-label="Configured hosts"]')!;
     expect(slot.contains(pill(root, 'All'))).toBe(false);
     expect(slot.contains(pill(root, 'Remote Host'))).toBe(true);
+  });
+
+  it('labels the group "Hosts" with a muted label that is not a control', () => {
+    const { root } = renderStrip(null);
+    const group = root.querySelector<HTMLElement>('[data-host-filter]')!;
+    const label = root.querySelector<HTMLElement>('[data-host-filter-label]')!;
+    expect(text(label)).toBe('Hosts');
+    expect(group.getAttribute('role')).toBe('group');
+    expect(group.getAttribute('aria-labelledby')).toBe(label.id);
+    expect(group.hasAttribute('aria-label')).toBe(false);
+    // The label comes first, and every pill is inside the group it names.
+    expect(group.firstElementChild).toBe(label);
+    expect(pills(group).length).toBe(3);
+    expect(label.tagName).toBe('SPAN');
+    expect(label.hasAttribute('tabindex')).toBe(false);
+    expect([...label.classList]).toContain('iris-dim');
+    // It is the first thing to go in a narrow window: shown from the `lg` width up only.
+    expect([...label.classList]).toEqual(expect.arrayContaining(['hidden', 'lg:inline']));
+  });
+
+  it('keeps the label with a single host', () => {
+    const { root } = render(HostFilterStrip, {
+      hosts: HEALTH.slice(0, 1),
+      hostFilter: null,
+      configuredCount: 1,
+      onHostFilterChange: () => {},
+    });
+    expect(root.querySelector('[data-host-filter-label]')).not.toBeNull();
+    expect(pills(root).map(text)).toEqual(['All', 'Local Host 12ms']);
+  });
+
+  it('shows no separate label while the host count stands in for the pills', () => {
+    const { root } = render(HostFilterStrip, {
+      hosts: [],
+      hostFilter: null,
+      configuredCount: 2,
+      onHostFilterChange: () => {},
+    });
+    expect(root.querySelector('[data-host-filter-label]')).toBeNull();
+    expect(root.querySelector('[data-host-filter]')!.getAttribute('aria-label')).toBe('Hosts');
   });
 
   it('shows the host count until the status of the hosts has loaded', () => {

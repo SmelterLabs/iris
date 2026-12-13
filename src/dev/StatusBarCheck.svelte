@@ -325,6 +325,7 @@
       liveRate={scenario.liveRate}
       lastRate={scenario.lastRate}
       streaming={scenario.streaming}
+      messageCount={scenario.sessionActive ? 201 : null}
       appVersion="0.4.1"
       buildSha="aaaa1111bbbb"
       buildDate="2026-12-08T10:30:00Z"
