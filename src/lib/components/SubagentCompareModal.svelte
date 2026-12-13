@@ -368,7 +368,7 @@
 </script>
 
 <div
-  class="iris-modal-backdrop iris-compare-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+  class="iris-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
   data-subagent-compare-modal
 >
   <div
@@ -624,22 +624,6 @@
 </div>
 
 <style>
-  /*
-   * A slightly richer backdrop than a plain dialog's. The shared modal backdrop dims and
-   * blurs the app; over it lies a second, deeper dim with a faint accent haze from the top,
-   * so the wide glass panel reads clearly over a busy chat. The blur and the opacity of the
-   * surface stay those of every floating surface, and follow the Menu transparency setting.
-   */
-  .iris-compare-backdrop::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background:
-      radial-gradient(90% 70% at 50% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
-      color-mix(in srgb, var(--bg) 34%, transparent);
-    pointer-events: none;
-  }
-
   /* The dialog's own header: a soft sheen over the glass, then a hairline. */
   .iris-compare-top {
     background: linear-gradient(180deg, var(--glass-wash-hover), transparent);
