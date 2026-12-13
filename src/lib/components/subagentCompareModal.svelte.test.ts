@@ -676,6 +676,35 @@ describe('SubagentCompareModal transcript', () => {
     expect(rowTexts(0)).toEqual(['task', 'answer']);
   });
 
+  it('offers Load earlier for a worker whose first read was empty and that finished with a long run', async () => {
+    // Compare opened while the worker had stored nothing yet.
+    gateway.read = async (_a, _s, subagentId) => page(subagentId, []);
+    const props = $state({
+      agentId: 'agent-alpha',
+      sessionId: 'sess-1',
+      workers: [worker('sub-a', { status: 'running' }), worker('sub-b')],
+      nativeSupported: true,
+      onClose: () => {},
+    });
+    mounted = mount(SubagentCompareModal, { target: document.body, props });
+    await settle();
+    await settle();
+    tab('transcript').click();
+    flushSync();
+    const earlier = () => document.querySelector('[data-compare-worker="sub-a"] [data-compare-earlier]');
+    expect(earlier()).toBeNull();
+
+    // It finishes with more than one page: the newest page comes with a cursor.
+    gateway.read = async (_a, _s, subagentId, _limit, cursor) =>
+      cursor
+        ? page(subagentId, [{ id: 1, role: 'user', content: 'task' }])
+        : page(subagentId, [{ id: 2, role: 'assistant', content: 'answer' }], 'page-1');
+    props.workers = [worker('sub-a', { status: 'completed' }), props.workers[1]];
+    await settle();
+    await settle();
+    expect(earlier()).not.toBeNull();
+  });
+
   it('asks once for a transcript the gateway does not have, and again when the worker finishes', async () => {
     gateway.read = async (_a, _s, subagentId) => ({ ...page(subagentId, []), available: false });
     const props = $state({

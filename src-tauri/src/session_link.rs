@@ -911,10 +911,17 @@ pub struct LinkStatus {
     pub refused: bool,
     /// Named warning when the installed Hermes gateway contract differs from what Iris was built for.
     pub contract_warning: Option<String>,
-    /// True only when this gateway is known to accept attachments on a steer. Unknown is `false`,
+    /// True only when this gateway is known to accept attachments on a steer and Iris can send
+    /// them (`STEER_CAN_SEND_ATTACHMENTS`, not yet). Unknown is `false`,
     /// and the interface then offers to stop the run and send the message instead.
     pub steer_attachments: bool,
 }
+
+/// Whether Iris itself can put attachments on a steer. It cannot yet: `steer_run` refuses them
+/// (`steer_text_of`) and `HostLink::steer` sends text only. Until both carry them, no gateway is
+/// reported as taking attachments with a steer, whatever its contract declares, so the
+/// interface never offers a steer that is bound to be refused.
+pub const STEER_CAN_SEND_ATTACHMENTS: bool = false;
 
 /// What a steer that carries attachments is answered with when they cannot go with it.
 pub const STEER_ATTACHMENTS_UNSUPPORTED: &str =
@@ -3452,10 +3459,11 @@ impl HostLink {
     }
 
     /// Returns `(state_word, detail, refused, contract_warning)`.
-    /// Whether the connected gateway's contract lets a steer carry attachments.
+    /// Whether a steer to the connected gateway can carry attachments: its contract declares
+    /// them and Iris can send them (`STEER_CAN_SEND_ATTACHMENTS`).
     pub(crate) fn steer_attachments(&self) -> bool {
         let state = self.lock();
-        state.connected && state.steer_attachments
+        STEER_CAN_SEND_ATTACHMENTS && state.connected && state.steer_attachments
     }
 
     pub(crate) fn host_status(&self) -> (String, Option<String>, bool, Option<String>) {

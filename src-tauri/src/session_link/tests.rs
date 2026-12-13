@@ -2105,7 +2105,8 @@ async fn link_status_reports_steer_attachments_from_the_installed_contract() {
         host.ensure_connected().await.expect("connect");
         for st in links.statuses(&cfg) {
             assert_eq!(st.state, "connected");
-            assert_eq!(st.steer_attachments, expected);
+            // A contract that declares them is not enough while Iris cannot send them.
+            assert_eq!(st.steer_attachments, expected && STEER_CAN_SEND_ATTACHMENTS);
         }
     }
 }

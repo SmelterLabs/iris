@@ -168,10 +168,12 @@
         const held = transcripts[subagentId];
         transcripts = {
           ...transcripts,
-          [subagentId]: held ? mergeTranscriptPages(held, res.messages) : res.messages,
+          [subagentId]: held?.length ? mergeTranscriptPages(held, res.messages) : res.messages,
         };
-        // The rows held already reach further back than this page: their cursor stands.
-        if (!held) cursors = { ...cursors, [subagentId]: res.nextCursor ?? null };
+        // Rows held already reach further back than this page: their cursor stands. An
+        // empty first read (a worker that had stored nothing yet) holds no rows, so the
+        // cursor of this page is the one to keep.
+        if (!held?.length) cursors = { ...cursors, [subagentId]: res.nextCursor ?? null };
       }
     } catch {
       // The column falls back to the worker's summary.
