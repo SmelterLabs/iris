@@ -102,6 +102,10 @@
   /* The bright head of the orbiting halo and the soft shadow under a borderless logo. */
   --model-halo-spark: #ffffff;
   --model-logo-shadow: rgb(0 0 0 / 0.28);
+  /* Sub-agent pills: the light along a pill's top edge, and the quiet control beside them. */
+  --subagent-pill-sheen: rgb(255 255 255 / 0.13);
+  --subagent-pill-quiet: rgb(255 255 255 / 0.08);
+  --subagent-pill-quiet-hover: rgb(255 255 255 / 0.16);
   /* The top highlight of a model mention pill in a sent message. */
   --model-mention-sheen: rgb(255 255 255 / 0.12);
 
