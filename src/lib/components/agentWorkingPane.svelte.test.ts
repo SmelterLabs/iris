@@ -11,6 +11,7 @@ import { groupSubagentBatches, type AnchoredSubagentBatches } from '../subagentV
 import AgentWorkingPane from './AgentWorkingPane.svelte';
 import paneSource from './WorkingPane.svelte?raw';
 import rowSource from './SubagentRow.svelte?raw';
+import taskSource from './BackgroundTaskRow.svelte?raw';
 
 const NOW = 1_800_000_000_000;
 
@@ -86,8 +87,6 @@ interface PaneProps {
   anchored?: AnchoredSubagentBatches | null;
   onInspect: (id: string | null) => void;
   onCompare?: (leftId?: string, rightId?: string) => void;
-  shift?: number;
-  autoTuck?: boolean;
 }
 
 /** Mounts the pane with props that can be changed afterwards. */
@@ -462,50 +461,6 @@ describe('AgentWorkingPane', () => {
     expect(document.querySelectorAll('[data-agent-pane-row]')).toHaveLength(2);
   });
 
-  it('stands off the right edge by the width its host reserves there', () => {
-    const view = render([running()]);
-    // The reserve is taken off the clipping layer, so a tucked pane is cut at that edge.
-    const layer = () => document.querySelector<HTMLElement>('[data-agent-pane-layer]')!;
-    expect(layer().style.getPropertyValue('--agent-pane-shift')).toBe('0px');
-
-    view.props.shift = 382;
-    flushSync();
-    expect(layer().style.getPropertyValue('--agent-pane-shift')).toBe('382px');
-    expect(pane()!.style.getPropertyValue('--agent-pane-shift')).toBe('');
-    expect(layer().contains(pane())).toBe(true);
-    expect(tucked()).toBe(false);
-  });
-
-  it('tucks itself on a narrow stage and comes back when there is room again', () => {
-    const view = render([running()]);
-    expect(tucked()).toBe(false);
-
-    view.props.autoTuck = true;
-    flushSync();
-    expect(tucked()).toBe(true);
-    expect(pulse()).not.toBeNull();
-
-    view.props.autoTuck = false;
-    flushSync();
-    expect(tucked()).toBe(false);
-  });
-
-  it('does not slide out over a narrow stage, and leaves a pane the user tucked alone', () => {
-    const view = render([], { autoTuck: true });
-    view.setItems([running()]);
-    expect(tucked()).toBe(true);
-
-    // The tick still works on a narrow stage.
-    click(tick());
-    expect(tucked()).toBe(false);
-    click(tick());
-    expect(tucked()).toBe(true);
-
-    // Tucked by hand: more room does not undo it.
-    view.props.autoTuck = false;
-    flushSync();
-    expect(tucked()).toBe(true);
-  });
 });
 
 describe('where the agent pane stands on the stage', () => {
@@ -572,42 +527,6 @@ describe('where the agent pane stands on the stage', () => {
     expect(sized).not.toMatch(/max-height/);
   });
 
-  it('keeps its room when pulled out on a narrow stage, lying over what is docked beside it', () => {
-    const view = render([running(), returned()], { onCompare: vi.fn(), shift: 392 });
-    const over = () => layer().classList.contains('iris-agent-pane-layer-over');
-    expect(over()).toBe(false);
-
-    // The stage becomes too narrow: tucked, the pane stays clear of the reserved room.
-    view.props.autoTuck = true;
-    flushSync();
-    expect(tucked()).toBe(true);
-    expect(over()).toBe(false);
-
-    // Pulled out by hand, it is laid out in its own room, not in what is left of the stage.
-    click(tick());
-    expect(tucked()).toBe(false);
-    expect(over()).toBe(true);
-    expect(layer().style.getPropertyValue('--agent-pane-shift')).toBe('392px');
-    expect(document.querySelector('[data-agent-pane-compare]')).not.toBeNull();
-
-    click(tick());
-    expect(over()).toBe(false);
-
-    // With room for both panes the pane never lies over its neighbour.
-    click(tick());
-    view.props.autoTuck = false;
-    flushSync();
-    expect(tucked()).toBe(false);
-    expect(over()).toBe(false);
-
-    const wide = rule(paneSource, '.iris-agent-pane-layer-over');
-    expect(wide).toMatch(
-      /right:\s*min\(var\(--agent-pane-shift, 0px\), max\(0px, 100% - var\(--agent-pane-room\)\)\);/,
-    );
-    // Above the layer of a tucked pane, so the pane is not drawn under its neighbour.
-    expect(px(wide, 'z-index')[0]).toBeGreaterThan(px(rule(paneSource, '.iris-agent-pane-layer'), 'z-index')[0]);
-  });
-
   it('gives up the count line, then the logos, before Compare or the chevron', () => {
     for (const fixed of ['.iris-agent-pane-logos', '.iris-agent-pane-compare', '.iris-agent-pane-chevron']) {
       expect([fixed, /flex:\s*none;/.test(rule(paneSource, fixed))]).toEqual([fixed, true]);
@@ -625,6 +544,21 @@ describe('where the agent pane stands on the stage', () => {
 });
 
 describe('how compact the agent pane is', () => {
+  it('uses normal weight for drawer headers and the shared worker and command rows', () => {
+    for (const source of [paneSource, rowSource, taskSource]) {
+      expect(styleOf(source)).not.toMatch(/font-weight:\s*(?:[5-9]00|bold)/);
+    }
+    for (const [source, selector] of [
+      [paneSource, '.iris-agent-pane-head'],
+      [rowSource, '.iris-subagent-row'],
+      [taskSource, '.iris-task-row'],
+    ]) {
+      expect(rule(source, selector)).toMatch(/font-weight:\s*400;/);
+    }
+    expect(px(rule(taskSource, '.iris-task-row.compact'), 'padding-block')[0]).toBeLessThanOrEqual(2);
+    expect(px(rule(taskSource, '.iris-task-row'), 'gap')[0]).toBeLessThanOrEqual(1);
+  });
+
   it('draws a row no taller than its two lines of text, with a small logo beside them', () => {
     render([running(), returned()]);
     const live = row('sub-a');
@@ -640,10 +574,10 @@ describe('how compact the agent pane is', () => {
     const base = rule(rowSource, '.iris-subagent-row');
     expect(base).toMatch(/align-items:\s*center;/);
     expect(base).not.toMatch(/flex-direction:\s*column;/);
-    expect(Math.max(...px(base, 'padding'))).toBeLessThanOrEqual(9);
-    expect(px(base, 'padding')[0]).toBeLessThanOrEqual(5);
-    expect(px(base, 'gap')[0]).toBeLessThanOrEqual(8);
-    expect(px(base, 'line-height')[0]).toBeLessThanOrEqual(1.35);
+    expect(Math.max(...px(base, 'padding'))).toBeLessThanOrEqual(6);
+    expect(px(base, 'padding')[0]).toBeLessThanOrEqual(2);
+    expect(px(base, 'gap')[0]).toBeLessThanOrEqual(5);
+    expect(px(base, 'line-height')[0]).toBeLessThanOrEqual(1.2);
     // The status line needs no indent of its own to line up with the name.
     expect(rule(rowSource, '.iris-subagent-row-line')).not.toMatch(/padding-left/);
     expect(rule(rowSource, '.iris-subagent-row-body')).toMatch(/min-width:\s*0;/);
@@ -657,10 +591,10 @@ describe('how compact the agent pane is', () => {
     }
 
     const list = rule(paneSource, '.iris-agent-pane-list');
-    expect(px(list, 'gap')[0]).toBeLessThanOrEqual(3);
+    expect(px(list, 'gap')[0]).toBeLessThanOrEqual(1);
     expect(Math.max(...px(list, 'padding'))).toBeLessThanOrEqual(6);
-    expect(Math.max(...px(rule(paneSource, '.iris-agent-pane-head'), 'padding'))).toBeLessThanOrEqual(10);
-    expect(px(rule(paneSource, '.iris-agent-pane-island'), 'width')[0]).toBeLessThanOrEqual(320);
+    expect(Math.max(...px(rule(paneSource, '.iris-agent-pane-head'), 'padding'))).toBeLessThanOrEqual(7);
+    expect(px(rule(paneSource, '.iris-agent-pane-island'), 'width')[0]).toBeLessThanOrEqual(300);
   });
 });
 

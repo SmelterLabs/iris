@@ -7,13 +7,24 @@ export function taskControls(
   client: () => BackgroundTaskApi,
   replaceTask: (task: BackgroundTask) => void,
   refresh: () => void,
+  rows: () => readonly BackgroundTask[],
+  stale: () => ReadonlySet<string>,
 ) {
+  let generation = 0;
   let busy = $state<Record<string, BackgroundTaskAction>>({});
   let errors = $state<Record<string, string>>({});
 
   async function control(task: BackgroundTask, action: BackgroundTaskAction) {
     const key = taskKey(task);
-    if (busy[key]) return;
+    const mine = generation;
+    const current = () => {
+      if (stale().has(key)) return false;
+      const row = rows().find((item) => taskKey(item) === key);
+      if (!row || row.agentId !== task.agentId || row.startedAt !== task.startedAt ||
+          row.status !== task.status) return false;
+      return action === 'stop' ? row.canStop : action === 'pause' ? row.canPause : row.canResume;
+    };
+    if (busy[key] || !current()) return;
     if (action === 'stop') {
       const confirmed = await confirmDialog({
         title: 'Stop background task?',
@@ -25,24 +36,27 @@ export function taskControls(
         confirmLabel: 'Stop task',
         destructive: true,
       });
-      if (!confirmed) return;
+      if (!confirmed || mine !== generation || !current()) return;
     }
     busy = { ...busy, [key]: action };
     const { [key]: _cleared, ...restErrors } = errors;
     errors = restErrors;
     try {
       const result = await client().control(task.agentId, task.id, action);
+      if (mine !== generation) return;
       const failure = !result.supported
         ? describeUnsupportedSource({ reason: result.reason, message: result.message || null }).body
         : describeControlFailure(result);
       if (failure) errors = { ...errors, [key]: failure };
-      if (result.task) replaceTask(result.task);
+      if (result.task && current()) replaceTask(result.task);
     } catch (err) {
-      errors = { ...errors, [key]: err instanceof Error ? err.message : String(err) };
+      if (mine === generation) errors = { ...errors, [key]: err instanceof Error ? err.message : String(err) };
     } finally {
-      const { [key]: _done, ...restBusy } = busy;
-      busy = restBusy;
-      refresh();
+      if (mine === generation) {
+        const { [key]: _done, ...restBusy } = busy;
+        busy = restBusy;
+        refresh();
+      }
     }
   }
 
@@ -50,6 +64,6 @@ export function taskControls(
     control,
     get busy() { return busy; },
     get errors() { return errors; },
-    clearErrors() { errors = {}; },
+    reset() { generation++; errors = {}; busy = {}; },
   };
 }

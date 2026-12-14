@@ -139,6 +139,17 @@
     if (visible && !untrack(() => loaded || loading)) untrack(() => void read(true));
   });
 
+  // Sharing space with worker detail can resize the output between reads.
+  $effect(() => {
+    const element = scroller;
+    if (!visible || !element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (following) element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
+
   // New output is asked for only while the task runs and the view is on screen.
   $effect(() => {
     if (!visible || !running) return;
@@ -229,7 +240,7 @@
     line-height: 1.4;
   }
   .iris-task-output-text {
-    max-height: 15rem;
+    max-height: clamp(4rem, 100cqh - 7.5rem, 28rem);
     min-height: 3.2rem;
     margin: 0;
     padding: 7px 9px;

@@ -64,6 +64,32 @@ export function taskKey(task: Pick<BackgroundTask, 'hostId' | 'id'>): string {
   return `${task.hostId}:${task.id}`;
 }
 
+// A partial reply can confirm an exit even while another source is reconnecting.
+// Keep only missing rows from incomplete sources, never from a removed profile.
+export function reconcileTaskRows(previous: BackgroundTask[], answer: BackgroundTaskList) {
+  const fresh = new Map(answer.tasks.map((task) => [taskKey(task), task]));
+  const incomplete = answer.sources.filter((source) =>
+    source.truncated || source.reason === 'connecting' || source.reason === 'gateway_unavailable' ||
+    source.reason === 'process_registry_failed',
+  );
+  const stale = new Set<string>();
+  const tasks: BackgroundTask[] = [];
+  for (const old of previous) {
+    const key = taskKey(old);
+    const next = fresh.get(key);
+    if (next) {
+      tasks.push(next);
+      fresh.delete(key);
+      continue;
+    }
+    if (incomplete.some((s) => s.hostId === old.hostId && s.agentId === old.agentId)) {
+      tasks.push(old);
+      stale.add(key);
+    }
+  }
+  return { tasks: [...fresh.values(), ...tasks], stale };
+}
+
 /** Running or paused: the process still exists. */
 export function isTaskActive(task: Pick<BackgroundTask, 'status'>): boolean {
   return task.status === 'running' || task.status === 'paused';

@@ -5,6 +5,7 @@ import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentApi, SubagentState } from '../subagents';
 import SubagentActivityGroup from './SubagentActivityGroup.svelte';
+import AgentsTab from './AgentsTab.svelte';
 import SubagentStage from './SubagentStage.svelte';
 
 const NOW = 1_800_000_000_000;
@@ -94,13 +95,12 @@ interface StageProps {
   roster: SessionSubagentRoster | null;
   agentId: string;
   sessionId: string;
-  stageWidth: number;
   onCompare?: (leftId?: string, rightId?: string) => void;
   onRefresh?: () => void;
   api: SubagentApi;
 }
 
-/** Mounts the pills of a turn and, beside them, the two panes of the chat stage. */
+/** Mounts the pills of a turn and, beside them, the chat drawers and the Agents tab. */
 function render(
   items: SubagentState[],
   extra: Partial<Omit<StageProps, 'roster'>> & { supported?: boolean } = {},
@@ -111,7 +111,6 @@ function render(
     roster: { supported, items },
     agentId: 'agent-alpha',
     sessionId: 'sess-1',
-    stageWidth: 1400,
     ...rest,
     api,
   });
@@ -119,6 +118,15 @@ function render(
   for (const [component, componentProps] of [
     [SubagentActivityGroup, pillProps],
     [SubagentStage, props],
+    [AgentsTab, {
+      active: true,
+      api,
+      context: {
+        session: { agentId: props.agentId, id: props.sessionId },
+        get subagents() { return props.roster; },
+        onRefreshSubagents: props.onRefresh,
+      },
+    }],
   ] as const) {
     const target = document.createElement('div');
     document.body.appendChild(target);
@@ -138,15 +146,12 @@ function render(
 }
 
 const stream = () => document.querySelector<HTMLElement>('[data-stream-pane]')!;
-/** Whether the pane is out of reach of the pointer and the keyboard. */
-const inert = () => stream().inert === true || stream().hasAttribute('inert');
-const isOpen = () => stream().dataset.open === 'true';
+const isOpen = () => !!stream();
 const shownWorker = () => stream().dataset.streamWorker;
 const pill = (id: string) => document.querySelector<HTMLButtonElement>(`[data-subagent-pill="${id}"]`)!;
 const row = (id: string) => document.querySelector<HTMLButtonElement>(`[data-agent-pane-row="${id}"]`)!;
 const agentLayer = () => document.querySelector<HTMLElement>('[data-agent-pane-layer]')!;
 const agentPane = () => document.querySelector<HTMLElement>('[data-agent-pane]')!;
-const tick = () => document.querySelector<HTMLButtonElement>('[data-agent-pane-tick]')!;
 const foot = () => document.querySelector<HTMLElement>('[data-stream-foot]');
 const q = <T extends HTMLElement = HTMLElement>(selector: string) =>
   stream().querySelector<T>(selector);
@@ -182,7 +187,7 @@ describe('SubagentStreamPane', () => {
 
     view.setItems([worker(), returned()]);
     expect(isOpen()).toBe(false);
-    expect(inert()).toBe(true);
+    expect(stream()).toBeNull();
     expect(view.api.getTranscript).not.toHaveBeenCalled();
     expect(view.api.getTail).not.toHaveBeenCalled();
   });
@@ -193,7 +198,7 @@ describe('SubagentStreamPane', () => {
     await settle();
 
     expect(isOpen()).toBe(true);
-    expect(inert()).toBe(false);
+    expect(document.querySelectorAll('[data-agents-tab] [data-stream-pane]')).toHaveLength(1);
     expect(shownWorker()).toBe('sub-a');
     expect(q('[data-stream-model]')?.textContent).toBe('Opus 5.5');
     expect(q('[data-stream-status]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Working · 8s');
@@ -205,15 +210,16 @@ describe('SubagentStreamPane', () => {
     expect(q('[data-stream-reasoning]')?.textContent?.trim()).toBe('Start with the transport module.');
   });
 
-  it('opens from a row of the agent pane, which glides left to stay beside it', async () => {
+  it('opens from a row of the agent pane, without moving the floating list', async () => {
     render([worker(), returned()]);
-    expect(agentLayer().style.getPropertyValue('--agent-pane-shift')).toBe('0px');
 
+    const layer = agentLayer();
     click(row('sub-b'));
     await settle();
+    expect(agentLayer()).toBe(layer);
+    expect(document.querySelectorAll('[data-stream-pane]')).toHaveLength(1);
     expect(isOpen()).toBe(true);
     expect(shownWorker()).toBe('sub-b');
-    expect(agentLayer().style.getPropertyValue('--agent-pane-shift')).toBe('392px');
     // The agent pane stays out and usable, and marks the inspected row.
     expect(agentPane().dataset.tucked).toBe('false');
     expect(row('sub-b').getAttribute('aria-pressed')).toBe('true');
@@ -245,17 +251,15 @@ describe('SubagentStreamPane', () => {
     expect(shownWorker()).toBe('sub-b');
     expect(q('[data-stream-task]')?.textContent).toContain('Task for sub-b');
     expect(view.api.getTranscript).toHaveBeenLastCalledWith('agent-alpha', 'sess-1', 'sub-b', 200, null);
-    expect(agentLayer().style.getPropertyValue('--agent-pane-shift')).toBe('392px');
   });
 
-  it('closes on a second click of the same pill or row, and the agent pane glides back', async () => {
+  it('closes on a second click of the same pill or row', async () => {
     render([worker(), returned()]);
     click(pill('sub-a'));
     await settle();
     click(pill('sub-a'));
     expect(isOpen()).toBe(false);
-    expect(inert()).toBe(true);
-    expect(agentLayer().style.getPropertyValue('--agent-pane-shift')).toBe('0px');
+    expect(stream()).toBeNull();
 
     click(row('sub-a'));
     expect(isOpen()).toBe(true);
@@ -272,51 +276,11 @@ describe('SubagentStreamPane', () => {
     expect(isOpen()).toBe(false);
     expect(subagentInspection.inspectedId).toBeNull();
     expect(pill('sub-a').getAttribute('aria-pressed')).toBe('false');
-    expect(agentLayer().style.getPropertyValue('--agent-pane-shift')).toBe('0px');
 
     click(pill('sub-a'));
     stream().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
     expect(isOpen()).toBe(false);
-  });
-
-  it('tucks the agent pane on a narrow stage while open and restores it on close', async () => {
-    const view = render([worker(), returned()], { stageWidth: 900 });
-    expect(agentPane().dataset.tucked).toBe('false');
-
-    click(pill('sub-a'));
-    await settle();
-    expect(isOpen()).toBe(true);
-    expect(agentPane().dataset.tucked).toBe('true');
-
-    // The tick still pulls the pane out to switch workers, and a swap leaves it there.
-    click(tick());
-    expect(agentPane().dataset.tucked).toBe('false');
-    click(row('sub-b'));
-    expect(shownWorker()).toBe('sub-b');
-    expect(agentPane().dataset.tucked).toBe('false');
-    click(tick());
-    expect(agentPane().dataset.tucked).toBe('true');
-
-    click(q<HTMLButtonElement>('[data-stream-close]')!);
-    expect(agentPane().dataset.tucked).toBe('true');
-
-    // Tucked by the stage alone, the pane comes back when the stream pane closes.
-    click(tick());
-    click(pill('sub-a'));
-    expect(agentPane().dataset.tucked).toBe('true');
-    click(pill('sub-a'));
-    expect(agentPane().dataset.tucked).toBe('false');
-
-    // A stage with room for both never tucks it.
-    view.props.stageWidth = 1400;
-    click(pill('sub-a'));
-    expect(agentPane().dataset.tucked).toBe('false');
-  });
-
-  it('never grows wider than a very narrow stage', () => {
-    render([worker()], { stageWidth: 360 });
-    expect(stream().style.width).toBe('328px');
   });
 
   it('lists the tool calls in order and opens one to its arguments and output', async () => {

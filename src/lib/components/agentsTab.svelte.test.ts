@@ -111,32 +111,23 @@ describe('AgentsTab', () => {
     expect(row('sub-b').textContent).toContain('Returned');
   });
 
-  it('toggles the shared inspected sub-agent from a row and never shows a detail view', () => {
+  it('replaces just the roster with one stream and returns focus on Escape', () => {
     render({ subagents: twoWorkers() });
-
+    const tasks = document.querySelector('[data-background-tasks]');
     row('sub-a').click();
     flushSync();
-    expect(subagentInspection.inspectedId).toBe('sub-a');
-    expect(row('sub-a').getAttribute('aria-pressed')).toBe('true');
-    // The roster stays: the worker is shown by the stream pane beside the chat.
-    expect(document.querySelectorAll('[data-rail-subagent]')).toHaveLength(2);
-    expect(document.querySelector('input')).toBeNull();
-
-    row('sub-b').click();
-    flushSync();
-    expect(subagentInspection.inspectedId).toBe('sub-b');
-    expect(row('sub-a').getAttribute('aria-pressed')).toBe('false');
-
-    row('sub-b').click();
-    flushSync();
-    expect(subagentInspection.inspectedId).toBeNull();
-  });
-
-  it('marks the sub-agent inspected from another surface', () => {
-    render({ subagents: twoWorkers() });
+    expect(row('sub-a')).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('[data-stream-close]'));
+    expect(document.querySelector('[data-background-tasks]')).toBe(tasks);
     subagentInspection.select('sub-b');
     flushSync();
-    expect(row('sub-b').getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelectorAll('[data-stream-pane]')).toHaveLength(1);
+    expect(document.querySelector('[data-stream-worker="sub-b"]')).toBeTruthy();
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(subagentInspection.inspectedId).toBeNull();
+    expect(document.activeElement).toBe(row('sub-b'));
+    expect(document.querySelector('[data-background-tasks]')).toBe(tasks);
   });
 
   it('shows the background tasks section under the roster, also without an open chat', () => {
@@ -195,11 +186,15 @@ describe('right-click on a sub-agent row', () => {
     rightClick(row('sub-a'));
     chooseMenuItem('steer');
     expect(subagentInspection.inspectedId).toBe('sub-a');
-    expect(subagentInspection.command).toEqual({ subagentId: 'sub-a', kind: 'steer' });
+    expect(subagentInspection.command).toBeNull();
+    expect(document.querySelector('[data-stream-steer]')).toBeTruthy();
+    subagentInspection.clear();
+    flushSync();
 
     rightClick(row('sub-a'));
     chooseMenuItem('stop');
-    expect(subagentInspection.command).toEqual({ subagentId: 'sub-a', kind: 'stop' });
+    expect(subagentInspection.command).toBeNull();
+    expect(document.querySelector('[data-stream-stop]')).toBeTruthy();
   });
 
   it('compares the sub-agent with the next one', () => {
