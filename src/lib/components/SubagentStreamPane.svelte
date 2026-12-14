@@ -917,8 +917,8 @@
     display: flex;
     flex: none;
     align-items: center;
-    gap: 10px;
-    padding: 13px 15px;
+    gap: 7px;
+    padding: 7px 9px;
     border-bottom: 1px solid var(--glass-hairline);
     background: linear-gradient(180deg, var(--model-tint-bg, transparent), transparent);
   }
@@ -929,7 +929,7 @@
   .iris-stream-name {
     overflow: hidden;
     color: var(--ink);
-    font-weight: 600;
+    font-weight: 400;
     line-height: 1.2;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1022,7 +1022,7 @@
     background: var(--subagent-stream-foot);
     box-shadow: inset 0 0 0 1px var(--model-tint-edge, var(--glass-hairline));
     color: var(--text-muted);
-    font-weight: 500;
+    font-weight: 400;
     white-space: nowrap;
     cursor: pointer;
     transform: translateX(-50%);
@@ -1048,7 +1048,7 @@
   .iris-stream-task-label {
     margin-bottom: 3px;
     color: var(--accent-ink);
-    font-weight: 600;
+    font-weight: 400;
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
@@ -1069,7 +1069,7 @@
     border: 0;
     background: transparent;
     color: var(--accent-ink);
-    font-weight: 500;
+    font-weight: 400;
     cursor: pointer;
   }
   .iris-stream-more:hover {
@@ -1082,7 +1082,7 @@
     justify-content: space-between;
     padding: 0 4px;
     color: var(--text-dim);
-    font-weight: 600;
+    font-weight: 400;
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
@@ -1198,7 +1198,7 @@
     overflow: hidden;
     color: var(--accent-ink);
     font-family: var(--font-mono);
-    font-weight: 500;
+    font-weight: 400;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -1220,7 +1220,7 @@
     flex: none;
     width: 11px;
     color: var(--text-dim);
-    font-weight: 700;
+    font-weight: 400;
     line-height: 1;
     text-align: center;
   }
@@ -1257,7 +1257,7 @@
   .iris-stream-step-label {
     margin: 6px 0 2px;
     color: var(--text-dim);
-    font-weight: 600;
+    font-weight: 400;
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
@@ -1321,7 +1321,7 @@
     flex: none;
     flex-direction: column;
     gap: 7px;
-    padding: 10px 12px 12px;
+    padding: 6px 8px;
     border-top: 1px solid var(--glass-hairline);
     background: var(--subagent-stream-foot);
   }
@@ -1367,7 +1367,7 @@
     border-radius: 999px;
     background: var(--subagent-pill-quiet);
     color: var(--text-muted);
-    font-weight: 500;
+    font-weight: 400;
     white-space: nowrap;
     cursor: pointer;
     transition:

@@ -87,15 +87,16 @@
   .iris-subagent-row {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 5px;
     width: 100%;
     min-width: 0;
-    padding: 4px 9px 4px 6px;
+    padding: 2px 6px 2px 4px;
     border: 0;
-    border-radius: 12px;
+    border-radius: 8px;
     background: var(--subagent-row-wash);
     color: inherit;
-    line-height: 1.3;
+    line-height: 1.2;
+    font-weight: 400;
     text-align: left;
     cursor: pointer;
     transition:
@@ -122,13 +123,12 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 4px;
     min-width: 0;
   }
   .iris-subagent-row-name {
     overflow: hidden;
     color: var(--ink);
-    font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
   }

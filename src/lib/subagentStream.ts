@@ -1,6 +1,5 @@
 /**
- * Pure helpers for the sub-agent stream pane: what one worker's stream shows, and how the
- * chat stage makes room for the pane.
+ * Pure helpers for the selected worker’s stream in the Agents tab.
  *
  * Kept free of Svelte and DOM imports so the rules are plain to unit test.
  */

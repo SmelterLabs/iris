@@ -11,6 +11,7 @@ import { groupSubagentBatches, type AnchoredSubagentBatches } from '../subagentV
 import AgentWorkingPane from './AgentWorkingPane.svelte';
 import paneSource from './WorkingPane.svelte?raw';
 import rowSource from './SubagentRow.svelte?raw';
+import taskSource from './BackgroundTaskRow.svelte?raw';
 
 const NOW = 1_800_000_000_000;
 
@@ -543,6 +544,21 @@ describe('where the agent pane stands on the stage', () => {
 });
 
 describe('how compact the agent pane is', () => {
+  it('uses normal weight for drawer headers and the shared worker and command rows', () => {
+    for (const source of [paneSource, rowSource, taskSource]) {
+      expect(styleOf(source)).not.toMatch(/font-weight:\s*(?:[5-9]00|bold)/);
+    }
+    for (const [source, selector] of [
+      [paneSource, '.iris-agent-pane-head'],
+      [rowSource, '.iris-subagent-row'],
+      [taskSource, '.iris-task-row'],
+    ]) {
+      expect(rule(source, selector)).toMatch(/font-weight:\s*400;/);
+    }
+    expect(px(rule(taskSource, '.iris-task-row.compact'), 'padding-block')[0]).toBeLessThanOrEqual(2);
+    expect(px(rule(taskSource, '.iris-task-row'), 'gap')[0]).toBeLessThanOrEqual(1);
+  });
+
   it('draws a row no taller than its two lines of text, with a small logo beside them', () => {
     render([running(), returned()]);
     const live = row('sub-a');
@@ -558,10 +574,10 @@ describe('how compact the agent pane is', () => {
     const base = rule(rowSource, '.iris-subagent-row');
     expect(base).toMatch(/align-items:\s*center;/);
     expect(base).not.toMatch(/flex-direction:\s*column;/);
-    expect(Math.max(...px(base, 'padding'))).toBeLessThanOrEqual(9);
-    expect(px(base, 'padding')[0]).toBeLessThanOrEqual(5);
-    expect(px(base, 'gap')[0]).toBeLessThanOrEqual(8);
-    expect(px(base, 'line-height')[0]).toBeLessThanOrEqual(1.35);
+    expect(Math.max(...px(base, 'padding'))).toBeLessThanOrEqual(6);
+    expect(px(base, 'padding')[0]).toBeLessThanOrEqual(2);
+    expect(px(base, 'gap')[0]).toBeLessThanOrEqual(5);
+    expect(px(base, 'line-height')[0]).toBeLessThanOrEqual(1.2);
     // The status line needs no indent of its own to line up with the name.
     expect(rule(rowSource, '.iris-subagent-row-line')).not.toMatch(/padding-left/);
     expect(rule(rowSource, '.iris-subagent-row-body')).toMatch(/min-width:\s*0;/);
@@ -575,10 +591,10 @@ describe('how compact the agent pane is', () => {
     }
 
     const list = rule(paneSource, '.iris-agent-pane-list');
-    expect(px(list, 'gap')[0]).toBeLessThanOrEqual(3);
+    expect(px(list, 'gap')[0]).toBeLessThanOrEqual(1);
     expect(Math.max(...px(list, 'padding'))).toBeLessThanOrEqual(6);
-    expect(Math.max(...px(rule(paneSource, '.iris-agent-pane-head'), 'padding'))).toBeLessThanOrEqual(10);
-    expect(px(rule(paneSource, '.iris-agent-pane-island'), 'width')[0]).toBeLessThanOrEqual(320);
+    expect(Math.max(...px(rule(paneSource, '.iris-agent-pane-head'), 'padding'))).toBeLessThanOrEqual(7);
+    expect(px(rule(paneSource, '.iris-agent-pane-island'), 'width')[0]).toBeLessThanOrEqual(300);
   });
 });
 

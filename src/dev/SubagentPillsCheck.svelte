@@ -251,11 +251,10 @@
 
 <main class="mx-auto flex min-h-screen max-w-7xl flex-col gap-5 p-6 text-sm iris-text">
   <header class="space-y-1">
-    <h1 class="text-base font-semibold iris-ink">Sub-agent pills, the agent pane and the stream pane</h1>
+    <h1 class="text-base font-semibold iris-ink">Sub-agent pills, floating lists and Agents</h1>
     <p class="iris-muted">
-      The workers a turn delegated to, as they appear under it in the chat and in the pane
-      floating over it. Click a pill or a row to open that worker's stream on the right, again
-      to close it, another to swap.
+      Select a pill or worker to inspect it at the top of Agents. Enable Background tasks
+      and select a command in the floating list to see its output below the workers.
     </p>
   </header>
 

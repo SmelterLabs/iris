@@ -314,25 +314,25 @@
 {/snippet}
 
 <section
-  class="iris-hairline-t flex min-h-0 flex-col overflow-y-auto overscroll-contain"
+  class="iris-hairline-t flex min-h-0 flex-col font-normal overflow-y-auto overscroll-contain"
   data-empty={tasks.length === 0}
   data-detail={openKey !== null}
   aria-label="Background tasks"
   data-background-tasks
   data-task-scope={scope}
 >
-  <div class="iris-hairline-b flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2">
-    <div class="min-w-0">
-      <div class="truncate text-scaled-[12px] font-medium iris-ink">Background tasks</div>
+  <div class="iris-hairline-b flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 py-1">
+    <div class="min-w-0 leading-tight">
+      <div class="truncate text-scaled-[12px] font-normal iris-ink">Background tasks</div>
       {#if summary}
         <div class="truncate text-scaled-[10.5px] iris-dim" data-task-summary>{summary}</div>
       {/if}
     </div>
-    <div class="flex shrink-0 items-center gap-1.5">
+    <div class="flex shrink-0 items-center gap-1">
       <div class="flex items-center gap-0.5" role="group" aria-label="Which background tasks to show">
         <button
           type="button"
-          class="iris-control iris-focus-ring px-2 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
+          class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
           class:iris-control-active={scope === 'chat'}
           aria-pressed={scope === 'chat'}
           disabled={!session}
@@ -344,7 +344,7 @@
         </button>
         <button
           type="button"
-          class="iris-control iris-focus-ring px-2 py-0.5 text-scaled-[10.5px]"
+          class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px]"
           class:iris-control-active={scope === 'all'}
           aria-pressed={scope === 'all'}
           title="Tasks of every agent and profile"
@@ -356,7 +356,7 @@
       </div>
       <button
         type="button"
-        class="iris-control iris-focus-ring px-2 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
+        class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
         disabled={loading}
         data-tasks-refresh
         onclick={() => void reload()}
@@ -366,7 +366,7 @@
     </div>
   </div>
 
-  <div bind:this={scroller} class="min-h-0 flex-auto overflow-y-auto overscroll-contain px-2.5 py-2" data-task-list>
+  <div bind:this={scroller} class="min-h-0 flex-auto overflow-y-auto overscroll-contain px-1.5 py-1" data-task-list>
     {#if loadError && !tasks.length}
       <p class="iris-tint-err mb-2 rounded-lg px-2.5 py-1.5 text-scaled-[11px] leading-relaxed" role="alert" data-tasks-error>
         Background tasks could not be read: {loadError}
@@ -374,16 +374,16 @@
     {/if}
 
     {#if fallback}
-      <div class="iris-card-subtle space-y-1.5 rounded-lg p-3 text-xs" data-tasks-unsupported>
-        <div class="font-medium iris-ink">{fallback.title}</div>
+      <div class="iris-card-subtle space-y-1 rounded-lg p-2 text-xs" data-tasks-unsupported>
+        <div class="font-normal iris-ink">{fallback.title}</div>
         <p class="leading-relaxed iris-muted">{fallback.body}</p>
       </div>
     {:else if !list}
       {#if !loadError}
-        <div class="py-1 text-center text-xs iris-dim">Reading background tasks…</div>
+        <div class="py-0.5 text-center text-xs iris-dim">Reading background tasks…</div>
       {/if}
     {:else if tasks.length === 0}
-      <div class="py-1 text-center text-xs leading-relaxed iris-dim" data-tasks-empty>
+      <div class="py-0.5 text-center text-xs leading-relaxed iris-dim" data-tasks-empty>
         {#if scope === 'chat'}
           No background tasks in this chat.
         {:else}
@@ -391,7 +391,7 @@
         {/if}
       </div>
     {:else}
-      <div class="flex flex-col gap-1">
+      <div class="flex flex-col gap-0.5">
         {#each visibleRows as task (taskKey(task))}
           {@render taskRow(task)}
         {/each}
@@ -424,7 +424,7 @@
     {/if}
 
     {#if notListed.length > 0}
-      <p class="px-1 pt-3 text-scaled-[10.5px] leading-relaxed iris-dim" data-tasks-not-listed>
+      <p class="px-1 pt-1 text-scaled-[10.5px] leading-relaxed iris-dim" data-tasks-not-listed>
         Not listed:
         {#each notListed as source, index (source.agentId)}
           {index > 0 ? '; ' : ''}{source.agentName} ({describeUnsupportedSource(source).title.toLowerCase()})

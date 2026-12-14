@@ -64,7 +64,7 @@
   );
 </script>
 
-<div class="agents flex h-full min-h-0 flex-col" data-agents-tab>
+<div class="agents flex h-full min-h-0 flex-col font-normal" data-agents-tab>
   <div class="workers flex min-h-0 flex-col overflow-y-auto overscroll-contain"
     data-empty={!session || !items.length} data-detail={detail}
     bind:this={region} role="region" aria-label="Sub-agents">
@@ -81,30 +81,30 @@
       <AttachmentPreviewDialog subject={preview} onClose={() => (preview = null)} />
     {/key}
   {:else if !session}
-    <div class="flex items-center justify-center p-3 text-center text-xs iris-dim">
+    <div class="flex items-center justify-center p-2 text-center text-xs iris-dim">
       Select a chat to see its delegated sub-agents.
     </div>
   {:else if !supported && items.length === 0}
     <div class="p-2">
-      <div class="iris-card-subtle space-y-1.5 rounded-lg p-3 text-xs">
-        <div class="font-medium iris-ink">Native session connection required</div>
+      <div class="iris-card-subtle space-y-1 rounded-lg p-2 text-xs">
+        <div class="font-normal iris-ink">Native session connection required</div>
         <p class="leading-relaxed iris-muted">
           Live sub-agents require a native Hermes session connection.
         </p>
       </div>
     </div>
   {:else}
-    <div class="iris-hairline-b flex shrink-0 items-center justify-between gap-2 px-3 py-2">
+    <div class="iris-hairline-b flex shrink-0 items-center justify-between gap-1 px-2 py-1">
       <div class="min-w-0">
-        <div class="truncate text-scaled-[12px] font-medium iris-ink">
+        <div class="truncate text-scaled-[12px] font-normal iris-ink">
           {items.length > 0 ? summary.headline : 'Sub-agents'}
         </div>
       </div>
-      <div class="flex shrink-0 items-center gap-1.5">
+      <div class="flex shrink-0 items-center gap-1">
         {#if items.length >= 2 && context.onCompareSubagents}
           <button
             type="button"
-            class="iris-control iris-focus-ring shrink-0 px-2 py-0.5 text-scaled-[10.5px]"
+            class="iris-control iris-focus-ring shrink-0 px-1.5 py-0.5 text-scaled-[10.5px]"
             data-rail-compare-subagents
             onclick={() => context.onCompareSubagents?.(items[0]?.subagentId, items[1]?.subagentId)}
           >
@@ -113,7 +113,7 @@
         {/if}
         <button
           type="button"
-          class="iris-control iris-focus-ring shrink-0 px-2 py-0.5 text-scaled-[10.5px]"
+          class="iris-control iris-focus-ring shrink-0 px-1.5 py-0.5 text-scaled-[10.5px]"
           data-rail-refresh-subagents
           onclick={() => context.onRefreshSubagents?.()}
         >
@@ -122,14 +122,14 @@
       </div>
     </div>
 
-    <div class="min-h-0 overflow-y-auto overscroll-contain p-2.5">
+    <div class="min-h-0 overflow-y-auto overscroll-contain px-1.5 py-1">
       {#if items.length === 0}
         <div class="text-center text-xs leading-relaxed iris-dim">
           No delegated sub-agents in this chat yet.
         </div>
       {:else}
         <!-- The same compact rows as the agent pane in the chat. -->
-        <div class="flex flex-col gap-1">
+        <div class="flex flex-col gap-0.5">
           {#each items as worker (worker.subagentId)}
             <SubagentRow
               {worker}
@@ -146,9 +146,6 @@
             />
           {/each}
         </div>
-        <p class="px-1 pt-3 text-scaled-[10.5px] leading-relaxed iris-dim">
-          Select a sub-agent to see its stream.
-        </p>
       {/if}
     </div>
   {/if}

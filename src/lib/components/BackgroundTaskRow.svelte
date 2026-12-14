@@ -184,9 +184,6 @@
 
 <style>
   /* Make the whole summary clickable without covering controls or session links. */
-  .iris-task-row {
-    position: relative;
-  }
   .iris-task-label::after {
     content: '';
     position: absolute;
@@ -204,14 +201,19 @@
     font-family: var(--font-mono);
   }
   .iris-task-row {
+    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 1px;
     min-width: 0;
-    padding: 6px 8px;
-    border-radius: 12px;
+    padding: 4px 6px;
+    border-radius: 8px;
     background: var(--subagent-row-wash);
-    line-height: 1.3;
+    line-height: 1.2;
+    font-weight: 400;
+  }
+  .iris-task-row.compact {
+    padding-block: 2px;
   }
   .iris-task-row-open {
     background: var(--subagent-row-wash-hover);
@@ -219,7 +221,7 @@
   .iris-task-row-top {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 5px;
     min-width: 0;
   }
   .iris-task-dot {
@@ -249,7 +251,7 @@
     background: none;
     color: var(--ink);
     font-family: var(--font-mono);
-    font-weight: 600;
+    font-weight: 400;
     text-align: left;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -264,9 +266,9 @@
   .iris-task-meta {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
     min-width: 0;
-    padding-left: 14px;
+    padding-left: 12px;
     color: var(--text-muted);
   }
   .iris-task-state {
@@ -311,7 +313,7 @@
     text-decoration: underline;
   }
   .iris-task-last {
-    padding-left: 14px;
+    padding-left: 12px;
     overflow: hidden;
     color: var(--text-dim);
     font-family: var(--font-mono);
@@ -322,13 +324,13 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-    padding: 2px 0 0 14px;
+    padding: 1px 0 0 12px;
   }
   .iris-task-stop:hover:not(:disabled) {
     color: var(--err-ink);
   }
   .iris-task-error {
-    margin: 2px 0 0 14px;
+    margin: 2px 0 0 12px;
     padding: 4px 7px;
     border-radius: 7px;
     background: var(--err-soft);

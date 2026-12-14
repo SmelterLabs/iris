@@ -271,7 +271,7 @@
       justify-content: center;
       gap: 4px;
       width: var(--agent-pane-tick);
-      height: 52px;
+      height: 44px;
       padding: 0;
       border: 0;
       border-radius: 12px 0 0 12px;
@@ -281,7 +281,7 @@
     }
     /* Beside a pane that is only its header, the tick is no taller than the header. */
     .iris-agent-pane-collapsed .iris-agent-pane-tick {
-      height: 34px;
+      height: 28px;
       gap: 2px;
     }
     .iris-agent-pane-collapsed .iris-agent-pane-tick-bar {
@@ -330,18 +330,18 @@
       flex-direction: column;
       min-width: 0;
       max-height: calc(100cqh - 2 * var(--agent-pane-edge));
-      border-radius: 18px;
+      border-radius: 13px;
       box-shadow: 0 4px 14px -6px var(--agent-pane-glow);
     }
     .iris-agent-pane-island {
       position: relative;
       display: flex;
       flex-direction: column;
-      width: 320px;
+      width: 300px;
       max-width: 100%;
       min-height: 0;
       overflow: hidden;
-      border-radius: 18px;
+      border-radius: 13px;
       transition: opacity 220ms ease;
     }
     .iris-agent-pane-collapsed .iris-agent-pane-island {
@@ -359,8 +359,10 @@
       display: flex;
       flex: none;
       align-items: center;
-      gap: 7px;
-      padding: 6px 10px;
+      gap: 5px;
+      padding: 3px 7px;
+      font-weight: 400;
+      line-height: 1.2;
       transition: background 150ms ease;
     }
     .iris-agent-pane-head:hover {
@@ -382,7 +384,7 @@
       min-width: 0;
       overflow: hidden;
       color: var(--ink);
-      font-weight: 600;
+      font-weight: 400;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -390,12 +392,13 @@
       position: relative;
       z-index: 1;
       flex: none;
-      padding: 2px 8px;
+      min-height: 20px;
+      padding: 2px 6px;
       border: 0;
       border-radius: 999px;
       background: var(--subagent-pill-quiet);
       color: var(--text-muted);
-      font-weight: 500;
+      font-weight: 400;
       white-space: nowrap;
       cursor: pointer;
       transition:
@@ -445,10 +448,10 @@
       display: flex;
       flex: 0 1 auto;
       flex-direction: column;
-      gap: 2px;
+      gap: 1px;
       min-height: 0;
       overflow-y: auto;
-      padding: 4px 5px 6px;
+      padding: 2px 4px 6px;
       border-top: 1px solid var(--glass-hairline);
     }
     /* A height set from the handle. The ceiling on `.iris-agent-pane-glow` still wins, so a
@@ -472,24 +475,24 @@
     .iris-agent-pane-run {
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 1px;
     }
     .iris-agent-pane-earlier {
-      margin-top: 2px;
-      padding-top: 3px;
+      margin-top: 1px;
+      padding-top: 1px;
       border-top: 1px solid var(--glass-hairline);
     }
     .iris-agent-pane-earlier-toggle {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       width: 100%;
-      padding: 3px 9px 3px 10px;
+      padding: 2px 6px;
       border: 0;
       border-radius: 10px;
       background: transparent;
       color: var(--text-muted);
-      font-weight: 500;
+      font-weight: 400;
       text-align: left;
       cursor: pointer;
       transition:
@@ -511,13 +514,13 @@
     .iris-agent-pane-run-head {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 4px 9px 1px 10px;
+      gap: 4px;
+      padding: 2px 6px 1px;
       color: var(--text-dim);
       white-space: nowrap;
     }
     .iris-agent-pane-run-name {
-      font-weight: 600;
+      font-weight: 400;
       letter-spacing: 0.02em;
     }
     .iris-agent-pane-run-rule {
@@ -608,7 +611,7 @@
         inset: auto;
         flex: none;
         container-type: inline-size;
-        padding-block: 6px;
+        padding-block: 3px;
       }
       .iris-agent-pane {
         position: relative;
