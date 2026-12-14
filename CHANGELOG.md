@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Click a picture or video in chat to view it fullscreen. Use `Space` on a focused video and return with `Esc` or the close button without losing your place.
 
+### Changed
+
+- The centered message box now gives you up to 192 more pixels for writing and steering without changing the transcript width.
+
 ### Fixed
 
 - Inline videos in completed replies keep playing through chat refreshes. Oversized files keep their size-limit labels without repeated requests.
