@@ -20,6 +20,7 @@ pub mod folders;
 pub mod gateway;
 pub mod gateway_contract;
 pub mod inline_media;
+mod media_stream;
 pub mod local_state;
 pub mod native_gateway;
 pub mod project_files;
@@ -127,7 +128,8 @@ impl EventEmitter {
 
 pub struct AppState {
     pub config_path: PathBuf,
-    pub config: RwLock<IrisConfig>,
+    pub config: Arc<RwLock<IrisConfig>>,
+    media: media_stream::Registry,
     pub gateway: Arc<GatewayClient>,
     /// Conversations and native host operations run over a local gateway's shared connection.
     pub links: Arc<session_link::SessionLinks>,
@@ -161,7 +163,8 @@ impl AppState {
         }));
         Ok(Self {
             config_path,
-            config: RwLock::new(cfg),
+            config: Arc::new(RwLock::new(cfg)),
+            media: Default::default(),
             gateway,
             links,
             session_cache,
@@ -198,7 +201,8 @@ impl AppState {
         }));
         Ok(Self {
             config_path,
-            config: RwLock::new(cfg),
+            config: Arc::new(RwLock::new(cfg)),
+            media: Default::default(),
             gateway,
             links,
             session_cache,
@@ -777,16 +781,28 @@ async fn set_session_model(
         .map_err(|e| e.to_string())
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg(feature = "desktop")]
+#[tauri::command]
 async fn resolve_inline_media(
     state: State<'_, AppState>,
     agent_id: String,
     path: String,
     mode: Option<String>,
 ) -> Result<inline_media::InlineMediaResult, String> {
+    resolve_playback(&state, agent_id, path, mode, false).await
+}
+
+async fn resolve_playback(
+    state: &AppState,
+    agent_id: String,
+    path: String,
+    mode: Option<String>,
+    web: bool,
+) -> Result<inline_media::InlineMediaResult, String> {
     let cfg = state.snapshot_config()?;
     inline_media::resolve_media(
-        &state.gateway,
+        state,
+        web,
         &cfg,
         &agent_id,
         &path,

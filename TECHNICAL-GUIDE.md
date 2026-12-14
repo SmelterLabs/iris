@@ -96,7 +96,15 @@ The same directory scopes [session state](src-tauri/src/local_state.rs), [seen m
 
 ## Interface contracts
 
-[Inline media](docs/conversation.md#inline-media-in-replies) belongs to the mounted reply. A refreshed session summary can reach the same keyed reply repeatedly. Rebuilding a video even from cached bytes resets playback and starts metadata sizing again, so the renderer retains unchanged players. Fullscreen uses the same player and browser controls. Run the [chat media check](src/dev/check_chat_media.py) against the dev server with Python Playwright, Chromium and FFmpeg to verify playback, keyboard focus and scroll across refreshes.
+[Inline media](docs/conversation.md#inline-media-in-replies) belongs to the mounted reply. A refreshed session summary can reach the same keyed reply repeatedly. Rebuilding a video even from a cached URL resets playback and starts metadata sizing again, so the renderer retains unchanged players. Fullscreen uses the same player and browser controls. Run the [chat media check](src/dev/check_chat_media.py) against the dev server with Python Playwright, Chromium and FFmpeg to verify playback, keyboard focus and scroll across refreshes.
+
+### Audio and video streaming
+
+`resolve_inline_media` checks the agent, host, path and canonical extension. Images still use bounded data URLs and documents return metadata. For audio and video, [the registry](src-tauri/src/media_stream.rs) returns a random UUIDv4 capability as `streamUrl`. Desktop starts a loopback listener on first use at `http://127.0.0.1:<ephemeral-port>/media/{token}`. Web clients receive a relative `/api/media/{token}` on the server origin. Treat these URLs as temporary secrets and keep them out of logs.
+
+Each grant binds the agent, host, profile URL, credential reference and opened local file or versioned bridge path. The process holds up to 256 grants for one hour each. Expiry, oldest-entry eviction and a detected host or agent binding change revoke subsequent requests. An active response can finish. Reconnection clears cached stream URLs without replacing mounted players. **Retry** resolves a fresh URL after playback fails.
+
+Both routes use one Axum handler. GET without Range streams a 200. One byte range (closed, open-ended or suffix) returns 206 with the exact length and inclusive Content-Range. Invalid and multiple ranges return 416 with `bytes */size`. Local reads seek on the validated handle in chunks of at most 64 KiB. The authenticated bridge metadata request (`GET /api/iris/media?path=…&meta=1`) supplies the canonical name, MIME, size and `rangeVersion`. Without a version Iris explains how to update the bridge. Rust sends the version and a normalized byte range with the host bearer credential, even for a full downstream request. Only a 206 matching the expected range, length and MIME is streamed. Dropping the downstream body drops the upstream stream.
 
 The [workspace rail](docs/workspace.md#geometry) reserves 288 CSS pixels for chat in addition to the visible sidebar width. Resizing the window or toggling the sidebar adjusts the displayed rail width without rewriting the saved preference.
 

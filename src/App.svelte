@@ -168,6 +168,7 @@
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
   import { overlayRunOnSession } from './lib/sessionStatus';
+  import { inlineMediaCache } from './lib/inlineMedia';
   import { isPreviewRuntime, onEventStreamReconnected } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
@@ -2023,6 +2024,7 @@
    * Without this a run stays frozen on screen until the window is reloaded.
    */
   function handleEventStreamReconnected() {
+    inlineMediaCache.clearStreams();
     for (const [key, run] of Object.entries(activeRuns)) {
       if (isRunTerminal(run.status)) continue;
       const fresh = { ...run, reconnectAttempts: 0 };

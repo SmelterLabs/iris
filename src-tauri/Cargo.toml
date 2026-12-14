@@ -41,7 +41,6 @@ desktop = [
     "dep:psl",
 ]
 web = [
-    "dep:axum",
     "dep:tower-http",
     "dep:tokio-stream",
 ]
@@ -53,7 +52,8 @@ tauri-build = { version = "2", features = [], optional = true }
 tauri = { version = "2", features = [], optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
-axum = { version = "0.8", features = ["json"], optional = true }
+axum = { version = "0.8", features = ["json"] }
+uuid = { version = "1", features = ["v4"] }
 tower-http = { version = "0.6", features = ["fs", "cors"], optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 serde = { version = "1", features = ["derive"] }

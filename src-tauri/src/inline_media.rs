@@ -1,8 +1,8 @@
 //! Inline media resolution for assistant replies (`MEDIA:<path>` and local Markdown images).
 //!
 //! - On a local host (loopback gateway address), Iris canonicalizes the path, classifies it from
-//!   the canonical target (never the raw symlink name), opens the file once with a strict read
-//!   cap, resizes large raster images for inline display, and returns original full-resolution
+//!   the canonical target, keeps an open handle for audio/video range reads, caps image reads,
+//!   resizes large raster images for inline display, and returns original full-resolution
 //!   bytes on demand for the preview dialog.
 //! - On a remote host, Iris fetches validated media bytes or file metadata through the optional
 //!   `iris-gateway-bridge` endpoint (`GET /api/iris/media?path=...`) using the host's bearer token
@@ -14,7 +14,8 @@
 
 use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
-use crate::gateway::{GatewayClient, GatewayError};
+use crate::gateway::GatewayError;
+use crate::media_stream::Source;
 use base64::Engine;
 use directories::BaseDirs;
 use image::{imageops::FilterType, ImageFormat, ImageReader};
@@ -92,6 +93,7 @@ pub struct InlineMediaResult {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub data_url: Option<String>,
+    pub stream_url: Option<String>,
     /// True when the file lives on this computer.
     pub local: bool,
     /// True when the file is local AND its canonical extension is on the safe-to-open allowlist.
@@ -109,6 +111,7 @@ impl InlineMediaResult {
             size: None,
             width: None,
             height: None,
+            stream_url: None,
             data_url: None,
             local,
             openable: false,
@@ -194,11 +197,7 @@ pub fn strip_file_scheme(raw: &str) -> String {
     };
     let decoded = percent_decode(&local_part);
     let bytes = decoded.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0] == b'/'
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[2] == b':'
-    {
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
         decoded[1..].to_string()
     } else {
         decoded
@@ -244,7 +243,11 @@ fn expand_local_path(raw: &str) -> Option<PathBuf> {
     if cleaned == "~" || cleaned.starts_with("~/") || cleaned.starts_with("~\\") {
         let home = BaseDirs::new()?.home_dir().to_path_buf();
         let rest = cleaned.get(2..).unwrap_or("");
-        return Some(if rest.is_empty() { home } else { home.join(rest) });
+        return Some(if rest.is_empty() {
+            home
+        } else {
+            home.join(rest)
+        });
     }
     let pb = PathBuf::from(&cleaned);
     if pb.is_absolute() {
@@ -272,6 +275,13 @@ pub(crate) fn is_denied_path(path: &Path) -> bool {
     false
 }
 
+fn denied_media_path(path: &Path) -> bool {
+    is_denied_path(path)
+        || path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with(".env"))
+}
+
 /// Encode raster image bytes.
 ///
 /// - `MediaMode::Full`: validates the raster image and returns the original bytes untouched so the
@@ -284,7 +294,10 @@ fn prepare_image_payload(
     mime: &str,
     mode: MediaMode,
 ) -> Result<(String, Option<u32>, Option<u32>, String), String> {
-    let raster = matches!(mime, "image/png" | "image/jpeg" | "image/webp" | "image/bmp");
+    let raster = matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/bmp"
+    );
     if !raster {
         let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
         return Ok((
@@ -361,7 +374,16 @@ fn prepare_image_payload(
 }
 
 /// Resolve a media file from the local filesystem.
-pub fn resolve_local_media(raw_path: &str, mode: MediaMode) -> InlineMediaResult {
+#[cfg(test)]
+fn resolve_local_media(raw_path: &str, mode: MediaMode) -> InlineMediaResult {
+    inspect_local(raw_path, mode, &mut None)
+}
+
+fn inspect_local(
+    raw_path: &str,
+    mode: MediaMode,
+    playback: &mut Option<(File, &'static str)>,
+) -> InlineMediaResult {
     let cleaned = strip_file_scheme(raw_path);
     let fallback_name = filename_of(&cleaned);
     let (raw_kind, _) = classify_extension(Path::new(&cleaned));
@@ -369,10 +391,28 @@ pub fn resolve_local_media(raw_path: &str, mode: MediaMode) -> InlineMediaResult
     let Some(expanded) = expand_local_path(&cleaned) else {
         return InlineMediaResult::unavailable(raw_kind, fallback_name, true, "Invalid file path.");
     };
+    if denied_media_path(&expanded)
+        || expanded
+            .to_string_lossy()
+            .replace('\\', "/")
+            .starts_with("//")
+    {
+        return InlineMediaResult::unavailable(
+            raw_kind,
+            fallback_name,
+            true,
+            "Access to this path is restricted.",
+        );
+    }
     let canonical = match fs::canonicalize(&expanded) {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return InlineMediaResult::unavailable(raw_kind, fallback_name, true, "File not found.");
+            return InlineMediaResult::unavailable(
+                raw_kind,
+                fallback_name,
+                true,
+                "File not found.",
+            );
         }
         Err(_) => {
             return InlineMediaResult::unavailable(
@@ -384,6 +424,11 @@ pub fn resolve_local_media(raw_path: &str, mode: MediaMode) -> InlineMediaResult
         }
     };
 
+    #[cfg(windows)]
+    if !matches!(canonical.components().next(),Some(Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    {
+        return InlineMediaResult::unavailable(raw_kind, fallback_name, true, "Invalid file path.");
+    }
     // Always classify from the canonicalized target, never the requested symlink name.
     let (kind, mime_opt) = classify_extension(&canonical);
     let file_name = canonical
@@ -392,7 +437,7 @@ pub fn resolve_local_media(raw_path: &str, mode: MediaMode) -> InlineMediaResult
         .map(ToString::to_string)
         .unwrap_or(fallback_name);
 
-    if is_denied_path(&canonical) {
+    if denied_media_path(&canonical) {
         return InlineMediaResult::unavailable(
             kind,
             file_name,
@@ -432,16 +477,19 @@ pub fn resolve_local_media(raw_path: &str, mode: MediaMode) -> InlineMediaResult
     let size = meta.len();
     let openable = is_safe_openable_path(&canonical);
 
-    // Non-media files only return metadata (never read bytes into the webview).
-    if kind == MediaKind::File {
+    if kind != MediaKind::Image {
+        if let Some(mime) = mime_opt {
+            *playback = Some((file, mime));
+        }
         return InlineMediaResult {
             status: "ok".to_string(),
             kind: kind.as_str().to_string(),
             name: file_name,
-            mime: None,
+            mime: mime_opt.map(String::from),
             size: Some(size),
             width: None,
             height: None,
+            stream_url: None,
             data_url: None,
             local: true,
             openable,
@@ -483,38 +531,22 @@ pub fn resolve_local_media(raw_path: &str, mode: MediaMode) -> InlineMediaResult
     }
 
     let mime = mime_opt.unwrap_or("application/octet-stream");
-    if kind == MediaKind::Image {
-        return match prepare_image_payload(&raw, mime, mode) {
-            Ok((data_url, width, height, out_mime)) => InlineMediaResult {
-                status: "ok".to_string(),
-                kind: kind.as_str().to_string(),
-                name: file_name,
-                mime: Some(out_mime),
-                size: Some(raw.len() as u64),
-                width,
-                height,
-                data_url: Some(data_url),
-                local: true,
-                openable,
-                reason: None,
-            },
-            Err(reason) => InlineMediaResult::unavailable(kind, file_name, true, reason),
-        };
-    }
-
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&raw);
-    InlineMediaResult {
-        status: "ok".to_string(),
-        kind: kind.as_str().to_string(),
-        name: file_name,
-        mime: Some(mime.to_string()),
-        size: Some(raw.len() as u64),
-        width: None,
-        height: None,
-        data_url: Some(format!("data:{mime};base64,{encoded}")),
-        local: true,
-        openable,
-        reason: None,
+    match prepare_image_payload(&raw, mime, mode) {
+        Ok((data_url, width, height, out_mime)) => InlineMediaResult {
+            status: "ok".to_string(),
+            kind: kind.as_str().to_string(),
+            name: file_name,
+            mime: Some(out_mime),
+            size: Some(raw.len() as u64),
+            width,
+            height,
+            stream_url: None,
+            data_url: Some(data_url),
+            local: true,
+            openable,
+            reason: None,
+        },
+        Err(reason) => InlineMediaResult::unavailable(kind, file_name, true, reason),
     }
 }
 
@@ -539,28 +571,134 @@ fn classify_remote_error(status: u16, body: &Value, fallback_bridge_msg: &str) -
 }
 
 /// Resolve a media file for an agent (local disk for loopback hosts, bridge plugin for remote hosts).
-pub async fn resolve_media(
-    gateway: &GatewayClient,
+pub(crate) async fn resolve_media(
+    state: &crate::AppState,
+    web: bool,
     cfg: &IrisConfig,
     agent_id: &str,
     raw_path: &str,
     mode: MediaMode,
 ) -> Result<InlineMediaResult, String> {
+    let gateway = &state.gateway;
     let (_agent, host) = cfg
         .host_for_agent(agent_id)
         .ok_or_else(|| "This agent no longer exists.".to_string())?;
     if is_local_base_url(&host.base_url) {
         let owned = raw_path.to_string();
-        return tokio::task::spawn_blocking(move || resolve_local_media(&owned, mode))
-            .await
-            .map_err(|e| e.to_string());
+        let (mut result, playback) = tokio::task::spawn_blocking(move || {
+            let mut playback = None;
+            let result = inspect_local(&owned, mode, &mut playback);
+            (result, playback)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Some((file, mime)) = playback {
+            result.stream_url = Some(
+                state
+                    .media
+                    .register(
+                        state,
+                        cfg,
+                        agent_id,
+                        web,
+                        Source::Local(file.into()),
+                        result.size.unwrap(),
+                        mime,
+                    )
+                    .await?,
+            );
+        }
+        return Ok(result);
     }
 
     let cleaned = strip_file_scheme(raw_path);
     let name = filename_of(&cleaned);
     let (kind, mime_opt) = classify_extension(Path::new(&cleaned));
     if cleaned.is_empty() || cleaned.len() > MAX_PATH_CHARS || cleaned.contains('\0') {
-        return Ok(InlineMediaResult::unavailable(kind, name, false, "Invalid file path."));
+        return Ok(InlineMediaResult::unavailable(
+            kind,
+            name,
+            false,
+            "Invalid file path.",
+        ));
+    }
+
+    if matches!(kind, MediaKind::Audio | MediaKind::Video) {
+        let normalized = cleaned.replace('\\', "/");
+        if normalized.starts_with("//") || denied_media_path(Path::new(&normalized)) {
+            return Ok(InlineMediaResult::unavailable(
+                kind,
+                name,
+                false,
+                "Access to this path is restricted.",
+            ));
+        }
+        let Ok((status, _, bytes)) = gateway
+            .agent_get_bytes(
+                cfg,
+                agent_id,
+                MEDIA_ROUTE,
+                &[("path", &cleaned), ("meta", "1")],
+                16384,
+            )
+            .await
+        else {
+            return Ok(InlineMediaResult::unavailable(
+                kind,
+                name,
+                false,
+                "Could not reach the remote host.",
+            ));
+        };
+        let meta: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let upgrade = "Update the Iris bridge on this host to stream audio and video.";
+        if status != 200 {
+            return Ok(InlineMediaResult::unavailable(
+                kind,
+                name,
+                false,
+                classify_remote_error(status, &meta, upgrade),
+            ));
+        }
+        let (Some(size), Some(version), Some(remote_name)) = (
+            meta["size"].as_u64(),
+            meta["rangeVersion"].as_str(),
+            meta["name"].as_str(),
+        ) else {
+            return Ok(InlineMediaResult::unavailable(kind, name, false, upgrade));
+        };
+        let (actual, mime) = classify_extension(Path::new(remote_name));
+        if actual != kind || mime != meta["mime"].as_str() || version.is_empty() {
+            return Ok(InlineMediaResult::unavailable(
+                kind,
+                name,
+                false,
+                "Unsupported media type.",
+            ));
+        }
+        let mime = mime.unwrap();
+        let source = Source::Remote {
+            path: cleaned,
+            version: version.into(),
+        };
+        let url = state
+            .media
+            .register(state, cfg, agent_id, web, source, size, mime)
+            .await?;
+        return Ok(InlineMediaResult {
+            status: "ok".into(),
+            kind: kind.as_str().into(),
+            name: remote_name.into(),
+            size: Some(size),
+            mime: Some(mime.into()),
+            width: None,
+            height: None,
+            data_url: None,
+            stream_url: Some(url),
+            local: false,
+            openable: false,
+            reason: None,
+        });
     }
 
     // Remote general files validate existence & size through the bridge metadata endpoint.
@@ -590,6 +728,7 @@ pub async fn resolve_media(
                     size: remote_size,
                     width: None,
                     height: None,
+                    stream_url: None,
                     data_url: None,
                     local: false,
                     openable: false,
@@ -616,7 +755,13 @@ pub async fn resolve_media(
     }
 
     let fetched = gateway
-        .agent_get_bytes(cfg, agent_id, MEDIA_ROUTE, &[("path", cleaned.as_str())], MAX_MEDIA_BYTES)
+        .agent_get_bytes(
+            cfg,
+            agent_id,
+            MEDIA_ROUTE,
+            &[("path", cleaned.as_str())],
+            MAX_MEDIA_BYTES,
+        )
         .await;
     let (status, content_type, body) = match fetched {
         Ok(tuple) => tuple,
@@ -658,55 +803,36 @@ pub async fn resolve_media(
         .or(mime_opt)
         .unwrap_or("application/octet-stream")
         .to_string();
-    // Trust the bridge's canonical Content-Type over the requested filename extension.
-    let effective_kind = if mime.starts_with("image/") {
-        MediaKind::Image
-    } else if mime.starts_with("audio/") {
-        MediaKind::Audio
-    } else if mime.starts_with("video/") {
-        MediaKind::Video
-    } else {
-        kind
-    };
-
-    if effective_kind == MediaKind::Image {
-        let mime_clone = mime.clone();
-        let processed =
-            tokio::task::spawn_blocking(move || prepare_image_payload(&body, &mime_clone, mode))
-                .await
-                .map_err(|e| e.to_string())?;
-        return match processed {
-            Ok((data_url, width, height, out_mime)) => Ok(InlineMediaResult {
-                status: "ok".to_string(),
-                kind: effective_kind.as_str().to_string(),
-                name,
-                mime: Some(out_mime),
-                size: Some(size),
-                width,
-                height,
-                data_url: Some(data_url),
-                local: false,
-                openable: false,
-                reason: None,
-            }),
-            Err(reason) => Ok(InlineMediaResult::unavailable(effective_kind, name, false, reason)),
-        };
+    if !mime.starts_with("image/") {
+        return Ok(InlineMediaResult::unavailable(
+            kind,
+            name,
+            false,
+            "Unsupported image type.",
+        ));
     }
-
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&body);
-    Ok(InlineMediaResult {
-        status: "ok".to_string(),
-        kind: effective_kind.as_str().to_string(),
-        name,
-        mime: Some(mime.clone()),
-        size: Some(size),
-        width: None,
-        height: None,
-        data_url: Some(format!("data:{mime};base64,{encoded}")),
-        local: false,
-        openable: false,
-        reason: None,
-    })
+    let mime_clone = mime.clone();
+    let processed =
+        tokio::task::spawn_blocking(move || prepare_image_payload(&body, &mime_clone, mode))
+            .await
+            .map_err(|e| e.to_string())?;
+    match processed {
+        Ok((data_url, width, height, out_mime)) => Ok(InlineMediaResult {
+            status: "ok".to_string(),
+            kind: kind.as_str().to_string(),
+            name,
+            mime: Some(out_mime),
+            size: Some(size),
+            width,
+            height,
+            stream_url: None,
+            data_url: Some(data_url),
+            local: false,
+            openable: false,
+            reason: None,
+        }),
+        Err(reason) => Ok(InlineMediaResult::unavailable(kind, name, false, reason)),
+    }
 }
 
 /// Open a local file with the OS default application (local hosts + safe allowlisted extensions only).
@@ -719,7 +845,7 @@ pub fn open_local_file(cfg: &IrisConfig, agent_id: &str, raw_path: &str) -> Resu
     }
     let expanded = expand_local_path(raw_path).ok_or_else(|| "Invalid file path.".to_string())?;
     let canonical = fs::canonicalize(&expanded).map_err(|_| "File not found.".to_string())?;
-    if is_denied_path(&canonical) {
+    if denied_media_path(&canonical) {
         return Err("Access to this path is restricted.".to_string());
     }
     if !canonical.is_file() {

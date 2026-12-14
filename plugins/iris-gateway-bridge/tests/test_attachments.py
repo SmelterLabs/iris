@@ -766,3 +766,70 @@ def test_media_enforces_size_limit_through_public_route(tmp_path, monkeypatch):
     resp = _call(at.handle_media, FakeRequest(path=str(big)))
     assert resp.status == 413
     assert _body(resp)["error"]["code"] == "too_large"
+
+
+def test_media_ranges_and_changed_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(at, "MAX_MEDIA_BYTES", 4)
+    for filename in ("track.mp3", "clip.mp4"):
+        path = tmp_path / filename
+        path.write_bytes(b"0123456789")
+        version = _body(_call(at.handle_media, FakeRequest(path=str(path), meta="1")))["rangeVersion"]
+        req = FakeRequest(path=str(path), version=version)
+        for value, expected, bounds in [
+            ("2-5", b"2345", "2-5"), ("7-", b"789", "7-9"),
+            ("-2", b"89", "8-9"), ("8-50", b"89", "8-9"),
+        ]:
+            req.headers = {"Range": "bytes=" + value}
+            resp = _call(at.handle_media, req)
+            assert resp.status == 206 and resp.body == expected
+            assert resp.headers["Content-Range"] == f"bytes {bounds}/10"
+            assert resp.headers["Accept-Ranges"] == "bytes"
+            assert resp.headers["Content-Length"] == str(len(expected))
+        for value in ("10-", "-0", "-", "3-1", "0-1,4-5"):
+            req.headers = {"Range": "bytes=" + value}
+            resp = _call(at.handle_media, req)
+            assert resp.status == 416 and resp.headers["Content-Range"] == "bytes */10"
+        req.headers = {"Range": "bytes=1-2"}
+        assert _call(at.handle_media, req, adapter=ClosedAdapter()).status == 401
+        path.write_bytes(b"new")
+        assert _call(at.handle_media, req).status == 412
+    req = FakeRequest(path=str(tmp_path / ".env-private.mp4"))
+    req.headers = {"Range": "bytes=1-2"}
+    assert _call(at.handle_media, req).status == 403
+
+
+def test_large_audio_over_http(tmp_path):
+    pytest.importorskip("aiohttp")
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    path = tmp_path / "session.wav"
+    with path.open("wb") as audio:
+        audio.seek(at.MAX_MEDIA_BYTES + 1)
+        audio.write(b"tail")
+
+    async def serve(request):
+        return await at.handle_media(OpenAdapter(), request)
+
+    async def exercise():
+        app = web.Application()
+        app.router.add_get(at.MEDIA_PATH, serve)
+        async with TestClient(TestServer(app)) as client:
+            params = {"path": str(path)}
+            async with client.get(at.MEDIA_PATH, params={**params, "meta": "1"}) as response:
+                metadata = await response.json()
+            params["version"] = metadata["rangeVersion"]
+            size = metadata["size"]
+            async with client.get(at.MEDIA_PATH, params=params, headers={"Range": "bytes=-4"}) as response:
+                assert response.status == 206
+                assert response.headers["Content-Range"] == f"bytes {size - 4}-{size - 1}/{size}"
+                assert response.content_length == 4
+                assert await response.read() == b"tail"
+            async with client.get(at.MEDIA_PATH, params=params, headers={"Range": "bytes=0-"}) as response:
+                assert response.status == 206 and response.content_length == size
+                received = 0
+                async for chunk in response.content.iter_chunked(65536):
+                    received += len(chunk)
+                assert received == size
+
+    asyncio.run(exercise())
