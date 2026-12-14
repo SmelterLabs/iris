@@ -32,7 +32,8 @@ export type SubagentTone = 'info' | 'ok' | 'err' | 'warn' | 'muted';
 
 /**
  * Group workers by `delegationId` while preserving stable first-seen order.
- * Workers without a `delegationId` are grouped into a single fallback batch.
+ * Workers without a `delegationId` (such as historical child sessions) stay in
+ * individual batches so unrelated runs are never merged together.
  */
 export function groupSubagentBatches(items: readonly SubagentState[]): SubagentBatch[] {
   if (items.length === 0) return [];
@@ -41,7 +42,7 @@ export function groupSubagentBatches(items: readonly SubagentState[]): SubagentB
 
   for (const item of items) {
     const delId = item.delegationId?.trim() || null;
-    const key = delId ? `delegation:${delId}` : 'delegation:default';
+    const key = delId ? `delegation:${delId}` : `subagent:${item.subagentId}`;
     let batch = byKey.get(key);
     if (!batch) {
       batch = { id: key, delegationId: delId, items: [] };
@@ -330,6 +331,10 @@ function batchStartMs(batch: SubagentBatch): number | null {
   return Number.isFinite(earliest) ? earliest : null;
 }
 
+function batchHasActive(batch: SubagentBatch): boolean {
+  return batch.items.some((item) => isSubagentActive(item.status));
+}
+
 /**
  * Anchor each sub-agent batch to the turn that dispatched it so the inline strip stays
  * in place in the transcript instead of drifting below newer messages.
@@ -337,8 +342,11 @@ function batchStartMs(batch: SubagentBatch): number | null {
  * Priority:
  * 1. Exact `delegationId` match inside a turn's `delegate_task` tool result.
  * 2. Latest turn whose start timestamp is at or before the batch's `startedAt` (+5s slack).
- * 3. Latest turn containing a `delegate_task` tool call.
- * 4. Last turn in the transcript (or `unanchored` when no turns exist yet).
+ *    A batch that started before the earliest loaded turn belongs to an unloaded/compacted
+ *    turn: finished ones are omitted from inline pills (they remain in the Agents tab and
+ *    agent pane), while active ones stay in `unanchored` so live work is never hidden.
+ * 3. When timestamps cannot be compared, the latest turn containing a `delegate_task` tool
+ *    call, or the last turn only while the batch still has an active worker.
  */
 export function anchorSubagentBatchesToTurns(
   batches: readonly SubagentBatch[],
@@ -351,8 +359,13 @@ export function anchorSubagentBatchesToTurns(
 
   const resultsByTurn = turns.map(turnDelegateTaskResults);
   const startsByTurn = turns.map(turnStartMs);
+  let earliestTurnStartMs: number | null = null;
   let lastDelegateTurnIndex = -1;
   for (let i = 0; i < turns.length; i += 1) {
+    const tStart = startsByTurn[i];
+    if (tStart !== null && (earliestTurnStartMs === null || tStart < earliestTurnStartMs)) {
+      earliestTurnStartMs = tStart;
+    }
     if (turnHasDelegateTask(turns[i])) lastDelegateTurnIndex = i;
   }
 
@@ -370,7 +383,11 @@ export function anchorSubagentBatchesToTurns(
 
     if (targetIndex === -1) {
       const started = batchStartMs(batch);
-      if (started !== null) {
+      if (started !== null && earliestTurnStartMs !== null) {
+        if (started + BATCH_TIMESTAMP_SLACK_MS < earliestTurnStartMs) {
+          if (batchHasActive(batch)) unanchored.push(batch);
+          continue;
+        }
         for (let i = 0; i < turns.length; i += 1) {
           const tStart = startsByTurn[i];
           if (tStart !== null && tStart <= started + BATCH_TIMESTAMP_SLACK_MS) {
@@ -385,7 +402,11 @@ export function anchorSubagentBatchesToTurns(
     }
 
     if (targetIndex === -1) {
-      targetIndex = turns.length - 1;
+      if (batchHasActive(batch)) {
+        targetIndex = turns.length - 1;
+      } else {
+        continue;
+      }
     }
 
     const turnId = turns[targetIndex].id;
