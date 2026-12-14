@@ -98,6 +98,7 @@
     const metaLine = [initial.mime, dims, sizeLabel].filter(Boolean).join(' · ');
     const details = [metaLine, path].filter(Boolean);
     return {
+      fullscreen: true,
       title: alt || initial.name,
       details,
       load: async () => {
@@ -200,6 +201,12 @@
       const video = document.createElement('video');
       video.controls = true;
       video.preload = 'metadata';
+      video.addEventListener('error', () => {
+        if (slot.isConnected && slot.contains(card)) {
+          inlineMediaCache.delete(currentAgentId, path, 'inline');
+          renderUnavailablePill(slot, result.name, path, 'Video could not be played.');
+        }
+      }, { once: true });
       video.src = result.dataUrl;
       card.appendChild(video);
 
@@ -242,11 +249,17 @@
     slot.appendChild(fileEl);
   }
 
+  // Props can be getters over a new session summary or turn on every refresh.
+  // Only changes to their primitive values should restart slot observation.
+  const mediaAgent = $derived(agentId);
+  const isStreaming = $derived(streaming);
+  let previousSlots = new Map<string, HTMLElement[]>();
+
   $effect(() => {
     const root = containerEl;
     const _html = renderedHtml;
-    const currentAgentId = agentId;
-    const isStreaming = streaming;
+    const currentAgentId = mediaAgent;
+    const streamingNow = isStreaming;
     if (!root) return;
 
     let cancelled = false;
@@ -257,15 +270,18 @@
         renderSlotResult(slot, currentAgentId, path, alt, cached);
         return;
       }
+      // The request belongs to this node. An edit can retain it while the
+      // observer is replaced, even for failures that do not enter the cache.
+      slot.dataset.mediaState = 'loading';
       void inlineMediaCache
         .getOrLoad(currentAgentId, path, 'inline', () => loadMedia(currentAgentId, path, 'inline'))
         .then((result) => {
-          if (!cancelled && slot.isConnected) {
+          if (slot.isConnected && root.contains(slot)) {
             renderSlotResult(slot, currentAgentId, path, alt, result);
           }
         })
         .catch((err) => {
-          if (!cancelled && slot.isConnected) {
+          if (slot.isConnected && root.contains(slot)) {
             renderUnavailablePill(
               slot,
               slot.dataset.mediaName ?? 'media',
@@ -276,8 +292,12 @@
         });
     };
 
+    // A text edit replaces the entire {@html} tree. Reattach matching slots in
+    // occurrence order, including failures that the shared cache does not keep.
+    const remaining = previousSlots;
+    previousSlots = new Map();
     const pendingObserve: Array<{ slot: HTMLElement; path: string; alt: string }> = [];
-    for (const slot of slots) {
+    for (let slot of slots) {
       const encoded = slot.dataset.mediaPath;
       if (!encoded) continue;
       let path: string;
@@ -286,10 +306,20 @@
       } catch {
         continue;
       }
-      if (isStreaming && isTrailingInContainer(root, slot)) {
+      if (streamingNow && isTrailingInContainer(root, slot)) {
         continue;
       }
       const alt = slot.dataset.mediaAlt ?? '';
+      const key = JSON.stringify([currentAgentId, path, alt]);
+      const retained = remaining.get(key)?.shift();
+      if (retained && retained !== slot) {
+        slot.replaceWith(retained);
+        slot = retained;
+      }
+      const matches = previousSlots.get(key) ?? [];
+      matches.push(slot);
+      previousSlots.set(key, matches);
+      if (slot.dataset.mediaState) continue;
       const cached = inlineMediaCache.get(currentAgentId, path, 'inline');
       if (cached) {
         renderSlotResult(slot, currentAgentId, path, alt, cached);
@@ -304,6 +334,7 @@
         const metaBySlot = new Map<Element, { slot: HTMLElement; path: string; alt: string }>();
         observer = new IntersectionObserver(
           (entries) => {
+            if (cancelled) return;
             for (const entry of entries) {
               if (!entry.isIntersecting) continue;
               const info = metaBySlot.get(entry.target);
@@ -334,6 +365,17 @@
 
   function handleClick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
+    // Native control clicks stay inside the player. Cancel the surface click's
+    // default play/pause only. Focused video already handles Space on keyup.
+    if (target instanceof HTMLVideoElement && !target.closest('a')) {
+      e.preventDefault();
+      onPreview({
+        fullscreen: true,
+        title: target.closest('.iris-media-video-card')?.querySelector('.iris-media-caption')?.textContent || 'Video',
+        video: target,
+      });
+      return;
+    }
     const artifactLink = target?.closest<HTMLElement>('[data-artifact-path]');
     if (artifactLink) {
       e.preventDefault();
@@ -350,8 +392,12 @@
     if (img.closest('a')) return;
     const url = img.dataset.mediaPreviewUrl;
     if (!url) return;
+    // A standalone Markdown image has no wrapping button to receive focus.
+    img.tabIndex = -1;
+    img.focus({ preventScroll: true });
     const alt = img.alt || 'Image';
     onPreview({
+      fullscreen: true,
       title: alt,
       details: url.startsWith('data:') ? [] : [url],
       load: async () => ({ kind: 'image', url }),
@@ -362,5 +408,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={containerEl} class="iris-md" onclick={handleClick}>
-  {@html renderedHtml}
+  {#key mediaAgent}
+    {@html renderedHtml}
+  {/key}
 </div>
