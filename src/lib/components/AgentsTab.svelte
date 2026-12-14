@@ -4,26 +4,16 @@
   import type { RightRailTabProps } from '../rightRailTabs';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
-  import { isSubagentActive } from '../subagents';
+  import { isSubagentActive, subagentSessionKey, type SubagentApi } from '../subagents';
   import { subagentTitle, summarizeSubagentBatch } from '../subagentView';
   import BackgroundTasksPanel from './BackgroundTasksPanel.svelte';
   import SubagentRow from './SubagentRow.svelte';
+  import SubagentStreamPane from './SubagentStreamPane.svelte';
+  import AttachmentPreviewDialog, { type PreviewSubject } from './AttachmentPreviewDialog.svelte';
 
-  /**
-   * The rail's Agents tab: the roster of the open chat's sub-agents, live and finished, with
-   * Refresh and Compare.
-   *
-   * A row is the same control as a pill in the chat or a row of the agent pane: it toggles
-   * the shared inspected worker (`subagentInspection`), and the stream pane beside the chat
-   * shows that worker. A right-click offers the same items as a pill. The tab keeps no
-   * selection and reads nothing about a single worker.
-   *
-   * Below the roster is the background tasks section (`BackgroundTasksPanel`): the commands
-   * agents left running, for this chat or for every agent. It is shown without an open chat
-   * too.
-   */
-  let { active, context }: RightRailTabProps = $props();
-
+  let { active, context, api }: RightRailTabProps & { api?: SubagentApi } = $props();
+  let preview = $state<PreviewSubject | null>(null);
+  let region = $state<HTMLDivElement>();
   let tasksPanel = $state<{ reload: () => Promise<void> } | null>(null);
 
   const session = $derived(context.session);
@@ -33,9 +23,25 @@
   const summary = $derived(summarizeSubagentBatch(items));
   const hasAnyActive = $derived(items.some((item) => isSubagentActive(item.status)));
 
+  const detail = $derived(active && items.some((item) => item.subagentId === subagentInspection.inspectedId));
+
+  // Restore keyboard navigation when the roster replaces the detail.
+  let previousId: string | null = null;
+  $effect(() => {
+    if (detail) previousId = subagentInspection.inspectedId;
+    else if (previousId) {
+      if (active) {
+        const rows = region?.querySelectorAll<HTMLButtonElement>('[data-rail-subagent]');
+        Array.from(rows ?? []).find((row) => row.dataset.railSubagent === previousId)?.focus();
+      }
+      previousId = null;
+      preview = null;
+    }
+  });
+
   // The clock runs only while the tab shows a running worker's timer.
   $effect(() => {
-    if (active && hasAnyActive) return holdSecondTick();
+    if (active && !detail && hasAnyActive) return holdSecondTick();
   });
 
   // The tab's header in the rail offers Reload while this body is mounted.
@@ -55,8 +61,20 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col" data-agents-tab>
-  <div class="flex min-h-0 flex-1 flex-col" role="region" aria-label="Sub-agents">
-  {#if !session}
+  <div class="flex min-h-0 flex-1 flex-col" bind:this={region} role="region" aria-label="Sub-agents">
+  {#if session && detail}
+    {#key subagentSessionKey(session.agentId, session.id)}
+      <SubagentStreamPane
+        {roster}
+        {api}
+        agentId={session.agentId}
+        sessionId={session.id}
+        onRefresh={context.onRefreshSubagents}
+        onPreview={(subject) => (preview = subject)}
+      />
+      <AttachmentPreviewDialog subject={preview} onClose={() => (preview = null)} />
+    {/key}
+  {:else if !session}
     <div class="flex flex-1 items-center justify-center p-6 text-center text-xs iris-dim">
       Select a chat to see its delegated sub-agents.
     </div>
@@ -111,7 +129,7 @@
           {#each items as worker (worker.subagentId)}
             <SubagentRow
               {worker}
-              selected={subagentInspection.inspectedId === worker.subagentId}
+              selected={false}
               nowMs={secondTick.now}
               data-rail-subagent={worker.subagentId}
               menu={{
@@ -120,12 +138,12 @@
                 items: () =>
                   chatSubagentMenu(worker, { supported, items }, null, context.onCompareSubagents),
               }}
-              onclick={() => subagentInspection.toggle(worker.subagentId)}
+              onclick={() => subagentInspection.select(worker.subagentId)}
             />
           {/each}
         </div>
         <p class="px-1 pt-3 text-scaled-[10.5px] leading-relaxed iris-dim">
-          Click a sub-agent to open its stream beside the chat; click it again to close it.
+          Select a sub-agent to see its stream.
         </p>
       {/if}
     </div>

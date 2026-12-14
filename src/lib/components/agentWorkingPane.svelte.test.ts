@@ -86,8 +86,6 @@ interface PaneProps {
   anchored?: AnchoredSubagentBatches | null;
   onInspect: (id: string | null) => void;
   onCompare?: (leftId?: string, rightId?: string) => void;
-  shift?: number;
-  autoTuck?: boolean;
 }
 
 /** Mounts the pane with props that can be changed afterwards. */
@@ -462,50 +460,6 @@ describe('AgentWorkingPane', () => {
     expect(document.querySelectorAll('[data-agent-pane-row]')).toHaveLength(2);
   });
 
-  it('stands off the right edge by the width its host reserves there', () => {
-    const view = render([running()]);
-    // The reserve is taken off the clipping layer, so a tucked pane is cut at that edge.
-    const layer = () => document.querySelector<HTMLElement>('[data-agent-pane-layer]')!;
-    expect(layer().style.getPropertyValue('--agent-pane-shift')).toBe('0px');
-
-    view.props.shift = 382;
-    flushSync();
-    expect(layer().style.getPropertyValue('--agent-pane-shift')).toBe('382px');
-    expect(pane()!.style.getPropertyValue('--agent-pane-shift')).toBe('');
-    expect(layer().contains(pane())).toBe(true);
-    expect(tucked()).toBe(false);
-  });
-
-  it('tucks itself on a narrow stage and comes back when there is room again', () => {
-    const view = render([running()]);
-    expect(tucked()).toBe(false);
-
-    view.props.autoTuck = true;
-    flushSync();
-    expect(tucked()).toBe(true);
-    expect(pulse()).not.toBeNull();
-
-    view.props.autoTuck = false;
-    flushSync();
-    expect(tucked()).toBe(false);
-  });
-
-  it('does not slide out over a narrow stage, and leaves a pane the user tucked alone', () => {
-    const view = render([], { autoTuck: true });
-    view.setItems([running()]);
-    expect(tucked()).toBe(true);
-
-    // The tick still works on a narrow stage.
-    click(tick());
-    expect(tucked()).toBe(false);
-    click(tick());
-    expect(tucked()).toBe(true);
-
-    // Tucked by hand: more room does not undo it.
-    view.props.autoTuck = false;
-    flushSync();
-    expect(tucked()).toBe(true);
-  });
 });
 
 describe('where the agent pane stands on the stage', () => {
@@ -570,42 +524,6 @@ describe('where the agent pane stands on the stage', () => {
     const sized = rule(paneSource, '.iris-agent-pane-sized');
     expect(sized).toMatch(/height:\s*var\(--agent-pane-height\);/);
     expect(sized).not.toMatch(/max-height/);
-  });
-
-  it('keeps its room when pulled out on a narrow stage, lying over what is docked beside it', () => {
-    const view = render([running(), returned()], { onCompare: vi.fn(), shift: 392 });
-    const over = () => layer().classList.contains('iris-agent-pane-layer-over');
-    expect(over()).toBe(false);
-
-    // The stage becomes too narrow: tucked, the pane stays clear of the reserved room.
-    view.props.autoTuck = true;
-    flushSync();
-    expect(tucked()).toBe(true);
-    expect(over()).toBe(false);
-
-    // Pulled out by hand, it is laid out in its own room, not in what is left of the stage.
-    click(tick());
-    expect(tucked()).toBe(false);
-    expect(over()).toBe(true);
-    expect(layer().style.getPropertyValue('--agent-pane-shift')).toBe('392px');
-    expect(document.querySelector('[data-agent-pane-compare]')).not.toBeNull();
-
-    click(tick());
-    expect(over()).toBe(false);
-
-    // With room for both panes the pane never lies over its neighbour.
-    click(tick());
-    view.props.autoTuck = false;
-    flushSync();
-    expect(tucked()).toBe(false);
-    expect(over()).toBe(false);
-
-    const wide = rule(paneSource, '.iris-agent-pane-layer-over');
-    expect(wide).toMatch(
-      /right:\s*min\(var\(--agent-pane-shift, 0px\), max\(0px, 100% - var\(--agent-pane-room\)\)\);/,
-    );
-    // Above the layer of a tucked pane, so the pane is not drawn under its neighbour.
-    expect(px(wide, 'z-index')[0]).toBeGreaterThan(px(rule(paneSource, '.iris-agent-pane-layer'), 'z-index')[0]);
   });
 
   it('gives up the count line, then the logos, before Compare or the chevron', () => {

@@ -4,10 +4,8 @@ import {
   buildSubagentStream,
   groupSubagentSteps,
   isNearStreamEnd,
-  layoutSubagentStage,
   mergeTranscriptPages,
   STREAM_FOLLOW_SLACK,
-  STREAM_PANE_WIDTH,
   transcriptRowsLeftBehind,
   type SubagentStreamStep,
 } from './subagentStream';
@@ -140,48 +138,6 @@ describe('buildSubagentStream', () => {
     );
     expect(view.output).toBe('Verification is the constraint.');
     expect(view.steps).toEqual([]);
-  });
-});
-
-describe('layoutSubagentStage', () => {
-  it('reserves nothing while the stream pane is closed', () => {
-    expect(layoutSubagentStage(1400, false)).toEqual({
-      streamWidth: STREAM_PANE_WIDTH,
-      agentPaneShift: 0,
-      autoTuck: false,
-      transcriptInset: 0,
-    });
-  });
-
-  it('glides the agent pane left and moves the transcript aside on a wide stage', () => {
-    const layout = layoutSubagentStage(1400, true);
-    expect(layout.streamWidth).toBe(STREAM_PANE_WIDTH);
-    expect(layout.agentPaneShift).toBe(STREAM_PANE_WIDTH + 10);
-    expect(layout.autoTuck).toBe(false);
-    expect(layout.transcriptInset).toBe(STREAM_PANE_WIDTH + 16);
-  });
-
-  it('tucks the agent pane when the stage cannot hold both panes beside the transcript', () => {
-    const layout = layoutSubagentStage(900, true);
-    expect(layout.autoTuck).toBe(true);
-    expect(layout.agentPaneShift).toBeGreaterThan(0);
-    // The transcript still has room beside the stream pane alone.
-    expect(layout.transcriptInset).toBeGreaterThan(0);
-  });
-
-  it('lays the stream pane over the transcript, no wider than the stage, when it is very narrow', () => {
-    const layout = layoutSubagentStage(360, true);
-    expect(layout.streamWidth).toBe(318);
-    expect(360 - layout.agentPaneShift).toBe(26);
-    expect(layout.agentPaneShift).toBe(layout.streamWidth + 16);
-    expect(layout.autoTuck).toBe(true);
-    expect(layout.transcriptInset).toBe(0);
-  });
-
-  it('treats a stage that has not been measured as wide', () => {
-    const layout = layoutSubagentStage(0, true);
-    expect(layout.streamWidth).toBe(STREAM_PANE_WIDTH);
-    expect(layout.autoTuck).toBe(false);
   });
 });
 

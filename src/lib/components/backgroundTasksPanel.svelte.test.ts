@@ -317,6 +317,86 @@ describe('scope', () => {
 });
 
 describe('reading and timers', () => {
+  it('keeps two running rows and open output mounted through chat replacements and slow polls', async () => {
+    vi.useFakeTimers();
+    const api = fakeApi();
+    const pair = [task(), task({ id: 'watch' })];
+    api.list.mockResolvedValue(listOf(pair));
+    const props = await render(api);
+    await click('[data-task-output-button]');
+    const first = rows();
+    const text = q('[data-task-output-text]')!;
+    Object.defineProperty(text, 'scrollHeight', { value: 400 });
+    text.scrollTop = 18;
+    text.dispatchEvent(new Event('scroll'));
+    const check = () => {
+      expect(document.body.textContent).not.toContain('Reading background tasks');
+      expect(rows()[0]).toBe(first[0]);
+      expect(rows()[1]).toBe(first[1]);
+      expect(q('[data-task-output-text]')).toBe(text);
+      expect(text.scrollTop).toBe(18);
+    };
+    for (let i = 0; i < 3; i++) {
+      props.context = { session: { ...demoSession } };
+      flushSync();
+      check();
+    }
+    expect(api.list).toHaveBeenCalledTimes(1);
+    let resolve!: (list: BackgroundTaskList) => void;
+    api.list.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await vi.advanceTimersByTimeAsync(TASK_LIST_POLL_MS);
+    check();
+    resolve(listOf(pair.map(t => ({ ...t }))));
+    await settle();
+    check();
+    api.list.mockRejectedValueOnce(new Error('offline'));
+    await click('[data-tasks-refresh]');
+    check();
+    expect(q<HTMLButtonElement>('[data-task-stop]')!.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(TASK_LIST_POLL_MS);
+    check();
+    expect(q<HTMLButtonElement>('[data-task-stop]')!.disabled).toBe(false);
+    props.context = { session: { ...demoSession, hostId: 'host-other' } };
+    flushSync();
+    expect(rows()).toHaveLength(0);
+    expect(q('[data-task-output]')).toBeNull();
+  });
+
+  it('keeps incomplete profiles stale while applying exits from healthy profiles', async () => {
+    const api = fakeApi();
+    await render(api);
+    await click('[data-task-scope-all]');
+    const retained = rows()[0];
+    api.listAll.mockResolvedValue(listOf([{ ...betaTask(), status: 'exited' }], [
+      source({ supported: false, reason: 'gateway_unavailable' }),
+      source({ agentId: 'agent-beta' }),
+    ]));
+    await click('[data-tasks-refresh]');
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toBe(retained);
+    expect(q('[data-task-state]')!.textContent).toBe('Stale');
+    expect(q<HTMLButtonElement>('[data-task-stop]')!.disabled).toBe(true);
+    expect(q('[data-tasks-finished-toggle]')!.textContent).toContain('(1)');
+    api.listAll.mockResolvedValue(listOf([]));
+    await click('[data-tasks-refresh]');
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('drops pending confirmations and late reads when switching scope', async () => {
+    const api = fakeApi();
+    await render(api);
+    let resolve!: (list: BackgroundTaskList) => void;
+    api.list.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await click('[data-tasks-refresh]');
+    await click('[data-task-stop]');
+    await click('[data-task-scope-all]');
+    settleConfirmDialog(true);
+    resolve(listOf([]));
+    await settle();
+    expect(api.control).not.toHaveBeenCalled();
+    expect(rows()).toHaveLength(2);
+  });
+
   it('reads again every few seconds only while a task is going and the list is on screen', async () => {
     vi.useFakeTimers();
     const api = fakeApi();
@@ -365,6 +445,23 @@ describe('reading and timers', () => {
     await render(api);
     await click('[data-tasks-refresh]');
     expect(api.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the selected output in place when a task finishes, then folds it on close', async () => {
+    const api = fakeApi();
+    await render(api);
+    await click('[data-task-output-button]');
+    const text = q('[data-task-output-text]');
+    api.list.mockResolvedValue(listOf([task({
+      status: 'exited', exitCode: 0, canPause: false, canStop: false,
+    })]));
+    await click('[data-tasks-refresh]');
+    expect(q('[data-task-output-text]')).toBe(text);
+    expect(q('[data-task-stop]')).toBeNull();
+    expect(q('[data-task-state]')!.textContent).not.toBe('Running');
+    await click('[data-task-output-button]');
+    expect(rows()).toHaveLength(0);
+    expect(q('[data-tasks-finished-toggle]')).toBeTruthy();
   });
 
   it('reports a list that could not be read', async () => {
@@ -614,7 +711,7 @@ describe('floating background tasks on the chat stage', () => {
   async function stage(taskApi: BackgroundTaskApi, roster: SessionSubagentRoster | null = null) {
     const props = $state({
       taskApi, roster, agentId: 'agent-alpha', sessionId: 'sess-1',
-      stageWidth: 1400, turnActive: false, updatedAt: 1,
+      turnActive: false, updatedAt: 1,
     });
     mounted = mount(SubagentStage, { target: document.body, props });
     flushSync();
@@ -626,6 +723,27 @@ describe('floating background tasks on the chat stage', () => {
     await vi.advanceTimersByTimeAsync(TASK_LIST_POLL_MS);
     await settle();
   }
+
+  it('keeps the drawer and output on partial reads and accepts a confirmed exit', async () => {
+    const api = fakeApi();
+    api.list.mockResolvedValue(listOf([task(), task({ id: 'watch' })]));
+    await stage(api);
+    await click('[data-task-toggle-output]');
+    const first = rows()[0];
+    const text = q('[data-task-output-text]');
+    expect(text).toBeTruthy();
+    api.list.mockRejectedValueOnce(new Error('offline'));
+    await poll();
+    expect(q<HTMLButtonElement>('[data-task-stop]')!.disabled).toBe(true);
+    api.list.mockResolvedValueOnce(listOf([task({ id: 'watch', status: 'exited', exitCode: 0 })],
+      [source({ truncated: true })]));
+    await poll();
+    expect(rows()[0]).toBe(first);
+    expect(q('[data-task-output-text]')).toBe(text);
+    expect(pane()?.textContent).toContain('1 finished');
+    await poll();
+    expect(q<HTMLButtonElement>('[data-task-stop]')!.disabled).toBe(false);
+  });
 
   it('discovers a task mid-turn without idle or per-token reads, then holds the final row', async () => {
     const api = fakeApi();
@@ -718,25 +836,18 @@ describe('floating background tasks on the chat stage', () => {
     expect(pane()).toBeNull();
   });
 
-  it('stacks below workers, moves with them, and allows independent narrow-stage overrides', async () => {
-    const props = await stage(fakeApi(), { supported: true, items: [{
+  it('stacks below workers and stays in place when inspecting one', async () => {
+    await stage(fakeApi(), { supported: true, items: [{
       subagentId: 'worker', depth: 0, goal: 'Review logs', status: 'running',
       live: true, acceptingSteer: false, toolCount: 0, recentTools: [], filesRead: [],
       filesWritten: [], startedAt: Date.now(), updatedAt: Date.now(),
     }] });
     const layer = q('.iris-working-stack > [data-agent-pane-layer] + [data-task-pane-layer]')!;
-    expect(layer.style.getPropertyValue('--agent-pane-shift')).toBe('0px');
+    expect(layer.isConnected).toBe(true);
     await click('[data-agent-pane-row]');
-    expect(layer.style.getPropertyValue('--agent-pane-shift')).toBe('392px');
-    props.stageWidth = 760;
-    await settle();
-    expect(pane()?.dataset.tucked).toBe('true');
-    await click(tick);
+    expect(q('[data-stream-pane]')).toBeNull();
     expect(pane()?.dataset.tucked).toBe('false');
-    expect(q('[data-agent-pane]')?.dataset.tucked).toBe('true');
-    expect(layer.classList.contains('iris-agent-pane-layer-over')).toBe(true);
-    await click('[data-agent-pane-row]');
-    expect(layer.style.getPropertyValue('--agent-pane-shift')).toBe('0px');
+    expect(layer.isConnected).toBe(true);
     expect(q('[data-agent-pane]')?.dataset.tucked).toBe('false');
   });
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import {
-    activeTasks, backgroundTaskApi, taskPaneSummary, taskKey, TASK_LIST_POLL_MS,
+    activeTasks, reconcileTaskRows, backgroundTaskApi, taskPaneSummary, taskKey, TASK_LIST_POLL_MS,
     type BackgroundTaskApi,
   } from '../backgroundTasks';
   import { taskControls } from '../backgroundTaskControls.svelte';
@@ -18,16 +18,14 @@
     sessionId: string;
     turnActive: boolean;
     updatedAt?: number;
-    shift: number;
-    autoTuck: boolean;
     api?: BackgroundTaskApi;
   }
 
-  let { agentId, sessionId, turnActive, updatedAt, shift, autoTuck, api = backgroundTaskApi }: Props = $props();
+  let { agentId, sessionId, turnActive, updatedAt, api = backgroundTaskApi }: Props = $props();
   let tasks = $state<BackgroundTask[]>([]);
   let fetchedAtMs = $state(0);
   let openKey = $state<string | null>(null);
-  let stale = $state(false);
+  let stale = $state(new Set<string>());
   const active = $derived(activeTasks(tasks));
   const working = $derived(active.length > 0);
   const summary = $derived(taskPaneSummary(tasks));
@@ -44,8 +42,7 @@
 
   let dismissed = $state(untrack(readDismissal));
   let collapsed = $state(false);
-  let showOverStream = $state(false);
-  const tucked = $derived(dismissed !== null || (autoTuck && !showOverStream));
+  const tucked = $derived(dismissed !== null);
 
   function remember(keys: string[] | null) {
     dismissed = keys;
@@ -60,12 +57,7 @@
   function toggleTuck() {
     const opening = tucked;
     remember(opening ? null : tasks.map(taskKey));
-    showOverStream = opening && autoTuck;
   }
-
-  $effect(() => {
-    if (!autoTuck) showOverStream = false;
-  });
 
   $effect(() => {
     if (working && !tucked && !collapsed) return holdSecondTick();
@@ -94,13 +86,10 @@
       retry = list.sources.some((source) =>
         source.reason === 'connecting' || source.reason === 'gateway_unavailable',
       );
-      if (retry) {
-        stale = true;
-        return;
-      }
-      stale = false;
       const previous = new Set(tasks.map(taskKey));
-      tasks = list.tasks;
+      const merged = reconcileTaskRows(tasks, list);
+      stale = merged.stale;
+      tasks = merged.tasks;
       fetchedAtMs = Date.now();
       if (!tasks.some((task) => taskKey(task) === openKey)) openKey = null;
       // Finishing, reordering and aging out are not starts. A new task opens
@@ -108,7 +97,7 @@
       if (tasks.some((task) => !previous.has(taskKey(task)))) collapsed = false;
       if (dismissed && tasks.some((task) => !dismissed?.includes(taskKey(task)))) remember(null);
     } catch {
-      stale = true;
+      stale = new Set(tasks.map(taskKey));
       retry = true;
     } finally {
       reading = false;
@@ -134,6 +123,7 @@
     window.addEventListener('focus', refresh);
     return () => {
       disposed = true;
+      controls.reset();
       clearTimeout(timer);
       window.removeEventListener('focus', refresh);
     };
@@ -141,12 +131,12 @@
 
   const controls = taskControls(() => api, (next) => {
     tasks = tasks.map((task) => taskKey(task) === taskKey(next) ? next : task);
-  }, refresh);
+  }, refresh, () => tasks, () => stale);
 </script>
 
 {#if tasks.length}
   <WorkingPane
-    tasks {shift} {autoTuck} {tucked} {working} {summary} {toggleTuck}
+    tasks {tucked} {working} {summary} {toggleTuck}
     listOpen={!collapsed}
     toggleList={() => (collapsed = !collapsed)}
   >
@@ -158,13 +148,10 @@
       {#if working}<span class="iris-agent-pane-pulse" aria-hidden="true"></span>{/if}
     {/snippet}
     {#snippet children()}
-      {#if stale}
-        <span class="iris-muted px-2 text-scaled-[11px]">Task status unavailable. Showing last update.</span>
-      {/if}
       {#each tasks as task (taskKey(task))}
         {@const key = taskKey(task)}
         <BackgroundTaskRow
-          compact {task} {fetchedAtMs}
+          compact stale={stale.has(key)} {task} {fetchedAtMs}
           nowMs={secondTick.now}
           outputOpen={openKey === key}
           onToggleOutput={() => (openKey = openKey === key ? null : key)}

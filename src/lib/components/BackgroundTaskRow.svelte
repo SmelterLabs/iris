@@ -29,7 +29,8 @@
     onOpenSession?: () => void;
     outputOpen?: boolean;
     onToggleOutput?: () => void;
-    /** The action in progress for this task, which turns its buttons off. */
+    /** A retained row awaiting confirmation from the gateway. */
+    stale?: boolean;
     busy?: BackgroundTaskAction | null;
     onControl?: (action: BackgroundTaskAction) => void;
     /** Why the last action did not work. */
@@ -46,6 +47,7 @@
     onOpenSession,
     outputOpen = false,
     onToggleOutput,
+    stale = false,
     busy = null,
     onControl,
     error = null,
@@ -66,13 +68,13 @@
   data-task-status={task.status}
 >
   <div class="iris-task-row-top">
-    <span class="iris-task-dot iris-task-dot-{state.tone}" aria-hidden="true"></span>
+    <span class="iris-task-dot iris-task-dot-{stale ? 'stale' : state.tone}" aria-hidden="true"></span>
     <button
       type="button"
       class="iris-task-label iris-focus-ring text-scaled-[12px]"
       title={task.command}
       aria-expanded={outputOpen}
-      aria-label="{task.label}: {state.label}, {elapsed}. {outputOpen ? 'Hide' : 'Show'} output"
+      aria-label="{task.label}: {stale ? 'Stale' : state.label}, {elapsed}. {outputOpen ? 'Hide' : 'Show'} output"
       data-task-toggle-output
       onclick={() => onToggleOutput?.()}
     >
@@ -87,7 +89,9 @@
   </div>
 
   <div class="iris-task-meta text-scaled-[10.5px]">
-    <span class="iris-task-state iris-task-state-{state.tone}" data-task-state>{state.label}</span>
+    <span class="iris-task-state iris-task-state-{stale ? 'stale' : state.tone}" data-task-state
+      title={stale ? 'Showing last update. Controls resume when the gateway confirms this task.' : undefined}
+    >{stale ? 'Stale' : state.label}</span>
     {#if showAgent}
       <span class="iris-task-agent" title={agentTitle} data-task-agent>
         <span class="iris-task-agent-dot" style="background: {task.agentColor}" aria-hidden="true"></span>
@@ -111,11 +115,9 @@
       {/if}
     {/if}
     {#if compact && !outputOpen && task.lastOutputLine.trim()}
-      {#key task.lastOutputLine}
-        <span class="activity truncate" title={task.lastOutputLine} data-task-last-line>
-          {task.lastOutputLine}
-        </span>
-      {/key}
+      <span class="activity truncate" title={task.lastOutputLine} data-task-last-line>
+        {task.lastOutputLine}
+      </span>
     {/if}
   </div>
 
@@ -141,7 +143,7 @@
         <button
           type="button"
           class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
-          disabled={busy !== null}
+          disabled={stale || busy !== null}
           data-task-pause
           onclick={() => onControl?.('pause')}
         >
@@ -152,7 +154,7 @@
         <button
           type="button"
           class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
-          disabled={busy !== null}
+          disabled={stale || busy !== null}
           data-task-resume
           onclick={() => onControl?.('resume')}
         >
@@ -163,7 +165,7 @@
         <button
           type="button"
           class="iris-control iris-task-stop iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
-          disabled={busy !== null}
+          disabled={stale || busy !== null}
           data-task-stop
           onclick={() => onControl?.('stop')}
         >
@@ -198,14 +200,6 @@
   .activity {
     color: var(--text-muted);
     font-family: var(--font-mono);
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .activity {
-      animation: roll-in 230ms ease-out;
-    }
-  }
-  @keyframes roll-in {
-    from { transform: translateY(80%); opacity: 0; }
   }
   .iris-task-row {
     display: flex;

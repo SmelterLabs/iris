@@ -3,8 +3,6 @@
 
   interface Props {
     tasks?: boolean;
-    shift: number;
-    autoTuck: boolean;
     tucked: boolean;
     listOpen: boolean;
     working: boolean;
@@ -16,7 +14,7 @@
     children: Snippet;
   }
 
-  let { tasks = false, shift, autoTuck, tucked, listOpen, working, summary,
+  let { tasks = false, tucked, listOpen, working, summary,
     toggleTuck, toggleList, icon, action, children }: Props = $props();
   const name = $derived(tasks ? 'background tasks pane' : 'agent pane');
 
@@ -123,8 +121,6 @@
 
 <div
   class="iris-agent-pane-layer"
-  class:iris-agent-pane-layer-over={autoTuck && !tucked}
-  style="--agent-pane-shift:{Math.max(0, shift)}px"
   data-agent-pane-layer={tasks ? undefined : true} data-task-pane-layer={tasks ? true : undefined}
   bind:this={layerEl}
 >
@@ -225,34 +221,17 @@
 
 <style>
   :global {
-    /* Covers the stage without taking its clicks, and clips the part of a tucked pane that
-       is past its right edge. That edge stands off the stage's by the width the host
-       reserves there, so a tucked pane is never drawn over what is docked in that room.
-       It is a size container: the pane inside is measured against the stage (`cqh`, and
-       the header's `@container` rule), not against the window. */
+    /* Clip each drawer at the edge of the chat. Size it against the stage. */
     .iris-agent-pane-layer {
       --agent-pane-ease: cubic-bezier(0.2, 0.85, 0.25, 1);
-      /* The least width the pane is laid out in when it is pulled out on a narrow stage:
-         its island, tick and margins. */
-      --agent-pane-room: 372px;
       position: absolute;
       inset: 0;
-      right: var(--agent-pane-shift, 0px);
       z-index: 30;
       overflow: hidden;
       overflow: clip;
       container-type: size;
       pointer-events: none;
-      transition: right 300ms var(--agent-pane-ease);
     }
-    /* Pulled out on a stage too narrow for it and its neighbour: the layer keeps the pane's
-       room, or the whole stage when that is less, and lies over the neighbour. With enough
-       room beside the neighbour this changes nothing. */
-    .iris-agent-pane-layer-over {
-      right: min(var(--agent-pane-shift, 0px), max(0px, 100% - var(--agent-pane-room)));
-      z-index: 36;
-    }
-
     /* Centred on the stage's right edge. One transform carries both the centring and the
        slide (`--agent-pane-x`), so tucking never moves the pane up or down. */
     .iris-agent-pane {
@@ -610,7 +589,7 @@
     }
 
     /* Only form a stack when both layers exist. Each clips its own slide at the
-       stream edge. Vertical sizing still refers to the stage, via the stack. */
+       chat edge. Vertical sizing still refers to the stage, via the stack. */
     .iris-working-stack {
       display: contents;
     }
@@ -624,20 +603,12 @@
       pointer-events: none;
       z-index: 30;
 
-      &:has(.iris-agent-pane-layer-over) {
-        z-index: 36;
-      }
       .iris-agent-pane-layer {
         position: relative;
         inset: auto;
         flex: none;
         container-type: inline-size;
         padding-block: 6px;
-        margin-right: var(--agent-pane-shift);
-        transition-property: margin-right;
-      }
-      .iris-agent-pane-layer-over {
-        margin-right: min(var(--agent-pane-shift), max(0px, 100% - var(--agent-pane-room)));
       }
       .iris-agent-pane {
         position: relative;

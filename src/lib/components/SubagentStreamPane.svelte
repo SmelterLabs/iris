@@ -16,7 +16,6 @@
     groupSubagentSteps,
     isNearStreamEnd,
     mergeTranscriptPages,
-    STREAM_PANE_WIDTH,
     transcriptRowsLeftBehind,
     type SubagentStreamStep,
   } from '../subagentStream';
@@ -35,14 +34,7 @@
   import ReplyMarkdown from './ReplyMarkdown.svelte';
 
   /**
-   * The sub-agent stream pane: one worker read as a small chat of its own, in a glass pane
-   * that stands the full height of the chat stage against its right edge.
-   *
-   * It shows the worker that is inspected (`subagentInspection`), so a click on a pill or on
-   * a row of the agent pane slides it open, the same click or the close button slides it
-   * shut, and a click on another worker changes what it shows without closing. With no
-   * workers it renders nothing.
-   *
+   * Worker detail occupies the upper section of the Agents tab.
    * From the top: the model's logo (orbiting while the worker runs), its name, how it stands
    * and for how long, and close; the task it was given; its reasoning; its tool calls in
    * order, each opening to its arguments and result, the older finished ones folded into one
@@ -65,9 +57,6 @@
     roster: SessionSubagentRoster | null;
     agentId: string;
     sessionId: string;
-    /** The pane's width in pixels; the stage narrows it when it has to. */
-    width?: number;
-    /** Ask the host to read the roster again (after a stop). */
     onRefresh?: () => void;
     /** Open a picture of the returned output in the host's preview. */
     onPreview?: (subject: PreviewSubject) => void;
@@ -87,7 +76,6 @@
     roster,
     agentId,
     sessionId,
-    width = STREAM_PANE_WIDTH,
     onRefresh,
     onPreview = () => {},
     api = defaultApi,
@@ -110,14 +98,7 @@
   });
   const open = $derived(inspected !== null);
 
-  // The worker last shown stays drawn while the pane slides shut.
-  let shownId = $state<string | null>(untrack(() => inspected?.subagentId ?? null));
-  $effect(() => {
-    if (inspected) shownId = inspected.subagentId;
-  });
-  const worker = $derived<SubagentState | null>(
-    inspected ?? (shownId ? (items.find((item) => item.subagentId === shownId) ?? null) : null),
-  );
+  const worker = $derived(inspected);
 
   // Everything read or typed for one worker.
   /** The newest page of the transcript, as last read. */
@@ -402,6 +383,11 @@
     if (open && liveWorker) return holdSecondTick();
   });
 
+  let backButton = $state<HTMLButtonElement>();
+  $effect(() => {
+    if (inspectedId) backButton?.focus({ preventScroll: true });
+  });
+
   function close() {
     subagentInspection.clear();
   }
@@ -424,13 +410,6 @@
     if (event.key === 'Escape' && open && !event.defaultPrevented) {
       event.stopPropagation();
       close();
-    }
-  }
-
-  /** Once the pane has slid shut there is no reason to keep its worker drawn. */
-  function handleTransitionEnd(event: TransitionEvent) {
-    if (event.target === event.currentTarget && event.propertyName === 'transform' && !open) {
-      shownId = null;
     }
   }
 
@@ -648,9 +627,8 @@
 {#if items.length > 0}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <section
-    class="iris-stream-pane iris-float"
-    class:iris-stream-pane-open={open}
-    style="width:{Math.max(0, width)}px;{worker
+    class="iris-stream-pane"
+    style="{worker
       ? modelTintStyle(modelTint(worker.model, { provider: worker.provider }))
       : ''}"
     aria-label={worker ? `Sub-agent stream: ${subagentModelName(worker)}` : 'Sub-agent stream'}
@@ -659,7 +637,6 @@
     data-open={open ? 'true' : 'false'}
     data-stream-worker={worker?.subagentId ?? ''}
     onkeydown={handleKeydown}
-    ontransitionend={handleTransitionEnd}
   >
     {#if worker && view}
       <header class="iris-stream-head">
@@ -680,14 +657,13 @@
         <button
           type="button"
           class="iris-stream-close iris-focus-ring"
-          aria-label="Close the sub-agent stream"
-          title="Close"
+          aria-label="Back to roster"
+          title="Back to roster"
+          bind:this={backButton}
           data-stream-close
           onclick={close}
         >
-          <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
-            <path d="M2 2l8 8M10 2l-8 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-          </svg>
+          <span class="text-scaled-[11px]">← Roster</span>
         </button>
       </header>
 
@@ -928,40 +904,12 @@
 {/if}
 
 <style>
-  /* Stands the height of the stage against its right edge. Closed, it is past that edge. */
   .iris-stream-pane {
-    --stream-ease: cubic-bezier(0.2, 0.85, 0.25, 1);
-    position: absolute;
-    top: 14px;
-    right: 16px;
-    bottom: 14px;
-    z-index: 35;
     display: flex;
+    flex: 1;
     flex-direction: column;
-    max-width: calc(100% - 32px);
+    min-height: 0;
     overflow: hidden;
-    border-radius: 26px;
-    opacity: 0;
-    pointer-events: none;
-    transform: translateX(calc(100% + 28px));
-    transition:
-      transform 290ms var(--stream-ease),
-      opacity 210ms ease,
-      width 290ms var(--stream-ease);
-  }
-  .iris-stream-pane-open {
-    opacity: 1;
-    pointer-events: auto;
-    transform: translateX(0);
-  }
-  /* The model's colour along the pane's edge, over the glass's own border. */
-  .iris-stream-pane::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    box-shadow: inset 0 0 0 1px var(--model-tint-edge, transparent);
-    pointer-events: none;
   }
 
   .iris-stream-head {
@@ -1022,9 +970,9 @@
     flex: none;
     align-items: center;
     justify-content: center;
-    width: 26px;
+    gap: 5px;
     height: 26px;
-    padding: 0;
+    padding: 0 9px;
     border: 0;
     border-radius: 999px;
     background: var(--subagent-pill-quiet);
@@ -1456,7 +1404,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .iris-stream-pane,
     .iris-stream-step,
     .iris-stream-fold-row,
     .iris-stream-fold-chevron,

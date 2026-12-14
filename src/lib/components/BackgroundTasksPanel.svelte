@@ -14,6 +14,7 @@
   import { untrack } from 'svelte';
   import {
     activeTasks,
+    reconcileTaskRows,
     backgroundTaskApi,
     describeUnsupportedSource,
     isTaskActive,
@@ -60,18 +61,31 @@
   let loadError = $state<string | null>(null);
   let openKey = $state<string | null>(null);
   let showFinished = $state(false);
-  const controls = taskControls(() => api, replaceTask, () => void reload(true));
+  let stale = $state(new Set<string>());
+  const controls = taskControls(
+    () => api, replaceTask, () => void reload(true), () => tasks, () => stale,
+  );
 
   const tasks = $derived(list?.tasks ?? []);
   const going = $derived(activeTasks(tasks));
-  const finished = $derived(tasks.filter((task) => !isTaskActive(task)));
+  // Let an open output view receive its final lines before folding the finished task.
+  let keepOpen = $state<string | null>(null);
+  const visibleRows = $derived(tasks.filter((task) => isTaskActive(task) || taskKey(task) === keepOpen));
+  const finished = $derived(tasks.filter((task) => !isTaskActive(task) && taskKey(task) !== keepOpen));
+
+  function toggleOutput(task: BackgroundTask) {
+    const key = taskKey(task);
+    openKey = openKey === key ? null : key;
+    keepOpen = isTaskActive(task) ? openKey : null;
+  }
+
   const summary = $derived(summarizeTasks(tasks));
   const connecting = $derived(
     (list?.sources ?? []).some((source) => !source.supported && source.reason === 'connecting'),
   );
   const notListed = $derived(scope === 'all' && list?.supported ? lastingUnsupportedSources(list) : []);
   const fallback = $derived.by(() => {
-    if (!list || list.supported) return null;
+    if (!list || list.supported || tasks.length) return null;
     const source = lastingUnsupportedSources(list)[0] ?? list.sources[0];
     if (source) return describeUnsupportedSource(source);
     return {
@@ -81,9 +95,16 @@
   });
 
   let generation = 0;
+  let reading = false;
+  let queued = false;
 
   /** Read the list again. `quiet` keeps the Refresh button as it is (the periodic read). */
   export async function reload(quiet = false) {
+    if (reading) {
+      queued = true;
+      return;
+    }
+    reading = true;
     const mine = ++generation;
     const current = session;
     const which = scope;
@@ -94,15 +115,24 @@
           ? await api.list(current.agentId, { sessionId: current.id, includeExited: true })
           : await api.listAll({ includeExited: true });
       if (mine !== generation) return;
-      list = answer;
+      const merged = reconcileTaskRows(tasks, answer);
+      stale = merged.stale;
+      list = { ...answer, tasks: merged.tasks };
       fetchedAtMs = Date.now();
       loadError = null;
-      if (openKey && !answer.tasks.some((task) => taskKey(task) === openKey)) openKey = null;
+      if (openKey && !merged.tasks.some((task) => taskKey(task) === openKey)) openKey = keepOpen = null;
     } catch (err) {
       if (mine !== generation) return;
+      stale = new Set(tasks.map(taskKey));
       loadError = err instanceof Error ? err.message : String(err);
     } finally {
-      if (mine === generation) loading = false;
+      if (mine === generation) {
+        reading = loading = false;
+        if (queued) {
+          queued = false;
+          void reload(true);
+        }
+      }
     }
   }
 
@@ -112,28 +142,28 @@
     rememberedScope = next;
   }
 
-  // Another chat or scope: what was shown belongs to the previous one. Declared before the
-  // effect that reads, so that one starts from the emptied list.
-  $effect(() => {
-    void scope;
-    void session?.id;
-    void session?.agentId;
+  // Refreshes replace the session object even when its identity is unchanged.
+  const identity = $derived(JSON.stringify([scope, session?.hostId, session?.agentId, session?.id]));
+  const activity = $derived(session?.status);
+  const updated = $derived(session?.updatedAt);
+  $effect.pre(() => {
+    void identity;
     untrack(() => {
       list = null;
-      openKey = null;
-      controls.clearErrors();
+      openKey = keepOpen = loadError = null;
+      stale = new Set();
+      showFinished = loading = reading = queued = false;
     });
+    return () => {
+      generation++;
+      controls.reset();
+    };
   });
 
-  // Read when the section comes on screen and whenever what it lists changes: the scope,
-  // the chat, or the chat's activity (a turn that ended may have started or ended a task).
   $effect(() => {
     if (!active) return;
-    void scope;
-    void session?.id;
-    void session?.agentId;
-    void session?.updatedAt;
-    void session?.status;
+    void identity;
+    if (activity !== 'running') void updated;
     untrack(() => void reload(list !== null));
   });
 
@@ -141,7 +171,7 @@
 
   $effect(() => {
     if (!watching) return;
-    const timer = setInterval(() => void reload(true), TASK_LIST_POLL_MS);
+    const timer = setInterval(() => { if (!reading) void reload(true); }, TASK_LIST_POLL_MS);
     return () => clearInterval(timer);
   });
 
@@ -189,7 +219,8 @@
       ? () => context.openSession?.(task.agentId, task.sessionId!)
       : undefined}
     outputOpen={openKey === key}
-    onToggleOutput={() => (openKey = openKey === key ? null : key)}
+    onToggleOutput={() => toggleOutput(task)}
+    stale={stale.has(key)}
     busy={controls.busy[key] ?? null}
     onControl={(action) => void controls.control(task, action)}
     error={controls.errors[key] ?? null}
@@ -251,7 +282,7 @@
   </div>
 
   <div class="min-h-0 flex-1 overflow-y-auto p-2.5">
-    {#if loadError}
+    {#if loadError && !tasks.length}
       <p class="iris-tint-err mb-2 rounded-lg px-2.5 py-1.5 text-scaled-[11px] leading-relaxed" role="alert" data-tasks-error>
         Background tasks could not be read: {loadError}
       </p>
@@ -277,7 +308,7 @@
       </div>
     {:else}
       <div class="flex flex-col gap-1">
-        {#each going as task (taskKey(task))}
+        {#each visibleRows as task (taskKey(task))}
           {@render taskRow(task)}
         {/each}
         {#if going.length === 0}
