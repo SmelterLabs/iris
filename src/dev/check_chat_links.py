@@ -52,7 +52,11 @@ def check(page: Page) -> None:
     page.mouse.click(first["x"] + 12, first["y"] + 8, button="right")
     page.locator('[data-item="copy-message"]').click()
     copied = page.evaluate("window.copied")
-    assert all(text in copied for text in expected), copied
+    source, report, long_path, url, token = expected
+    assert copied == (
+        f"Updated {source} and saved the report to {report}.\n\n"
+        f"Also check {long_path}.\n\n{url}\n\n{token}"
+    ), repr(copied)
     opened = 0
     for index, link in enumerate(links.all()):
         link.scroll_into_view_if_needed()

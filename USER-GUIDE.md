@@ -368,8 +368,10 @@ Only what was written to be read sits in a bubble: short messages sit on the rig
 
 ### Replies: formatting, files and media
 
-- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. Right-click a link for **Open in Browser pane** (on Windows, to see the page alongside your chat), **Open in external browser** and **Copy link**. A link never opens in the Iris window itself.
-- **Files in replies:** a file path or a link to a file that the Artifacts tab can show opens there when clicked.
+- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. Right-click a web link for **Open in Browser pane** (on Windows, to see the page alongside your chat), **Open in external browser** and **Copy link**. Web links never replace your chat.
+- **Files in replies** open in Artifacts when you click a supported file link, including a local HTML report. On desktop, right-click a file or folder path and choose **Reveal in file manager** to see its containing folder. Explorer and Finder select the item. On Linux the containing folder opens. A source reference such as `src/components/ExamplePanel.svelte:3677` reveals the file and keeps the line number in your message.
+- **Reveal in file manager** works for paths on this computer. Relative paths use the session’s working folder or, if that is missing, its uniquely named project folder. For a remote session or a relative path without a known folder, the menu explains why Reveal is unavailable. If the item has moved or access is denied, Iris shows the error by the message box.
+- **Long links and inline code** wrap as you resize the workspace rail. You can click or right-click any line of a link. Selecting and copying a path keeps its original text. Wide code blocks scroll sideways inside the block.
 - **Media from the agent:** when an agent includes media (a Hermes `MEDIA:<path>` tag, a Markdown image pointing at a file or an `https://` address, or an image part), Iris shows it in the reply:
   - **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.avif`, `.svg`, `.ico`) appear where they are mentioned; large ones are scaled down. Click a standalone image for a fullscreen preview. A linked image still opens its link.
   - **Audio** (`.mp3`, `.wav`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.flac`) and **video** (`.mp4`, `.mov`, `.webm`, `.mkv`, `.m4v`, `.ogv`) play inline with their own controls. Refreshing the chat keeps your place in unchanged videos. If a video cannot play, its label explains the problem.
@@ -918,7 +920,8 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | A message | **Copy message**, **Copy as Markdown** (agent replies), **Quote in reply**, **Fork from here** ([when available](#fork-from-here)) |
 | Selected text in the conversation | **Copy**, **Quote in reply**, **Ask about this in a new session** (a new session with the same agent, its message starting with the quote) |
 | A code block | **Copy code**, **Send to terminal** (puts the code on the command line of the Terminal tab), **Save as file…**, then the message's items |
-| A link | **Open in Browser pane**, **Open in external browser**, **Copy link** |
+| A file or folder path in a reply | **Reveal in file manager**, followed by the message actions |
+| A web link | **Open in Browser pane**, **Open in external browser**, **Copy link** |
 | A picture in the conversation | **Open preview**, **Copy image** |
 | An attached file in the conversation | **Open preview**, or **Open** for a file in a reply |
 | The message box | **Cut**, **Copy**, **Paste** (copied files and pictures become attachments), **Paste as plain text**, **Select all**, **Upload files**, **Take a screenshot** |

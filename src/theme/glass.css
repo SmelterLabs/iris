@@ -563,6 +563,17 @@ select optgroup {
   text-decoration-style: solid;
 }
 
+/* Keep the keyboard target inline. An absolutely positioned button creates
+   a block boundary in innerText, adding a newline to Copy message. */
+.iris-artifact-link > button {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+}
+
 .iris-artifact-link:has(> button:focus-visible) {
   box-shadow: 0 0 0 2px var(--glass-input-focus);
 }
@@ -572,13 +583,13 @@ select optgroup {
   text-decoration: none;
 }
 
-.iris-md .iris-artifact-link > code {
+.iris-md .iris-artifact-link code {
   color: var(--accent-ink);
   text-decoration: underline dotted;
   text-underline-offset: 2px;
 }
 
-.iris-md .iris-artifact-link:hover > code {
+.iris-md .iris-artifact-link:hover code {
   color: var(--ink);
   text-decoration-style: solid;
 }

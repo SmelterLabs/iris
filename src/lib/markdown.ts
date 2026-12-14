@@ -89,7 +89,7 @@ function renderClickableImage(src: string, alt: string, title?: string | null): 
  */
 function renderArtifactLink(target: string, labelHtml: string): string {
   const action = `Open ${escapeHtml(target)} in Artifacts`;
-  return `<span class="iris-artifact-link" data-artifact-path="${encodeURIComponent(target)}" title="${action}"><button type="button" class="sr-only" aria-label="${action}"></button>${labelHtml}</span>`;
+  return `<span class="iris-artifact-link" data-artifact-path="${encodeURIComponent(target)}" title="${action}"><button type="button" aria-label="${action}"></button>${labelHtml}</span>`;
 }
 
 // Preserve local destinations that have no Artifacts viewer. The sanitizer removes

@@ -223,7 +223,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/conversation.md#reply-markdown)
 
 - **Markdown replies** — GFM with tables, syntax-highlighted code and sanitised HTML.
-- **File links** — file paths and file links in a reply open in the Artifacts tab.
+- **File links** — Click a supported file to preview it in Artifacts. On desktop, right-click a local file or folder in a reply to [reveal it in the file manager](docs/workspace.md#links-in-the-chat). The message actions remain available.
 - **Image preview** — clicking a standalone reply image opens it fullscreen. Images inside links keep their link action.
 
 ## See media in replies
@@ -536,7 +536,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](TECHNICAL-GUIDE.md#interface-contracts) · [Shortcut registry](src/lib/shortcuts.ts)
 
 - **Settings navigation** — switch sections by mouse or keyboard; preferences and explicit forms save separately.
-- **Chat width** — choose one of four transcript widths above a centered message box with its own width limit. Both shrink to fit beside open panels.
+- **Chat width** — choose one of four transcript widths above a centered message box with its own width limit. Both shrink to fit beside open panels. [Long links and inline code wrap](src/dev/check_chat_links.py) while fenced code scrolls independently.
 - **Regional text zoom** — adjust and reset sidebar and chat independently by key, wheel or setting.
 - **Surface contrast** — select popup transparency with system accessibility overrides.
 - **Status bar layout** — show, hide or compact indicators as width changes; the message count of the open session sits with the session figures.
