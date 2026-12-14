@@ -3,8 +3,6 @@
 
   interface Props {
     tasks?: boolean;
-    shift: number;
-    autoTuck: boolean;
     tucked: boolean;
     listOpen: boolean;
     working: boolean;
@@ -16,7 +14,7 @@
     children: Snippet;
   }
 
-  let { tasks = false, shift, autoTuck, tucked, listOpen, working, summary,
+  let { tasks = false, tucked, listOpen, working, summary,
     toggleTuck, toggleList, icon, action, children }: Props = $props();
   const name = $derived(tasks ? 'background tasks pane' : 'agent pane');
 
@@ -123,8 +121,6 @@
 
 <div
   class="iris-agent-pane-layer"
-  class:iris-agent-pane-layer-over={autoTuck && !tucked}
-  style="--agent-pane-shift:{Math.max(0, shift)}px"
   data-agent-pane-layer={tasks ? undefined : true} data-task-pane-layer={tasks ? true : undefined}
   bind:this={layerEl}
 >
@@ -225,34 +221,17 @@
 
 <style>
   :global {
-    /* Covers the stage without taking its clicks, and clips the part of a tucked pane that
-       is past its right edge. That edge stands off the stage's by the width the host
-       reserves there, so a tucked pane is never drawn over what is docked in that room.
-       It is a size container: the pane inside is measured against the stage (`cqh`, and
-       the header's `@container` rule), not against the window. */
+    /* Clip each drawer at the edge of the chat. Size it against the stage. */
     .iris-agent-pane-layer {
       --agent-pane-ease: cubic-bezier(0.2, 0.85, 0.25, 1);
-      /* The least width the pane is laid out in when it is pulled out on a narrow stage:
-         its island, tick and margins. */
-      --agent-pane-room: 372px;
       position: absolute;
       inset: 0;
-      right: var(--agent-pane-shift, 0px);
       z-index: 30;
       overflow: hidden;
       overflow: clip;
       container-type: size;
       pointer-events: none;
-      transition: right 300ms var(--agent-pane-ease);
     }
-    /* Pulled out on a stage too narrow for it and its neighbour: the layer keeps the pane's
-       room, or the whole stage when that is less, and lies over the neighbour. With enough
-       room beside the neighbour this changes nothing. */
-    .iris-agent-pane-layer-over {
-      right: min(var(--agent-pane-shift, 0px), max(0px, 100% - var(--agent-pane-room)));
-      z-index: 36;
-    }
-
     /* Centred on the stage's right edge. One transform carries both the centring and the
        slide (`--agent-pane-x`), so tucking never moves the pane up or down. */
     .iris-agent-pane {
@@ -292,7 +271,7 @@
       justify-content: center;
       gap: 4px;
       width: var(--agent-pane-tick);
-      height: 52px;
+      height: 44px;
       padding: 0;
       border: 0;
       border-radius: 12px 0 0 12px;
@@ -302,7 +281,7 @@
     }
     /* Beside a pane that is only its header, the tick is no taller than the header. */
     .iris-agent-pane-collapsed .iris-agent-pane-tick {
-      height: 34px;
+      height: 28px;
       gap: 2px;
     }
     .iris-agent-pane-collapsed .iris-agent-pane-tick-bar {
@@ -351,18 +330,18 @@
       flex-direction: column;
       min-width: 0;
       max-height: calc(100cqh - 2 * var(--agent-pane-edge));
-      border-radius: 18px;
+      border-radius: 13px;
       box-shadow: 0 4px 14px -6px var(--agent-pane-glow);
     }
     .iris-agent-pane-island {
       position: relative;
       display: flex;
       flex-direction: column;
-      width: 320px;
+      width: 300px;
       max-width: 100%;
       min-height: 0;
       overflow: hidden;
-      border-radius: 18px;
+      border-radius: 13px;
       transition: opacity 220ms ease;
     }
     .iris-agent-pane-collapsed .iris-agent-pane-island {
@@ -380,8 +359,10 @@
       display: flex;
       flex: none;
       align-items: center;
-      gap: 7px;
-      padding: 6px 10px;
+      gap: 5px;
+      padding: 3px 7px;
+      font-weight: 400;
+      line-height: 1.2;
       transition: background 150ms ease;
     }
     .iris-agent-pane-head:hover {
@@ -403,7 +384,7 @@
       min-width: 0;
       overflow: hidden;
       color: var(--ink);
-      font-weight: 600;
+      font-weight: 400;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -411,12 +392,13 @@
       position: relative;
       z-index: 1;
       flex: none;
-      padding: 2px 8px;
+      min-height: 20px;
+      padding: 2px 6px;
       border: 0;
       border-radius: 999px;
       background: var(--subagent-pill-quiet);
       color: var(--text-muted);
-      font-weight: 500;
+      font-weight: 400;
       white-space: nowrap;
       cursor: pointer;
       transition:
@@ -466,10 +448,10 @@
       display: flex;
       flex: 0 1 auto;
       flex-direction: column;
-      gap: 2px;
+      gap: 1px;
       min-height: 0;
       overflow-y: auto;
-      padding: 4px 5px 6px;
+      padding: 2px 4px 6px;
       border-top: 1px solid var(--glass-hairline);
     }
     /* A height set from the handle. The ceiling on `.iris-agent-pane-glow` still wins, so a
@@ -493,24 +475,24 @@
     .iris-agent-pane-run {
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 1px;
     }
     .iris-agent-pane-earlier {
-      margin-top: 2px;
-      padding-top: 3px;
+      margin-top: 1px;
+      padding-top: 1px;
       border-top: 1px solid var(--glass-hairline);
     }
     .iris-agent-pane-earlier-toggle {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       width: 100%;
-      padding: 3px 9px 3px 10px;
+      padding: 2px 6px;
       border: 0;
       border-radius: 10px;
       background: transparent;
       color: var(--text-muted);
-      font-weight: 500;
+      font-weight: 400;
       text-align: left;
       cursor: pointer;
       transition:
@@ -532,13 +514,13 @@
     .iris-agent-pane-run-head {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 4px 9px 1px 10px;
+      gap: 4px;
+      padding: 2px 6px 1px;
       color: var(--text-dim);
       white-space: nowrap;
     }
     .iris-agent-pane-run-name {
-      font-weight: 600;
+      font-weight: 400;
       letter-spacing: 0.02em;
     }
     .iris-agent-pane-run-rule {
@@ -610,7 +592,7 @@
     }
 
     /* Only form a stack when both layers exist. Each clips its own slide at the
-       stream edge. Vertical sizing still refers to the stage, via the stack. */
+       chat edge. Vertical sizing still refers to the stage, via the stack. */
     .iris-working-stack {
       display: contents;
     }
@@ -624,20 +606,12 @@
       pointer-events: none;
       z-index: 30;
 
-      &:has(.iris-agent-pane-layer-over) {
-        z-index: 36;
-      }
       .iris-agent-pane-layer {
         position: relative;
         inset: auto;
         flex: none;
         container-type: inline-size;
-        padding-block: 6px;
-        margin-right: var(--agent-pane-shift);
-        transition-property: margin-right;
-      }
-      .iris-agent-pane-layer-over {
-        margin-right: min(var(--agent-pane-shift), max(0px, 100% - var(--agent-pane-room)));
+        padding-block: 3px;
       }
       .iris-agent-pane {
         position: relative;
