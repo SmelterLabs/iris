@@ -1,0 +1,416 @@
+use crate::{config::IrisConfig, gateway::GatewayClient, AppState};
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::Response,
+    routing::get,
+    Router,
+};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, Instant},
+};
+use tokio::sync::OnceCell;
+
+const LIFETIME: Duration = Duration::from_secs(3600);
+const MAX_GRANTS: usize = 256;
+
+type Entries = Arc<Mutex<HashMap<String, Arc<Grant>>>>;
+#[derive(Default)]
+pub(crate) struct Registry {
+    entries: Entries,
+    port: OnceCell<u16>,
+}
+
+pub(crate) enum Source {
+    Local(Mutex<File>),
+    Remote { path: String, version: String },
+}
+
+struct Grant {
+    source: Source,
+    size: u64,
+    mime: &'static str,
+    agent: String,
+    host: String,
+    base: String,
+    secret_ref: String,
+    config: Arc<RwLock<IrisConfig>>,
+    gateway: Arc<GatewayClient>,
+    expires: Instant,
+}
+
+impl Registry {
+    pub fn router<S: Clone + Send + Sync + 'static>(&self, route: &str) -> Router<S> {
+        Router::new()
+            .route(route, get(serve))
+            .with_state(self.entries.clone())
+    }
+
+    async fn listen(&self) -> std::io::Result<u16> {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let router = self.router("/media/{token}");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Ok(port)
+    }
+
+    pub async fn register(
+        &self,
+        state: &AppState,
+        cfg: &IrisConfig,
+        agent: &str,
+        web: bool,
+        source: Source,
+        size: u64,
+        mime: &'static str,
+    ) -> Result<String, String> {
+        let (_, host) = cfg.host_for_agent(agent).ok_or("Unknown agent")?;
+        let base = cfg.agent_base_url(agent).ok_or("Unknown agent")?;
+        let prefix = if web {
+            "/api".to_owned()
+        } else {
+            let port = self
+                .port
+                .get_or_try_init(|| self.listen())
+                .await
+                .map_err(|_| "Cannot start media playback")?;
+            format!("http://127.0.0.1:{port}")
+        };
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut entries = self.entries.lock().unwrap();
+        let now = Instant::now();
+        // One cleanup task per active registry, even during rapid cache churn.
+        if entries.is_empty() {
+            let weak = Arc::downgrade(&self.entries);
+            tokio::spawn(async move {
+                let mut delay = LIFETIME;
+                loop {
+                    tokio::time::sleep(delay).await;
+                    let Some(entries) = weak.upgrade() else { break };
+                    let mut entries = entries.lock().unwrap();
+                    let now = Instant::now();
+                    entries.retain(|_, g| g.expires > now);
+                    let Some(next) = entries.values().map(|g| g.expires).min() else {
+                        break;
+                    };
+                    delay = next.saturating_duration_since(now);
+                }
+            });
+        }
+        if entries.len() >= MAX_GRANTS {
+            let oldest = entries
+                .iter()
+                .min_by_key(|(_, g)| g.expires)
+                .unwrap()
+                .0
+                .clone();
+            entries.remove(&oldest);
+        }
+        entries.insert(
+            token.clone(),
+            Arc::new(Grant {
+                source,
+                size,
+                mime,
+                agent: agent.into(),
+                host: host.id.clone(),
+                base,
+                secret_ref: host.secret_ref.clone(),
+                config: state.config.clone(),
+                gateway: state.gateway.clone(),
+                expires: now + LIFETIME,
+            }),
+        );
+        Ok(format!("{prefix}/media/{token}"))
+    }
+}
+
+fn range(headers: &HeaderMap, size: u64) -> Option<(u64, u64)> {
+    let last = size.checked_sub(1)?;
+    let mut values = headers.get_all("range").iter();
+    let Some(value) = values.next() else {
+        return Some((0, last));
+    };
+    if values.next().is_some() {
+        return None;
+    }
+    let (unit, spec) = value.to_str().ok()?.split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let number = |s: &str| {
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    let (start, end) = if a.is_empty() {
+        (size.saturating_sub(number(b)?), last)
+    } else {
+        (
+            number(a)?,
+            if b.is_empty() {
+                last
+            } else {
+                number(b)?.min(last)
+            },
+        )
+    };
+    (start <= end).then_some((start, end))
+}
+
+// Share the validated open handle. Lock only during each seek/read so simultaneous
+// browser probes and seeks cannot move each other's cursor or block on a slow client.
+fn local_body(grant: Arc<Grant>, start: u64, end: u64) -> Body {
+    Body::from_stream(futures_util::stream::try_unfold(
+        (grant, start),
+        move |(grant, pos)| async move {
+            if pos > end {
+                return Ok::<_, std::io::Error>(None);
+            }
+            tokio::task::spawn_blocking(move || {
+                let Source::Local(file) = &grant.source else {
+                    unreachable!()
+                };
+                let mut buf = vec![0; (end - pos + 1).min(65536) as usize];
+                let mut handle = file.lock().unwrap();
+                handle.seek(SeekFrom::Start(pos))?;
+                handle.read_exact(&mut buf)?;
+                drop(handle);
+                let next = pos + buf.len() as u64;
+                Ok(Some((buf, (grant, next))))
+            })
+            .await?
+        },
+    ))
+}
+
+async fn serve(
+    State(entries): State<Entries>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let grant = entries
+        .lock()
+        .unwrap()
+        .get(&token)
+        .cloned()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let host = {
+        let cfg = grant.config.read().unwrap();
+        cfg.host_for_agent(&grant.agent)
+            .map(|(_, h)| h)
+            .filter(|h| {
+                grant.expires > Instant::now()
+                    && h.id == grant.host
+                    && h.secret_ref == grant.secret_ref
+                    && cfg.agent_base_url(&grant.agent).as_ref() == Some(&grant.base)
+            })
+            .cloned()
+    };
+    let Some(host) = host else {
+        entries.lock().unwrap().remove(&token);
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let size = grant.size;
+    let mut response = Response::builder()
+        .header("Accept-Ranges", "bytes")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "private, no-store");
+    let Some((start, end)) = range(&headers, size) else {
+        return Ok(response
+            .status(416)
+            .header("Content-Range", format!("bytes */{size}"))
+            .header("Content-Length", "0")
+            .body(Body::empty())
+            .unwrap());
+    };
+    let content_range = format!("bytes {start}-{end}/{size}");
+    let len = end - start + 1;
+    if headers.contains_key("range") {
+        response = response.status(206).header("Content-Range", &content_range);
+    }
+    let body = match &grant.source {
+        Source::Local(_) => local_body(grant.clone(), start, end),
+        Source::Remote { path, version } => {
+            let upstream = grant
+                .gateway
+                .media_range(
+                    &host,
+                    &grant.base,
+                    path,
+                    version,
+                    format!("bytes={start}-{end}"),
+                )
+                .await
+                .map_err(|_| StatusCode::BAD_GATEWAY)?;
+            let h = upstream.headers();
+            if upstream.status() != 206
+                || upstream.content_length() != Some(len)
+                || h.get("content-range")
+                    .is_none_or(|v| v != content_range.as_str())
+                || h.get("content-type").is_none_or(|v| v != grant.mime)
+                || h.contains_key("content-encoding")
+            {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            Body::from_stream(upstream.bytes_stream())
+        }
+    };
+    Ok(response
+        .header("Content-Length", len)
+        .header("Content-Type", grant.mime)
+        .body(body)
+        .unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolve_playback;
+
+    fn fixture(dir: &tempfile::TempDir, base: &str) -> AppState {
+        let state = AppState::load_headless(Some(dir.path().join("config.json"))).unwrap();
+        *state.config.write().unwrap() = serde_json::from_value(serde_json::json!({
+            "version":1,"projects":[],
+            "hosts":[{"id":"host-a","name":"Demo","baseUrl":base,"secretRef":"demo"}],
+            "agents":[{"id":"alpha","hostId":"host-a","name":"Alpha","color":"blue"}]
+        }))
+        .unwrap();
+        state
+            .gateway
+            .secret_store()
+            .set_secret("demo", "test-only")
+            .unwrap();
+        state
+    }
+
+    #[tokio::test]
+    async fn local_range_expiry_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(&dir, "http://127.0.0.1:8642");
+        let path = dir.path().join("sample.mp4");
+        std::fs::write(&path, b"abcdefghij").unwrap();
+        let size = 30 * 1024 * 1024;
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        let resolve = |web| {
+            resolve_playback(
+                &state,
+                "alpha".into(),
+                path.to_str().unwrap().into(),
+                None,
+                web,
+            )
+        };
+        let web_url = resolve(true).await.unwrap().stream_url.unwrap();
+        assert!(web_url.starts_with("/api/media/"));
+        assert!(state.media.port.get().is_none());
+        let result = resolve(false).await.unwrap();
+        assert!(result.data_url.is_none());
+        let url = result.stream_url.unwrap();
+        assert!(url.starts_with("http://127.0.0.1:") && !url.contains("sample"));
+        let client = reqwest::Client::new();
+        let get = |spec: &str| client.get(&url).header("Range", spec).send();
+        let response = get("bytes=2-5").await.unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(
+            response.headers()["content-range"],
+            format!("bytes 2-5/{size}")
+        );
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(response.content_length(), Some(4));
+        assert_eq!(response.text().await.unwrap(), "cdef");
+        for spec in ["bytes=31457280-", "bytes=0-1,3-4", "bytes=9-5", "bytes=-0"] {
+            let response = get(spec).await.unwrap();
+            assert_eq!(response.status(), 416);
+            assert_eq!(
+                response.headers()["content-range"],
+                format!("bytes */{size}")
+            );
+        }
+        assert_eq!(get("bytes=-4").await.unwrap().content_length(), Some(4));
+        let expired = resolve(false).await.unwrap().stream_url.unwrap();
+        let key = expired.rsplit('/').next().unwrap();
+        Arc::get_mut(state.media.entries.lock().unwrap().get_mut(key).unwrap())
+            .unwrap()
+            .expires = Instant::now();
+        assert_eq!(client.get(expired).send().await.unwrap().status(), 404);
+        let fresh = resolve(false).await.unwrap().stream_url.unwrap();
+        state.config.write().unwrap().agents.clear();
+        assert_eq!(client.get(fresh).send().await.unwrap().status(), 404);
+    }
+
+    #[tokio::test]
+    async fn remote_proxy_checks_range_and_refuses_full_responses() {
+        use axum::extract::Query;
+        async fn bridge(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+            assert_eq!(headers["authorization"], "Bearer test-only");
+            if q.contains_key("meta") {
+                let mut meta = serde_json::json!({"name":"clip.mp4","mime":"video/mp4","size":10});
+                if q["path"] != "/demo/legacy.mp4" {
+                    meta["rangeVersion"] = "v1".into();
+                }
+                if q["path"] == "/demo/mismatch.mp4" {
+                    meta["mime"] = "image/svg+xml".into();
+                }
+                return Response::new(Body::from(meta.to_string()));
+            }
+            assert_eq!(q["path"], "/demo/clip.mp4");
+            assert_eq!(q["version"], "v1");
+            let content_range = match headers["range"].to_str().unwrap() {
+                "bytes=2-4" => "bytes 2-4/10",
+                "bytes=5-7" => "bytes 0-2/10",
+                _ => return Response::new(Body::from("0123456789")),
+            };
+            Response::builder()
+                .status(206)
+                .header("Content-Type", "video/mp4")
+                .header("Content-Range", content_range)
+                .body(Body::from("abc"))
+                .unwrap()
+        }
+        let app = Router::new().route("/api/iris/media", get(bridge));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Numeric loopback alias exercises remote dispatch without leaving the machine.
+        let base = format!("http://127.1:{}", listener.local_addr().unwrap().port());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(&dir, &base);
+        let result = resolve_playback(&state, "alpha".into(), "/demo/clip.mp4".into(), None, false)
+            .await
+            .unwrap();
+        let url = result.stream_url.unwrap();
+        let client = reqwest::Client::new();
+        let get = |r: &str| client.get(&url).header("Range", r).send();
+        let response = get("bytes=2-4").await.unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.text().await.unwrap(), "abc");
+        assert_eq!(get("bytes=5-7").await.unwrap().status(), 502);
+        assert_eq!(get("bytes=8-").await.unwrap().status(), 502);
+        for path in [
+            "/demo/legacy.mp4",
+            "/demo/mismatch.mp4",
+            "/demo/.ssh/key.mp4",
+        ] {
+            let result = resolve_playback(&state, "alpha".into(), path.into(), None, false)
+                .await
+                .unwrap();
+            assert_eq!(result.status, "unavailable");
+            assert!(result.stream_url.is_none());
+        }
+        server.abort();
+    }
+}

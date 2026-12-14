@@ -2276,6 +2276,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tower-http",
+ "uuid",
  "webview2-com",
  "windows-core",
  "xcap",

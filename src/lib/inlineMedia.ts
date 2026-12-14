@@ -19,6 +19,7 @@ export interface InlineMediaResult {
   width: number | null;
   height: number | null;
   dataUrl: string | null;
+  streamUrl?: string | null;
   local: boolean;
   openable: boolean;
   reason: string | null;
@@ -304,17 +305,17 @@ export class InlineMediaCache {
     const pending = this.inflight.get(k);
     if (pending) return pending;
 
-    const promise = (async () => {
+    const promise: Promise<InlineMediaResult> = (async () => {
       await this.acquireSlot();
       try {
         const result = await loader();
-        if (result.status === 'ok') {
+        if (result.status === 'ok' && this.inflight.get(k) === promise!) {
           this.set(agentId, path, mode, result);
         }
         return result;
       } finally {
         this.releaseSlot();
-        this.inflight.delete(k);
+        if (this.inflight.get(k) === promise!) this.inflight.delete(k);
       }
     })();
 
@@ -329,6 +330,16 @@ export class InlineMediaCache {
       this.totalBytes -= prev.bytes;
       this.entries.delete(k);
     }
+  }
+
+  clearStreams(): void {
+    for (const [key, entry] of this.entries) {
+      if (entry.value.streamUrl) {
+        this.entries.delete(key);
+        this.totalBytes -= entry.bytes;
+      }
+    }
+    this.inflight.clear();
   }
 
   clear(): void {

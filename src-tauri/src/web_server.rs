@@ -87,6 +87,7 @@ impl WebContext {
 /// Build the Axum router serving `/api/*` and (when provided) the static frontend `dist_dir`.
 pub fn build_router(ctx: WebContext, dist_dir: Option<PathBuf>) -> Router {
     let mut router = Router::new()
+        .merge(ctx.app_state().media.router("/api/media/{token}"))
         .route("/api/health", get(handle_health))
         .route("/api/events", get(handle_events))
         .route("/api/cmd/{name}", post(handle_command))
@@ -955,11 +956,12 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             .await,
         ),
         "resolve_inline_media" => map_cmd(
-            super::resolve_inline_media(
-                state,
+            super::resolve_playback(
+                &state,
                 req_arg(&args, "agentId")?,
                 req_arg(&args, "path")?,
                 opt_arg(&args, "mode")?,
+                true,
             )
             .await,
         ),

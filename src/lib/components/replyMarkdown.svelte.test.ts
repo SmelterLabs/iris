@@ -197,6 +197,7 @@ describe('ReplyMarkdown', () => {
     await flushMicrotasks();
 
     expect(document.querySelector('audio')?.src).toBe('data:audio/mpeg;base64,AAA');
+    expect(document.querySelector('video')?.playsInline).toBe(true);
     expect(document.querySelector('video')?.src).toBe('data:video/mp4;base64,BBB');
 
     const fileBtn = document.querySelector<HTMLButtonElement>('button.iris-media-file-btn');
@@ -275,6 +276,23 @@ describe('ReplyMarkdown', () => {
     expect(players[0].isConnected).toBe(false);
     await vi.waitFor(() => expect(loadMedia).toHaveBeenCalledTimes(11));
     expect(loadMedia).toHaveBeenCalledWith('agent-beta', '/demo/clip-1.mp4', 'inline');
+  });
+
+  it('prefers streaming URLs and retries failed audio with a fresh grant', async () => {
+    let calls = 0;
+    const loadMedia = async (): Promise<InlineMediaResult> => ({
+      status: 'ok', kind: 'audio', name: 'track.mp3', mime: 'audio/mpeg',
+      width: null, height: null, local: false, openable: false, size: 40000000,
+      streamUrl: '/api/media/' + ++calls, dataUrl: 'data:audio/mpeg;base64,AAAA', reason: null,
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props: {
+      text: 'MEDIA:/demo/track.mp3', agentId: 'agent-alpha', loadMedia, onPreview: vi.fn(),
+    } });
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('audio')?.src).toMatch(/media\/1$/));
+    document.querySelector('audio')!.dispatchEvent(new Event('error'));
+    document.querySelector<HTMLButtonElement>('.iris-media-unavailable button')!.click();
+    await vi.waitFor(() => expect(document.querySelector('audio')?.src).toMatch(/media\/2$/));
   });
 
   it('retains a video decode failure when streaming ends', async () => {

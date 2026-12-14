@@ -124,6 +124,19 @@ describe('InlineMediaCache', () => {
     reason: null,
   };
 
+  it('drops stale grants across reconnects without evicting images', async () => {
+    const cache = new InlineMediaCache(5, 1024, 2);
+    const grant = { ...sample, dataUrl: null, streamUrl: '/api/media/old' };
+    cache.set('alpha', '/a.png', 'inline', sample);
+    cache.set('alpha', '/a.mp4', 'inline', grant);
+    const pending = cache.getOrLoad('alpha', '/b.mp4', 'inline', async () => grant);
+    cache.clearStreams();
+    await pending;
+    expect(cache.get('alpha', '/a.png', 'inline')).toEqual(sample);
+    expect(cache.get('alpha', '/a.mp4', 'inline')).toBeUndefined();
+    expect(cache.get('alpha', '/b.mp4', 'inline')).toBeUndefined();
+  });
+
   it('deduplicates concurrent loads, skips caching failures, and enforces byte & count budgets', async () => {
     const cache = new InlineMediaCache(5, 1024, 2);
     const loader = vi.fn(async () => sample);
