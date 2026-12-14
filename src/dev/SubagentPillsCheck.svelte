@@ -1,5 +1,6 @@
 <script lang="ts">
   import SubagentActivityGroup from '../lib/components/SubagentActivityGroup.svelte';
+  import AgentsTab from '../lib/components/AgentsTab.svelte';
   import SubagentStage from '../lib/components/SubagentStage.svelte';
   import { subagentInspection } from '../lib/subagentInspection.svelte';
   import type { SubagentApi, SubagentState } from '../lib/subagents';
@@ -109,7 +110,7 @@
     }
     return rows;
   }
-  let stageWidth = $state(0);
+
   let lastEvent = $state('none yet');
 
   /** A stand-in gateway: an invented transcript for each worker, and steer and stop that only report. */
@@ -250,11 +251,10 @@
 
 <main class="mx-auto flex min-h-screen max-w-7xl flex-col gap-5 p-6 text-sm iris-text">
   <header class="space-y-1">
-    <h1 class="text-base font-semibold iris-ink">Sub-agent pills, the agent pane and the stream pane</h1>
+    <h1 class="text-base font-semibold iris-ink">Sub-agent pills, floating lists and Agents</h1>
     <p class="iris-muted">
-      The workers a turn delegated to, as they appear under it in the chat and in the pane
-      floating over it. Click a pill or a row to open that worker's stream on the right, again
-      to close it, another to swap.
+      Select a pill or worker to inspect it at the top of Agents. Enable Background tasks
+      and select a command in the floating list to see its output below the workers.
     </p>
   </header>
 
@@ -290,7 +290,7 @@
       <input type="checkbox" bind:checked={backgroundTasks} /> Background tasks
     </label>
     <label class="flex items-center gap-1.5">
-      <input type="checkbox" bind:checked={narrowStage} /> Narrow stage (both panes tuck while a stream is open)
+      <input type="checkbox" bind:checked={narrowStage} /> Narrow stage
     </label>
     <label class="flex items-center gap-1.5">
       <input type="checkbox" bind:checked={failing} /> Gateway not answering
@@ -303,13 +303,10 @@
     </label>
   </div>
 
-  <!-- A stand-in for the chat stage: the pills in the transcript, the agent pane centred on
-       its right edge and the stream pane down that edge. Set 0 workers, then some, to watch
-       the agent pane slide out. -->
+  <div class="grid grid-cols-[minmax(0,1fr)_390px] gap-3">
   <div
     class="relative overflow-hidden rounded-2xl p-5"
     style="height: 620px; {narrowStage ? 'max-width: 760px;' : ''} box-shadow: inset 0 0 0 1px var(--glass-hairline)"
-    bind:clientWidth={stageWidth}
     data-stage
   >
   <section class="space-y-3" style={narrow ? 'max-width: 340px' : 'max-width: 460px'}>
@@ -324,7 +321,7 @@
     />
     <p class="leading-relaxed iris-muted">
       The agent pane on the right lists the same workers. Its rows and these pills share one
-      inspected worker, whose stream opens down the right edge; a pill pulls a tucked pane
+      inspected worker, whose stream opens in Agents. A pill pulls a tucked pane
       back out.
     </p>
   </section>
@@ -333,12 +330,24 @@
         roster={{ supported, items: stageItems }}
         agentId="agent-alpha"
         sessionId={backgroundTasks ? 'session-dark-mode' : 'session-demo'}
-        {stageWidth}
-        {api}
         onCompare={(left, right) => (lastEvent = `compare ${left} / ${right}`)}
-        onRefresh={() => (lastEvent = 'roster refresh asked')}
       />
     {/key}
+  </div>
+  <aside class="iris-card-subtle h-[620px] overflow-hidden rounded-xl">
+    <AgentsTab active {api} context={{
+      session: {
+        agentId: 'agent-alpha', id: backgroundTasks ? 'session-dark-mode' : 'session-demo',
+        agentName: 'Alpha', agentColor: '#38bdf8', hostId: 'host-local',
+        title: 'Demo', preview: '', projectName: 'Demo', cwd: null, gitBranch: null,
+        model: null, provider: null, status: 'idle', pinned: false, archived: false,
+        createdAt: started, updatedAt: started, messageCount: 2,
+      },
+      subagents: { supported, items: stageItems },
+      onCompareSubagents: (left, right) => (lastEvent = `compare ${left} / ${right}`),
+      onRefreshSubagents: () => (lastEvent = 'roster refresh asked'),
+    }} />
+  </aside>
   </div>
 
   <section class="space-y-3">

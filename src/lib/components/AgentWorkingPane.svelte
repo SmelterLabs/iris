@@ -27,7 +27,7 @@
    * A click on a row is a click on that worker's pill: it goes through the shared
    * `subagentInspection` state, so the same row again clears, another row swaps, and the
    * inspected worker is marked on every surface. A worker inspected from anywhere else
-   * pulls a tucked pane back out, unless the stage is too narrow for it (`autoTuck`).
+   * pulls a tucked pane back out.
    *
    * It lists the latest run by default: the workers started from the most recent turn that
    * delegated, with any older run that still has a worker running (`agentPaneRuns.ts`). The
@@ -38,9 +38,7 @@
    * The pane is as tall as its rows and never cut by the stage: its list scrolls once the
    * pane would be taller than the stage. The handle on its bottom edge sets a height by
    * hand (drag, or the arrow keys); that height is kept in `localStorage` until a
-   * double-click on the handle returns the pane to fitting its rows. A pane pulled out
-   * where the room beside a docked neighbour (`shift`) is too small for it lies over that
-   * neighbour instead of being squeezed into the room.
+   * double-click on the handle returns the pane to fitting its rows.
    *
    * Mount it inside a positioned element that it may cover (the chat stage), once per chat:
    * its tucked and collapsed states belong to the chat it was mounted for. Motion is CSS
@@ -62,21 +60,9 @@
     onInspect?: (subagentId: string | null) => void;
     /** Open the 2-up compare view for two of these workers. */
     onCompare?: (leftId?: string, rightId?: string) => void;
-    /**
-     * Pixels the pane stands off the right edge, for a host that puts something of that
-     * width there: the pane glides left to stay beside it.
-     */
-    shift?: number;
-    /**
-     * The stage is too narrow for the pane to stay out. While set the pane tucks itself,
-     * and neither work starting nor a worker being inspected slides it out; the tick still
-     * does, and a pane pulled out this way may lie over what `shift` reserves room for.
-     * When it is unset again, a pane this tucked comes back out.
-     */
-    autoTuck?: boolean;
   }
 
-  let { roster, sessionKey, anchored = null, onInspect, onCompare, shift = 0, autoTuck = false }: Props = $props();
+  let { roster, sessionKey, anchored = null, onInspect, onCompare }: Props = $props();
 
   /** The header draws a logo for each of up to this many workers. */
   const MAX_HEADER_LOGOS = 3;
@@ -131,10 +117,9 @@
 
   let dismissed = $state(untrack(readDismissal));
   let collapsed = $state<string | null>(null);
-  let showOverStream = $state(false);
   const belongsToLatest = (id: string | null) =>
-    id !== null && latest?.items.some((item) => item.subagentId === id);
-  const tucked = $derived(belongsToLatest(dismissed) || (autoTuck && !showOverStream));
+    id !== null && !!latest?.items.some((item) => item.subagentId === id);
+  const tucked = $derived(belongsToLatest(dismissed));
   const listOpen = $derived(!belongsToLatest(collapsed));
 
   function setDismissal(id: string | null) {
@@ -148,19 +133,13 @@
     }
   }
 
-  $effect(() => {
-    if (!autoTuck) showOverStream = false;
-  });
-
-  // A worker inspected from outside the pane (a pill in the chat) brings the pane, and
-  // its list, back into view. On a stage too narrow for the pane it stays where it is:
-  // tucked by the stage, or out because the tick pulled it out.
+  // Selecting a worker also reveals its row in the drawer.
   let lastInspected = untrack(() => subagentInspection.inspectedId);
   $effect(() => {
     const id = subagentInspection.inspectedId;
     if (id && id !== lastInspected) {
       collapsed = null;
-      if (!untrack(() => autoTuck)) setDismissal(null);
+      setDismissal(null);
     }
     lastInspected = id;
   });
@@ -173,7 +152,6 @@
   function toggleTuck() {
     const opening = tucked;
     setDismissal(opening ? null : latest?.items[0]?.subagentId ?? null);
-    showOverStream = opening && autoTuck;
   }
 
   function handleRow(worker: SubagentState) {
@@ -207,7 +185,7 @@
 
 {#if items.length > 0}
   <WorkingPane
-    {shift} {autoTuck} {tucked} {listOpen} {working} {summary} {toggleTuck}
+    {tucked} {listOpen} {working} {summary} {toggleTuck}
     toggleList={() => (collapsed = listOpen ? latest?.items[0]?.subagentId ?? null : null)}
   >
     {#snippet icon()}

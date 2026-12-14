@@ -18,8 +18,9 @@
     task: BackgroundTask;
     fetchedAtMs: number;
     nowMs: number;
-    /** Show the owning agent; off where every row belongs to the same agent. */
+    /** Drawer summary with a single action to open the rail. */
     compact?: boolean;
+    /** Show the owning agent in the All profiles scope. */
     showAgent?: boolean;
     /**
      * How the owning chat is shown: a link with this text, the plain text for the chat that
@@ -29,7 +30,8 @@
     onOpenSession?: () => void;
     outputOpen?: boolean;
     onToggleOutput?: () => void;
-    /** The action in progress for this task, which turns its buttons off. */
+    /** A retained row awaiting confirmation from the gateway. */
+    stale?: boolean;
     busy?: BackgroundTaskAction | null;
     onControl?: (action: BackgroundTaskAction) => void;
     /** Why the last action did not work. */
@@ -46,6 +48,7 @@
     onOpenSession,
     outputOpen = false,
     onToggleOutput,
+    stale = false,
     busy = null,
     onControl,
     error = null,
@@ -66,13 +69,13 @@
   data-task-status={task.status}
 >
   <div class="iris-task-row-top">
-    <span class="iris-task-dot iris-task-dot-{state.tone}" aria-hidden="true"></span>
+    <span class="iris-task-dot iris-task-dot-{stale ? 'stale' : state.tone}" aria-hidden="true"></span>
     <button
       type="button"
       class="iris-task-label iris-focus-ring text-scaled-[12px]"
       title={task.command}
-      aria-expanded={outputOpen}
-      aria-label="{task.label}: {state.label}, {elapsed}. {outputOpen ? 'Hide' : 'Show'} output"
+      aria-expanded={compact ? undefined : outputOpen}
+      aria-label="{task.label}: {stale ? 'Stale' : state.label}, {elapsed}. {compact ? 'Show output in Agents' : outputOpen ? 'Hide output' : 'Show output'}"
       data-task-toggle-output
       onclick={() => onToggleOutput?.()}
     >
@@ -87,7 +90,9 @@
   </div>
 
   <div class="iris-task-meta text-scaled-[10.5px]">
-    <span class="iris-task-state iris-task-state-{state.tone}" data-task-state>{state.label}</span>
+    <span class="iris-task-state iris-task-state-{stale ? 'stale' : state.tone}" data-task-state
+      title={stale ? 'Showing last update. Controls resume when the gateway confirms this task.' : undefined}
+    >{stale ? 'Stale' : state.label}</span>
     {#if showAgent}
       <span class="iris-task-agent" title={agentTitle} data-task-agent>
         <span class="iris-task-agent-dot" style="background: {task.agentColor}" aria-hidden="true"></span>
@@ -111,11 +116,9 @@
       {/if}
     {/if}
     {#if compact && !outputOpen && task.lastOutputLine.trim()}
-      {#key task.lastOutputLine}
-        <span class="activity truncate" title={task.lastOutputLine} data-task-last-line>
-          {task.lastOutputLine}
-        </span>
-      {/key}
+      <span class="activity truncate" title={task.lastOutputLine} data-task-last-line>
+        {task.lastOutputLine}
+      </span>
     {/if}
   </div>
 
@@ -125,7 +128,7 @@
     </div>
   {/if}
 
-  {#if !compact || outputOpen}
+  {#if !compact}
     <div class="iris-task-actions">
       <button
         type="button"
@@ -135,13 +138,13 @@
         data-task-output-button
         onclick={() => onToggleOutput?.()}
       >
-        {compact ? 'Hide output' : 'Output'}
+        {outputOpen ? 'Hide output' : 'Output'}
       </button>
       {#if task.canPause}
         <button
           type="button"
           class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
-          disabled={busy !== null}
+          disabled={stale || busy !== null}
           data-task-pause
           onclick={() => onControl?.('pause')}
         >
@@ -152,7 +155,7 @@
         <button
           type="button"
           class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
-          disabled={busy !== null}
+          disabled={stale || busy !== null}
           data-task-resume
           onclick={() => onControl?.('resume')}
         >
@@ -163,7 +166,7 @@
         <button
           type="button"
           class="iris-control iris-task-stop iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
-          disabled={busy !== null}
+          disabled={stale || busy !== null}
           data-task-stop
           onclick={() => onControl?.('stop')}
         >
@@ -180,16 +183,14 @@
 </div>
 
 <style>
-  .compact .iris-task-row-top {
-    position: relative;
-  }
-  .compact .iris-task-label::after {
+  /* Make the whole summary clickable without covering controls or session links. */
+  .iris-task-label::after {
     content: '';
     position: absolute;
     inset: 0;
   }
-  .compact.iris-task-row-open svg {
-    transform: rotate(90deg);
+  .iris-task-actions button, .iris-task-session {
+    position: relative;
   }
   .compact .iris-task-meta {
     overflow: hidden;
@@ -199,23 +200,20 @@
     color: var(--text-muted);
     font-family: var(--font-mono);
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .activity {
-      animation: roll-in 230ms ease-out;
-    }
-  }
-  @keyframes roll-in {
-    from { transform: translateY(80%); opacity: 0; }
-  }
   .iris-task-row {
+    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 1px;
     min-width: 0;
-    padding: 6px 8px;
-    border-radius: 12px;
+    padding: 4px 6px;
+    border-radius: 8px;
     background: var(--subagent-row-wash);
-    line-height: 1.3;
+    line-height: 1.2;
+    font-weight: 400;
+  }
+  .iris-task-row.compact {
+    padding-block: 2px;
   }
   .iris-task-row-open {
     background: var(--subagent-row-wash-hover);
@@ -223,7 +221,7 @@
   .iris-task-row-top {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 5px;
     min-width: 0;
   }
   .iris-task-dot {
@@ -253,7 +251,7 @@
     background: none;
     color: var(--ink);
     font-family: var(--font-mono);
-    font-weight: 600;
+    font-weight: 400;
     text-align: left;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -268,9 +266,9 @@
   .iris-task-meta {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
     min-width: 0;
-    padding-left: 14px;
+    padding-left: 12px;
     color: var(--text-muted);
   }
   .iris-task-state {
@@ -315,7 +313,7 @@
     text-decoration: underline;
   }
   .iris-task-last {
-    padding-left: 14px;
+    padding-left: 12px;
     overflow: hidden;
     color: var(--text-dim);
     font-family: var(--font-mono);
@@ -326,13 +324,13 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-    padding: 2px 0 0 14px;
+    padding: 1px 0 0 12px;
   }
   .iris-task-stop:hover:not(:disabled) {
     color: var(--err-ink);
   }
   .iris-task-error {
-    margin: 2px 0 0 14px;
+    margin: 2px 0 0 12px;
     padding: 4px 7px;
     border-radius: 7px;
     background: var(--err-soft);

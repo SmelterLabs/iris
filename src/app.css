@@ -375,17 +375,6 @@
 .iris-chat-scroll-gutter,
 .iris-chat-static-gutter {
   padding-inline: var(--iris-chat-gutter, 1.25rem);
-  /* The sub-agent stream pane, when open on a wide enough chat, is read beside the
-     transcript: the transcript leaves it that room on the right. */
-  padding-right: calc(var(--iris-chat-gutter, 1.25rem) + var(--iris-stream-inset, 0px));
-  transition: padding-right 280ms cubic-bezier(0.2, 0.85, 0.25, 1);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .iris-chat-scroll-gutter,
-  .iris-chat-static-gutter {
-    transition: none;
-  }
 }
 
 /* ----------------------------------------------------------------------------

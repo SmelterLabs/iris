@@ -54,7 +54,7 @@ export const RIGHT_RAIL_TABS: readonly RightRailTab[] = [
   {
     id: 'agents',
     label: 'Agents',
-    emptyText: 'Delegated sub-agents running in this chat will appear here.',
+    emptyText: 'Inspect this chat’s sub-agents and follow background tasks.',
   },
 ];
 

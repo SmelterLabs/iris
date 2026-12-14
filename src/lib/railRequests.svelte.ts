@@ -1,18 +1,41 @@
 /**
  * One-shot requests to a tab of the right rail from outside it: show a folder in the Files
- * tab, put text on a shell's command line in the Terminal tab.
+ * tab, prepare a Terminal command or reveal a background task in Agents.
  *
  * A tab's body is imported only when its tab is first shown, so the asker cannot call it.
  * It leaves the request here and opens the rail on the tab; the body takes the request once
  * it can act on it. Taking a request removes it, so it is never acted on twice, and a newer
  * request replaces one that was not taken yet. Nothing here is saved.
  */
+// The drawer belongs to one chat. A lazy tab must never replay its selection
+// in a different chat, even when the same gateway task appears in both lists.
+interface TaskRequest {
+  agentId: string;
+  sessionId: string;
+  hostId: string;
+  key: string;
+}
+
+let task = $state<TaskRequest | null>(null);
+
 const pending = $state<{ filesFolder: string | null; terminalInput: string | null }>({
   filesFolder: null,
   terminalInput: null,
 });
 
 export const railRequests = {
+  get task() {
+    return task;
+  },
+
+  showTask(request: TaskRequest) {
+    task = request;
+  },
+
+  clearTask() {
+    task = null;
+  },
+
   /** The folder the Files tab is asked to show, if any. Reading it does not take it. */
   get filesFolder(): string | null {
     return pending.filesFolder;
@@ -44,6 +67,7 @@ export const railRequests = {
   },
 
   clear(): void {
+    task = null;
     pending.filesFolder = null;
     pending.terminalInput = null;
   },
