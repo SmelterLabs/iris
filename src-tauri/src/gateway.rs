@@ -1508,6 +1508,32 @@ impl GatewayClient {
         Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
     }
 
+    pub(crate) async fn media_range(
+        &self,
+        host: &HostConfig,
+        base: &str,
+        path: &str,
+        version: &str,
+        range: String,
+    ) -> Result<reqwest::Response, GatewayError> {
+        // No redirects or whole-transfer deadline. Bound idle reads even on long seeks.
+        static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+        let client = CLIENT.get_or_init(|| {
+            Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .read_timeout(Duration::from_secs(20))
+                .build()
+                .expect("media client builds")
+        });
+        let url = format!("{base}/api/iris/media");
+        Ok(self.authed_request(client, Method::GET, &url, host)?
+            .query(&[("path", path), ("version", version)])
+            .header("Range", range)
+            .header("Accept-Encoding", "identity")
+            .send().await?)
+    }
+
     /// Download raw bytes from an agent's base URL, enforcing a strict maximum byte cap so a
     /// large response cannot exhaust memory. Returns `(status, content_type, body_bytes)`.
     pub(crate) async fn agent_get_bytes(

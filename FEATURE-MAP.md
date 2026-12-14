@@ -232,7 +232,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Inline images** — `MEDIA:` tags and Markdown images that point at files show inline, scaled down, with a full-resolution preview.
 - **Fullscreen viewing** — click a sent picture, reply image or video surface to fit it to the screen. `Space` plays or pauses a focused video. `Esc` or **×** returns to the same chat position.
-- **Inline audio and video** — audio and video files play in the reply. Unchanged players keep their position across chat refreshes.
+- **Inline audio and video** — stream and seek through audio and video larger than 25 MB in a reply. Select **Retry** after a playback error. Unchanged players keep their position across chat refreshes.
 - **File pills** — other delivered files show name and size and open in Artifacts or, for safe local documents, their own app.
 - **Remote media** — media on another computer loads through the bridge plugin, with an unavailable label when it cannot.
 

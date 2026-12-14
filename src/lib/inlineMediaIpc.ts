@@ -24,6 +24,7 @@ export async function resolveInlineMedia(
       width: null,
       height: null,
       dataUrl: null,
+      streamUrl: null,
       local: false,
       openable: false,
       reason: 'Inline local media requires the Iris desktop app.',

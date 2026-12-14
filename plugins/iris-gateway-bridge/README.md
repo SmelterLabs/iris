@@ -275,7 +275,8 @@ Vision lookup:
 Inline media:
 
 - Only absolute paths are accepted (`~` is expanded), and every check is made on the resolved path. Anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, and `.env` files, answer 403 (`path_denied`).
-- Only image (`png`, `jpg`, `gif`, `webp`, `bmp`, `avif`, `ico`, `svg`), audio (`mp3`, `wav`, `ogg`, `opus`, `m4a`, `aac`, `flac`) and video (`mp4`, `mov`, `webm`, `mkv`, `m4v`, `ogv`) files are served; anything else answers 415. The limit is 25 MB (413 above it), checked on the opened file and while streaming.
+- Only image (`png`, `jpg`, `gif`, `webp`, `bmp`, `avif`, `ico`, `svg`), audio (`mp3`, `wav`, `ogg`, `opus`, `m4a`, `aac`, `flac`) and video (`mp4`, `mov`, `webm`, `mkv`, `m4v`, `ogv`) files are served; anything else answers 415. Whole-file requests and images are limited to 25 MB (413 above it).
+- Audio and video support one authenticated byte range without that cap. Read `rangeVersion` from `meta=1`, pass it as `version` on each seek and send `Range: bytes=start-end`, `bytes=start-` or `bytes=-length`. A changed file returns 412. Success returns 206 with `Accept-Ranges: bytes`, `Content-Length` and `Content-Range: bytes start-end/size`. Invalid or multiple ranges return 416 with `Content-Range: bytes */size`.
 - The path is not limited to a project folder: any readable file of those types outside the refused folders can be fetched by a caller holding the gateway's API key.
 - Answers are marked `Cache-Control: private, max-age=300`.
 

@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { isArtifactPreviewable, openInArtifacts } from '../artifacts';
   import {
+    classifyMediaExtension,
     formatMediaSize,
     inlineMediaCache,
     type InlineMediaResult,
@@ -113,7 +114,7 @@
     };
   }
 
-  function renderUnavailablePill(slot: HTMLElement, name: string, path: string, reason: string | null): void {
+  function renderUnavailablePill(slot: HTMLElement, name: string, path: string, reason: string | null): HTMLElement {
     slot.replaceChildren();
     slot.dataset.mediaState = 'unavailable';
     const pill = document.createElement('span');
@@ -130,6 +131,27 @@
       pill.appendChild(reasonEl);
     }
     slot.appendChild(pill);
+    return pill;
+  }
+
+  function playbackFailure(slot: HTMLElement, agent: string, path: string, alt: string,
+    name: string, reason: string | null): void {
+    const pill = renderUnavailablePill(slot, name, path, reason);
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'iris-media-file-btn';
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', async () => {
+      retry.disabled = true;
+      try {
+        const fresh = await inlineMediaCache.getOrLoad(agent, path, 'inline', () =>
+          loadMedia(agent, path, 'inline'));
+        if (pill.isConnected) renderSlotResult(slot, agent, path, alt, fresh);
+      } catch {
+        retry.disabled = false;
+      }
+    });
+    pill.appendChild(retry);
   }
 
   function renderSlotResult(
@@ -140,7 +162,11 @@
     result: InlineMediaResult,
   ): void {
     if (result.status === 'unavailable') {
-      renderUnavailablePill(slot, result.name, path, result.reason);
+      if (result.kind === 'audio' || result.kind === 'video') {
+        playbackFailure(slot, currentAgentId, path, alt, result.name, result.reason);
+      } else {
+        renderUnavailablePill(slot, result.name, path, result.reason);
+      }
       return;
     }
 
@@ -172,7 +198,16 @@
       return;
     }
 
-    if (result.kind === 'audio' && result.dataUrl) {
+    const source = result.streamUrl ?? result.dataUrl;
+    const onPlaybackError = () => {
+      if (!slot.isConnected) return;
+      if (inlineMediaCache.get(currentAgentId, path, 'inline') === result) {
+        inlineMediaCache.delete(currentAgentId, path, 'inline');
+      }
+      const label = result.kind === 'audio' ? 'Audio' : 'Video';
+      playbackFailure(slot, currentAgentId, path, alt, result.name, label + ' could not be played.');
+    };
+    if (result.kind === 'audio' && source) {
       const card = document.createElement('span');
       card.className = 'iris-media-audio-card';
       card.title = path;
@@ -186,14 +221,15 @@
       const audio = document.createElement('audio');
       audio.controls = true;
       audio.preload = 'metadata';
-      audio.src = result.dataUrl;
+      audio.addEventListener('error', onPlaybackError, { once: true });
+      audio.src = source;
       card.appendChild(audio);
 
       slot.appendChild(card);
       return;
     }
 
-    if (result.kind === 'video' && result.dataUrl) {
+    if (result.kind === 'video' && source) {
       const card = document.createElement('span');
       card.className = 'iris-media-video-card';
       card.title = path;
@@ -201,13 +237,9 @@
       const video = document.createElement('video');
       video.controls = true;
       video.preload = 'metadata';
-      video.addEventListener('error', () => {
-        if (slot.isConnected && slot.contains(card)) {
-          inlineMediaCache.delete(currentAgentId, path, 'inline');
-          renderUnavailablePill(slot, result.name, path, 'Video could not be played.');
-        }
-      }, { once: true });
-      video.src = result.dataUrl;
+      video.playsInline = true;
+      video.addEventListener('error', onPlaybackError, { once: true });
+      video.src = source;
       card.appendChild(video);
 
       const caption = document.createElement('span');
@@ -282,12 +314,14 @@
         })
         .catch((err) => {
           if (slot.isConnected && root.contains(slot)) {
-            renderUnavailablePill(
-              slot,
-              slot.dataset.mediaName ?? 'media',
-              path,
-              err instanceof Error ? err.message : 'Could not load media.',
-            );
+            const kind = classifyMediaExtension(path);
+            const name = slot.dataset.mediaName ?? 'media';
+            const reason = err instanceof Error ? err.message : 'Could not load media.';
+            if (kind === 'audio' || kind === 'video') {
+              playbackFailure(slot, currentAgentId, path, alt, name, reason);
+            } else {
+              renderUnavailablePill(slot, name, path, reason);
+            }
           }
         });
     };

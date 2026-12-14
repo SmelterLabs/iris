@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
+import re
 import json
 import logging
 import os
@@ -543,8 +545,7 @@ def _too_large() -> AttachmentError:
 
 
 def _is_env_basename(name: str) -> bool:
-    lower = name.lower()
-    return lower == ".env" or lower.startswith(".env.")
+    return name.lower().startswith(".env")
 
 
 def _validate_media_path(raw_path: Any) -> tuple[str, str]:
@@ -555,7 +556,7 @@ def _validate_media_path(raw_path: Any) -> tuple[str, str]:
     if not text or len(text) > MAX_PATH_LENGTH or "\x00" in text:
         raise AttachmentError("The media path is not valid.", 400, "invalid_path")
     expanded = os.path.expanduser(text)
-    if not os.path.isabs(expanded):
+    if expanded.replace("\\", "/").startswith("//") or not os.path.isabs(expanded):
         raise AttachmentError("The media path must be absolute.", 400, "path_not_absolute")
     try:
         real = os.path.realpath(expanded)
@@ -563,7 +564,9 @@ def _validate_media_path(raw_path: Any) -> tuple[str, str]:
         raise AttachmentError("The media path could not be resolved.", 400, "invalid_path") from None
 
     parts = {part.lower() for part in real.replace("\\", "/").split("/") if part}
-    if parts & _DENIED_MEDIA_PATH_PARTS:
+    parts.update(part.lower() for part in expanded.replace("\\", "/").split("/"))
+    if (parts & _DENIED_MEDIA_PATH_PARTS or real.replace("\\", "/").startswith("//")
+            or _is_env_basename(os.path.basename(expanded))):
         raise AttachmentError("This path is not allowed for media delivery.", 403, "path_denied")
 
     name = os.path.basename(real)
@@ -596,10 +599,35 @@ def stat_media_file(raw_path: Any) -> dict[str, Any]:
         if mime and mime.startswith("video/")
         else "file"
     )
-    return {"kind": kind, "name": name, "size": st.st_size, "mime": mime}
+    info = {"kind": kind, "name": name, "size": st.st_size, "mime": mime}
+    if kind in ("audio", "video"):
+        # Use the same handle-based identity as the range check. On Windows
+        # path-based stat and fstat can report different device identifiers.
+        fh, _, _, size = open_media_file(real, streaming=True)
+        with fh:
+            info["size"] = size
+            info["rangeVersion"] = _media_version(os.fstat(fh.fileno()))
+    return info
 
 
-def open_media_file(raw_path: Any, max_bytes: Optional[int] = None) -> tuple[Any, str, str, int]:
+def _media_version(st: os.stat_result) -> str:
+    identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return hashlib.sha256(str(identity).encode()).hexdigest()
+
+
+def _media_range(value: str, size: int) -> Optional[tuple[int, int]]:
+    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", value, re.I)
+    if not match or not size:
+        return None
+    first, last = match.groups()
+    if not first:
+        return (max(0, size - int(last)), size - 1) if last and int(last) else None
+    start = int(first)
+    end = min(int(last), size - 1) if last else size - 1
+    return (start, end) if start <= end else None
+
+
+def open_media_file(raw_path: Any, max_bytes: Optional[int] = None, streaming: bool = False) -> tuple[Any, str, str, int]:
     """Validate and open a media file once, returning ``(handle, mime_type, filename, size)``.
 
     Checks are performed against the canonicalized path and the opened file descriptor so a
@@ -627,7 +655,7 @@ def open_media_file(raw_path: Any, max_bytes: Optional[int] = None) -> tuple[Any
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode):
             raise AttachmentError("The media path is not a regular file.", 400, "not_a_file")
-        if st.st_size > limit:
+        if st.st_size > limit and not (streaming and mime.startswith(("audio/", "video/"))):
             raise AttachmentError(
                 f"This media file is larger than the {limit // (1024 * 1024)} MB inline display limit.",
                 413,
@@ -783,9 +811,12 @@ async def handle_media(adapter: Any, request: Any) -> Any:
             return _error("The file could not be accessed.", 500, "read_failed")
         return _json(info)
 
-    limit = MAX_MEDIA_BYTES
+    incoming = getattr(request, "headers", {})
+    value = incoming.get("Range", incoming.get("range"))
+    if hasattr(incoming, "getall") and len(incoming.getall("Range", [])) > 1:
+        value = ""
     try:
-        fh, mime, name, size = await asyncio.to_thread(open_media_file, raw_path, limit)
+        fh, mime, name, size = await asyncio.to_thread(open_media_file, raw_path, MAX_MEDIA_BYTES, value is not None)
     except AttachmentError as exc:
         return _error(exc.message, exc.status, exc.code)
     except Exception as exc:
@@ -799,41 +830,48 @@ async def handle_media(adapter: Any, request: Any) -> Any:
         "Cache-Control": "private, max-age=300",
     }
     try:
-        from aiohttp import web
-
-        if hasattr(request, "transport"):
-            resp = web.StreamResponse(status=200, headers={**headers, "Content-Type": mime})
+        try:
+            from aiohttp import web
+        except ImportError:
+            web = None
+        status = 200
+        remaining = size
+        headers["X-Content-Type-Options"] = "nosniff"
+        if mime.startswith(("audio/", "video/")):
+            headers["Accept-Ranges"] = "bytes"
+            headers["Cache-Control"] = "private, no-store"
+            if "version" in query and query["version"] != _media_version(os.fstat(fh.fileno())):
+                return _error("Media changed. Reload to continue.", 412, "media_changed")
+            if value is not None:
+                bounds = _media_range(value, size)
+                if bounds is None:
+                    headers["Content-Range"] = f"bytes */{size}"
+                    headers["Content-Length"] = "0"
+                    response = web.Response if web else SimpleNamespace
+                    return response(status=416, headers=headers, body=b"")
+                start, end = bounds
+                await asyncio.to_thread(fh.seek, start)
+                remaining = end - start + 1
+                status = 206
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        headers["Content-Length"] = str(remaining)
+        if web and hasattr(request, "transport"):
+            resp = web.StreamResponse(status=status, headers={**headers, "Content-Type": mime})
             await resp.prepare(request)
-            sent = 0
-            while True:
-                remaining = limit - sent
-                if remaining <= 0:
-                    break
+            while remaining:
                 chunk = await asyncio.to_thread(fh.read, min(UPLOAD_CHUNK_BYTES, remaining))
                 if not chunk:
-                    break
-                sent += len(chunk)
+                    raise ConnectionError("Media truncated during playback")
+                remaining -= len(chunk)
                 await resp.write(chunk)
             await resp.write_eof()
             return resp
-        # Fallback for unit tests using FakeRequest without a real aiohttp transport.
-        data = await asyncio.to_thread(fh.read, limit + 1)
-        if len(data) > limit:
-            return _error(
-                f"This media file is larger than the {limit // (1024 * 1024)} MB inline display limit.",
-                413,
-                "too_large",
-            )
-        return web.Response(body=data, status=200, content_type=mime, headers=headers)
-    except ImportError:
-        data = await asyncio.to_thread(fh.read, limit + 1)
-        if len(data) > limit:
-            return _error(
-                f"This media file is larger than the {limit // (1024 * 1024)} MB inline display limit.",
-                413,
-                "too_large",
-            )
-        return SimpleNamespace(status=200, body=data, content_type=mime, headers=headers)
+        # Transport-free test adapters cannot stream.
+        if remaining > MAX_MEDIA_BYTES:
+            return _error("Streaming requires HTTP.", 413, "too_large")
+        data = await asyncio.to_thread(fh.read, remaining)
+        response = web.Response if web else SimpleNamespace
+        return response(body=data, status=status, content_type=mime, headers=headers)
     finally:
         await asyncio.to_thread(fh.close)
 
