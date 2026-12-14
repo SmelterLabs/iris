@@ -207,11 +207,111 @@ describe('subagentView', () => {
     expect(anchored.byTurnId.has('turn-1')).toBe(false);
   });
 
+  it('keeps workers without a delegationId in individual batches', () => {
+    const batches = groupSubagentBatches([
+      makeWorker({ subagentId: 'hist-1', delegationId: undefined, startedAt: 10_000 }),
+      makeWorker({ subagentId: 'hist-2', delegationId: undefined, startedAt: 90_000 }),
+    ]);
+    expect(batches).toHaveLength(2);
+    expect(batches.map((b) => [b.id, b.delegationId, b.items.map((w) => w.subagentId)])).toEqual([
+      ['subagent:hist-1', null, ['hist-1']],
+      ['subagent:hist-2', null, ['hist-2']],
+    ]);
+  });
+
   it('keeps batches unanchored only when no turns are loaded yet', () => {
     const batches = groupSubagentBatches([makeWorker({ subagentId: 's1', delegationId: 'deleg_0' })]);
     const anchored = anchorSubagentBatchesToTurns(batches, []);
     expect(anchored.byTurnId.size).toBe(0);
     expect(anchored.unanchored).toHaveLength(1);
+  });
+
+  it('omits finished sub-agents older than the earliest loaded turn instead of pinning them to later messages', () => {
+    const makeTimedTurn = (id: string, atMs: number, withDelegate = false): Turn => ({
+      id,
+      outcome: 'completed',
+      live: false,
+      startedAtMs: null,
+      needsInput: null,
+      blocks: [
+        {
+          kind: 'user',
+          id: `${id}:u`,
+          text: 'hello',
+          images: [],
+          files: [],
+          pictures: [],
+          matchText: 'hello',
+          steer: false,
+          atMs,
+        },
+        ...(withDelegate
+          ? [
+              {
+                kind: 'activity' as const,
+                id: `${id}:a`,
+                state: 'completed' as const,
+                durationSec: 1,
+                items: [
+                  {
+                    kind: 'tool' as const,
+                    id: `${id}:t`,
+                    name: 'delegate_task',
+                    summary: '1 task',
+                    state: 'done' as const,
+                    durationSec: 1,
+                    args: null,
+                    result: null,
+                  },
+                ],
+              },
+            ]
+          : []),
+      ],
+    });
+
+    const turns: Turn[] = [
+      makeTimedTurn('turn-recent-1', 1_000_000, true),
+      makeTimedTurn('turn-recent-2', 2_000_000),
+    ];
+    const batches = groupSubagentBatches([
+      makeWorker({ subagentId: 'old-1', status: 'completed', live: false, startedAt: 100_000 }),
+      makeWorker({ subagentId: 'old-2', status: 'completed', live: false, startedAt: 200_000 }),
+      makeWorker({ subagentId: 'old-live', status: 'running', live: true, startedAt: 300_000 }),
+      makeWorker({ subagentId: 'recent-1', status: 'completed', live: false, startedAt: 1_001_000 }),
+      makeWorker({ subagentId: 'recent-2', status: 'completed', live: false, startedAt: 1_002_000 }),
+    ]);
+
+    const anchored = anchorSubagentBatchesToTurns(batches, turns);
+    expect(anchored.byTurnId.get('turn-recent-1')?.flatMap((b) => b.items.map((w) => w.subagentId))).toEqual([
+      'recent-1',
+      'recent-2',
+    ]);
+    expect(anchored.byTurnId.has('turn-recent-2')).toBe(false);
+    expect(anchored.unanchored.flatMap((b) => b.items.map((w) => w.subagentId))).toEqual(['old-live']);
+  });
+
+  it('does not pin finished sub-agents with no timestamp onto an unrelated last turn', () => {
+    const turns: Turn[] = [
+      {
+        id: 'turn-1',
+        outcome: 'completed',
+        live: false,
+        startedAtMs: null,
+        needsInput: null,
+        blocks: [],
+      },
+    ];
+    const batches = groupSubagentBatches([
+      makeWorker({ subagentId: 'done-no-ts', status: 'completed', live: false, startedAt: 0 }),
+      makeWorker({ subagentId: 'live-no-ts', status: 'running', live: true, startedAt: 0 }),
+    ]);
+
+    const anchored = anchorSubagentBatchesToTurns(batches, turns);
+    expect(anchored.byTurnId.get('turn-1')?.flatMap((b) => b.items.map((w) => w.subagentId))).toEqual([
+      'live-no-ts',
+    ]);
+    expect(anchored.unanchored).toHaveLength(0);
   });
 });
 

@@ -289,7 +289,7 @@ Over a native session connection (`HostTransportMode::Native`), Iris tracks dele
 
 ### Sub-agent pills
 
-`SubagentActivityGroup.svelte` draws the workers `anchorSubagentBatchesToTurns` placed on a turn as one wrapping row of pills (`border-radius: 999px`), with no container and no toggle. A pill is a button in its model's [tint](models.md#model-tints-and-the-borderless-logo) (`modelTintStyle` on the pill, translucent, so the chat shows through) holding a 14px `ModelLogo`, the model's readable name (`describeModel`; **Sub-agent** in the accent tint when the worker reported no model), and then:
+`SubagentActivityGroup.svelte` draws the workers `anchorSubagentBatchesToTurns` placed on a turn as one wrapping row of pills (`border-radius: 999px`), with no container and no toggle. Workers without a `delegationId` stay in individual batches so unrelated historical runs are not merged together, and finished batches that predate the earliest loaded turn (or have no matching turn) are omitted from inline pills rather than pinned to the latest message; they remain available in the agent pane and the rail's Agents tab. A pill is a button in its model's [tint](models.md#model-tints-and-the-borderless-logo) (`modelTintStyle` on the pill, translucent, so the chat shows through) holding a 14px `ModelLogo`, the model's readable name (`describeModel`; **Sub-agent** in the accent tint when the worker reported no model), and then:
 
 | Worker | Pill (`data-subagent-state`) |
 | --- | --- |
