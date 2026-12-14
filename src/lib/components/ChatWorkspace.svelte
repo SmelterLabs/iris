@@ -923,6 +923,7 @@
   function previewSentPicture(picture: SentPicture) {
     const shown = pictureSource(picture);
     previewSubject = {
+      fullscreen: true,
       title: picture.name ?? 'Picture',
       details: picture.path ? [picture.path] : [],
       load: async () => {
@@ -2186,6 +2187,7 @@
                           aria-label="Open picture"
                           onclick={() =>
                             (previewSubject = {
+                              fullscreen: true,
                               title: 'Assistant image',
                               details: imgUrl.startsWith('data:') ? [] : [imgUrl],
                               load: async () => ({ kind: 'image', url: imgUrl }),

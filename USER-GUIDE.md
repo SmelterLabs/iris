@@ -371,11 +371,13 @@ Only what was written to be read sits in a bubble: your message on the right, th
 - **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. Right-click a link for **Open in Browser pane** (on Windows, to see the page alongside your chat), **Open in external browser** and **Copy link**. A link never opens in the Iris window itself.
 - **Files in replies:** a file path or a link to a file that the Artifacts tab can show opens there when clicked.
 - **Media from the agent:** when an agent includes media (a Hermes `MEDIA:<path>` tag, a Markdown image pointing at a file or an `https://` address, or an image part), Iris shows it in the reply:
-  - **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.avif`, `.svg`, `.ico`) appear where they are mentioned; large ones are scaled down. Click an image for the full-size preview with its dimensions, size and path.
-  - **Audio** (`.mp3`, `.wav`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.flac`) and **video** (`.mp4`, `.mov`, `.webm`, `.mkv`, `.m4v`, `.ogv`) play inline with their own controls.
+  - **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.avif`, `.svg`, `.ico`) appear where they are mentioned; large ones are scaled down. Click a standalone image for a fullscreen preview. A linked image still opens its link.
+  - **Audio** (`.mp3`, `.wav`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.flac`) and **video** (`.mp4`, `.mov`, `.webm`, `.mkv`, `.m4v`, `.ogv`) play inline with their own controls. Refreshing the chat keeps your place in unchanged videos. If a video cannot play, its label explains the problem.
   - **Other files** appear as small labels with name and size. Files the Artifacts tab can show open there. Other documents (`.pdf`, `.docx`, `.xlsx`, `.csv` and similar) open in their own application when they are on this computer. Programs and scripts are never opened from the chat.
   - Media up to 25 MB is shown. Files in private key and cloud credential folders and `.env` files are never shown.
   - For an agent on another computer, media needs the Iris bridge plugin on that host. Without it, or when a file has moved, Iris shows a label saying why instead of a broken image.
+
+**Fullscreen viewing.** Click a picture you sent, a reply image or the picture area of a video once. Iris fits the whole frame on screen. If your browser blocks fullscreen, the viewer fills the window. The video keeps playing or stays paused at the same point. Click the playback controls to use them directly, or press `Space` while the video has focus to play or pause. Press `Esc` or click **×** in the top right to return to your place in the chat.
 
 ### Approvals
 

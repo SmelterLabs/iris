@@ -861,6 +861,56 @@ describe('the composer', () => {
     expect(rust.discardAttachment).not.toHaveBeenCalled();
   });
 
+  it('moves the same native player into fullscreen and back without taking over Space', async () => {
+    ipc.getSessionMessages.mockResolvedValue({
+      data: [{ id: 1, role: 'assistant', content: 'MEDIA:https://example.com/demo.mp4' }],
+    });
+    const { props } = renderComposer();
+    await settle();
+    const player = q<HTMLVideoElement>('.iris-media-video-card video')!;
+    const card = player.parentElement!;
+    const scroll = q('[data-transcript-scroll]')!;
+    // jsdom has no layout. Simulate the reader scrolling away from the end.
+    Object.defineProperties(scroll, { scrollHeight: { value: 1200 }, clientHeight: { value: 400 } });
+    scroll.scrollTop = 120;
+    scroll.dispatchEvent(new Event('scroll'));
+    player.currentTime = 8;
+    player.focus();
+    const open = new MouseEvent('click', { bubbles: true, cancelable: true });
+    player.dispatchEvent(open);
+    flushSync();
+    expect(open.defaultPrevented).toBe(true);
+    expect(q('dialog video')).toBe(player);
+    expect(qa('video')).toHaveLength(1);
+    expect(player.controls).toBe(true);
+    expect(document.activeElement).toBe(player);
+
+    props.historyVersion += 1;
+    props.session = { ...props.session, updatedAt: 3000 };
+    await settle();
+    expect(q('dialog video')).toBe(player);
+    // The browser owns Space. A second handler would double-toggle playback.
+    const space = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+    player.dispatchEvent(space);
+    expect(space.defaultPrevented).toBe(false);
+    key(player, 'Escape');
+    expect(q('dialog')).toBeNull();
+    expect(player.parentElement).toBe(card);
+    expect(player.currentTime).toBe(8);
+    expect(document.activeElement).toBe(player);
+    expect(scroll.scrollTop).toBe(120);
+
+    click(player);
+    click(q('button[aria-label="Exit fullscreen"]'));
+    expect(player.parentElement).toBe(card);
+    expect(qa('video')).toHaveLength(1);
+    expect(document.activeElement).toBe(player);
+    const composer = q('textarea')!;
+    composer.focus();
+    key(composer, ' ');
+    expect(document.activeElement).toBe(composer);
+  });
+
   it('renders a stored message with its pictures and files, the same as it was sent', async () => {
     const hash = 'ab'.repeat(16);
     const path = `/srv/hermes/cache/documents/native-inputs/${'ab'.repeat(32)}/api_${hash}.png`;
@@ -893,12 +943,16 @@ describe('the composer', () => {
     expect(bubble.textContent).not.toContain('End of attached files');
 
     // A thumbnail opens larger.
-    click(bubble.querySelector('[data-sent-picture]'));
+    const picture = bubble.querySelector<HTMLButtonElement>('[data-sent-picture]')!;
+    picture.focus();
+    click(picture);
     await settle();
     expect(rust.getSentImagePreview).toHaveBeenCalledWith(hash);
     expect(q('[data-attachment-preview] img')?.getAttribute('src')).toBe('data:image/png;base64,BBBB');
     key(q('[data-attachment-preview]'), 'Escape');
     expect(q('[data-attachment-preview]')).toBeNull();
+
+    expect(document.activeElement).toBe(picture);
 
     // A text file sent inline can be read again.
     click(bubble.querySelector('[data-sent-file="text"]'));

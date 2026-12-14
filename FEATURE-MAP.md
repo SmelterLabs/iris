@@ -224,14 +224,15 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Markdown replies** — GFM with tables, syntax-highlighted code and sanitised HTML.
 - **File links** — file paths and file links in a reply open in the Artifacts tab.
-- **Image preview** — clicking a reply image opens a full-size preview.
+- **Image preview** — clicking a standalone reply image opens it fullscreen. Images inside links keep their link action.
 
 ## See media in replies
 
 [Technical details](docs/conversation.md#inline-media-in-replies)
 
 - **Inline images** — `MEDIA:` tags and Markdown images that point at files show inline, scaled down, with a full-resolution preview.
-- **Inline audio and video** — audio and video files play in the reply.
+- **Fullscreen viewing** — click a sent picture, reply image or video surface to fit it to the screen. `Space` plays or pauses a focused video. `Esc` or **×** returns to the same chat position.
+- **Inline audio and video** — audio and video files play in the reply. Unchanged players keep their position across chat refreshes.
 - **File pills** — other delivered files show name and size and open in Artifacts or, for safe local documents, their own app.
 - **Remote media** — media on another computer loads through the bridge plugin, with an unavailable label when it cannot.
 

@@ -5,12 +5,15 @@
     | { kind: 'text'; text: string; truncated: boolean }
     | { kind: 'none' };
 
-  export interface PreviewSubject {
-    title: string;
-    /** Lines under the title: type, size, where the file is. */
-    details: string[];
-    load: () => Promise<PreviewContent>;
-  }
+  export type PreviewSubject =
+    | { title: string; fullscreen: true; video: HTMLVideoElement }
+    | {
+        title: string;
+        fullscreen?: boolean;
+        /** Lines under the title in the attachment dialog. */
+        details: string[];
+        load: () => Promise<PreviewContent>;
+      };
 </script>
 
 <script lang="ts">
@@ -34,13 +37,16 @@
     content = null;
     error = null;
     if (!current) {
-      returnFocusTo?.focus();
+      returnFocusTo?.focus({ preventScroll: true });
       returnFocusTo = null;
       return;
     }
-    returnFocusTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if ('video' in current) return;
+    if (!current.fullscreen) {
+      returnFocusTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      void tick().then(() => closeEl?.focus());
+    }
     let cancelled = false;
-    void tick().then(() => closeEl?.focus());
     current
       .load()
       .then((loaded) => {
@@ -53,6 +59,48 @@
       cancelled = true;
     };
   });
+
+  function present(stage: HTMLDivElement, current: PreviewSubject) {
+    const dialog = stage.parentElement as HTMLDialogElement;
+    const video = 'video' in current ? current.video : null;
+    const opener = video ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    // Swap in one operation. Inserting a spacer before the focused video
+    // first lets scroll anchoring shift the transcript by a whole player.
+    const spacer = document.createElement('span');
+    if (video) {
+      const size = getComputedStyle(video);
+      spacer.style.display = 'block';
+      spacer.style.height = size.height;
+      spacer.style.width = size.width;
+      video.tabIndex = 0;
+      video.replaceWith(spacer);
+      stage.append(video);
+      video.addEventListener('error', onClose);
+    }
+    if (dialog.showModal) dialog.showModal();
+    else dialog.open = true;
+    (video ?? closeEl)?.focus({ preventScroll: true });
+    let entered = false;
+    function changed() {
+      if (document.fullscreenElement === stage) entered = true;
+      else if (entered && !document.fullscreenElement) onClose();
+    }
+    document.addEventListener('fullscreenchange', changed);
+    // Embedded webviews can decline fullscreen. The modal still fills the viewport.
+    void stage.requestFullscreen?.().catch(() => {});
+    return {
+      destroy() {
+        document.removeEventListener('fullscreenchange', changed);
+        if (document.fullscreenElement === stage) void document.exitFullscreen().catch(() => {});
+        if (video) {
+          video.removeEventListener('error', onClose);
+          spacer.replaceWith(video);
+        }
+        dialog.close?.();
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+      },
+    };
+  }
 
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
@@ -77,7 +125,37 @@
   }}
 />
 
-{#if subject}
+{#if subject?.fullscreen}
+  {#key subject}
+    <dialog
+      class="iris-media-viewer"
+      data-attachment-preview
+      aria-modal="true"
+      aria-label={subject.title}
+      oncancel={(e) => { e.preventDefault(); onClose(); }}
+    >
+      <div class="iris-media-stage" use:present={subject}>
+        <button
+          type="button"
+          aria-label="Exit fullscreen"
+          title="Exit fullscreen (Esc)"
+          class="iris-focus-ring"
+          onclick={onClose}
+          bind:this={closeEl}
+        >
+          <SidebarIcon name="close" size={20} />
+        </button>
+        {#if error}
+          <p role="alert">{error}</p>
+        {:else if !content && !('video' in subject)}
+          <p role="status">Loading…</p>
+        {:else if content?.kind === 'image'}
+          <img src={content.url} alt={subject.title} onerror={() => error = 'Image could not be displayed.'} />
+        {/if}
+      </div>
+    </dialog>
+  {/key}
+{:else if subject}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -132,3 +210,45 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .iris-media-viewer {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    max-width: none;
+    max-height: none;
+    overflow: hidden;
+  }
+  .iris-media-stage {
+    display: grid;
+    place-items: center;
+    width: 100vw;
+    height: 100dvh;
+    background: #090a0d;
+    color: white;
+  }
+  .iris-media-stage img,
+  .iris-media-stage :global(video) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .iris-media-stage button {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border: 1px solid #fff5;
+    border-radius: 50%;
+    background: #000b;
+    cursor: pointer;
+  }
+  .iris-media-stage button:hover { background: #333; }
+</style>

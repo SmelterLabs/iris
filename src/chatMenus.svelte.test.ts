@@ -287,7 +287,11 @@ it('a picture opens its preview and can be copied where the webview allows it', 
   expect(menu()!.getAttribute('aria-label')).toBe('Picture');
   expect(labels()).toEqual(['Open preview']);
   await choose('Open preview');
-  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  const viewer = document.querySelector('dialog[open][data-attachment-preview]');
+  expect(viewer?.querySelector('img')?.getAttribute('src')).toBe(picture.getAttribute('src'));
+  viewer!.querySelector<HTMLButtonElement>('button[aria-label="Exit fullscreen"]')!.click();
+  flushSync();
+  expect(viewer!.isConnected).toBe(false);
 
   vi.stubGlobal('ClipboardItem', class {});
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText, write: vi.fn() } });
