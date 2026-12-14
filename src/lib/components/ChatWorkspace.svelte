@@ -81,7 +81,8 @@
   import { watchDayChange } from '../messageTime';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
-  import { continueListInTextarea } from '../composerLists';
+  import { draftRenderer, draftSelection, draftText, placeDraftCaret, revealDraftCaret } from '../composerMentions';
+  import { continueList, continueListInTextarea } from '../composerLists';
   import { revealComposerLine } from '../composerScroll';
   import { modelAccessibleName } from '../modelDisplay';
   import {
@@ -379,6 +380,18 @@
   let slashIndex = $state(0);
   let transcriptEl = $state<HTMLDivElement | null>(null);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
+  let mentionEl = $state<HTMLDivElement | null>(null);
+  let inline = $state(false);
+  let composing = $state(false);
+  const composerField = $derived(inline ? mentionEl : textareaEl);
+  const renderer = draftRenderer();
+  onDestroy(renderer.clear);
+
+  function composerSelection() {
+    if (inline && mentionEl) return draftSelection(mentionEl);
+    return { start: textareaEl?.selectionStart ?? draft.length, end: textareaEl?.selectionEnd ?? draft.length };
+  }
+
   let pinnedToBottom = $state(true);
 
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
@@ -403,7 +416,7 @@
   $effect(() => {
     if (!focusComposer) return;
     void tick().then(() => {
-      textareaEl?.focus();
+      composerField?.focus();
       onComposerFocused?.();
     });
   });
@@ -658,7 +671,7 @@
     } catch (err) {
       reportFor(key, errorText(err));
     } finally {
-      textareaEl?.focus();
+      composerField?.focus();
     }
   }
 
@@ -694,8 +707,9 @@
     const key = viewKey;
     revealFrame = requestAnimationFrame(() => {
       revealFrame = undefined;
-      if (key === viewKey && textareaEl && document.activeElement === textareaEl) {
-        revealComposerLine(textareaEl);
+      if (key === viewKey && document.activeElement === composerField) {
+        if (inline && mentionEl) revealDraftCaret(mentionEl);
+        else if (textareaEl) revealComposerLine(textareaEl);
       }
     });
   }
@@ -703,16 +717,15 @@
   async function restoreCaret(pos: number) {
     const key = viewKey;
     await tick();
-    if (!textareaEl || key !== viewKey) return;
-    textareaEl.focus({ preventScroll: true });
-    textareaEl.setSelectionRange(pos, pos);
+    if (!composerField || key !== viewKey) return;
+    composerField.focus({ preventScroll: true });
+    if (inline && mentionEl) placeDraftCaret(mentionEl, pos);
+    else textareaEl?.setSelectionRange(pos, pos);
     requestReveal();
   }
 
   function insertAtCaret(text: string) {
-    const el = textareaEl;
-    const start = el?.selectionStart ?? draft.length;
-    const end = el?.selectionEnd ?? draft.length;
+    const { start, end } = composerSelection();
     onDraftChange(`${draft.slice(0, start)}${text}${draft.slice(end)}`);
     caret = start + text.length;
     void restoreCaret(caret);
@@ -737,7 +750,7 @@
       reportFor(key, errorText(err));
     } finally {
       attachBusy -= 1;
-      textareaEl?.focus();
+      composerField?.focus();
     }
   }
 
@@ -752,7 +765,7 @@
       reportFor(key, errorText(err));
     } finally {
       attachBusy -= 1;
-      textareaEl?.focus();
+      composerField?.focus();
     }
   }
 
@@ -762,12 +775,12 @@
       session.agentId,
       entries.map((entry) => chipFromHostPath(entry.hostPath, entry.kind === 'folder', 'project', entry.size)),
     );
-    textareaEl?.focus();
+    composerField?.focus();
   }
 
   /** Start an `@` mention at the caret; the file list opens as for a typed `@`. */
   function startMention() {
-    const start = textareaEl?.selectionStart ?? draft.length;
+    const { start } = composerSelection();
     const needsSpace = start > 0 && !/[\s([{]/.test(draft[start - 1]);
     mentionDismissedAt = null;
     insertAtCaret(needsSpace ? ' @' : '@');
@@ -875,13 +888,13 @@
 
   function attachPage(url: string) {
     addToSession(viewKey, session.agentId, [chipFromUrl(url)]);
-    textareaEl?.focus();
+    composerField?.focus();
   }
 
   function removeAttachment(chip: ChatAttachment) {
     onAttachmentsPatch(viewKey, (chips) => removeChip(chips, chip.id));
     if (!isReferenceChip(chip)) void discardAttachment(chip.id);
-    textareaEl?.focus();
+    composerField?.focus();
   }
 
   function previewChip(chip: ChatAttachment) {
@@ -1028,7 +1041,21 @@
     }
   }
 
-  const mentionQuery = $derived(!showSlashPalette ? mentionQueryAt(draft, caret) : null);
+  const draftParts = $derived(splitModelMentions(draft, sentMentionTargets));
+  const mentionQuery = $derived.by(() => {
+    const query = !showSlashPalette ? mentionQueryAt(draft, caret) : null;
+    // A pasted pill or a pill whose trailing space was deleted is already complete.
+    // Enter beside it must still send the message.
+    if (query) {
+      let offset = 0;
+      for (const part of draftParts) {
+        offset += part.text.length;
+        if (offset === caret && part.kind === 'mention') return null;
+        if (offset >= caret) break;
+      }
+    }
+    return query;
+  });
   const mentionScope = $derived(mentionQuery ? mentionScopeAt(draft, caret) : 'any');
   const mentionModels = $derived<ModelMentionCandidate[]>(
     mentionQuery && mentionScope !== 'file'
@@ -1045,6 +1072,41 @@
   // Read with the targets the sent message is read with, so a route known by its name alone
   // is a chip in the draft exactly when it will be a pill once sent.
   const draftModelMentions = $derived(extractModelMentions(draft, sentMentionTargets));
+
+  // A textarea cannot host inline elements. Keep it for ordinary drafts and
+  // transfer focus and the user's resize when a recognised mention appears.
+  $effect(() => {
+    const plain = textareaEl;
+    const rich = mentionEl;
+    if (!plain || !rich || composing) return;
+    const parts = draftParts;
+    const show = parts.some((part) => part.kind === 'mention');
+    untrack(() => {
+      const previous = inline ? rich : plain;
+      const focused = document.activeElement === previous;
+      const pos = focused ? composerSelection().start : 0;
+      const changed = show && renderer.sync(rich, draft, parts);
+      if (inline !== show) {
+        const next = show ? rich : plain;
+        next.style.height = previous.style.height;
+        next.hidden = false;
+        previous.hidden = true;
+        inline = show;
+        if (!show) {
+          renderer.clear();
+          rich.replaceChildren();
+        }
+      } else if (!changed) return;
+      if (focused) {
+        // An explicit insertion restores its own new offset after this render.
+        const offset = Math.min(pos, draft.length);
+        (show ? rich : plain).focus({ preventScroll: true });
+        if (show) placeDraftCaret(rich, offset);
+        else plain.setSelectionRange(offset, offset);
+        requestReveal();
+      }
+    });
+  });
 
   $effect(() => {
     const query = mentionQuery?.query ?? null;
@@ -1083,7 +1145,7 @@
   });
 
   function trackCaret() {
-    caret = textareaEl?.selectionStart ?? draft.length;
+    caret = composerSelection().start;
   }
 
   function applyMention(item: ProjectEntry) {
@@ -1541,7 +1603,7 @@
     } else {
       onDraftChange(`/${item.name} `);
     }
-    textareaEl?.focus();
+    composerField?.focus();
   }
 
   async function executeBuiltin(text: string): Promise<boolean> {
@@ -1857,6 +1919,18 @@
         onDraftChange('');
         return;
       }
+    }
+
+    if (inline && matchesShortcut(e, 'composer.newline')) {
+      const { start, end } = composerSelection();
+      const result = continueList(draft, start, end);
+      if (result) {
+        e.preventDefault();
+        onDraftChange(result.text);
+        caret = result.caret;
+        void restoreCaret(caret);
+      }
+      return;
     }
 
     // In a list item the new line gets the next marker; any other new line stays the text
@@ -2246,7 +2320,7 @@
                     class="iris-btn-warn shrink-0 px-2 py-0.5 text-scaled-[11px]"
                     onclick={() => {
                       onDraftChange(activeRun.pendingSteer ?? '');
-                      textareaEl?.focus();
+                      composerField?.focus();
                     }}
                   >
                     Restore to composer
@@ -2503,8 +2577,8 @@
             onDraftChange(el.value);
             if (!(e instanceof InputEvent && e.isComposing)) requestReveal();
           }}
-          oncompositionstart={cancelReveal}
-          oncompositionend={requestReveal}
+          oncompositionstart={() => { composing = true; cancelReveal(); }}
+          oncompositionend={() => { composing = false; requestReveal(); }}
           onblur={cancelReveal}
           onpointerdown={cancelReveal}
           onwheel={cancelReveal}
@@ -2519,6 +2593,31 @@
             : `Message ${session.agentName}… (type / for skills & commands, @ for models & files, paste or drop files)`}
           class="min-h-[calc(1lh+2*var(--spacing))] max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
         ></textarea>
+        <div
+          bind:this={mentionEl}
+          hidden
+          contenteditable="plaintext-only"
+          role="textbox"
+          aria-multiline="true"
+          aria-label={isRunning ? 'Steer this run' : `Message ${session.agentName}`}
+          tabindex="0"
+          oninput={(e) => {
+            const el = e.currentTarget;
+            caret = draftSelection(el).start;
+            onDraftChange(draftText(el));
+            if (!composing) requestReveal();
+          }}
+          oncompositionstart={() => { composing = true; cancelReveal(); }}
+          oncompositionend={() => { composing = false; requestReveal(); }}
+          onblur={cancelReveal}
+          onpointerdown={cancelReveal}
+          onwheel={cancelReveal}
+          onkeydown={handleComposerKeydown}
+          onkeyup={trackCaret}
+          onclick={trackCaret}
+          onpaste={handlePaste}
+          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(1lh+2*var(--spacing))] max-h-48 w-full resize-y overflow-auto whitespace-pre-wrap break-words bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink focus:outline-none"
+        ></div>
 
         <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5">
           <div class="flex min-w-0 items-center gap-1.5">
@@ -2527,7 +2626,7 @@
               entries={attachMenuEntries}
               recents={recents.slice(0, MENU_RECENTS)}
               shortcutLabel={shortcutLabel('composer.openAttachMenu')}
-              focusOnClose={() => textareaEl}
+              focusOnClose={() => composerField}
               onAction={handleAttachAction}
               onRecent={(file) => {
                 composerError = null;
@@ -2549,7 +2648,7 @@
               triggerClass={SETUP_TRIGGER_CLASS}
               triggerOpenClass={SETUP_TRIGGER_OPEN_CLASS}
               fixedClass={SETUP_FIXED_CLASS}
-              focusOnClose={() => textareaEl}
+              focusOnClose={() => composerField}
               onSelect={onSelectAgent}
             />
             <SessionFolderControl
@@ -2565,7 +2664,7 @@
               triggerClass={SETUP_TRIGGER_CLASS}
               triggerOpenClass={SETUP_TRIGGER_OPEN_CLASS}
               fixedClass={SETUP_FIXED_CLASS}
-              focusOnClose={() => textareaEl}
+              focusOnClose={() => composerField}
               onSelect={onSelectFolder}
             />
             <!-- Per-session model picker; the popover opens upward from its trigger -->
@@ -2600,7 +2699,7 @@
               triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
               triggerAriaLabel="Session model: {composerModelName}. Change model"
               triggerTitle="Change model or reasoning effort for this session (/model)"
-              focusOnClose={() => textareaEl}
+              focusOnClose={() => composerField}
               onClose={() => (modelError = null)}
               onRefresh={onRefreshModels}
               onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
@@ -2668,7 +2767,7 @@
 />
 <AttachUrlDialog
   open={urlDialogOpen}
-  focusOnClose={() => textareaEl}
+  focusOnClose={() => composerField}
   onClose={() => (urlDialogOpen = false)}
   onAttach={attachPage}
 />
