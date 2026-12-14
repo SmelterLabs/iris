@@ -245,12 +245,25 @@ describe('width', () => {
   it('clamps the width shown to the window without rewriting the saved one', () => {
     const { calls } = render({ width: 900, reservedWidth: 320 });
     expect(rail()?.style.width).toBe('900px');
-    setWindowWidth(1200);
-    expect(rail()?.style.width).toBe('520px');
-    expect(handle().getAttribute('aria-valuemax')).toBe('520');
+    setWindowWidth(1000);
+    expect(rail()?.style.width).toBe('392px');
+    expect(handle().getAttribute('aria-valuemax')).toBe('392');
     expect(calls.widths).toEqual([]);
     setWindowWidth(WINDOW_WIDTH);
     expect(rail()?.style.width).toBe('900px');
+  });
+
+  it('fits a saved width around sidebar changes without rewriting it', () => {
+    setWindowWidth(2560);
+    const { calls, props } = render({ width: 2272, reservedWidth: 320 });
+    expect(rail()?.style.width).toBe('1952px');
+    props.reservedWidth = 460;
+    flushSync();
+    expect(rail()?.style.width).toBe('1812px');
+    props.reservedWidth = 0;
+    flushSync();
+    expect(rail()?.style.width).toBe('2272px');
+    expect(calls.widths).toEqual([]);
   });
 
   it('resizes from the keyboard: left is wider, because the handle is on the left edge', () => {
@@ -265,7 +278,7 @@ describe('width', () => {
       RIGHT_RAIL_DEFAULT_WIDTH + RIGHT_RAIL_KEYBOARD_STEP,
       RIGHT_RAIL_DEFAULT_WIDTH,
       RIGHT_RAIL_MIN_WIDTH,
-      900,
+      WINDOW_WIDTH - 288,
       RIGHT_RAIL_DEFAULT_WIDTH,
     ]);
   });
@@ -288,7 +301,8 @@ describe('width', () => {
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
     vi.stubGlobal('cancelAnimationFrame', () => {});
-    const { calls } = render();
+    setWindowWidth(2560);
+    const { calls } = render({ reservedWidth: 320 });
     handle().setPointerCapture = vi.fn();
     const pointer = (type: string, clientX: number) => {
       const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 });
@@ -296,19 +310,21 @@ describe('width', () => {
       handle().dispatchEvent(event);
       flushSync();
     };
-    pointer('pointerdown', 1000);
+    pointer('pointerdown', 2140);
     pointer('pointermove', 900);
-    pointer('pointermove', 880);
+    pointer('pointermove', 220);
     // One frame applies the latest position; nothing is saved while the drag runs.
     expect(frames.length).toBe(1);
     frames[0](0);
     flushSync();
-    expect(rail()?.style.width).toBe(`${RIGHT_RAIL_DEFAULT_WIDTH + 120}px`);
+    expect(rail()?.style.width).toBe('1952px');
     expect(handle().classList.contains('iris-resize-handle-active')).toBe(true);
     expect(calls.widths).toEqual([]);
-    pointer('pointerup', 880);
-    expect(calls.widths).toEqual([RIGHT_RAIL_DEFAULT_WIDTH + 120]);
+    pointer('pointerup', 220);
+    expect(calls.widths).toEqual([1952]);
     expect(handle().classList.contains('iris-resize-handle-active')).toBe(false);
+    press(handle(), 'Enter');
+    expect(rail()?.style.width).toBe('420px');
     expect(document.body.style.cursor).toBe('');
   });
 });
@@ -360,12 +376,12 @@ describe('width presets', () => {
     expect(presetButton().dataset.preset).toBe('wide');
   });
 
-  it('keeps Wide inside what the window allows', () => {
+  it('keeps Wide within the space beside the sidebar and chat', () => {
     setWindowWidth(1200);
     const { calls } = render({ reservedWidth: 320 });
     presetButton().click();
     flushSync();
-    expect(calls.widths).toEqual([520]);
+    expect(calls.widths).toEqual([592]);
     expect(presetButton().dataset.preset).toBe('normal');
   });
 });

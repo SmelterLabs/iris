@@ -35,13 +35,13 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 | Constant | Value | Meaning |
 |---|---|---|
 | `RIGHT_RAIL_DEFAULT_WIDTH` | 420 | Default and **Normal** width (px). |
-| `RIGHT_RAIL_MIN_WIDTH` / `RIGHT_RAIL_MAX_WIDTH` | 320 / 900 | Fixed limits. |
+| `RIGHT_RAIL_MIN_WIDTH` / `RIGHT_RAIL_CHAT_WIDTH` | 320 / 288 | Minimum rail width and preferred minimum chat width in CSS pixels. |
 | `RIGHT_RAIL_KEYBOARD_STEP` | 16 | Pixels per arrow-key press on the handle. |
 | `RIGHT_RAIL_WIDE_FRACTION` | 0.5 | **Wide** is half the window. |
-| `RIGHT_RAIL_LABELS_MIN_WIDTH` | 496 | Narrower than this, the tab strip shows icons only. The six labels need 482 px beside the rail's own buttons. |
+| `RIGHT_RAIL_LABELS_MIN_WIDTH` | 568 | Narrower than this, the tab strip shows icons only. |
 | `RIGHT_RAIL_OVERLAY_BELOW` | 768 | Window width below which the rail covers the workspace instead of docking. |
 
-- **The width shown is the saved width clamped to the window.** `clampRightRailWidth(width, viewportWidth, reservedWidth)` leaves room for the sidebar (`reservedWidth`, 0 while the sidebar is collapsed or the viewport is mobile) and for `MAIN_PANE_MIN_WIDTH`. It never goes below the rail's own minimum. A small window does not rewrite the saved value.
+- **The width shown is the saved width clamped to the window.** `clampRightRailWidth(width, viewportWidth, reservedWidth)` subtracts the visible sidebar width and 288 px of chat from the window width. At 2560 px the maximum is 1952 px with a 320 px sidebar and 2272 px with the sidebar hidden. A small window does not rewrite the saved value.
 - **Handle** (`iris-resize-handle-left`, 7 px, on the left edge, `role="separator"`). Dragging uses pointer capture, applies at most one width change per animation frame, and saves once on release. A lost capture also saves. Double-click and `Enter` restore 420. `←` widens and `→` narrows, because the handle is on the left. `Home` goes to the minimum and `End` to the largest width this window allows. `Esc` during a drag cancels it without saving.
 - **Presets.** One button toggles between Normal and Wide. `nextRightRailPreset` offers Wide unless the rail is already as wide as Wide can get in this window. A preset is saved as `rightRailWidth` like any other width. A tab body can show the same control through its `rail` prop (`{ wide, toggleWide }`, or `null` in overlay mode); the Sandbox tab does.
 - **Tab strip.** `role="tablist"`. `←` and `→` wrap around, and `Home` and `End` jump to the ends. Only the selected tab is in the tab order. In icon-only mode each tab's name is its tooltip and `aria-label`. Tabs never shrink or truncate: if a label is added or renamed, raise the threshold.
@@ -52,13 +52,13 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 
 - `App.svelte` mounts `RightRailFrame` as a flex sibling of `<main>` inside the workspace row, above the status bar and inside the wrapper that goes `inert` while Settings is open. The frame is `shrink-0` with a pixel width, and the main pane keeps `min-w-0 flex-1`, so the chat measures its column from its own box.
 - `App.svelte` owns `railState` (a `RailState` from [`sandboxSessions.ts`](../src/lib/sandboxSessions.ts)) and `rightRailWidth`. `railState.open` and `railState.tab` are the window-wide pair, written with the rest of `ui` as `rightRailOpen` and `rightRailTab` (`currentUi()`); `railState.sandboxUses` holds the sessions that have the Sandbox tab open and is not saved. What the frame gets is `shownRightRail = shownRail(railState, railKey)`, where `railKey` is the key of `railSession` (or `NO_SESSION_KEY`). The state changes only through `setRightRailOpen(open, tab?)`, which applies `setRail` for the session on screen and persists only when the window-wide pair changed, and `handleRightRailWidthChange`. `setRightRailOpen(true, …)` does nothing before the bootstrap has loaded.
-- Loading uses `parseRightRailOpen` (open only when the file says `true`), `parseRightRailWidth` (clamped to the fixed limits) and `parseRightRailTab` (an unknown id becomes `artifacts`), then `initialRailState`: the window-wide rail is never open on the Sandbox tab, so a file saved with `rightRailTab: "browser"` starts with the rail closed, and the first `setRightRailOpen(true)` opens the Sandbox for the session on screen. Because a saved open rail is restored at launch, the saved tab's body starts at launch too. For the Terminal tab that means one fresh shell; for the Browser tab, a webview on `about:blank`.
+- Loading uses `parseRightRailOpen` (open only when the file says `true`), `parseRightRailWidth` (bounded by the minimum and config’s unsigned 32-bit range) and `parseRightRailTab` (an unknown id becomes `artifacts`), then `initialRailState`: the window-wide rail is never open on the Sandbox tab, so a file saved with `rightRailTab: "browser"` starts with the rail closed, and the first `setRightRailOpen(true)` opens the Sandbox for the session on screen. Because a saved open rail is restored at launch, the saved tab's body starts at launch too. For the Terminal tab that means one fresh shell; for the Browser tab, a webview on `about:blank`.
 - Entry points: the rail toggle ([`RailToggleButton.svelte`](../src/lib/components/RailToggleButton.svelte): `aria-pressed`, tooltip with the shortcut, marked `data-rail-toggle`), the `app.toggleRightRail` shortcut (registry in [`shortcuts.ts`](../src/lib/shortcuts.ts)), the rail's × button (focus returns to the element marked `data-rail-toggle`), `openInArtifacts`, and the agent sandbox trigger ([Sandbox tab](#sandbox-tab)).
 - Exactly one toggle is mounted, at the top right of the main pane next to the edge the rail opens from, never in the top bar: `ChatWorkspace.svelte` and `CronsWorkspace.svelte` render it as the last item of their header when given `railOpen` and `onToggleRail`, and `App.svelte` pins one to the same corner of the view with no session open. The rail applies in all three (Terminal, Browser and Sandbox need no session). The chat header is outside the chat stage, so the floating agent pane and stream pane cannot cover the toggle.
 
-### Known limit
+### Tight windows
 
-The sidebar's own width limit does not take the rail into account. With both panes open in a window narrower than their minimum widths plus 360 px, the main pane gets less than 360 px.
+If the sidebar, 288 px of chat and the 320 px minimum rail cannot all fit, the chat gets the remaining space. Below 768 px the full overlay takes over.
 
 ## Tab context and App wiring
 

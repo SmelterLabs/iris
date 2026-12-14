@@ -96,6 +96,8 @@ The same directory scopes [session state](src-tauri/src/local_state.rs), [seen m
 
 ## Interface contracts
 
+The [workspace rail](docs/workspace.md#geometry) reserves 288 CSS pixels for chat in addition to the visible sidebar width. Resizing the window or toggling the sidebar adjusts the displayed rail width without rewriting the saved preference.
+
 [Settings registry](src/lib/settings/sections.ts) orders sections and supplies titles, summaries and components. [SettingsView](src/lib/settings/SettingsView.svelte) uses stable IDs, falls back to the first section and supports wrapping arrow navigation. Keep roster editing distinct from model policy. Add a preference to Rust serialization/defaults, [frontend types](src/lib/types.ts), bootstrap parsing, save/clear handling and the relevant control. Test absent, old, invalid and cleared values; check that unrelated settings survive.
 
 `ChatLinks.svelte` intercepts desktop Markdown web links before default navigation and registers their right-click menu (**Open in Browser pane**, **Open in external browser**, **Copy link**). It sends external links to `browser_open_external` and passes a one-shot pane URL through the rail context to `BrowserTab` (tab `web`, not Sandbox). The tab consumes the URL after opening; closing or switching tabs cancels pending navigation.
