@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { isArtifactPreviewable, openInArtifacts } from '../artifacts';
   import {
     formatMediaSize,
@@ -36,6 +37,33 @@
 
   let containerEl = $state<HTMLDivElement | null>(null);
   const renderedHtml = $derived(renderMarkdown(text, { cache: !streaming }));
+
+  // {@html} replaces even finished fences on every delta. Match them by order
+  // within this append-only reply so reading and keyboard scrolling can continue.
+  $effect.pre(() => {
+    const root = containerEl;
+    if (!streaming || !root?.closest('[data-transcript-scroll] [data-block="reply"]')) return;
+    const html = renderedHtml;
+    const selector = '.iris-code-block > pre';
+    const positions = Array.from(root.querySelectorAll<HTMLElement>(selector), (body, index) => ({
+      index,
+      top: body.scrollTop,
+      left: body.scrollLeft,
+      focused: document.activeElement === body,
+    })).filter(({ top, left, focused }) => top || left || focused);
+    if (!positions.length) return;
+    void tick().then(() => {
+      if (!root.isConnected || html !== renderedHtml) return;
+      const bodies = root.querySelectorAll<HTMLElement>(selector);
+      for (const { index, top, left, focused } of positions) {
+        const body = bodies[index];
+        if (!body) continue;
+        body.scrollTop = top;
+        body.scrollLeft = left;
+        if (focused) body.focus({ preventScroll: true });
+      }
+    });
+  });
 
   /**
    * True when `slot` has no non-whitespace content after it inside `root`. While a reply is

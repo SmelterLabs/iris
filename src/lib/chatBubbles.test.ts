@@ -143,6 +143,18 @@ describe('agent bubble width', () => {
 });
 
 describe('bubble stylesheet contract', () => {
+  it('sizes session reply fences against the chat stage and scrolls only the body', async () => {
+    const css = await readSource('../app.css');
+    const reply = '[data-transcript-scroll] [data-block="reply"]';
+    expect(rule(css, '[data-chat-stage]')).toMatch(/container-type:\s*size;/);
+    const block = rule(css, `${reply} .iris-code-block`);
+    expect(block).toMatch(/max-height:\s*50cqh;/);
+    expect(block).toMatch(/display:\s*flex;/);
+    expect(block).toMatch(/flex-direction:\s*column;/);
+    expect(rule(css, `${reply} .iris-code-header`)).toMatch(/flex:\s*none;/);
+    expect(rule(css, `${reply} .iris-code-block > pre`)).toMatch(/overflow:\s*auto;/);
+  });
+
   it('sizes a bubble to its content, capped by the share of the chat column', async () => {
     const css = await readSource('../app.css');
     const bubble = rule(css, '.iris-bubble');
