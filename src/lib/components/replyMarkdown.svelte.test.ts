@@ -386,10 +386,10 @@ describe('ReplyMarkdown', () => {
     });
     flushSync();
 
-    const links = document.querySelectorAll<HTMLButtonElement>('button[data-artifact-path]');
+    const links = document.querySelectorAll<HTMLElement>('[data-artifact-path]');
     expect(links).toHaveLength(2);
-    links[0].click();
-    // The click lands on the <code> inside the button.
+    links[0].querySelector('button')?.click();
+    // A pointer click lands on the visible label.
     links[1].querySelector('code')?.click();
     expect(openArtifact.mock.calls).toEqual([
       ['agent-alpha', 'docs/plan.md'],
@@ -402,6 +402,8 @@ describe('ReplyMarkdown', () => {
     );
     document.querySelector<HTMLAnchorElement>('a[href="https://example.com"]')?.click();
     expect(openArtifact).toHaveBeenCalledTimes(2);
+    expect(links[1].textContent).toBe('src/main.rs:12');
+    expect(links[1].querySelector('button')?.getAttribute('aria-label')).toBe('Open src/main.rs in Artifacts');
   });
 
   it('opens a MEDIA: file the Artifacts tab can show there, and another kind in its own app', async () => {

@@ -28,6 +28,20 @@ export interface FileEntryMenuActions {
   reveal: () => void | Promise<void>;
 }
 
+export function revealMenuItem(
+  input: Pick<FileEntryMenuInput, 'canReveal' | 'revealTitle'>,
+  run: FileEntryMenuActions['reveal'],
+): MenuEntry {
+  return {
+    id: 'reveal',
+    label: 'Reveal in file manager',
+    icon: 'external',
+    disabled: !input.canReveal,
+    title: input.canReveal ? undefined : input.revealTitle,
+    run,
+  };
+}
+
 export function fileEntryMenuItems(input: FileEntryMenuInput, actions: FileEntryMenuActions): MenuEntry[] {
   const folder = input.kind === 'folder';
   return [
@@ -52,13 +66,6 @@ export function fileEntryMenuItems(input: FileEntryMenuInput, actions: FileEntry
     { id: 'copy-relative', label: 'Copy relative path', run: actions.copyRelativePath },
     { separator: true },
     folder && { id: 'browse', label: 'Show only this folder', icon: 'folder', run: actions.browse },
-    {
-      id: 'reveal',
-      label: 'Reveal in file manager',
-      icon: 'external',
-      disabled: !input.canReveal,
-      title: input.canReveal ? undefined : input.revealTitle,
-      run: actions.reveal,
-    },
+    revealMenuItem(input, actions.reveal),
   ];
 }
