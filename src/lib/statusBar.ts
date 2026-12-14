@@ -656,8 +656,10 @@ export interface ProviderUsageSummary {
   provider: string;
   name: string;
   icon: IconId;
-  /** 0..100 usage share, or null when no percentage is reported. */
+  /** 0..100 usage share, or null when no quota percentage is reported. */
   percent: number | null;
+  /** Optional non-percentage status label (e.g. `1/2 limited`) when no quota percent is reported. */
+  statusLabel?: string | null;
   tooltip: string;
 }
 
@@ -696,16 +698,17 @@ export function summarizeAccountUsage(
   for (const pool of snapshot.providers) {
     if (!pool.accounts || pool.accounts.length === 0) continue;
     const active = pool.accounts.find((a) => a.active) ?? pool.accounts[0];
-    let percent = parsePercentFromDetail(active?.statusDetail);
-    if (percent === null) {
-      const depleted = pool.accounts.filter((a) => a.status === 'exhausted' || a.status === 'cooldown').length;
-      if (depleted > 0) {
-        percent = Math.round((depleted / pool.accounts.length) * 100);
-      }
-    }
+    const percent = parsePercentFromDetail(active?.statusDetail);
+    const depleted = pool.accounts.filter((a) => a.status === 'exhausted' || a.status === 'cooldown').length;
+    const statusLabel =
+      percent === null && depleted > 0 ? `${depleted}/${pool.accounts.length} limited` : null;
     const totalRequests = pool.accounts.reduce((sum, a) => sum + (a.requestCount ?? 0), 0);
+    const headline =
+      percent !== null
+        ? `${percent}% used`
+        : statusLabel ?? (active?.status ?? 'ready');
     const lines = [
-      `${pool.name}: ${percent !== null ? `${percent}% used` : active?.status ?? 'ready'}`,
+      `${pool.name}: ${headline}`,
       active ? `Active: ${active.label}${active.statusDetail ? ` (${active.statusDetail})` : ''}` : null,
       totalRequests > 0 ? `Requests: ${formatExactTokens(totalRequests)}` : null,
     ].filter(Boolean);
@@ -714,6 +717,7 @@ export function summarizeAccountUsage(
       name: pool.name,
       icon: providerUsageIcon(pool.provider),
       percent,
+      statusLabel,
       tooltip: lines.join('\n'),
     });
   }

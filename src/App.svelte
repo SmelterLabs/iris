@@ -469,21 +469,34 @@
     };
   }
 
-  async function refreshAccountUsage() {
-    if (refreshingAccountUsage) return;
-    const agentId = selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
+  let accountUsageRequestSeq = 0;
+  let accountUsageInFlightAgentId: string | null = null;
+
+  async function refreshAccountUsage(requestedAgentId?: string | null) {
+    const agentId = requestedAgentId ?? selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
     if (!agentId) {
+      accountUsageRequestSeq += 1;
+      accountUsageInFlightAgentId = null;
+      refreshingAccountUsage = false;
       accountUsageItems = [];
       return;
     }
+    if (refreshingAccountUsage && accountUsageInFlightAgentId === agentId) return;
+    const seq = ++accountUsageRequestSeq;
+    accountUsageInFlightAgentId = agentId;
     refreshingAccountUsage = true;
     try {
       const snapshot = await getAccountPool(agentId);
+      if (seq !== accountUsageRequestSeq) return;
       accountUsageItems = summarizeAccountUsage(snapshot);
     } catch {
+      if (seq !== accountUsageRequestSeq) return;
       accountUsageItems = [];
     } finally {
-      refreshingAccountUsage = false;
+      if (seq === accountUsageRequestSeq) {
+        accountUsageInFlightAgentId = null;
+        refreshingAccountUsage = false;
+      }
     }
   }
 
@@ -495,7 +508,7 @@
       Boolean(bootstrap);
     const agentId = selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
     if (!enabled || !agentId) return;
-    void untrack(() => refreshAccountUsage());
+    void untrack(() => refreshAccountUsage(agentId));
   });
 
   /** Select a host, or All hosts with null, and remember the choice. */

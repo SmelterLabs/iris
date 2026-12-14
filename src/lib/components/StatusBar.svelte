@@ -323,7 +323,7 @@
             >
               <LabIcon icon={item.icon} label={item.name} />
               <span class="font-mono text-[10.5px]">
-                {item.percent !== null ? `${item.percent}%` : DASH}
+                {item.percent !== null ? `${item.percent}%` : (item.statusLabel ?? DASH)}
               </span>
             </span>
           {/each}

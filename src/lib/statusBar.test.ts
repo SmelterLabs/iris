@@ -751,7 +751,10 @@ describe('status bar account usage strip', () => {
       ],
     });
     expect(summary).toHaveLength(2);
-    expect(summary[0]).toMatchObject({ provider: 'anthropic', icon: 'claude', percent: 42 });
-    expect(summary[1]).toMatchObject({ provider: 'openai', icon: 'openai', percent: 50 });
+    expect(summary[0]).toMatchObject({ provider: 'anthropic', icon: 'claude', percent: 42, statusLabel: null });
+    expect(summary[0].tooltip).toContain('Anthropic: 42% used');
+    expect(summary[1]).toMatchObject({ provider: 'openai', icon: 'openai', percent: null, statusLabel: '1/2 limited' });
+    expect(summary[1].tooltip).toContain('OpenAI: 1/2 limited');
+    expect(summary[1].tooltip).not.toContain('% used');
   });
 });
