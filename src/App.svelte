@@ -240,7 +240,10 @@
   import {
     RIGHT_RAIL_DEFAULT_TAB,
     RIGHT_RAIL_DEFAULT_WIDTH,
+    defaultSecondaryRightRailTab,
     parseRightRailOpen,
+    parseRightRailSecondaryTab,
+    parseRightRailSplit,
     parseRightRailTab,
     parseRightRailWidth,
   } from './lib/rightRail';
@@ -362,6 +365,9 @@
   // tab open (see `sandboxSessions.ts`). What is on screen is `shownRightRail`.
   let railState = $state.raw<RailState>(initialRailState(false, RIGHT_RAIL_DEFAULT_TAB));
   let rightRailWidth = $state(RIGHT_RAIL_DEFAULT_WIDTH);
+  let rightRailSplit = $state(false);
+  let rightRailSecondaryTab = $state<RightRailTabId>(defaultSecondaryRightRailTab(RIGHT_RAIL_DEFAULT_TAB));
+  let rightRailMaximized = $state(false);
   // Text size of the two regions that are sized independently, in percent.
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
   let sidebarTextSize = $state(TEXT_ZOOM_DEFAULT);
@@ -443,6 +449,8 @@
       rightRailOpen: railState.open,
       rightRailWidth,
       rightRailTab: railState.tab,
+      rightRailSplit,
+      rightRailSecondaryTab,
       hostFilter,
       // An empty string clears the saved value; leaving the key out would keep it.
       startupAgentId: startupAgentId ?? '',
@@ -2252,6 +2260,11 @@
         parseRightRailTab(data.config.ui.rightRailTab),
       );
       rightRailWidth = parseRightRailWidth(data.config.ui.rightRailWidth);
+      rightRailSplit = parseRightRailSplit(data.config.ui.rightRailSplit);
+      rightRailSecondaryTab = parseRightRailSecondaryTab(
+        data.config.ui.rightRailSecondaryTab,
+        railState.tab,
+      );
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       statusBarHiddenItems = parseHiddenStatusItems(data.config.ui.statusBarHiddenItems);
@@ -2357,6 +2370,9 @@
       // Always cancelled, so the webview never reloads the window on this key.
       e.preventDefault();
       toggleRightRail();
+    } else if (matchesShortcut(e, 'app.splitRightRail')) {
+      e.preventDefault();
+      toggleRightRailSplit();
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       startNewSession(null);
@@ -2495,12 +2511,36 @@
     if (open && !bootstrap) return;
     const shown = shownRightRail;
     const nextTab = tab ?? shown.tab;
+    if (!open && rightRailMaximized) rightRailMaximized = false;
     if (open === shown.open && nextTab === shown.tab) return;
     if (!open || nextTab !== 'web') pendingBrowserUrl = null;
     const before = railState;
     railState = setRail(before, railKey, open, nextTab);
     // Only the window-wide pair is saved; the Sandbox tab's sessions are not.
     if (railState.open !== before.open || railState.tab !== before.tab) void persistUiQuietly();
+  }
+
+  function handleRightRailSplitChange(next: boolean) {
+    if (next === rightRailSplit) return;
+    rightRailSplit = next;
+    if (bootstrap) void persistUiQuietly();
+  }
+
+  function handleRightRailSecondaryTabChange(tab: RightRailTabId) {
+    if (tab === rightRailSecondaryTab) return;
+    rightRailSecondaryTab = tab;
+    if (bootstrap) void persistUiQuietly();
+  }
+
+  function toggleRightRailSplit() {
+    if (!bootstrap) return;
+    if (!shownRightRail.open) {
+      rightRailSplit = true;
+      setRightRailOpen(true);
+      void persistUiQuietly();
+      return;
+    }
+    handleRightRailSplitChange(!rightRailSplit);
   }
 
   /** Add text from a rail tab to the message being written in the open session. */
@@ -3696,7 +3736,7 @@
     </SidebarFrame>
 
     <!-- Main Content Surface -->
-    <main class="relative flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
+    <main class="relative min-h-0 min-w-0 flex-1 flex-col bg-transparent {rightRailMaximized && shownRightRail.open && !isMobileViewport ? 'hidden' : 'flex'}">
       {#if activeView === 'crons'}
         {#if bootstrap}
           <CronsWorkspace
@@ -3866,6 +3906,9 @@
       open={shownRightRail.open}
       width={rightRailWidth}
       tab={shownRightRail.tab}
+      split={rightRailSplit}
+      secondaryTab={rightRailSecondaryTab}
+      maximized={rightRailMaximized}
       unloadedTabs={railUnloadedTabs}
       reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
       context={{
@@ -3894,6 +3937,9 @@
       }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}
+      onSplitChange={handleRightRailSplitChange}
+      onSecondaryTabChange={handleRightRailSecondaryTabChange}
+      onMaximizedChange={(next) => (rightRailMaximized = next)}
       onClose={closeRightRail}
     />
    </div>

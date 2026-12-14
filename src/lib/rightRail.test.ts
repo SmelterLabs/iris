@@ -4,12 +4,17 @@ import {
   RIGHT_RAIL_DEFAULT_WIDTH,
   RIGHT_RAIL_LABELS_MIN_WIDTH,
   RIGHT_RAIL_CHAT_WIDTH,
+  RIGHT_RAIL_MAX_PANES,
   RIGHT_RAIL_MIN_WIDTH,
   RIGHT_RAIL_TABS,
   adjacentRightRailTab,
+  clampRightRailPaneCount,
   clampRightRailWidth,
+  defaultSecondaryRightRailTab,
   nextRightRailPreset,
   parseRightRailOpen,
+  parseRightRailSecondaryTab,
+  parseRightRailSplit,
   parseRightRailTab,
   parseRightRailWidth,
   rightRailIsOverlay,
@@ -183,5 +188,30 @@ describe('right rail tab labels', () => {
     // Six labels do not fit at the default width.
     expect(RIGHT_RAIL_LABELS_MIN_WIDTH).toBeGreaterThan(RIGHT_RAIL_DEFAULT_WIDTH);
     expect(rightRailShowsLabels(RIGHT_RAIL_DEFAULT_WIDTH)).toBe(false);
+  });
+});
+
+describe('right rail split panes', () => {
+  it('caps panes at 2 and parses saved split state', () => {
+    expect(RIGHT_RAIL_MAX_PANES).toBe(2);
+    expect(clampRightRailPaneCount(0)).toBe(1);
+    expect(clampRightRailPaneCount(1)).toBe(1);
+    expect(clampRightRailPaneCount(2)).toBe(2);
+    expect(clampRightRailPaneCount(3)).toBe(2);
+    expect(clampRightRailPaneCount(99)).toBe(2);
+    expect(clampRightRailPaneCount(Number.NaN)).toBe(1);
+
+    expect(parseRightRailSplit(true)).toBe(true);
+    expect(parseRightRailSplit(false)).toBe(false);
+    expect(parseRightRailSplit(undefined)).toBe(false);
+    expect(parseRightRailSplit('true')).toBe(false);
+  });
+
+  it('picks a complementary secondary tab when saved value is missing or invalid', () => {
+    expect(defaultSecondaryRightRailTab('artifacts')).toBe('files');
+    expect(defaultSecondaryRightRailTab('files')).toBe('artifacts');
+    expect(parseRightRailSecondaryTab('terminal', 'artifacts')).toBe('terminal');
+    expect(parseRightRailSecondaryTab(undefined, 'artifacts')).toBe('files');
+    expect(parseRightRailSecondaryTab('unknown', 'files')).toBe('artifacts');
   });
 });

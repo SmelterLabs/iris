@@ -341,6 +341,12 @@ pub struct UiPreferences {
     /// `changes`. The UI treats any other value as `artifacts`.
     #[serde(default = "default_right_rail_tab")]
     pub right_rail_tab: String,
+    /// Whether the right rail is split into two side-by-side panes (capped at 2).
+    #[serde(default)]
+    pub right_rail_split: bool,
+    /// Active tab of the second right-rail pane when split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_rail_secondary_tab: Option<String>,
     /// Host selected in the header; `None` is the All hosts view. Always written, also as
     /// `null`, so choosing All hosts replaces a saved host. The UI treats the id of a host
     /// that is no longer configured as All hosts.
@@ -582,6 +588,8 @@ impl Default for UiPreferences {
             right_rail_open: false,
             right_rail_width: default_right_rail_width(),
             right_rail_tab: default_right_rail_tab(),
+            right_rail_split: false,
+            right_rail_secondary_tab: None,
             host_filter: None,
             startup_agent_id: None,
             new_session_defaults: None,

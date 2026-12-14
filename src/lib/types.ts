@@ -152,6 +152,10 @@ export interface UiPreferences {
   rightRailWidth?: number;
   /** The right rail tab last shown; missing or unknown means `artifacts`. */
   rightRailTab?: RightRailTabId;
+  /** Whether the right rail is split into two panes (max 2); missing means single pane. */
+  rightRailSplit?: boolean;
+  /** The second pane's active tab while the right rail is split. */
+  rightRailSecondaryTab?: RightRailTabId;
   /** The host selected in the header; null or missing means All hosts (see `hostFilter.ts`). */
   hostFilter?: string | null;
   /**

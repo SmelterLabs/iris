@@ -11,6 +11,10 @@
     | 'agents'
     | 'wide'
     | 'normal'
+    | 'split'
+    | 'unsplit'
+    | 'maximize'
+    | 'restore'
     | 'close';
 
   interface Props {
@@ -64,6 +68,16 @@
     <path d="M9.5 3.5 5 8l4.5 4.5M13 3.5v9" />
   {:else if name === 'normal'}
     <path d="M6.5 3.5 11 8l-4.5 4.5M3 3.5v9" />
+  {:else if name === 'split'}
+    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.75" />
+    <path d="M8 2.75v10.5" />
+  {:else if name === 'unsplit'}
+    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.75" />
+    <path d="M8 2.75v10.5M10.25 6.25 12 8l-1.75 1.75" />
+  {:else if name === 'maximize'}
+    <path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" />
+  {:else if name === 'restore'}
+    <path d="M13.5 6.5h-4v-4M9.5 6.5 14 2M2.5 9.5h4v4M6.5 9.5 2 14" />
   {:else if name === 'close'}
     <path d="m4 4 8 8M12 4l-8 8" />
   {/if}

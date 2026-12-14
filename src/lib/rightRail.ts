@@ -59,6 +59,12 @@ export const RIGHT_RAIL_TABS: readonly RightRailTab[] = [
 ];
 
 export const RIGHT_RAIL_DEFAULT_TAB: RightRailTabId = 'artifacts';
+export const RIGHT_RAIL_MAX_PANES = 2;
+
+/** Default tab for the secondary split pane, chosen to complement the primary tab. */
+export function defaultSecondaryRightRailTab(primary: RightRailTabId): RightRailTabId {
+  return primary === 'files' ? 'artifacts' : 'files';
+}
 
 export const RIGHT_RAIL_DEFAULT_WIDTH = 420;
 export const RIGHT_RAIL_MIN_WIDTH = 320;
@@ -139,6 +145,27 @@ export function parseRightRailTab(raw: unknown): RightRailTabId {
 /** Read the saved open state; the rail is closed unless the file says `true`. */
 export function parseRightRailOpen(raw: unknown): boolean {
   return raw === true;
+}
+
+/** Read the saved split state; single pane unless the file says `true`. */
+export function parseRightRailSplit(raw: unknown): boolean {
+  return raw === true;
+}
+
+/** Read the saved secondary pane tab; unknown values fall back to a complementary tab. */
+export function parseRightRailSecondaryTab(
+  raw: unknown,
+  primary: RightRailTabId = RIGHT_RAIL_DEFAULT_TAB,
+): RightRailTabId {
+  return RIGHT_RAIL_TABS.some((tab) => tab.id === raw)
+    ? (raw as RightRailTabId)
+    : defaultSecondaryRightRailTab(primary);
+}
+
+/** Clamp any requested right-rail pane count to the 1..2 pane contract. */
+export function clampRightRailPaneCount(requested: number): 1 | 2 {
+  if (!Number.isFinite(requested) || requested <= 1) return 1;
+  return Math.min(RIGHT_RAIL_MAX_PANES, Math.floor(requested)) >= 2 ? 2 : 1;
 }
 
 export function rightRailTab(id: RightRailTabId): RightRailTab {
