@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Inline videos in completed replies keep playing through chat refreshes. Oversized files keep their size-limit labels without repeated requests.
+
 ## [0.3.2] - 2026-12-13
 
 ### Added

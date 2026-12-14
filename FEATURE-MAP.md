@@ -231,7 +231,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/conversation.md#inline-media-in-replies)
 
 - **Inline images** — `MEDIA:` tags and Markdown images that point at files show inline, scaled down, with a full-resolution preview.
-- **Inline audio and video** — audio and video files play in the reply.
+- **Inline audio and video** — audio and video files play in the reply. Unchanged players keep their position across chat refreshes.
 - **File pills** — other delivered files show name and size and open in Artifacts or, for safe local documents, their own app.
 - **Remote media** — media on another computer loads through the bridge plugin, with an unavailable label when it cannot.
 

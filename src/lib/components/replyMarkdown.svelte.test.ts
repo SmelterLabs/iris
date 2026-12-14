@@ -214,6 +214,88 @@ describe('ReplyMarkdown', () => {
     expect(unavail?.textContent).toContain('File not found.');
   });
 
+  it('keeps completed players and size limits across summary, history and sibling updates', async () => {
+    const paths = [1, 2, 3, 4, 5].map((i) => 'MEDIA:/demo/clip-' + i + '.mp4');
+    const parent = $state({
+      session: { agentId: 'agent-alpha', updatedAt: 1 },
+      turn: { text: paths.join('\n\n'), streaming: false },
+    });
+    const loadMedia = vi.fn(async (_agentId: string, path: string): Promise<InlineMediaResult> => {
+      const name = path.split('/').pop()!;
+      const unavailable = ['clip-2.mp4', 'clip-5.mp4'].includes(name);
+      return {
+        status: unavailable ? 'unavailable' : 'ok',
+        kind: 'video', name, mime: 'video/mp4', width: null, height: null,
+        local: true, openable: true, size: unavailable ? null : 80000,
+        dataUrl: unavailable ? null : 'data:video/mp4;base64,AAAA',
+        reason: unavailable ? 'Exceeds 25 MB' : null,
+      };
+    });
+    // ChatWorkspace keeps the keyed reply mounted and passes getters into new objects.
+    mounted = mount(ReplyMarkdown, {
+      target: document.body,
+      props: {
+        get agentId() { return parent.session.agentId; },
+        get text() { return parent.turn.text; },
+        get streaming() { return parent.turn.streaming; },
+        onPreview: vi.fn(), loadMedia,
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelectorAll('video')).toHaveLength(3));
+    const players = [...document.querySelectorAll('video')];
+    const limits = [...document.querySelectorAll('.iris-media-unavailable')];
+    expect(limits).toHaveLength(2);
+    players[0].currentTime = 9;
+    for (let i = 0; i < 10; i++) {
+      parent.session = { ...parent.session, updatedAt: i + 2 };
+      parent.turn = { ...parent.turn };
+      flushSync();
+      await flushMicrotasks();
+      expect(players.every((v) => v.isConnected)).toBe(true);
+      expect(limits.every((pill) => pill.isConnected)).toBe(true);
+    }
+    expect(loadMedia).toHaveBeenCalledTimes(5);
+
+    inlineMediaCache.clear();
+    parent.turn.text = 'Updated\n\n' + parent.turn.text.replace('clip-3', 'replacement');
+    flushSync();
+    await flushMicrotasks();
+    expect(players[0].isConnected).toBe(true);
+    expect(players[0].currentTime).toBe(9);
+    expect(players[1].isConnected).toBe(false);
+    expect(players[2].isConnected).toBe(true);
+    expect(loadMedia).toHaveBeenCalledTimes(6);
+    expect(loadMedia).toHaveBeenLastCalledWith('agent-alpha', '/demo/replacement.mp4', 'inline');
+
+    parent.session.agentId = 'agent-beta';
+    flushSync();
+    expect(players[0].isConnected).toBe(false);
+    await vi.waitFor(() => expect(loadMedia).toHaveBeenCalledTimes(11));
+    expect(loadMedia).toHaveBeenCalledWith('agent-beta', '/demo/clip-1.mp4', 'inline');
+  });
+
+  it('retains a video decode failure when streaming ends', async () => {
+    const loadMedia = vi.fn(async (): Promise<InlineMediaResult> => ({
+      status: 'ok', kind: 'video', name: 'broken.mp4', mime: 'video/mp4',
+      width: null, height: null, local: true, openable: true, size: 12,
+      dataUrl: 'data:video/mp4;base64,AAAA', reason: null,
+    }));
+    const props = $state({
+      text: 'MEDIA:/demo/broken.mp4\n\nDone', agentId: 'agent-alpha',
+      streaming: true, loadMedia, onPreview: vi.fn(),
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    await flushMicrotasks();
+    document.querySelector('video')!.dispatchEvent(new Event('error'));
+    props.streaming = false;
+    flushSync();
+    await flushMicrotasks();
+    expect(document.body.textContent).toContain('Video could not be played');
+    expect(loadMedia).toHaveBeenCalledTimes(1);
+  });
+
   it('defers fetching a trailing MEDIA: directive while streaming until streaming completes', async () => {
     const loadMedia = vi.fn(
       async (): Promise<InlineMediaResult> => ({

@@ -372,7 +372,7 @@ Only what was written to be read sits in a bubble: your message on the right, th
 - **Files in replies:** a file path or a link to a file that the Artifacts tab can show opens there when clicked.
 - **Media from the agent:** when an agent includes media (a Hermes `MEDIA:<path>` tag, a Markdown image pointing at a file or an `https://` address, or an image part), Iris shows it in the reply:
   - **Images** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.avif`, `.svg`, `.ico`) appear where they are mentioned; large ones are scaled down. Click an image for the full-size preview with its dimensions, size and path.
-  - **Audio** (`.mp3`, `.wav`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.flac`) and **video** (`.mp4`, `.mov`, `.webm`, `.mkv`, `.m4v`, `.ogv`) play inline with their own controls.
+  - **Audio** (`.mp3`, `.wav`, `.ogg`, `.oga`, `.opus`, `.m4a`, `.aac`, `.flac`) and **video** (`.mp4`, `.mov`, `.webm`, `.mkv`, `.m4v`, `.ogv`) play inline with their own controls. Refreshing the chat keeps your place in unchanged videos. If a video cannot play, its label explains the problem.
   - **Other files** appear as small labels with name and size. Files the Artifacts tab can show open there. Other documents (`.pdf`, `.docx`, `.xlsx`, `.csv` and similar) open in their own application when they are on this computer. Programs and scripts are never opened from the chat.
   - Media up to 25 MB is shown. Files in private key and cloud credential folders and `.env` files are never shown.
   - For an agent on another computer, media needs the Iris bridge plugin on that host. Without it, or when a file has moved, Iris shows a label saying why instead of a broken image.
