@@ -1,15 +1,9 @@
 /**
  * Chat bubble alignment and width.
  *
- * Your messages are anchored to the right edge of the chat column and the agent's to the
- * left edge. Both shrink to their content, and both may grow to the same share of the
- * column (`BUBBLE_MAX_SHARE`), so long messages from the two sides overlap across the
- * middle and only the outer strip on each side belongs to one side alone.
- *
- * Like the chat width, everything is relative to the chat column's own box: the limit is
- * a percentage of the column, so it follows every chat width mode and any panel that
- * squeezes the chat area. In a column narrower than `BUBBLE_FULL_WIDTH_BELOW_REM` both
- * sides may use the full width.
+ * Short messages align to opposite edges of the centered reading column.
+ * Long messages share its center with the composer. When space is tight,
+ * the timestamp keeps its lane and the opposite margin shrinks first.
  *
  * The two values reach CSS as custom properties set on the chat area root
  * (`ChatArea.svelte`) and are consumed by the `.iris-bubble` rules in `app.css`.
@@ -17,7 +11,7 @@
 
 import { hasInlineMediaDirective } from './inlineMedia';
 
-/** Share of the chat column one bubble may take. The single dial for the overlap. */
+/** Share of the chat column one bubble may take. Independent of the window width. */
 export const BUBBLE_MAX_SHARE = 0.82;
 
 /** A bubble may always be this wide (capped by the column), so small columns go full width. */
@@ -47,15 +41,13 @@ export function bubbleAreaStyle(): string {
 export const MESSAGE_TIME_LANE_REM = 4.5;
 
 /**
- * Widest a bubble may be, in pixels, in a chat column of `columnPx`. Mirrors the CSS
- * `max-width: min(100%, max(share, floor))`; a timed bubble passes the width of its
- * timestamp lane (`lanePx`), which is taken off the 100%.
+ * Mirrors the centered width limit and the single required timestamp lane in app.css.
  */
 export function resolveBubbleMaxWidth(columnPx: number, remPx = 16, lanePx = 0): number {
   const column = Math.max(0, columnPx);
   return Math.min(
     Math.max(0, column - lanePx),
-    Math.max(column * BUBBLE_MAX_SHARE, BUBBLE_FULL_WIDTH_BELOW_REM * remPx),
+    Math.max(Math.min(column * BUBBLE_MAX_SHARE, column - 2 * lanePx), BUBBLE_FULL_WIDTH_BELOW_REM * remPx),
   );
 }
 

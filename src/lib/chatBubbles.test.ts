@@ -40,17 +40,12 @@ describe('bubble width share', () => {
     );
   });
 
-  it('overlaps long messages across the middle 60 to 70 percent at every chat width', () => {
+  it('leaves equal margins for long messages at every chat width', () => {
     for (const option of CHAT_WIDTH_OPTIONS) {
       const column = resolveChatColumnWidth(option.id, 1600);
       const bubble = resolveBubbleMaxWidth(column);
-      const exclusive = column - bubble; // strip only one side can reach
-      const overlap = column - 2 * exclusive;
       expect(bubble / column).toBeCloseTo(BUBBLE_MAX_SHARE, 5);
-      expect(exclusive / column).toBeGreaterThanOrEqual(0.15);
-      expect(exclusive / column).toBeLessThanOrEqual(0.2);
-      expect(overlap / column).toBeGreaterThanOrEqual(0.6);
-      expect(overlap / column).toBeLessThanOrEqual(0.7);
+      expect((column - bubble) / 2).toBeCloseTo(column * 0.09, 5);
     }
   });
 
@@ -84,8 +79,10 @@ describe('bubble width share', () => {
   });
 
   it('keeps the timestamp lane free beside a timed bubble', () => {
-    // A wide column: the share already leaves more than the lane, so nothing changes.
-    expect(resolveBubbleMaxWidth(768, 16, 72)).toBeCloseTo(768 * BUBBLE_MAX_SHARE, 5);
+    expect(resolveBubbleMaxWidth(1504, 16, 100)).toBeCloseTo(1504 * BUBBLE_MAX_SHARE, 5);
+    expect(resolveBubbleMaxWidth(768, 16, 72)).toBe(624);
+    expect(resolveBubbleMaxWidth(640, 16, 100)).toBe(440);
+    expect(resolveBubbleMaxWidth(500, 16, 72)).toBe(384);
     // A narrow column, where a bubble could fill it: the lane is taken off.
     expect(resolveBubbleMaxWidth(300, 16, 72)).toBe(228);
     expect(resolveBubbleMaxWidth(50, 16, 72)).toBe(0);
@@ -159,9 +156,9 @@ describe('bubble stylesheet contract', () => {
     const css = await readSource('../app.css');
     const bubble = rule(css, '.iris-bubble');
     expect(bubble).toMatch(/width:\s*fit-content/);
-    expect(bubble).toContain(
-      `max-width: min(100%, max(var(${BUBBLE_MAX_SHARE_PROPERTY}), var(${BUBBLE_FULL_WIDTH_BELOW_PROPERTY})))`,
-    );
+    expect(bubble).toContain(`var(${BUBBLE_MAX_SHARE_PROPERTY})`);
+    expect(bubble).toContain(`var(${BUBBLE_FULL_WIDTH_BELOW_PROPERTY})`);
+    expect(bubble).toContain('max-width: min(100%, var(--iris-bubble-limit))');
     expect(bubble).not.toMatch(/\d(vw|vh|vmin|vmax|svw|lvw|dvw)\b/);
     expect(bubble).not.toMatch(/text-align/);
   });

@@ -76,8 +76,8 @@
     const area = rowEl?.querySelector<HTMLElement>('.iris-chat-area');
     const scroller = area?.querySelector<HTMLElement>('.iris-chat-scroll-gutter');
     const composer = area?.querySelector<HTMLElement>('[data-composer]');
-    const columns = Array.from(area?.querySelectorAll<HTMLElement>('.iris-chat-column') ?? []);
-    if (!area || !scroller || !composer || columns.length < 2) {
+    const column = scroller?.querySelector<HTMLElement>('.iris-chat-column');
+    if (!area || !scroller || !composer || !column) {
       return {
         scenario,
         mode: current,
@@ -96,20 +96,19 @@
     const available =
       scroller.clientWidth - px(scrollerStyle.paddingLeft) - px(scrollerStyle.paddingRight);
     const expectedWidth = resolveChatColumnWidth(current, available, remPx);
-    const expectedLeft = areaBox.left + px(scrollerStyle.paddingLeft) + (available - expectedWidth) / 2;
-
-    const boxes = columns.map((el) => el.getBoundingClientRect());
-    boxes.push(composer.getBoundingClientRect());
-    const first = boxes[0];
-    if (Math.abs(first.left - expectedLeft) > TOLERANCE) {
-      problems.push('transcript is not centered between the chat gutters');
+    const center = areaBox.left + areaBox.width / 2;
+    const first = column.getBoundingClientRect();
+    const composerBox = composer.getBoundingClientRect();
+    const composerWidth = Math.min(48 * remPx, areaBox.width - 2 * px(scrollerStyle.paddingLeft));
+    if (Math.abs(first.width - expectedWidth) > TOLERANCE) {
+      problems.push(`column is ${first.width.toFixed(1)}px, expected ${expectedWidth.toFixed(1)}px`);
     }
-    for (const box of boxes) {
-      if (Math.abs(box.width - expectedWidth) > TOLERANCE) {
-        problems.push(`column is ${box.width.toFixed(1)}px, expected ${expectedWidth.toFixed(1)}px`);
-      }
-      if (Math.abs(box.left - first.left) > TOLERANCE || Math.abs(box.width - first.width) > TOLERANCE) {
-        problems.push('transcript and composer do not line up');
+    if (Math.abs(composerBox.width - composerWidth) > TOLERANCE) {
+      problems.push(`composer is ${composerBox.width.toFixed(1)}px, expected ${composerWidth.toFixed(1)}px`);
+    }
+    for (const box of [first, composerBox]) {
+      if (Math.abs(box.left + box.width / 2 - center) > TOLERANCE) {
+        problems.push('transcript or composer is off center');
       }
       if (box.left < areaBox.left - TOLERANCE || box.right > areaBox.right + TOLERANCE) {
         problems.push('column leaves the chat area');
@@ -124,11 +123,8 @@
       problems.push('content overflows sideways');
     }
 
-    // Bubbles: yours touch the right edge of the column, the agent's the left edge, none
-    // is wider than its share, and the ones marked wide use all of it. A timed bubble's
-    // share leaves the timestamp lane free, and its timestamp sits beside it, centred,
-    // on the side facing the middle and inside the column.
-    const bubbles = Array.from(columns[0].querySelectorAll<HTMLElement>('.iris-bubble'));
+    // Short bubbles anchor to opposite edges of the centered message area.
+    const bubbles = Array.from(column.querySelectorAll<HTMLElement>('.iris-bubble'));
     if (bubbles.length === 0) problems.push('no bubbles were found in the transcript');
     for (const bubble of bubbles) {
       const box = bubble.getBoundingClientRect();
@@ -153,11 +149,11 @@
       if (box.width > maxBubble + TOLERANCE) {
         problems.push(`a bubble is ${box.width.toFixed(1)}px, more than its ${maxBubble.toFixed(1)}px share`);
       }
-      if (mine && Math.abs(box.right - first.right) > TOLERANCE) {
-        problems.push('one of your bubbles does not touch the right edge');
-      }
-      if (!mine && Math.abs(box.left - first.left) > TOLERANCE) {
-        problems.push('an agent bubble does not touch the left edge');
+      const space = first.width - maxBubble;
+      const inset = Math.max(0, Math.min(space / 2, space - lanePx));
+      const actual = mine ? first.right - box.right : box.left - first.left;
+      if (Math.abs(actual - inset) > TOLERANCE) {
+        problems.push('a bubble misses the centered message area');
       }
       if (
         bubble.classList.contains('iris-bubble-wide') &&
