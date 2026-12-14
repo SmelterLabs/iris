@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BackgroundTaskApi } from '../backgroundTasks';
+import SubagentStage from './SubagentStage.svelte';
+import { subagentInspection } from '../subagentInspection.svelte';
+import type { SessionSubagentRoster } from '../subagents';
+import { TASK_LIST_POLL_MS, type BackgroundTaskApi } from '../backgroundTasks';
 import { confirmDialogState, settleConfirmDialog } from '../confirmDialog.svelte';
 import type { RightRailContext } from '../rightRailTabs';
 import type {
@@ -589,5 +592,172 @@ describe('hosts that cannot list background tasks', () => {
     expect(note).toContain('Agent Gamma (session connection required)');
     // Still connecting is not a lasting reason.
     expect(note).not.toContain('Agent Delta');
+  });
+});
+
+describe('floating background tasks on the chat stage', () => {
+  const pane = () => q('[data-task-pane]');
+  const tick = '[data-task-pane-tick]';
+  const collapse = '[data-task-pane-collapse]';
+  const storageKey = 'iris.taskPaneDismissed:agent-alpha::sess-1';
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.removeItem(storageKey);
+  });
+
+  afterEach(() => {
+    subagentInspection.clear();
+    localStorage.removeItem(storageKey);
+  });
+
+  async function stage(taskApi: BackgroundTaskApi, roster: SessionSubagentRoster | null = null) {
+    const props = $state({
+      taskApi, roster, agentId: 'agent-alpha', sessionId: 'sess-1',
+      stageWidth: 1400, turnActive: false, updatedAt: 1,
+    });
+    mounted = mount(SubagentStage, { target: document.body, props });
+    flushSync();
+    await settle();
+    return props;
+  }
+
+  async function poll() {
+    await vi.advanceTimersByTimeAsync(TASK_LIST_POLL_MS);
+    await settle();
+  }
+
+  it('discovers a task mid-turn without idle or per-token reads, then holds the final row', async () => {
+    const api = fakeApi();
+    api.list.mockResolvedValue(listOf([]));
+    const props = await stage(api);
+    await poll();
+    expect(api.list).toHaveBeenCalledTimes(1);
+    expect(api.list).toHaveBeenCalledWith('agent-alpha', { sessionId: 'sess-1', includeExited: true });
+    expect(api.listAll).not.toHaveBeenCalled();
+    expect(pane()).toBeNull();
+
+    props.turnActive = true;
+    await settle();
+    props.updatedAt++;
+    await settle();
+    expect(api.list).toHaveBeenCalledTimes(2);
+    api.list.mockResolvedValue(listOf([task()]));
+    await poll();
+    expect(pane()?.dataset.tucked).toBe('false');
+    expect(q('[data-agent-pane]')).toBeNull();
+    expect(q('[data-task-elapsed]')?.textContent).toBe('1m 05s');
+    expect(q('[data-task-last-line]')?.textContent).toContain('ready');
+    api.list.mockResolvedValue(listOf([task({ lastOutputLine: 'compiled module' })]));
+    await poll();
+    expect(q('[data-task-last-line]')?.textContent).toContain('compiled module');
+    expect(api.output).not.toHaveBeenCalled();
+
+    api.list.mockResolvedValue(listOf([task({ status: 'exited' })]));
+    props.turnActive = false;
+    await settle();
+    expect(pane()?.textContent).toContain('1 finished');
+    expect(pane()?.dataset.tucked).toBe('false');
+    api.list.mockClear();
+    await poll();
+    expect(api.list).not.toHaveBeenCalled();
+  });
+
+  it('queues a final read behind a slow list and stops retrying an idle unavailable gateway', async () => {
+    const api = fakeApi();
+    let resolve!: (list: BackgroundTaskList) => void;
+    api.list.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    const props = await stage(api);
+    props.turnActive = true;
+    await settle();
+    props.turnActive = false;
+    await settle();
+    expect(api.list).toHaveBeenCalledTimes(1);
+    api.list.mockResolvedValue(listOf([], [source({ supported: false, reason: 'gateway_unavailable' })]));
+    resolve(listOf([]));
+    await settle();
+    expect(api.list).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10 * TASK_LIST_POLL_MS);
+    expect(api.list).toHaveBeenCalledTimes(5);
+    api.list.mockResolvedValue(listOf([task()]));
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(pane()?.dataset.tucked).toBe('false');
+  });
+
+  it('remembers a tucked set across mounts, expands for overlapping starts and drops expired rows', async () => {
+    const api = fakeApi();
+    await stage(api);
+    await click(collapse);
+    expect(rows()).toHaveLength(0);
+    await click(collapse);
+    expect(rows()).toHaveLength(1);
+    await click(tick);
+    expect(q('[data-task-pane-pulse]')).not.toBeNull();
+    await unmount(mounted!);
+    document.body.innerHTML = '';
+    await stage(api);
+    expect(pane()?.dataset.tucked).toBe('true');
+    await click(tick);
+    expect(pane()?.dataset.tucked).toBe('false');
+    await click(collapse);
+    await click(tick);
+    api.list.mockResolvedValue(listOf([task({ status: 'paused' })]));
+    await poll();
+    expect(pane()?.dataset.tucked).toBe('true');
+    api.list.mockResolvedValue(listOf([task({ id: 'new' }), task()]));
+    await poll();
+    expect(pane()?.dataset.tucked).toBe('false');
+    expect(rows()).toHaveLength(2);
+    await click(tick);
+    api.list.mockResolvedValue(listOf([task()]));
+    await poll();
+    expect(pane()?.dataset.tucked).toBe('true');
+    api.list.mockResolvedValue(listOf([]));
+    await poll();
+    expect(pane()).toBeNull();
+  });
+
+  it('stacks below workers, moves with them, and allows independent narrow-stage overrides', async () => {
+    const props = await stage(fakeApi(), { supported: true, items: [{
+      subagentId: 'worker', depth: 0, goal: 'Review logs', status: 'running',
+      live: true, acceptingSteer: false, toolCount: 0, recentTools: [], filesRead: [],
+      filesWritten: [], startedAt: Date.now(), updatedAt: Date.now(),
+    }] });
+    const layer = q('.iris-working-stack > [data-agent-pane-layer] + [data-task-pane-layer]')!;
+    expect(layer.style.getPropertyValue('--agent-pane-shift')).toBe('0px');
+    await click('[data-agent-pane-row]');
+    expect(layer.style.getPropertyValue('--agent-pane-shift')).toBe('392px');
+    props.stageWidth = 760;
+    await settle();
+    expect(pane()?.dataset.tucked).toBe('true');
+    await click(tick);
+    expect(pane()?.dataset.tucked).toBe('false');
+    expect(q('[data-agent-pane]')?.dataset.tucked).toBe('true');
+    expect(layer.classList.contains('iris-agent-pane-layer-over')).toBe(true);
+    await click('[data-agent-pane-row]');
+    expect(layer.style.getPropertyValue('--agent-pane-shift')).toBe('0px');
+    expect(q('[data-agent-pane]')?.dataset.tucked).toBe('false');
+  });
+
+  it('opens output and controls in place and stops output reads while tucked', async () => {
+    const api = fakeApi();
+    await stage(api);
+    await click('[data-task-toggle-output]');
+    expect(q('[data-task-output-text]')?.textContent).toContain('VITE ready');
+    api.list.mockResolvedValue(listOf([task({ status: 'paused', canPause: false, canResume: true })]));
+    await click('[data-task-pause]');
+    expect(api.control).toHaveBeenCalledWith('agent-alpha', task().id, 'pause');
+    api.list.mockResolvedValue(listOf([task()]));
+    await click('[data-task-resume]');
+    expect(api.control).toHaveBeenCalledWith('agent-alpha', task().id, 'resume');
+    await click('[data-task-stop]');
+    expect(confirmDialogState.current?.options.destructive).toBe(true);
+    settleConfirmDialog(false);
+    await click(tick);
+    api.output.mockClear();
+    await poll();
+    expect(api.output).not.toHaveBeenCalled();
+    expect(api.control).toHaveBeenCalledTimes(2);
   });
 });

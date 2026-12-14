@@ -1,22 +1,18 @@
 <script lang="ts">
   import { subagentInspection } from '../subagentInspection.svelte';
-  import { subagentSessionKey, type SessionSubagentRoster, type SubagentApi } from '../subagents';
+  import { isSubagentActive, subagentSessionKey, type SessionSubagentRoster, type SubagentApi } from '../subagents';
   import { layoutSubagentStage } from '../subagentStream';
   import type { AnchoredSubagentBatches } from '../subagentView';
+  import type { BackgroundTaskApi } from '../backgroundTasks';
+  import BackgroundTasksWorkingPane from './BackgroundTasksWorkingPane.svelte';
   import AgentWorkingPane from './AgentWorkingPane.svelte';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
   import SubagentStreamPane from './SubagentStreamPane.svelte';
 
   /**
-   * The two sub-agent panes of a chat, laid out against each other: the agent pane that
-   * lists the workers, and the stream pane that shows the inspected one.
-   *
-   * While a worker is inspected the stream pane stands at the stage's right edge and the
-   * agent pane glides left to stay beside it; on a stage too narrow for both, the agent pane
-   * tucks to its tick for as long as the stream pane is open and comes back when it closes
-   * (`layoutSubagentStage`).
-   *
-   * Mount it in the positioned element both panes float over (the chat stage), once per chat.
+   * Mounted once per chat. The two lists stack against the right edge and
+   * shift together beside an inspected worker's stream. On a narrow stage
+   * each tucks independently until the stream closes.
    */
   interface Props {
     roster: SessionSubagentRoster | null;
@@ -34,6 +30,9 @@
     onPreview?: (subject: PreviewSubject) => void;
     /** Injectable backend client for tests. */
     api?: SubagentApi;
+    taskApi?: BackgroundTaskApi;
+    turnActive?: boolean;
+    updatedAt?: number;
   }
 
   let {
@@ -46,6 +45,9 @@
     onRefresh,
     onPreview,
     api,
+    taskApi,
+    turnActive = false,
+    updatedAt,
   }: Props = $props();
 
   const streamOpen = $derived.by(() => {
@@ -55,14 +57,25 @@
   const layout = $derived(layoutSubagentStage(stageWidth, streamOpen));
 </script>
 
-<AgentWorkingPane
-  {roster}
-  {anchored}
-  {onCompare}
-  sessionKey={subagentSessionKey(agentId, sessionId)}
-  shift={layout.agentPaneShift}
-  autoTuck={layout.autoTuck}
-/>
+<div class="iris-working-stack">
+  <AgentWorkingPane
+    {roster}
+    {anchored}
+    {onCompare}
+    sessionKey={subagentSessionKey(agentId, sessionId)}
+    shift={layout.agentPaneShift}
+    autoTuck={layout.autoTuck}
+  />
+  <BackgroundTasksWorkingPane
+    {agentId}
+    {sessionId}
+    turnActive={turnActive || !!roster?.items.some((worker) => isSubagentActive(worker.status))}
+    {updatedAt}
+    api={taskApi}
+    shift={layout.agentPaneShift}
+    autoTuck={layout.autoTuck}
+  />
+</div>
 <SubagentStreamPane
   {roster}
   {agentId}

@@ -60,6 +60,7 @@
   let mode = $state<Mode>('working');
   let supported = $state(true);
   let narrow = $state(false);
+  let backgroundTasks = $state(false);
   let narrowStage = $state(false);
   let failing = $state(false);
   /** A long run: many steps, read a page at a time, with a new step every two seconds. */
@@ -286,7 +287,10 @@
       <input type="checkbox" bind:checked={narrow} /> Narrow column
     </label>
     <label class="flex items-center gap-1.5">
-      <input type="checkbox" bind:checked={narrowStage} /> Narrow stage (agent pane tucks while a stream is open)
+      <input type="checkbox" bind:checked={backgroundTasks} /> Background tasks
+    </label>
+    <label class="flex items-center gap-1.5">
+      <input type="checkbox" bind:checked={narrowStage} /> Narrow stage (both panes tuck while a stream is open)
     </label>
     <label class="flex items-center gap-1.5">
       <input type="checkbox" bind:checked={failing} /> Gateway not answering
@@ -324,15 +328,17 @@
       back out.
     </p>
   </section>
-    <SubagentStage
-      roster={{ supported, items: stageItems }}
-      agentId="agent-alpha"
-      sessionId="session-demo"
-      {stageWidth}
-      {api}
-      onCompare={(left, right) => (lastEvent = `compare ${left} / ${right}`)}
-      onRefresh={() => (lastEvent = 'roster refresh asked')}
-    />
+    {#key backgroundTasks}
+      <SubagentStage
+        roster={{ supported, items: stageItems }}
+        agentId="agent-alpha"
+        sessionId={backgroundTasks ? 'session-dark-mode' : 'session-demo'}
+        {stageWidth}
+        {api}
+        onCompare={(left, right) => (lastEvent = `compare ${left} / ${right}`)}
+        onRefresh={() => (lastEvent = 'roster refresh asked')}
+      />
+    {/key}
   </div>
 
   <section class="space-y-3">
