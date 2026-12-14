@@ -82,11 +82,14 @@ function renderClickableImage(src: string, alt: string, title?: string | null): 
 }
 
 /**
- * A file the Artifacts tab can show, as a button the transcript and the viewer handle
- * (`data-artifact-path`). A button, not a link: there is no address to navigate to.
+ * Native buttons form atomic boxes, and even a focusable inline wrapper can
+ * swallow drag selection at a label's edges in Chromium. Keep the label in
+ * text flow. The empty button provides keyboard activation without adding
+ * anything to the text copied from the message.
  */
 function renderArtifactLink(target: string, labelHtml: string): string {
-  return `<button type="button" class="iris-artifact-link" data-artifact-path="${encodeURIComponent(target)}" title="Open ${escapeHtml(target)} in Artifacts">${labelHtml}</button>`;
+  const action = `Open ${escapeHtml(target)} in Artifacts`;
+  return `<span class="iris-artifact-link" data-artifact-path="${encodeURIComponent(target)}" title="${action}"><button type="button" class="sr-only" aria-label="${action}"></button>${labelHtml}</span>`;
 }
 
 // Preserve local destinations that have no Artifacts viewer. The sanitizer removes
@@ -109,8 +112,7 @@ function decodeMarkdownLocalHref(href: string): string {
 
 /**
  * How many links are being rendered around the current inline text. A file path written as
- * inline code inside a link must stay plain code: the link already is the thing to click, and a
- * button inside a link or inside another button is invalid HTML that the browser re-nests.
+ * inline code inside a link must stay plain code so only the outer destination is actionable.
  */
 let linkDepth = 0;
 
@@ -167,7 +169,10 @@ const markedInstance = new Marked({
     codespan(token: Tokens.Codespan): string {
       const artifact = linkDepth === 0 ? artifactPathFromCode(token.text) : null;
       const attr = artifact || linkDepth ? '' : revealAttribute(token.text, true);
-      const code = `<code${attr}>${escapeHtml(token.text)}</code>`;
+      // Soft breaks preserve the text node contents used by selection and copy.
+      const escaped = escapeHtml(token.text);
+      const label = artifact || attr ? escaped.replace(/[/\\]/g, '$&<wbr>') : escaped;
+      const code = `<code${attr}>${label}</code>`;
       return artifact ? renderArtifactLink(artifact, code) : code;
     },
     image(token: Tokens.Image): string {

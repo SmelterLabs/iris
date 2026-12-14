@@ -9,6 +9,12 @@
   color: var(--text);
 }
 
+/* Let long labels and individual path segments shrink with the transcript.
+   Fenced code retains its preformatted whitespace and its own scrollbar. */
+.iris-bubble .iris-md {
+  overflow-wrap: anywhere;
+}
+
 .iris-md > :first-child {
   margin-top: 0;
 }

@@ -19,7 +19,7 @@ export const CHECK_SESSION: SessionSummary = {
   archived: false,
   createdAt: 1_767_225_600,
   updatedAt: 1_767_225_600,
-  messageCount: 8,
+  messageCount: 10,
   source: 'api_server',
 };
 
@@ -28,6 +28,14 @@ const LONG_PARAGRAPH =
   'Narrow keeps the line short. Comfortable is the standard width. Wide gives tables and code more room. ' +
   'Full is the widest centered column. When a panel next to the chat takes space, ' +
   'the chat area becomes smaller and the text wraps again, with no change to the setting.';
+
+export const INLINE_PATHS = [
+  'src/components/ExamplePanel.svelte:3677',
+  'C:\\workspace\\demo-app\\reports\\weekly\\summary.html',
+  'src/' + 'LongComponentName'.repeat(6) + '.ts',
+];
+export const INLINE_URL = 'https://example.org/reports/' + 'a'.repeat(100);
+export const INLINE_TOKEN = 'example_identifier_'.repeat(6);
 
 /** A small invented picture, so a message with an attachment needs no file or network. */
 const SAMPLE_IMAGE =
@@ -95,6 +103,17 @@ export const CHECK_MESSAGES: PersistedMessage[] = (
     id: 8,
     role: 'assistant',
     content: `All four modes use whatever width is left. ${LONG_PARAGRAPH}`,
+  },
+  { id: 9, role: 'user', content: 'Which files changed?' },
+  {
+    id: 10,
+    role: 'assistant',
+    content: [
+      'Updated `' + INLINE_PATHS[0] + '` and saved the report to `' + INLINE_PATHS[1] + '`.',
+      'Also check `' + INLINE_PATHS[2] + '`.',
+      INLINE_URL,
+      '`' + INLINE_TOKEN + '`',
+    ].join('\n\n'),
   },
   ] as PersistedMessage[]
 ).map((message, index) => ({ ...message, timestamp: CHECK_START + index * 60 }));

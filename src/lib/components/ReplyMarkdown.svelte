@@ -413,6 +413,7 @@
     const artifactLink = target?.closest<HTMLElement>('[data-artifact-path]');
     if (artifactLink) {
       e.preventDefault();
+      if (e.detail && window.getSelection()?.isCollapsed === false) return;
       try {
         openArtifact(agentId, decodeURIComponent(artifactLink.dataset.artifactPath ?? ''));
       } catch {
