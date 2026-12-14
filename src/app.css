@@ -266,6 +266,27 @@
   background-color: var(--glass-code-bg);
 }
 
+/* The flex stage fills the gap between the session header and composer.
+   Measure the entire fence against it, including the non-scrolling header. */
+[data-chat-stage] {
+  container-type: size;
+}
+
+[data-transcript-scroll] [data-block="reply"] .iris-code-block {
+  display: flex;
+  flex-direction: column;
+  max-height: 50cqh;
+}
+
+[data-transcript-scroll] [data-block="reply"] .iris-code-header {
+  flex: none;
+}
+
+[data-transcript-scroll] [data-block="reply"] .iris-code-block > pre {
+  min-height: 0;
+  overflow: auto;
+}
+
 .iris-md .iris-code-header {
   display: flex;
   align-items: center;

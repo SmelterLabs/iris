@@ -192,7 +192,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Multi-line messages** — Shift+Enter inserts a new line; the box is resizable down to one line.
 - **List continuation** — Shift+Enter continues numbered, bulleted and task lists, renumbers following items and undoes in one step.
 - **Edited line stays visible** — the box scrolls just enough to show the line being edited.
-- **Code copy** — every code block in a reply has a Copy button.
+- **Code copy** — long text and code blocks scroll inside the reply with **Copy** always available for the whole block.
 
 ## Use commands and skills
 
