@@ -4,11 +4,10 @@
     activeTasks, reconcileTaskRows, backgroundTaskApi, taskPaneSummary, taskKey, TASK_LIST_POLL_MS,
     type BackgroundTaskApi,
   } from '../backgroundTasks';
-  import { taskControls } from '../backgroundTaskControls.svelte';
+  import { railRequests } from '../railRequests.svelte';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentSessionKey } from '../subagents';
   import type { BackgroundTask } from '../types';
-  import BackgroundTaskOutputView from './BackgroundTaskOutputView.svelte';
   import BackgroundTaskRow from './BackgroundTaskRow.svelte';
   import WorkingPane from './WorkingPane.svelte';
 
@@ -24,7 +23,6 @@
   let { agentId, sessionId, turnActive, updatedAt, api = backgroundTaskApi }: Props = $props();
   let tasks = $state<BackgroundTask[]>([]);
   let fetchedAtMs = $state(0);
-  let openKey = $state<string | null>(null);
   let stale = $state(new Set<string>());
   const active = $derived(activeTasks(tasks));
   const working = $derived(active.length > 0);
@@ -91,7 +89,6 @@
       stale = merged.stale;
       tasks = merged.tasks;
       fetchedAtMs = Date.now();
-      if (!tasks.some((task) => taskKey(task) === openKey)) openKey = null;
       // Finishing, reordering and aging out are not starts. A new task opens
       // even if it overlaps an older one or finished between two reads.
       if (tasks.some((task) => !previous.has(taskKey(task)))) collapsed = false;
@@ -123,15 +120,10 @@
     window.addEventListener('focus', refresh);
     return () => {
       disposed = true;
-      controls.reset();
       clearTimeout(timer);
       window.removeEventListener('focus', refresh);
     };
   });
-
-  const controls = taskControls(() => api, (next) => {
-    tasks = tasks.map((task) => taskKey(task) === taskKey(next) ? next : task);
-  }, refresh, () => tasks, () => stale);
 </script>
 
 {#if tasks.length}
@@ -153,18 +145,8 @@
         <BackgroundTaskRow
           compact stale={stale.has(key)} {task} {fetchedAtMs}
           nowMs={secondTick.now}
-          outputOpen={openKey === key}
-          onToggleOutput={() => (openKey = openKey === key ? null : key)}
-          busy={controls.busy[key] ?? null}
-          error={controls.errors[key] ?? null}
-          onControl={(action) => void controls.control(task, action)}
+          onToggleOutput={() => railRequests.showTask({ agentId, sessionId, hostId: task.hostId, key })}
         />
-        {#if openKey === key}
-          <BackgroundTaskOutputView
-            {task} {api} visible={!tucked}
-            onTask={(latest) => { if (latest.status !== task.status) void refresh(); }}
-          />
-        {/if}
       {/each}
     {/snippet}
   </WorkingPane>

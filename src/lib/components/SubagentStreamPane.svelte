@@ -909,7 +909,8 @@
     flex: 1;
     flex-direction: column;
     min-height: 0;
-    overflow: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .iris-stream-head {
@@ -993,7 +994,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    min-height: 0;
+    min-height: 4rem;
   }
   .iris-stream-scroll {
     flex: 1;

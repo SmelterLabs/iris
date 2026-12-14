@@ -18,8 +18,9 @@
     task: BackgroundTask;
     fetchedAtMs: number;
     nowMs: number;
-    /** Show the owning agent; off where every row belongs to the same agent. */
+    /** Drawer summary with a single action to open the rail. */
     compact?: boolean;
+    /** Show the owning agent in the All profiles scope. */
     showAgent?: boolean;
     /**
      * How the owning chat is shown: a link with this text, the plain text for the chat that
@@ -73,8 +74,8 @@
       type="button"
       class="iris-task-label iris-focus-ring text-scaled-[12px]"
       title={task.command}
-      aria-expanded={outputOpen}
-      aria-label="{task.label}: {stale ? 'Stale' : state.label}, {elapsed}. {outputOpen ? 'Hide' : 'Show'} output"
+      aria-expanded={compact ? undefined : outputOpen}
+      aria-label="{task.label}: {stale ? 'Stale' : state.label}, {elapsed}. {compact ? 'Show output in Agents' : outputOpen ? 'Hide output' : 'Show output'}"
       data-task-toggle-output
       onclick={() => onToggleOutput?.()}
     >
@@ -127,7 +128,7 @@
     </div>
   {/if}
 
-  {#if !compact || outputOpen}
+  {#if !compact}
     <div class="iris-task-actions">
       <button
         type="button"
@@ -137,7 +138,7 @@
         data-task-output-button
         onclick={() => onToggleOutput?.()}
       >
-        {compact ? 'Hide output' : 'Output'}
+        {outputOpen ? 'Hide output' : 'Output'}
       </button>
       {#if task.canPause}
         <button
@@ -182,16 +183,17 @@
 </div>
 
 <style>
-  .compact .iris-task-row-top {
+  /* Make the whole summary clickable without covering controls or session links. */
+  .iris-task-row {
     position: relative;
   }
-  .compact .iris-task-label::after {
+  .iris-task-label::after {
     content: '';
     position: absolute;
     inset: 0;
   }
-  .compact.iris-task-row-open svg {
-    transform: rotate(90deg);
+  .iris-task-actions button, .iris-task-session {
+    position: relative;
   }
   .compact .iris-task-meta {
     overflow: hidden;

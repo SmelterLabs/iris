@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import AgentsTab from './AgentsTab.svelte';
+import { railRequests } from '../railRequests.svelte';
 import SubagentStage from './SubagentStage.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster } from '../subagents';
-import { TASK_LIST_POLL_MS, type BackgroundTaskApi } from '../backgroundTasks';
+import { taskKey, TASK_LIST_POLL_MS, type BackgroundTaskApi } from '../backgroundTasks';
 import { confirmDialogState, settleConfirmDialog } from '../confirmDialog.svelte';
 import type { RightRailContext } from '../rightRailTabs';
 import type {
@@ -206,9 +208,116 @@ afterEach(() => {
     unmount(mounted);
     mounted = null;
   }
+  railRequests.clear();
+  subagentInspection.clear();
   settleConfirmDialog(false);
   document.body.innerHTML = '';
   vi.useRealTimers();
+});
+
+function requestTask(target = task()) {
+  railRequests.showTask({
+    agentId: demoSession.agentId, sessionId: demoSession.id,
+    hostId: target.hostId, key: taskKey(target),
+  });
+  flushSync();
+}
+
+describe('task detail in Agents', () => {
+  it('waits for the active tab and reveals the exact finished task in All profiles', async () => {
+    const api = fakeApi();
+    const props = await render(api);
+    await click('[data-task-scope-all]');
+    props.active = false;
+    flushSync();
+    const finished = task({ status: 'exited', canStop: false, canPause: false });
+    const other = betaTask();
+    other.hostId = 'host-other';
+    other.id = finished.id;
+    api.listAll.mockResolvedValue(listOf([other, finished]));
+    requestTask(finished);
+    expect(api.output).not.toHaveBeenCalled();
+    props.active = true;
+    flushSync();
+    await settle();
+    expect(railRequests.task).toBeNull();
+    expect(q('[data-background-tasks]')!.dataset.taskScope).toBe('all');
+    expect(q('[data-tasks-finished-toggle]')!.getAttribute('aria-expanded')).toBe('true');
+    expect(q('.iris-task-row-open')!.getAttribute('data-task-status')).toBe('exited');
+    expect(api.output).toHaveBeenCalledExactlyOnceWith(finished.agentId, finished.id, { tailLines: 300 });
+    expect(document.activeElement).toBe(q('.iris-task-row-open [data-task-toggle-output]'));
+  });
+
+  it('honors the newest drawer click during an older list read and cancels on scope change', async () => {
+    const api = fakeApi();
+    let resolve!: (answer: BackgroundTaskList) => void;
+    api.list.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await render(api);
+    const latest = task({ id: 'latest' });
+    requestTask();
+    requestTask(latest);
+    api.list.mockResolvedValue(listOf([task(), latest]));
+    resolve(listOf([task()]));
+    await settle();
+    expect(api.list).toHaveBeenCalledTimes(2);
+    expect(api.output).toHaveBeenCalledExactlyOnceWith(latest.agentId, latest.id, { tailLines: 300 });
+    await click('[data-task-scope-all]');
+    expect(q('[data-task-output]')).toBeNull();
+    await click('[data-task-scope-chat]');
+    expect(q('[data-task-output]')).toBeNull();
+  });
+
+  it('discards the old chat request and late list even if the new chat reuses the task id', async () => {
+    const api = fakeApi();
+    let resolve!: (answer: BackgroundTaskList) => void;
+    api.list.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    requestTask();
+    const props = await render(api);
+    props.context = { session: { ...demoSession, id: 'new-chat' } };
+    api.list.mockResolvedValue(listOf([task({ sessionId: 'new-chat', label: 'new command' })]));
+    flushSync();
+    resolve(listOf([task()]));
+    await settle();
+    requestTask();
+    await settle();
+    expect(rows()[0].textContent).toContain('new command');
+    expect(api.output).not.toHaveBeenCalled();
+    expect(railRequests.task).toBeNull();
+  });
+
+  it('keeps both details mounted during refresh and switches tasks independently', async () => {
+    vi.useFakeTimers();
+    const api = fakeApi();
+    const second = task({ id: 'second' });
+    api.list.mockResolvedValue(listOf([task(), second]));
+    const subagents: SessionSubagentRoster = { supported: false, items: [{
+      subagentId: 'worker', depth: 0, goal: 'Review logs', status: 'completed',
+      live: false, acceptingSteer: false, toolCount: 0, recentTools: [], filesRead: [],
+      filesWritten: [], startedAt: Date.now(), updatedAt: Date.now(),
+    }] };
+    const props = $state({ active: true, context: { session: demoSession, subagents }, taskApi: api });
+    subagentInspection.select('worker');
+    requestTask(second);
+    mounted = mount(AgentsTab, { target: document.body, props });
+    flushSync();
+    await settle();
+    const stream = q('[data-stream-pane]');
+    const output = q('[data-task-output="second"]');
+    expect(stream).toBeTruthy();
+    expect(output).toBeTruthy();
+    for (let i = 0; i < 3; i++) {
+      props.context = { session: { ...demoSession }, subagents };
+      flushSync();
+      await vi.advanceTimersByTimeAsync(TASK_LIST_POLL_MS);
+      expect(q('[data-stream-pane]')).toBe(stream);
+      expect(q('[data-task-output]')).toBe(output);
+    }
+    await click('[data-task-toggle-output]', rows()[0]);
+    expect(q('[data-task-output]')!.dataset.taskOutput).toBe(task().id);
+    expect(q('[data-stream-pane]')).toBe(stream);
+    await click('[data-stream-close]');
+    expect(q('[data-task-output]')!.dataset.taskOutput).toBe(task().id);
+  });
 });
 
 describe('scope', () => {
@@ -724,25 +833,21 @@ describe('floating background tasks on the chat stage', () => {
     await settle();
   }
 
-  it('keeps the drawer and output on partial reads and accepts a confirmed exit', async () => {
+  it('keeps drawer summaries on partial reads and accepts a confirmed exit', async () => {
     const api = fakeApi();
     api.list.mockResolvedValue(listOf([task(), task({ id: 'watch' })]));
     await stage(api);
-    await click('[data-task-toggle-output]');
     const first = rows()[0];
-    const text = q('[data-task-output-text]');
-    expect(text).toBeTruthy();
     api.list.mockRejectedValueOnce(new Error('offline'));
     await poll();
-    expect(q<HTMLButtonElement>('[data-task-stop]')!.disabled).toBe(true);
+    expect(q('[data-task-state]')!.textContent).toBe('Stale');
     api.list.mockResolvedValueOnce(listOf([task({ id: 'watch', status: 'exited', exitCode: 0 })],
       [source({ truncated: true })]));
     await poll();
     expect(rows()[0]).toBe(first);
-    expect(q('[data-task-output-text]')).toBe(text);
     expect(pane()?.textContent).toContain('1 finished');
     await poll();
-    expect(q<HTMLButtonElement>('[data-task-stop]')!.disabled).toBe(false);
+    expect(q('[data-task-state]')!.textContent).toBe('Running');
   });
 
   it('discovers a task mid-turn without idle or per-token reads, then holds the final row', async () => {
@@ -851,24 +956,19 @@ describe('floating background tasks on the chat stage', () => {
     expect(q('[data-agent-pane]')?.dataset.tucked).toBe('false');
   });
 
-  it('opens output and controls in place and stops output reads while tucked', async () => {
+  it('requests rail detail from the drawer without mounting another output reader', async () => {
     const api = fakeApi();
     await stage(api);
     await click('[data-task-toggle-output]');
-    expect(q('[data-task-output-text]')?.textContent).toContain('VITE ready');
-    api.list.mockResolvedValue(listOf([task({ status: 'paused', canPause: false, canResume: true })]));
-    await click('[data-task-pause]');
-    expect(api.control).toHaveBeenCalledWith('agent-alpha', task().id, 'pause');
-    api.list.mockResolvedValue(listOf([task()]));
-    await click('[data-task-resume]');
-    expect(api.control).toHaveBeenCalledWith('agent-alpha', task().id, 'resume');
-    await click('[data-task-stop]');
-    expect(confirmDialogState.current?.options.destructive).toBe(true);
-    settleConfirmDialog(false);
-    await click(tick);
-    api.output.mockClear();
+    expect(railRequests.task).toEqual({
+      agentId: demoSession.agentId, sessionId: demoSession.id,
+      hostId: task().hostId, key: taskKey(task()),
+    });
+    expect(q('[data-task-output]')).toBeNull();
+    expect(q('[data-task-stop]')).toBeNull();
+    expect(q('[data-task-pause]')).toBeNull();
     await poll();
     expect(api.output).not.toHaveBeenCalled();
-    expect(api.control).toHaveBeenCalledTimes(2);
+    expect(api.control).not.toHaveBeenCalled();
   });
 });

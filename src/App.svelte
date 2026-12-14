@@ -2544,10 +2544,24 @@
     if (subagentInspection.inspectedId) untrack(() => setRightRailOpen(true, 'agents'));
   });
 
+  $effect(() => {
+    const request = railRequests.task;
+    if (!request) return;
+    if (railSession?.id !== request.sessionId || railSession.agentId !== request.agentId ||
+        railSession.hostId !== request.hostId) {
+      railRequests.clearTask();
+      return;
+    }
+    untrack(() => setRightRailOpen(true, 'agents'));
+  });
+
   // Leaving Agents ends inspection so the same pill can reopen it in one click.
   const agentsVisible = $derived(shownRightRail.open && shownRightRail.tab === 'agents');
   $effect(() => {
-    if (!agentsVisible) subagentInspection.clear();
+    if (!agentsVisible) {
+      subagentInspection.clear();
+      railRequests.clearTask();
+    }
   });
 
   const railSubagentRoster = $derived.by((): SessionSubagentRoster | null => {

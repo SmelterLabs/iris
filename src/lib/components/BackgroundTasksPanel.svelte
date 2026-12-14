@@ -11,7 +11,8 @@
 </script>
 
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
+  import { railRequests } from '../railRequests.svelte';
   import {
     activeTasks,
     reconcileTaskRows,
@@ -59,6 +60,8 @@
   let fetchedAtMs = $state(Date.now());
   let loading = $state(false);
   let loadError = $state<string | null>(null);
+  let scroller = $state<HTMLDivElement>();
+  let requestedKey = $state<string | null>(null);
   let openKey = $state<string | null>(null);
   let showFinished = $state(false);
   let stale = $state(new Set<string>());
@@ -73,10 +76,60 @@
   const visibleRows = $derived(tasks.filter((task) => isTaskActive(task) || taskKey(task) === keepOpen));
   const finished = $derived(tasks.filter((task) => !isTaskActive(task) && taskKey(task) !== keepOpen));
 
+  // Move just the task list, leaving the worker stream and its scroll position alone.
+  async function reveal(task: BackgroundTask, fromDrawer: boolean) {
+    const key = taskKey(task);
+    openKey = key;
+    keepOpen = isTaskActive(task) ? key : null;
+    if (!keepOpen) showFinished = true;
+    await tick();
+    if (!active || !scroller || openKey !== key) return;
+    const row = scroller.querySelector<HTMLElement>('.iris-task-row-open');
+    if (!row) return;
+    if (fromDrawer) {
+      row.querySelector<HTMLButtonElement>('[data-task-toggle-output]')?.focus({ preventScroll: true });
+    }
+    alignRow(scroller, row);
+  }
+
+  function alignRow(list: HTMLElement, row: HTMLElement) {
+    list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - 6;
+  }
+
+  // A smaller window or opening worker detail can shorten this list. Keep a
+  // previously visible selection in reach, without following it on every poll.
+  $effect(() => {
+    const list = scroller;
+    if (!active || !openKey || !list || typeof ResizeObserver === 'undefined') return;
+    let height = list.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const row = list.querySelector<HTMLElement>('.iris-task-row-open');
+      if (row && list.clientHeight < height) {
+        const top = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        if (top >= 0 && top < height && top + row.offsetHeight + 80 > list.clientHeight) {
+          alignRow(list, row);
+        }
+      }
+      height = list.clientHeight;
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  });
+
+  function revealRequested() {
+    if (!requestedKey) return;
+    const task = tasks.find((item) => taskKey(item) === requestedKey);
+    if (task) {
+      requestedKey = null;
+      void reveal(task, true);
+    }
+  }
+
   function toggleOutput(task: BackgroundTask) {
     const key = taskKey(task);
-    openKey = openKey === key ? null : key;
-    keepOpen = isTaskActive(task) ? openKey : null;
+    requestedKey = null;
+    if (key === openKey) openKey = keepOpen = null;
+    else void reveal(task, false);
   }
 
   const summary = $derived(summarizeTasks(tasks));
@@ -106,6 +159,7 @@
     }
     reading = true;
     const mine = ++generation;
+    const requestedAtStart = requestedKey;
     const current = session;
     const which = scope;
     if (!quiet) loading = true;
@@ -121,9 +175,17 @@
       fetchedAtMs = Date.now();
       loadError = null;
       if (openKey && !merged.tasks.some((task) => taskKey(task) === openKey)) openKey = keepOpen = null;
+      revealRequested();
+      // A task may have started after this read began. Give a newer request
+      // one fresh read before treating a complete list as authoritative.
+      if (requestedKey && requestedKey !== requestedAtStart) queued = true;
+      else if (answer.supported && !answer.truncated && answer.sources.every((source) => source.supported)) {
+        requestedKey = null;
+      }
     } catch (err) {
       if (mine !== generation) return;
       stale = new Set(tasks.map(taskKey));
+      revealRequested();
       loadError = err instanceof Error ? err.message : String(err);
     } finally {
       if (mine === generation) {
@@ -150,7 +212,7 @@
     void identity;
     untrack(() => {
       list = null;
-      openKey = keepOpen = loadError = null;
+      requestedKey = openKey = keepOpen = loadError = null;
       stale = new Set();
       showFinished = loading = reading = queued = false;
     });
@@ -165,6 +227,27 @@
     void identity;
     if (activity !== 'running') void updated;
     untrack(() => void reload(list !== null));
+  });
+
+  // The first read may still be pending when the rail is opened by the drawer.
+  $effect(() => {
+    if (!active) {
+      requestedKey = null;
+      return;
+    }
+    const request = railRequests.task;
+    if (!request) return;
+    railRequests.clearTask();
+    if (session?.id !== request.sessionId || session.agentId !== request.agentId ||
+        session.hostId !== request.hostId) return;
+    untrack(() => {
+      requestedKey = request.key;
+      if (openKey !== requestedKey) openKey = keepOpen = null;
+      // A hidden tab may still have an older running copy of a now finished task.
+      if (reading) return;
+      revealRequested();
+      if (requestedKey) void reload(true);
+    });
   });
 
   const watching = $derived(active && (going.length > 0 || connecting));
@@ -231,12 +314,14 @@
 {/snippet}
 
 <section
-  class="flex min-h-0 flex-col"
+  class="iris-hairline-t flex min-h-0 flex-col overflow-y-auto overscroll-contain"
+  data-empty={tasks.length === 0}
+  data-detail={openKey !== null}
   aria-label="Background tasks"
   data-background-tasks
   data-task-scope={scope}
 >
-  <div class="iris-hairline-b flex shrink-0 items-center justify-between gap-2 px-3 py-2">
+  <div class="iris-hairline-b flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2">
     <div class="min-w-0">
       <div class="truncate text-scaled-[12px] font-medium iris-ink">Background tasks</div>
       {#if summary}
@@ -281,7 +366,7 @@
     </div>
   </div>
 
-  <div class="min-h-0 flex-1 overflow-y-auto p-2.5">
+  <div bind:this={scroller} class="min-h-0 flex-auto overflow-y-auto overscroll-contain px-2.5 py-2" data-task-list>
     {#if loadError && !tasks.length}
       <p class="iris-tint-err mb-2 rounded-lg px-2.5 py-1.5 text-scaled-[11px] leading-relaxed" role="alert" data-tasks-error>
         Background tasks could not be read: {loadError}
@@ -295,13 +380,12 @@
       </div>
     {:else if !list}
       {#if !loadError}
-        <div class="py-4 text-center text-xs iris-dim">Reading background tasks…</div>
+        <div class="py-1 text-center text-xs iris-dim">Reading background tasks…</div>
       {/if}
     {:else if tasks.length === 0}
-      <div class="py-4 text-center text-xs leading-relaxed iris-dim" data-tasks-empty>
+      <div class="py-1 text-center text-xs leading-relaxed iris-dim" data-tasks-empty>
         {#if scope === 'chat'}
-          No background tasks in this chat. Commands the agent leaves running in the background
-          (a dev server, a test run) are listed here.
+          No background tasks in this chat.
         {:else}
           No agent has a background task running.
         {/if}
@@ -320,7 +404,10 @@
             class="iris-focus-ring mt-1 self-start rounded px-1 text-scaled-[10.5px] iris-muted hover:underline"
             aria-expanded={showFinished}
             data-tasks-finished-toggle
-            onclick={() => (showFinished = !showFinished)}
+            onclick={() => {
+              showFinished = !showFinished;
+              if (!showFinished && finished.some((task) => taskKey(task) === openKey)) openKey = null;
+            }}
           >
             {showFinished ? 'Hide' : 'Show'} finished ({finished.length})
           </button>
@@ -346,3 +433,17 @@
     {/if}
   </div>
 </section>
+
+<style>
+  /* With output open, the parent allocates the available height. Size the
+     follow area against that space so its latest line stays above the fold. */
+  [data-detail="true"] [data-task-list] {
+    container-type: size;
+  }
+
+  @container (height < 210px) {
+    [data-task-list] :global(.iris-task-row-open) {
+      padding-block: 3px;
+    }
+  }
+</style>

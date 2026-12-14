@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { BackgroundTaskApi } from '../backgroundTasks';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import { chatSubagentMenu } from '../contextMenus/subagents';
   import type { RightRailTabProps } from '../rightRailTabs';
@@ -11,7 +12,10 @@
   import SubagentStreamPane from './SubagentStreamPane.svelte';
   import AttachmentPreviewDialog, { type PreviewSubject } from './AttachmentPreviewDialog.svelte';
 
-  let { active, context, api }: RightRailTabProps & { api?: SubagentApi } = $props();
+  let { active, context, api, taskApi }: RightRailTabProps & {
+    api?: SubagentApi;
+    taskApi?: BackgroundTaskApi;
+  } = $props();
   let preview = $state<PreviewSubject | null>(null);
   let region = $state<HTMLDivElement>();
   let tasksPanel = $state<{ reload: () => Promise<void> } | null>(null);
@@ -60,8 +64,10 @@
   );
 </script>
 
-<div class="flex h-full min-h-0 flex-col" data-agents-tab>
-  <div class="flex min-h-0 flex-1 flex-col" bind:this={region} role="region" aria-label="Sub-agents">
+<div class="agents flex h-full min-h-0 flex-col" data-agents-tab>
+  <div class="workers flex min-h-0 flex-col overflow-y-auto overscroll-contain"
+    data-empty={!session || !items.length} data-detail={detail}
+    bind:this={region} role="region" aria-label="Sub-agents">
   {#if session && detail}
     {#key subagentSessionKey(session.agentId, session.id)}
       <SubagentStreamPane
@@ -75,16 +81,15 @@
       <AttachmentPreviewDialog subject={preview} onClose={() => (preview = null)} />
     {/key}
   {:else if !session}
-    <div class="flex flex-1 items-center justify-center p-6 text-center text-xs iris-dim">
+    <div class="flex items-center justify-center p-3 text-center text-xs iris-dim">
       Select a chat to see its delegated sub-agents.
     </div>
   {:else if !supported && items.length === 0}
-    <div class="p-4">
+    <div class="p-2">
       <div class="iris-card-subtle space-y-1.5 rounded-lg p-3 text-xs">
         <div class="font-medium iris-ink">Native session connection required</div>
         <p class="leading-relaxed iris-muted">
-          This host is connected over the legacy HTTP API. Live sub-agents, their transcripts,
-          steer and stop are available on hosts using the native Hermes session connection.
+          Live sub-agents require a native Hermes session connection.
         </p>
       </div>
     </div>
@@ -92,7 +97,7 @@
     <div class="iris-hairline-b flex shrink-0 items-center justify-between gap-2 px-3 py-2">
       <div class="min-w-0">
         <div class="truncate text-scaled-[12px] font-medium iris-ink">
-          {items.length > 0 ? summary.headline : 'This chat'}
+          {items.length > 0 ? summary.headline : 'Sub-agents'}
         </div>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
@@ -117,11 +122,10 @@
       </div>
     </div>
 
-    <div class="min-h-0 flex-1 overflow-y-auto p-2.5">
+    <div class="min-h-0 overflow-y-auto overscroll-contain p-2.5">
       {#if items.length === 0}
-        <div class="py-8 text-center text-xs leading-relaxed iris-dim">
-          No delegated sub-agents in this chat yet. When {session.agentName} hands work to
-          sub-agents, they are listed here.
+        <div class="text-center text-xs leading-relaxed iris-dim">
+          No delegated sub-agents in this chat yet.
         </div>
       {:else}
         <!-- The same compact rows as the agent pane in the chat. -->
@@ -150,7 +154,24 @@
   {/if}
   </div>
 
-  <div class="iris-hairline-t flex max-h-[60%] min-h-0 shrink-0 flex-col">
-    <BackgroundTasksPanel bind:this={tasksPanel} {active} {context} />
-  </div>
+  <BackgroundTasksPanel bind:this={tasksPanel} {active} {context} api={taskApi} />
 </div>
+
+<style>
+  /* Two busy sections share the height. A summary yields space to open detail,
+     and an empty section needs only its heading and hint. */
+  .workers,
+  .agents > :global([data-background-tasks]) {
+    flex: 1 1 0;
+  }
+  .workers[data-empty="true"],
+  .agents > :global([data-background-tasks][data-empty="true"]) {
+    flex: 0 1 auto;
+    max-height: 40%;
+  }
+  .agents:has(> :global([data-background-tasks][data-detail="true"])) .workers[data-detail="false"],
+  .workers[data-detail="true"] + :global([data-background-tasks][data-detail="false"]) {
+    flex: 0 1 auto;
+    max-height: 45%;
+  }
+</style>
