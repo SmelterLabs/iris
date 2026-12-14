@@ -246,12 +246,24 @@ describe('width', () => {
     const { calls } = render({ width: 900, reservedWidth: 320 });
     expect(rail()?.style.width).toBe('900px');
     setWindowWidth(1000);
-    expect(rail()?.style.width).toBe('712px');
-    expect(rail()?.style.marginLeft).toBe('-392px');
-    expect(handle().getAttribute('aria-valuemax')).toBe('712');
+    expect(rail()?.style.width).toBe('392px');
+    expect(handle().getAttribute('aria-valuemax')).toBe('392');
     expect(calls.widths).toEqual([]);
     setWindowWidth(WINDOW_WIDTH);
     expect(rail()?.style.width).toBe('900px');
+  });
+
+  it('fits a saved width around sidebar changes without rewriting it', () => {
+    setWindowWidth(2560);
+    const { calls, props } = render({ width: 2272, reservedWidth: 320 });
+    expect(rail()?.style.width).toBe('1952px');
+    props.reservedWidth = 460;
+    flushSync();
+    expect(rail()?.style.width).toBe('1812px');
+    props.reservedWidth = 0;
+    flushSync();
+    expect(rail()?.style.width).toBe('2272px');
+    expect(calls.widths).toEqual([]);
   });
 
   it('resizes from the keyboard: left is wider, because the handle is on the left edge', () => {
@@ -305,15 +317,14 @@ describe('width', () => {
     expect(frames.length).toBe(1);
     frames[0](0);
     flushSync();
-    expect(rail()?.style.width).toBe('2272px');
+    expect(rail()?.style.width).toBe('1952px');
     expect(handle().classList.contains('iris-resize-handle-active')).toBe(true);
     expect(calls.widths).toEqual([]);
-    expect(rail()?.style.marginLeft).toBe('-392px');
     pointer('pointerup', 220);
-    expect(calls.widths).toEqual([2272]);
+    expect(calls.widths).toEqual([1952]);
     expect(handle().classList.contains('iris-resize-handle-active')).toBe(false);
     press(handle(), 'Enter');
-    expect(rail()?.style.marginLeft).toBe('');
+    expect(rail()?.style.width).toBe('420px');
     expect(document.body.style.cursor).toBe('');
   });
 });
@@ -365,13 +376,12 @@ describe('width presets', () => {
     expect(presetButton().dataset.preset).toBe('wide');
   });
 
-  it('lets Wide overlap the chat', () => {
+  it('keeps Wide within the space beside the sidebar and chat', () => {
     setWindowWidth(1200);
     const { calls } = render({ reservedWidth: 320 });
     presetButton().click();
     flushSync();
-    expect(calls.widths).toEqual([600]);
-    expect(rail()?.style.marginLeft).toBe('-80px');
+    expect(calls.widths).toEqual([592]);
     expect(presetButton().dataset.preset).toBe('normal');
   });
 });

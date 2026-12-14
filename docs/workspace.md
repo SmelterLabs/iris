@@ -35,13 +35,13 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 | Constant | Value | Meaning |
 |---|---|---|
 | `RIGHT_RAIL_DEFAULT_WIDTH` | 420 | Default and **Normal** width (px). |
-| `RIGHT_RAIL_MIN_WIDTH` / `RIGHT_RAIL_LEFT_INSET` | 320 / 288 | Minimum rail width and minimum distance from the left window edge in CSS pixels. |
+| `RIGHT_RAIL_MIN_WIDTH` / `RIGHT_RAIL_CHAT_WIDTH` | 320 / 288 | Minimum rail width and preferred minimum chat width in CSS pixels. |
 | `RIGHT_RAIL_KEYBOARD_STEP` | 16 | Pixels per arrow-key press on the handle. |
 | `RIGHT_RAIL_WIDE_FRACTION` | 0.5 | **Wide** is half the window. |
 | `RIGHT_RAIL_LABELS_MIN_WIDTH` | 568 | Narrower than this, the tab strip shows icons only. |
 | `RIGHT_RAIL_OVERLAY_BELOW` | 768 | Window width below which the rail covers the workspace instead of docking. |
 
-- **The width shown is the saved width clamped to the window.** `clampRightRailWidth(width, viewportWidth)` allows up to the window width minus 288 px, regardless of sidebar state. At 2560 px the maximum is 2272 px. A small window does not rewrite the saved value.
+- **The width shown is the saved width clamped to the window.** `clampRightRailWidth(width, viewportWidth, reservedWidth)` subtracts the visible sidebar width and 288 px of chat from the window width. At 2560 px the maximum is 1952 px with a 320 px sidebar and 2272 px with the sidebar hidden. A small window does not rewrite the saved value.
 - **Handle** (`iris-resize-handle-left`, 7 px, on the left edge, `role="separator"`). Dragging uses pointer capture, applies at most one width change per animation frame, and saves once on release. A lost capture also saves. Double-click and `Enter` restore 420. `←` widens and `→` narrows, because the handle is on the left. `Home` goes to the minimum and `End` to the largest width this window allows. `Esc` during a drag cancels it without saving.
 - **Presets.** One button toggles between Normal and Wide. `nextRightRailPreset` offers Wide unless the rail is already as wide as Wide can get in this window. A preset is saved as `rightRailWidth` like any other width. A tab body can show the same control through its `rail` prop (`{ wide, toggleWide }`, or `null` in overlay mode); the Sandbox tab does.
 - **Tab strip.** `role="tablist"`. `←` and `→` wrap around, and `Home` and `End` jump to the ends. Only the selected tab is in the tab order. In icon-only mode each tab's name is its tooltip and `aria-label`. Tabs never shrink or truncate: if a label is added or renamed, raise the threshold.
@@ -56,9 +56,9 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 - Entry points: the rail toggle ([`RailToggleButton.svelte`](../src/lib/components/RailToggleButton.svelte): `aria-pressed`, tooltip with the shortcut, marked `data-rail-toggle`), the `app.toggleRightRail` shortcut (registry in [`shortcuts.ts`](../src/lib/shortcuts.ts)), the rail's × button (focus returns to the element marked `data-rail-toggle`), `openInArtifacts`, and the agent sandbox trigger ([Sandbox tab](#sandbox-tab)).
 - Exactly one toggle is mounted, at the top right of the main pane next to the edge the rail opens from, never in the top bar: `ChatWorkspace.svelte` and `CronsWorkspace.svelte` render it as the last item of their header when given `railOpen` and `onToggleRail`, and `App.svelte` pins one to the same corner of the view with no session open. The rail applies in all three (Terminal, Browser and Sandbox need no session). The chat header is outside the chat stage, so the floating agent pane and stream pane cannot cover the toggle.
 
-### Expanding over the workspace
+### Tight windows
 
-Above the narrow-window breakpoint, `rightRailOverlap` returns the portion that cannot fit beside the visible sidebar and `MAIN_PANE_MIN_WIDTH`. A negative left margin lets that portion cover the workspace while the rail stays anchored on the right. The handle keeps pointer capture and tab bodies keep their full measured width. Dragging back removes the overlap without changing the saved sidebar width or collapse state.
+If the sidebar, 288 px of chat and the 320 px minimum rail cannot all fit, the chat gets the remaining space. Below 768 px the full overlay takes over.
 
 ## Tab context and App wiring
 

@@ -96,7 +96,7 @@ The same directory scopes [session state](src-tauri/src/local_state.rs), [seen m
 
 ## Interface contracts
 
-The [workspace rail](docs/workspace.md#geometry) measures its resize limit from the window edge. Sidebar width determines how much of the rail overlaps the workspace, so resizing never changes sidebar preferences.
+The [workspace rail](docs/workspace.md#geometry) reserves 288 CSS pixels for chat in addition to the visible sidebar width. Resizing the window or toggling the sidebar adjusts the displayed rail width without rewriting the saved preference.
 
 [Settings registry](src/lib/settings/sections.ts) orders sections and supplies titles, summaries and components. [SettingsView](src/lib/settings/SettingsView.svelte) uses stable IDs, falls back to the first section and supports wrapping arrow navigation. Keep roster editing distinct from model policy. Add a preference to Rust serialization/defaults, [frontend types](src/lib/types.ts), bootstrap parsing, save/clear handling and the relevant control. Test absent, old, invalid and cleared values; check that unrelated settings survive.
 

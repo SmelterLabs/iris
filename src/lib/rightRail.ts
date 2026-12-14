@@ -6,7 +6,6 @@
  * here are stored in the `ui` section of the user config file (`rightRailOpen`,
  * `rightRailWidth`, `rightRailTab`).
  */
-import { MAIN_PANE_MIN_WIDTH } from './sidebarLayout';
 import type { RightRailTabId } from './types';
 
 export type { RightRailTabId };
@@ -63,8 +62,8 @@ export const RIGHT_RAIL_DEFAULT_TAB: RightRailTabId = 'artifacts';
 
 export const RIGHT_RAIL_DEFAULT_WIDTH = 420;
 export const RIGHT_RAIL_MIN_WIDTH = 320;
-/** Distance from the window's left edge to the divider at full extension. */
-export const RIGHT_RAIL_LEFT_INSET = 288;
+// Keep this much chat visible between the sidebar and rail when both fit.
+export const RIGHT_RAIL_CHAT_WIDTH = 288;
 // The config stores the preferred width as a Rust u32, independent of the window.
 const MAX_SAVED_WIDTH = 0xffff_ffff;
 /** Pixels moved by one arrow-key press on the resize handle. */
@@ -91,21 +90,19 @@ function isUsableSize(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
-/** The sidebar affects docking, never the travel of the divider. */
-export function rightRailMaxWidthFor(viewportWidth?: number | null): number {
-  if (!isUsableSize(viewportWidth)) return MAX_SAVED_WIDTH;
-  return Math.max(RIGHT_RAIL_MIN_WIDTH, Math.floor(viewportWidth) - RIGHT_RAIL_LEFT_INSET);
-}
-
-/** Only the part that fits beside the chat takes up space in the flex row. */
-export function rightRailOverlap(
-  shownWidth: number,
-  viewportWidth: number,
-  sidebarWidth: number,
+/**
+ * Largest rail width a window of `viewportWidth` allows, after `reservedWidth` pixels for
+ * the other fixed panes (the sidebar) and the space reserved for chat. Never below
+ * the minimum width, so a very narrow window still shows a usable rail.
+ */
+export function rightRailMaxWidthFor(
+  viewportWidth?: number | null,
+  reservedWidth: number = 0,
 ): number {
-  if (!isUsableSize(viewportWidth)) return 0;
-  const dockedRoom = Math.max(0, viewportWidth - sidebarWidth - MAIN_PANE_MIN_WIDTH);
-  return Math.max(0, shownWidth - dockedRoom);
+  if (!isUsableSize(viewportWidth)) return MAX_SAVED_WIDTH;
+  const reserved = isUsableSize(reservedWidth) ? Math.ceil(reservedWidth) : 0;
+  const room = Math.floor(viewportWidth) - reserved - RIGHT_RAIL_CHAT_WIDTH;
+  return Math.max(RIGHT_RAIL_MIN_WIDTH, room);
 }
 
 /**
@@ -115,6 +112,7 @@ export function rightRailOverlap(
 export function clampRightRailWidth(
   width: unknown,
   viewportWidth?: number | null,
+  reservedWidth: number = 0,
 ): number {
   const requested =
     typeof width === 'number' && Number.isFinite(width)
@@ -122,7 +120,7 @@ export function clampRightRailWidth(
       : RIGHT_RAIL_DEFAULT_WIDTH;
   return Math.max(
     RIGHT_RAIL_MIN_WIDTH,
-    Math.min(rightRailMaxWidthFor(viewportWidth), requested),
+    Math.min(rightRailMaxWidthFor(viewportWidth, reservedWidth), requested),
   );
 }
 
@@ -179,10 +177,12 @@ export function rightRailPresetWidth(
 export function nextRightRailPreset(
   shownWidth: number,
   viewportWidth?: number | null,
+  reservedWidth: number = 0,
 ): RightRailPreset {
   const wide = clampRightRailWidth(
     rightRailPresetWidth('wide', viewportWidth),
     viewportWidth,
+    reservedWidth,
   );
   return shownWidth >= wide ? 'normal' : 'wide';
 }

@@ -3,7 +3,7 @@ import {
   RIGHT_RAIL_DEFAULT_TAB,
   RIGHT_RAIL_DEFAULT_WIDTH,
   RIGHT_RAIL_LABELS_MIN_WIDTH,
-  RIGHT_RAIL_LEFT_INSET,
+  RIGHT_RAIL_CHAT_WIDTH,
   RIGHT_RAIL_MIN_WIDTH,
   RIGHT_RAIL_TABS,
   adjacentRightRailTab,
@@ -14,7 +14,6 @@ import {
   parseRightRailWidth,
   rightRailIsOverlay,
   rightRailMaxWidthFor,
-  rightRailOverlap,
   rightRailPresetWidth,
   rightRailShowsLabels,
   rightRailTab,
@@ -89,7 +88,7 @@ describe('right rail width', () => {
   it('has the documented limits', () => {
     expect(RIGHT_RAIL_DEFAULT_WIDTH).toBe(420);
     expect(RIGHT_RAIL_MIN_WIDTH).toBe(320);
-    expect(RIGHT_RAIL_LEFT_INSET).toBe(288);
+    expect(RIGHT_RAIL_CHAT_WIDTH).toBe(288);
   });
 
   it('keeps a width that is inside the limits', () => {
@@ -124,19 +123,13 @@ describe('right rail width', () => {
     }
   });
 
-  it('measures the limit from the window edge', () => {
-    expect(rightRailMaxWidthFor(2560)).toBe(2272);
-    expect(rightRailMaxWidthFor(1200)).toBe(912);
-    expect(rightRailMaxWidthFor(768)).toBe(480);
-    expect(rightRailMaxWidthFor(400)).toBe(320);
-  });
-
-  it('overlaps only the excess beyond the room beside the chat', () => {
-    expect(rightRailOverlap(520, 1200, 320)).toBe(0);
-    expect(rightRailOverlap(521, 1200, 320)).toBe(1);
-    expect(rightRailOverlap(2272, 2560, 320)).toBe(392);
-    expect(rightRailOverlap(2272, 2560, 0)).toBe(72);
-    expect(rightRailOverlap(420, 768, 408)).toBe(420);
+  it('leaves 288 pixels of chat beyond the visible sidebar', () => {
+    expect(rightRailMaxWidthFor(2560, 320)).toBe(1952);
+    expect(rightRailMaxWidthFor(2560, 560)).toBe(1712);
+    expect(rightRailMaxWidthFor(2560, 0)).toBe(2272);
+    expect(clampRightRailWidth(2272, 1100, 320)).toBe(492);
+    expect(rightRailMaxWidthFor(768, 320)).toBe(RIGHT_RAIL_MIN_WIDTH);
+    expect(rightRailMaxWidthFor(1200, Number.NaN)).toBe(912);
   });
 });
 
@@ -162,6 +155,7 @@ describe('right rail width presets', () => {
   it('offers half the window even above 900 pixels', () => {
     expect(nextRightRailPreset(900, 2400)).toBe('wide');
     expect(nextRightRailPreset(1200, 2400)).toBe('normal');
+    expect(nextRightRailPreset(492, 1100, 320)).toBe('normal');
   });
 });
 
