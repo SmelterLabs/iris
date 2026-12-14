@@ -2316,6 +2316,8 @@
       agentId={session.agentId}
       sessionId={session.id}
       {stageWidth}
+      turnActive={isRunning || session.status === 'running' || session.status === 'needs_approval'}
+      updatedAt={session.updatedAt}
       onCompare={onCompareSubagents}
       onRefresh={onRefreshSubagents}
       onPreview={(subject) => {

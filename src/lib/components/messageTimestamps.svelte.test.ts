@@ -18,7 +18,7 @@ const rust = vi.hoisted(() => ({
   listenUploadProgress: vi.fn(),
 }));
 vi.mock('../attachmentsIpc', async (importOriginal) => ({ ...(await importOriginal<object>()), ...rust }));
-const ipc = vi.hoisted(() => ({ getSessionMessages: vi.fn() }));
+const ipc = vi.hoisted(() => ({ getSessionMessages: vi.fn(), listBackgroundTasks: vi.fn() }));
 vi.mock('../ipc', () => ipc);
 
 const SESSION: SessionSummary = {
@@ -147,6 +147,7 @@ beforeEach(() => {
   rust.getSentImageThumbnails.mockResolvedValue([]);
   rust.listenUploadProgress.mockResolvedValue(() => {});
   ipc.getSessionMessages.mockResolvedValue({ data: MESSAGES });
+  ipc.listBackgroundTasks.mockResolvedValue({ supported: true, tasks: [], sources: [], truncated: false });
 });
 
 afterEach(() => {

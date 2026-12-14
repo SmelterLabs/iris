@@ -19,6 +19,7 @@
     fetchedAtMs: number;
     nowMs: number;
     /** Show the owning agent; off where every row belongs to the same agent. */
+    compact?: boolean;
     showAgent?: boolean;
     /**
      * How the owning chat is shown: a link with this text, the plain text for the chat that
@@ -39,6 +40,7 @@
     task,
     fetchedAtMs,
     nowMs,
+    compact = false,
     showAgent = false,
     sessionLink = null,
     onOpenSession,
@@ -58,6 +60,7 @@
 
 <div
   class="iris-task-row"
+  class:compact
   class:iris-task-row-open={outputOpen}
   data-background-task={task.id}
   data-task-status={task.status}
@@ -76,6 +79,11 @@
       {task.label}
     </button>
     <span class="iris-task-time text-scaled-[10.5px]" data-task-elapsed>{elapsed}</span>
+    {#if compact}
+      <svg class="iris-dim" viewBox="0 0 8 12" width="7" height="10" aria-hidden="true">
+        <path d="M1.5 1.5 6 6l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+      </svg>
+    {/if}
   </div>
 
   <div class="iris-task-meta text-scaled-[10.5px]">
@@ -102,59 +110,69 @@
         </button>
       {/if}
     {/if}
+    {#if compact && !outputOpen && task.lastOutputLine.trim()}
+      {#key task.lastOutputLine}
+        <span class="activity truncate" title={task.lastOutputLine} data-task-last-line>
+          {task.lastOutputLine}
+        </span>
+      {/key}
+    {/if}
   </div>
 
-  {#if task.lastOutputLine && !outputOpen}
+  {#if !compact && task.lastOutputLine && !outputOpen}
     <div class="iris-task-last text-scaled-[10.5px]" title={task.lastOutputLine} data-task-last-line>
       {task.lastOutputLine}
     </div>
   {/if}
 
-  <div class="iris-task-actions">
-    <button
-      type="button"
-      class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px]"
-      class:iris-control-active={outputOpen}
-      aria-pressed={outputOpen}
-      data-task-output-button
-      onclick={() => onToggleOutput?.()}
-    >
-      Output
-    </button>
-    {#if task.canPause}
+  {#if !compact || outputOpen}
+    <div class="iris-task-actions">
       <button
         type="button"
-        class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
-        disabled={busy !== null}
-        data-task-pause
-        onclick={() => onControl?.('pause')}
+        class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px]"
+        class:iris-control-active={outputOpen}
+        aria-pressed={outputOpen}
+        data-task-output-button
+        onclick={() => onToggleOutput?.()}
       >
-        {busy === 'pause' ? 'Pausing…' : 'Pause'}
+        {compact ? 'Hide output' : 'Output'}
       </button>
-    {/if}
-    {#if task.canResume}
-      <button
-        type="button"
-        class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
-        disabled={busy !== null}
-        data-task-resume
-        onclick={() => onControl?.('resume')}
-      >
-        {busy === 'resume' ? 'Resuming…' : 'Resume'}
-      </button>
-    {/if}
-    {#if task.canStop}
-      <button
-        type="button"
-        class="iris-control iris-task-stop iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
-        disabled={busy !== null}
-        data-task-stop
-        onclick={() => onControl?.('stop')}
-      >
-        {busy === 'stop' ? 'Stopping…' : 'Stop'}
-      </button>
-    {/if}
-  </div>
+      {#if task.canPause}
+        <button
+          type="button"
+          class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
+          disabled={busy !== null}
+          data-task-pause
+          onclick={() => onControl?.('pause')}
+        >
+          {busy === 'pause' ? 'Pausing…' : 'Pause'}
+        </button>
+      {/if}
+      {#if task.canResume}
+        <button
+          type="button"
+          class="iris-control iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
+          disabled={busy !== null}
+          data-task-resume
+          onclick={() => onControl?.('resume')}
+        >
+          {busy === 'resume' ? 'Resuming…' : 'Resume'}
+        </button>
+      {/if}
+      {#if task.canStop}
+        <button
+          type="button"
+          class="iris-control iris-task-stop iris-focus-ring px-1.5 py-0.5 text-scaled-[10.5px] disabled:opacity-50"
+          disabled={busy !== null}
+          data-task-stop
+          onclick={() => onControl?.('stop')}
+        >
+          {busy === 'stop' ? 'Stopping…' : 'Stop'}
+        </button>
+      {/if}
+    </div>
+
+  {/if}
 
   {#if error}
     <p class="iris-task-error text-scaled-[10.5px]" role="alert" data-task-error>{error}</p>
@@ -162,6 +180,33 @@
 </div>
 
 <style>
+  .compact .iris-task-row-top {
+    position: relative;
+  }
+  .compact .iris-task-label::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .compact.iris-task-row-open svg {
+    transform: rotate(90deg);
+  }
+  .compact .iris-task-meta {
+    overflow: hidden;
+    flex-wrap: nowrap;
+  }
+  .activity {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .activity {
+      animation: roll-in 230ms ease-out;
+    }
+  }
+  @keyframes roll-in {
+    from { transform: translateY(80%); opacity: 0; }
+  }
   .iris-task-row {
     display: flex;
     flex-direction: column;

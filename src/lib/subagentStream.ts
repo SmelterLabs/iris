@@ -358,6 +358,8 @@ export const STREAM_PANE_WIDTH = 382;
 export const STREAM_PANE_MARGIN = 16;
 /** The gap between the stream pane and the agent pane beside it. */
 const PANE_GAP = 10;
+/** Keep the whole tick clickable even when the stream covers the transcript. */
+const WORKING_PANE_TICK = 26;
 /** The room the agent pane takes when it is out: its island, tick and margin. */
 const AGENT_PANE_ROOM = 390;
 /** The least transcript that must stay clear for both panes to be out at once. */
@@ -368,9 +370,9 @@ const MIN_TRANSCRIPT_BESIDE_STREAM = 420;
 export interface SubagentStageLayout {
   /** The stream pane's width in pixels. */
   streamWidth: number;
-  /** How far the agent pane stands off the stage's right edge (its `shift`). */
+  /** Shared right offset of the agent and background task panes. */
   agentPaneShift: number;
-  /** The stage cannot hold both panes: the agent pane tucks itself (its `autoTuck`). */
+  /** The stage cannot hold the stack beside the stream. Both ticks remain available. */
   autoTuck: boolean;
   /** Extra room to leave on the transcript's right so it is read beside the stream pane. */
   transcriptInset: number;
@@ -387,8 +389,10 @@ export interface SubagentStageLayout {
  */
 export function layoutSubagentStage(stageWidth: number, streamOpen: boolean): SubagentStageLayout {
   const measured = stageWidth > 0;
+  const tight = measured && stageWidth <= STREAM_PANE_WIDTH + STREAM_PANE_MARGIN + WORKING_PANE_TICK;
+  const leftMargin = streamOpen ? WORKING_PANE_TICK : STREAM_PANE_MARGIN;
   const streamWidth = measured
-    ? Math.max(0, Math.min(STREAM_PANE_WIDTH, stageWidth - STREAM_PANE_MARGIN * 2))
+    ? Math.max(0, Math.min(STREAM_PANE_WIDTH, stageWidth - STREAM_PANE_MARGIN - leftMargin))
     : STREAM_PANE_WIDTH;
   if (!streamOpen) {
     return { streamWidth, agentPaneShift: 0, autoTuck: false, transcriptInset: 0 };
@@ -396,7 +400,7 @@ export function layoutSubagentStage(stageWidth: number, streamOpen: boolean): Su
   const reserved = streamWidth + STREAM_PANE_MARGIN;
   return {
     streamWidth,
-    agentPaneShift: streamWidth + PANE_GAP,
+    agentPaneShift: tight ? reserved : streamWidth + PANE_GAP,
     autoTuck: measured && stageWidth < reserved + AGENT_PANE_ROOM + MIN_TRANSCRIPT_BESIDE_PANES,
     transcriptInset:
       !measured || stageWidth - reserved >= MIN_TRANSCRIPT_BESIDE_STREAM ? reserved : 0,

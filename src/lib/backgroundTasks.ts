@@ -128,6 +128,13 @@ export function summarizeTasks(tasks: readonly BackgroundTask[]): string {
   return parts.join(' · ');
 }
 
+// The floating list keeps finished rows in view alongside running ones.
+export function taskPaneSummary(tasks: readonly BackgroundTask[]): string {
+  const finished = tasks.length - activeTasks(tasks).length;
+  const extra = finished && finished < tasks.length ? ` · ${finished} finished` : '';
+  return `Tasks · ${summarizeTasks(tasks)}${extra}`;
+}
+
 /** Why a source cannot list tasks, as one sentence for the user. */
 export function describeUnsupportedSource(
   source: Pick<BackgroundTaskSource, 'reason' | 'message'>,
