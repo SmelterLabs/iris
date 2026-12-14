@@ -96,7 +96,7 @@ The same directory scopes [session state](src-tauri/src/local_state.rs), [seen m
 
 ## Interface contracts
 
-[Inline media](docs/conversation.md#inline-media-in-replies) belongs to the mounted reply. A refreshed session summary can reach the same keyed reply repeatedly. Rebuilding a video even from cached bytes resets playback and starts metadata sizing again, so the renderer retains unchanged players.
+[Inline media](docs/conversation.md#inline-media-in-replies) belongs to the mounted reply. A refreshed session summary can reach the same keyed reply repeatedly. Rebuilding a video even from cached bytes resets playback and starts metadata sizing again, so the renderer retains unchanged players. Fullscreen uses the same player and browser controls. Run the [chat media check](src/dev/check_chat_media.py) against the dev server with Python Playwright, Chromium and FFmpeg to verify playback, keyboard focus and scroll across refreshes.
 
 The [workspace rail](docs/workspace.md#geometry) reserves 288 CSS pixels for chat in addition to the visible sidebar width. Resizing the window or toggling the sidebar adjusts the displayed rail width without rewriting the saved preference.
 

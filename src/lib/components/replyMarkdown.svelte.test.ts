@@ -90,7 +90,9 @@ describe('ReplyMarkdown', () => {
     img?.closest('button')?.click();
     expect(onPreview).toHaveBeenCalledTimes(1);
     const subject = onPreview.mock.calls[0][0];
+    expect(subject.fullscreen).toBe(true);
     expect(subject.title).toBe('bot-1.jpg');
+    if ('video' in subject) throw new Error('Expected an image preview');
     const loaded = await subject.load();
     expect(loaded).toEqual({ kind: 'image', url: 'data:image/jpeg;base64,FULL' });
   });
@@ -348,7 +350,7 @@ describe('ReplyMarkdown', () => {
 
     imgs[0].click();
     expect(onPreview).toHaveBeenCalledTimes(1);
-    expect(onPreview.mock.calls[0][0].title).toBe('Architecture');
+    expect(onPreview.mock.calls[0][0]).toMatchObject({ fullscreen: true, title: 'Architecture' });
 
     imgs[1].click();
     expect(onPreview).toHaveBeenCalledTimes(1);

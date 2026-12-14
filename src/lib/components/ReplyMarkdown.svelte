@@ -98,6 +98,7 @@
     const metaLine = [initial.mime, dims, sizeLabel].filter(Boolean).join(' · ');
     const details = [metaLine, path].filter(Boolean);
     return {
+      fullscreen: true,
       title: alt || initial.name,
       details,
       load: async () => {
@@ -201,7 +202,7 @@
       video.controls = true;
       video.preload = 'metadata';
       video.addEventListener('error', () => {
-        if (slot.isConnected && slot.contains(video)) {
+        if (slot.isConnected && slot.contains(card)) {
           inlineMediaCache.delete(currentAgentId, path, 'inline');
           renderUnavailablePill(slot, result.name, path, 'Video could not be played.');
         }
@@ -364,6 +365,17 @@
 
   function handleClick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
+    // Native control clicks stay inside the player. Cancel the surface click's
+    // default play/pause only. Focused video already handles Space on keyup.
+    if (target instanceof HTMLVideoElement && !target.closest('a')) {
+      e.preventDefault();
+      onPreview({
+        fullscreen: true,
+        title: target.closest('.iris-media-video-card')?.querySelector('.iris-media-caption')?.textContent || 'Video',
+        video: target,
+      });
+      return;
+    }
     const artifactLink = target?.closest<HTMLElement>('[data-artifact-path]');
     if (artifactLink) {
       e.preventDefault();
@@ -380,8 +392,12 @@
     if (img.closest('a')) return;
     const url = img.dataset.mediaPreviewUrl;
     if (!url) return;
+    // A standalone Markdown image has no wrapping button to receive focus.
+    img.tabIndex = -1;
+    img.focus({ preventScroll: true });
     const alt = img.alt || 'Image';
     onPreview({
+      fullscreen: true,
       title: alt,
       details: url.startsWith('data:') ? [] : [url],
       load: async () => ({ kind: 'image', url }),
