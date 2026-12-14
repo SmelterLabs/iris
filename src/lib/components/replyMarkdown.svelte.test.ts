@@ -24,6 +24,35 @@ async function flushMicrotasks() {
 }
 
 describe('ReplyMarkdown', () => {
+  it('restores scroll offsets for each fence when streaming replaces the reply HTML', async () => {
+    document.body.innerHTML = '<div data-transcript-scroll><div data-block="reply"></div></div>';
+    const target = document.querySelector<HTMLElement>('[data-block="reply"]')!;
+    const props = $state({
+      text: '```text\nReview\n```\n\n```ts\nconst value = 1;',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+    });
+    mounted = mount(ReplyMarkdown, { target, props });
+    flushSync();
+    const bodies = () => target.querySelectorAll<HTMLElement>('.iris-code-block > pre');
+    const [review, code] = bodies();
+    review.scrollTop = 120;
+    code.scrollTop = 42;
+    code.scrollLeft = 18;
+
+    props.text += '\nconst next = value + 1;';
+    flushSync();
+    await flushMicrotasks();
+
+    const [newReview, newCode] = bodies();
+    expect(newReview).not.toBe(review);
+    expect(newCode.textContent).toContain('const next');
+    expect(newReview.scrollTop).toBe(120);
+    expect(newCode.scrollTop).toBe(42);
+    expect(newCode.scrollLeft).toBe(18);
+  });
+
   it('hydrates MEDIA: image directives and opens full-resolution preview on click', async () => {
     const onPreview = vi.fn<(subject: PreviewSubject) => void>();
     const loadMedia = vi.fn(

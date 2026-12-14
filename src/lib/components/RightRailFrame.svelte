@@ -77,7 +77,7 @@
 
   const maxWidth = $derived(rightRailMaxWidthFor(viewportWidth, reservedWidth));
   const shownWidth = $derived(
-    dragWidth ?? clampRightRailWidth(width, viewportWidth, reservedWidth),
+    clampRightRailWidth(dragWidth ?? width, viewportWidth, reservedWidth),
   );
   // In a narrow window the rail covers the workspace and has no width of its own.
   const overlay = $derived(rightRailIsOverlay(viewportWidth));

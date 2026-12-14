@@ -228,10 +228,11 @@ export interface ScriptStep {
   fail?: string;
 }
 
-export type ScenarioId = 'short' | 'long' | 'approval' | 'failing';
+export type ScenarioId = 'short' | 'fences' | 'long' | 'approval' | 'failing';
 
 export const SCENARIOS: Array<{ id: ScenarioId; label: string; prompt: string }> = [
   { id: 'short', label: 'Play a run', prompt: 'Add a `multiply` function with a test.' },
+  { id: 'fences', label: 'Play fenced blocks', prompt: 'Review the article and show the examples.' },
   { id: 'long', label: 'Play a long run (70 tools)', prompt: 'Rename `sum` to `add` everywhere.' },
   { id: 'approval', label: 'Play a run that needs approval', prompt: 'Clean the build folder and rebuild.' },
   { id: 'failing', label: 'Play a run that fails', prompt: 'Deploy the demo app.' },
@@ -252,6 +253,19 @@ const FINAL_SHORT = [
 
 export function scenarioSteps(id: ScenarioId): ScriptStep[] {
   switch (id) {
+    case 'fences': {
+      const review = Array.from({ length: 80 }, (_, i) =>
+        `  Paragraph ${i + 1}: ${i % 2 ? 'Give the source for the estimate.' : 'Lead with the result.'}`,
+      );
+      const code = Array.from({ length: 80 }, (_, i) => `\tconst value${i} = ${i};`);
+      return [{
+        text: [
+          'Article review', '', '```text', ...review, '', '  End of review.  ', '```',
+          '', 'Short example with `value`', '', '```', '  value  ', '```',
+          '', 'TypeScript example', '', '```ts', ...code, `// ${'long line '.repeat(24)}`, '```',
+        ].join('\n'),
+      }];
+    }
     case 'short':
       return [
         {

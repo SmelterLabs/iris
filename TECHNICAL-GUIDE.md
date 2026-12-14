@@ -96,6 +96,8 @@ The same directory scopes [session state](src-tauri/src/local_state.rs), [seen m
 
 ## Interface contracts
 
+The [workspace rail](docs/workspace.md#geometry) reserves 288 CSS pixels for chat in addition to the visible sidebar width. Resizing the window or toggling the sidebar adjusts the displayed rail width without rewriting the saved preference.
+
 [Settings registry](src/lib/settings/sections.ts) orders sections and supplies titles, summaries and components. [SettingsView](src/lib/settings/SettingsView.svelte) uses stable IDs, falls back to the first section and supports wrapping arrow navigation. Keep roster editing distinct from model policy. Add a preference to Rust serialization/defaults, [frontend types](src/lib/types.ts), bootstrap parsing, save/clear handling and the relevant control. Test absent, old, invalid and cleared values; check that unrelated settings survive.
 
 `ChatLinks.svelte` intercepts desktop Markdown web links before default navigation and registers their right-click menu (**Open in Browser pane**, **Open in external browser**, **Copy link**). It sends external links to `browser_open_external` and passes a one-shot pane URL through the rail context to `BrowserTab` (tab `web`, not Sandbox). The tab consumes the URL after opening; closing or switching tabs cancels pending navigation.
@@ -212,7 +214,7 @@ Vitest uses [the shared setup](src/testSetup.ts) and browser resolution under te
 | Page | Inspect |
 | --- | --- |
 | [Chat width](dev-checks/chat-width.html) | Use **Run check** to verify centering, bubble alignment and overflow at all four widths with different panel sizes. Resize, wrap and paste into a short composer to check the active line and transcript position. [Caret check](src/dev/check_composer_caret.py) requires Python Playwright and Chromium. |
-| [Activity](dev-checks/activity-stream.html) | Running and stored turns, following, long tool output, keyboard access and errors. The first message shows `@model:` mention pills next to an unknown mention left as text; select and copy it to check the typed text comes back. [Pill check](src/dev/check_mention_pills.py) does that in Chromium (pointer selection, clipboard, accessibility tree) and requires Python Playwright. |
+| [Activity](dev-checks/activity-stream.html) | Running and stored turns, following, long tool output, keyboard access and errors. **Play fenced blocks** exercises [scrollable reply blocks](docs/conversation.md#reply-markdown) during streaming and after reload. [Fence check](src/dev/check_chat_fences.py) verifies sizing, scrolling, selection and copying in Chromium with Python Playwright. The first message shows `@model:` mention pills next to an unknown mention left as text; select and copy it to check the typed text comes back. [Pill check](src/dev/check_mention_pills.py) does that in Chromium (pointer selection, clipboard, accessibility tree) and requires Python Playwright. |
 | [Session status](dev-checks/session-status.html) | Row states, density, labels and contrast. |
 | [Settings](dev-checks/settings-sections.html) | Defaults and shortcuts; try `?missing=1` and `?agents=1` for stale choices. |
 | [Model picker](dev-checks/model-picker.html) | Search, favorites, provider groups, each model's effort levels, keyboard; `?default=1`, `?favorites=0` and `?list=error` for the other states. |

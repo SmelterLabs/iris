@@ -6,7 +6,6 @@
  * here are stored in the `ui` section of the user config file (`rightRailOpen`,
  * `rightRailWidth`, `rightRailTab`).
  */
-import { MAIN_PANE_MIN_WIDTH } from './sidebarLayout';
 import type { RightRailTabId } from './types';
 
 export type { RightRailTabId };
@@ -63,7 +62,10 @@ export const RIGHT_RAIL_DEFAULT_TAB: RightRailTabId = 'artifacts';
 
 export const RIGHT_RAIL_DEFAULT_WIDTH = 420;
 export const RIGHT_RAIL_MIN_WIDTH = 320;
-export const RIGHT_RAIL_MAX_WIDTH = 900;
+// Keep this much chat visible between the sidebar and rail when both fit.
+export const RIGHT_RAIL_CHAT_WIDTH = 288;
+// The config stores the preferred width as a Rust u32, independent of the window.
+const MAX_SAVED_WIDTH = 0xffff_ffff;
 /** Pixels moved by one arrow-key press on the resize handle. */
 export const RIGHT_RAIL_KEYBOARD_STEP = 16;
 /** Share of the window the Wide preset takes. */
@@ -90,17 +92,17 @@ function isUsableSize(value: unknown): value is number {
 
 /**
  * Largest rail width a window of `viewportWidth` allows, after `reservedWidth` pixels for
- * the other fixed panes (the sidebar) and the room the main pane always keeps. Never below
+ * the other fixed panes (the sidebar) and the space reserved for chat. Never below
  * the minimum width, so a very narrow window still shows a usable rail.
  */
 export function rightRailMaxWidthFor(
   viewportWidth?: number | null,
   reservedWidth: number = 0,
 ): number {
-  if (!isUsableSize(viewportWidth)) return RIGHT_RAIL_MAX_WIDTH;
+  if (!isUsableSize(viewportWidth)) return MAX_SAVED_WIDTH;
   const reserved = isUsableSize(reservedWidth) ? Math.ceil(reservedWidth) : 0;
-  const room = Math.floor(viewportWidth) - reserved - MAIN_PANE_MIN_WIDTH;
-  return Math.max(RIGHT_RAIL_MIN_WIDTH, Math.min(RIGHT_RAIL_MAX_WIDTH, room));
+  const room = Math.floor(viewportWidth) - reserved - RIGHT_RAIL_CHAT_WIDTH;
+  return Math.max(RIGHT_RAIL_MIN_WIDTH, room);
 }
 
 /**
@@ -164,7 +166,7 @@ export function rightRailPresetWidth(
   if (preset === 'normal') return RIGHT_RAIL_DEFAULT_WIDTH;
   return isUsableSize(viewportWidth)
     ? Math.round(viewportWidth * RIGHT_RAIL_WIDE_FRACTION)
-    : RIGHT_RAIL_MAX_WIDTH;
+    : RIGHT_RAIL_DEFAULT_WIDTH;
 }
 
 /**
