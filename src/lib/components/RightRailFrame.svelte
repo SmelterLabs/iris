@@ -10,6 +10,7 @@
     nextRightRailPreset,
     rightRailIsOverlay,
     rightRailMaxWidthFor,
+    rightRailOverlap,
     rightRailPresetWidth,
     rightRailShowsLabels,
     type RightRailTabId,
@@ -39,7 +40,7 @@
     /** Saved width in pixels. The width shown is this value clamped to the window. */
     width: number;
     tab: RightRailTabId;
-    /** Width of the other fixed panes beside the chat (the sidebar), kept free of the rail. */
+    /** Sidebar space to reserve while the rail fits beside the chat. */
     reservedWidth?: number;
     context?: RightRailContext;
     bodies?: RightRailTabBodies;
@@ -75,14 +76,17 @@
   // first move (see `RightRailTabProps.resizing`).
   let resizing = $state(false);
 
-  const maxWidth = $derived(rightRailMaxWidthFor(viewportWidth, reservedWidth));
+  const maxWidth = $derived(rightRailMaxWidthFor(viewportWidth));
   const shownWidth = $derived(
-    dragWidth ?? clampRightRailWidth(width, viewportWidth, reservedWidth),
+    clampRightRailWidth(dragWidth ?? width, viewportWidth),
   );
   // In a narrow window the rail covers the workspace and has no width of its own.
   const overlay = $derived(rightRailIsOverlay(viewportWidth));
+  // A negative margin keeps the same handle and tab bodies mounted across the
+  // docking boundary. Only the space taken from the chat stops growing.
+  const overlap = $derived(overlay ? 0 : rightRailOverlap(shownWidth, viewportWidth, reservedWidth));
   const showLabels = $derived(rightRailShowsLabels(overlay ? viewportWidth : shownWidth));
-  const nextPreset = $derived(nextRightRailPreset(shownWidth, viewportWidth, reservedWidth));
+  const nextPreset = $derived(nextRightRailPreset(shownWidth, viewportWidth));
 
   // --- Tab bodies ---------------------------------------------------------------------
   // Tabs shown since the rail opened. Their bodies stay mounted until the rail closes.
@@ -148,7 +152,7 @@
   let frame = 0;
 
   function commit(next: number) {
-    const clamped = clampRightRailWidth(next, viewportWidth, reservedWidth);
+    const clamped = clampRightRailWidth(next, viewportWidth);
     if (clamped !== width) onWidthChange(clamped);
   }
 
@@ -184,7 +188,6 @@
     drag.pending = clampRightRailWidth(
       drag.startWidth - (e.clientX - drag.startX),
       viewportWidth,
-      reservedWidth,
     );
     // At most one width change, and so one layout of the main pane, per animation frame.
     if (!frame) {
@@ -266,8 +269,11 @@
 {#if open}
   <div
     class={overlay
-      ? 'iris-float absolute inset-0 z-20 flex min-h-0 rounded-none'
+      ? 'iris-float absolute inset-0 flex min-h-0 rounded-none'
       : 'relative flex min-h-0 shrink-0'}
+    class:z-20={overlay || overlap > 0}
+    style:background={overlap ? 'var(--bg)' : undefined}
+    style:margin-left={overlap ? `-${overlap}px` : undefined}
     style:width={overlay ? undefined : `${shownWidth}px`}
     data-right-rail={overlay ? 'overlay' : 'docked'}
     data-labels={showLabels ? 'shown' : 'icons'}

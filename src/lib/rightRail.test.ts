@@ -3,7 +3,7 @@ import {
   RIGHT_RAIL_DEFAULT_TAB,
   RIGHT_RAIL_DEFAULT_WIDTH,
   RIGHT_RAIL_LABELS_MIN_WIDTH,
-  RIGHT_RAIL_MAX_WIDTH,
+  RIGHT_RAIL_LEFT_INSET,
   RIGHT_RAIL_MIN_WIDTH,
   RIGHT_RAIL_TABS,
   adjacentRightRailTab,
@@ -14,12 +14,12 @@ import {
   parseRightRailWidth,
   rightRailIsOverlay,
   rightRailMaxWidthFor,
+  rightRailOverlap,
   rightRailPresetWidth,
   rightRailShowsLabels,
   rightRailTab,
 } from './rightRail';
 import { RIGHT_RAIL_TAB_BODIES } from './rightRailTabs';
-import { MAIN_PANE_MIN_WIDTH } from './sidebarLayout';
 
 describe('right rail tabs', () => {
   it('lists the seven tabs in display order', () => {
@@ -89,19 +89,18 @@ describe('right rail width', () => {
   it('has the documented limits', () => {
     expect(RIGHT_RAIL_DEFAULT_WIDTH).toBe(420);
     expect(RIGHT_RAIL_MIN_WIDTH).toBe(320);
-    expect(RIGHT_RAIL_MAX_WIDTH).toBe(900);
+    expect(RIGHT_RAIL_LEFT_INSET).toBe(288);
   });
 
   it('keeps a width that is inside the limits', () => {
     expect(clampRightRailWidth(500)).toBe(500);
     expect(clampRightRailWidth(RIGHT_RAIL_MIN_WIDTH)).toBe(RIGHT_RAIL_MIN_WIDTH);
-    expect(clampRightRailWidth(RIGHT_RAIL_MAX_WIDTH)).toBe(RIGHT_RAIL_MAX_WIDTH);
   });
 
   it('clamps to the minimum and maximum', () => {
     expect(clampRightRailWidth(10)).toBe(RIGHT_RAIL_MIN_WIDTH);
     expect(clampRightRailWidth(-500)).toBe(RIGHT_RAIL_MIN_WIDTH);
-    expect(clampRightRailWidth(5000)).toBe(RIGHT_RAIL_MAX_WIDTH);
+    expect(clampRightRailWidth(5000, 2560)).toBe(2272);
   });
 
   it('rounds to whole pixels', () => {
@@ -116,30 +115,28 @@ describe('right rail width', () => {
     }
   });
 
-  it('reads a saved width against the fixed limits only', () => {
-    expect(parseRightRailWidth(640)).toBe(640);
+  it('preserves large saved widths independently of the current window', () => {
     expect(parseRightRailWidth(100)).toBe(RIGHT_RAIL_MIN_WIDTH);
-    expect(parseRightRailWidth(4000)).toBe(RIGHT_RAIL_MAX_WIDTH);
-  });
-
-  it('leaves room for the main pane and the reserved panes in the window', () => {
-    expect(rightRailMaxWidthFor(1600)).toBe(RIGHT_RAIL_MAX_WIDTH);
-    expect(rightRailMaxWidthFor(1200)).toBe(1200 - MAIN_PANE_MIN_WIDTH);
-    expect(rightRailMaxWidthFor(1200, 320)).toBe(1200 - 320 - MAIN_PANE_MIN_WIDTH);
-    expect(clampRightRailWidth(800, 1200, 320)).toBe(520);
-  });
-
-  it('never goes below the minimum, even in a window that is too small', () => {
-    expect(rightRailMaxWidthFor(700, 320)).toBe(RIGHT_RAIL_MIN_WIDTH);
-    expect(clampRightRailWidth(800, 700, 320)).toBe(RIGHT_RAIL_MIN_WIDTH);
-  });
-
-  it('ignores a window or reserved width that is not usable', () => {
-    for (const bad of [undefined, null, 0, -1, Number.NaN]) {
-      expect(rightRailMaxWidthFor(bad)).toBe(RIGHT_RAIL_MAX_WIDTH);
+    expect(parseRightRailWidth(4000)).toBe(4000);
+    expect(parseRightRailWidth(1e20)).toBe(0xffff_ffff);
+    for (const unknown of [undefined, null, 0, -1, Number.NaN]) {
+      expect(clampRightRailWidth(2272, unknown)).toBe(2272);
     }
-    expect(rightRailMaxWidthFor(1200, Number.NaN)).toBe(1200 - MAIN_PANE_MIN_WIDTH);
-    expect(rightRailMaxWidthFor(1200, -50)).toBe(1200 - MAIN_PANE_MIN_WIDTH);
+  });
+
+  it('measures the limit from the window edge', () => {
+    expect(rightRailMaxWidthFor(2560)).toBe(2272);
+    expect(rightRailMaxWidthFor(1200)).toBe(912);
+    expect(rightRailMaxWidthFor(768)).toBe(480);
+    expect(rightRailMaxWidthFor(400)).toBe(320);
+  });
+
+  it('overlaps only the excess beyond the room beside the chat', () => {
+    expect(rightRailOverlap(520, 1200, 320)).toBe(0);
+    expect(rightRailOverlap(521, 1200, 320)).toBe(1);
+    expect(rightRailOverlap(2272, 2560, 320)).toBe(392);
+    expect(rightRailOverlap(2272, 2560, 0)).toBe(72);
+    expect(rightRailOverlap(420, 768, 408)).toBe(420);
   });
 });
 
@@ -150,9 +147,9 @@ describe('right rail width presets', () => {
     expect(rightRailPresetWidth('wide', 1601)).toBe(801);
   });
 
-  it('asks for the widest rail when the window size is unknown', () => {
-    expect(rightRailPresetWidth('wide')).toBe(RIGHT_RAIL_MAX_WIDTH);
-    expect(rightRailPresetWidth('wide', 0)).toBe(RIGHT_RAIL_MAX_WIDTH);
+  it('uses the default when the window size is unknown', () => {
+    expect(rightRailPresetWidth('wide')).toBe(RIGHT_RAIL_DEFAULT_WIDTH);
+    expect(rightRailPresetWidth('wide', 0)).toBe(RIGHT_RAIL_DEFAULT_WIDTH);
   });
 
   it('offers Wide from a narrower rail and Normal once the rail is that wide', () => {
@@ -162,14 +159,9 @@ describe('right rail width presets', () => {
     expect(nextRightRailPreset(900, 1600)).toBe('normal');
   });
 
-  it('measures Wide after clamping, so the button still switches back in a tight window', () => {
-    // Half of 2400 is 1200, which the fixed maximum cuts to 900.
-    expect(nextRightRailPreset(900, 2400)).toBe('normal');
-    // Half of 1400 is 700, but a 320px sidebar leaves 720: Wide is 700 here.
-    expect(nextRightRailPreset(700, 1400, 320)).toBe('normal');
-    // Half of 1200 is 600, but only 520 are free: Wide is 520 here.
-    expect(nextRightRailPreset(520, 1200, 320)).toBe('normal');
-    expect(nextRightRailPreset(420, 1200, 320)).toBe('wide');
+  it('offers half the window even above 900 pixels', () => {
+    expect(nextRightRailPreset(900, 2400)).toBe('wide');
+    expect(nextRightRailPreset(1200, 2400)).toBe('normal');
   });
 });
 
@@ -191,7 +183,7 @@ describe('right rail in a narrow window', () => {
 describe('right rail tab labels', () => {
   it('shows labels from the threshold up and icons only below it', () => {
     expect(rightRailShowsLabels(RIGHT_RAIL_LABELS_MIN_WIDTH)).toBe(true);
-    expect(rightRailShowsLabels(RIGHT_RAIL_MAX_WIDTH)).toBe(true);
+    expect(rightRailShowsLabels(2272)).toBe(true);
     expect(rightRailShowsLabels(RIGHT_RAIL_LABELS_MIN_WIDTH - 1)).toBe(false);
     expect(rightRailShowsLabels(RIGHT_RAIL_MIN_WIDTH)).toBe(false);
     // Six labels do not fit at the default width.
