@@ -43,7 +43,7 @@
 
 <SettingRow
   label="Chat width"
-  description="{chatWidthOption(ui.chatWidth).description} The transcript and the message box share this width. It is measured inside the chat area, so a wide sidebar or a small window narrows it."
+  description="{chatWidthOption(ui.chatWidth).description} The transcript stays centered over the message box. The box keeps its standard width and shrinks to fit smaller spaces."
 >
   <ChoiceGroup
     label="Chat width"
