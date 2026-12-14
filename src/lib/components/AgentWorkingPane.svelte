@@ -18,8 +18,8 @@
    * The agent pane: a floating glass pane at the middle of the chat's right edge that lists
    * the sub-agents of the chat on screen.
    *
-   * With no sub-agents it renders nothing. When work starts (no worker was active and now
-   * one is) it slides out from the right edge by itself. The tick on its left edge tucks it
+   * With no sub-agents it renders nothing. Each new run slides the pane out
+   * and leaves it visible after completion. The tick on its left edge tucks it
    * off that edge, leaving only the tick, and pulls it back out; while tucked, the tick
    * shows a pulsing dot for as long as a worker is active.
    *
@@ -47,6 +47,7 @@
    */
   interface Props {
     roster: SessionSubagentRoster | null;
+    sessionKey?: string;
     /**
      * The roster's batches as the chat anchors them to its turns, for a host that has the
      * transcript: workers anchored to one turn are one run. Absent, a run is one delegation.
@@ -74,7 +75,7 @@
     autoTuck?: boolean;
   }
 
-  let { roster, anchored = null, onInspect, onCompare, shift = 0, autoTuck = false }: Props = $props();
+  let { roster, sessionKey, anchored = null, onInspect, onCompare, shift = 0, autoTuck = false }: Props = $props();
 
   /** The header draws a logo for each of up to this many workers. */
   const MAX_HEADER_LOGOS = 3;
@@ -94,10 +95,12 @@
   const earlierId = `agent-pane-earlier-${uid}`;
 
   const items = $derived(roster?.items ?? []);
-  // The pulse on the tick and the slide-out follow every worker of the chat; the header
+  // The pulse on the tick follows every worker of the chat; the header
   // and the list follow the current set.
   const working = $derived(items.some((item) => isSubagentActive(item.status)));
-  const runs = $derived(splitAgentPaneRuns(items, groupAgentPaneRuns(items, anchored)));
+  const grouped = $derived(groupAgentPaneRuns(items, anchored));
+  const latest = $derived(grouped.at(-1));
+  const runs = $derived(splitAgentPaneRuns(items, grouped));
   const current = $derived(runs.current);
   const summary = $derived(summarizeAgentPane(current));
   // Past that it draws one fewer and counts the rest, so the count line keeps its room.
@@ -210,39 +213,38 @@
     storeHeight(userHeight);
   }
 
-  // A chat opened with work in progress shows the pane; one whose workers have all
-  // finished starts with only the tick.
-  let tucked = $state(untrack(() => !working || autoTuck));
-  let listOpen = $state(true);
-  /** Whether the pane is tucked because the stage is narrow, not because the user did it. */
-  let tuckedByStage = untrack(() => working && autoTuck);
-
-  // Work starting slides the pane out; a pane the user tucked while work was already
-  // going on stays tucked.
-  let wasWorking = untrack(() => working);
-  $effect(() => {
-    const now = working;
-    if (now && !wasWorking) {
-      if (untrack(() => autoTuck)) tuckedByStage = true;
-      else tucked = false;
+  // Remember a worker, since anchoring the same delegation to a transcript turn
+  // can change its run key. A different latest run opens even during overlapping work.
+  const storageKey = untrack(() => sessionKey ? `iris.agentPaneDismissed:${sessionKey}` : null);
+  function readDismissal() {
+    try {
+      return storageKey ? localStorage.getItem(storageKey) : null;
+    } catch {
+      return null;
     }
-    wasWorking = now;
-  });
+  }
 
-  let wasAutoTuck = untrack(() => autoTuck);
+  let dismissed = $state(untrack(readDismissal));
+  let collapsed = $state<string | null>(null);
+  let showOverStream = $state(false);
+  const belongsToLatest = (id: string | null) =>
+    id !== null && latest?.items.some((item) => item.subagentId === id);
+  const tucked = $derived(belongsToLatest(dismissed) || (autoTuck && !showOverStream));
+  const listOpen = $derived(!belongsToLatest(collapsed));
+
+  function setDismissal(id: string | null) {
+    dismissed = id;
+    if (!storageKey) return;
+    try {
+      if (id) localStorage.setItem(storageKey, id);
+      else localStorage.removeItem(storageKey);
+    } catch {
+      // Keep the choice for this mount when storage is unavailable.
+    }
+  }
+
   $effect(() => {
-    const narrow = autoTuck;
-    if (narrow === wasAutoTuck) return;
-    wasAutoTuck = narrow;
-    untrack(() => {
-      if (narrow) {
-        tuckedByStage = !tucked;
-        tucked = true;
-      } else if (tuckedByStage) {
-        tuckedByStage = false;
-        tucked = false;
-      }
-    });
+    if (!autoTuck) showOverStream = false;
   });
 
   // A worker inspected from outside the pane (a pill in the chat) brings the pane, and
@@ -252,11 +254,8 @@
   $effect(() => {
     const id = subagentInspection.inspectedId;
     if (id && id !== lastInspected) {
-      listOpen = true;
-      if (!untrack(() => autoTuck)) {
-        tucked = false;
-        tuckedByStage = false;
-      }
+      collapsed = null;
+      if (!untrack(() => autoTuck)) setDismissal(null);
     }
     lastInspected = id;
   });
@@ -267,8 +266,9 @@
   });
 
   function toggleTuck() {
-    tucked = !tucked;
-    tuckedByStage = false;
+    const opening = tucked;
+    setDismissal(opening ? null : latest?.items[0]?.subagentId ?? null);
+    showOverStream = opening && autoTuck;
   }
 
   function handleRow(worker: SubagentState) {
@@ -388,7 +388,7 @@
               aria-controls={listId}
               title={`${summary}\n${listOpen ? 'Collapse the list' : 'Expand the list'}`}
               data-agent-pane-collapse
-              onclick={() => (listOpen = !listOpen)}
+              onclick={() => (collapsed = listOpen ? latest?.items[0]?.subagentId ?? null : null)}
             >
               <svg viewBox="0 0 12 8" width="10" height="7" aria-hidden="true">
                 <path d="M1.5 1.5 6 6l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />

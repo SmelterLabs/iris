@@ -81,6 +81,7 @@ const returned = (overrides: Partial<SubagentState> = {}) =>
   });
 
 interface PaneProps {
+  sessionKey?: string;
   roster: SessionSubagentRoster | null;
   anchored?: AnchoredSubagentBatches | null;
   onInspect: (id: string | null) => void;
@@ -171,7 +172,7 @@ describe('AgentWorkingPane', () => {
     expect(row('sub-a')).not.toBeNull();
   });
 
-  it('is out when mounted on a chat with work in progress, and only a tick when all work is done', () => {
+  it('shows the latest run even when it finished before the chat opened', () => {
     render([running()]);
     expect(tucked()).toBe(false);
 
@@ -181,8 +182,44 @@ describe('AgentWorkingPane', () => {
 
     render([returned()]);
     expect(pane()).not.toBeNull();
+    expect(tucked()).toBe(false);
+    expect(inert()).toBe(false);
+  });
+
+  it('remembers a dismissal across chat switches until a different run arrives', () => {
+    const view = render([running()], { sessionKey: 'agent-a::chat' });
+    click(tick());
+    const finished = returned({ subagentId: 'sub-a' });
+    view.setItems([finished]);
     expect(tucked()).toBe(true);
-    expect(inert()).toBe(true);
+
+    function revisit(sessionKey: string) {
+      for (const component of mounted) unmount(component);
+      mounted = [];
+      document.body.innerHTML = '';
+      return render([finished], { sessionKey });
+    }
+    revisit('agent-b::chat');
+    expect(tucked()).toBe(false);
+    const back = revisit('agent-a::chat');
+    expect(tucked()).toBe(true);
+    back.setItems([finished, returned({ delegationId: 'del-2', startedAt: NOW })]);
+    expect(tucked()).toBe(false);
+    expect(row('sub-b')).not.toBeNull();
+  });
+
+  it('expands a closed pane for a new task while the previous one is still running', () => {
+    const view = render([running()]);
+    click(document.querySelector<HTMLButtonElement>('[data-agent-pane-collapse]')!);
+    click(tick());
+    const next = { subagentId: 'next', delegationId: 'del-2', startedAt: NOW };
+    view.setItems([running(), running(next)]);
+    expect(tucked()).toBe(false);
+    expect(row('next')).not.toBeNull();
+    view.setItems([returned({ subagentId: 'sub-a' }), returned(next)]);
+    expect(tucked()).toBe(false);
+    expect(row('next')).not.toBeNull();
+    expect(row('sub-a')).toBeNull();
   });
 
   it('counts a queued sub-agent as work starting', () => {
@@ -253,7 +290,7 @@ describe('AgentWorkingPane', () => {
     view.setItems([
       running(done),
       running({ subagentId: 'sub-c', ...done }),
-      running({ subagentId: 'sub-d' }),
+      running({ subagentId: 'sub-d', delegationId: 'del-2', startedAt: NOW }),
     ]);
     expect(tucked()).toBe(false);
   });

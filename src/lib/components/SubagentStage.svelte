@@ -1,6 +1,6 @@
 <script lang="ts">
   import { subagentInspection } from '../subagentInspection.svelte';
-  import type { SessionSubagentRoster, SubagentApi } from '../subagents';
+  import { subagentSessionKey, type SessionSubagentRoster, type SubagentApi } from '../subagents';
   import { layoutSubagentStage } from '../subagentStream';
   import type { AnchoredSubagentBatches } from '../subagentView';
   import AgentWorkingPane from './AgentWorkingPane.svelte';
@@ -55,7 +55,14 @@
   const layout = $derived(layoutSubagentStage(stageWidth, streamOpen));
 </script>
 
-<AgentWorkingPane {roster} {anchored} {onCompare} shift={layout.agentPaneShift} autoTuck={layout.autoTuck} />
+<AgentWorkingPane
+  {roster}
+  {anchored}
+  {onCompare}
+  sessionKey={subagentSessionKey(agentId, sessionId)}
+  shift={layout.agentPaneShift}
+  autoTuck={layout.autoTuck}
+/>
 <SubagentStreamPane
   {roster}
   {agentId}
