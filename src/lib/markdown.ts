@@ -15,7 +15,7 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { Marked, type Token, type Tokens } from 'marked';
-import { artifactLinkTarget, artifactPathFromCode } from './artifacts';
+import { artifactLinkTarget, artifactPathFromCode, cleanArtifactTarget } from './artifacts';
 import {
   isLocalMediaTarget,
   isRemoteHttpUrl,
@@ -89,6 +89,15 @@ function renderArtifactLink(target: string, labelHtml: string): string {
   return `<button type="button" class="iris-artifact-link" data-artifact-path="${encodeURIComponent(target)}" title="Open ${escapeHtml(target)} in Artifacts">${labelHtml}</button>`;
 }
 
+// Preserve local destinations that have no Artifacts viewer. The sanitizer removes
+// relative hrefs, and the link label need not name the file or folder it points at.
+function revealAttribute(raw: string, inline = false): string {
+  const path = cleanArtifactTarget(raw);
+  if (!path || /^(?:[/\\]{2}|[?#])/.test(path)) return '';
+  if (inline && (!/[/\\]/.test(path) || /^-|\s+[/\\]|[<>|"*?{}=;$]/.test(path))) return '';
+  return ` data-reveal-path="${encodeURIComponent(path)}"`;
+}
+
 function decodeMarkdownLocalHref(href: string): string {
   if (/^file:\/\//i.test(href)) return href;
   try {
@@ -153,11 +162,12 @@ const markedInstance = new Marked({
       const artifact = artifactLinkTarget(href);
       if (artifact) return renderArtifactLink(artifact, label);
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
-      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${label}</a>`;
+      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${titleAttr}${revealAttribute(href)}>${label}</a>`;
     },
     codespan(token: Tokens.Codespan): string {
-      const code = `<code>${escapeHtml(token.text)}</code>`;
       const artifact = linkDepth === 0 ? artifactPathFromCode(token.text) : null;
+      const attr = artifact || linkDepth ? '' : revealAttribute(token.text, true);
+      const code = `<code${attr}>${escapeHtml(token.text)}</code>`;
       return artifact ? renderArtifactLink(artifact, code) : code;
     },
     image(token: Tokens.Image): string {
@@ -225,6 +235,7 @@ function renderUncached(source: string): string {
       'rel',
       'data-copy-code',
       'data-artifact-path',
+      'data-reveal-path',
       'data-media-kind',
       'data-media-path',
       'data-media-name',

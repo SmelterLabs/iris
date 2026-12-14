@@ -30,8 +30,12 @@ export interface FileExplorerBackend {
   gitStatus(agentId: string, path: string): Promise<GitStatusOutcome>;
   /** Files and folders below `root` whose path contains every word of `query`. */
   search(agentId: string, root: string, query: string): Promise<FilterOutcome>;
-  /** Show a folder in the platform file manager; null where Iris cannot (a browser). */
-  openFolder: ((agentId: string, path: string) => Promise<void>) | null;
+  /** Open a folder, or select a chat target on the specified host. Desktop only. */
+  openFolder: ((
+    agentId: string,
+    path: string,
+    selection?: { selectHostId: string; base: string | null },
+  ) => Promise<void>) | null;
 }
 
 function errorText(err: unknown): string {
@@ -87,6 +91,6 @@ export const fileExplorerBackend: FileExplorerBackend = {
   },
 
   openFolder: isTauriRuntime()
-    ? (agentId, path) => invokeCommand<void>('open_workspace_folder', { agentId, path })
+    ? (agentId, path, selection) => invokeCommand<void>('open_workspace_folder', { agentId, path, ...selection })
     : null,
 };
