@@ -421,7 +421,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Open and close the rail** — panel button at the right end of the chat header (the Crons header, or the corner of the empty view), `Ctrl+Shift+R`, or the rail's ×; tab content loads on demand.
 - **Switch tabs** — Seven tabs (Artifacts, Files, Agents, Terminal, Browser, Sandbox, Changes) by click or arrow keys, `Home` and `End`; icon-only below 496 px.
-- **Resize the rail** — Drag, keyboard or double-click the left edge, within 320–900 px clamped to the window; `Esc` cancels a drag.
+- **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 288 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
 - **Overlay in narrow windows** — Below 768 px the rail covers the workspace and cannot be resized.
 - **Remembered rail state** — Open state, width and tab are saved in `ui` and restored at launch; the Sandbox tab is per session and never starts open.
