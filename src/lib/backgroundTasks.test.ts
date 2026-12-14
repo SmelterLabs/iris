@@ -10,6 +10,7 @@ import {
   TASK_OUTPUT_KEEP_CHARS,
   taskElapsedSecs,
   taskKey,
+  taskPaneSummary,
   withOutputGap,
 } from './backgroundTasks';
 import type { BackgroundTask, BackgroundTaskControlResult, BackgroundTaskList } from './types';
@@ -140,5 +141,13 @@ describe('taskKey', () => {
     expect(taskKey({ hostId: 'host-local', id: 'proc_1' })).not.toBe(
       taskKey({ hostId: 'host-remote', id: 'proc_1' }),
     );
+  });
+});
+
+describe('taskPaneSummary', () => {
+  it('includes finished rows exactly once and distinguishes paused work', () => {
+    expect(taskPaneSummary([status('running'), status('paused'), status('exited')]))
+      .toBe('Tasks · 1 running · 1 paused · 1 finished');
+    expect(taskPaneSummary([status('killed'), status('exited')])).toBe('Tasks · 2 finished');
   });
 });

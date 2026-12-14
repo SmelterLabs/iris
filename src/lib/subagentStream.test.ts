@@ -171,7 +171,9 @@ describe('layoutSubagentStage', () => {
 
   it('lays the stream pane over the transcript, no wider than the stage, when it is very narrow', () => {
     const layout = layoutSubagentStage(360, true);
-    expect(layout.streamWidth).toBe(328);
+    expect(layout.streamWidth).toBe(318);
+    expect(360 - layout.agentPaneShift).toBe(26);
+    expect(layout.agentPaneShift).toBe(layout.streamWidth + 16);
     expect(layout.autoTuck).toBe(true);
     expect(layout.transcriptInset).toBe(0);
   });

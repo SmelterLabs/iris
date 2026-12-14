@@ -9,7 +9,7 @@ import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
 import { groupSubagentBatches, type AnchoredSubagentBatches } from '../subagentView';
 import AgentWorkingPane from './AgentWorkingPane.svelte';
-import paneSource from './AgentWorkingPane.svelte?raw';
+import paneSource from './WorkingPane.svelte?raw';
 import rowSource from './SubagentRow.svelte?raw';
 
 const NOW = 1_800_000_000_000;
@@ -561,7 +561,7 @@ describe('where the agent pane stands on the stage', () => {
     }
     expect(styleOf(paneSource)).not.toMatch(/360px/);
     // A row keeps its height in a list that has to scroll.
-    expect(styleOf(paneSource)).toMatch(/\.iris-agent-pane-list > :global\(\*\),[^{]*\{\s*flex:\s*none;/);
+    expect(styleOf(paneSource)).toMatch(/\.iris-agent-pane-list > \*,[^{]*\{\s*flex:\s*none;/);
     // The resize handle lies over the list's padding and adds no height.
     expect(rule(paneSource, '.iris-agent-pane-resize')).toMatch(/position:\s*absolute;/);
     expect(rule(paneSource, '.iris-agent-pane-island')).toMatch(/position:\s*relative;/);

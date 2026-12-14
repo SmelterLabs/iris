@@ -15,7 +15,6 @@
   import {
     activeTasks,
     backgroundTaskApi,
-    describeControlFailure,
     describeUnsupportedSource,
     isTaskActive,
     lastingUnsupportedSources,
@@ -24,10 +23,10 @@
     taskKey,
     type BackgroundTaskApi,
   } from '../backgroundTasks';
-  import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
+  import { taskControls } from '../backgroundTaskControls.svelte';
   import type { RightRailContext } from '../rightRailTabs';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
-  import type { BackgroundTask, BackgroundTaskAction, BackgroundTaskList } from '../types';
+  import type { BackgroundTask, BackgroundTaskList } from '../types';
   import BackgroundTaskOutputView from './BackgroundTaskOutputView.svelte';
   import BackgroundTaskRow from './BackgroundTaskRow.svelte';
 
@@ -61,8 +60,7 @@
   let loadError = $state<string | null>(null);
   let openKey = $state<string | null>(null);
   let showFinished = $state(false);
-  let busy = $state<Record<string, BackgroundTaskAction>>({});
-  let errors = $state<Record<string, string>>({});
+  const controls = taskControls(() => api, replaceTask, () => void reload(true));
 
   const tasks = $derived(list?.tasks ?? []);
   const going = $derived(activeTasks(tasks));
@@ -123,7 +121,7 @@
     untrack(() => {
       list = null;
       openKey = null;
-      errors = {};
+      controls.clearErrors();
     });
   });
 
@@ -164,41 +162,6 @@
     list = { ...list, tasks: list.tasks.map((task) => (taskKey(task) === key ? next : task)) };
   }
 
-  async function control(task: BackgroundTask, action: BackgroundTaskAction) {
-    const key = taskKey(task);
-    if (busy[key]) return;
-    if (action === 'stop') {
-      const confirmed = await confirmDialog({
-        title: 'Stop background task?',
-        message: `${quoteSubject(task.label, 'This task')} is ${
-          task.status === 'paused' ? 'paused' : 'still running'
-        } for ${task.agentName}.`,
-        detail:
-          'The process and everything it started are terminated. Work it has not saved is lost, and it cannot be resumed.',
-        confirmLabel: 'Stop task',
-        destructive: true,
-      });
-      if (!confirmed) return;
-    }
-    busy = { ...busy, [key]: action };
-    const { [key]: _cleared, ...restErrors } = errors;
-    errors = restErrors;
-    try {
-      const result = await api.control(task.agentId, task.id, action);
-      const failure = !result.supported
-        ? describeUnsupportedSource({ reason: result.reason, message: result.message || null }).body
-        : describeControlFailure(result);
-      if (failure) errors = { ...errors, [key]: failure };
-      if (result.task) replaceTask(result.task);
-    } catch (err) {
-      errors = { ...errors, [key]: err instanceof Error ? err.message : String(err) };
-    } finally {
-      const { [key]: _done, ...restBusy } = busy;
-      busy = restBusy;
-      void reload(true);
-    }
-  }
-
   function sessionLink(task: BackgroundTask): { text: string; current: boolean } | null {
     if (!task.sessionId) return null;
     const current =
@@ -227,9 +190,9 @@
       : undefined}
     outputOpen={openKey === key}
     onToggleOutput={() => (openKey = openKey === key ? null : key)}
-    busy={busy[key] ?? null}
-    onControl={(action) => void control(task, action)}
-    error={errors[key] ?? null}
+    busy={controls.busy[key] ?? null}
+    onControl={(action) => void controls.control(task, action)}
+    error={controls.errors[key] ?? null}
   />
   {#if openKey === key}
     <BackgroundTaskOutputView {task} visible={active} {api} onTask={(latest) => noteTask(task, latest)} />
