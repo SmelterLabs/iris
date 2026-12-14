@@ -126,6 +126,8 @@ export interface UiPreferences {
   activityDetail?: ActivityDetailMode;
   /** Whether chat bubbles show their time; missing means shown (see `messageTime.ts`). */
   showMessageTimestamps?: boolean;
+  /** Whether assistant replies show the compact token usage pill; missing means shown. */
+  showMessageUsage?: boolean;
   /** Sidebar width in pixels; clamped by the UI when read and when shown. */
   sidebarWidth?: number;
   /** Whether the sidebar is hidden. */

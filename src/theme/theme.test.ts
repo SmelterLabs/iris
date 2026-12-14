@@ -117,6 +117,9 @@ describe('Dusk to Morning Glass theme', () => {
       '--float-shadow',
       '--float-scrim',
       '--float-scrim-blur',
+      '--status-icon-warm',
+      '--status-icon-cold',
+      '--status-icon-bolt',
     ];
 
     for (const token of requiredTokens) {

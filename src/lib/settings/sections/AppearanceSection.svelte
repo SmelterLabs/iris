@@ -100,6 +100,18 @@
 </SettingRow>
 
 <SettingRow
+  label="Show message usage"
+  description="A compact token usage pill on replies with reported token counts. Click it to inspect context and usage details."
+>
+  <ChoiceGroup
+    label="Show message usage"
+    value={ui.showMessageUsage ? 'show' : 'hide'}
+    choices={showHideChoices}
+    onChange={(choice) => onUiChange({ showMessageUsage: choice === 'show' })}
+  />
+</SettingRow>
+
+<SettingRow
   label="Session list density"
   description="Comfortable shows two lines for each session. Compact shows one."
 >

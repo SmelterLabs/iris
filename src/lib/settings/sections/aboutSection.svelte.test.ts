@@ -42,6 +42,7 @@ const UI: SettingsUiState = {
   sidebarTextSize: 100,
   activityDetail: 'compact',
   showMessageTimestamps: false,
+  showMessageUsage: true,
   density: 'comfortable',
   groupBy: 'updated',
   orderBy: 'updated',

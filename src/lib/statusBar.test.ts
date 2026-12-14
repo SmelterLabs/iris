@@ -25,6 +25,7 @@ import {
   mergeSessionMetrics,
   resolveSegmentModes,
   segmentWidth,
+  statusBarIconColor,
   toSessionMetricsView,
   updateAvailable,
   type SessionMetricsView,
@@ -688,5 +689,16 @@ describe('message count', () => {
   it('can be hidden from the menu and gives way in a narrow bar', () => {
     expect(HIDEABLE_STATUS_ITEMS.map((item) => item.id)).toContain('messages');
     expect(COLLAPSE_STEPS).toContainEqual(['messages', 'hidden']);
+  });
+});
+
+describe('status bar icon semantic colors', () => {
+  it('maps warm flame, cold snowflake, and tok/s bolt to theme tokens and leaves others inherited', () => {
+    expect(statusBarIconColor('flame')).toBe('var(--status-icon-warm)');
+    expect(statusBarIconColor('snowflake')).toBe('var(--status-icon-cold)');
+    expect(statusBarIconColor('bolt')).toBe('var(--status-icon-bolt)');
+    expect(statusBarIconColor('cache')).toBeNull();
+    expect(statusBarIconColor('update')).toBeNull();
+    expect(statusBarIconColor('behind')).toBeNull();
   });
 });

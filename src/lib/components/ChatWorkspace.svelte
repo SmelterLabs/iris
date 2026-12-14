@@ -78,7 +78,7 @@
     splitModelMentions,
     type ModelMentionCandidate,
   } from '../modelMentions';
-  import { watchDayChange } from '../messageTime';
+  import { usageTotalTokens, watchDayChange } from '../messageTime';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import { draftRenderer, draftSelection, draftText, placeDraftCaret, revealDraftCaret } from '../composerMentions';
@@ -180,6 +180,10 @@
     activityDetail?: ActivityDetailMode;
     /** Whether each bubble shows when it was sent or finished (Settings, Appearance). */
     showTimestamps?: boolean;
+    /** Whether assistant replies show the compact token usage pill (Settings, Appearance). */
+    showUsage?: boolean;
+    /** Open the Context & Usage drill-down when a message's Usage pill is clicked. */
+    onOpenUsage?: (() => void) | null;
     draft: string;
     attachments: ChatAttachment[];
     skills: SkillInfo[];
@@ -288,6 +292,8 @@
     onNoticeAnchored,
     activityDetail = 'compact',
     showTimestamps = true,
+    showUsage = true,
+    onOpenUsage = null,
     draft,
     attachments,
     skills,
@@ -2070,17 +2076,18 @@
       <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
            turns and the turn in progress are the same structure and render the same way. -->
       <div class="iris-chat-column space-y-4" data-zoom-anchors>
-        {#each turns as turn (turn.id)}
+        {#each turns as turn, turnIndex (turn.id)}
           {@const tail = tailBlock(turn)}
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
             {#each turn.blocks as block, blockIndex (block.id)}
               {@const boundary = block.kind !== 'activity' && onForkMessage && !session.localOnly ? block.boundary : undefined}
               {#if block.kind === 'user'}
                 {@const userTimeMs = showTimestamps ? block.atMs : null}
+                {@const hasUserCopy = block.text.trim().length > 0}
                 <div
                   class="iris-card-user {bubbleClass('user')} px-4 py-3 text-scaled-[13px] iris-ink"
-                  class:iris-bubble-timed={userTimeMs !== null || !!boundary}
-                  class:iris-bubble-fork={!!boundary}
+                  class:iris-bubble-timed={userTimeMs !== null}
+                  class:iris-bubble-copy={hasUserCopy}
                   data-block="user"
                   use:menuTarget={messageMenu(
                     () => ({
@@ -2167,8 +2174,7 @@
                     <!-- One line on purpose: this text keeps its white space, so the markup adds none. -->
                     <div class="whitespace-pre-wrap break-words leading-relaxed" data-sent-text>{#each splitModelMentions(block.text, sentMentionTargets) as segment, segmentIndex (segmentIndex)}{#if segment.kind === 'mention'}<ModelMentionPill token={segment.text} target={segment.target} provider={segment.provider} routeName={segment.routeName} routeModel={segment.routeName ? segment.model : null} />{:else}{segment.text}{/if}{/each}</div>
                   {/if}
-                  <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user"
-                    {boundary} {forking} onFork={forkHere} reason={boundary && forkReason(boundary)} />
+                  <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user" copyText={block.text} />
                 </div>
               {:else if block.kind === 'reply'}
                 {@const bubbleWidth = assistantBubbleWidth({
@@ -2177,10 +2183,26 @@
                   streaming: turn.live && turn.outcome === 'running',
                 })}
                 {@const replyTimeMs = showTimestamps ? block.atMs : null}
+                {@const hasReplyCopy = block.text.trim().length > 0}
+                {@const isLastReplyInTurn = !turn.blocks.slice(blockIndex + 1).some((b) => b.kind === 'reply')}
+                {@const replyTokens =
+                  block.tokenCount && block.tokenCount > 0
+                    ? block.tokenCount
+                    : isLastReplyInTurn && turn === liveTurn
+                      ? usageTotalTokens(activeRun?.usage)
+                      : isLastReplyInTurn && turnIndex === turns.length - 1
+                        ? (usageTotalTokens(lastUsage) ??
+                          (sessionMetrics?.bridgeAvailable &&
+                          sessionMetrics.source !== 'none' &&
+                          sessionMetrics.tokenScope === 'turn'
+                            ? (sessionMetrics.tokens.total ??
+                              ((sessionMetrics.tokens.prompt ?? 0) + (sessionMetrics.tokens.output ?? 0) || null))
+                            : null))
+                        : null}
                 <div
                   class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-scaled-[13px] iris-text"
-                  class:iris-bubble-timed={replyTimeMs !== null || !!boundary}
-                  class:iris-bubble-fork={!!boundary}
+                  class:iris-bubble-timed={replyTimeMs !== null}
+                  class:iris-bubble-copy={hasReplyCopy}
                   data-block="reply"
                   use:menuTarget={messageMenu(
                     () => ({
@@ -2194,9 +2216,6 @@
                   {#if isFirstReply(turn, blockIndex) || block.roleLabel}
                     <div class="mb-1.5 flex items-center justify-between gap-3 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
                       <span>{block.roleLabel ?? session.agentName}</span>
-                      {#if block.tokenCount}
-                        <span class="font-mono font-normal iris-dim">{block.tokenCount} tok</span>
-                      {/if}
                     </div>
                   {/if}
                   {#if block.text}
@@ -2234,8 +2253,15 @@
                       {/each}
                     </div>
                   {/if}
-                  <MessageTime atMs={replyTimeMs} nowMs={clockMs} side="assistant"
-                    {boundary} {forking} onFork={forkHere} reason={boundary && forkReason(boundary)} />
+                  <MessageTime
+                    atMs={replyTimeMs}
+                    nowMs={clockMs}
+                    side="assistant"
+                    copyText={block.text}
+                    usageTokens={replyTokens}
+                    {showUsage}
+                    {onOpenUsage}
+                  />
                 </div>
               {:else}
                 <ActivityStream

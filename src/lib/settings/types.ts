@@ -31,6 +31,8 @@ export interface SettingsUiState {
   activityDetail: ActivityDetailMode;
   /** Whether each chat bubble shows when it was sent or finished. */
   showMessageTimestamps: boolean;
+  /** Whether assistant replies show the compact per-message token usage pill. */
+  showMessageUsage: boolean;
   density: SessionDensity;
   groupBy: GroupByDial;
   orderBy: OrderByDial;

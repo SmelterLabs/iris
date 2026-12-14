@@ -27,6 +27,20 @@ export type SegmentIcon = 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 
 export type SegmentMode = 'full' | 'compact' | 'hidden';
 export type SegmentAction = 'open-update' | 'show-details';
 
+/**
+ * Semantic theme color token for status bar icons that carry their own meaning
+ * (warm cache flame, cold cache snowflake, tokens/sec bolt). Null inherits the segment tone.
+ */
+const STATUS_BAR_ICON_COLOR: Partial<Record<SegmentIcon, string>> = {
+  flame: 'var(--status-icon-warm)',
+  snowflake: 'var(--status-icon-cold)',
+  bolt: 'var(--status-icon-bolt)',
+};
+
+export function statusBarIconColor(icon: SegmentIcon): string | null {
+  return STATUS_BAR_ICON_COLOR[icon] ?? null;
+}
+
 export interface StatusSegment {
   id: string;
   side: 'left' | 'right';

@@ -95,7 +95,12 @@
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseAgentOrder, parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
   import { parseActivityDetail } from './lib/transcript';
-  import { DEFAULT_SHOW_MESSAGE_TIMESTAMPS, parseShowMessageTimestamps } from './lib/messageTime';
+  import {
+    DEFAULT_SHOW_MESSAGE_TIMESTAMPS,
+    DEFAULT_SHOW_MESSAGE_USAGE,
+    parseShowMessageTimestamps,
+    parseShowMessageUsage,
+  } from './lib/messageTime';
   import {
     DEFAULT_MENU_TRANSPARENCY,
     applyMenuTransparency,
@@ -347,6 +352,7 @@
   let chatWidth = $state<ChatWidthMode>('comfortable');
   let activityDetail = $state<ActivityDetailMode>('compact');
   let showMessageTimestamps = $state(DEFAULT_SHOW_MESSAGE_TIMESTAMPS);
+  let showMessageUsage = $state(DEFAULT_SHOW_MESSAGE_USAGE);
   let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
@@ -424,6 +430,7 @@
       chatWidth,
       activityDetail,
       showMessageTimestamps,
+      showMessageUsage,
       sidebarWidth,
       sidebarCollapsed,
       collapsedGroups,
@@ -2236,6 +2243,7 @@
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
       activityDetail = parseActivityDetail(data.config.ui.activityDetail);
       showMessageTimestamps = parseShowMessageTimestamps(data.config.ui.showMessageTimestamps);
+      showMessageUsage = parseShowMessageUsage(data.config.ui.showMessageUsage);
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
@@ -2389,6 +2397,7 @@
     }
     if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.showMessageTimestamps !== undefined) showMessageTimestamps = patch.showMessageTimestamps;
+    if (patch.showMessageUsage !== undefined) showMessageUsage = patch.showMessageUsage;
     if (patch.density !== undefined) density = patch.density;
     if (patch.groupBy !== undefined) groupBy = patch.groupBy;
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
@@ -3725,6 +3734,10 @@
           onNoticeAnchored={(runId, turnId) => handleNoticeAnchored(selKey, runId, turnId)}
           {activityDetail}
           showTimestamps={showMessageTimestamps}
+          showUsage={showMessageUsage}
+          onOpenUsage={() => {
+            if (!shownRightRail.open) toggleRightRail();
+          }}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
@@ -3896,6 +3909,7 @@
             sidebarTextSize,
             activityDetail,
             showMessageTimestamps,
+      showMessageUsage,
             density,
             groupBy,
             orderBy,

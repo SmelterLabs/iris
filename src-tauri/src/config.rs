@@ -297,6 +297,9 @@ pub struct UiPreferences {
     /// Whether each chat bubble shows when it was sent or finished.
     #[serde(default = "default_true")]
     pub show_message_timestamps: bool,
+    /// Whether assistant replies show the compact per-message token usage pill.
+    #[serde(default = "default_true")]
+    pub show_message_usage: bool,
     /// Sidebar width in pixels. The UI clamps it to its own limits and to the window.
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
@@ -566,6 +569,7 @@ impl Default for UiPreferences {
             chat_width: default_chat_width(),
             activity_detail: default_activity_detail(),
             show_message_timestamps: true,
+            show_message_usage: true,
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             collapsed_groups: Vec::new(),
