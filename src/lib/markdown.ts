@@ -15,7 +15,7 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { Marked, type Token, type Tokens } from 'marked';
-import { artifactLinkTarget, artifactPathFromCode } from './artifacts';
+import { artifactLinkTarget, artifactPathFromCode, cleanArtifactTarget } from './artifacts';
 import {
   isLocalMediaTarget,
   isRemoteHttpUrl,
@@ -82,11 +82,23 @@ function renderClickableImage(src: string, alt: string, title?: string | null): 
 }
 
 /**
- * A file the Artifacts tab can show, as a button the transcript and the viewer handle
- * (`data-artifact-path`). A button, not a link: there is no address to navigate to.
+ * Native buttons form atomic boxes, and even a focusable inline wrapper can
+ * swallow drag selection at a label's edges in Chromium. Keep the label in
+ * text flow. The empty button provides keyboard activation without adding
+ * anything to the text copied from the message.
  */
 function renderArtifactLink(target: string, labelHtml: string): string {
-  return `<button type="button" class="iris-artifact-link" data-artifact-path="${encodeURIComponent(target)}" title="Open ${escapeHtml(target)} in Artifacts">${labelHtml}</button>`;
+  const action = `Open ${escapeHtml(target)} in Artifacts`;
+  return `<span class="iris-artifact-link" data-artifact-path="${encodeURIComponent(target)}" title="${action}"><button type="button" aria-label="${action}"></button>${labelHtml}</span>`;
+}
+
+// Preserve local destinations that have no Artifacts viewer. The sanitizer removes
+// relative hrefs, and the link label need not name the file or folder it points at.
+function revealAttribute(raw: string, inline = false): string {
+  const path = cleanArtifactTarget(raw);
+  if (!path || /^(?:[/\\]{2}|[?#])/.test(path)) return '';
+  if (inline && (!/[/\\]/.test(path) || /^-|\s+[/\\]|[<>|"*?{}=;$]/.test(path))) return '';
+  return ` data-reveal-path="${encodeURIComponent(path)}"`;
 }
 
 function decodeMarkdownLocalHref(href: string): string {
@@ -100,8 +112,7 @@ function decodeMarkdownLocalHref(href: string): string {
 
 /**
  * How many links are being rendered around the current inline text. A file path written as
- * inline code inside a link must stay plain code: the link already is the thing to click, and a
- * button inside a link or inside another button is invalid HTML that the browser re-nests.
+ * inline code inside a link must stay plain code so only the outer destination is actionable.
  */
 let linkDepth = 0;
 
@@ -153,11 +164,15 @@ const markedInstance = new Marked({
       const artifact = artifactLinkTarget(href);
       if (artifact) return renderArtifactLink(artifact, label);
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
-      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${label}</a>`;
+      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${titleAttr}${revealAttribute(href)}>${label}</a>`;
     },
     codespan(token: Tokens.Codespan): string {
-      const code = `<code>${escapeHtml(token.text)}</code>`;
       const artifact = linkDepth === 0 ? artifactPathFromCode(token.text) : null;
+      const attr = artifact || linkDepth ? '' : revealAttribute(token.text, true);
+      // Soft breaks preserve the text node contents used by selection and copy.
+      const escaped = escapeHtml(token.text);
+      const label = artifact || attr ? escaped.replace(/[/\\]/g, '$&<wbr>') : escaped;
+      const code = `<code${attr}>${label}</code>`;
       return artifact ? renderArtifactLink(artifact, code) : code;
     },
     image(token: Tokens.Image): string {
@@ -225,6 +240,7 @@ function renderUncached(source: string): string {
       'rel',
       'data-copy-code',
       'data-artifact-path',
+      'data-reveal-path',
       'data-media-kind',
       'data-media-path',
       'data-media-name',

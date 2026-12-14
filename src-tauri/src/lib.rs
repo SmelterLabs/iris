@@ -850,9 +850,13 @@ fn open_workspace_folder(
     state: State<'_, AppState>,
     agent_id: String,
     path: String,
+    select_host_id: Option<String>,
+    base: Option<String>,
 ) -> Result<(), String> {
     let cfg = state.snapshot_config()?;
-    workspace_files::open_folder_in_file_manager(&cfg, &agent_id, &path)
+    workspace_files::open_folder_in_file_manager(
+        &cfg, &agent_id, &path, select_host_id.as_deref(), base.as_deref(),
+    )
 }
 
 /// The changed files of the git repository a session works in (Changes tab).
