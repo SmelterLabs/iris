@@ -112,6 +112,45 @@ def check(page: Page) -> None:
     print("read as:", " ".join(read.split()))
 
 
+def check_composer(page: Page) -> None:
+    box = page.locator("[data-composer] textarea")
+    editor = page.locator('[data-composer] [role="textbox"]')
+    pills = editor.locator("[data-model-mention]")
+    box.fill("Ask @gemini")
+    box.press("Tab")
+    editor.wait_for()
+    assert pills.count() == 1
+    assert pills.first.get_attribute("data-model-mention") == "google/gemini-4-neon"
+    assert editor.evaluate("el => el === document.activeElement")
+    page.keyboard.press("Backspace")  # separator
+    assert not page.locator("[data-mention-palette]").count()
+    page.keyboard.press("Backspace")  # whole pill
+    assert box.is_visible() and box.input_value() == "Ask "
+    assert box.evaluate("el => el === document.activeElement")
+
+    page.keyboard.type("@gemini")
+    page.locator('[data-mention-index="0"]').click()
+    page.keyboard.type("and @opus")
+    page.keyboard.press("Enter")
+    page.keyboard.type("to review.")
+    page.keyboard.press("Shift+Enter")
+    page.keyboard.type("Keep @model:unknown plain.")
+    page.keyboard.press("Escape")
+    expected = ("Ask @model:google/gemini-4-neon and @model:anthropic/claude-opus-5-5 "
+                "to review.\nKeep @model:unknown plain.")
+    assert editor.text_content() == expected, editor.text_content()
+    assert pills.count() == 2
+    page.keyboard.press("Control+a")
+    assert copied(page) == expected
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("Enter")
+    box.wait_for()
+    assert box.input_value() == ""
+    sent = page.locator(SENT).last
+    assert sent.text_content() == expected, sent.text_content()
+    assert sent.locator("[data-model-mention]").count() == 2
+
+
 if __name__ == "__main__":
     origin = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:1420"
     with sync_playwright() as playwright:
@@ -120,5 +159,6 @@ if __name__ == "__main__":
         page = context.new_page()
         page.goto(f"{origin}/dev-checks/activity-stream.html")
         check(page)
+        check_composer(page)
         browser.close()
     print("mention pills: ok")

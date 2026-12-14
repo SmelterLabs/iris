@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { previewModelOptions } from '../lib/preview/fixtures';
   import { tick } from 'svelte';
   import ChatArea from '../lib/components/ChatArea.svelte';
   import ChatWorkspace from '../lib/components/ChatWorkspace.svelte';
@@ -212,7 +213,7 @@
         attachments={[]}
         skills={[]}
         loadingSkills={false}
-        modelOptions={null}
+        modelOptions={previewModelOptions()}
         loadingModelOptions={false}
         hosts={[]}
         agents={[]}

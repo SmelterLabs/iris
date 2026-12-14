@@ -291,14 +291,14 @@ export function registerChatMenus(actions: () => ChatMenuActions): () => void {
     },
     {
       id: 'chat.composer',
-      selector: '[data-composer] textarea',
+      selector: '[data-composer] textarea, [data-composer] [contenteditable="plaintext-only"]',
       label: 'Message',
       priority: 1,
       exclusive: true,
       desktopOnly: true,
       items: ({ element }) => {
         const act = actions();
-        const field = element as HTMLTextAreaElement;
+        const field = element as HTMLElement;
         return [
           ...editableMenuItems(field, { paste: act.paste, plainPaste: true }).map((entry) =>
             entry && 'id' in entry && entry.id === 'paste-plain'
