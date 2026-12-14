@@ -352,7 +352,7 @@ Keep the original of anything you want to use later. Iris cleans up unused tempo
 
 ### Reading the conversation
 
-Only what was written to be read sits in a bubble: your message on the right, the agent's reply on the left. What the agent did to get there (tool calls, results, reasoning, status notes) is shown between the bubbles as small gray lines.
+Only what was written to be read sits in a bubble: short messages sit on the right for you and the left for the agent. Long messages center above the message box when space allows. What the agent did to get there (tool calls, results, reasoning, status notes) is shown between the bubbles as small gray lines.
 
 - **Bubbles** are as wide as their content, up to about four fifths of the chat. A reply with code, a table, a picture or media, and any reply still being written, takes the full allowed width so it does not change width as text arrives.
 - **Tool lines** show a spinner while running, `✓` when done or `✕` in red when failed, the tool's name, a short summary and how long it took. Click a line to see its arguments and result; click again to close.
@@ -901,7 +901,7 @@ Sandboxes are saved in the `sandboxes` list of your config file:
 
 Open **Settings → Appearance**. Appearance choices take effect as you make them; forms with **Save** or **Add** buttons require that action. Use Up and Down in the Settings navigation to move between sections. **Esc** closes the current popup or Settings.
 
-- **Chat width** changes the transcript and message box together. Try **Narrow** for reading, **Comfortable** for everyday writing or **Wide** for code. **Full** is the widest option. It leaves balanced margins on large screens and uses the available space as you narrow the window or open the sidebar or workspace rail.
+- **Chat width** changes the transcript while the message box stays centered beneath it at the **Comfortable** width. Try **Narrow** for short lines, **Wide** for tables and code or **Full** for the widest view. Both the transcript and message box shrink to fit when you narrow the window or open a panel.
 - **Chat text size** and **Sidebar text size** are independent. Use the smaller, larger or reset buttons, or hold `Ctrl` and turn the wheel over the region. Sizes run from 70% to 200% in ten-point steps. Keyboard zoom targets the region you last pointed at or focused.
 - **Activity detail** controls tool calls, reasoning and progress. **Compact** folds activity when work ends; use **Expanded** for detail or **Hidden** for less noise. Manually opened or closed summaries retain your choice.
 - **Show message timestamps** puts the send time under your message and the finish time under a reply. Hover or focus a time for the full date. **Session list density** offers two-line **Comfortable** or one-line **Compact** rows.

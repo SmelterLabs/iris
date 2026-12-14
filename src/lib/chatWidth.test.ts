@@ -58,8 +58,8 @@ describe('chat width modes', () => {
   });
 
   it('builds the inline style for the chat area root', () => {
-    expect(chatAreaStyle('wide')).toBe(`${CHAT_MAX_WIDTH_PROPERTY}: 64rem;`);
-    expect(chatAreaStyle('full')).toBe('--iris-chat-max-width: 80rem;');
+    expect(chatAreaStyle('wide')).toBe(`${CHAT_MAX_WIDTH_PROPERTY}: 94rem;`);
+    expect(chatAreaStyle('full')).toBe('--iris-chat-max-width: 110rem;');
   });
 
   it('parses stored values and falls back to the default for anything else', () => {
@@ -83,10 +83,10 @@ describe('chat column width inside the chat area', () => {
   const modes = CHAT_WIDTH_OPTIONS.map((o) => o.id);
 
   it('leaves room for margins in every mode in a roomy chat area', () => {
-    expect(resolveChatColumnWidth('narrow', 1600)).toBe(640);
-    expect(resolveChatColumnWidth('comfortable', 1600)).toBe(768);
-    expect(resolveChatColumnWidth('wide', 1600)).toBe(1024);
-    expect(resolveChatColumnWidth('full', 1600)).toBe(1280);
+    expect(resolveChatColumnWidth('narrow', 2000)).toBe(640);
+    expect(resolveChatColumnWidth('comfortable', 2000)).toBe(768);
+    expect(resolveChatColumnWidth('wide', 2000)).toBe(1504);
+    expect(resolveChatColumnWidth('full', 2000)).toBe(1760);
   });
 
   it('squeezes with the chat area once it is narrower than the limit', () => {

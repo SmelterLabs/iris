@@ -2326,8 +2326,8 @@
   </div>
 
   <!-- Composer Area -->
-  <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2">
-    <div class="iris-chat-column relative">
+  <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2" style:--iris-stream-inset="{streamInset}px">
+    <div class="iris-composer-column relative">
       {#if activeRun?.pendingApproval ?? externalApproval}
         <ApprovalCard
           approval={(activeRun?.pendingApproval ?? externalApproval)!}

@@ -347,9 +347,7 @@
  *
  * The chat column is sized from the chat area's own box, never from the window:
  * no viewport units and no window breakpoints here. `ChatArea.svelte` sets
- * --iris-chat-max-width on the chat area root; the transcript column and the
- * composer both use .iris-chat-column, so they always share one width. A panel
- * next to the chat area only takes space, and the column follows.
+ * --iris-chat-max-width for the transcript. The composer keeps its own limit.
  * ============================================================================ */
 .iris-chat-area {
   --iris-chat-gutter: 1.25rem;
@@ -358,55 +356,67 @@
   min-width: 0;
 }
 
+.iris-composer-column,
 .iris-chat-column {
   width: 100%;
   max-width: var(--iris-chat-max-width, 48rem);
   margin-inline: auto;
 }
 
-/* Transcript scroller: the scrollbar space is always reserved, so the column does not
-   shift when the transcript starts to scroll. */
+.iris-composer-column {
+  max-width: 48rem;
+}
+
+/* Balance the actual scrollbar on both sides, including on overlay-scrollbar systems. */
 .iris-chat-scroll-gutter {
+  scrollbar-gutter: stable both-edges;
+}
+
+.iris-chat-scroll-gutter,
+.iris-chat-static-gutter {
   padding-inline: var(--iris-chat-gutter, 1.25rem);
   /* The sub-agent stream pane, when open on a wide enough chat, is read beside the
      transcript: the transcript leaves it that room on the right. */
   padding-right: calc(var(--iris-chat-gutter, 1.25rem) + var(--iris-stream-inset, 0px));
-  scrollbar-gutter: stable;
   transition: padding-right 280ms cubic-bezier(0.2, 0.85, 0.25, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .iris-chat-scroll-gutter {
+  .iris-chat-scroll-gutter,
+  .iris-chat-static-gutter {
     transition: none;
   }
 }
 
-/* Composer row: the same gutters as the transcript, including the reserved scrollbar. */
-.iris-chat-static-gutter {
-  padding-left: var(--iris-chat-gutter, 1.25rem);
-  padding-right: calc(var(--iris-chat-gutter, 1.25rem) + var(--iris-chat-scrollbar, 7px));
-}
-
 /* ----------------------------------------------------------------------------
- * Chat bubbles: yours on the right, the agent's on the left. Each shrinks to its
- * content and may grow to the same share of the chat column, so long messages
- * from both sides overlap across the middle. The share and the width under which
- * a bubble may fill the column come from lib/chatBubbles.ts through the two
- * custom properties on the chat area root. Percentages resolve against the chat
- * column, never the window.
+ * Short messages sit on opposite sides of a centered reading column. Reserve
+ * matching space for the timestamp on either side until that would squeeze
+ * the text below its minimum. Then give up the empty side first.
  * ---------------------------------------------------------------------------- */
 .iris-bubble {
   width: fit-content;
   min-width: 0;
-  max-width: min(100%, max(var(--iris-bubble-max-share), var(--iris-bubble-full-below)));
+  --iris-msg-time-lane: 0px;
+  --iris-bubble-limit: max(
+    var(--iris-bubble-full-below),
+    min(var(--iris-bubble-max-share), 100% - 2 * var(--iris-msg-time-lane))
+  );
+  --iris-bubble-inset: clamp(
+    0px,
+    100% - var(--iris-msg-time-lane) - var(--iris-bubble-limit),
+    (100% - var(--iris-bubble-limit)) / 2
+  );
+  max-width: min(100%, var(--iris-bubble-limit));
 }
 
 .iris-bubble-user {
   margin-left: auto;
+  margin-right: var(--iris-bubble-inset);
 }
 
 .iris-bubble-assistant {
   margin-right: auto;
+  margin-left: var(--iris-bubble-inset);
 }
 
 /* Full allowed width whatever the content: streaming replies (one width from the first
@@ -429,10 +439,7 @@
   --iris-msg-time-gap: calc(8px * var(--iris-text-scale, 1));
   --iris-msg-time-lane: calc(4.5rem * var(--iris-text-scale, 1));
   position: relative;
-  max-width: min(
-    100% - var(--iris-msg-time-lane),
-    max(var(--iris-bubble-max-share), var(--iris-bubble-full-below))
-  );
+  max-width: min(100% - var(--iris-msg-time-lane), var(--iris-bubble-limit));
 }
 
 /* Reserve the action's target even before hover. The clock keeps its full label width. */

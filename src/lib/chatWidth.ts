@@ -1,7 +1,7 @@
 /**
  * Chat width modes.
  *
- * The chat column (transcript and composer) is sized relative to the chat area's own box,
+ * The transcript column is sized relative to the chat area's own box,
  * never the window: each mode is a `max-width` on a column that is otherwise 100% wide and
  * centered. When the chat area is narrower than the limit (small window, wide sidebar, or
  * a side panel next to the chat), every mode simply uses the available width.
@@ -43,13 +43,14 @@ export const CHAT_WIDTH_OPTIONS: readonly ChatWidthOption[] = [
     id: 'wide',
     label: 'Wide',
     description: 'More room for tables, code and tool output.',
-    maxWidth: '64rem',
+    // 30rem more than 64rem gives even an 82% bubble over 384px more at 16px/rem.
+    maxWidth: '94rem',
   },
   {
     id: 'full',
     label: 'Full',
     description: 'The widest column, with balanced margins on large screens.',
-    maxWidth: '80rem',
+    maxWidth: '110rem',
   },
 ];
 
