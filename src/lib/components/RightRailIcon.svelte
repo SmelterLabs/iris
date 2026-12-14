@@ -2,6 +2,7 @@
   /** Inline icons of the right rail, drawn in the current text color on a 16-unit grid. */
   export type RightRailIconName =
     | 'rail'
+    | 'environment'
     | 'artifacts'
     | 'files'
     | 'terminal'
@@ -38,6 +39,10 @@
   {#if name === 'rail'}
     <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
     <path d="M10 2.75v10.5" />
+  {:else if name === 'environment'}
+    <path d="M8 2 2 5.25 8 8.5l6-3.25L8 2Z" />
+    <path d="m2 8.25 6 3.25 6-3.25" />
+    <path d="m2 11.25 6 3.25 6-3.25" />
   {:else if name === 'artifacts'}
     <path d="M4.25 1.75h5l2.5 2.5v9a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1z" />
     <path d="M9.25 1.75v2.5h2.5M5.75 8h4.5M5.75 10.75h3" />

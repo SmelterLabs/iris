@@ -222,9 +222,10 @@ describe('tab strip', () => {
     press(tab('artifacts'), 'ArrowRight');
     press(tab('files'), 'ArrowLeft');
     press(tab('artifacts'), 'ArrowLeft');
+    press(tab('environment'), 'ArrowLeft');
     press(tab('agents'), 'Home');
-    press(tab('artifacts'), 'End');
-    expect(calls.tabs).toEqual(['files', 'artifacts', 'agents', 'artifacts', 'agents']);
+    press(tab('environment'), 'End');
+    expect(calls.tabs).toEqual(['files', 'artifacts', 'environment', 'agents', 'environment', 'agents']);
     expect(document.activeElement).toBe(tab('agents'));
   });
 

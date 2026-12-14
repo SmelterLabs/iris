@@ -21,6 +21,11 @@ export interface RightRailTab {
 /** The tabs of the rail, in display order. */
 export const RIGHT_RAIL_TABS: readonly RightRailTab[] = [
   {
+    id: 'environment',
+    label: 'Environment',
+    emptyText: 'Gateway status, project docs, context usage, skills, files and tasks for this session.',
+  },
+  {
     id: 'artifacts',
     label: 'Artifacts',
     emptyText: 'Documents, pages and images from a session will open here.',
@@ -63,6 +68,7 @@ export const RIGHT_RAIL_MAX_PANES = 2;
 
 /** Default tab for the secondary split pane, chosen to complement the primary tab. */
 export function defaultSecondaryRightRailTab(primary: RightRailTabId): RightRailTabId {
+  if (primary === 'environment') return 'artifacts';
   return primary === 'files' ? 'artifacts' : 'files';
 }
 

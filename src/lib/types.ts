@@ -11,7 +11,15 @@ export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
 /** How see-through menus, popovers and dialogs are (see `menuGlass.ts`). */
 export type MenuTransparency = 'glass' | 'more-solid' | 'solid';
 /** A tab of the right rail beside the chat (see `rightRail.ts`). */
-export type RightRailTabId = 'artifacts' | 'files' | 'terminal' | 'web' | 'browser' | 'changes' | 'agents';
+export type RightRailTabId =
+  | 'environment'
+  | 'artifacts'
+  | 'files'
+  | 'terminal'
+  | 'web'
+  | 'browser'
+  | 'changes'
+  | 'agents';
 /** Release channel for in-app updates: tagged releases (`stable`) or `main` branch (`main`). */
 export type UpdateChannel = 'stable' | 'main';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
@@ -156,6 +164,8 @@ export interface UiPreferences {
   rightRailSplit?: boolean;
   /** The second pane's active tab while the right rail is split. */
   rightRailSecondaryTab?: RightRailTabId;
+  /** Section IDs hidden in the Environment tab via Customize Sections. */
+  environmentHiddenSections?: string[];
   /** The host selected in the header; null or missing means All hosts (see `hostFilter.ts`). */
   hostFilter?: string | null;
   /**

@@ -237,6 +237,7 @@
     parseCollapsedGroups,
     parseSidebarWidth,
   } from './lib/sidebarLayout';
+  import { parseHiddenEnvironmentSections } from './lib/environmentTab';
   import {
     RIGHT_RAIL_DEFAULT_TAB,
     RIGHT_RAIL_DEFAULT_WIDTH,
@@ -368,6 +369,7 @@
   let rightRailSplit = $state(false);
   let rightRailSecondaryTab = $state<RightRailTabId>(defaultSecondaryRightRailTab(RIGHT_RAIL_DEFAULT_TAB));
   let rightRailMaximized = $state(false);
+  let environmentHiddenSections = $state<string[]>([]);
   // Text size of the two regions that are sized independently, in percent.
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
   let sidebarTextSize = $state(TEXT_ZOOM_DEFAULT);
@@ -451,6 +453,7 @@
       rightRailTab: railState.tab,
       rightRailSplit,
       rightRailSecondaryTab,
+      environmentHiddenSections,
       hostFilter,
       // An empty string clears the saved value; leaving the key out would keep it.
       startupAgentId: startupAgentId ?? '',
@@ -2265,6 +2268,9 @@
         data.config.ui.rightRailSecondaryTab,
         railState.tab,
       );
+      environmentHiddenSections = parseHiddenEnvironmentSections(
+        data.config.ui.environmentHiddenSections,
+      );
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       statusBarHiddenItems = parseHiddenStatusItems(data.config.ui.statusBarHiddenItems);
@@ -2532,6 +2538,24 @@
     if (bootstrap) void persistUiQuietly();
   }
 
+  function handleEnvironmentHiddenSectionsChange(hidden: string[]) {
+    environmentHiddenSections = parseHiddenEnvironmentSections(hidden);
+    if (bootstrap) void persistUiQuietly();
+  }
+
+  function openRailTabSmart(tab: RightRailTabId) {
+    if (rightRailSplit && shownRightRail.open && shownRightRail.tab !== tab) {
+      handleRightRailSecondaryTabChange(tab);
+    } else {
+      setRightRailOpen(true, tab);
+    }
+  }
+
+  function openContextUsageDrilldown() {
+    railRequests.openContextUsage();
+    setRightRailOpen(true, 'environment');
+  }
+
   function toggleRightRailSplit() {
     if (!bootstrap) return;
     if (!shownRightRail.open) {
@@ -2630,8 +2654,9 @@
   }
 
   // Artifacts: `openInArtifacts` (the chat, other rail tabs) shows the rail on its tab, and
-  // reads a relative path in the project folder of the session on screen.
-  $effect(() => registerArtifactRail(() => setRightRailOpen(true, 'artifacts')));
+  // reads a relative path in the project folder of the session on screen. When split, it
+  // targets pane 2 automatically unless pane 1 is already Artifacts.
+  $effect(() => registerArtifactRail(() => openRailTabSmart('artifacts')));
   $effect(() => {
     const session = activeView === 'sessions' ? selectedSession : null;
     setArtifactSession(
@@ -3775,9 +3800,7 @@
           {activityDetail}
           showTimestamps={showMessageTimestamps}
           showUsage={showMessageUsage}
-          onOpenUsage={() => {
-            if (!shownRightRail.open) toggleRightRail();
-          }}
+          onOpenUsage={openContextUsageDrilldown}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
@@ -3934,6 +3957,27 @@
           void openDeepLinkTarget({ sessionId, agentId, host: null, profile: null }),
         sessionTitle: (agentId, sessionId) =>
           sessions.find((s) => s.agentId === agentId && s.id === sessionId)?.title || null,
+        host: railSession
+          ? (bootstrap?.config.hosts.find((h) => h.id === railSession.hostId) ?? null)
+          : null,
+        hostHealth: railSession
+          ? (hostHealth.find((h) => h.hostId === railSession.hostId) ?? null)
+          : null,
+        sessionLink: railSession
+          ? {
+              agentId: railSession.agentId,
+              hostId: railSession.hostId,
+              mode: connectionAgents.has(railSession.agentId) ? 'session' : 'api',
+              state: connectionAgents.has(railSession.agentId) ? 'connected' : 'idle',
+              detail: null,
+            }
+          : null,
+        metrics: metricsBySession[railKey] ?? null,
+        lastUsage: lastUsageBySession[railKey] ?? null,
+        skills: railSession ? (skillsByAgent[railSession.agentId] ?? []) : [],
+        environmentHiddenSections,
+        onEnvironmentHiddenSectionsChange: handleEnvironmentHiddenSectionsChange,
+        openRailTab: openRailTabSmart,
       }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}

@@ -2689,7 +2689,7 @@
           </div>
 
           <div class="flex shrink-0 items-center gap-1.5" data-composer-actions>
-            <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} />
+            <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} {onOpenUsage} />
             {#if isRunning}
               <button
                 type="button"

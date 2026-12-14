@@ -26,8 +26,9 @@ import {
 import { RIGHT_RAIL_TAB_BODIES } from './rightRailTabs';
 
 describe('right rail tabs', () => {
-  it('lists the seven tabs in display order', () => {
+  it('lists the eight tabs in display order with environment first', () => {
     expect(RIGHT_RAIL_TABS.map((tab) => tab.id)).toEqual([
+      'environment',
       'artifacts',
       'files',
       'terminal',
@@ -56,11 +57,12 @@ describe('right rail tabs', () => {
   });
 
   it('steps to the neighbouring tab and wraps at both ends', () => {
+    expect(adjacentRightRailTab('environment', 1)).toBe('artifacts');
     expect(adjacentRightRailTab('artifacts', 1)).toBe('files');
     expect(adjacentRightRailTab('files', -1)).toBe('artifacts');
     expect(adjacentRightRailTab('changes', 1)).toBe('agents');
-    expect(adjacentRightRailTab('agents', 1)).toBe('artifacts');
-    expect(adjacentRightRailTab('artifacts', -1)).toBe('agents');
+    expect(adjacentRightRailTab('agents', 1)).toBe('environment');
+    expect(adjacentRightRailTab('environment', -1)).toBe('agents');
   });
 
   it('keeps the Browser tab and the Sandbox tab apart', () => {
