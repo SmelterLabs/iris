@@ -39,8 +39,8 @@
    *
    * The list is read when the section comes on screen, when the scope or the chat changes,
    * when the window regains focus and on Refresh. It is read again every few seconds only
-   * while it is on screen and shows a task that is still going (or a gateway that is still
-   * connecting); the one-second clock for the run times is held under the same condition.
+   * while visible during a turn, while a task is active or while a gateway connects.
+   * Only active task rows need the one-second clock for their run times.
    */
   interface Props {
     /** Whether the section is on screen. */
@@ -250,7 +250,8 @@
     });
   });
 
-  const watching = $derived(active && (going.length > 0 || connecting));
+  // A turn can launch its first command after the initial empty read.
+  const watching = $derived(active && (activity === 'running' || going.length > 0 || connecting));
 
   $effect(() => {
     if (!watching) return;

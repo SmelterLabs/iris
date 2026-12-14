@@ -521,7 +521,51 @@ describe('reading and timers', () => {
     expect(api.list).toHaveBeenCalledTimes(2);
   });
 
-  it('does not poll a list without a running task', async () => {
+  it.each(['chat', 'all'])('discovers the first task mid-turn on the %s list without per-token reads', async (scope) => {
+    vi.useFakeTimers();
+    const api = fakeApi();
+    api.list.mockResolvedValue(listOf([]));
+    api.listAll.mockResolvedValue(listOf([]));
+    const props = await render(api);
+    if (scope === 'all') await click('[data-task-scope-all]');
+    const list = scope === 'chat' ? api.list : api.listAll;
+    list.mockClear();
+    const running = { ...demoSession, status: 'running' as const };
+    props.context.session = running;
+    await settle();
+    expect(q('[data-tasks-empty]')).toBeTruthy();
+    list.mockResolvedValue(listOf([task()]));
+    for (let i = 1; i <= 3; i++) {
+      props.context.session = { ...running, updatedAt: running.updatedAt + i };
+      await settle();
+    }
+    await vi.advanceTimersByTimeAsync(TASK_LIST_POLL_MS - 1);
+    expect(list).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(rows()).toHaveLength(1);
+    expect(list).toHaveBeenCalledTimes(2);
+
+    list.mockResolvedValue(listOf([]));
+    props.context.session = demoSession;
+    await settle();
+    expect(rows()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(3 * TASK_LIST_POLL_MS);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not poll an empty list during a hidden turn', async () => {
+    vi.useFakeTimers();
+    const api = fakeApi();
+    api.list.mockResolvedValue(listOf([]));
+    const props = await render(api, { session: { ...demoSession, status: 'running' } });
+    props.active = false;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(3 * TASK_LIST_POLL_MS);
+    expect(api.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not poll an empty list while the chat is idle', async () => {
     vi.useFakeTimers();
     const api = fakeApi({ list: vi.fn(async () => listOf([])) });
     await render(api);
