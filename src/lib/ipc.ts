@@ -804,7 +804,7 @@ export async function applyAppUpdate(channel?: UpdateChannel): Promise<UpdateApp
 // --- Stock Hermes account pool (iris-gateway-bridge) ---
 
 export async function getAccountPool(agentId?: string | null): Promise<AccountPoolSnapshot> {
-  if (!isTauriRuntime()) {
+  if (!hasBackendRuntime()) {
     return {
       bridgeAvailable: false,
       agentId: agentId ?? 'local-root',

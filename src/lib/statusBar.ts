@@ -1,5 +1,7 @@
 import { shortSha } from './deploy';
+import { hasBrandIcon, type IconId } from './labIcons';
 import type {
+  AccountPoolSnapshot,
   DeployStatus,
   RunUsage,
   SessionMetrics,
@@ -637,10 +639,86 @@ export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string }>
   { id: 'turn-tokens', label: 'turn tokens' },
   { id: 'rate', label: 'tokens per second' },
   { id: 'messages', label: 'message count' },
+  { id: 'account-usage', label: 'account usage' },
   { id: 'behind', label: 'commits behind' },
   { id: 'hermes-version', label: 'Hermes version' },
   { id: 'version', label: 'Iris version' },
 ];
+
+export const DEFAULT_STATUS_BAR_ACCOUNT_USAGE = false;
+
+/** Read the saved status-bar account usage toggle; off unless explicitly `true`. */
+export function parseStatusBarAccountUsage(raw: unknown): boolean {
+  return raw === true;
+}
+
+export interface ProviderUsageSummary {
+  provider: string;
+  name: string;
+  icon: IconId;
+  /** 0..100 usage share, or null when no percentage is reported. */
+  percent: number | null;
+  tooltip: string;
+}
+
+/** Map a provider slug to its bundled SVG icon id in `src/assets/lab-icons/`. */
+export function providerUsageIcon(provider: string): IconId {
+  const slug = provider.trim().toLowerCase();
+  if (slug.includes('anthropic') || slug.includes('claude')) return 'claude';
+  if (slug.includes('google') || slug.includes('gemini')) return 'gemini';
+  if (slug.includes('openai') || slug.includes('codex')) return 'openai';
+  if (slug === 'xai' || slug.includes('grok')) return 'grok';
+  if (slug.includes('antigravity')) return 'antigravity';
+  if (slug.includes('openrouter')) return 'openrouter';
+  if (slug.includes('deepseek')) return 'deepseek';
+  if (slug.includes('mistral')) return 'mistral';
+  if (slug.includes('groq')) return 'groq';
+  return hasBrandIcon(slug) ? slug : 'generic';
+}
+
+function parsePercentFromDetail(detail: string | null | undefined): number | null {
+  if (!detail) return null;
+  const match = /\b(\d{1,3})\s*%/.exec(detail);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
+}
+
+/**
+ * Summarize provider account pool usage for the optional status bar strip.
+ * Degrades cleanly to an empty list when unavailable; never fabricates percentages.
+ */
+export function summarizeAccountUsage(
+  snapshot: AccountPoolSnapshot | null | undefined,
+): ProviderUsageSummary[] {
+  if (!snapshot || !snapshot.bridgeAvailable || !Array.isArray(snapshot.providers)) return [];
+  const items: ProviderUsageSummary[] = [];
+  for (const pool of snapshot.providers) {
+    if (!pool.accounts || pool.accounts.length === 0) continue;
+    const active = pool.accounts.find((a) => a.active) ?? pool.accounts[0];
+    let percent = parsePercentFromDetail(active?.statusDetail);
+    if (percent === null) {
+      const depleted = pool.accounts.filter((a) => a.status === 'exhausted' || a.status === 'cooldown').length;
+      if (depleted > 0) {
+        percent = Math.round((depleted / pool.accounts.length) * 100);
+      }
+    }
+    const totalRequests = pool.accounts.reduce((sum, a) => sum + (a.requestCount ?? 0), 0);
+    const lines = [
+      `${pool.name}: ${percent !== null ? `${percent}% used` : active?.status ?? 'ready'}`,
+      active ? `Active: ${active.label}${active.statusDetail ? ` (${active.statusDetail})` : ''}` : null,
+      totalRequests > 0 ? `Requests: ${formatExactTokens(totalRequests)}` : null,
+    ].filter(Boolean);
+    items.push({
+      provider: pool.provider,
+      name: pool.name,
+      icon: providerUsageIcon(pool.provider),
+      percent,
+      tooltip: lines.join('\n'),
+    });
+  }
+  return items;
+}
 
 /** Read the saved list: known ids only, each once, in the order of the bar. */
 export function parseHiddenStatusItems(raw: unknown): string[] {

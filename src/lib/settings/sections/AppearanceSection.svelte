@@ -146,3 +146,15 @@
     onChange={(choice) => onUiChange({ statusBarVisible: choice === 'show' })}
   />
 </SettingRow>
+
+<SettingRow
+  label="Status bar account usage"
+  description="Show an optional Used strip on the right side of the status bar with provider icons, quota percentages, and a manual refresh button."
+>
+  <ChoiceGroup
+    label="Status bar account usage"
+    value={ui.statusBarAccountUsage ? 'show' : 'hide'}
+    choices={showHideChoices}
+    onChange={(choice) => onUiChange({ statusBarAccountUsage: choice === 'show' })}
+  />
+</SettingRow>

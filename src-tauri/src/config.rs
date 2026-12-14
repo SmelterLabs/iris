@@ -323,6 +323,9 @@ pub struct UiPreferences {
     /// example `cache` or `rate`. The UI ignores ids it does not know.
     #[serde(default)]
     pub status_bar_hidden_items: Vec<String>,
+    /// Whether the optional provider account usage strip is shown on the right side of the status bar.
+    #[serde(default)]
+    pub status_bar_account_usage: bool,
     /// How see-through menus, popovers and dialogs are: `glass`, `more-solid` or
     /// `solid`. The UI treats any other value as `glass`.
     #[serde(default = "default_menu_transparency")]
@@ -586,6 +589,7 @@ impl Default for UiPreferences {
             sidebar_text_size: default_text_size(),
             status_bar_visible: true,
             status_bar_hidden_items: Vec::new(),
+            status_bar_account_usage: false,
             menu_transparency: default_menu_transparency(),
             update_channel: default_update_channel(),
             right_rail_open: false,

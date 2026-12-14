@@ -42,6 +42,7 @@
     getRun,
     getSession,
     getSessionLinks,
+    getAccountPool,
     getSessionMessages,
     getSessionSeen,
     getSessionMetrics,
@@ -205,9 +206,13 @@
   } from './lib/sessionTitles';
   import { TITLE_FIELDS, mergeSessionList, withFields } from './lib/sessionList';
   import {
+    DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
     mergeSessionMetrics,
     parseHiddenStatusItems,
+    parseStatusBarAccountUsage,
+    summarizeAccountUsage,
     toSessionMetricsView,
+    type ProviderUsageSummary,
     type SessionMetricsView,
   } from './lib/statusBar';
   import { railRequests } from './lib/railRequests.svelte';
@@ -380,6 +385,9 @@
   let statusBarVisible = $state(true);
   /** Items taken off the status bar from its right-click menu. */
   let statusBarHiddenItems = $state<string[]>([]);
+  let statusBarAccountUsage = $state(DEFAULT_STATUS_BAR_ACCOUNT_USAGE);
+  let accountUsageItems = $state<ProviderUsageSummary[]>([]);
+  let refreshingAccountUsage = $state(false);
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
   let updateChannel = $state<UpdateChannel>(DEFAULT_UPDATE_CHANNEL);
   let updateCheck = $state<UpdateCheckResult | null>(null);
@@ -446,6 +454,7 @@
       sidebarTextSize,
       statusBarVisible,
       statusBarHiddenItems,
+      statusBarAccountUsage,
       menuTransparency,
       updateChannel,
       rightRailOpen: railState.open,
@@ -459,6 +468,35 @@
       startupAgentId: startupAgentId ?? '',
     };
   }
+
+  async function refreshAccountUsage() {
+    if (refreshingAccountUsage) return;
+    const agentId = selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
+    if (!agentId) {
+      accountUsageItems = [];
+      return;
+    }
+    refreshingAccountUsage = true;
+    try {
+      const snapshot = await getAccountPool(agentId);
+      accountUsageItems = summarizeAccountUsage(snapshot);
+    } catch {
+      accountUsageItems = [];
+    } finally {
+      refreshingAccountUsage = false;
+    }
+  }
+
+  $effect(() => {
+    const enabled =
+      statusBarVisible &&
+      statusBarAccountUsage &&
+      !statusBarHiddenItems.includes('account-usage') &&
+      Boolean(bootstrap);
+    const agentId = selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
+    if (!enabled || !agentId) return;
+    void untrack(() => refreshAccountUsage());
+  });
 
   /** Select a host, or All hosts with null, and remember the choice. */
   function setHostFilter(next: string | null) {
@@ -2274,6 +2312,7 @@
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       statusBarHiddenItems = parseHiddenStatusItems(data.config.ui.statusBarHiddenItems);
+      statusBarAccountUsage = parseStatusBarAccountUsage(data.config.ui.statusBarAccountUsage);
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       updateChannel = parseUpdateChannel(data.config.ui.updateChannel);
       startupAgentId = parseStartupAgentId(data.config.ui.startupAgentId);
@@ -2427,6 +2466,7 @@
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.projectOrderMode !== undefined) projectOrderMode = patch.projectOrderMode;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
+    if (patch.statusBarAccountUsage !== undefined) statusBarAccountUsage = patch.statusBarAccountUsage;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
     if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
@@ -4012,6 +4052,7 @@
             startupAgentId,
             agentSettings,
             statusBarVisible,
+            statusBarAccountUsage,
             menuTransparency,
             updateChannel,
           }}
@@ -4070,6 +4111,10 @@
         statusBarHiddenItems = next;
         void persistUiQuietly();
       }}
+      showAccountUsage={statusBarAccountUsage}
+      accountUsage={accountUsageItems}
+      {refreshingAccountUsage}
+      onRefreshAccountUsage={refreshAccountUsage}
     />
   {/if}
 </div>

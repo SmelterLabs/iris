@@ -61,6 +61,7 @@ const UI: SettingsUiState = {
   startupAgentId: null,
   agentSettings: { global: { defaultModel: null, fallbackModels: [] }, agents: [] },
   statusBarVisible: true,
+  statusBarAccountUsage: false,
   menuTransparency: 'glass',
   updateChannel: 'stable',
 };
