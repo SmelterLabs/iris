@@ -1785,21 +1785,28 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
     Ok(copied)
 }
 
-/// Install the bridge and default routing together, respecting per-home opt-outs.
+/// Keep the root files current even when disabled, as inspect_installed_plugin
+/// always checks them. Only edit existing configs that allow the bridge.
 pub fn sync_plugin_to_hermes_home(src_dir: &Path, hermes_home: &Path) -> Result<usize, String> {
     let profiles = named_profile_homes(hermes_home);
     let mut copied = 0;
     for home in std::iter::once(hermes_home).chain(profiles.iter().map(PathBuf::as_path)) {
         let path = home.join("config.yaml");
         let current = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("Failed reading {}: {e}", path.display())),
         };
-        let Some(enabled) = enable_plugin_in_config_yaml(&current, BRIDGE_PLUGIN_NAME) else {
+        let enabled = current
+            .as_deref()
+            .and_then(|text| enable_plugin_in_config_yaml(text, BRIDGE_PLUGIN_NAME));
+        if home != hermes_home && current.is_some() && enabled.is_none() {
+            continue;
+        }
+        copied += sync_plugin_dir(src_dir, &installed_plugin_dir(home))?;
+        let (Some(current), Some(enabled)) = (current.as_deref(), enabled) else {
             continue;
         };
-        copied += sync_plugin_dir(src_dir, &installed_plugin_dir(home))?;
         let routed = enable_delegation_in_config_yaml(&enabled);
         let updated = routed.as_deref().unwrap_or(&enabled);
         if updated != current {
@@ -2965,6 +2972,53 @@ mod tests {
     }
 
     #[test]
+    fn sync_clears_disabled_root_drift_without_changing_config() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let src = plugin_source_dir(&repo);
+        let home = dir.path().join("home");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let config = home.join("config.yaml");
+        let disabled = "plugins:\n  disabled: [iris-gateway-bridge]\n";
+        fs::write(&config, disabled).unwrap();
+        for (version, before) in [
+            ("v1", PluginInstall::Absent { installable: true }),
+            ("v2", PluginInstall::Differs),
+        ] {
+            fs::write(src.join("__init__.py"), version).unwrap();
+            assert_eq!(inspect_installed_plugin(&repo, Some(&home), true), before);
+            sync_plugin_to_hermes_home(&src, &home).unwrap();
+            assert_eq!(fs::read_to_string(&config).unwrap(), disabled);
+            assert_eq!(
+                inspect_installed_plugin(&repo, Some(&home), true),
+                PluginInstall::Matches
+            );
+        }
+    }
+
+    #[test]
+    fn sync_copies_files_without_creating_missing_configs() {
+        let dir = tempdir().unwrap();
+        let src = plugin_source_dir(dir.path());
+        let home = dir.path().join("home");
+        let profile = home.join("profiles/fresh");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(src.join("__init__.py"), "VERSION = 1\n").unwrap();
+        fs::write(profile.join("profile.yaml"), "description: fresh\n").unwrap();
+        sync_plugin_to_hermes_home(&src, &home).unwrap();
+        for target in [&home, &profile] {
+            assert!(installed_plugin_dir(target).join("__init__.py").is_file());
+            assert!(!target.join("config.yaml").exists());
+        }
+        assert_eq!(
+            inspect_installed_plugin(dir.path(), Some(&home), true),
+            PluginInstall::Matches
+        );
+    }
+
+    #[test]
     fn syncs_and_enables_bridge_across_named_profiles() {
         let dir = tempdir().expect("tempdir");
         let repo = dir.path().join("repo");
@@ -3051,16 +3105,10 @@ mod tests {
             inspect_installed_plugin(&repo, Some(&home), false),
             PluginInstall::Differs
         );
-        let fresh = home.join("profiles/fresh");
-        fs::create_dir_all(&fresh).unwrap();
-        fs::write(fresh.join("profile.yaml"), "description: fresh\n").unwrap();
         let opted_out = "plugins:\n  enabled: [iris-gateway-bridge]\ndelegation:\n  backend: default\n";
         fs::write(alpha.join("config.yaml"), opted_out).unwrap();
         sync_plugin_to_hermes_home(&src, &home).expect("sync with gamma");
         assert_eq!(fs::read_to_string(alpha.join("config.yaml")).unwrap(), opted_out);
-        let created = fs::read_to_string(fresh.join("config.yaml")).unwrap();
-        assert_eq!(plugin_config_state(&created, BRIDGE_PLUGIN_NAME), PluginConfigState::Enabled);
-        assert!(created.contains("delegation:\n  backend: iris_models\n"));
         assert_eq!(
             plugin_config_state_for_home(&gamma, BRIDGE_PLUGIN_NAME),
             Some(PluginConfigState::Enabled)

@@ -20,7 +20,7 @@ Install it on every gateway host whose agents you use from Iris. HTTP routes mou
 
 For a gateway on the same computer as an Iris checkout, Iris checks the root Hermes home and every non-disabled named profile under `<HERMES_HOME>/profiles/`. When files differ or a profile is missing or hasn't enabled the bridge yet, Iris offers **Sync & Restart Gateway**, which copies the top-level files (never `tests/`), adds `iris-gateway-bridge` to `plugins.enabled` when unlisted (respecting `plugins.disabled`), and restarts the gateway. That sync does not remove files that were deleted from the checkout.
 
-Iris sync also sets `delegation.backend` to `iris_models` when unset, enabling per-worker model and reasoning effort selection. It preserves explicit backends, including `default`. Use **Settings → Agents** to change routing per profile or enable it after a manual install.
+Sync keeps the root plugin files current even if the root disables the bridge. It skips disabled named profiles and never creates a missing `config.yaml`. In existing configurations that allow the bridge, sync sets `delegation.backend` to `iris_models` when unset, enabling per-worker model and reasoning effort selection. It preserves explicit backends, including `default`. Use **Settings → Agents** to change routing per profile or enable it after a manual install.
 
 The plugin needs nothing beyond Hermes itself. It is a standard directory plugin (`plugin.yaml` plus `register(ctx)` in `__init__.py`); `plugin.yaml` carries its version.
 
