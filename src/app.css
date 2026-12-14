@@ -364,7 +364,7 @@
 }
 
 .iris-composer-column {
-  max-width: 48rem;
+  max-width: 60rem;
 }
 
 /* Balance the actual scrollbar on both sides, including on overlay-scrollbar systems. */

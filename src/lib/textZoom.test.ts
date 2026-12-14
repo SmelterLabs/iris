@@ -186,11 +186,12 @@ describe('labels and CSS', () => {
     expect(body).toContain(`font-size: calc(1rem * var(${TEXT_SCALE_PROPERTY}, 1))`);
   });
 
-  it('never zooms the page: the chat column limit and gutters stay outside the scale', async () => {
+  it('never zooms the page: the transcript and composer limits and gutters stay outside the scale', async () => {
     const css = await readSource('../app.css');
     expect(css).not.toMatch(/^\s*zoom\s*:/m);
     expect(css).toContain('--iris-chat-gutter: 1.25rem;');
     expect(css).toContain('max-width: var(--iris-chat-max-width, 48rem);');
+    expect(css).toMatch(/\.iris-composer-column\s*\{\s*max-width: 60rem;/);
   });
 });
 

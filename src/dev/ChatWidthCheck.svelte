@@ -99,7 +99,7 @@
     const center = areaBox.left + areaBox.width / 2;
     const first = column.getBoundingClientRect();
     const composerBox = composer.getBoundingClientRect();
-    const composerWidth = Math.min(48 * remPx, areaBox.width - 2 * px(scrollerStyle.paddingLeft));
+    const composerWidth = Math.min(60 * remPx, areaBox.width - 2 * px(scrollerStyle.paddingLeft));
     if (Math.abs(first.width - expectedWidth) > TOLERANCE) {
       problems.push(`column is ${first.width.toFixed(1)}px, expected ${expectedWidth.toFixed(1)}px`);
     }
