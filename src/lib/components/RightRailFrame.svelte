@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack, type Component } from 'svelte';
+  import { onDestroy, tick, untrack, type Component } from 'svelte';
   import {
     RIGHT_RAIL_DEFAULT_WIDTH,
     RIGHT_RAIL_KEYBOARD_STEP,
@@ -60,6 +60,8 @@
     onTabChange: (tab: RightRailTabId) => void;
     onSplitChange?: ((split: boolean) => void) | null;
     onSecondaryTabChange?: ((tab: RightRailTabId) => void) | null;
+    /** Close one of the two split panes while keeping the other pane open. */
+    onClosePane?: ((pane: 'primary' | 'secondary') => void) | null;
     onMaximizedChange?: ((maximized: boolean) => void) | null;
     onClose: () => void;
   }
@@ -79,6 +81,7 @@
     onTabChange,
     onSplitChange = null,
     onSecondaryTabChange = null,
+    onClosePane = null,
     onMaximizedChange = null,
     onClose,
   }: Props = $props();
@@ -170,6 +173,36 @@
     });
   });
 
+  /** Close one pane while split, unmounting its bodies and keeping the remaining pane open. */
+  function closePane(pane: 'primary' | 'secondary') {
+    if (!isSplit) return;
+    const keptTab = pane === 'primary' ? secondaryTab : tab;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const closingPaneEl =
+      activeEl instanceof HTMLElement ? activeEl.closest(`[data-rail-pane="${pane}"]`) : null;
+    if (pane === 'primary') {
+      // Unmount every body that belonged to the closed primary pane before the kept tab mounts.
+      visited = [];
+    }
+    if (onClosePane) {
+      onClosePane(pane);
+    } else {
+      if (pane === 'primary') {
+        const previousPrimary = tab;
+        if (secondaryTab !== previousPrimary) onTabChange(secondaryTab);
+        onSecondaryTabChange?.(
+          previousPrimary !== secondaryTab ? previousPrimary : defaultSecondaryRightRailTab(secondaryTab),
+        );
+      }
+      onSplitChange?.(false);
+    }
+    if (closingPaneEl) {
+      void tick().then(() => {
+        tabButtons[`primary:${keptTab}`]?.focus();
+      });
+    }
+  }
+
   /** What a right-click on a tab of the strip offers (`contextMenus/rightRail.ts`). */
   function tabMenu(pane: 'primary' | 'secondary', id: RightRailTabId, label: string): MenuEntry[] {
     const activeTab = pane === 'primary' ? tab : secondaryTab;
@@ -190,6 +223,7 @@
             visitedSecondary = visitedSecondary.filter((item) => item !== id);
           }
         },
+        closePane: isSplit ? () => closePane(pane) : null,
         closeRail: onClose,
       },
     );
@@ -368,16 +402,29 @@
         </button>
       {/if}
     {/if}
-    <button
-      type="button"
-      class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
-      aria-label="Close workspace rail"
-      title="Close"
-      data-close
-      onclick={onClose}
-    >
-      <RightRailIcon name="close" />
-    </button>
+    {#if isSplit}
+      <button
+        type="button"
+        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+        aria-label="Close right pane"
+        title="Close right pane"
+        data-close-pane="secondary"
+        onclick={() => closePane('secondary')}
+      >
+        <RightRailIcon name="close" />
+      </button>
+    {:else}
+      <button
+        type="button"
+        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+        aria-label="Close workspace rail"
+        title="Close workspace rail"
+        data-close
+        onclick={onClose}
+      >
+        <RightRailIcon name="close" />
+      </button>
+    {/if}
   </div>
 {/snippet}
 
@@ -432,6 +479,19 @@
 
       {#if showControls}
         {@render railControls()}
+      {:else if isSplit}
+        <div class="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+            aria-label="Close left pane"
+            title="Close left pane"
+            data-close-pane="primary"
+            onclick={() => closePane('primary')}
+          >
+            <RightRailIcon name="close" />
+          </button>
+        </div>
       {/if}
     </div>
 

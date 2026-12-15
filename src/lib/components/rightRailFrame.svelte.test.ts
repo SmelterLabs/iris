@@ -683,6 +683,93 @@ describe('split panes and maximize', () => {
     expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 2 });
   });
 
+  it('closes either split pane from its own header × button without closing the rail', async () => {
+    const { props, calls } = render({
+      tab: 'artifacts',
+      secondaryTab: 'files',
+      split: true,
+      bodies: { artifacts: fixture, files: fixture, terminal: fixture },
+    });
+    await settle();
+    expect(panes()).toHaveLength(2);
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 0 });
+
+    // Both panes show their own × close button; neither closes the whole rail.
+    const closeLeft = () => document.querySelector<HTMLButtonElement>('[data-close-pane="primary"]');
+    const closeRight = () => document.querySelector<HTMLButtonElement>('[data-close-pane="secondary"]');
+    expect(closeLeft()?.getAttribute('aria-label')).toBe('Close left pane');
+    expect(closeRight()?.getAttribute('aria-label')).toBe('Close right pane');
+    expect(document.querySelector('[data-close]')).toBeNull();
+
+    // Closing the right pane keeps the left pane mounted and unmounts only the right pane.
+    closeRight()!.focus();
+    closeRight()!.click();
+    flushSync();
+    await settle();
+    expect(calls.closes).toBe(0);
+    expect(calls.splits).toEqual([false]);
+    expect(panes()).toHaveLength(1);
+    expect(props.tab).toBe('artifacts');
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 1 });
+    expect(document.activeElement).toBe(tab('artifacts'));
+
+    // With 1 pane left, the header × returns to closing the whole rail.
+    expect(document.querySelector('[data-close-pane]')).toBeNull();
+    expect(document.querySelector('[data-close]')?.getAttribute('aria-label')).toBe('Close workspace rail');
+
+    // Re-split, visit a second tab in the left pane, then close the left pane.
+    splitButton().click();
+    flushSync();
+    await settle();
+    props.tab = 'terminal';
+    flushSync();
+    await settle();
+    // Primary pane now holds both artifacts and terminal; secondary holds files.
+    expect(panes()).toHaveLength(2);
+    const mountsBefore = fixtureCounts().mounts;
+
+    closeLeft()!.focus();
+    closeLeft()!.click();
+    flushSync();
+    await settle();
+    expect(calls.closes).toBe(0);
+    expect(panes()).toHaveLength(1);
+    // Secondary pane's tab becomes the single remaining pane, and the closed left pane's tab is remembered.
+    expect(props.tab).toBe('files');
+    expect(props.secondaryTab).toBe('terminal');
+    expect(shownPanels().map((p) => p.id)).toEqual(['right-rail-panel-files']);
+    // Both tabs from the closed left pane and the old secondary instance were unmounted; only the kept tab is mounted.
+    expect(document.querySelectorAll('[data-fixture-body]')).toHaveLength(1);
+    expect(fixtureCounts().mounts - fixtureCounts().unmounts).toBe(1);
+    expect(fixtureCounts().mounts).toBeGreaterThanOrEqual(mountsBefore);
+    expect(document.activeElement).toBe(tab('files'));
+
+    // Clicking × on the last remaining pane closes the rail.
+    document.querySelector<HTMLButtonElement>('[data-close]')!.click();
+    flushSync();
+    expect(calls.closes).toBe(1);
+    expect(rail()).toBeNull();
+  });
+
+  it('offers Close pane in the tab context menu while split', async () => {
+    const { props, calls } = render({
+      tab: 'artifacts',
+      secondaryTab: 'files',
+      split: true,
+      bodies: { artifacts: fixture, files: fixture },
+    });
+    await settle();
+
+    rightClick(tab('artifacts'));
+    expect(menuLabels()).toEqual(['Close pane', 'Close workspace rail']);
+    chooseMenuItem('close-pane');
+    flushSync();
+    await settle();
+    expect(calls.closes).toBe(0);
+    expect(panes()).toHaveLength(1);
+    expect(props.tab).toBe('files');
+  });
+
   it('maximizes over the chat column and restores cleanly', () => {
     const { calls } = render({ width: 520 });
     expect(rail()?.dataset.maximized).toBeUndefined();
