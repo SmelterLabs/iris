@@ -152,6 +152,13 @@ const SHORTCUT_LIST = [
     keys: [{ key: 'r', mod: true, shift: true, alt: false }],
   },
   {
+    id: 'app.splitRightRail',
+    description: 'Split or unsplit the workspace rail (up to 2 panes)',
+    area: 'General',
+    scope: 'global',
+    keys: [{ key: '\\', mod: true, shift: false, alt: false }],
+  },
+  {
     id: 'newProject.close',
     description: 'Close the new project dialog',
     area: 'General',

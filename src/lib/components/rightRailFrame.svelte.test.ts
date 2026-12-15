@@ -25,6 +25,9 @@ const WINDOW_WIDTH = 1600;
 interface Calls {
   widths: number[];
   tabs: RightRailTabId[];
+  secondaryTabs: RightRailTabId[];
+  splits: boolean[];
+  maximizes: boolean[];
   closes: number;
 }
 
@@ -35,16 +38,22 @@ function render(
     open: boolean;
     width: number;
     tab: RightRailTabId;
+    split: boolean;
+    secondaryTab: RightRailTabId;
+    maximized: boolean;
     reservedWidth: number;
     bodies: RightRailTabBodies;
     unloadedTabs: RightRailTabId[];
   }> = {},
 ) {
-  const calls: Calls = { widths: [], tabs: [], closes: 0 };
+  const calls: Calls = { widths: [], tabs: [], secondaryTabs: [], splits: [], maximizes: [], closes: 0 };
   const props = $state({
     open: true,
     width: RIGHT_RAIL_DEFAULT_WIDTH,
     tab: 'artifacts' as RightRailTabId,
+    split: false,
+    secondaryTab: 'files' as RightRailTabId,
+    maximized: false,
     reservedWidth: 0,
     bodies: {} as RightRailTabBodies,
     unloadedTabs: [] as RightRailTabId[],
@@ -57,6 +66,18 @@ function render(
     onTabChange: (tab: RightRailTabId) => {
       calls.tabs.push(tab);
       props.tab = tab;
+    },
+    onSplitChange: (split: boolean) => {
+      calls.splits.push(split);
+      props.split = split;
+    },
+    onSecondaryTabChange: (tab: RightRailTabId) => {
+      calls.secondaryTabs.push(tab);
+      props.secondaryTab = tab;
+    },
+    onMaximizedChange: (maximized: boolean) => {
+      calls.maximizes.push(maximized);
+      props.maximized = maximized;
     },
     onClose: () => {
       calls.closes += 1;
@@ -201,9 +222,10 @@ describe('tab strip', () => {
     press(tab('artifacts'), 'ArrowRight');
     press(tab('files'), 'ArrowLeft');
     press(tab('artifacts'), 'ArrowLeft');
+    press(tab('environment'), 'ArrowLeft');
     press(tab('agents'), 'Home');
-    press(tab('artifacts'), 'End');
-    expect(calls.tabs).toEqual(['files', 'artifacts', 'agents', 'artifacts', 'agents']);
+    press(tab('environment'), 'End');
+    expect(calls.tabs).toEqual(['files', 'artifacts', 'environment', 'agents', 'environment', 'agents']);
     expect(document.activeElement).toBe(tab('agents'));
   });
 
@@ -583,5 +605,104 @@ describe('right-click on a tab', () => {
     await settle();
     rightClick(tab('terminal'));
     expect(menuLabels()).toEqual(['Close workspace rail']);
+  });
+});
+
+describe('split panes and maximize', () => {
+  const fixture = () => import('../../dev/RightRailBodyFixture.svelte');
+  const splitButton = () => document.querySelector<HTMLButtonElement>('[data-split-toggle]')!;
+  const maximizeButton = () => document.querySelector<HTMLButtonElement>('[data-maximize-toggle]')!;
+  const panes = () => [...document.querySelectorAll<HTMLElement>('[data-rail-pane]')];
+
+  it('splits into at most 2 independent panes, switches each independently, and unsplits cleanly', () => {
+    const { calls } = render({ tab: 'artifacts', secondaryTab: 'files' });
+    expect(panes()).toHaveLength(1);
+    expect(rail()?.dataset.panes).toBe('1');
+    expect(splitButton().getAttribute('aria-pressed')).toBe('false');
+
+    // Click Split -> 2 panes
+    splitButton().click();
+    flushSync();
+    expect(calls.splits).toEqual([true]);
+    expect(panes()).toHaveLength(2);
+    expect(rail()?.dataset.panes).toBe('2');
+    expect(rail()?.dataset.split).toBe('true');
+    expect(splitButton().getAttribute('aria-pressed')).toBe('true');
+    expect(shownPanels().map((p) => p.id)).toEqual([
+      'right-rail-panel-artifacts',
+      'right-rail-pane2-panel-files',
+    ]);
+
+    // Switch secondary pane independently without affecting primary pane
+    const pane2Terminal = document.getElementById('right-rail-pane2-tab-terminal') as HTMLButtonElement;
+    pane2Terminal.click();
+    flushSync();
+    expect(calls.secondaryTabs).toEqual(['terminal']);
+    expect(calls.tabs).toEqual([]);
+    expect(shownPanels().map((p) => p.id)).toEqual([
+      'right-rail-panel-artifacts',
+      'right-rail-pane2-panel-terminal',
+    ]);
+
+    // Clicking Split again unsplits back to 1 pane (hard 2-pane cap, never 3)
+    splitButton().click();
+    flushSync();
+    expect(calls.splits).toEqual([true, false]);
+    expect(panes()).toHaveLength(1);
+    expect(rail()?.dataset.panes).toBe('1');
+  });
+
+  it('toggles split with Ctrl+\\ and unmounts secondary bodies when unsplit or closed', async () => {
+    const { props, calls } = render({
+      tab: 'artifacts',
+      secondaryTab: 'files',
+      bodies: { artifacts: fixture, files: fixture },
+    });
+    await settle();
+    expect(fixtureCounts()).toEqual({ mounts: 1, unmounts: 0 });
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\', ctrlKey: true, bubbles: true, cancelable: true }));
+    flushSync();
+    await settle();
+    expect(calls.splits).toEqual([true]);
+    expect(panes()).toHaveLength(2);
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 0 });
+
+    // Unsplitting via Ctrl+\ unmounts the secondary pane body
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\', ctrlKey: true, bubbles: true, cancelable: true }));
+    flushSync();
+    await settle();
+    expect(calls.splits).toEqual([true, false]);
+    expect(panes()).toHaveLength(1);
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 1 });
+
+    // Closing the rail unmounts everything
+    props.open = false;
+    flushSync();
+    expect(rail()).toBeNull();
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 2 });
+  });
+
+  it('maximizes over the chat column and restores cleanly', () => {
+    const { calls } = render({ width: 520 });
+    expect(rail()?.dataset.maximized).toBeUndefined();
+    expect(rail()?.style.width).toBe('520px');
+    expect(document.querySelector('[role="separator"]')).not.toBeNull();
+
+    maximizeButton().click();
+    flushSync();
+    expect(calls.maximizes).toEqual([true]);
+    expect(rail()?.dataset.maximized).toBe('true');
+    expect(rail()?.classList.contains('flex-1')).toBe(true);
+    expect(rail()?.style.width).toBe('');
+    expect(document.querySelector('[role="separator"]')).toBeNull();
+    expect(maximizeButton().getAttribute('aria-pressed')).toBe('true');
+
+    maximizeButton().click();
+    flushSync();
+    expect(calls.maximizes).toEqual([true, false]);
+    expect(rail()?.dataset.maximized).toBeUndefined();
+    expect(rail()?.style.width).toBe('520px');
+    expect(document.querySelector('[role="separator"]')).not.toBeNull();
   });
 });

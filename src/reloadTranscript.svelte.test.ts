@@ -2,6 +2,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
+import { _resetContextMenuForTest } from './lib/contextMenu.svelte';
 import * as ipc from './lib/ipc';
 import { sendTurn } from './lib/attachmentsIpc';
 import type { RunStreamPayload, SessionSummary } from './lib/types';
@@ -47,6 +48,7 @@ function typeDraft(text: string) {
 
 beforeEach(async () => {
   vi.useFakeTimers();
+  _resetContextMenuForTest({ desktop: true });
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
   vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions, errors: [] });
   vi.mocked(ipc.getSession).mockImplementation(async (_, id) => sessions.find((s) => s.id === id)!);
@@ -62,6 +64,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await unmount(app);
+  _resetContextMenuForTest();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
@@ -99,7 +102,12 @@ it('offers reload only on the open saved chat and reads its messages without ref
   expect(messages).toHaveBeenCalledTimes(2);
 });
 
-const branch = () => transcript().querySelector<HTMLButtonElement>('button[aria-label="Fork from here"]')!;
+function openMessageForkItem() {
+  const bubble = transcript().querySelector<HTMLElement>('[data-block="user"], [data-block="reply"]')!;
+  bubble.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  flushSync();
+  return document.querySelector<HTMLButtonElement>('[role="menuitem"][data-item="fork-here"]')!;
+}
 
 it('opens only the separate fork, preserves the original and its draft, and never sends', async () => {
   const revision = 'a'.repeat(64);
@@ -109,8 +117,7 @@ it('opens only the separate fork, preserves the original and its draft, and neve
   await settle();
   typeDraft('Unsent draft');
   vi.mocked(ipc.forkThroughMessage).mockResolvedValueOnce({ ...sessions[0], id: 'new-id', title: 'Branch' });
-  branch().click();
-  branch().click();
+  openMessageForkItem().click();
   await settle();
   expect(ipc.forkThroughMessage).toHaveBeenCalledExactlyOnceWith(
     'local-root', 'first', 1, revision, expect.stringMatching(/^[0-9a-f]{32}$/),
@@ -125,9 +132,11 @@ it('opens only the separate fork, preserves the original and its draft, and neve
 });
 
 it('explains unsupported message forks without submitting or using the whole-session action', async () => {
-  branch().click();
+  const item = openMessageForkItem();
+  expect(item.getAttribute('aria-disabled')).toBe('true');
+  expect(item.title).toContain('Use /fork');
+  item.click();
   await settle();
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Use /fork');
   expect(ipc.forkThroughMessage).not.toHaveBeenCalled();
   expect(ipc.forkSession).not.toHaveBeenCalled();
   expect(sendTurn).not.toHaveBeenCalled();

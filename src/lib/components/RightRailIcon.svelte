@@ -2,6 +2,7 @@
   /** Inline icons of the right rail, drawn in the current text color on a 16-unit grid. */
   export type RightRailIconName =
     | 'rail'
+    | 'environment'
     | 'artifacts'
     | 'files'
     | 'terminal'
@@ -11,6 +12,10 @@
     | 'agents'
     | 'wide'
     | 'normal'
+    | 'split'
+    | 'unsplit'
+    | 'maximize'
+    | 'restore'
     | 'close';
 
   interface Props {
@@ -34,6 +39,10 @@
   {#if name === 'rail'}
     <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
     <path d="M10 2.75v10.5" />
+  {:else if name === 'environment'}
+    <path d="M8 2 2 5.25 8 8.5l6-3.25L8 2Z" />
+    <path d="m2 8.25 6 3.25 6-3.25" />
+    <path d="m2 11.25 6 3.25 6-3.25" />
   {:else if name === 'artifacts'}
     <path d="M4.25 1.75h5l2.5 2.5v9a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1z" />
     <path d="M9.25 1.75v2.5h2.5M5.75 8h4.5M5.75 10.75h3" />
@@ -64,6 +73,16 @@
     <path d="M9.5 3.5 5 8l4.5 4.5M13 3.5v9" />
   {:else if name === 'normal'}
     <path d="M6.5 3.5 11 8l-4.5 4.5M3 3.5v9" />
+  {:else if name === 'split'}
+    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.75" />
+    <path d="M8 2.75v10.5" />
+  {:else if name === 'unsplit'}
+    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.75" />
+    <path d="M8 2.75v10.5M10.25 6.25 12 8l-1.75 1.75" />
+  {:else if name === 'maximize'}
+    <path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" />
+  {:else if name === 'restore'}
+    <path d="M13.5 6.5h-4v-4M9.5 6.5 14 2M2.5 9.5h4v4M6.5 9.5 2 14" />
   {:else if name === 'close'}
     <path d="m4 4 8 8M12 4l-8 8" />
   {/if}

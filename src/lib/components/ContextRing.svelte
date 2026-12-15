@@ -24,9 +24,11 @@
     lastUsage?: RunUsage | null;
     /** The model the session is set to. */
     sessionModel?: string | null;
+    /** Open the Environment tab's Context & Usage drill-down. */
+    onOpenUsage?: (() => void) | null;
   }
 
-  let { metrics, lastUsage = null, sessionModel = null }: Props = $props();
+  let { metrics, lastUsage = null, sessionModel = null, onOpenUsage = null }: Props = $props();
 
   const view = $derived(describeContextUsage({ metrics, lastUsage, sessionModel }));
 
@@ -206,6 +208,21 @@
     {#each view.notes as note (note)}
       <p class="context-ring-note iris-muted">{note}</p>
     {/each}
+    {#if onOpenUsage}
+      <button
+        type="button"
+        class="iris-wash-hover iris-focus-ring mt-2 flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] font-medium iris-accent-ink"
+        data-context-open-details
+        onclick={() => {
+          pinned = false;
+          dismissed = true;
+          onOpenUsage?.();
+        }}
+      >
+        <span>Context &amp; Usage details</span>
+        <span aria-hidden="true">→</span>
+      </button>
+    {/if}
    </div>
   </div>
 {/if}

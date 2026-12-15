@@ -273,9 +273,11 @@ Type in the message box at the bottom of the chat and press `Enter` (or click **
 - **Drafts stay with their session.** Switch to another session and back, and what you typed and attached is still there.
 - **The header** above the chat shows the session's name (in italics while it is being named), a star if pinned, a **Streaming** or **Needs Approval** badge while the agent works, the agent, the host, the project folder (marked *inferred* when Iris guessed it), the git branch, a **Fork** button, the number of messages and how long ago the session changed.
 
-### Fork from here
+### Message actions: Copy, Usage pill, and Fork from here
 
-Choose the branch icon beside a saved message or reply to open a separate chat that ends with that bubble. You can also press `Tab` to reach **Fork from here** and press `Enter` or `Space`. Hiding timestamps leaves the icon available.
+Each chat bubble shows an inline **Copy** button beside its timestamp to copy the message text with brief **Copied** confirmation (available even when timestamps are hidden). Assistant replies with reported token counts also display an optional compact **Usage** pill (for example `Usage 77.4k tok`); click it to open the **Context & Usage** drill-down in the workspace rail, or toggle it in **Settings → Appearance → Show message usage**.
+
+To branch from an earlier message, right-click a saved message or reply and choose **Fork from here** to open a separate chat that ends with that bubble.
 
 The original conversation and its draft stay in place. The new chat keeps the agent, project and model choice. It includes earlier history beyond the visible page and completed tool exchanges. If a reply introduced a tool request, the copy stops at the reply text before that request. Iris waits for you to send the next message and never runs the copied tools.
 
@@ -433,10 +435,11 @@ When another app or another agent's message starts a turn in one of your session
 
 The left end of the status bar describes the open session (turn the bar off in **Settings → Appearance → Status bar**):
 
-- **Prompt cache** — `Cache warm · 4m` counting down while your next message can reuse the provider's cached prompt, then `Cache cold`. `Cache —` means the expiry is not known.
+- **Prompt cache** — `Cache warm · 4m` (with a warm orange flame icon) counting down while your next message can reuse the provider's cached prompt, then `Cache cold` (with an icy blue snowflake icon). `Cache —` means the expiry is not known.
 - **Turn tokens** — for example `12.4k in · 830 out` for one turn. Hover or `Tab` to it for the exact figures and any cache reads and writes; `Esc` closes the tooltip.
-- **Tokens per second** — an estimate such as `~37 t/s` while a reply streams, then the measured rate, such as `42 t/s`. Waiting for the first token, tool runs and approval waits are not counted. The tooltip shows the time to first token.
+- **Tokens per second** — an estimate such as `~37 t/s` while a reply streams, then the measured rate, such as `42 t/s`, paired with a yellow lightning bolt icon. Waiting for the first token, tool runs and approval waits are not counted. The tooltip shows the time to first token.
 - **Message count** — for example `201 msgs`, the number of messages in the open session. When the session was last active is shown on its row in the sidebar.
+- **Account usage (optional)** — turn on **Settings → Appearance → Status bar account usage** (or use the status bar's right-click menu) to show a compact **Used** strip on the right side of the bar beside the Iris version, with provider logos, quota percentages and a manual refresh button.
 
 The chat header above the transcript is a single row: the session's title, then its agent, host, project and branch pills, then the workspace rail button at the right end. When the row is too narrow for everything, the pills give way before the title does, the last pill first (branch, then project, then host, then agent), and a pill is always shown whole or not at all. Only when no pill is left is a long title cut short with an ellipsis. Hover the title to read it in full together with the agent, host, project and branch.
 
@@ -617,6 +620,15 @@ Follow delegated work from the pills under a reply, the floating agent pane, or 
   - **Keyboard:** focus moves into the view when it opens, stays inside it (`Tab` and `Shift+Tab` wrap round) and returns to what opened it when it closes. **Final answer** and **Full transcript** are tabs: with the focus on one, `Left`, `Right`, `Home` and `End` switch between them. Each column's text can take the focus, so the arrow keys and `Page Up` / `Page Down` scroll it.
 - **Per-worker `@model` routing:** When Iris syncs `iris-gateway-bridge`, it enables **Iris `@model` routing (`iris_models`)** when the profile has a `config.yaml` file, allows the bridge and has no delegation backend set. Sync keeps any explicit choice. To opt out, select `default` in **Settings → Agents**. You can switch back there at any time. Type `@` in the composer to pick any configured model and insert an `@model:<provider>/<model>` chip so the agent delegates that worker to that exact model, failing closed if a model is unknown or unauthenticated.
 - **Model mentions in drafts and sent messages** — Pick a model from the `@` list to insert a pill at the cursor. Keep typing after it, or use Backspace immediately beside it to remove the whole mention. In the composer and after sending, each recognised `@model:` mention appears as a rounded pill in that model's colour, with its logo and readable name (for example **Opus 5.5** for `@model:anthropic/claude-opus-5-5`). Every mention the composer's `@` list offers becomes a pill: a model of any connected provider, a custom one included, and a named route, which is shown under its own name with the logo of the model it runs. So does a model Iris recognises by itself. Hover a pill to see the identifier as you typed it. A pill is selected as a whole, by dragging over it, double-clicking it or selecting the message around it, and copying always gives the original `@model:...` text. A screen reader reads a pill as part of the sentence: the maker and name of the model, and the provider or route behind it. A mention of something the agent does not offer, a mistyped one, or one that runs straight into a bracket (`@model:name(…)`) stays as the plain text you wrote. The chips above the message box while you type follow the same rules as the pills after you send: text that would not become a pill (two mentions run together, a mention run into a bracket, a malformed identifier) is not offered as a chip either.
+
+### Environment tab, split panes and maximize
+
+The workspace rail's first tab is **Environment**, summarizing the active session in one view:
+
+- **Environment:** gateway connection status, active project folder, and one-click **Instructions** (`AGENTS.md`, `CLAUDE.md`) and **Memory** (`MEMORY.md`, `USER.md`) buttons that open directly in **Artifacts**.
+- **Connectors & MCP, Skills Used, Modified Files, Outputs and Background Tasks:** live counts, diff stats (`+added / -deleted`), and one-click links into Artifacts, Changes or Agents. Use **Customize sections (`⋮`)** at the top right of the tab to show or hide individual sections.
+- **Context & Usage drill-down:** click the **Context & Usage** row (or **Context & Usage details** in the composer's context ring popover, or a reply's **Usage** pill) to inspect the full stats grid, export the session as JSON (**Export session**), or expand **Raw messages** (collapsed by default so it costs nothing until opened).
+- **Split panes (`Ctrl+\`) & Maximize:** click **Split right pane** (`Ctrl+\`) in the rail header to show up to two independent panes side by side (for example **Environment** alongside **Artifacts**; opening files from Environment targets pane 2 automatically). Click **Maximize** to expand the right rail over the center chat column while keeping the left session sidebar visible, and click **Restore** to return to your saved width.
 
 ### Artifacts
 

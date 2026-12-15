@@ -31,6 +31,8 @@ export interface SettingsUiState {
   activityDetail: ActivityDetailMode;
   /** Whether each chat bubble shows when it was sent or finished. */
   showMessageTimestamps: boolean;
+  /** Whether assistant replies show the compact per-message token usage pill. */
+  showMessageUsage: boolean;
   density: SessionDensity;
   groupBy: GroupByDial;
   orderBy: OrderByDial;
@@ -45,6 +47,8 @@ export interface SettingsUiState {
   /** Default and fallback models for all agents and per agent; saved outside `ui`. */
   agentSettings: AgentSettings;
   statusBarVisible: boolean;
+  /** Whether the optional provider account usage strip is shown on the right of the status bar. */
+  statusBarAccountUsage: boolean;
   /** How see-through menus, popovers and dialogs are. */
   menuTransparency: MenuTransparency;
   /** Release channel for in-app updates (`stable` default, or `main`). */

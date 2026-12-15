@@ -13,8 +13,16 @@
 import type { Component } from 'svelte';
 import type { ScratchpadProject } from './changes';
 import type { RightRailTabId } from './rightRail';
+import type { SessionMetricsView } from './statusBar';
 import type { SessionSubagentRoster } from './subagents';
-import type { SessionSummary } from './types';
+import type {
+  HostConfig,
+  HostHealthStatus,
+  RunUsage,
+  SessionLinkStatus,
+  SessionSummary,
+  SkillInfo,
+} from './types';
 
 /** What the app tells every tab body about where the user is. */
 export interface RightRailContext {
@@ -66,6 +74,24 @@ export interface RightRailContext {
   openSession?: (agentId: string, sessionId: string) => void;
   /** The title of a session Iris has listed, for a link to it; null when it is not known. */
   sessionTitle?: (agentId: string, sessionId: string) => string | null;
+  /** Host configuration for the active session, when known. */
+  host?: HostConfig | null;
+  /** Latest health status for the active session's host, when known. */
+  hostHealth?: HostHealthStatus | null;
+  /** Transport connection status for the active session's agent, when known. */
+  sessionLink?: SessionLinkStatus | null;
+  /** Per-session gateway metrics for Context & Usage. */
+  metrics?: SessionMetricsView | null;
+  /** Last reported turn usage for the active session. */
+  lastUsage?: RunUsage | null;
+  /** Skills available on the active session's agent. */
+  skills?: readonly SkillInfo[];
+  /** Hidden section IDs in the Environment tab (persisted in UI preferences). */
+  environmentHiddenSections?: readonly string[];
+  /** Save updated hidden section IDs for the Environment tab. */
+  onEnvironmentHiddenSectionsChange?: (hidden: string[]) => void;
+  /** Open a specific rail tab (automatically targeting pane 2 when split). */
+  openRailTab?: (tab: RightRailTabId) => void;
 }
 
 /** The Sandbox tab's selection, kept by the app for each chat session. */
@@ -116,6 +142,7 @@ export type RightRailTabLoader = () => Promise<{ default: Component<RightRailTab
 export type RightRailTabBodies = Partial<Record<RightRailTabId, RightRailTabLoader>>;
 
 export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
+  environment: () => import('./components/EnvironmentTab.svelte'),
   artifacts: () => import('./components/ArtifactViewerTab.svelte'),
   files: () => import('./components/FileExplorerTab.svelte'),
   terminal: () => import('./components/TerminalTab.svelte'),

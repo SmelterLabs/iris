@@ -5,6 +5,7 @@
   import { describeContextUsage } from '../contextUsage';
   import { statusBarMenuItems } from '../contextMenus/statusBar';
   import {
+    DASH,
     cacheNextChangeDelayMs,
     describeBehind,
     describeCache,
@@ -17,6 +18,7 @@
     resolveSegmentModes,
     toggleHiddenStatusItem,
     usageFiguresText,
+    type ProviderUsageSummary,
     type SessionMetricsView,
     type StatusSegment,
   } from '../statusBar';
@@ -27,6 +29,7 @@
     TurnRate,
     UpdateCheckResult,
   } from '../types';
+  import LabIcon from './LabIcon.svelte';
   import StatusBarIcon from './StatusBarIcon.svelte';
 
   /**
@@ -67,6 +70,14 @@
     hiddenItems?: readonly string[];
     /** Save a new choice of hidden items. Without it the menu offers no show or hide. */
     onHiddenItemsChange?: ((next: string[]) => void) | null;
+    /** Whether the optional right-side provider account usage strip is enabled. */
+    showAccountUsage?: boolean;
+    /** Summarized provider account usage entries (from gateway account pool). */
+    accountUsage?: readonly ProviderUsageSummary[];
+    /** Whether a manual refresh of account usage is in flight. */
+    refreshingAccountUsage?: boolean;
+    /** Manually refresh provider account usage. */
+    onRefreshAccountUsage?: (() => void) | null;
   }
 
   let {
@@ -93,7 +104,15 @@
     onOpenUpdate,
     hiddenItems = [],
     onHiddenItemsChange = null,
+    showAccountUsage = false,
+    accountUsage = [],
+    refreshingAccountUsage = false,
+    onRefreshAccountUsage = null,
   }: Props = $props();
+
+  const accountUsageVisible = $derived(
+    showAccountUsage && !hiddenItems.includes('account-usage'),
+  );
 
   let countdownTick = $state(0);
   let barWidth = $state(0);
@@ -285,6 +304,59 @@
     {/each}
   </div>
   <div class="iris-statusbar-side iris-statusbar-side-end">
+    {#if accountUsageVisible}
+      <div
+        class="iris-status-segment iris-status-tone-normal"
+        data-segment="account-usage"
+        data-account-usage-strip
+        aria-label="Provider account usage"
+      >
+        <span class="iris-dim">Used</span>
+        {#if accountUsage.length === 0}
+          <span class="iris-dim" title="No provider usage data reported">{DASH}</span>
+        {:else}
+          {#each accountUsage as item (item.provider)}
+            <span
+              class="inline-flex items-center gap-1 whitespace-nowrap"
+              title={item.tooltip}
+              data-account-usage-provider={item.provider}
+            >
+              <LabIcon icon={item.icon} label={item.name} />
+              <span class="font-mono text-[10.5px]">
+                {item.percent !== null ? `${item.percent}%` : (item.statusLabel ?? DASH)}
+              </span>
+            </span>
+          {/each}
+        {/if}
+        {#if onRefreshAccountUsage}
+          <button
+            type="button"
+            class="iris-wash-hover iris-focus-ring inline-flex h-4 w-4 items-center justify-center rounded iris-dim"
+            aria-label="Refresh account usage"
+            title="Refresh account usage"
+            data-refresh-account-usage
+            disabled={refreshingAccountUsage}
+            onclick={() => onRefreshAccountUsage?.()}
+          >
+            <svg
+              width="11"
+              height="11"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              class={refreshingAccountUsage ? 'animate-spin' : ''}
+              aria-hidden="true"
+            >
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
+              <path d="M13.5 2.5v2.75h-2.75" />
+            </svg>
+          </button>
+        {/if}
+      </div>
+    {/if}
     {#each rightSegments as segment (segment.id)}
       {@render segmentItem(segment)}
     {/each}

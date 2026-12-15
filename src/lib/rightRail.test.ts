@@ -4,12 +4,17 @@ import {
   RIGHT_RAIL_DEFAULT_WIDTH,
   RIGHT_RAIL_LABELS_MIN_WIDTH,
   RIGHT_RAIL_CHAT_WIDTH,
+  RIGHT_RAIL_MAX_PANES,
   RIGHT_RAIL_MIN_WIDTH,
   RIGHT_RAIL_TABS,
   adjacentRightRailTab,
+  clampRightRailPaneCount,
   clampRightRailWidth,
+  defaultSecondaryRightRailTab,
   nextRightRailPreset,
   parseRightRailOpen,
+  parseRightRailSecondaryTab,
+  parseRightRailSplit,
   parseRightRailTab,
   parseRightRailWidth,
   rightRailIsOverlay,
@@ -21,8 +26,9 @@ import {
 import { RIGHT_RAIL_TAB_BODIES } from './rightRailTabs';
 
 describe('right rail tabs', () => {
-  it('lists the seven tabs in display order', () => {
+  it('lists the eight tabs in display order with environment first', () => {
     expect(RIGHT_RAIL_TABS.map((tab) => tab.id)).toEqual([
+      'environment',
       'artifacts',
       'files',
       'terminal',
@@ -51,11 +57,12 @@ describe('right rail tabs', () => {
   });
 
   it('steps to the neighbouring tab and wraps at both ends', () => {
+    expect(adjacentRightRailTab('environment', 1)).toBe('artifacts');
     expect(adjacentRightRailTab('artifacts', 1)).toBe('files');
     expect(adjacentRightRailTab('files', -1)).toBe('artifacts');
     expect(adjacentRightRailTab('changes', 1)).toBe('agents');
-    expect(adjacentRightRailTab('agents', 1)).toBe('artifacts');
-    expect(adjacentRightRailTab('artifacts', -1)).toBe('agents');
+    expect(adjacentRightRailTab('agents', 1)).toBe('environment');
+    expect(adjacentRightRailTab('environment', -1)).toBe('agents');
   });
 
   it('keeps the Browser tab and the Sandbox tab apart', () => {
@@ -183,5 +190,30 @@ describe('right rail tab labels', () => {
     // Six labels do not fit at the default width.
     expect(RIGHT_RAIL_LABELS_MIN_WIDTH).toBeGreaterThan(RIGHT_RAIL_DEFAULT_WIDTH);
     expect(rightRailShowsLabels(RIGHT_RAIL_DEFAULT_WIDTH)).toBe(false);
+  });
+});
+
+describe('right rail split panes', () => {
+  it('caps panes at 2 and parses saved split state', () => {
+    expect(RIGHT_RAIL_MAX_PANES).toBe(2);
+    expect(clampRightRailPaneCount(0)).toBe(1);
+    expect(clampRightRailPaneCount(1)).toBe(1);
+    expect(clampRightRailPaneCount(2)).toBe(2);
+    expect(clampRightRailPaneCount(3)).toBe(2);
+    expect(clampRightRailPaneCount(99)).toBe(2);
+    expect(clampRightRailPaneCount(Number.NaN)).toBe(1);
+
+    expect(parseRightRailSplit(true)).toBe(true);
+    expect(parseRightRailSplit(false)).toBe(false);
+    expect(parseRightRailSplit(undefined)).toBe(false);
+    expect(parseRightRailSplit('true')).toBe(false);
+  });
+
+  it('picks a complementary secondary tab when saved value is missing or invalid', () => {
+    expect(defaultSecondaryRightRailTab('artifacts')).toBe('files');
+    expect(defaultSecondaryRightRailTab('files')).toBe('artifacts');
+    expect(parseRightRailSecondaryTab('terminal', 'artifacts')).toBe('terminal');
+    expect(parseRightRailSecondaryTab(undefined, 'artifacts')).toBe('files');
+    expect(parseRightRailSecondaryTab('unknown', 'files')).toBe('artifacts');
   });
 });

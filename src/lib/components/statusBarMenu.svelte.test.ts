@@ -50,6 +50,7 @@ function render(initial: Record<string, unknown> = {}) {
     hermesHostName: 'Local Host',
     onOpenUpdate: () => {},
     hiddenItems: [] as string[],
+    showAccountUsage: false,
     // The owner applies and saves the choice, as the app does.
     onHiddenItemsChange: ((next: string[]) => {
       changes.push(next);
@@ -94,6 +95,7 @@ describe('status bar right-click', () => {
       'Hide turn tokens',
       'Hide tokens per second',
       'Hide message count',
+      'Hide account usage',
       'Hide commits behind',
       'Hide Hermes version',
       'Hide Iris version',
@@ -197,5 +199,36 @@ describe('status bar right-click', () => {
     render({ onHiddenItemsChange: null });
     rightClick(bar());
     expect(menuLabels()).toEqual(['Copy usage figures']);
+  });
+
+  it('renders the optional right-side Account Usage strip with provider icons, percentages, and refresh', () => {
+    const onRefreshAccountUsage = vi.fn();
+    const { props } = render({
+      showAccountUsage: false,
+      accountUsage: [
+        { provider: 'anthropic', name: 'Anthropic', icon: 'claude', percent: 38, tooltip: 'Anthropic: 38% used' },
+        { provider: 'google', name: 'Google', icon: 'gemini', percent: 15, tooltip: 'Google: 15% used' },
+      ],
+      onRefreshAccountUsage,
+    });
+    expect(bar().querySelector('[data-account-usage-strip]')).toBeNull();
+
+    props.showAccountUsage = true;
+    flushSync();
+    const strip = bar().querySelector<HTMLElement>('[data-account-usage-strip]')!;
+    expect(strip).not.toBeNull();
+    expect(strip.textContent).toContain('Used');
+    expect(strip.textContent).toContain('38%');
+    expect(strip.textContent).toContain('15%');
+    expect(strip.querySelector('[data-lab-icon="claude"]')).not.toBeNull();
+    expect(strip.querySelector('[data-lab-icon="gemini"]')).not.toBeNull();
+
+    strip.querySelector<HTMLButtonElement>('[data-refresh-account-usage]')!.click();
+    expect(onRefreshAccountUsage).toHaveBeenCalledTimes(1);
+
+    // Can also be hidden from the status bar right-click menu
+    rightClick(bar());
+    chooseMenuItem('toggle-account-usage');
+    expect(bar().querySelector('[data-account-usage-strip]')).toBeNull();
   });
 });

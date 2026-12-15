@@ -42,6 +42,7 @@
     getRun,
     getSession,
     getSessionLinks,
+    getAccountPool,
     getSessionMessages,
     getSessionSeen,
     getSessionMetrics,
@@ -95,7 +96,12 @@
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseAgentOrder, parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
   import { parseActivityDetail } from './lib/transcript';
-  import { DEFAULT_SHOW_MESSAGE_TIMESTAMPS, parseShowMessageTimestamps } from './lib/messageTime';
+  import {
+    DEFAULT_SHOW_MESSAGE_TIMESTAMPS,
+    DEFAULT_SHOW_MESSAGE_USAGE,
+    parseShowMessageTimestamps,
+    parseShowMessageUsage,
+  } from './lib/messageTime';
   import {
     DEFAULT_MENU_TRANSPARENCY,
     applyMenuTransparency,
@@ -200,9 +206,13 @@
   } from './lib/sessionTitles';
   import { TITLE_FIELDS, mergeSessionList, withFields } from './lib/sessionList';
   import {
+    DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
     mergeSessionMetrics,
     parseHiddenStatusItems,
+    parseStatusBarAccountUsage,
+    summarizeAccountUsage,
     toSessionMetricsView,
+    type ProviderUsageSummary,
     type SessionMetricsView,
   } from './lib/statusBar';
   import { railRequests } from './lib/railRequests.svelte';
@@ -232,10 +242,14 @@
     parseCollapsedGroups,
     parseSidebarWidth,
   } from './lib/sidebarLayout';
+  import { parseHiddenEnvironmentSections } from './lib/environmentTab';
   import {
     RIGHT_RAIL_DEFAULT_TAB,
     RIGHT_RAIL_DEFAULT_WIDTH,
+    defaultSecondaryRightRailTab,
     parseRightRailOpen,
+    parseRightRailSecondaryTab,
+    parseRightRailSplit,
     parseRightRailTab,
     parseRightRailWidth,
   } from './lib/rightRail';
@@ -347,6 +361,7 @@
   let chatWidth = $state<ChatWidthMode>('comfortable');
   let activityDetail = $state<ActivityDetailMode>('compact');
   let showMessageTimestamps = $state(DEFAULT_SHOW_MESSAGE_TIMESTAMPS);
+  let showMessageUsage = $state(DEFAULT_SHOW_MESSAGE_USAGE);
   let sidebarWidth = $state(SIDEBAR_DEFAULT_WIDTH);
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
@@ -356,6 +371,10 @@
   // tab open (see `sandboxSessions.ts`). What is on screen is `shownRightRail`.
   let railState = $state.raw<RailState>(initialRailState(false, RIGHT_RAIL_DEFAULT_TAB));
   let rightRailWidth = $state(RIGHT_RAIL_DEFAULT_WIDTH);
+  let rightRailSplit = $state(false);
+  let rightRailSecondaryTab = $state<RightRailTabId>(defaultSecondaryRightRailTab(RIGHT_RAIL_DEFAULT_TAB));
+  let rightRailMaximized = $state(false);
+  let environmentHiddenSections = $state<string[]>([]);
   // Text size of the two regions that are sized independently, in percent.
   let chatTextSize = $state(TEXT_ZOOM_DEFAULT);
   let sidebarTextSize = $state(TEXT_ZOOM_DEFAULT);
@@ -366,6 +385,9 @@
   let statusBarVisible = $state(true);
   /** Items taken off the status bar from its right-click menu. */
   let statusBarHiddenItems = $state<string[]>([]);
+  let statusBarAccountUsage = $state(DEFAULT_STATUS_BAR_ACCOUNT_USAGE);
+  let accountUsageItems = $state<ProviderUsageSummary[]>([]);
+  let refreshingAccountUsage = $state(false);
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
   let updateChannel = $state<UpdateChannel>(DEFAULT_UPDATE_CHANNEL);
   let updateCheck = $state<UpdateCheckResult | null>(null);
@@ -424,6 +446,7 @@
       chatWidth,
       activityDetail,
       showMessageTimestamps,
+      showMessageUsage,
       sidebarWidth,
       sidebarCollapsed,
       collapsedGroups,
@@ -431,16 +454,62 @@
       sidebarTextSize,
       statusBarVisible,
       statusBarHiddenItems,
+      statusBarAccountUsage,
       menuTransparency,
       updateChannel,
       rightRailOpen: railState.open,
       rightRailWidth,
       rightRailTab: railState.tab,
+      rightRailSplit,
+      rightRailSecondaryTab,
+      environmentHiddenSections,
       hostFilter,
       // An empty string clears the saved value; leaving the key out would keep it.
       startupAgentId: startupAgentId ?? '',
     };
   }
+
+  let accountUsageRequestSeq = 0;
+  let accountUsageInFlightAgentId: string | null = null;
+
+  async function refreshAccountUsage(requestedAgentId?: string | null) {
+    const agentId = requestedAgentId ?? selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
+    if (!agentId) {
+      accountUsageRequestSeq += 1;
+      accountUsageInFlightAgentId = null;
+      refreshingAccountUsage = false;
+      accountUsageItems = [];
+      return;
+    }
+    if (refreshingAccountUsage && accountUsageInFlightAgentId === agentId) return;
+    const seq = ++accountUsageRequestSeq;
+    accountUsageInFlightAgentId = agentId;
+    refreshingAccountUsage = true;
+    try {
+      const snapshot = await getAccountPool(agentId);
+      if (seq !== accountUsageRequestSeq) return;
+      accountUsageItems = summarizeAccountUsage(snapshot);
+    } catch {
+      if (seq !== accountUsageRequestSeq) return;
+      accountUsageItems = [];
+    } finally {
+      if (seq === accountUsageRequestSeq) {
+        accountUsageInFlightAgentId = null;
+        refreshingAccountUsage = false;
+      }
+    }
+  }
+
+  $effect(() => {
+    const enabled =
+      statusBarVisible &&
+      statusBarAccountUsage &&
+      !statusBarHiddenItems.includes('account-usage') &&
+      Boolean(bootstrap);
+    const agentId = selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
+    if (!enabled || !agentId) return;
+    void untrack(() => refreshAccountUsage(agentId));
+  });
 
   /** Select a host, or All hosts with null, and remember the choice. */
   function setHostFilter(next: string | null) {
@@ -2236,6 +2305,7 @@
       chatWidth = parseChatWidth(data.config.ui.chatWidth);
       activityDetail = parseActivityDetail(data.config.ui.activityDetail);
       showMessageTimestamps = parseShowMessageTimestamps(data.config.ui.showMessageTimestamps);
+      showMessageUsage = parseShowMessageUsage(data.config.ui.showMessageUsage);
       sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
       sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
       collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
@@ -2244,9 +2314,18 @@
         parseRightRailTab(data.config.ui.rightRailTab),
       );
       rightRailWidth = parseRightRailWidth(data.config.ui.rightRailWidth);
+      rightRailSplit = parseRightRailSplit(data.config.ui.rightRailSplit);
+      rightRailSecondaryTab = parseRightRailSecondaryTab(
+        data.config.ui.rightRailSecondaryTab,
+        railState.tab,
+      );
+      environmentHiddenSections = parseHiddenEnvironmentSections(
+        data.config.ui.environmentHiddenSections,
+      );
       ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
       statusBarVisible = data.config.ui.statusBarVisible !== false;
       statusBarHiddenItems = parseHiddenStatusItems(data.config.ui.statusBarHiddenItems);
+      statusBarAccountUsage = parseStatusBarAccountUsage(data.config.ui.statusBarAccountUsage);
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       updateChannel = parseUpdateChannel(data.config.ui.updateChannel);
       startupAgentId = parseStartupAgentId(data.config.ui.startupAgentId);
@@ -2349,6 +2428,9 @@
       // Always cancelled, so the webview never reloads the window on this key.
       e.preventDefault();
       toggleRightRail();
+    } else if (matchesShortcut(e, 'app.splitRightRail')) {
+      e.preventDefault();
+      toggleRightRailSplit();
     } else if (matchesShortcut(e, 'app.newSession')) {
       e.preventDefault();
       startNewSession(null);
@@ -2389,6 +2471,7 @@
     }
     if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.showMessageTimestamps !== undefined) showMessageTimestamps = patch.showMessageTimestamps;
+    if (patch.showMessageUsage !== undefined) showMessageUsage = patch.showMessageUsage;
     if (patch.density !== undefined) density = patch.density;
     if (patch.groupBy !== undefined) groupBy = patch.groupBy;
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
@@ -2396,6 +2479,7 @@
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.projectOrderMode !== undefined) projectOrderMode = patch.projectOrderMode;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
+    if (patch.statusBarAccountUsage !== undefined) statusBarAccountUsage = patch.statusBarAccountUsage;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
     if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
@@ -2486,12 +2570,54 @@
     if (open && !bootstrap) return;
     const shown = shownRightRail;
     const nextTab = tab ?? shown.tab;
+    if (!open && rightRailMaximized) rightRailMaximized = false;
     if (open === shown.open && nextTab === shown.tab) return;
     if (!open || nextTab !== 'web') pendingBrowserUrl = null;
     const before = railState;
     railState = setRail(before, railKey, open, nextTab);
     // Only the window-wide pair is saved; the Sandbox tab's sessions are not.
     if (railState.open !== before.open || railState.tab !== before.tab) void persistUiQuietly();
+  }
+
+  function handleRightRailSplitChange(next: boolean) {
+    if (next === rightRailSplit) return;
+    rightRailSplit = next;
+    if (bootstrap) void persistUiQuietly();
+  }
+
+  function handleRightRailSecondaryTabChange(tab: RightRailTabId) {
+    if (tab === rightRailSecondaryTab) return;
+    rightRailSecondaryTab = tab;
+    if (bootstrap) void persistUiQuietly();
+  }
+
+  function handleEnvironmentHiddenSectionsChange(hidden: string[]) {
+    environmentHiddenSections = parseHiddenEnvironmentSections(hidden);
+    if (bootstrap) void persistUiQuietly();
+  }
+
+  function openRailTabSmart(tab: RightRailTabId) {
+    if (rightRailSplit && shownRightRail.open && shownRightRail.tab !== tab) {
+      handleRightRailSecondaryTabChange(tab);
+    } else {
+      setRightRailOpen(true, tab);
+    }
+  }
+
+  function openContextUsageDrilldown() {
+    railRequests.openContextUsage();
+    setRightRailOpen(true, 'environment');
+  }
+
+  function toggleRightRailSplit() {
+    if (!bootstrap) return;
+    if (!shownRightRail.open) {
+      rightRailSplit = true;
+      setRightRailOpen(true);
+      void persistUiQuietly();
+      return;
+    }
+    handleRightRailSplitChange(!rightRailSplit);
   }
 
   /** Add text from a rail tab to the message being written in the open session. */
@@ -2581,8 +2707,9 @@
   }
 
   // Artifacts: `openInArtifacts` (the chat, other rail tabs) shows the rail on its tab, and
-  // reads a relative path in the project folder of the session on screen.
-  $effect(() => registerArtifactRail(() => setRightRailOpen(true, 'artifacts')));
+  // reads a relative path in the project folder of the session on screen. When split, it
+  // targets pane 2 automatically unless pane 1 is already Artifacts.
+  $effect(() => registerArtifactRail(() => openRailTabSmart('artifacts')));
   $effect(() => {
     const session = activeView === 'sessions' ? selectedSession : null;
     setArtifactSession(
@@ -3687,7 +3814,7 @@
     </SidebarFrame>
 
     <!-- Main Content Surface -->
-    <main class="relative flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
+    <main class="relative min-h-0 min-w-0 flex-1 flex-col bg-transparent {rightRailMaximized && shownRightRail.open && !isMobileViewport ? 'hidden' : 'flex'}">
       {#if activeView === 'crons'}
         {#if bootstrap}
           <CronsWorkspace
@@ -3725,6 +3852,8 @@
           onNoticeAnchored={(runId, turnId) => handleNoticeAnchored(selKey, runId, turnId)}
           {activityDetail}
           showTimestamps={showMessageTimestamps}
+          showUsage={showMessageUsage}
+          onOpenUsage={openContextUsageDrilldown}
           draft={draftsBySession[selKey] ?? ''}
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
@@ -3853,6 +3982,9 @@
       open={shownRightRail.open}
       width={rightRailWidth}
       tab={shownRightRail.tab}
+      split={rightRailSplit}
+      secondaryTab={rightRailSecondaryTab}
+      maximized={rightRailMaximized}
       unloadedTabs={railUnloadedTabs}
       reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
       context={{
@@ -3878,9 +4010,33 @@
           void openDeepLinkTarget({ sessionId, agentId, host: null, profile: null }),
         sessionTitle: (agentId, sessionId) =>
           sessions.find((s) => s.agentId === agentId && s.id === sessionId)?.title || null,
+        host: railSession
+          ? (bootstrap?.config.hosts.find((h) => h.id === railSession.hostId) ?? null)
+          : null,
+        hostHealth: railSession
+          ? (hostHealth.find((h) => h.hostId === railSession.hostId) ?? null)
+          : null,
+        sessionLink: railSession
+          ? {
+              agentId: railSession.agentId,
+              hostId: railSession.hostId,
+              mode: connectionAgents.has(railSession.agentId) ? 'session' : 'api',
+              state: connectionAgents.has(railSession.agentId) ? 'connected' : 'idle',
+              detail: null,
+            }
+          : null,
+        metrics: metricsBySession[railKey] ?? null,
+        lastUsage: lastUsageBySession[railKey] ?? null,
+        skills: railSession ? (skillsByAgent[railSession.agentId] ?? []) : [],
+        environmentHiddenSections,
+        onEnvironmentHiddenSectionsChange: handleEnvironmentHiddenSectionsChange,
+        openRailTab: openRailTabSmart,
       }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}
+      onSplitChange={handleRightRailSplitChange}
+      onSecondaryTabChange={handleRightRailSecondaryTabChange}
+      onMaximizedChange={(next) => (rightRailMaximized = next)}
       onClose={closeRightRail}
     />
    </div>
@@ -3896,6 +4052,7 @@
             sidebarTextSize,
             activityDetail,
             showMessageTimestamps,
+      showMessageUsage,
             density,
             groupBy,
             orderBy,
@@ -3908,6 +4065,7 @@
             startupAgentId,
             agentSettings,
             statusBarVisible,
+            statusBarAccountUsage,
             menuTransparency,
             updateChannel,
           }}
@@ -3966,6 +4124,10 @@
         statusBarHiddenItems = next;
         void persistUiQuietly();
       }}
+      showAccountUsage={statusBarAccountUsage}
+      accountUsage={accountUsageItems}
+      {refreshingAccountUsage}
+      onRefreshAccountUsage={refreshAccountUsage}
     />
   {/if}
 </div>
