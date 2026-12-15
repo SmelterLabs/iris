@@ -9,8 +9,10 @@
 //! host has passed `tickets --probe` (Rule 1), refusals never fall back to `:8642`.
 
 use crate::account_pool::{AccountPoolSnapshot, ProviderAccountPool};
-use crate::agent_models::{GatewayDelegationDefaults, GatewayFallbackChain, SessionModelEvents};
-use crate::config::{FavoriteModel, IrisConfig, SubagentModelConfig};
+use crate::agent_models::{
+    GatewayDelegationDefaults, GatewayFallbackChain, GatewayToolRoutes, SessionModelEvents,
+};
+use crate::config::{ComputerUseRouteConfig, FavoriteModel, IrisConfig, SubagentModelConfig};
 use crate::gateway::{
     platform_issues, AgentFetchError, AllJobsResponse, AllSessionsResponse,
     GatewayPendingApproval, HostHealthStatus, JobRecord, ModelOptionsResponse, NormalizedSession,
@@ -2069,6 +2071,54 @@ pub async fn set_delegation_defaults_native(
         Err(err) if is_method_not_found(&err) => {
             Ok(Some(GatewayDelegationDefaults::bridge_absent()))
         }
+        Err(err) => Err(map_native_err(err)),
+    }
+}
+
+pub async fn get_tool_routes_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<Option<GatewayToolRoutes>, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(None);
+    };
+    match host_link
+        .rpc_call(
+            profile.as_deref(),
+            &bridge_method("tool_routes_get"),
+            json!({}),
+            RPC_TIMEOUT,
+        )
+        .await
+    {
+        Ok(raw) => Ok(Some(crate::agent_models::parse_tool_routes(&raw))),
+        Err(err) if is_method_not_found(&err) => Ok(Some(GatewayToolRoutes::bridge_absent())),
+        Err(err) => Err(map_native_err(err)),
+    }
+}
+
+pub async fn set_tool_routes_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    computer_use: Option<&ComputerUseRouteConfig>,
+) -> Result<Option<GatewayToolRoutes>, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(None);
+    };
+    let body = crate::agent_models::tool_routes_wire_body(computer_use);
+    match host_link
+        .rpc_call(
+            profile.as_deref(),
+            &bridge_method("tool_routes_set"),
+            body,
+            RPC_TIMEOUT,
+        )
+        .await
+    {
+        Ok(raw) => Ok(Some(crate::agent_models::parse_tool_routes(&raw))),
+        Err(err) if is_method_not_found(&err) => Ok(Some(GatewayToolRoutes::bridge_absent())),
         Err(err) => Err(map_native_err(err)),
     }
 }

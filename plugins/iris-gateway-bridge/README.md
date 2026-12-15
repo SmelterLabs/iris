@@ -291,7 +291,7 @@ Hermes keeps an ordered list of fallback models per profile (`fallback_providers
 |---|---|
 | `GET /api/iris/model/fallback` | The profile's fallback chain, in order: `{ "chain": [{ "provider", "model" }] }`. |
 | `PUT /api/iris/model/fallback` | Replace the chain with `{ "chain": [...] }`. An empty list turns fallback off. |
-| `GET /api/iris/sessions/{id}/model-events` | The switches recorded for one session: which model could not answer, which one took over, and why. |
+| `GET /api/iris/sessions/{id}/model-events` | The switches recorded for one session: fallback switches (`kind: "fallback"`) and temporary tool-route transitions (`kind: "routed"` with `route`, `action`, `effort`, and `reason`). |
 
 All three also exist under `/p/<profile>` and act on that profile.
 
@@ -315,6 +315,20 @@ Hermes reads `delegation.provider`, `delegation.model`, and `delegation.reasonin
 - All untouched `delegation` keys (`backend`, `backends`, `fallback_providers`, `max_concurrent_children`, etc.) are preserved, and secrets or endpoint URLs are never returned.
 - Managed or read-only configurations (including `hermes_cli.config.is_managed()`) report `writable: false` and refuse writes with HTTP `409`.
 
+## Tool Route Configuration Routes (`computer_use`)
+
+Hermes supports temporary per-turn model switching during matching tool loops through `tool_routes` in each profile's `config.yaml`. `tool_routes.py` exposes profile-scoped config sync for the `name: computer_use` entry and read-only toolset/MCP scope discovery over both Legacy HTTP (including `/p/<profile>`) and Native WS `plugin-rpc-v1`:
+
+| Route | Purpose |
+|---|---|
+| `GET /api/iris/model/tool-routes` | Return `{ "api_version": 1, "supported", "writable", "computer_use", "available_scopes": { "toolsets", "mcp_servers" } }`. |
+| `PUT /api/iris/model/tool-routes` | Update or remove only the `name: computer_use` entry under `tool_routes` using `{ "computer_use": {...} \| null }`. |
+
+- Older Hermes builds without `agent.tool_turn_route` fail open cleanly with `supported: false`.
+- Writing updates only the `name: computer_use` entry in `tool_routes` and leaves any other user-defined `tool_routes` entries untouched.
+- Scope discovery delegates to `hermes_cli.inventory.list_tool_route_scopes()` when available and degrades cleanly to safe read-only discovery with names and enabled flags only; credentials, endpoint URLs, commands, environment variables, and MCP headers are never returned.
+- Managed or read-only configurations report `writable: false` and refuse writes with HTTP `409`.
+
 ## Native Gateway RPCs (`plugin-rpc-v1`)
 
 Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods over Hermes's native WebSocket (`ctx.register_rpc`, failing open on older Hermes builds without `plugin-rpc-v1`) so local native Iris clients never need `:8642` even for bridge-only features:
@@ -325,6 +339,7 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 | `plugin.iris-gateway-bridge.approval_respond` | Respond to a pending approval (`session_id`, `request_id`, `execution_generation`, `choice`). |
 | `plugin.iris-gateway-bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
 | `plugin.iris-gateway-bridge.delegation_defaults_get` / `_set` | Read or update the profile's sub-agent default model and reasoning effort (`delegation.provider`, `delegation.model`, `delegation.reasoning_effort`). |
+| `plugin.iris-gateway-bridge.tool_routes_get` / `_set` | Read or update the profile's `computer_use` entry in `tool_routes` and discover available toolsets and MCP servers. |
 | `plugin.iris-gateway-bridge.account_pool_list` / `_priority` / `_reset` / `_label` / `_order` | List or edit pooled provider accounts. |
 | `plugin.iris-gateway-bridge.title_capabilities` / `title_generate` | Query custom title generation capabilities or generate a session title. |
 

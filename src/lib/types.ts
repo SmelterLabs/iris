@@ -423,13 +423,18 @@ export interface GatewayDelegationDefaults {
   reasoningEffort: ReasoningEffort | null;
 }
 
-/** One switch from a model that could not answer to the next model of the chain. */
+/** One switch from a model that could not answer to the next model of the chain, or a temporary tool-route switch. */
 export interface ModelSwitchEvent {
   seq: number;
   /** Epoch seconds on the gateway's clock. */
   at: number;
+  /** `'fallback'` for fallback-chain switches, `'routed'` for temporary tool-route switches. */
+  kind?: 'fallback' | 'routed' | string;
+  route?: string | null;
+  action?: string | null;
   from: FavoriteModel;
   to: FavoriteModel;
+  effort?: string | null;
   reason: string | null;
 }
 

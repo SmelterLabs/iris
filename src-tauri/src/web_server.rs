@@ -538,6 +538,17 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "get_agent_tool_routes" => map_cmd(
+            agent_models::get_agent_tool_routes(state, req_arg(&args, "agentId")?).await,
+        ),
+        "set_agent_tool_routes" => map_cmd(
+            agent_models::set_agent_tool_routes(
+                state,
+                req_arg(&args, "agentId")?,
+                opt_arg(&args, "computerUse")?,
+            )
+            .await,
+        ),
         "get_session_model_events" => map_cmd(
             agent_models::get_session_model_events(
                 state,
