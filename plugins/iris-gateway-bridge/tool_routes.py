@@ -43,6 +43,7 @@ MAX_SCOPE_ENTRIES = 64
 MAX_EXIT_ROUNDS = 50
 DEFAULT_MIN_CALLS = 2
 DEFAULT_EXIT_AFTER_NON_MATCHING_ROUNDS = 3
+BUILTIN_COMPUTER_USE_TOOLSETS: tuple[str, ...] = ("browser", "computer_use")
 
 VALID_EFFORTS: tuple[str, ...] = (
     "none",
@@ -309,7 +310,27 @@ def parse_requested_computer_use(body: Any) -> Optional[dict[str, Any]]:
             "invalid_reasoning_effort",
         )
 
-    toolsets = _parse_scope_list(raw.get("toolsets"), "toolsets")
+    has_toolsets = "toolsets" in raw and raw["toolsets"] is not None
+    has_include_builtin = "include_builtin_tools" in raw and raw["include_builtin_tools"] is not None
+    toolsets: Optional[list[str]]
+    include_builtin_tools: Optional[bool]
+    if has_toolsets:
+        toolsets = _parse_scope_list(raw.get("toolsets"), "toolsets")
+        include_builtin_tools = None
+    elif has_include_builtin:
+        raw_inc = raw["include_builtin_tools"]
+        if not isinstance(raw_inc, bool):
+            raise ToolRoutesError(
+                "'include_builtin_tools' must be a boolean.",
+                400,
+                "invalid_include_builtin_tools",
+            )
+        toolsets = None
+        include_builtin_tools = raw_inc
+    else:
+        toolsets = None
+        include_builtin_tools = None
+
     mcp_servers = _parse_scope_list(raw.get("mcp_servers"), "mcp_servers")
     tools = _parse_scope_list(raw.get("tools"), "tools")
     exit_tools = _parse_scope_list(raw.get("exit_tools"), "exit_tools")
@@ -328,24 +349,23 @@ def parse_requested_computer_use(body: Any) -> Optional[dict[str, Any]]:
     else:
         min_calls = raw_min_calls
 
-    raw_exit_rounds = raw.get(
-        "exit_after_non_matching_rounds", DEFAULT_EXIT_AFTER_NON_MATCHING_ROUNDS
-    )
-    if raw_exit_rounds is None:
-        exit_after = DEFAULT_EXIT_AFTER_NON_MATCHING_ROUNDS
-    elif isinstance(raw_exit_rounds, bool) or not isinstance(raw_exit_rounds, int):
-        raise ToolRoutesError(
-            f"'exit_after_non_matching_rounds' must be an integer between 0 and {MAX_EXIT_ROUNDS}.",
-            400,
-            "invalid_exit_after_non_matching_rounds",
-        )
-    elif raw_exit_rounds < 0 or raw_exit_rounds > MAX_EXIT_ROUNDS:
-        raise ToolRoutesError(
-            f"'exit_after_non_matching_rounds' must be between 0 and {MAX_EXIT_ROUNDS}.",
-            400,
-            "invalid_exit_after_non_matching_rounds",
-        )
+    exit_after: Optional[int]
+    if "exit_after_non_matching_rounds" not in raw or raw["exit_after_non_matching_rounds"] is None:
+        exit_after = None
     else:
+        raw_exit_rounds = raw["exit_after_non_matching_rounds"]
+        if isinstance(raw_exit_rounds, bool) or not isinstance(raw_exit_rounds, int):
+            raise ToolRoutesError(
+                f"'exit_after_non_matching_rounds' must be an integer between 0 and {MAX_EXIT_ROUNDS}.",
+                400,
+                "invalid_exit_after_non_matching_rounds",
+            )
+        if raw_exit_rounds < 0 or raw_exit_rounds > MAX_EXIT_ROUNDS:
+            raise ToolRoutesError(
+                f"'exit_after_non_matching_rounds' must be between 0 and {MAX_EXIT_ROUNDS}.",
+                400,
+                "invalid_exit_after_non_matching_rounds",
+            )
         exit_after = raw_exit_rounds
 
     if not enabled and provider is None and model is None:
@@ -358,6 +378,7 @@ def parse_requested_computer_use(body: Any) -> Optional[dict[str, Any]]:
         "model": model,
         "reasoning_effort": effort,
         "toolsets": toolsets,
+        "include_builtin_tools": include_builtin_tools,
         "mcp_servers": mcp_servers,
         "tools": tools,
         "exit_tools": exit_tools,
@@ -418,12 +439,40 @@ def apply_computer_use_route(
         merged["reasoning_effort"] = requested["reasoning_effort"]
     else:
         merged.pop("reasoning_effort", None)
-    merged["toolsets"] = list(requested["toolsets"])
+
+    req_toolsets = requested.get("toolsets")
+    req_include_builtin = requested.get("include_builtin_tools")
+    if req_toolsets is not None:
+        merged["toolsets"] = list(req_toolsets)
+    elif req_include_builtin is not None:
+        existing_toolsets = (
+            _clean_string_list(existing_entry.get("toolsets"))
+            if existing_entry is not None
+            else []
+        )
+        if req_include_builtin:
+            if any(ts in BUILTIN_COMPUTER_USE_TOOLSETS for ts in existing_toolsets):
+                merged["toolsets"] = existing_toolsets
+            else:
+                extras = [ts for ts in existing_toolsets if ts not in BUILTIN_COMPUTER_USE_TOOLSETS]
+                merged["toolsets"] = list(BUILTIN_COMPUTER_USE_TOOLSETS) + extras
+        else:
+            merged["toolsets"] = [
+                ts for ts in existing_toolsets if ts not in BUILTIN_COMPUTER_USE_TOOLSETS
+            ]
+    elif existing_entry is None or "toolsets" not in existing_entry:
+        merged["toolsets"] = []
+
     merged["mcp_servers"] = list(requested["mcp_servers"])
     merged["tools"] = list(requested["tools"])
     merged["exit_tools"] = list(requested["exit_tools"])
     merged["min_calls"] = int(requested["min_calls"])
-    merged["exit_after_non_matching_rounds"] = int(requested["exit_after_non_matching_rounds"])
+
+    req_exit_after = requested.get("exit_after_non_matching_rounds")
+    if req_exit_after is not None:
+        merged["exit_after_non_matching_rounds"] = int(req_exit_after)
+    elif existing_entry is None or "exit_after_non_matching_rounds" not in existing_entry:
+        merged["exit_after_non_matching_rounds"] = DEFAULT_EXIT_AFTER_NON_MATCHING_ROUNDS
 
     next_routes: list[Any] = []
     replaced = False

@@ -263,6 +263,127 @@ def test_disabled_without_model_removes_entry_while_disabled_with_model_preserve
     assert "tool_routes" not in access.config
 
 
+def test_omitted_exit_rounds_and_toolsets_preserve_hand_edited_values():
+    # User hand-edited exit_after_non_matching_rounds=5 and a custom toolset subset ["browser"].
+    access = FakeAccess(
+        {
+            "tool_routes": [
+                {
+                    "name": "computer_use",
+                    "enabled": True,
+                    "provider": "provider-alpha",
+                    "model": "alpha-gui",
+                    "toolsets": ["browser"],
+                    "mcp_servers": [],
+                    "tools": [],
+                    "exit_tools": [],
+                    "min_calls": 2,
+                    "exit_after_non_matching_rounds": 5,
+                }
+            ]
+        }
+    )
+
+    # Saving from Iris omits exit_after_non_matching_rounds and sends include_builtin_tools=True:
+    # hand-edited ["browser"] and exit_after_non_matching_rounds=5 survive intact.
+    updated = tr.write_tool_routes(
+        {
+            "computer_use": {
+                "enabled": True,
+                "provider": "provider-beta",
+                "model": "beta-gui",
+                "include_builtin_tools": True,
+                "mcp_servers": ["workstation"],
+                "tools": [],
+                "exit_tools": [],
+                "min_calls": 1,
+            }
+        },
+        access,
+    )
+    assert updated["computer_use"]["toolsets"] == ["browser"]
+    assert updated["computer_use"]["exit_after_non_matching_rounds"] == 5
+    assert updated["computer_use"]["mcp_servers"] == ["workstation"]
+    assert updated["computer_use"]["min_calls"] == 1
+
+    # Hand-edited custom non-builtin toolset survives toggling include_builtin_tools off and back on.
+    access.config["tool_routes"][0]["toolsets"] = ["browser", "vision"]
+    turned_off = tr.write_tool_routes(
+        {
+            "computer_use": {
+                "enabled": True,
+                "provider": "provider-beta",
+                "model": "beta-gui",
+                "include_builtin_tools": False,
+                "mcp_servers": ["workstation"],
+                "tools": [],
+                "exit_tools": [],
+                "min_calls": 1,
+            }
+        },
+        access,
+    )
+    assert turned_off["computer_use"]["toolsets"] == ["vision"]
+    assert turned_off["computer_use"]["exit_after_non_matching_rounds"] == 5
+
+    turned_back_on = tr.write_tool_routes(
+        {
+            "computer_use": {
+                "enabled": True,
+                "provider": "provider-beta",
+                "model": "beta-gui",
+                "include_builtin_tools": True,
+                "mcp_servers": ["workstation"],
+                "tools": [],
+                "exit_tools": [],
+                "min_calls": 1,
+            }
+        },
+        access,
+    )
+    assert turned_back_on["computer_use"]["toolsets"] == ["browser", "computer_use", "vision"]
+    assert turned_back_on["computer_use"]["exit_after_non_matching_rounds"] == 5
+
+    # Creating a brand-new entry with include_builtin_tools=True and omitted exit rounds gets defaults.
+    fresh_access = FakeAccess()
+    created = tr.write_tool_routes(
+        {
+            "computer_use": {
+                "enabled": True,
+                "provider": "provider-beta",
+                "model": "beta-gui",
+                "include_builtin_tools": True,
+                "mcp_servers": [],
+                "tools": [],
+                "exit_tools": [],
+                "min_calls": 2,
+            }
+        },
+        fresh_access,
+    )
+    assert created["computer_use"]["toolsets"] == ["browser", "computer_use"]
+    assert created["computer_use"]["exit_after_non_matching_rounds"] == 3
+
+    # Omitting both toolsets and include_builtin_tools preserves existing toolsets as-is.
+    access.config["tool_routes"][0]["toolsets"] = ["custom_only"]
+    kept = tr.write_tool_routes(
+        {
+            "computer_use": {
+                "enabled": True,
+                "provider": "provider-beta",
+                "model": "beta-gui",
+                "mcp_servers": [],
+                "tools": [],
+                "exit_tools": [],
+                "min_calls": 2,
+            }
+        },
+        access,
+    )
+    assert kept["computer_use"]["toolsets"] == ["custom_only"]
+    assert kept["computer_use"]["exit_after_non_matching_rounds"] == 5
+
+
 # --------------------------------------------------------------------------- validation
 
 
@@ -279,6 +400,7 @@ def test_disabled_without_model_removes_entry_while_disabled_with_model_preserve
         ({"computer_use": {"enabled": True, "provider": "p", "model": "m", "reasoning_effort": "turbo"}}, "invalid_reasoning_effort"),
         ({"computer_use": {"enabled": True, "provider": "p", "model": "m", "reasoning_effort": 5}}, "invalid_reasoning_effort"),
         ({"computer_use": {"enabled": True, "provider": "p", "model": "m", "toolsets": "browser"}}, "invalid_toolsets"),
+        ({"computer_use": {"enabled": True, "provider": "p", "model": "m", "include_builtin_tools": "yes"}}, "invalid_include_builtin_tools"),
         ({"computer_use": {"enabled": True, "provider": "p", "model": "m", "mcp_servers": [123]}}, "invalid_mcp_servers"),
         ({"computer_use": {"enabled": True, "provider": "p", "model": "m", "tools": ["bad\nname"]}}, "invalid_tools"),
         ({"computer_use": {"enabled": True, "provider": "p", "model": "m", "exit_tools": "release"}}, "invalid_exit_tools"),

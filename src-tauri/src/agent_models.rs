@@ -28,7 +28,6 @@ use crate::IrisState as State;
 const CHAIN_PATH: &str = "/api/iris/model/fallback";
 const DELEGATION_DEFAULTS_PATH: &str = "/api/iris/delegation/defaults";
 const TOOL_ROUTES_PATH: &str = "/api/iris/model/tool-routes";
-const BUILTIN_COMPUTER_USE_TOOLSETS: &[&str] = &["browser", "computer_use"];
 const DEFAULT_EXIT_AFTER_NON_MATCHING_ROUNDS: u32 = 3;
 /// A hand-written host chain can be longer than the chain Iris writes; it is shown, not edited.
 const MAX_READ_ENTRIES: usize = 32;
@@ -482,23 +481,20 @@ pub fn tool_routes_wire_body(route: Option<&ComputerUseRouteConfig>) -> Value {
     let Some(route) = route else {
         return json!({ "computer_use": null });
     };
-    let toolsets: Vec<&str> = if route.include_builtin_tools {
-        BUILTIN_COMPUTER_USE_TOOLSETS.to_vec()
-    } else {
-        Vec::new()
-    };
+    // Omit `toolsets` and `exit_after_non_matching_rounds` so the bridge preserves
+    // hand-edited values in config.yaml (`include_builtin_tools` toggles only the
+    // built-in computer-use toolsets while keeping custom subsets/extras intact).
     json!({
         "computer_use": {
             "enabled": route.enabled,
             "provider": route.model.as_ref().map(|m| m.provider.as_str()),
             "model": route.model.as_ref().map(|m| m.model.as_str()),
             "reasoning_effort": route.reasoning_effort.map(|e| e.as_str()),
-            "toolsets": toolsets,
+            "include_builtin_tools": route.include_builtin_tools,
             "mcp_servers": route.mcp_servers,
             "tools": route.extra_tools,
             "exit_tools": route.exit_tools,
             "min_calls": route.activation.min_calls(),
-            "exit_after_non_matching_rounds": DEFAULT_EXIT_AFTER_NON_MATCHING_ROUNDS,
         }
     })
 }
@@ -1108,12 +1104,11 @@ mod tests {
                     "provider": "provider-beta",
                     "model": "beta-gui",
                     "reasoning_effort": "low",
-                    "toolsets": ["browser", "computer_use"],
+                    "include_builtin_tools": true,
                     "mcp_servers": ["workstation"],
                     "tools": ["remote_click"],
                     "exit_tools": ["release_workstation"],
                     "min_calls": 1,
-                    "exit_after_non_matching_rounds": 3,
                 }
             })
         );

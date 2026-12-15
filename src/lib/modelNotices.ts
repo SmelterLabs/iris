@@ -27,7 +27,7 @@ export function switchesOfRun(
   if (!answer.bridgeAvailable || answer.gatewayNow === null) return [];
   const ageSec = Math.max(0, (nowMs - runStartedAtMs) / 1000);
   const since = answer.gatewayNow - ageSec - RUN_WINDOW_SLACK_SEC;
-  return answer.events.filter((event) => event.at >= since);
+  return answer.events.filter((event) => event.at >= since && event.kind !== 'routed');
 }
 
 /** Which run each recorded switch of a session was counted for, by switch identity. */
@@ -96,13 +96,14 @@ export function deriveModelNotice(
   >,
   switches: readonly ModelSwitchEvent[],
 ): ModelNotice | null {
-  if (switches.length > 0) {
+  const fallbackSwitches = switches.filter((event) => event.kind !== 'routed');
+  if (fallbackSwitches.length > 0) {
     return {
       runId: run.runId,
       turnId: null,
       kind: run.status === 'failed' ? 'exhausted' : 'switched',
-      tried: triedFromSwitches(switches),
-      reason: switches[0].reason,
+      tried: triedFromSwitches(fallbackSwitches),
+      reason: fallbackSwitches[0].reason,
     };
   }
   if (run.status !== 'completed') return null;

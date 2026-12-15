@@ -87,6 +87,35 @@ describe('model notices', () => {
     expect(switchesOfRun({ ...answer, gatewayNow: null }, nowMs - 20_000, nowMs)).toEqual([]);
   });
 
+  it('excludes temporary tool-route events from fallback notices on both completed and failed turns', () => {
+    const routed: ModelSwitchEvent = {
+      seq: 2,
+      at: 4_990,
+      kind: 'routed',
+      route: 'computer_use',
+      action: 'activated',
+      from: LARGE,
+      to: BETA,
+      effort: 'medium',
+      reason: 'computer_use',
+    };
+    const fallback: ModelSwitchEvent = {
+      ...hop(3, 4_995, LARGE, GAMMA, 'rate limited'),
+      kind: 'fallback',
+    };
+    const answer: SessionModelEvents = {
+      bridgeAvailable: true,
+      gatewayNow: 5_000,
+      events: [routed, fallback],
+    };
+    const nowMs = 1_000_000;
+    expect(switchesOfRun(answer, nowMs - 20_000, nowMs).map((e) => e.seq)).toEqual([3]);
+
+    // Passing routed events directly to deriveModelNotice never emits a fallback or exhausted notice.
+    expect(deriveModelNotice(run, [routed])).toBeNull();
+    expect(deriveModelNotice({ ...run, status: 'failed', servedModel: null }, [routed])).toBeNull();
+  });
+
   it('does not show the switch of one turn again under a turn sent right after it', () => {
     // Run 1 fell back at 101 s and ended; run 2 is sent 1.5 s later and stays on its model.
     const first = hop(1, 101, LARGE, BETA);
