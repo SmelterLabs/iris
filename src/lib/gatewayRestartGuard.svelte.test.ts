@@ -173,7 +173,8 @@ describe('the restart warning', () => {
       'proc_devserver001',
       'proc_checkout0002',
     ]);
-    expect(listed[0].textContent).toContain('pnpm run dev');
+    expect(listed[0].textContent).toContain('Dev server');
+    expect(listed[0].querySelector('[title="pnpm run dev"]')).not.toBeNull();
     expect(listed[0].textContent).toContain('Agent Alpha');
     expect(listed[0].textContent).toContain('Running · 2m 05s');
     // Enter must not restart by accident.

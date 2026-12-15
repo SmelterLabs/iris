@@ -143,7 +143,7 @@ describe('SubagentActivityGroup', () => {
     expect(el.querySelector('[data-model-logo]')?.getAttribute('data-working')).toBe('true');
     expect(el.querySelector('[data-model-tint]')?.getAttribute('data-model-tint')).toBe('claude');
     expect(el.style.getPropertyValue('--model-tint-bg')).toBe('var(--model-tint-claude-bg)');
-    expect(text(el, '[data-subagent-verb]')).toBe('· read_file: src-tauri/src/session_link.rs');
+    expect(text(el, '[data-subagent-verb]')).toBe('· Reading session_link.rs');
     expect(text(el, '[data-subagent-elapsed]')).toBe('8s');
     expect(el.querySelector('[data-subagent-dot]')).toBeNull();
 

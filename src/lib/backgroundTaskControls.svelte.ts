@@ -1,4 +1,4 @@
-import { describeControlFailure, describeUnsupportedSource, taskKey, type BackgroundTaskApi } from './backgroundTasks';
+import { describeControlFailure, describeUnsupportedSource, displayTaskLabel, taskKey, type BackgroundTaskApi } from './backgroundTasks';
 import { confirmDialog, quoteSubject } from './confirmDialog.svelte';
 import type { BackgroundTask, BackgroundTaskAction } from './types';
 
@@ -28,7 +28,7 @@ export function taskControls(
     if (action === 'stop') {
       const confirmed = await confirmDialog({
         title: 'Stop background task?',
-        message: `${quoteSubject(task.label, 'This task')} is ${
+        message: `${quoteSubject(displayTaskLabel(task), 'This task')} is ${
           task.status === 'paused' ? 'paused' : 'still running'
         } for ${task.agentName}.`,
         detail:

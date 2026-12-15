@@ -4,7 +4,7 @@
    * gateway restart would interrupt, with Cancel, stop-and-continue and continue-anyway.
    * Mounted once in `App.svelte`; nothing else should mount it.
    */
-  import { describeTaskStatus, formatTaskElapsed, taskKey } from '../backgroundTasks';
+  import { describeTaskStatus, displayTaskLabel, formatTaskElapsed, taskKey } from '../backgroundTasks';
   import {
     gatewayRestartGuardState,
     settleGatewayRestartGuard,
@@ -96,8 +96,8 @@
           {@const failure = pending.failures[taskKey(task)]}
           <li class="iris-card-subtle rounded-lg px-2.5 py-1.5 text-xs" data-restart-guard-task={task.id}>
             <div class="flex items-baseline justify-between gap-2">
-              <span class="min-w-0 truncate font-mono font-medium iris-ink" title={task.command}>
-                {task.label}
+              <span class="min-w-0 truncate font-medium iris-ink" title={task.command}>
+                {displayTaskLabel(task)}
               </span>
               <span class="shrink-0 text-scaled-[10.5px] iris-dim">
                 {state.label} · {formatTaskElapsed(task.elapsedSecs)}

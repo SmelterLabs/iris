@@ -380,7 +380,7 @@ describe('cleanSubagentText', () => {
     expect(subagentTitle({ goal: 'Subagent: CONTEXT: #88' })).toBe(SUBAGENT_FALLBACK_TITLE);
   });
 
-  it('cleans thoughts and summaries in the activity line but not tool arguments', () => {
+  it('cleans thoughts and summaries and translates tool calls into plain English', () => {
     expect(
       formatSubagentActivityLine(makeWorker({ lastThinking: '**Weighing** the pricing point…' })),
     ).toBe('Weighing the pricing point…');
@@ -393,7 +393,12 @@ describe('cleanSubagentText', () => {
       formatSubagentActivityLine(
         makeWorker({ lastTool: 'search_files', lastToolPreview: 'src/**/*.ts\n  __init__' }),
       ),
-    ).toBe('search_files: src/**/*.ts __init__');
+    ).toBe('Searching files');
+    expect(
+      formatSubagentActivityLine(
+        makeWorker({ lastTool: 'read_file', lastToolPreview: 'src-tauri/src/session_link.rs' }),
+      ),
+    ).toBe('Reading session_link.rs');
     expect(formatSubagentActivityLine(makeWorker({ status: 'completed', summary: '** **' }))).toBe(
       'Returned',
     );

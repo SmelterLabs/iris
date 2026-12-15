@@ -332,7 +332,10 @@ describe('scope', () => {
     expect(rows()).toHaveLength(1);
 
     const shown = row('proc_devserver001');
-    expect(shown.textContent).toContain('pnpm run dev --port 5173');
+    expect(shown.textContent).toContain('Dev server (port 5173)');
+    expect(shown.querySelector('[data-task-toggle-output]')!.getAttribute('title')).toBe(
+      'pnpm run dev --port 5173',
+    );
     expect(shown.querySelector('[data-task-state]')!.textContent).toBe('Running');
     expect(shown.querySelector('[data-task-elapsed]')!.textContent).toBe('1m 05s');
     expect(shown.querySelector('[data-task-last-line]')!.textContent).toContain('ready in 412 ms');
@@ -634,6 +637,7 @@ describe('output', () => {
       tailLines: 300,
     });
     const text = q('[data-task-output-text]')!;
+    expect(q('[data-task-output-command]')!.textContent?.trim()).toBe('pnpm run dev --port 5173');
     expect(text.textContent).toContain('Local: http://localhost:5173/');
     expect(q('[data-task-output-button]')!.getAttribute('aria-pressed')).toBe('true');
 
@@ -746,7 +750,7 @@ describe('pause, resume and stop', () => {
     await click('[data-task-stop]');
     const asked = confirmDialogState.current!.options;
     expect(asked.title).toBe('Stop background task?');
-    expect(asked.message).toContain('“pnpm run dev --port 5173”');
+    expect(asked.message).toContain('“Dev server (port 5173)”');
     expect(asked.message).toContain('still running');
     expect(asked.message).toContain('Agent Alpha');
     expect(asked.confirmLabel).toBe('Stop task');

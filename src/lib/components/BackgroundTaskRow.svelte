@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     describeTaskStatus,
+    displayTaskLabel,
     formatTaskElapsed,
     taskElapsedSecs,
   } from '../backgroundTasks';
@@ -55,6 +56,7 @@
   }: Props = $props();
 
   const state = $derived(describeTaskStatus(task));
+  const label = $derived(displayTaskLabel(task));
   const elapsed = $derived(formatTaskElapsed(taskElapsedSecs(task, fetchedAtMs, nowMs)));
   const agentTitle = $derived(
     `${task.agentName} · ${task.hostName}${task.profile ? ` · profile ${task.profile}` : ''}`,
@@ -75,11 +77,11 @@
       class="iris-task-label iris-focus-ring text-scaled-[12px]"
       title={task.command}
       aria-expanded={compact ? undefined : outputOpen}
-      aria-label="{task.label}: {stale ? 'Stale' : state.label}, {elapsed}. {compact ? 'Show output in Agents' : outputOpen ? 'Hide output' : 'Show output'}"
+      aria-label="{label}: {stale ? 'Stale' : state.label}, {elapsed}. {compact ? 'Show output in Agents' : outputOpen ? 'Hide output' : 'Show output'}"
       data-task-toggle-output
       onclick={() => onToggleOutput?.()}
     >
-      {task.label}
+      {label}
     </button>
     <span class="iris-task-time text-scaled-[10.5px]" data-task-elapsed>{elapsed}</span>
     {#if compact}
@@ -250,7 +252,6 @@
     border-radius: 4px;
     background: none;
     color: var(--ink);
-    font-family: var(--font-mono);
     font-weight: 400;
     text-align: left;
     text-overflow: ellipsis;

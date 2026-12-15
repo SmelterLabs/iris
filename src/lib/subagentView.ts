@@ -6,6 +6,7 @@
  */
 
 import { describeModel } from './modelDisplay';
+import { describeToolAction } from './plainActivity';
 import { isSubagentActive, type SubagentState, type SubagentStatus } from './subagents';
 import type { Turn } from './transcript';
 
@@ -268,10 +269,7 @@ export function formatSubagentActivityLine(item: SubagentState): string {
   }
   if (isSubagentActive(item.status)) {
     if (item.lastTool) {
-      // A tool preview is an argument (a path, a pattern, a command), not prose: it is put
-      // on one line and otherwise left as the tool received it.
-      const preview = item.lastToolPreview?.replace(/\s+/g, ' ').trim();
-      return preview ? `${item.lastTool}: ${preview}` : item.lastTool;
+      return describeToolAction(item.lastTool, item.lastToolPreview);
     }
     const thought = cleanSubagentText(item.lastThinking);
     if (thought) return thought;
