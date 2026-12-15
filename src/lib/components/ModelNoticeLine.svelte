@@ -1,12 +1,15 @@
 <script lang="ts">
   import { modelDisplayName } from '../modelDisplay';
+  import { effortText, parseReasoningEffort } from '../reasoningEffort';
   import type { ModelNotice, NoticeModel } from '../types';
   import ModelLabel from './ModelLabel.svelte';
 
   /**
-   * One quiet line under a turn that did not run on the model it started on: which models
-   * could not answer and which one did, or every model that was tried when none did. It sits
-   * outside the activity list, so folding activity never hides it.
+   * One quiet line under a turn that used another model:
+   * - `routed`: a temporary tool route (e.g., computer use) ran during the turn.
+   * - `switched`: one or more models could not answer and a fallback did.
+   * - `exhausted`: every model tried could not answer.
+   * It sits outside the activity list, so folding activity never hides it.
    */
   interface Props {
     notice: ModelNotice;
@@ -14,12 +17,26 @@
 
   let { notice }: Props = $props();
 
+  const routed = $derived(notice.kind === 'routed');
   const exhausted = $derived(notice.kind === 'exhausted');
   /** The models that could not answer: all of them when the turn failed. */
-  const failed = $derived(exhausted ? notice.tried : notice.tried.slice(0, -1));
+  const failed = $derived(routed ? [] : exhausted ? notice.tried : notice.tried.slice(0, -1));
   const used = $derived<NoticeModel | null>(
     exhausted ? null : (notice.tried[notice.tried.length - 1] ?? null),
   );
+
+  const routedEffort = $derived.by(() => {
+    const raw = notice.effort?.trim();
+    if (!raw) return null;
+    const parsed = parseReasoningEffort(raw);
+    return parsed ? effortText(parsed).name : raw;
+  });
+
+  const routePurpose = $derived.by(() => {
+    const raw = (notice.route ?? '').trim();
+    if (!raw || raw === 'computer_use') return 'computer use';
+    return raw.replace(/[_-]+/g, ' ');
+  });
 
   function name(m: NoticeModel): string {
     return modelDisplayName(m.model, { provider: m.provider });
@@ -27,6 +44,11 @@
 
   /** The whole line as one sentence, for screen readers. */
   const spoken = $derived.by(() => {
+    if (routed) {
+      const modelName = used ? name(used) : 'another model';
+      const effortPart = routedEffort ? ` (${routedEffort})` : '';
+      return `Used ${modelName}${effortPart} for ${routePurpose}.`;
+    }
     const names = failed.map(name).join(', ');
     const why = notice.reason ? ` (${notice.reason})` : '';
     if (exhausted) return `No model could answer this turn. Tried, in order: ${names}${why}.`;
@@ -41,7 +63,18 @@
   data-model-notice={notice.kind}
 >
   <span aria-hidden="true" class="iris-dim">↪</span>
-  {#if exhausted}
+  {#if routed}
+    <span>Used</span>
+    {#if used}
+      <span class="inline-flex items-center iris-text" data-model-notice-used>
+        <ModelLabel model={used.model} provider={used.provider} size="dense" />
+      </span>
+    {/if}
+    {#if routedEffort}
+      <span class="iris-dim" data-model-notice-effort>({routedEffort})</span>
+    {/if}
+    <span>for {routePurpose}</span>
+  {:else if exhausted}
     <span>No model could answer this turn. Tried, in order:</span>
     {#each failed as m, i (i)}
       <span class="inline-flex items-center" data-model-notice-tried>

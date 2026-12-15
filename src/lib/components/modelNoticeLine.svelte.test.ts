@@ -61,4 +61,39 @@ describe('model notice line', () => {
     expect(line.querySelector('[data-model-notice-used]')).toBeNull();
     expect(line.textContent).toContain('No model could answer this turn. Tried, in order:');
   });
+
+  it('renders a quiet routed notice with effort and never shows fallback failure wording', () => {
+    const line = render({
+      runId: 'run-3',
+      turnId: 'turn-5',
+      kind: 'routed',
+      tried: [{ provider: 'provider-beta', model: 'beta-one' }],
+      reason: 'computer_use',
+      route: 'computer_use',
+      effort: 'medium',
+    });
+    expect(line.getAttribute('data-model-notice')).toBe('routed');
+    expect(ids(line, '[data-model-notice-used]')).toEqual(['beta-one']);
+    expect(line.querySelector('[data-model-notice-failed]')).toBeNull();
+    expect(line.querySelector('[data-model-notice-effort]')?.textContent).toBe('(Medium)');
+    expect(line.textContent).toContain('Used');
+    expect(line.textContent).toContain('for computer use');
+    expect(line.textContent).not.toContain('could not answer');
+    expect(line.getAttribute('aria-label')).toBe('Used Beta One (Medium) for computer use.');
+  });
+
+  it('omits effort parentheses when a routed notice reports no effort', () => {
+    const line = render({
+      runId: 'run-4',
+      turnId: null,
+      kind: 'routed',
+      tried: [{ provider: 'provider-beta', model: 'beta-two' }],
+      reason: null,
+      route: 'computer_use',
+      effort: null,
+    });
+    expect(line.getAttribute('data-model-notice')).toBe('routed');
+    expect(line.querySelector('[data-model-notice-effort]')).toBeNull();
+    expect(line.getAttribute('aria-label')).toBe('Used Beta Two for computer use.');
+  });
 });

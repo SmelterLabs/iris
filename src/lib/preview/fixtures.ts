@@ -90,7 +90,42 @@ export function previewConfig(): IrisConfig {
       menuTransparency: 'glass',
       favoriteModels: [{ provider: 'anthropic', model: 'claude-fable-5-2' }],
     },
-    agentSettings: null,
+    agentSettings: {
+      global: {
+        defaultModel: null,
+        fallbackModels: [],
+        subagentModel: null,
+        computerUse: {
+          enabled: true,
+          model: { provider: 'openai', model: 'gpt-6.1-terra' },
+          reasoningEffort: 'medium',
+          includeBuiltinTools: true,
+          mcpServers: [],
+          extraTools: [],
+          exitTools: [],
+          activation: 'second_call',
+        },
+      },
+      agents: [
+        {
+          hostId: 'host-local',
+          agentId: 'agent-alpha',
+          defaultModel: null,
+          fallbackModels: null,
+          subagentModel: null,
+          computerUse: {
+            enabled: true,
+            model: { provider: 'openai', model: 'gpt-6.1-terra' },
+            reasoningEffort: 'low',
+            includeBuiltinTools: true,
+            mcpServers: ['browser-tools', 'desktop-control'],
+            extraTools: ['capture_viewport'],
+            exitTools: ['release_desktop'],
+            activation: 'second_call',
+          },
+        },
+      ],
+    },
   };
 }
 

@@ -3,15 +3,19 @@
   import ModelLabel from '../../components/ModelLabel.svelte';
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
+    applicableComputerUse,
     applicableSubagentModel,
+    DEFAULT_COMPUTER_USE_ROUTE,
     describeChain,
     EMPTY_SUBAGENT_MODEL,
     MAX_FALLBACK_MODELS,
     findAgentOverride,
     gatewayChainFor,
+    gatewayComputerUseFor,
     gatewaySubagentModelFor,
     modelAvailability,
     resolveDefaultModel,
+    setAgentComputerUse,
     setAgentDefaultModel,
     setAgentFallbackModels,
     setAgentSubagentModel,
@@ -21,6 +25,7 @@
   import type {
     AgentConfig,
     AgentSettings,
+    ComputerUseRouteConfig,
     DelegationRoutingResponse,
     FavoriteModel,
     ModelOptionsResponse,
@@ -33,6 +38,13 @@
     UNKNOWN_HOST_DELEGATION,
     type HostDelegationView,
   } from './hostDelegation';
+  import {
+    computerUseSource,
+    computerUseSummary,
+    UNKNOWN_HOST_TOOL_ROUTES,
+    type HostToolRoutesView,
+  } from './hostToolRoutes';
+  import ComputerUseModelRow from './ComputerUseModelRow.svelte';
   import FallbackModelsList from './FallbackModelsList.svelte';
 
   const SUBAGENT_EFFORT_OPTIONS: ReadonlyArray<{ value: ReasoningEffort | ''; label: string }> = [
@@ -75,6 +87,11 @@
     onSubagentChange?: (subagent: SubagentModelConfig | null) => Promise<void> | void;
     onRetrySubagent?: () => void;
     onAdoptHostSubagent?: () => void;
+    checkingComputerUse?: boolean;
+    hostToolRoutes?: HostToolRoutesView;
+    onComputerUseChange?: (route: ComputerUseRouteConfig | null) => Promise<void> | void;
+    onRetryComputerUse?: () => void;
+    onAdoptHostComputerUse?: () => void;
     delegationRouting?: DelegationRoutingResponse | null;
     savingDelegation?: boolean;
     delegationError?: string | null;
@@ -105,6 +122,11 @@
     onSubagentChange = () => {},
     onRetrySubagent = () => {},
     onAdoptHostSubagent = () => {},
+    checkingComputerUse = false,
+    hostToolRoutes = UNKNOWN_HOST_TOOL_ROUTES,
+    onComputerUseChange = () => {},
+    onRetryComputerUse = () => {},
+    onAdoptHostComputerUse = () => {},
     delegationRouting = null,
     savingDelegation = false,
     delegationError = null,
@@ -214,6 +236,63 @@
         (delegationRouting.configured === 'model_map' ||
           delegationRouting.configured === 'profile_routes'),
     ),
+  );
+
+  // --- Computer use model routing ---
+  const cuSource = $derived(computerUseSource(settings, agent, options, hostToolRoutes));
+  const ownComputerUse = $derived(override?.computerUse ?? null);
+  const globalComputerUse = $derived(settings.global.computerUse ?? DEFAULT_COMPUTER_USE_ROUTE);
+  const savedComputerUse = $derived(applicableComputerUse(settings, agent));
+  const displayedComputerUse = $derived(
+    hostToolRoutes.status === 'ready'
+      ? (hostToolRoutes.route ?? DEFAULT_COMPUTER_USE_ROUTE)
+      : savedComputerUse,
+  );
+  const cuWarning = $derived.by(() => {
+    if (
+      ownComputerUse?.enabled &&
+      ownComputerUse.model &&
+      modelAvailability(options, ownComputerUse.model) === 'missing'
+    ) {
+      return {
+        badge: 'Not offered',
+        message: `${hostName} does not offer ${nameOf(ownComputerUse.model)}. The saved choice is kept while computer-use routing stays off here.`,
+      };
+    }
+    if (
+      ownComputerUse === null &&
+      globalComputerUse.enabled &&
+      globalComputerUse.model &&
+      modelAvailability(options, globalComputerUse.model) === 'missing'
+    ) {
+      return {
+        badge: 'Not offered',
+        message: `${hostName} does not offer the global computer-use model, ${nameOf(globalComputerUse.model)}, so computer-use routing stays off here.`,
+      };
+    }
+    if (
+      hostToolRoutes.status === 'ready' &&
+      hostToolRoutes.route?.enabled &&
+      hostToolRoutes.route.model &&
+      modelAvailability(options, hostToolRoutes.route.model) === 'missing'
+    ) {
+      return {
+        badge: 'Not offered',
+        message: `${hostName} does not list ${nameOf(hostToolRoutes.route.model)} in its model catalog.`,
+      };
+    }
+    return null;
+  });
+  const globalComputerUseTarget = $derived(
+    gatewayComputerUseFor(
+      setAgentComputerUse(settings, agent, null),
+      agent,
+      options,
+      hostToolRoutes.route,
+    ) ?? null,
+  );
+  const retryComputerUseTarget = $derived(
+    gatewayComputerUseFor(settings, agent, options, hostToolRoutes.route) ?? null,
   );
 </script>
 
@@ -714,6 +793,34 @@
       </div>
     {/if}
   </div>
+
+  <!-- Computer use model routing -->
+  <ComputerUseModelRow
+    mode="agent"
+    {idPrefix}
+    subject={agent.name}
+    {hostName}
+    {sourceNote}
+    {options}
+    {loading}
+    {loadError}
+    {favorites}
+    {busy}
+    value={displayedComputerUse}
+    source={cuSource}
+    hasOwnOverride={ownComputerUse !== null}
+    {hostToolRoutes}
+    checking={checkingComputerUse}
+    globalSummary={computerUseSummary(globalComputerUseTarget)}
+    retrySummary={computerUseSummary(retryComputerUseTarget)}
+    warning={cuWarning}
+    {onRefresh}
+    {onToggleFavorite}
+    onChange={(next) => onComputerUseChange(next)}
+    onClearOverride={() => onComputerUseChange(null)}
+    onAdoptHost={onAdoptHostComputerUse}
+    onRetry={onRetryComputerUse}
+  />
 
   {@render extra?.()}
 </section>

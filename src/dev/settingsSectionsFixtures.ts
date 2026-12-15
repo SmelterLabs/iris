@@ -2,7 +2,9 @@ import type {
   AgentConfig,
   AgentSettings,
   FavoriteModel,
+  GatewayToolRoutes,
   HostConfig,
+  ModelNotice,
   ModelOptionsResponse,
   NewSessionDefaults,
   ProjectConfig,
@@ -55,22 +57,132 @@ export const CHECK_AGENT_SETTINGS: AgentSettings = {
       { provider: 'provider-alpha', model: 'alpha-small' },
       { provider: 'provider-alpha', model: 'alpha-retired' },
     ],
+    subagentModel: {
+      model: { provider: 'provider-alpha', model: 'alpha-small' },
+      reasoningEffort: 'low',
+    },
+    computerUse: {
+      enabled: true,
+      model: { provider: 'provider-beta', model: 'beta-one' },
+      reasoningEffort: 'medium',
+      includeBuiltinTools: true,
+      mcpServers: [],
+      extraTools: [],
+      exitTools: [],
+      activation: 'second_call',
+    },
   },
   agents: [
+    {
+      hostId: 'host-local',
+      agentId: 'agent-alpha',
+      defaultModel: null,
+      fallbackModels: null,
+      subagentModel: null,
+      computerUse: {
+        enabled: true,
+        model: { provider: 'provider-beta', model: 'beta-two' },
+        reasoningEffort: 'low',
+        includeBuiltinTools: true,
+        mcpServers: ['browser-tools', 'desktop-control'],
+        extraTools: ['capture_viewport'],
+        exitTools: ['release_desktop'],
+        activation: 'second_call',
+      },
+    },
     {
       hostId: 'host-remote',
       agentId: 'agent-beta',
       defaultModel: { provider: 'provider-beta', model: 'beta-two' },
       fallbackModels: [{ provider: 'provider-beta', model: 'beta-one' }],
+      subagentModel: null,
+      computerUse: null,
     },
     {
       hostId: 'host-remote',
       agentId: 'agent-removed',
       defaultModel: { provider: 'provider-beta', model: 'beta-one' },
       fallbackModels: [],
+      subagentModel: null,
+      computerUse: {
+        enabled: true,
+        model: { provider: 'provider-beta', model: 'beta-one' },
+        reasoningEffort: 'low',
+        includeBuiltinTools: true,
+        mcpServers: ['browser-tools'],
+        extraTools: [],
+        exitTools: [],
+        activation: 'immediate',
+      },
     },
   ],
 };
+
+/** Generic tool-routes responses for the settings check fixture. */
+export const CHECK_TOOL_ROUTES: Record<string, GatewayToolRoutes> = {
+  'agent-alpha': {
+    bridgeAvailable: true,
+    supported: true,
+    writable: true,
+    computerUse: {
+      enabled: true,
+      provider: 'provider-beta',
+      model: 'beta-two',
+      reasoningEffort: 'low',
+      toolsets: ['browser', 'computer_use'],
+      mcpServers: ['browser-tools', 'desktop-control'],
+      tools: ['capture_viewport'],
+      exitTools: ['release_desktop'],
+      minCalls: 2,
+      exitAfterNonMatchingRounds: 3,
+    },
+    availableScopes: {
+      toolsets: [
+        { name: 'browser', enabled: true },
+        { name: 'computer_use', enabled: true },
+        { name: 'terminal', enabled: true },
+      ],
+      mcpServers: [
+        { name: 'browser-tools', enabled: true },
+        { name: 'desktop-control', enabled: true },
+        { name: 'docs-reader', enabled: false },
+      ],
+    },
+  },
+  'agent-beta': {
+    bridgeAvailable: true,
+    supported: false,
+    writable: true,
+    computerUse: null,
+    availableScopes: {
+      toolsets: [{ name: 'browser', enabled: true }],
+      mcpServers: [{ name: 'remote-browser', enabled: true }],
+    },
+  },
+};
+
+/** Sample chat model notices covering routed, fallback switched, and exhausted states. */
+export const CHECK_MODEL_NOTICES: ModelNotice[] = [
+  {
+    runId: 'check-routed',
+    turnId: 'turn-1',
+    kind: 'routed',
+    tried: [{ provider: 'openrouter', model: 'openai/gpt-6.2-sol' }],
+    reason: 'computer_use',
+    route: 'computer_use',
+    effort: 'medium',
+  },
+  {
+    runId: 'check-switched',
+    turnId: 'turn-2',
+    kind: 'switched',
+    tried: [
+      { provider: 'anthropic', model: 'claude-opus-5-5[1m]' },
+      { provider: 'openrouter', model: 'google/gemini-4-neon' },
+    ],
+    reason: 'rate limited',
+  },
+];
 
 /** What each agent's gateway offers; `agent-gamma` is offline and has no entry. */
 export const CHECK_MODEL_OPTIONS: Record<string, ModelOptionsResponse> = {

@@ -10,9 +10,11 @@ import { EMPTY_AGENT_SETTINGS } from '../../agentModels';
 import type {
   AgentConfig,
   AgentSettings,
+  ComputerUseRouteConfig,
   FavoriteModel,
   GatewayDelegationDefaults,
   GatewayFallbackChain,
+  GatewayToolRoutes,
   HostConfig,
   ModelOptionsResponse,
   ModelProviderOption,
@@ -29,6 +31,8 @@ const ipc = vi.hoisted(() => ({
   setAgentFallbackChain: vi.fn(),
   getAgentDelegationDefaults: vi.fn(),
   setAgentDelegationDefaults: vi.fn(),
+  getAgentToolRoutes: vi.fn(),
+  setAgentToolRoutes: vi.fn(),
 }));
 vi.mock('../../ipc', () => ipc);
 
@@ -73,6 +77,13 @@ const NO_DELEGATION_PLUGIN: GatewayDelegationDefaults = {
   provider: null,
   model: null,
   reasoningEffort: null,
+};
+const NO_TOOL_ROUTES_PLUGIN: GatewayToolRoutes = {
+  bridgeAvailable: false,
+  supported: false,
+  writable: false,
+  computerUse: null,
+  availableScopes: { toolsets: [], mcpServers: [] },
 };
 
 const mounted: Array<Record<string, unknown>> = [];
@@ -152,6 +163,8 @@ beforeEach(() => {
   ipc.setAgentFallbackChain.mockResolvedValue(NO_PLUGIN);
   ipc.getAgentDelegationDefaults.mockResolvedValue(NO_DELEGATION_PLUGIN);
   ipc.setAgentDelegationDefaults.mockResolvedValue(NO_DELEGATION_PLUGIN);
+  ipc.getAgentToolRoutes.mockResolvedValue(NO_TOOL_ROUTES_PLUGIN);
+  ipc.setAgentToolRoutes.mockResolvedValue(NO_TOOL_ROUTES_PLUGIN);
 });
 
 afterEach(() => {
@@ -232,6 +245,7 @@ describe('default model: inherited and overridden', () => {
         defaultModel: BETA_TWO,
         fallbackModels: null,
         subagentModel: null,
+        computerUse: null,
       },
     ]);
     const trigger = card(ALPHA).querySelector<HTMLElement>('[data-agent-default] [data-model-picker-trigger]')!;
@@ -449,7 +463,7 @@ const fallback = (agent = ALPHA) => card(agent).querySelector<HTMLElement>('[dat
 const rows = (agent = ALPHA) =>
   [...fallback(agent).querySelectorAll('ol [data-model-id]')].map((el) => el.getAttribute('data-model-id'));
 const globalSettings = (...fallbackModels: FavoriteModel[]): AgentSettings => ({
-  global: { defaultModel: null, fallbackModels, subagentModel: null },
+  global: { defaultModel: null, fallbackModels, subagentModel: null, computerUse: null },
   agents: [],
 });
 const alphaSettings = (...fallbackModels: FavoriteModel[]): AgentSettings => ({
@@ -461,6 +475,7 @@ const alphaSettings = (...fallbackModels: FavoriteModel[]): AgentSettings => ({
       defaultModel: null,
       fallbackModels,
       subagentModel: null,
+      computerUse: null,
     },
   ],
 });
@@ -984,6 +999,7 @@ describe('sub-agent default model & reasoning effort', () => {
       defaultModel: null,
       fallbackModels: null,
       subagentModel: { model: GAMMA, reasoningEffort: 'high' },
+      computerUse: null,
     });
     expect(ipc.setAgentDelegationDefaults).toHaveBeenCalledTimes(1);
 
@@ -1082,5 +1098,166 @@ describe('sub-agent default model & reasoning effort', () => {
       model: null,
       reasoningEffort: 'low',
     });
+  });
+});
+
+describe('computer use model settings', () => {
+  function readyToolRoutes(
+    route: ComputerUseRouteConfig | null,
+    opts: { supported?: boolean; writable?: boolean; mcpServers?: Array<{ name: string; enabled: boolean }> } = {},
+  ): GatewayToolRoutes {
+    return {
+      bridgeAvailable: true,
+      supported: opts.supported ?? true,
+      writable: opts.writable ?? true,
+      computerUse:
+        route && route.enabled && route.model
+          ? {
+              enabled: true,
+              provider: route.model.provider,
+              model: route.model.model,
+              reasoningEffort: route.reasoningEffort,
+              toolsets: route.includeBuiltinTools ? ['browser', 'computer_use'] : [],
+              mcpServers: route.mcpServers,
+              tools: route.extraTools,
+              exitTools: route.exitTools,
+              minCalls: route.activation === 'immediate' ? 1 : 2,
+              exitAfterNonMatchingRounds: 3,
+            }
+          : null,
+      availableScopes: {
+        toolsets: [
+          { name: 'browser', enabled: true },
+          { name: 'computer_use', enabled: true },
+        ],
+        mcpServers: opts.mcpServers ?? [
+          { name: 'browser-tools', enabled: true },
+          { name: 'desktop-control', enabled: true },
+        ],
+      },
+    };
+  }
+
+  function toolRouteProfiles(
+    alpha: ComputerUseRouteConfig | null = null,
+    beta: ComputerUseRouteConfig | null = null,
+  ) {
+    const state: Record<string, ComputerUseRouteConfig | null> = {
+      [ALPHA.id]: alpha,
+      [BETA.id]: beta,
+    };
+    ipc.getAgentToolRoutes.mockImplementation(async (id: string) => readyToolRoutes(state[id]));
+    ipc.setAgentToolRoutes.mockImplementation(
+      async (id: string, next: ComputerUseRouteConfig | null) => {
+        state[id] = next;
+        return readyToolRoutes(next);
+      },
+    );
+    return state;
+  }
+
+  const cuRow = (agent = ALPHA) =>
+    card(agent).querySelector<HTMLElement>('[data-agent-computer-use]')!;
+
+  it('syncs global computer-use model and activation to inheriting hosts and skips hosts that do not offer it', async () => {
+    const state = toolRouteProfiles();
+    const props = renderSection();
+    await settle();
+
+    // Pick Beta Two globally (offered on Alpha, not offered on Beta).
+    await pick(
+      globalBlock().querySelector<HTMLElement>('[data-global-computer-use] [data-model-picker-trigger]')!,
+      'Provider Beta',
+      'Beta Two',
+    );
+    expect(lastSaved(props).global.computerUse).toMatchObject({
+      enabled: true,
+      model: BETA_TWO,
+      includeBuiltinTools: true,
+      activation: 'second_call',
+    });
+    expect(ipc.setAgentToolRoutes).toHaveBeenCalledExactlyOnceWith(
+      ALPHA.id,
+      expect.objectContaining({ enabled: true, model: BETA_TWO, activation: 'second_call' }),
+    );
+    expect(state[BETA.id]).toBeNull();
+    expect(text(card(BETA).querySelector('[data-agent-warning="computer-use"]'))).toContain(
+      'Not offered',
+    );
+
+    // Switch global activation to immediate -> updates Alpha on host too.
+    const activation = globalBlock().querySelector<HTMLSelectElement>(
+      '[data-global-computer-use] [data-computer-use-activation]',
+    )!;
+    activation.value = 'immediate';
+    activation.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(lastSaved(props).global.computerUse?.activation).toBe('immediate');
+    expect(state[ALPHA.id]?.activation).toBe('immediate');
+  });
+
+  it('lets an agent override MCP server chips without overwriting other agents, and saves locally when bridge is absent', async () => {
+    const state = toolRouteProfiles(
+      {
+        enabled: true,
+        model: BETA_ONE,
+        reasoningEffort: 'low',
+        includeBuiltinTools: true,
+        mcpServers: [],
+        extraTools: [],
+        exitTools: [],
+        activation: 'second_call',
+      },
+      null,
+    );
+    const props = renderSection({
+      settings: {
+        global: {
+          defaultModel: null,
+          fallbackModels: [],
+          computerUse: {
+            enabled: true,
+            model: BETA_ONE,
+            reasoningEffort: 'low',
+            includeBuiltinTools: true,
+            mcpServers: [],
+            extraTools: [],
+            exitTools: [],
+            activation: 'second_call',
+          },
+        },
+        agents: [],
+      },
+    });
+    await settle();
+
+    // Toggle browser-tools MCP chip on Alpha's card.
+    const chip = cuRow(ALPHA).querySelector<HTMLInputElement>(
+      '[data-computer-use-mcp="browser-tools"] input',
+    )!;
+    chip.click();
+    await settle();
+    expect(lastSaved(props).agents[0].computerUse?.mcpServers).toEqual(['browser-tools']);
+    expect(state[ALPHA.id]?.mcpServers).toEqual(['browser-tools']);
+
+    // When bridgeAvailable is false, editing still saves cleanly in Iris without calling setAgentToolRoutes.
+    ipc.getAgentToolRoutes.mockResolvedValue(NO_TOOL_ROUTES_PLUGIN);
+    ipc.setAgentToolRoutes.mockClear();
+    for (const c of mounted.splice(0)) unmount(c);
+    document.body.innerHTML = '';
+
+    const absentProps = renderSection();
+    await settle();
+    expect(cuRow(ALPHA).querySelector('[data-agent-computer-use-absent]')).not.toBeNull();
+    await pick(
+      cuRow(ALPHA).querySelector<HTMLElement>('[data-model-picker-trigger]')!,
+      'Provider Beta',
+      'Beta One',
+    );
+    expect(lastSaved(absentProps).agents[0].computerUse).toMatchObject({
+      enabled: true,
+      model: BETA_ONE,
+    });
+    expect(ipc.setAgentToolRoutes).not.toHaveBeenCalled();
   });
 });

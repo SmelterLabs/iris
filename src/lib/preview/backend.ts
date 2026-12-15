@@ -18,10 +18,13 @@ import type {
   BackgroundTaskOutput,
   BackgroundTaskSource,
   BackgroundTaskStatus,
+  ComputerUseRouteConfig,
   FavoriteModel,
+  GatewayToolRoutes,
   HostConfig,
   IrisConfig,
   JobRecord,
+  ModelSwitchEvent,
   NewSessionDefaults,
   PersistedMessage,
   ProjectConfig,
@@ -120,6 +123,8 @@ interface PreviewState {
   notes: Map<string, string>;
   fallbackChains: Map<string, FavoriteModel[]>;
   delegationDefaults: Map<string, SubagentModelConfig>;
+  toolRoutes: Map<string, GatewayToolRoutes>;
+  modelEvents: Map<string, ModelSwitchEvent[]>;
   tokensCleared: Set<string>;
   accountPools: Map<string, ReturnType<typeof previewAccountPool>>;
   serial: number;
@@ -185,6 +190,80 @@ function freshState(): PreviewState {
       pausedReason: job.enabled ? null : 'Paused by the user.',
     };
   });
+  const toolRoutes = new Map<string, GatewayToolRoutes>([
+    [
+      'agent-alpha',
+      {
+        bridgeAvailable: true,
+        supported: true,
+        writable: true,
+        computerUse: {
+          enabled: true,
+          provider: 'openai',
+          model: 'gpt-6.1-terra',
+          reasoningEffort: 'low',
+          toolsets: ['browser', 'computer_use'],
+          mcpServers: ['browser-tools', 'desktop-control'],
+          tools: ['capture_viewport'],
+          exitTools: ['release_desktop'],
+          minCalls: 2,
+          exitAfterNonMatchingRounds: 3,
+        },
+        availableScopes: {
+          toolsets: [
+            { name: 'browser', enabled: true },
+            { name: 'computer_use', enabled: true },
+            { name: 'terminal', enabled: true },
+          ],
+          mcpServers: [
+            { name: 'browser-tools', enabled: true },
+            { name: 'desktop-control', enabled: true },
+            { name: 'docs-search', enabled: false },
+          ],
+        },
+      },
+    ],
+    [
+      'agent-beta',
+      {
+        bridgeAvailable: true,
+        supported: true,
+        writable: true,
+        computerUse: {
+          enabled: true,
+          provider: 'openai',
+          model: 'gpt-6.1-terra',
+          reasoningEffort: 'medium',
+          toolsets: ['browser', 'computer_use'],
+          mcpServers: [],
+          tools: [],
+          exitTools: [],
+          minCalls: 2,
+          exitAfterNonMatchingRounds: 3,
+        },
+        availableScopes: {
+          toolsets: [
+            { name: 'browser', enabled: true },
+            { name: 'computer_use', enabled: true },
+          ],
+          mcpServers: [{ name: 'browser-tools', enabled: true }],
+        },
+      },
+    ],
+    [
+      'agent-gamma',
+      {
+        bridgeAvailable: true,
+        supported: false,
+        writable: true,
+        computerUse: null,
+        availableScopes: {
+          toolsets: [{ name: 'browser', enabled: true }],
+          mcpServers: [{ name: 'remote-browser', enabled: true }],
+        },
+      },
+    ],
+  ]);
   return {
     config,
     sessions,
@@ -196,6 +275,8 @@ function freshState(): PreviewState {
     notes: new Map([['demo-app', 'Ship dark mode behind the settings toggle first.\n- [x] theme storage\n- [ ] first paint']]),
     fallbackChains: new Map(),
     delegationDefaults: new Map(),
+    toolRoutes,
+    modelEvents: new Map(),
     tokensCleared: new Set(),
     accountPools: new Map(),
     serial: 0,
@@ -588,6 +669,49 @@ function startReply(agentId: string, sessionId: string, prompt: string) {
         error: false,
         preview: SAMPLE_REPLY_TOOL.result,
       });
+      const cu = state.toolRoutes.get(agentId);
+      if (cu?.supported && cu.computerUse?.enabled && cu.computerUse.provider && cu.computerUse.model) {
+        const key = `${agentId}:${sessionId}`;
+        const existing = state.modelEvents.get(key) ?? [];
+        const seq = existing.length + 1;
+        const fromModel = {
+          provider: session.provider ?? 'anthropic',
+          model: session.model ?? 'claude-fable-5-2',
+        };
+        const toModel = {
+          provider: cu.computerUse.provider,
+          model: cu.computerUse.model,
+        };
+        state.modelEvents.set(key, [
+          ...existing,
+          {
+            seq,
+            at: nowSecs(),
+            kind: 'routed',
+            route: 'computer_use',
+            action: 'activated',
+            from: fromModel,
+            to: toModel,
+            effort: cu.computerUse.reasoningEffort ?? null,
+            reason: 'computer_use',
+          },
+        ]);
+        emitRunFrame(run, {
+          event: 'model.route',
+          route: 'computer_use',
+          action: 'activated',
+          from: fromModel,
+          to: {
+            ...toModel,
+            reasoning_effort: cu.computerUse.reasoningEffort ?? null,
+          },
+          active_model: toModel.model,
+          active_provider: toModel.provider,
+          active_effort: cu.computerUse.reasoningEffort ?? null,
+          temporary: true,
+          reason: 'computer_use',
+        });
+      }
     });
   }
   for (const chunk of reply.match(/[\s\S]{1,18}/g) ?? []) {
@@ -1170,7 +1294,11 @@ const handlers: Record<string, Handler> = {
       cache: { warmUntil: null, tier: null, confidence: null, reason: null },
     };
   },
-  get_session_model_events: () => ({ bridgeAvailable: true, gatewayNow: nowSecs(), events: [] }),
+  get_session_model_events: ({ agentId, sessionId }) => ({
+    bridgeAvailable: true,
+    gatewayNow: nowSecs(),
+    events: clone(state.modelEvents.get(`${String(agentId)}:${String(sessionId)}`) ?? []),
+  }),
   get_title_capabilities: () => ({
     bridgeAvailable: true,
     available: true,
@@ -1259,6 +1387,62 @@ const handlers: Record<string, Handler> = {
       model: next.model?.model ?? null,
       reasoningEffort: next.reasoningEffort,
     };
+  },
+  get_agent_tool_routes: ({ agentId }) => {
+    const id = String(agentId);
+    const existing = state.toolRoutes.get(id);
+    if (existing) return clone(existing);
+    return {
+      bridgeAvailable: true,
+      supported: true,
+      writable: true,
+      computerUse: null,
+      availableScopes: {
+        toolsets: [
+          { name: 'browser', enabled: true },
+          { name: 'computer_use', enabled: true },
+        ],
+        mcpServers: [{ name: 'browser-tools', enabled: true }],
+      },
+    };
+  },
+  set_agent_tool_routes: ({ agentId, computerUse }) => {
+    const id = String(agentId);
+    const prev = state.toolRoutes.get(id) ?? {
+      bridgeAvailable: true,
+      supported: true,
+      writable: true,
+      computerUse: null,
+      availableScopes: {
+        toolsets: [
+          { name: 'browser', enabled: true },
+          { name: 'computer_use', enabled: true },
+        ],
+        mcpServers: [{ name: 'browser-tools', enabled: true }],
+      },
+    };
+    const raw =
+      computerUse && typeof computerUse === 'object'
+        ? (computerUse as Partial<ComputerUseRouteConfig>)
+        : null;
+    const nextRoute =
+      raw && raw.enabled && raw.model?.provider && raw.model?.model
+        ? {
+            enabled: true,
+            provider: raw.model.provider,
+            model: raw.model.model,
+            reasoningEffort: parseReasoningEffort(raw.reasoningEffort) ?? null,
+            toolsets: raw.includeBuiltinTools === false ? [] : ['browser', 'computer_use'],
+            mcpServers: Array.isArray(raw.mcpServers) ? raw.mcpServers.map(String) : [],
+            tools: Array.isArray(raw.extraTools) ? raw.extraTools.map(String) : [],
+            exitTools: Array.isArray(raw.exitTools) ? raw.exitTools.map(String) : [],
+            minCalls: raw.activation === 'immediate' ? 1 : 2,
+            exitAfterNonMatchingRounds: 3,
+          }
+        : null;
+    const updated: GatewayToolRoutes = { ...prev, computerUse: nextRoute };
+    state.toolRoutes.set(id, updated);
+    return clone(updated);
   },
   get_delegation_routing: () => ({
     supported: false,

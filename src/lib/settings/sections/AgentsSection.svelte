@@ -4,19 +4,25 @@
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
     agentsWithChangedChain,
+    agentsWithChangedComputerUse,
     agentsWithChangedSubagentModel,
     chainsEqual,
+    computerUseRoutesEqual,
+    DEFAULT_COMPUTER_USE_ROUTE,
     EMPTY_SUBAGENT_MODEL,
     findAgentOverride,
+    setAgentComputerUse,
     setAgentFallbackModels,
     setAgentSubagentModel,
     describeGlobalChain,
     gatewayChainFor,
+    gatewayComputerUseFor,
     gatewaySubagentModelFor,
     globalModelAvailability,
     mergeModelOptions,
     orphanedOverrides,
     removeAgentOverride,
+    setGlobalComputerUse,
     setGlobalDefaultModel,
     setGlobalFallbackModels,
     setGlobalSubagentModel,
@@ -26,10 +32,12 @@
   import {
     getAgentDelegationDefaults,
     getAgentFallbackChain,
+    getAgentToolRoutes,
     getHostsHealth,
     getModelOptions,
     setAgentDelegationDefaults,
     setAgentFallbackChain,
+    setAgentToolRoutes,
   } from '../../ipc';
   import { modelAccessibleName, modelDisplayName } from '../../modelDisplay';
   import { toggleFavorite } from '../../modelPicker';
@@ -37,6 +45,7 @@
   import type {
     AgentConfig,
     AgentSettings,
+    ComputerUseRouteConfig,
     DelegationRoutingResponse,
     FavoriteModel,
     HostConfig,
@@ -44,6 +53,7 @@
     SubagentModelConfig,
   } from '../../types';
   import AgentModelCard from '../agents/AgentModelCard.svelte';
+  import ComputerUseModelRow from '../agents/ComputerUseModelRow.svelte';
   import FallbackModelsList from '../agents/FallbackModelsList.svelte';
   import { confirmDialog } from '../../confirmDialog.svelte';
   import { captureFallbackFocus } from '../agents/fallbackFocus';
@@ -55,6 +65,13 @@
     UNKNOWN_HOST_DELEGATION,
     type HostDelegationView,
   } from '../agents/hostDelegation';
+  import {
+    computerUseSource,
+    computerUseSummary,
+    hostToolRoutesResult,
+    UNKNOWN_HOST_TOOL_ROUTES,
+    type HostToolRoutesView,
+  } from '../agents/hostToolRoutes';
 
   const SUBAGENT_EFFORT_OPTIONS: ReadonlyArray<{ value: ReasoningEffort | ''; label: string }> = [
     { value: '', label: 'Inherit' },
@@ -104,12 +121,14 @@
 
   let hostChains = $state<Record<string, HostChainView>>({});
   let hostDelegations = $state<Record<string, HostDelegationView>>({});
+  let hostToolRoutes = $state<Record<string, HostToolRoutesView>>({});
   let delegationByAgent = $state<Record<string, DelegationRoutingResponse>>({});
   let savingDelegation = $state<Record<string, boolean>>({});
   let delegationError = $state<Record<string, string | null>>({});
   let busy = $state(false);
   let checking = $state<string[]>([]);
   let checkingSubagent = $state<string[]>([]);
+  let checkingComputerUse = $state<string[]>([]);
   let confirming = $state(false);
   let closed = false;
 
@@ -119,6 +138,10 @@
 
   function hostDelegationOf(agentId: string): HostDelegationView {
     return hostDelegations[agentId] ?? UNKNOWN_HOST_DELEGATION;
+  }
+
+  function hostToolRoutesOf(agentId: string): HostToolRoutesView {
+    return hostToolRoutes[agentId] ?? UNKNOWN_HOST_TOOL_ROUTES;
   }
 
   async function readChain(agentId: string): Promise<HostChainView> {
@@ -134,6 +157,14 @@
       return hostDelegationResult(await getAgentDelegationDefaults(agentId));
     } catch {
       return { ...UNKNOWN_HOST_DELEGATION, status: 'unavailable' };
+    }
+  }
+
+  async function readToolRoutes(agentId: string): Promise<HostToolRoutesView> {
+    try {
+      return hostToolRoutesResult(await getAgentToolRoutes(agentId));
+    } catch {
+      return { ...UNKNOWN_HOST_TOOL_ROUTES, status: 'unavailable' };
     }
   }
 
@@ -179,8 +210,10 @@
     models[agentId] = { ...stateOf(agentId), loading: true };
     const pushError = hostChainOf(agentId).pushError;
     const subPushError = hostDelegationOf(agentId).pushError;
+    const cuPushError = hostToolRoutesOf(agentId).pushError;
     hostChains[agentId] = { ...UNKNOWN_HOST_CHAIN, pushError };
     hostDelegations[agentId] = { ...UNKNOWN_HOST_DELEGATION, pushError: subPushError };
+    hostToolRoutes[agentId] = { ...UNKNOWN_HOST_TOOL_ROUTES, pushError: cuPushError };
     await Promise.all([
       readModels(agentId).then((result) => {
         if (requestSeq.get(agentId) === seq) models[agentId] = result;
@@ -191,6 +224,11 @@
       readDelegationDefaults(agentId).then((result) => {
         if (requestSeq.get(agentId) === seq) {
           hostDelegations[agentId] = { ...result, pushError: subPushError };
+        }
+      }),
+      readToolRoutes(agentId).then((result) => {
+        if (requestSeq.get(agentId) === seq) {
+          hostToolRoutes[agentId] = { ...result, pushError: cuPushError };
         }
       }),
       readDelegation(agentId).then((result) => {
@@ -218,7 +256,8 @@
       !stateOf(id).loading &&
       (stateOf(id).error ||
         hostChainOf(id).status === 'unavailable' ||
-        hostDelegationOf(id).status === 'unavailable'),
+        hostDelegationOf(id).status === 'unavailable' ||
+        hostToolRoutesOf(id).status === 'unavailable'),
     );
     if (busy || !failed.length) return;
     try {
@@ -263,6 +302,20 @@
     globalSubagent.model !== null &&
       globalModelAvailability(merged, everyHostAnswered, globalSubagent.model) === 'missing',
   );
+  const globalComputerUse = $derived(settings.global.computerUse ?? DEFAULT_COMPUTER_USE_ROUTE);
+  const globalComputerUseWarning = $derived.by(() => {
+    if (
+      !globalComputerUse.enabled ||
+      !globalComputerUse.model ||
+      globalModelAvailability(merged, everyHostAnswered, globalComputerUse.model) !== 'missing'
+    ) {
+      return null;
+    }
+    return {
+      badge: 'No longer offered',
+      message: `No host offers ${modelDisplayName(globalComputerUse.model.model, { provider: globalComputerUse.model.provider })} now. The choice is kept and skipped until a host offers it again.`,
+    };
+  });
   const globalEntries = $derived(
     describeGlobalChain(settings.global.fallbackModels, globalDefault, merged, everyHostAnswered),
   );
@@ -536,6 +589,121 @@
     }
   }
 
+  interface ComputerUseWrite {
+    agent: AgentConfig;
+    before: ComputerUseRouteConfig | null;
+    target: ComputerUseRouteConfig | null;
+  }
+
+  function inheritsComputerUse(agent: AgentConfig) {
+    const host = hostToolRoutesOf(agent.id);
+    const { loading, options } = stateOf(agent.id);
+    if (host.status !== 'ready' || !host.writable || host.pushError || loading || !options) {
+      return false;
+    }
+    return computerUseSource(settings, agent, options, host) === 'global';
+  }
+
+  async function planComputerUseWrite(
+    agent: AgentConfig,
+    next: AgentSettings,
+    globalEdit: boolean,
+  ): Promise<ComputerUseWrite | null> {
+    const id = agent.id;
+    const shown = hostToolRoutesOf(id);
+    const [host, modelState] = await Promise.all([readToolRoutes(id), readModels(id)]);
+    models[id] = modelState;
+    hostToolRoutes[id] = { ...host, pushError: shown.pushError };
+    if (host.status === 'absent') {
+      // No tool-routes bridge on this host: still save in Iris without attempting a host write.
+      return null;
+    }
+    if (
+      host.status !== 'ready' ||
+      !host.writable ||
+      !computerUseRoutesEqual(host.route, shown.route) ||
+      (globalEdit && !inheritsComputerUse(agent))
+    ) {
+      if (!globalEdit) {
+        throw new Error(
+          `Review the refreshed computer-use settings for ${agent.name} and try again.`,
+        );
+      }
+      return null;
+    }
+    const target = gatewayComputerUseFor(next, agent, modelState.options, host.route);
+    if (target === undefined || computerUseRoutesEqual(host.route, target)) return null;
+    return { agent, before: host.route, target };
+  }
+
+  async function writeComputerUse({ agent, before, target }: ComputerUseWrite) {
+    const id = agent.id;
+    try {
+      const current = await readToolRoutes(id);
+      if (
+        current.status !== 'ready' ||
+        !current.writable ||
+        !computerUseRoutesEqual(current.route, before)
+      ) {
+        throw new Error(
+          'The host computer-use setting changed or could not be verified. Review it before retrying.',
+        );
+      }
+      const result = hostToolRoutesResult(await setAgentToolRoutes(id, target));
+      if (result.status !== 'ready' || !computerUseRoutesEqual(result.route, target)) {
+        throw new Error('The host did not confirm the requested computer-use setting.');
+      }
+      hostToolRoutes[id] = result;
+    } catch (err) {
+      const actual = await readToolRoutes(id);
+      hostToolRoutes[id] = {
+        ...actual,
+        pushError:
+          actual.status === 'ready' && computerUseRoutesEqual(actual.route, target)
+            ? null
+            : err instanceof Error
+              ? err.message
+              : String(err),
+      };
+    }
+  }
+
+  async function changeComputerUse(
+    next: AgentSettings,
+    agent?: AgentConfig,
+    action: 'edit' | 'keep' | 'retry' = 'edit',
+  ) {
+    if (busy) return;
+    busy = true;
+    saveError = null;
+    const affected = agent ? [agent] : agentsWithChangedComputerUse(settings, next, config.agents);
+    const candidates = agent ? [agent] : affected.filter(inheritsComputerUse);
+    try {
+      checkingComputerUse = candidates.map((a) => a.id);
+      const plans =
+        action === 'keep'
+          ? []
+          : await Promise.all(candidates.map((a) => planComputerUseWrite(a, next, !agent)));
+      checkingComputerUse = [];
+      if (closed) return;
+      const writes = plans.filter((w): w is ComputerUseWrite => w !== null);
+      for (const { agent: a } of writes) hostToolRoutes[a.id].pushing = true;
+      if (action !== 'retry' && !(await apply({ agentSettings: next }))) return;
+      for (const a of affected) {
+        if (hostToolRoutes[a.id]) hostToolRoutes[a.id].pushError = null;
+      }
+      await Promise.all(writes.map(writeComputerUse));
+    } catch (err) {
+      saveError = err instanceof Error ? err.message : String(err);
+    } finally {
+      checkingComputerUse = [];
+      for (const a of candidates) {
+        if (hostToolRoutes[a.id]) hostToolRoutes[a.id].pushing = false;
+      }
+      busy = false;
+    }
+  }
+
   async function removeOrphan(entry: AgentSettings['agents'][number]) {
     if (entry.fallbackModels?.length && !(await confirmClear([
       `Remove saved settings for ${entry.agentId} on ${hostName(entry.hostId)}, including ${chainNames(entry.fallbackModels)}.`,
@@ -733,6 +901,23 @@
       </p>
     {/if}
   </div>
+
+  <ComputerUseModelRow
+    mode="global"
+    idPrefix="agents-global"
+    subject="all agents"
+    sourceNote={globalSourceNote}
+    options={merged}
+    loading={anyLoading}
+    loadError={globalLoadError}
+    {favorites}
+    {busy}
+    value={globalComputerUse}
+    warning={globalComputerUseWarning}
+    onRefresh={config.agents.length > 0 ? reloadAll : null}
+    onToggleFavorite={handleToggleFavorite}
+    onChange={(next) => changeComputerUse(setGlobalComputerUse(settings, next))}
+  />
 </section>
 
 <!-- Each agent -->
@@ -779,6 +964,21 @@
         onAdoptHostSubagent={() =>
           changeSubagent(
             setAgentSubagentModel(settings, agent, hostDelegationOf(agent.id).defaults),
+            agent,
+            'keep',
+          )}
+        checkingComputerUse={checkingComputerUse.includes(agent.id)}
+        hostToolRoutes={hostToolRoutesOf(agent.id)}
+        onComputerUseChange={(route) =>
+          changeComputerUse(setAgentComputerUse(settings, agent, route), agent)}
+        onRetryComputerUse={() => changeComputerUse(settings, agent, 'retry')}
+        onAdoptHostComputerUse={() =>
+          changeComputerUse(
+            setAgentComputerUse(
+              settings,
+              agent,
+              hostToolRoutesOf(agent.id).route ?? DEFAULT_COMPUTER_USE_ROUTE,
+            ),
             agent,
             'keep',
           )}
@@ -830,6 +1030,9 @@
               {/if}
               {#if entry.subagentModel}
                 <span>Sub-agent: {subagentSummary(entry.subagentModel)}</span>
+              {/if}
+              {#if entry.computerUse}
+                <span>Computer use: {computerUseSummary(entry.computerUse)}</span>
               {/if}
             </div>
           </div>

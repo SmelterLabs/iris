@@ -204,6 +204,29 @@ export interface SubagentModelConfig {
   reasoningEffort: ReasoningEffort | null;
 }
 
+/** When the temporary computer-use model activates during a matching tool loop. */
+export type ComputerUseActivation = 'second_call' | 'immediate';
+
+/** Temporary per-turn computer-use model routing settings (synced to Hermes `tool_routes`). */
+export interface ComputerUseRouteConfig {
+  /** Whether temporary computer-use routing is enabled. */
+  enabled: boolean;
+  /** Target model used during computer-use loops; null means off / no model selected. */
+  model: FavoriteModel | null;
+  /** Optional reasoning effort for the routed model; null keeps the target model default. */
+  reasoningEffort: ReasoningEffort | null;
+  /** Include Hermes's built-in `browser` and `computer_use` toolsets (default true). */
+  includeBuiltinTools: boolean;
+  /** Configured MCP server slugs whose tools trigger this route (`mcp__<slug>__*`). */
+  mcpServers: string[];
+  /** Optional exact tool names or glob patterns that trigger this route. */
+  extraTools: string[];
+  /** Optional tool names or globs that immediately restore the primary model. */
+  exitTools: string[];
+  /** Switch after the 2nd matching tool round (`second_call`) or 1st (`immediate`). */
+  activation: ComputerUseActivation;
+}
+
 /** Model settings that apply to every agent unless the agent overrides them. */
 export interface GlobalAgentSettings {
   /** null means each agent's own default model. */
@@ -212,6 +235,8 @@ export interface GlobalAgentSettings {
   fallbackModels: FavoriteModel[];
   /** Default model and effort for delegated sub-agents; null/absent means inherit parent agent. */
   subagentModel?: SubagentModelConfig | null;
+  /** Temporary computer-use model routing; null/absent means off. */
+  computerUse?: ComputerUseRouteConfig | null;
 }
 
 /** One agent's own settings, keyed by host id plus agent id. */
@@ -231,6 +256,11 @@ export interface AgentOverride {
    * agent model and effort despite a global sub-agent setting).
    */
   subagentModel?: SubagentModelConfig | null;
+  /**
+   * null/absent means the global computer-use setting is used. An object is this agent's own
+   * override, even when disabled (`enabled: false`) despite a global computer-use route.
+   */
+  computerUse?: ComputerUseRouteConfig | null;
 }
 
 /** Settings → Agents (see `agentModels.ts`). Stored as `agentSettings` in the config file. */
@@ -423,6 +453,46 @@ export interface GatewayDelegationDefaults {
   reasoningEffort: ReasoningEffort | null;
 }
 
+/** One toolset or MCP server discovered on a gateway profile (name and enabled flag only). */
+export interface ToolRouteScopeEntry {
+  name: string;
+  enabled: boolean;
+}
+
+/** Read-only inventory of toolsets and MCP servers discovered on a gateway profile. */
+export interface ToolRouteAvailableScopes {
+  toolsets: ToolRouteScopeEntry[];
+  mcpServers: ToolRouteScopeEntry[];
+}
+
+/** Client-safe projection of a gateway profile's `name: computer_use` entry in `tool_routes`. */
+export interface GatewayComputerUseRoute {
+  enabled: boolean;
+  provider: string | null;
+  model: string | null;
+  reasoningEffort: ReasoningEffort | null;
+  toolsets: string[];
+  mcpServers: string[];
+  tools: string[];
+  exitTools: string[];
+  minCalls: number;
+  exitAfterNonMatchingRounds: number;
+}
+
+/** Tool-route configuration and discovered scopes stored on a gateway profile (optional bridge route/RPC). */
+export interface GatewayToolRoutes {
+  /** False when the gateway does not have the bridge plugin's tool-routes route/RPC. */
+  bridgeAvailable: boolean;
+  /** False when the running Hermes core does not support `tool_routes`. */
+  supported: boolean;
+  /** False when the profile configuration is read-only or managed. */
+  writable: boolean;
+  /** Current `name: computer_use` entry on the host profile, or null when not configured. */
+  computerUse: GatewayComputerUseRoute | null;
+  /** Read-only inventory of toolsets and MCP servers discovered on this profile. */
+  availableScopes: ToolRouteAvailableScopes;
+}
+
 /** One switch from a model that could not answer to the next model of the chain, or a temporary tool-route switch. */
 export interface ModelSwitchEvent {
   seq: number;
@@ -451,19 +521,27 @@ export interface NoticeModel {
 }
 
 /**
- * A quiet line in the chat saying that a turn did not run on the model it started on.
+ * A quiet line in the chat saying that a turn did not run solely on the model it started on.
  * Kept in memory only.
  */
 export interface ModelNotice {
   runId: string;
   /** The transcript turn the line belongs to once the run's turn comes from stored messages. */
   turnId: string | null;
-  /** `switched`: the last model of `tried` answered. `exhausted`: none of them did. */
-  kind: 'switched' | 'exhausted';
-  /** Every model that was tried, in order. */
+  /**
+   * `switched`: the last model of `tried` answered after a fallback.
+   * `exhausted`: none of the fallback models answered.
+   * `routed`: a temporary tool route (such as computer use) ran during the turn.
+   */
+  kind: 'switched' | 'exhausted' | 'routed';
+  /** Every model that was tried in order (for `routed`, the routed model). */
   tried: NoticeModel[];
-  /** Why the first model could not answer, when the gateway said. */
+  /** Why the first model could not answer, or the route reason when `kind` is `routed`. */
   reason: string | null;
+  /** Named tool route when `kind` is `routed` (for example `'computer_use'`). */
+  route?: string | null;
+  /** Reasoning effort used by the temporary route, when reported. */
+  effort?: string | null;
 }
 
 /** What a gateway can do about session names (`GET /api/iris/titles`). */
@@ -922,6 +1000,16 @@ export type ActiveRunStatus =
   | 'failed'
   | 'interrupted';
 
+/** A temporary per-turn tool-route transition reported on the live run stream (`model.route`). */
+export interface RunModelRoute {
+  route: string | null;
+  action: string | null;
+  model: string;
+  provider: string | null;
+  effort: string | null;
+  reason: string | null;
+}
+
 export interface ActiveRunState {
   runId: string;
   agentId: string;
@@ -968,6 +1056,10 @@ export interface ActiveRunState {
   /** The model Iris asked for, as the gateway echoes it back; null when none was sent. */
   requestedModel?: string | null;
   requestedProvider?: string | null;
+  /** Currently active temporary tool route during this turn, if any. */
+  activeRoute?: RunModelRoute | null;
+  /** Temporary tool routes activated during this turn, in order. */
+  usedRoutes?: RunModelRoute[];
   error: string | null;
   lastSeq: number | null;
   reconnectAttempts: number;
