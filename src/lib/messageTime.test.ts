@@ -2,10 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   formatFullMessageTime,
   formatMessageTime,
+  formatMessageUsageLabel,
   localDayKey,
   messageTimeIso,
   msUntilNextDay,
   parseShowMessageTimestamps,
+  parseShowMessageUsage,
+  usageTotalTokens,
   validTimeMs,
   watchDayChange,
   type MessageTimeFormat,
@@ -123,6 +126,31 @@ describe('parseShowMessageTimestamps', () => {
     expect(parseShowMessageTimestamps(true)).toBe(true);
     expect(parseShowMessageTimestamps('no')).toBe(true);
     expect(parseShowMessageTimestamps(false)).toBe(false);
+  });
+});
+
+describe('message usage helpers', () => {
+  it('defaults showMessageUsage to on unless explicitly false', () => {
+    expect(parseShowMessageUsage(undefined)).toBe(true);
+    expect(parseShowMessageUsage(null)).toBe(true);
+    expect(parseShowMessageUsage(true)).toBe(true);
+    expect(parseShowMessageUsage(false)).toBe(false);
+  });
+
+  it('computes total tokens from RunUsage', () => {
+    expect(usageTotalTokens(null)).toBeNull();
+    expect(usageTotalTokens({})).toBeNull();
+    expect(usageTotalTokens({ total_tokens: 77_400 })).toBe(77_400);
+    expect(usageTotalTokens({ input_tokens: 1200, output_tokens: 640 })).toBe(1840);
+    expect(usageTotalTokens({ input_tokens: 0, output_tokens: 0 })).toBeNull();
+  });
+
+  it('formats compact usage pill labels', () => {
+    expect(formatMessageUsageLabel(77_400)).toBe('Usage 77.4k tok');
+    expect(formatMessageUsageLabel(842)).toBe('Usage 842 tok');
+    expect(formatMessageUsageLabel(1_250_000)).toBe('Usage 1.2M tok');
+    expect(formatMessageUsageLabel(0)).toBeNull();
+    expect(formatMessageUsageLabel(null)).toBeNull();
   });
 });
 

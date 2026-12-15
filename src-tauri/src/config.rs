@@ -297,6 +297,9 @@ pub struct UiPreferences {
     /// Whether each chat bubble shows when it was sent or finished.
     #[serde(default = "default_true")]
     pub show_message_timestamps: bool,
+    /// Whether assistant replies show the compact per-message token usage pill.
+    #[serde(default = "default_true")]
+    pub show_message_usage: bool,
     /// Sidebar width in pixels. The UI clamps it to its own limits and to the window.
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
@@ -320,6 +323,9 @@ pub struct UiPreferences {
     /// example `cache` or `rate`. The UI ignores ids it does not know.
     #[serde(default)]
     pub status_bar_hidden_items: Vec<String>,
+    /// Whether the optional provider account usage strip is shown on the right side of the status bar.
+    #[serde(default)]
+    pub status_bar_account_usage: bool,
     /// How see-through menus, popovers and dialogs are: `glass`, `more-solid` or
     /// `solid`. The UI treats any other value as `glass`.
     #[serde(default = "default_menu_transparency")]
@@ -338,6 +344,15 @@ pub struct UiPreferences {
     /// `changes`. The UI treats any other value as `artifacts`.
     #[serde(default = "default_right_rail_tab")]
     pub right_rail_tab: String,
+    /// Whether the right rail is split into two side-by-side panes (capped at 2).
+    #[serde(default)]
+    pub right_rail_split: bool,
+    /// Active tab of the second right-rail pane when split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_rail_secondary_tab: Option<String>,
+    /// Section IDs hidden in the Environment tab via Customize Sections.
+    #[serde(default)]
+    pub environment_hidden_sections: Vec<String>,
     /// Host selected in the header; `None` is the All hosts view. Always written, also as
     /// `null`, so choosing All hosts replaces a saved host. The UI treats the id of a host
     /// that is no longer configured as All hosts.
@@ -566,6 +581,7 @@ impl Default for UiPreferences {
             chat_width: default_chat_width(),
             activity_detail: default_activity_detail(),
             show_message_timestamps: true,
+            show_message_usage: true,
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             collapsed_groups: Vec::new(),
@@ -573,11 +589,15 @@ impl Default for UiPreferences {
             sidebar_text_size: default_text_size(),
             status_bar_visible: true,
             status_bar_hidden_items: Vec::new(),
+            status_bar_account_usage: false,
             menu_transparency: default_menu_transparency(),
             update_channel: default_update_channel(),
             right_rail_open: false,
             right_rail_width: default_right_rail_width(),
             right_rail_tab: default_right_rail_tab(),
+            right_rail_split: false,
+            right_rail_secondary_tab: None,
+            environment_hidden_sections: Vec::new(),
             host_filter: None,
             startup_agent_id: None,
             new_session_defaults: None,

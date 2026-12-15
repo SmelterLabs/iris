@@ -11,7 +11,15 @@ export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
 /** How see-through menus, popovers and dialogs are (see `menuGlass.ts`). */
 export type MenuTransparency = 'glass' | 'more-solid' | 'solid';
 /** A tab of the right rail beside the chat (see `rightRail.ts`). */
-export type RightRailTabId = 'artifacts' | 'files' | 'terminal' | 'web' | 'browser' | 'changes' | 'agents';
+export type RightRailTabId =
+  | 'environment'
+  | 'artifacts'
+  | 'files'
+  | 'terminal'
+  | 'web'
+  | 'browser'
+  | 'changes'
+  | 'agents';
 /** Release channel for in-app updates: tagged releases (`stable`) or `main` branch (`main`). */
 export type UpdateChannel = 'stable' | 'main';
 export type SessionStatus = 'needs_approval' | 'running' | 'idle' | 'error' | 'archived';
@@ -126,6 +134,8 @@ export interface UiPreferences {
   activityDetail?: ActivityDetailMode;
   /** Whether chat bubbles show their time; missing means shown (see `messageTime.ts`). */
   showMessageTimestamps?: boolean;
+  /** Whether assistant replies show the compact token usage pill; missing means shown. */
+  showMessageUsage?: boolean;
   /** Sidebar width in pixels; clamped by the UI when read and when shown. */
   sidebarWidth?: number;
   /** Whether the sidebar is hidden. */
@@ -140,6 +150,8 @@ export interface UiPreferences {
   statusBarVisible?: boolean;
   /** Ids of the status bar items the user hid; missing means none (see `statusBar.ts`). */
   statusBarHiddenItems?: string[];
+  /** Whether the optional right-side provider account usage strip is shown in the status bar. */
+  statusBarAccountUsage?: boolean;
   /** How see-through menus and dialogs are; missing means `glass` (see `menuGlass.ts`). */
   menuTransparency?: MenuTransparency;
   /** Update channel (`stable` default, or `main`). */
@@ -150,6 +162,12 @@ export interface UiPreferences {
   rightRailWidth?: number;
   /** The right rail tab last shown; missing or unknown means `artifacts`. */
   rightRailTab?: RightRailTabId;
+  /** Whether the right rail is split into two panes (max 2); missing means single pane. */
+  rightRailSplit?: boolean;
+  /** The second pane's active tab while the right rail is split. */
+  rightRailSecondaryTab?: RightRailTabId;
+  /** Section IDs hidden in the Environment tab via Customize Sections. */
+  environmentHiddenSections?: string[];
   /** The host selected in the header; null or missing means All hosts (see `hostFilter.ts`). */
   hostFilter?: string | null;
   /**

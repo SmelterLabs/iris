@@ -42,6 +42,7 @@ const UI: SettingsUiState = {
   sidebarTextSize: 100,
   activityDetail: 'compact',
   showMessageTimestamps: false,
+  showMessageUsage: true,
   density: 'comfortable',
   groupBy: 'updated',
   orderBy: 'updated',
@@ -60,6 +61,7 @@ const UI: SettingsUiState = {
   startupAgentId: null,
   agentSettings: { global: { defaultModel: null, fallbackModels: [] }, agents: [] },
   statusBarVisible: true,
+  statusBarAccountUsage: false,
   menuTransparency: 'glass',
   updateChannel: 'stable',
 };

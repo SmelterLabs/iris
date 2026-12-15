@@ -57,6 +57,11 @@
   --info-soft: rgb(111 155 255 / 0.16);
   --info-edge: rgb(111 155 255 / 0.38);
 
+  /* Status bar semantic icons (StatusBarIcon.svelte): warm cache flame, cold cache snowflake, tok/s bolt */
+  --status-icon-warm: #fb923c;
+  --status-icon-cold: #7dd3fc;
+  --status-icon-bolt: #facc15;
+
   /* Session status symbols: the light band that sweeps across a working title */
   --status-sweep: #ffffff;
   /* Logo colours too dark for this surface are drawn in the text colour (labIcons.ts). */

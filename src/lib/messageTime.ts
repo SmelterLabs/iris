@@ -14,11 +14,38 @@
  * Plain TypeScript, no Svelte dependency (tests in `messageTime.test.ts`).
  */
 
+import { formatCompactTokens } from './statusBar';
+import type { RunUsage } from './types';
+
 export const DEFAULT_SHOW_MESSAGE_TIMESTAMPS = true;
+export const DEFAULT_SHOW_MESSAGE_USAGE = true;
 
 /** Read a stored value: timestamps are shown unless the setting was turned off. */
 export function parseShowMessageTimestamps(value: unknown): boolean {
   return value !== false;
+}
+
+/** Read a stored value: message usage pills are shown unless the setting was turned off. */
+export function parseShowMessageUsage(value: unknown): boolean {
+  return value !== false;
+}
+
+/** Total tokens represented by a `RunUsage` payload, or null when no positive count is known. */
+export function usageTotalTokens(usage: RunUsage | null | undefined): number | null {
+  if (!usage) return null;
+  if (typeof usage.total_tokens === 'number' && Number.isFinite(usage.total_tokens) && usage.total_tokens > 0) {
+    return usage.total_tokens;
+  }
+  const parts = [usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens]
+    .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0);
+  if (parts.length === 0) return null;
+  return parts.reduce((sum, n) => sum + n, 0);
+}
+
+/** Compact label for a message footer usage pill (e.g. `Usage 77.4k tok`), or null when unknown. */
+export function formatMessageUsageLabel(tokens: number | null | undefined): string | null {
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) return null;
+  return `Usage ${formatCompactTokens(tokens)} tok`;
 }
 
 export interface MessageTimeFormat {

@@ -18,9 +18,14 @@ interface TaskRequest {
 
 let task = $state<TaskRequest | null>(null);
 
-const pending = $state<{ filesFolder: string | null; terminalInput: string | null }>({
+const pending = $state<{
+  filesFolder: string | null;
+  terminalInput: string | null;
+  contextUsage: boolean;
+}>({
   filesFolder: null,
   terminalInput: null,
+  contextUsage: false,
 });
 
 export const railRequests = {
@@ -66,10 +71,26 @@ export const railRequests = {
     return text;
   },
 
+  /** Whether the Environment tab is asked to open the Context & Usage drill-down. */
+  get contextUsage(): boolean {
+    return pending.contextUsage;
+  },
+
+  openContextUsage(): void {
+    pending.contextUsage = true;
+  },
+
+  takeContextUsage(): boolean {
+    const requested = pending.contextUsage;
+    pending.contextUsage = false;
+    return requested;
+  },
+
   clear(): void {
     task = null;
     pending.filesFolder = null;
     pending.terminalInput = null;
+    pending.contextUsage = false;
   },
 };
 

@@ -20,11 +20,15 @@ import {
   formatSeconds,
   HIDEABLE_STATUS_ITEMS,
   parseHiddenStatusItems,
+  parseStatusBarAccountUsage,
+  providerUsageIcon,
   toggleHiddenStatusItem,
   usageFiguresText,
   mergeSessionMetrics,
   resolveSegmentModes,
   segmentWidth,
+  statusBarIconColor,
+  summarizeAccountUsage,
   toSessionMetricsView,
   updateAvailable,
   type SessionMetricsView,
@@ -688,5 +692,69 @@ describe('message count', () => {
   it('can be hidden from the menu and gives way in a narrow bar', () => {
     expect(HIDEABLE_STATUS_ITEMS.map((item) => item.id)).toContain('messages');
     expect(COLLAPSE_STEPS).toContainEqual(['messages', 'hidden']);
+  });
+});
+
+describe('status bar icon semantic colors', () => {
+  it('maps warm flame, cold snowflake, and tok/s bolt to theme tokens and leaves others inherited', () => {
+    expect(statusBarIconColor('flame')).toBe('var(--status-icon-warm)');
+    expect(statusBarIconColor('snowflake')).toBe('var(--status-icon-cold)');
+    expect(statusBarIconColor('bolt')).toBe('var(--status-icon-bolt)');
+    expect(statusBarIconColor('cache')).toBeNull();
+    expect(statusBarIconColor('update')).toBeNull();
+    expect(statusBarIconColor('behind')).toBeNull();
+  });
+});
+
+describe('status bar account usage strip', () => {
+  it('defaults off unless explicitly enabled', () => {
+    expect(parseStatusBarAccountUsage(undefined)).toBe(false);
+    expect(parseStatusBarAccountUsage(false)).toBe(false);
+    expect(parseStatusBarAccountUsage('true')).toBe(false);
+    expect(parseStatusBarAccountUsage(true)).toBe(true);
+  });
+
+  it('maps provider slugs to bundled lab icons', () => {
+    expect(providerUsageIcon('anthropic')).toBe('claude');
+    expect(providerUsageIcon('google')).toBe('gemini');
+    expect(providerUsageIcon('openai')).toBe('openai');
+    expect(providerUsageIcon('xai')).toBe('grok');
+    expect(providerUsageIcon('unknown-provider')).toBe('generic');
+  });
+
+  it('summarizes provider account pools and degrades cleanly when unavailable', () => {
+    expect(summarizeAccountUsage(null)).toEqual([]);
+    expect(
+      summarizeAccountUsage({ bridgeAvailable: false, agentId: 'a', hostName: 'Local', providers: [] }),
+    ).toEqual([]);
+
+    const summary = summarizeAccountUsage({
+      bridgeAvailable: true,
+      agentId: 'agent-alpha',
+      hostName: 'Local',
+      providers: [
+        {
+          provider: 'anthropic',
+          name: 'Anthropic',
+          accounts: [
+            { id: 'a1', label: 'Primary', authType: 'oauth', priority: 1, active: true, status: 'ready', statusDetail: '42% used', requestCount: 120 },
+          ],
+        },
+        {
+          provider: 'openai',
+          name: 'OpenAI',
+          accounts: [
+            { id: 'o1', label: 'Team', authType: 'oauth', priority: 1, active: true, status: 'ready', statusDetail: null, requestCount: 30 },
+            { id: 'o2', label: 'Backup', authType: 'oauth', priority: 2, active: false, status: 'cooldown', statusDetail: 'Cooling down', requestCount: 10 },
+          ],
+        },
+      ],
+    });
+    expect(summary).toHaveLength(2);
+    expect(summary[0]).toMatchObject({ provider: 'anthropic', icon: 'claude', percent: 42, statusLabel: null });
+    expect(summary[0].tooltip).toContain('Anthropic: 42% used');
+    expect(summary[1]).toMatchObject({ provider: 'openai', icon: 'openai', percent: null, statusLabel: '1/2 limited' });
+    expect(summary[1].tooltip).toContain('OpenAI: 1/2 limited');
+    expect(summary[1].tooltip).not.toContain('% used');
   });
 });

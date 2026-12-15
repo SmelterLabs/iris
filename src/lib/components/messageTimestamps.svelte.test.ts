@@ -90,6 +90,7 @@ function render(over: Record<string, unknown> = {}) {
     activeRun: null as ActiveRunState | null,
     historyVersion: 0,
     showTimestamps: true,
+    showUsage: true,
     draft: '',
     attachments: [],
     skills: [],
@@ -157,58 +158,90 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('fork from a saved bubble', () => {
-  const revision = 'b'.repeat(64);
-  const buttons = () => [...target.querySelectorAll<HTMLButtonElement>('button[title="Fork from here"]')];
+describe('message footer: copy button and usage pill', () => {
+  const copyButtons = () => [...target.querySelectorAll<HTMLButtonElement>('button[data-message-copy]')];
+  const usagePills = () => [...target.querySelectorAll<HTMLButtonElement>('button[data-message-usage]')];
 
-  it('uses one saved id per bubble, including multipart replies and messages without times', async () => {
-    const onForkMessage = vi.fn();
-    const onForkSession = vi.fn();
-    ipc.getSessionMessages.mockResolvedValue({ session_id: SESSION.id, forkRevision: revision, data: [
-      ...MESSAGES, { id: 490, role: 'assistant', content: [{ text: 'First' }, { text: 'Second' }] },
-      { id: 491, role: 'assistant', content: '', tool_calls: [{ id: 'call-2' }] },
-      { id: 492, role: 'user', display_kind: 'hidden', content: 'unshown' },
-    ] });
-    const props = render({ onForkMessage, onForkSession });
+  it('replaces the inline Fork button with a Copy button that copies text and shows brief Copied feedback', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const props = render();
     await settle();
-    expect(buttons()).toHaveLength(8);
-    expect(stamps()).toHaveLength(5);
+
+    // No inline Fork button remains beside bubbles.
+    expect(target.querySelectorAll('button[title="Fork from here"]')).toHaveLength(0);
+    // Every bubble with text gets a Copy button, even when timestamps are hidden.
+    expect(copyButtons()).toHaveLength(7);
     props.showTimestamps = false;
     flushSync();
     expect(stamps()).toHaveLength(0);
-    expect(buttons()).toHaveLength(8);
-    for (const button of buttons()) {
-      expect(button.getAttribute('aria-label')).toBe('Fork from here');
-      expect(button.tabIndex).toBe(0);
-      button.click();
-      await settle();
-    }
-    expect(onForkMessage.mock.calls.map((call) => call[1])).toEqual([1, 2, 4, 5, 6, 7, 8, 490]);
-    expect(onForkSession).not.toHaveBeenCalled();
+    expect(copyButtons()).toHaveLength(7);
+
+    const firstCopy = copyButtons()[0];
+    expect(firstCopy.getAttribute('aria-label')).toBe('Copy message');
+    expect(firstCopy.querySelector('svg')).not.toBeNull();
+
+    firstCopy.click();
+    await settle();
+    expect(writeText).toHaveBeenCalledWith('What changed yesterday?');
+    expect(firstCopy.dataset.copied).toBe('true');
+    expect(firstCopy.getAttribute('aria-label')).toBe('Copied');
+    expect(firstCopy.textContent).toContain('Copied');
+
+    vi.advanceTimersByTime(1700);
+    flushSync();
+    expect(firstCopy.dataset.copied).toBeUndefined();
+    expect(firstCopy.getAttribute('aria-label')).toBe('Copy message');
   });
 
-  it('uses the same request id after failure and blocks missing or foreign boundaries and busy sessions', async () => {
-    const onForkMessage = vi.fn().mockRejectedValue(new Error('Lost response'));
-    ipc.getSessionMessages.mockResolvedValue({ session_id: SESSION.id, forkRevision: revision, data: [
-      MESSAGES[0], { role: 'user', content: 'Unsaved' },
-      { role: 'assistant', id: 10, session_id: 'different', content: 'Foreign' },
-    ] });
-    const props = render({ onForkMessage });
+  it('shows the optional Usage pill backed by per-turn tokens, respects showUsage, and invokes onOpenUsage', async () => {
+    const onOpenUsage = vi.fn();
+    ipc.getSessionMessages.mockResolvedValue({
+      data: [
+        { id: 1, role: 'user', content: 'Summarize usage', timestamp: sec(SENT) },
+        { id: 2, role: 'assistant', content: 'Done.', token_count: 77_400, timestamp: sec(ANSWERED) },
+      ],
+    });
+    const props = render({ showUsage: true, onOpenUsage });
     await settle();
-    buttons()[0].click();
-    await settle();
-    expect(target.querySelector('[role="alert"]')?.textContent).toContain('Lost response');
-    buttons()[0].click();
-    await settle();
-    expect(onForkMessage.mock.calls[1]).toEqual(onForkMessage.mock.calls[0]);
-    buttons()[1].click();
-    buttons()[2].click();
-    props.session = { ...SESSION, status: 'running' };
+
+    expect(usagePills()).toHaveLength(1);
+    const pill = usagePills()[0];
+    expect(pill.textContent?.trim()).toBe('Usage 77.4k tok');
+    expect(pill.querySelector('svg')).not.toBeNull();
+
+    pill.click();
+    expect(onOpenUsage).toHaveBeenCalledTimes(1);
+
+    props.showUsage = false;
     flushSync();
-    buttons()[0].click();
+    expect(usagePills()).toHaveLength(0);
+
+    props.showUsage = true;
+    flushSync();
+    expect(usagePills()).toHaveLength(1);
+  });
+
+  it('falls back to lastUsage on the latest reply when the stored message has no token_count', async () => {
+    const onOpenUsage = vi.fn();
+    ipc.getSessionMessages.mockResolvedValue({
+      data: [
+        { id: 1, role: 'user', content: 'Hello', timestamp: sec(SENT) },
+        { id: 2, role: 'assistant', content: 'Hi there!', timestamp: sec(ANSWERED) },
+      ],
+    });
+    render({
+      showUsage: true,
+      lastUsage: { input_tokens: 12_000, output_tokens: 450 },
+      onOpenUsage,
+    });
     await settle();
-    expect(target.querySelector('[role="alert"]')?.textContent).toContain('finish');
-    expect(onForkMessage).toHaveBeenCalledTimes(2);
+
+    expect(usagePills()).toHaveLength(1);
+    expect(usagePills()[0].textContent?.trim()).toBe('Usage 12.4k tok');
   });
 });
 

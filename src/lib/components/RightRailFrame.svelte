@@ -7,6 +7,7 @@
     RIGHT_RAIL_TABS,
     adjacentRightRailTab,
     clampRightRailWidth,
+    defaultSecondaryRightRailTab,
     nextRightRailPreset,
     rightRailIsOverlay,
     rightRailMaxWidthFor,
@@ -22,23 +23,28 @@
   } from '../rightRailTabs';
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { railTabActions, railTabMenuItems } from '../contextMenus/rightRail';
+  import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import RightRailIcon from './RightRailIcon.svelte';
 
   /**
    * The right rail: a resizable pane on the right of the chat with a tab strip on top.
    *
-   * It owns the pane width, the drag handle on its left edge, the tab strip, the width
-   * preset and the close button. It knows nothing about what a tab shows: a body comes from
-   * `bodies` (see `rightRailTabs.ts`) and is imported the first time its tab is on screen.
-   * While `open` is false nothing is rendered and nothing is imported. In a narrow window
-   * (`rightRailIsOverlay`) it covers the workspace row instead of sitting beside the chat,
-   * and has no handle and no width preset.
+   * Supports 1 or 2 independent panes side by side (hard cap of 2), each with its own tab
+   * strip and active tab, plus a Maximize mode that expands the rail over the chat column
+   * while keeping the left sidebar visible. While `open` is false nothing is rendered and
+   * nothing is imported.
    */
   interface Props {
     open: boolean;
     /** Saved width in pixels. The width shown is this value clamped to the window. */
     width: number;
     tab: RightRailTabId;
+    /** Whether the rail is split into two side-by-side panes (capped at 2). */
+    split?: boolean;
+    /** Active tab of the second pane while `split` is true. */
+    secondaryTab?: RightRailTabId;
+    /** Whether the rail is expanded over the center chat column. */
+    maximized?: boolean;
     /** Width of the other fixed panes beside the chat (the sidebar), kept free of the rail. */
     reservedWidth?: number;
     context?: RightRailContext;
@@ -52,6 +58,9 @@
     /** Called once when a drag, key press, preset or reset settles on a new width. */
     onWidthChange: (width: number) => void;
     onTabChange: (tab: RightRailTabId) => void;
+    onSplitChange?: ((split: boolean) => void) | null;
+    onSecondaryTabChange?: ((tab: RightRailTabId) => void) | null;
+    onMaximizedChange?: ((maximized: boolean) => void) | null;
     onClose: () => void;
   }
 
@@ -59,12 +68,18 @@
     open,
     width,
     tab,
+    split = false,
+    secondaryTab = defaultSecondaryRightRailTab(tab),
+    maximized = false,
     reservedWidth = 0,
     context = { session: null },
     bodies = RIGHT_RAIL_TAB_BODIES,
     unloadedTabs = [],
     onWidthChange,
     onTabChange,
+    onSplitChange = null,
+    onSecondaryTabChange = null,
+    onMaximizedChange = null,
     onClose,
   }: Props = $props();
 
@@ -81,12 +96,25 @@
   );
   // In a narrow window the rail covers the workspace and has no width of its own.
   const overlay = $derived(rightRailIsOverlay(viewportWidth));
-  const showLabels = $derived(rightRailShowsLabels(overlay ? viewportWidth : shownWidth));
+  const isSplit = $derived(split && !overlay);
+  const isMaximized = $derived(maximized && !overlay);
+  const effectiveRailWidth = $derived(
+    overlay
+      ? viewportWidth
+      : isMaximized && viewportWidth > 0
+        ? Math.max(RIGHT_RAIL_MIN_WIDTH, viewportWidth - reservedWidth)
+        : shownWidth,
+  );
+  const paneWidth = $derived(isSplit ? Math.floor(effectiveRailWidth / 2) : effectiveRailWidth);
+  const showLabels = $derived(rightRailShowsLabels(paneWidth));
   const nextPreset = $derived(nextRightRailPreset(shownWidth, viewportWidth, reservedWidth));
+  const splitShortcut = shortcutLabel('app.splitRightRail');
 
   // --- Tab bodies ---------------------------------------------------------------------
-  // Tabs shown since the rail opened. Their bodies stay mounted until the rail closes.
+  // Tabs shown since the rail opened, per pane. Unmounted when the rail closes (or when
+  // the split pane is closed for secondary tabs).
   let visited = $state<RightRailTabId[]>([]);
+  let visitedSecondary = $state<RightRailTabId[]>([]);
   let loaded = $state.raw<Partial<Record<RightRailTabId, Component<RightRailTabProps>>>>({});
   let loadFailed = $state<RightRailTabId[]>([]);
   const loading = new Set<RightRailTabId>();
@@ -108,11 +136,14 @@
 
   $effect(() => {
     const current = tab;
+    const currentSecondary = secondaryTab;
+    const activeSplit = isSplit;
     const unloaded = unloadedTabs;
-    if (!open || overlay) untrack(() => endDrag(false));
+    if (!open || overlay || isMaximized) untrack(() => endDrag(false));
     if (!open) {
       untrack(() => {
         if (visited.length > 0) visited = [];
+        if (visitedSecondary.length > 0) visitedSecondary = [];
       });
       return;
     }
@@ -122,21 +153,43 @@
         visited = kept.includes(current) ? kept : [...kept, current];
       }
       loadBody(current);
+
+      if (activeSplit) {
+        const keptSecondary = visitedSecondary.filter(
+          (id) => id === currentSecondary || !unloaded.includes(id),
+        );
+        if (keptSecondary.length !== visitedSecondary.length || !keptSecondary.includes(currentSecondary)) {
+          visitedSecondary = keptSecondary.includes(currentSecondary)
+            ? keptSecondary
+            : [...keptSecondary, currentSecondary];
+        }
+        loadBody(currentSecondary);
+      } else if (visitedSecondary.length > 0) {
+        visitedSecondary = [];
+      }
     });
   });
 
   /** What a right-click on a tab of the strip offers (`contextMenus/rightRail.ts`). */
-  function tabMenu(id: RightRailTabId, label: string): MenuEntry[] {
+  function tabMenu(pane: 'primary' | 'secondary', id: RightRailTabId, label: string): MenuEntry[] {
+    const activeTab = pane === 'primary' ? tab : secondaryTab;
+    const paneVisited = pane === 'primary' ? visited : visitedSecondary;
     return railTabMenuItems(
       {
         label,
-        selected: id === tab,
-        mounted: Boolean(loaded[id]) && visited.includes(id),
+        selected: id === activeTab,
+        mounted: Boolean(loaded[id]) && paneVisited.includes(id),
         actions: railTabActions(id),
       },
       {
         // Unmounting the body ends what it runs; it starts afresh the next time it is shown.
-        closeTab: () => (visited = visited.filter((item) => item !== id)),
+        closeTab: () => {
+          if (pane === 'primary') {
+            visited = visited.filter((item) => item !== id);
+          } else {
+            visitedSecondary = visitedSecondary.filter((item) => item !== id);
+          }
+        },
         closeRail: onClose,
       },
     );
@@ -231,18 +284,19 @@
     commit(next);
   }
 
-  // --- Tab strip ------------------------------------------------------------------------
-  let tabButtons = $state<Partial<Record<RightRailTabId, HTMLButtonElement>>>({});
+  // --- Tab strips -----------------------------------------------------------------------
+  let tabButtons = $state<Record<string, HTMLButtonElement | undefined>>({});
 
-  function handleTabKeydown(e: KeyboardEvent) {
+  function handleTabKeydown(pane: 'primary' | 'secondary', e: KeyboardEvent) {
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const activeTab = pane === 'primary' ? tab : secondaryTab;
     let next: RightRailTabId;
     switch (e.key) {
       case 'ArrowRight':
-        next = adjacentRightRailTab(tab, 1);
+        next = adjacentRightRailTab(activeTab, 1);
         break;
       case 'ArrowLeft':
-        next = adjacentRightRailTab(tab, -1);
+        next = adjacentRightRailTab(activeTab, -1);
         break;
       case 'Home':
         next = RIGHT_RAIL_TABS[0].id;
@@ -254,145 +308,215 @@
         return;
     }
     e.preventDefault();
-    if (next !== tab) onTabChange(next);
-    tabButtons[next]?.focus();
+    if (next !== activeTab) {
+      if (pane === 'primary') onTabChange(next);
+      else onSecondaryTabChange?.(next);
+    }
+    tabButtons[`${pane}:${next}`]?.focus();
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (!open || overlay || e.defaultPrevented) return;
+    if (matchesShortcut(e, 'app.splitRightRail')) {
+      e.preventDefault();
+      onSplitChange?.(!split);
+    }
   }
 
   onDestroy(() => endDrag(false));
 </script>
 
-<svelte:window bind:innerWidth={viewportWidth} />
+<svelte:window bind:innerWidth={viewportWidth} onkeydown={handleWindowKeydown} />
+
+{#snippet railControls()}
+  <div class="flex shrink-0 items-center gap-0.5">
+    {#if !overlay}
+      <button
+        type="button"
+        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md {isSplit ? 'iris-accent-ink' : 'iris-dim'}"
+        aria-label={isSplit ? 'Close split pane' : 'Split right pane'}
+        aria-pressed={isSplit}
+        title="{isSplit ? 'Close split pane' : 'Split right pane'} ({splitShortcut})"
+        data-split-toggle
+        onclick={() => onSplitChange?.(!split)}
+      >
+        <RightRailIcon name={isSplit ? 'unsplit' : 'split'} />
+      </button>
+      <button
+        type="button"
+        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md {isMaximized ? 'iris-accent-ink' : 'iris-dim'}"
+        aria-label={isMaximized ? 'Restore right rail' : 'Maximize right rail'}
+        aria-pressed={isMaximized}
+        title={isMaximized ? 'Restore right rail' : 'Maximize right rail'}
+        data-maximize-toggle
+        onclick={() => onMaximizedChange?.(!maximized)}
+      >
+        <RightRailIcon name={isMaximized ? 'restore' : 'maximize'} />
+      </button>
+      {#if !isMaximized}
+        <button
+          type="button"
+          class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+          aria-label={nextPreset === 'wide' ? 'Wide rail' : 'Normal rail width'}
+          title={nextPreset === 'wide'
+            ? 'Wide: half the window'
+            : `Normal: ${RIGHT_RAIL_DEFAULT_WIDTH} pixels`}
+          data-preset={nextPreset}
+          onclick={() => commit(rightRailPresetWidth(nextPreset, viewportWidth))}
+        >
+          <RightRailIcon name={nextPreset} />
+        </button>
+      {/if}
+    {/if}
+    <button
+      type="button"
+      class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+      aria-label="Close workspace rail"
+      title="Close"
+      data-close
+      onclick={onClose}
+    >
+      <RightRailIcon name="close" />
+    </button>
+  </div>
+{/snippet}
+
+{#snippet paneView(
+  pane: 'primary' | 'secondary',
+  activeTab: RightRailTabId,
+  paneVisited: readonly RightRailTabId[],
+  showControls: boolean,
+)}
+  {@const idPrefix = pane === 'primary' ? 'right-rail' : 'right-rail-pane2'}
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-rail-pane={pane}>
+    <div class="iris-hairline-b flex h-9 shrink-0 items-center gap-1 px-1.5">
+      <div
+        class="flex min-w-0 flex-1 items-center gap-px overflow-hidden"
+        role="tablist"
+        aria-label={pane === 'primary' ? 'Workspace rail tabs' : 'Secondary workspace rail tabs'}
+        aria-orientation="horizontal"
+      >
+        {#each RIGHT_RAIL_TABS as item (item.id)}
+          {@const selected = item.id === activeTab}
+          <button
+            type="button"
+            role="tab"
+            id="{idPrefix}-tab-{item.id}"
+            class="iris-rail-tab {selected ? 'iris-rail-tab-active' : ''}"
+            aria-selected={selected}
+            aria-controls="{idPrefix}-panel-{item.id}"
+            aria-label={item.label}
+            title={showLabels ? undefined : item.label}
+            tabindex={selected ? 0 : -1}
+            bind:this={tabButtons[`${pane}:${item.id}`]}
+            use:menuTarget={{
+              label: `${item.label} tab`,
+              exclusive: true,
+              items: () => tabMenu(pane, item.id, item.label),
+            }}
+            onclick={() => {
+              if (!selected) {
+                if (pane === 'primary') onTabChange(item.id);
+                else onSecondaryTabChange?.(item.id);
+              }
+            }}
+            onkeydown={(e) => handleTabKeydown(pane, e)}
+          >
+            <RightRailIcon name={item.id} />
+            {#if showLabels}
+              <span>{item.label}</span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+
+      {#if showControls}
+        {@render railControls()}
+      {/if}
+    </div>
+
+    {#each RIGHT_RAIL_TABS as item (item.id)}
+      {@const selected = item.id === activeTab}
+      {@const Body = loaded[item.id]}
+      {#if selected || (Body && paneVisited.includes(item.id))}
+        <div
+          role="tabpanel"
+          id="{idPrefix}-panel-{item.id}"
+          aria-labelledby="{idPrefix}-tab-{item.id}"
+          class="min-h-0 min-w-0 flex-1 flex-col {selected ? 'flex' : 'hidden'}"
+        >
+          {#if Body}
+            <Body
+              active={selected}
+              {context}
+              {resizing}
+              rail={overlay || isMaximized
+                ? null
+                : {
+                    wide: nextPreset === 'normal',
+                    toggleWide: () => commit(rightRailPresetWidth(nextPreset, viewportWidth)),
+                  }}
+            />
+          {:else}
+            <div
+              class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+              data-empty-state={item.id}
+            >
+              <span class="iris-dim"><RightRailIcon name={item.id} class="h-6 w-6" /></span>
+              <h2 class="text-sm font-medium iris-ink">{item.label}</h2>
+              {#if loadFailed.includes(item.id)}
+                <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">
+                  This tab could not be loaded.
+                </p>
+                <button
+                  type="button"
+                  class="iris-pill px-2.5 py-0.5 text-[11px]"
+                  onclick={() => loadBody(item.id)}
+                >
+                  Try again
+                </button>
+              {:else if bodies[item.id]}
+                <p class="text-xs iris-dim" role="status">Loading…</p>
+              {:else}
+                <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">{item.emptyText}</p>
+                <p class="text-[11px] iris-dim">Not available in this version yet.</p>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+    {/each}
+  </div>
+{/snippet}
 
 {#if open}
   <div
     class={overlay
       ? 'iris-float absolute inset-0 z-20 flex min-h-0 rounded-none'
-      : 'relative flex min-h-0 shrink-0'}
-    style:width={overlay ? undefined : `${shownWidth}px`}
+      : isMaximized
+        ? 'relative flex min-h-0 min-w-0 flex-1'
+        : 'relative flex min-h-0 shrink-0'}
+    style:width={overlay || isMaximized ? undefined : `${shownWidth}px`}
     data-right-rail={overlay ? 'overlay' : 'docked'}
     data-labels={showLabels ? 'shown' : 'icons'}
+    data-panes={isSplit ? '2' : '1'}
+    data-split={isSplit ? 'true' : undefined}
+    data-maximized={isMaximized ? 'true' : undefined}
   >
-    <aside class="iris-right-rail flex w-full min-w-0 flex-col" aria-label="Workspace rail">
-      <div class="iris-hairline-b flex h-9 shrink-0 items-center gap-1 px-1.5">
+    <aside class="iris-right-rail flex w-full min-w-0 flex-row" aria-label="Workspace rail">
+      {@render paneView('primary', tab, visited, !isSplit)}
+      {#if isSplit}
         <div
-          class="flex min-w-0 flex-1 items-center gap-px overflow-hidden"
-          role="tablist"
-          aria-label="Workspace rail tabs"
-          aria-orientation="horizontal"
-        >
-          {#each RIGHT_RAIL_TABS as item (item.id)}
-            {@const selected = item.id === tab}
-            <button
-              type="button"
-              role="tab"
-              id="right-rail-tab-{item.id}"
-              class="iris-rail-tab {selected ? 'iris-rail-tab-active' : ''}"
-              aria-selected={selected}
-              aria-controls="right-rail-panel-{item.id}"
-              aria-label={item.label}
-              title={showLabels ? undefined : item.label}
-              tabindex={selected ? 0 : -1}
-              bind:this={tabButtons[item.id]}
-              use:menuTarget={{
-                label: `${item.label} tab`,
-                exclusive: true,
-                items: () => tabMenu(item.id, item.label),
-              }}
-              onclick={() => {
-                if (!selected) onTabChange(item.id);
-              }}
-              onkeydown={handleTabKeydown}
-            >
-              <RightRailIcon name={item.id} />
-              {#if showLabels}
-                <span>{item.label}</span>
-              {/if}
-            </button>
-          {/each}
-        </div>
-
-        <div class="flex shrink-0 items-center gap-0.5">
-          {#if !overlay}
-          <button
-            type="button"
-            class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
-            aria-label={nextPreset === 'wide' ? 'Wide rail' : 'Normal rail width'}
-            title={nextPreset === 'wide'
-              ? 'Wide: half the window'
-              : `Normal: ${RIGHT_RAIL_DEFAULT_WIDTH} pixels`}
-            data-preset={nextPreset}
-            onclick={() => commit(rightRailPresetWidth(nextPreset, viewportWidth))}
-          >
-            <RightRailIcon name={nextPreset} />
-          </button>
-          {/if}
-          <button
-            type="button"
-            class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
-            aria-label="Close workspace rail"
-            title="Close"
-            data-close
-            onclick={onClose}
-          >
-            <RightRailIcon name="close" />
-          </button>
-        </div>
-      </div>
-
-      {#each RIGHT_RAIL_TABS as item (item.id)}
-        {@const selected = item.id === tab}
-        {@const Body = loaded[item.id]}
-        {#if selected || (Body && visited.includes(item.id))}
-          <div
-            role="tabpanel"
-            id="right-rail-panel-{item.id}"
-            aria-labelledby="right-rail-tab-{item.id}"
-            class="min-h-0 min-w-0 flex-1 flex-col {selected ? 'flex' : 'hidden'}"
-          >
-            {#if Body}
-              <Body
-                active={selected}
-                {context}
-                {resizing}
-                rail={overlay
-                  ? null
-                  : {
-                      wide: nextPreset === 'normal',
-                      toggleWide: () => commit(rightRailPresetWidth(nextPreset, viewportWidth)),
-                    }}
-              />
-            {:else}
-              <div
-                class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
-                data-empty-state={item.id}
-              >
-                <span class="iris-dim"><RightRailIcon name={item.id} class="h-6 w-6" /></span>
-                <h2 class="text-sm font-medium iris-ink">{item.label}</h2>
-                {#if loadFailed.includes(item.id)}
-                  <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">
-                    This tab could not be loaded.
-                  </p>
-                  <button
-                    type="button"
-                    class="iris-pill px-2.5 py-0.5 text-[11px]"
-                    onclick={() => loadBody(item.id)}
-                  >
-                    Try again
-                  </button>
-                {:else if bodies[item.id]}
-                  <p class="text-xs iris-dim" role="status">Loading…</p>
-                {:else}
-                  <p class="max-w-[16rem] text-xs leading-relaxed iris-muted">{item.emptyText}</p>
-                  <p class="text-[11px] iris-dim">Not available in this version yet.</p>
-                {/if}
-              </div>
-            {/if}
-          </div>
-        {/if}
-      {/each}
+          class="w-px shrink-0"
+          style="background: var(--glass-hairline-strong);"
+          aria-hidden="true"
+          data-split-divider
+        ></div>
+        {@render paneView('secondary', secondaryTab, visitedSecondary, true)}
+      {/if}
     </aside>
 
-    {#if !overlay}
+    {#if !overlay && !isMaximized}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
