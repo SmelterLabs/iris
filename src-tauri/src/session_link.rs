@@ -450,8 +450,114 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
             "event": "clarify.settled",
             "request_id": s("prompt_id"),
         })),
+        "status.update" | "notice" if is_model_route_status(payload) => {
+            Some(build_model_route_stream_event(payload, None, None))
+        }
         _ => None,
     }
+}
+
+fn is_model_route_status(payload: &Value) -> bool {
+    let status_kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
+    if status_kind == "model_route" {
+        return true;
+    }
+    payload
+        .pointer("/payload/kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| k == "tool_route")
+}
+
+struct ParsedModelRoute {
+    route: Option<String>,
+    action: Option<String>,
+    from_provider: Option<String>,
+    from_model: Option<String>,
+    from_effort: Option<String>,
+    to_provider: Option<String>,
+    to_model: Option<String>,
+    effort: Option<String>,
+    reason: Option<String>,
+    message: Option<String>,
+}
+
+fn parse_model_route_status(
+    payload: &Value,
+    fallback_from_model: Option<&str>,
+    fallback_from_provider: Option<&str>,
+) -> ParsedModelRoute {
+    let clean = |v: Option<&Value>| -> Option<String> {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let detail = payload
+        .get("payload")
+        .filter(|v| v.is_object())
+        .unwrap_or(payload);
+    let msg = payload
+        .get("message")
+        .or_else(|| payload.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let message = (!msg.trim().is_empty()).then(|| cap(msg.trim()));
+    let route = clean(detail.get("route"));
+    let action = clean(detail.get("action"));
+    let from_provider = clean(detail.pointer("/from/provider"))
+        .or_else(|| fallback_from_provider.map(str::to_string));
+    let from_model = clean(detail.pointer("/from/model"))
+        .or_else(|| fallback_from_model.map(str::to_string));
+    let from_effort = clean(detail.pointer("/from/reasoning_effort"));
+    let to_provider = clean(detail.pointer("/to/provider"));
+    let to_model = clean(detail.pointer("/to/model"));
+    let effort = clean(detail.pointer("/to/reasoning_effort"))
+        .or_else(|| clean(detail.get("effort")))
+        .or_else(|| clean(detail.get("reasoning_effort")));
+    let reason = clean(detail.get("reason"))
+        .map(|s| cap(&s))
+        .or_else(|| message.clone());
+    ParsedModelRoute {
+        route,
+        action,
+        from_provider,
+        from_model,
+        from_effort,
+        to_provider,
+        to_model,
+        effort,
+        reason,
+        message,
+    }
+}
+
+fn build_model_route_stream_event(
+    payload: &Value,
+    fallback_from_model: Option<&str>,
+    fallback_from_provider: Option<&str>,
+) -> Value {
+    let parsed = parse_model_route_status(payload, fallback_from_model, fallback_from_provider);
+    json!({
+        "event": "model.route",
+        "route": parsed.route,
+        "action": parsed.action,
+        "from": {
+            "provider": parsed.from_provider,
+            "model": parsed.from_model,
+            "reasoning_effort": parsed.from_effort,
+        },
+        "to": {
+            "provider": parsed.to_provider,
+            "model": parsed.to_model,
+            "reasoning_effort": parsed.effort,
+        },
+        "active_model": parsed.to_model,
+        "active_provider": parsed.to_provider,
+        "active_effort": parsed.effort,
+        "temporary": parsed.action.as_deref() == Some("activated"),
+        "reason": parsed.reason,
+        "message": parsed.message,
+    })
 }
 
 /// Translates any of the six Hermes `subagent.*` lifecycle events into a structured payload
@@ -1301,6 +1407,20 @@ impl HostLink {
             .unwrap_or_default()
     }
 
+    fn push_model_event(&self, session_id: &str, event: Value) {
+        if let Ok(mut map) = self.model_events.lock() {
+            if map.len() > 256 && !map.contains_key(session_id) {
+                map.clear();
+            }
+            let list = map.entry(session_id.to_string()).or_default();
+            list.push(event);
+            if list.len() > 20 {
+                let drop_n = list.len() - 20;
+                list.drain(0..drop_n);
+            }
+        }
+    }
+
     fn record_fallback_notice(&self, session_id: &str, from_model: Option<&str>, from_provider: Option<&str>, to_model: Option<&str>, to_provider: Option<&str>, reason: Option<&str>) {
         let seq = self.model_event_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let now = SystemTime::now()
@@ -1315,17 +1435,27 @@ impl HostLink {
             "to": { "provider": to_provider, "model": to_model },
             "reason": reason,
         });
-        if let Ok(mut map) = self.model_events.lock() {
-            if map.len() > 256 && !map.contains_key(session_id) {
-                map.clear();
-            }
-            let list = map.entry(session_id.to_string()).or_default();
-            list.push(event);
-            if list.len() > 20 {
-                let drop_n = list.len() - 20;
-                list.drain(0..drop_n);
-            }
-        }
+        self.push_model_event(session_id, event);
+    }
+
+    fn record_route_notice(&self, session_id: &str, parsed: &ParsedModelRoute) {
+        let seq = self.model_event_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let event = json!({
+            "seq": seq,
+            "at": now,
+            "kind": "routed",
+            "route": parsed.route,
+            "action": parsed.action,
+            "from": { "provider": parsed.from_provider, "model": parsed.from_model },
+            "to": { "provider": parsed.to_provider, "model": parsed.to_model },
+            "effort": parsed.effort,
+            "reason": parsed.reason,
+        });
+        self.push_model_event(session_id, event);
     }
 
     fn deliver(
@@ -1926,6 +2056,7 @@ impl HostLink {
         if let Some(generation) = params.get("execution_generation").and_then(Value::as_i64) {
             track.generation = track.generation.max(generation);
         }
+        let mut pending_route_frame: Option<Value> = None;
         match kind {
             "session.info" => {
                 if let Some(running) = payload.get("running").and_then(Value::as_bool) {
@@ -1949,34 +2080,50 @@ impl HostLink {
                 }
             }
             "status.update" | "notice" => {
-                let status_kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
-                let msg = payload
-                    .get("message")
-                    .or_else(|| payload.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if status_kind == "fallback" || msg.contains("could not respond (") {
-                    let from_model = track.model.clone();
-                    let from_provider = track.provider.clone();
-                    let to_model = payload
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .or_else(|| track.model.clone());
-                    let to_provider = payload
-                        .get("provider")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .or_else(|| track.provider.clone());
-                    let reason = (!msg.trim().is_empty()).then(|| cap(msg.trim()));
-                    self.record_fallback_notice(
-                        session_id,
-                        from_model.as_deref(),
-                        from_provider.as_deref(),
-                        to_model.as_deref(),
-                        to_provider.as_deref(),
-                        reason.as_deref(),
+                if is_model_route_status(payload) {
+                    // Record temporary tool-route transitions separately from fallback events
+                    // without mutating `track.model` or `track.provider` (the session's primary model).
+                    let parsed = parse_model_route_status(
+                        payload,
+                        track.model.as_deref(),
+                        track.provider.as_deref(),
                     );
+                    self.record_route_notice(session_id, &parsed);
+                    pending_route_frame = Some(build_model_route_stream_event(
+                        payload,
+                        track.model.as_deref(),
+                        track.provider.as_deref(),
+                    ));
+                } else {
+                    let status_kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
+                    let msg = payload
+                        .get("message")
+                        .or_else(|| payload.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if status_kind == "fallback" || msg.contains("could not respond (") {
+                        let from_model = track.model.clone();
+                        let from_provider = track.provider.clone();
+                        let to_model = payload
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| track.model.clone());
+                        let to_provider = payload
+                            .get("provider")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| track.provider.clone());
+                        let reason = (!msg.trim().is_empty()).then(|| cap(msg.trim()));
+                        self.record_fallback_notice(
+                            session_id,
+                            from_model.as_deref(),
+                            from_provider.as_deref(),
+                            to_model.as_deref(),
+                            to_provider.as_deref(),
+                            reason.as_deref(),
+                        );
+                    }
                 }
             }
             _ => {}
@@ -1999,6 +2146,13 @@ impl HostLink {
         let admission = match admission {
             Some(admission) => admission,
             None => {
+                if let Some(route_frame) = pending_route_frame.take() {
+                    if let Some(active) = track.active.clone() {
+                        let frame = Self::frame(&agent_id, &run_id_of(&active), seq, route_frame);
+                        Self::deliver(state, &active, frame, &mut out);
+                    }
+                    return out;
+                }
                 if kind == "error" {
                     if let Some(active) = track.active.take() {
                         track.running = false;
@@ -2023,6 +2177,17 @@ impl HostLink {
             }
         };
         let run_id = run_id_of(&admission);
+
+        if let Some(route_frame) = pending_route_frame.take() {
+            if state.runs.contains_key(&admission) {
+                let frame = Self::frame(&agent_id, &run_id, seq, route_frame);
+                Self::deliver(state, &admission, frame, &mut out);
+            } else if let Some(active) = track.active.clone() {
+                let frame = Self::frame(&agent_id, &run_id_of(&active), seq, route_frame);
+                Self::deliver(state, &active, frame, &mut out);
+            }
+            return out;
+        }
 
         if !state.runs.contains_key(&admission) {
             let is_turn_event = matches!(

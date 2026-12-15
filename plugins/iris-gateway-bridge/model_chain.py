@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import json
 import logging
 import re
@@ -50,6 +51,8 @@ MAX_REASON_LENGTH = 160
 
 #: The status kind Hermes uses for the notice of a fallback switch.
 FALLBACK_STATUS_KIND = "fallback"
+#: The status kind Hermes uses for temporary per-turn tool-route transitions.
+MODEL_ROUTE_STATUS_KIND = "model_route"
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 # "… could not respond (rate limited); using …": the part in brackets is the reason.
@@ -139,6 +142,42 @@ def fallback_reason(message: Any) -> Optional[str]:
     return reason[:MAX_REASON_LENGTH] or None
 
 
+def _clean_reason(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    return text[:MAX_REASON_LENGTH] or None
+
+
+def _pair_from_mapping(raw: Any, fallback: dict[str, Optional[str]]) -> dict[str, Optional[str]]:
+    if not isinstance(raw, dict):
+        return dict(fallback)
+    provider = _clean_id(raw.get("provider"))
+    model = _clean_id(raw.get("model"))
+    if provider is None and model is None:
+        return dict(fallback)
+    return {
+        "provider": provider if provider is not None else fallback.get("provider"),
+        "model": model if model is not None else fallback.get("model"),
+    }
+
+
+def _accepts_payload_kwarg(fn: Any) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == "payload" and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
 def _runtime_pair(agent: Any) -> dict[str, Optional[str]]:
     return {"provider": _clean_id(getattr(agent, "provider", None)),
             "model": _clean_id(getattr(agent, "model", None))}
@@ -198,18 +237,52 @@ class ModelEventRegistry:
     def now(self) -> float:
         return self._clock()
 
-    def record(self, session_id: str, source: dict[str, Optional[str]],
-               target: dict[str, Optional[str]], reason: Optional[str]) -> None:
+    def _append_event(self, session_id: str, event: dict[str, Any]) -> None:
         with self._lock:
             self._seq += 1
+            entry = {"seq": self._seq, "at": round(self._clock(), 3), **event}
             events = self._events.setdefault(session_id, [])
-            events.append({
-                "seq": self._seq, "at": round(self._clock(), 3), "kind": "fallback",
-                "from": dict(source), "to": dict(target), "reason": reason})
+            events.append(entry)
             del events[:-self._max_events]
             self._events.move_to_end(session_id)
             while len(self._events) > self._max_sessions:
                 self._events.popitem(last=False)
+
+    def record(self, session_id: str, source: dict[str, Optional[str]],
+               target: dict[str, Optional[str]], reason: Optional[str]) -> None:
+        self._append_event(
+            session_id,
+            {
+                "kind": "fallback",
+                "from": dict(source),
+                "to": dict(target),
+                "reason": reason,
+            },
+        )
+
+    def record_routed(
+        self,
+        session_id: str,
+        *,
+        route: Optional[str],
+        action: Optional[str],
+        source: dict[str, Optional[str]],
+        target: dict[str, Optional[str]],
+        effort: Optional[str],
+        reason: Optional[str],
+    ) -> None:
+        self._append_event(
+            session_id,
+            {
+                "kind": "routed",
+                "route": route,
+                "action": action,
+                "from": dict(source),
+                "to": dict(target),
+                "effort": effort,
+                "reason": reason,
+            },
+        )
 
     def events(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -218,26 +291,57 @@ class ModelEventRegistry:
     def attach(self, agent: Any, session_id: Any) -> None:
         """Listen to the agent's status notices. Hermes reports a fallback switch as a status of
         kind ``fallback`` right after it moved the agent to the new model, so the model the agent
-        was on before is the one that failed. Whatever listener was already set still runs."""
+        was on before is the one that failed, and reports temporary tool-route transitions as
+        kind ``model_route`` with a structured ``payload``. Whatever listener was already set
+        still runs."""
         if agent is None or not isinstance(session_id, str) or not session_id:
             return
         if getattr(agent, "_iris_model_events_attached", False):
             return
         previous = getattr(agent, "status_callback", None)
+        previous_accepts_payload = callable(previous) and _accepts_payload_kwarg(previous)
         last_known = _runtime_pair(agent)
         ref = weakref.ref(agent)
         registry = self
 
-        def status_callback(kind: Any, message: Any = "", *args: Any, **kwargs: Any) -> Any:
+        def status_callback(
+            kind: Any, message: Any = "", *args: Any, payload: Any = None, **kwargs: Any
+        ) -> Any:
             try:
-                if kind == FALLBACK_STATUS_KIND:
+                if kind == MODEL_ROUTE_STATUS_KIND:
+                    live = ref()
+                    live_pair = _runtime_pair(live) if live is not None else {"provider": None, "model": None}
+                    detail = payload if isinstance(payload, dict) else {}
+                    source = _pair_from_mapping(detail.get("from"), last_known)
+                    target = _pair_from_mapping(detail.get("to"), live_pair)
+                    to_raw = detail.get("to") if isinstance(detail.get("to"), dict) else {}
+                    effort = (
+                        _clean_id(to_raw.get("reasoning_effort"))
+                        or _clean_id(detail.get("effort"))
+                        or _clean_id(detail.get("reasoning_effort"))
+                    )
+                    route = _clean_id(detail.get("route"))
+                    action = _clean_id(detail.get("action"))
+                    reason = _clean_reason(detail.get("reason")) or _clean_reason(message)
+                    registry.record_routed(
+                        session_id,
+                        route=route,
+                        action=action,
+                        source=source,
+                        target=target,
+                        effort=effort,
+                        reason=reason,
+                    )
+                elif kind == FALLBACK_STATUS_KIND:
                     live = ref()
                     target = _runtime_pair(live) if live is not None else {"provider": None, "model": None}
                     registry.record(session_id, dict(last_known), target, fallback_reason(message))
                     last_known.update(target)
             except Exception:
-                logger.debug("iris-gateway-bridge: fallback switch not recorded", exc_info=True)
+                logger.debug("iris-gateway-bridge: model switch not recorded", exc_info=True)
             if callable(previous):
+                if payload is not None and previous_accepts_payload:
+                    return previous(kind, message, *args, payload=payload, **kwargs)
                 return previous(kind, message, *args, **kwargs)
             return None
 
