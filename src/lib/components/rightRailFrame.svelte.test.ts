@@ -726,7 +726,9 @@ describe('split panes and maximize', () => {
     await settle();
     // Primary pane now holds both artifacts and terminal; secondary holds files.
     expect(panes()).toHaveLength(2);
-    const mountsBefore = fixtureCounts().mounts;
+    const keptRightBody = document.querySelector<HTMLElement>('[data-rail-pane="secondary"] [data-fixture-body]');
+    expect(keptRightBody).not.toBeNull();
+    const { mounts: mountsBefore, unmounts: unmountsBefore } = fixtureCounts();
 
     closeLeft()!.focus();
     closeLeft()!.click();
@@ -738,10 +740,11 @@ describe('split panes and maximize', () => {
     expect(props.tab).toBe('files');
     expect(props.secondaryTab).toBe('terminal');
     expect(shownPanels().map((p) => p.id)).toEqual(['right-rail-panel-files']);
-    // Both tabs from the closed left pane and the old secondary instance were unmounted; only the kept tab is mounted.
+    // Both tabs from the closed left pane were unmounted, while the kept right pane's exact
+    // mounted instance survived in place without restarting (0 new mounts).
     expect(document.querySelectorAll('[data-fixture-body]')).toHaveLength(1);
-    expect(fixtureCounts().mounts - fixtureCounts().unmounts).toBe(1);
-    expect(fixtureCounts().mounts).toBeGreaterThanOrEqual(mountsBefore);
+    expect(document.querySelector('[data-fixture-body]')).toBe(keptRightBody);
+    expect(fixtureCounts()).toEqual({ mounts: mountsBefore, unmounts: unmountsBefore + 2 });
     expect(document.activeElement).toBe(tab('files'));
 
     // Clicking × on the last remaining pane closes the rail.
@@ -749,6 +752,32 @@ describe('split panes and maximize', () => {
     flushSync();
     expect(calls.closes).toBe(1);
     expect(rail()).toBeNull();
+  });
+
+  it('keeps the right pane instance alive when closing the left pane while both show the same tab', async () => {
+    const { props } = render({
+      tab: 'terminal',
+      secondaryTab: 'terminal',
+      split: true,
+      bodies: { terminal: fixture },
+    });
+    await settle();
+    expect(panes()).toHaveLength(2);
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 0 });
+    const rightTerminalBody = document.querySelector<HTMLElement>(
+      '[data-rail-pane="secondary"] [data-fixture-body]',
+    );
+    expect(rightTerminalBody).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>('[data-close-pane="primary"]')!.click();
+    flushSync();
+    await settle();
+
+    expect(panes()).toHaveLength(1);
+    expect(props.tab).toBe('terminal');
+    // Only the closed left pane's terminal unmounted; the kept right pane's terminal stayed alive.
+    expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 1 });
+    expect(document.querySelector('[data-fixture-body]')).toBe(rightTerminalBody);
   });
 
   it('offers Close pane in the tab context menu while split', async () => {

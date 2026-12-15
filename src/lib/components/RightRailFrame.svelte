@@ -115,12 +115,54 @@
 
   // --- Tab bodies ---------------------------------------------------------------------
   // Tabs shown since the rail opened, per pane. Unmounted when the rail closes (or when
-  // the split pane is closed for secondary tabs).
+  // a split pane is closed). Each pane carries a stable instance key so closing the left
+  // pane promotes the right pane's existing DOM and component instances without restarting
+  // running shells, browser pages or sandboxes.
+  let nextPaneKey = 2;
+  let primaryPaneKey = $state(1);
+  let secondaryPaneKey = $state(2);
   let visited = $state<RightRailTabId[]>([]);
   let visitedSecondary = $state<RightRailTabId[]>([]);
   let loaded = $state.raw<Partial<Record<RightRailTabId, Component<RightRailTabProps>>>>({});
   let loadFailed = $state<RightRailTabId[]>([]);
   const loading = new Set<RightRailTabId>();
+
+  interface VisiblePane {
+    key: number;
+    pane: 'primary' | 'secondary';
+    activeTab: RightRailTabId;
+    paneVisited: readonly RightRailTabId[];
+    showControls: boolean;
+  }
+
+  const visiblePanes = $derived<VisiblePane[]>(
+    isSplit
+      ? [
+          {
+            key: primaryPaneKey,
+            pane: 'primary',
+            activeTab: tab,
+            paneVisited: visited,
+            showControls: false,
+          },
+          {
+            key: secondaryPaneKey,
+            pane: 'secondary',
+            activeTab: secondaryTab,
+            paneVisited: visitedSecondary,
+            showControls: true,
+          },
+        ]
+      : [
+          {
+            key: primaryPaneKey,
+            pane: 'primary',
+            activeTab: tab,
+            paneVisited: visited,
+            showControls: true,
+          },
+        ],
+  );
 
   function loadBody(id: RightRailTabId) {
     const loader = bodies[id];
@@ -173,16 +215,21 @@
     });
   });
 
-  /** Close one pane while split, unmounting its bodies and keeping the remaining pane open. */
+  /** Close one pane while split, unmounting its bodies and keeping the remaining pane live. */
   function closePane(pane: 'primary' | 'secondary') {
     if (!isSplit) return;
     const keptTab = pane === 'primary' ? secondaryTab : tab;
+    const keptPaneKey = pane === 'primary' ? secondaryPaneKey : primaryPaneKey;
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const closingPaneEl =
       activeEl instanceof HTMLElement ? activeEl.closest(`[data-rail-pane="${pane}"]`) : null;
     if (pane === 'primary') {
-      // Unmount every body that belonged to the closed primary pane before the kept tab mounts.
-      visited = [];
+      // Promote the secondary pane's instance key and mounted tabs so its bodies survive
+      // intact while the closed primary pane's key unmounts immediately.
+      primaryPaneKey = secondaryPaneKey;
+      secondaryPaneKey = ++nextPaneKey;
+      visited = [...visitedSecondary];
+      visitedSecondary = [];
     }
     if (onClosePane) {
       onClosePane(pane);
@@ -198,7 +245,7 @@
     }
     if (closingPaneEl) {
       void tick().then(() => {
-        tabButtons[`primary:${keptTab}`]?.focus();
+        tabButtons[`${keptPaneKey}:${keptTab}`]?.focus();
       });
     }
   }
@@ -321,7 +368,7 @@
   // --- Tab strips -----------------------------------------------------------------------
   let tabButtons = $state<Record<string, HTMLButtonElement | undefined>>({});
 
-  function handleTabKeydown(pane: 'primary' | 'secondary', e: KeyboardEvent) {
+  function handleTabKeydown(paneKey: number, pane: 'primary' | 'secondary', e: KeyboardEvent) {
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     const activeTab = pane === 'primary' ? tab : secondaryTab;
     let next: RightRailTabId;
@@ -346,7 +393,7 @@
       if (pane === 'primary') onTabChange(next);
       else onSecondaryTabChange?.(next);
     }
-    tabButtons[`${pane}:${next}`]?.focus();
+    tabButtons[`${paneKey}:${next}`]?.focus();
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
@@ -429,6 +476,7 @@
 {/snippet}
 
 {#snippet paneView(
+  paneKey: number,
   pane: 'primary' | 'secondary',
   activeTab: RightRailTabId,
   paneVisited: readonly RightRailTabId[],
@@ -455,7 +503,7 @@
             aria-label={item.label}
             title={showLabels ? undefined : item.label}
             tabindex={selected ? 0 : -1}
-            bind:this={tabButtons[`${pane}:${item.id}`]}
+            bind:this={tabButtons[`${paneKey}:${item.id}`]}
             use:menuTarget={{
               label: `${item.label} tab`,
               exclusive: true,
@@ -467,7 +515,7 @@
                 else onSecondaryTabChange?.(item.id);
               }
             }}
-            onkeydown={(e) => handleTabKeydown(pane, e)}
+            onkeydown={(e) => handleTabKeydown(paneKey, pane, e)}
           >
             <RightRailIcon name={item.id} />
             {#if showLabels}
@@ -564,16 +612,23 @@
     data-maximized={isMaximized ? 'true' : undefined}
   >
     <aside class="iris-right-rail flex w-full min-w-0 flex-row" aria-label="Workspace rail">
-      {@render paneView('primary', tab, visited, !isSplit)}
-      {#if isSplit}
-        <div
-          class="w-px shrink-0"
-          style="background: var(--glass-hairline-strong);"
-          aria-hidden="true"
-          data-split-divider
-        ></div>
-        {@render paneView('secondary', secondaryTab, visitedSecondary, true)}
-      {/if}
+      {#each visiblePanes as entry, index (entry.key)}
+        {#if index > 0}
+          <div
+            class="w-px shrink-0"
+            style="background: var(--glass-hairline-strong);"
+            aria-hidden="true"
+            data-split-divider
+          ></div>
+        {/if}
+        {@render paneView(
+          entry.key,
+          entry.pane,
+          entry.activeTab,
+          entry.paneVisited,
+          entry.showControls,
+        )}
+      {/each}
     </aside>
 
     {#if !overlay && !isMaximized}
