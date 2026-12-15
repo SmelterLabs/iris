@@ -2221,8 +2221,11 @@
       return;
     }
 
-    // Output has started, so a switch to a fallback model has happened by now if at all.
-    if (prev.timing.firstTokenSeenAt === null && next.timing.firstTokenSeenAt !== null) {
+    // Output has started (so any fallback switch has happened), or a temporary tool route activated.
+    if (
+      (prev.timing.firstTokenSeenAt === null && next.timing.firstTokenSeenAt !== null) ||
+      (next.usedRoutes?.length ?? 0) > (prev.usedRoutes?.length ?? 0)
+    ) {
       void refreshModelNotice(key, next);
     }
 

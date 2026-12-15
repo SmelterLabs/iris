@@ -16,6 +16,7 @@ import type {
   BackgroundTaskList,
   BackgroundTaskOutput,
   BackgroundTaskOutputOptions,
+  ComputerUseRouteConfig,
   CreateSessionRequest,
   DeepLinkTarget,
   DelegationRoutingResponse,
@@ -27,6 +28,7 @@ import type {
   GatewayDelegationDefaults,
   GatewayFallbackChain,
   GatewayPendingApproval,
+  GatewayToolRoutes,
   HostHealthStatus,
   LocalSessionState,
   ModelOptionsResponse,
@@ -163,6 +165,19 @@ export async function setAgentDelegationDefaults(
     agentId,
     defaults,
   });
+}
+
+/** The computer-use tool route and discovered scopes of the agent's gateway profile. */
+export async function getAgentToolRoutes(agentId: string): Promise<GatewayToolRoutes> {
+  return invokeCommand<GatewayToolRoutes>('get_agent_tool_routes', { agentId });
+}
+
+/** Update or clear the computer-use tool route of the agent's gateway profile. */
+export async function setAgentToolRoutes(
+  agentId: string,
+  computerUse: ComputerUseRouteConfig | null,
+): Promise<GatewayToolRoutes> {
+  return invokeCommand<GatewayToolRoutes>('set_agent_tool_routes', { agentId, computerUse });
 }
 
 /** The model switches the gateway recorded for a session. */

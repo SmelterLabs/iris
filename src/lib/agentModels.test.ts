@@ -259,10 +259,25 @@ describe('saved settings', () => {
       defaultModel: LARGE,
       fallbackModels: [BETA, SMALL, GAMMA],
       subagentModel: null,
+      computerUse: null,
     });
     expect(parsed.agents).toEqual([
-      { hostId: 'host-local', agentId: 'agent-alpha', defaultModel: BETA, fallbackModels: null, subagentModel: null },
-      { hostId: 'host-remote', agentId: 'agent-beta', defaultModel: null, fallbackModels: [], subagentModel: null },
+      {
+        hostId: 'host-local',
+        agentId: 'agent-alpha',
+        defaultModel: BETA,
+        fallbackModels: null,
+        subagentModel: null,
+        computerUse: null,
+      },
+      {
+        hostId: 'host-remote',
+        agentId: 'agent-beta',
+        defaultModel: null,
+        fallbackModels: [],
+        subagentModel: null,
+        computerUse: null,
+      },
     ]);
   });
 
@@ -285,7 +300,12 @@ describe('saved settings', () => {
         { hostId: 'host-remote', agentId: 'agent-beta', defaultModel: GAMMA },
       ],
     });
-    expect(parsed.global).toEqual({ defaultModel: null, fallbackModels: [BETA, SMALL], subagentModel: null });
+    expect(parsed.global).toEqual({
+      defaultModel: null,
+      fallbackModels: [BETA, SMALL],
+      subagentModel: null,
+      computerUse: null,
+    });
     expect(parsed.agents.map((a) => a.agentId)).toEqual(['agent-long', 'agent-beta']);
     expect(parsed.agents[0].fallbackModels).toHaveLength(MAX_FALLBACK_MODELS);
     expect(parsed.agents[1].defaultModel).toEqual(GAMMA);
@@ -302,6 +322,7 @@ describe('saved settings', () => {
       [
         'agentId',
         'agents',
+        'computerUse',
         'defaultModel',
         'fallbackModels',
         'global',
@@ -318,7 +339,14 @@ describe('editing', () => {
   it('sets and clears the default and the chain of an agent independently', () => {
     let s = setAgentDefaultModel(settings({ defaultModel: LARGE, fallbackModels: [BETA] }), ALPHA, SMALL);
     expect(s.agents).toEqual([
-      { hostId: 'host-local', agentId: 'agent-alpha', defaultModel: SMALL, fallbackModels: null, subagentModel: null },
+      {
+        hostId: 'host-local',
+        agentId: 'agent-alpha',
+        defaultModel: SMALL,
+        fallbackModels: null,
+        subagentModel: null,
+        computerUse: null,
+      },
     ]);
     s = setAgentFallbackModels(s, ALPHA, [BETA2]);
     expect(s.agents[0]).toMatchObject({ defaultModel: SMALL, fallbackModels: [BETA2] });

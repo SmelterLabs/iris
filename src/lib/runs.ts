@@ -3,6 +3,7 @@ import type {
   ActiveRunStatus,
   ChatAttachment,
   RunApprovalRequest,
+  RunModelRoute,
   RunPart,
   RunQuestion,
   RunStreamPayload,
@@ -73,6 +74,8 @@ export function createInitialRunState(params: {
     usage: null,
     servedModel: null,
     servedProvider: null,
+    activeRoute: null,
+    usedRoutes: [],
     error: null,
     lastSeq: null,
     reconnectAttempts: 0,
@@ -604,11 +607,40 @@ export function applyRunStreamPayload(
       return next;
     }
 
+    case 'model.route': {
+      const action = asString(data.action);
+      const route = asString(data.route);
+      const to = asRecord(data.to);
+      const model = asString(to?.model) ?? asString(data.active_model);
+      const provider = asString(to?.provider) ?? asString(data.active_provider);
+      const effort = asString(to?.reasoning_effort) ?? asString(data.active_effort);
+      const reason = asString(data.reason);
+      if (action === 'restored' || action === 'failed_open' || data.temporary === false) {
+        next.activeRoute = null;
+        return next;
+      }
+      if (model) {
+        const entry: RunModelRoute = { route, action, model, provider, effort, reason };
+        next.activeRoute = entry;
+        const prior = prev.usedRoutes ?? [];
+        const duplicate = prior.some(
+          (r) =>
+            r.route === entry.route &&
+            r.model.toLowerCase() === entry.model.toLowerCase() &&
+            (r.provider ?? '').toLowerCase() === (entry.provider ?? '').toLowerCase() &&
+            (r.effort ?? null) === (entry.effort ?? null),
+        );
+        next.usedRoutes = duplicate ? prior : [...prior, entry];
+      }
+      return next;
+    }
+
     case 'message.complete': {
       const outcome = asString(data.status) ?? 'completed';
       next.endedAt = nowMs;
       next.pendingApproval = null;
       next.pendingQuestion = null;
+      next.activeRoute = null;
       next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
       if (outcome === 'cancelled') {
         next.status = 'cancelled';
@@ -647,6 +679,7 @@ export function applyRunStreamPayload(
       next.endedAt = nowMs;
       next.pendingApproval = null;
       next.pendingQuestion = null;
+      next.activeRoute = null;
       const finalOutput = typeof data.output === 'string' ? data.output : null;
       if (finalOutput && (!prev.content || finalOutput.length >= prev.content.length)) {
         next.content = finalOutput;
@@ -672,6 +705,7 @@ export function applyRunStreamPayload(
       next.endedAt = nowMs;
       next.pendingApproval = null;
       next.pendingQuestion = null;
+      next.activeRoute = null;
       next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
       return next;
     }
@@ -682,6 +716,7 @@ export function applyRunStreamPayload(
       next.endedAt = nowMs;
       next.pendingApproval = null;
       next.pendingQuestion = null;
+      next.activeRoute = null;
       next.error =
         asString(data.error) ??
         asString(data.turn_exit_reason) ??

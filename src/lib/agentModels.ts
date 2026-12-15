@@ -18,6 +18,8 @@ import type {
   AgentConfig,
   AgentOverride,
   AgentSettings,
+  ComputerUseActivation,
+  ComputerUseRouteConfig,
   FavoriteModel,
   ModelOptionsResponse,
   SubagentModelConfig,
@@ -25,14 +27,27 @@ import type {
 
 /** Most entries a fallback chain may hold; the same limit is applied when the file is saved. */
 export const MAX_FALLBACK_MODELS = 10;
+/** Maximum number of scope entries (MCP servers, extra tools, exit tools) per tool route. */
+export const MAX_TOOL_ROUTE_SCOPES = 64;
 
 export const EMPTY_SUBAGENT_MODEL: SubagentModelConfig = {
   model: null,
   reasoningEffort: null,
 };
 
+export const DEFAULT_COMPUTER_USE_ROUTE: ComputerUseRouteConfig = {
+  enabled: false,
+  model: null,
+  reasoningEffort: null,
+  includeBuiltinTools: true,
+  mcpServers: [],
+  extraTools: [],
+  exitTools: [],
+  activation: 'second_call',
+};
+
 export const EMPTY_AGENT_SETTINGS: AgentSettings = {
-  global: { defaultModel: null, fallbackModels: [], subagentModel: null },
+  global: { defaultModel: null, fallbackModels: [], subagentModel: null, computerUse: null },
   agents: [],
 };
 
@@ -95,10 +110,90 @@ export function subagentModelsEqual(
   return modelsMatch && (left.reasoningEffort ?? null) === (right.reasoningEffort ?? null);
 }
 
+function cleanScopeList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 200 || /[\u0000-\u001f\u007f]/.test(trimmed)) continue;
+    if (!out.includes(trimmed)) out.push(trimmed);
+    if (out.length >= MAX_TOOL_ROUTE_SCOPES) break;
+  }
+  return out;
+}
+
+export function parseComputerUseActivation(raw: unknown): ComputerUseActivation {
+  if (typeof raw !== 'string') return 'second_call';
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'immediate' || normalized === 'first_call' || normalized === 'first-call') {
+    return 'immediate';
+  }
+  return 'second_call';
+}
+
+export function parseComputerUseRoute(raw: unknown): ComputerUseRouteConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const model = parseModel(obj.model);
+  return {
+    enabled: obj.enabled === true && model !== null,
+    model,
+    reasoningEffort: parseReasoningEffort(obj.reasoningEffort) ?? null,
+    includeBuiltinTools: typeof obj.includeBuiltinTools === 'boolean' ? obj.includeBuiltinTools : true,
+    mcpServers: cleanScopeList(obj.mcpServers),
+    extraTools: cleanScopeList(obj.extraTools),
+    exitTools: cleanScopeList(obj.exitTools),
+    activation: parseComputerUseActivation(obj.activation),
+  };
+}
+
+export function isDefaultOffComputerUse(cfg: ComputerUseRouteConfig | null | undefined): boolean {
+  if (!cfg) return true;
+  return (
+    !cfg.enabled &&
+    cfg.model === null &&
+    cfg.reasoningEffort === null &&
+    cfg.includeBuiltinTools &&
+    cfg.mcpServers.length === 0 &&
+    cfg.extraTools.length === 0 &&
+    cfg.exitTools.length === 0 &&
+    cfg.activation === 'second_call'
+  );
+}
+
+function stringListsEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+export function computerUseRoutesEqual(
+  a: ComputerUseRouteConfig | null | undefined,
+  b: ComputerUseRouteConfig | null | undefined,
+): boolean {
+  const left = a ?? DEFAULT_COMPUTER_USE_ROUTE;
+  const right = b ?? DEFAULT_COMPUTER_USE_ROUTE;
+  const leftOn = Boolean(left.enabled && left.model);
+  const rightOn = Boolean(right.enabled && right.model);
+  if (!leftOn && !rightOn) return true;
+  if (leftOn !== rightOn) return false;
+  return (
+    sameModel(left.model, right.model) &&
+    (left.reasoningEffort ?? null) === (right.reasoningEffort ?? null) &&
+    left.includeBuiltinTools === right.includeBuiltinTools &&
+    stringListsEqual(left.mcpServers, right.mcpServers) &&
+    stringListsEqual(left.extraTools, right.extraTools) &&
+    stringListsEqual(left.exitTools, right.exitTools) &&
+    left.activation === right.activation
+  );
+}
+
 /** Sanitize settings read back from persisted configuration; anything malformed is dropped. */
 export function parseAgentSettings(raw: unknown): AgentSettings {
   if (!raw || typeof raw !== 'object') {
-    return { global: { defaultModel: null, fallbackModels: [], subagentModel: null }, agents: [] };
+    return {
+      global: { defaultModel: null, fallbackModels: [], subagentModel: null, computerUse: null },
+      agents: [],
+    };
   }
   const src = raw as Record<string, unknown>;
   const global = (src.global && typeof src.global === 'object' ? src.global : {}) as Record<string, unknown>;
@@ -111,6 +206,7 @@ export function parseAgentSettings(raw: unknown): AgentSettings {
       const agentId = typeof entry.agentId === 'string' ? entry.agentId.trim() : '';
       if (!hostId || !agentId) continue;
       const subagentModel = parseSubagentModel(entry.subagentModel);
+      const computerUse = parseComputerUseRoute(entry.computerUse);
       const cleaned: AgentOverride = {
         hostId,
         agentId,
@@ -118,20 +214,28 @@ export function parseAgentSettings(raw: unknown): AgentSettings {
         // Only an array is a chain of its own; anything else inherits.
         fallbackModels: Array.isArray(entry.fallbackModels) ? parseChain(entry.fallbackModels) : null,
         subagentModel,
+        computerUse,
       };
       const at = agents.findIndex((a) => a.hostId === hostId && a.agentId === agentId);
       if (at >= 0) agents.splice(at, 1);
-      if (cleaned.defaultModel || cleaned.fallbackModels || cleaned.subagentModel !== null) {
+      if (
+        cleaned.defaultModel ||
+        cleaned.fallbackModels ||
+        cleaned.subagentModel !== null ||
+        cleaned.computerUse !== null
+      ) {
         agents.push(cleaned);
       }
     }
   }
   const parsedGlobalSubagent = parseSubagentModel(global.subagentModel);
+  const parsedGlobalComputerUse = parseComputerUseRoute(global.computerUse);
   return {
     global: {
       defaultModel: parseModel(global.defaultModel),
       fallbackModels: parseChain(global.fallbackModels),
       subagentModel: isEmptySubagentModel(parsedGlobalSubagent) ? null : parsedGlobalSubagent,
+      computerUse: isDefaultOffComputerUse(parsedGlobalComputerUse) ? null : parsedGlobalComputerUse,
     },
     agents,
   };
@@ -156,6 +260,7 @@ function withOverride(
       defaultModel: null,
       fallbackModels: null,
       subagentModel: null,
+      computerUse: null,
     } as AgentOverride);
   const next = change(current);
   const others = settings.agents.filter((a) => !(a.hostId === agent.hostId && a.agentId === agent.id));
@@ -163,7 +268,8 @@ function withOverride(
   const keep =
     next.defaultModel !== null ||
     next.fallbackModels !== null ||
-    (next.subagentModel ?? null) !== null;
+    (next.subagentModel ?? null) !== null ||
+    (next.computerUse ?? null) !== null;
   if (!keep) return { ...settings, agents: others };
   const at = settings.agents.findIndex((a) => a.hostId === agent.hostId && a.agentId === agent.id);
   if (at < 0) return { ...settings, agents: [...settings.agents, next] };
@@ -184,6 +290,15 @@ export function setGlobalSubagentModel(
 ): AgentSettings {
   const normalized = isEmptySubagentModel(subagent) ? null : subagent;
   return { ...settings, global: { ...settings.global, subagentModel: normalized } };
+}
+
+export function setGlobalComputerUse(
+  settings: AgentSettings,
+  computerUse: ComputerUseRouteConfig | null,
+): AgentSettings {
+  const parsed = computerUse ? parseComputerUseRoute(computerUse) : null;
+  const normalized = isDefaultOffComputerUse(parsed) ? null : parsed;
+  return { ...settings, global: { ...settings.global, computerUse: normalized } };
 }
 
 /** Set an agent's own default model; `null` goes back to the global default. */
@@ -217,6 +332,20 @@ export function setAgentSubagentModel(
   subagent: SubagentModelConfig | null,
 ): AgentSettings {
   return withOverride(settings, agent, (entry) => ({ ...entry, subagentModel: subagent }));
+}
+
+/**
+ * Set an agent's own computer-use model routing config. `null` inherits the global setting;
+ * a disabled object (`{ ...DEFAULT_COMPUTER_USE_ROUTE, enabled: false }`) is kept as an
+ * explicit "Off for this agent" override even when a global route is enabled.
+ */
+export function setAgentComputerUse(
+  settings: AgentSettings,
+  agent: AgentRef,
+  computerUse: ComputerUseRouteConfig | null,
+): AgentSettings {
+  const normalized = computerUse ? parseComputerUseRoute(computerUse) : null;
+  return withOverride(settings, agent, (entry) => ({ ...entry, computerUse: normalized }));
 }
 
 export function removeAgentOverride(
@@ -684,6 +813,57 @@ export function agentsWithChangedSubagentModel<T extends AgentRef>(
       !subagentModelsEqual(
         applicableSubagentModel(before, agent),
         applicableSubagentModel(after, agent),
+      ),
+  );
+}
+
+// --- Computer use model routing on the gateway ---------------------------------------
+
+/** The saved computer-use route that applies to an agent: its own override, else global. */
+export function applicableComputerUse(
+  settings: AgentSettings,
+  agent: AgentRef,
+): ComputerUseRouteConfig {
+  const own = findAgentOverride(settings, agent)?.computerUse;
+  if (own !== undefined && own !== null) return own;
+  return settings.global.computerUse ?? DEFAULT_COMPUTER_USE_ROUTE;
+}
+
+/**
+ * The computer-use route to store on an agent's gateway.
+ * - Returns `null` when computer-use routing is off for this agent (or its target model is
+ *   not offered by this host and not already configured on the host).
+ * - Returns `undefined` while the host's model list is unknown and an enabled model needs
+ *   verification before writing.
+ */
+export function gatewayComputerUseFor(
+  settings: AgentSettings,
+  agent: AgentRef,
+  options: ModelOptionsResponse | null,
+  existing: ComputerUseRouteConfig | null = null,
+): ComputerUseRouteConfig | null | undefined {
+  const wanted = applicableComputerUse(settings, agent);
+  if (!wanted.enabled || !wanted.model) {
+    return null;
+  }
+  if (!options) return undefined;
+  const offered =
+    modelAvailability(options, wanted.model) === 'offered' ||
+    sameModel(wanted.model, existing?.model ?? null);
+  return offered ? wanted : null;
+}
+
+/** Candidates for a global computer-use model/scope edit. */
+export function agentsWithChangedComputerUse<T extends AgentRef>(
+  before: AgentSettings,
+  after: AgentSettings,
+  agents: readonly T[],
+): T[] {
+  return agents.filter(
+    (agent) =>
+      !computerUseRoutesEqual(
+        applicableComputerUse(before, agent),
+        applicableComputerUse(after, agent),
       ),
   );
 }
