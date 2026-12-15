@@ -363,7 +363,7 @@ describe('AgentWorkingPane', () => {
     expect(live.querySelector('[data-subagent-model]')?.textContent).toBe('Opus 5.5');
     expect(live.querySelector('[data-subagent-elapsed]')?.textContent).toBe('8s');
     expect(live.querySelector('[data-subagent-line]')?.textContent?.trim()).toBe(
-      'read_file: src/transport.ts',
+      'Reading transport.ts',
     );
 
     const done = row('sub-b');

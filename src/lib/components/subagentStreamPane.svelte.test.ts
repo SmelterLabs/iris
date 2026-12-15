@@ -327,7 +327,7 @@ describe('SubagentStreamPane', () => {
     expect(step.dataset.stepState).toBe('running');
     expect(step.querySelector('[data-step-spinner]')).not.toBeNull();
     expect(step.querySelector('[data-step-duration]')?.textContent?.trim()).toBe('now');
-    expect(q('[data-stream-live]')?.textContent).toContain('terminal: pnpm test');
+    expect(q('[data-stream-live]')?.textContent).toContain('Running tests');
     expect(q('[data-stream-output]')).toBeNull();
     // The task falls back to the worker's goal when no transcript is stored.
     expect(q('[data-stream-task]')?.textContent).toContain('Audit transport reconnect logic');

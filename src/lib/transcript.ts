@@ -24,6 +24,7 @@ import {
   type SentPicture,
 } from './attachments';
 import { validTimeMs } from './messageTime';
+import { describeProcessCompleteNotice } from './plainActivity';
 import { isRunTerminal } from './runs';
 import type {
   ActiveRunState,
@@ -565,7 +566,7 @@ export function isActivityOpen(
 const STATUS_DISPLAY_KINDS: Record<string, string> = {
   model_switch: 'Model changed',
   async_delegation_complete: 'Delegated task finished',
-  process_complete: 'Background process finished',
+  process_complete: 'Background task finished',
   // Any other turn the gateway starts for itself (a watch event, a status check).
   internal_notification: 'Gateway notice',
 };
@@ -795,7 +796,7 @@ export function buildHistoryTurns(messages: PersistedMessage[], options: History
         // A notice from the gateway, not something the user typed: a gray line.
         open.turn.noticeKind = kind;
         const title = msg.display_metadata?.display_text;
-        openActivity(open).items.push(noticeItem(`${key}/s`, statusLabel, text, typeof title === 'string' ? title : null));
+        openActivity(open).items.push(noticeItem(`${key}/s`, statusLabel, text, typeof title === 'string' ? title : null, kind));
         return;
       }
       open.turn.blocks.push({
@@ -950,7 +951,19 @@ function orderLikeStored(parts: RunPart[]): RunPart[] {
  * the model was given is the detail behind it. Without one the line is the label and the
  * start of that text.
  */
-function noticeItem(id: string, label: string, text: string, title: string | null = null): ActivityItem {
+function noticeItem(
+  id: string,
+  label: string,
+  text: string,
+  title: string | null = null,
+  kind: string | null = null,
+): ActivityItem {
+  if (kind === 'process_complete') {
+    const described = describeProcessCompleteNotice(text, title);
+    if (described) {
+      return { kind: 'status', id, text: described, detail: text.trim() ? text : null, tone: 'info' };
+    }
+  }
   const worded = title ? clip(oneLine(title), SUMMARY_LIMIT) : '';
   if (worded) {
     return { kind: 'status', id, text: worded, detail: text.trim() ? text : null, tone: 'info' };
@@ -1049,7 +1062,7 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
   } else if (noticeKind) {
     turn.noticeKind = noticeKind;
     openActivity(open).items.push(
-      noticeItem(`${turn.id}/notice`, STATUS_DISPLAY_KINDS[noticeKind], run.noticeText ?? '', run.noticeTitle ?? null),
+      noticeItem(`${turn.id}/notice`, STATUS_DISPLAY_KINDS[noticeKind], run.noticeText ?? '', run.noticeTitle ?? null, noticeKind),
     );
   }
   // Any other turn started elsewhere has its message in the stored transcript only;

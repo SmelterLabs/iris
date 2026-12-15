@@ -4,6 +4,7 @@
     appendTaskOutput,
     backgroundTaskApi,
     describeUnsupportedSource,
+    displayTaskLabel,
     isTaskActive,
     TASK_OUTPUT_POLL_MS,
     TASK_OUTPUT_TAIL_LINES,
@@ -45,6 +46,9 @@
   let scroller = $state<HTMLPreElement | null>(null);
 
   const running = $derived(isTaskActive(task));
+  const label = $derived(displayTaskLabel(task));
+  const rawCommand = $derived(task.command.trim());
+  const showCommand = $derived(Boolean(rawCommand) && rawCommand !== label);
   const identity = $derived(`${task.agentId}\n${task.hostId}\n${task.id}`);
 
   let reading = false;
@@ -204,12 +208,18 @@
     </p>
   {/if}
 
+  {#if showCommand}
+    <div class="iris-task-output-cmd text-scaled-[10.5px]" title={rawCommand} data-task-output-command>
+      {rawCommand}
+    </div>
+  {/if}
+
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <pre
     bind:this={scroller}
     class="iris-task-output-text text-scaled-[11px]"
     tabindex="0"
-    aria-label="Output of {task.label}"
+    aria-label="Output of {label}"
     data-task-output-text
     data-following={following ? 'true' : 'false'}
     onscroll={handleScroll}>{#if text}{text}{:else if loaded}<span class="iris-dim">No output yet.</span>{:else if !notice}<span class="iris-dim">Reading output…</span>{/if}</pre>
@@ -238,6 +248,15 @@
     background: var(--warn-soft);
     color: var(--warn-ink);
     line-height: 1.4;
+  }
+  .iris-task-output-cmd {
+    padding: 0 2px;
+    overflow: hidden;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
   }
   .iris-task-output-text {
     max-height: clamp(4rem, 100cqh - 7.5rem, 28rem);

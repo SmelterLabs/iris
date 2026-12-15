@@ -251,12 +251,33 @@ def _number(value: Any) -> Optional[float]:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
 
 
-def _label(command: str) -> str:
-    for line in command.splitlines():
-        text = " ".join(line.split())
-        if text:
-            return text if len(text) <= MAX_LABEL_CHARS else text[: MAX_LABEL_CHARS - 1] + "…"
-    return ""
+_COMMENT_PRAGMA_RE = re.compile(
+    r"^(?:!|\s*[-=*_~]{3,}\s*$|\s*(?:noqa|type:|pylint:|ruff:|pyright:|mypy:|eslint-|prettier-|biome-|ts-|coding[:=]|-\*-|fmt:|isort:|pragma:|shellcheck\b))",
+    re.IGNORECASE,
+)
+
+
+def _clip_label(text: str) -> str:
+    collapsed = " ".join(text.split())
+    return collapsed if len(collapsed) <= MAX_LABEL_CHARS else collapsed[: MAX_LABEL_CHARS - 1] + "…"
+
+
+def _label(command: str, explicit_label: Any = None) -> str:
+    if isinstance(explicit_label, str):
+        explicit = _clip_label(explicit_label)
+        if explicit:
+            return explicit
+    lines = [" ".join(line.split()) for line in command.splitlines()]
+    non_empty = [line for line in lines if line]
+    if not non_empty:
+        return ""
+    if len(non_empty) >= 2 and non_empty[0].startswith("#"):
+        after_hash = non_empty[0][1:]
+        if not _COMMENT_PRAGMA_RE.match(after_hash):
+            cleaned = re.sub(r"^#+\s*", "", after_hash).strip()
+            if cleaned and any(ch.isalnum() for ch in cleaned):
+                return _clip_label(cleaned)
+    return _clip_label(non_empty[0])
 
 
 def _last_line(text: str) -> str:
@@ -336,7 +357,7 @@ def describe(registry: Any, proc: Any, *, psutil: Any = None, now: Optional[floa
     return {
         "id": str(getattr(proc, "id", "") or ""),
         "command": command[:MAX_COMMAND_CHARS],
-        "label": _label(command),
+        "label": _label(command, getattr(proc, "label", None)),
         "session_id": sessions[0] if sessions else None,
         "session_key": str(getattr(proc, "session_key", "") or "") or None,
         "cwd": getattr(proc, "cwd", None) if isinstance(getattr(proc, "cwd", None), str) else None,
