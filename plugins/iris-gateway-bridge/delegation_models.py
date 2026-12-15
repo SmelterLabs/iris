@@ -283,6 +283,7 @@ class IrisModelsDelegationProvider(DelegationProvider):
 
         if raw_target is None or (isinstance(raw_target, str) and not raw_target.strip()):
             base = dict(config) if isinstance(config, Mapping) else {}
+            base.pop("service_tier", None)
             if effort is not None:
                 base["reasoning_effort"] = effort
             return base

@@ -1,3 +1,5 @@
+import type { ReasoningEffort } from './reasoningEffort';
+
 export type GroupByDial = 'project' | 'agent' | 'updated' | 'status' | 'none';
 export type OrderByDial = 'updated' | 'created' | 'status' | 'agent' | 'project' | 'title';
 export type OrderDirection = 'asc' | 'desc';
@@ -194,12 +196,22 @@ export interface NewSessionDefaults {
   namingModel: FavoriteModel | null;
 }
 
+/** Default model and reasoning effort used for delegated sub-agents. */
+export interface SubagentModelConfig {
+  /** null means inherit the parent agent's model. */
+  model: FavoriteModel | null;
+  /** null means inherit the parent agent's reasoning effort. */
+  reasoningEffort: ReasoningEffort | null;
+}
+
 /** Model settings that apply to every agent unless the agent overrides them. */
 export interface GlobalAgentSettings {
   /** null means each agent's own default model. */
   defaultModel: FavoriteModel | null;
   /** Tried in this order when the current model is unavailable; empty means no fallback. */
   fallbackModels: FavoriteModel[];
+  /** Default model and effort for delegated sub-agents; null/absent means inherit parent agent. */
+  subagentModel?: SubagentModelConfig | null;
 }
 
 /** One agent's own settings, keyed by host id plus agent id. */
@@ -213,6 +225,12 @@ export interface AgentOverride {
    * A list replaces the global chain; the two are never merged.
    */
   fallbackModels: FavoriteModel[] | null;
+  /**
+   * null/absent means the global sub-agent setting is used. An object is this agent's own
+   * override, even when `{ model: null, reasoningEffort: null }` (explicitly inherit parent
+   * agent model and effort despite a global sub-agent setting).
+   */
+  subagentModel?: SubagentModelConfig | null;
 }
 
 /** Settings → Agents (see `agentModels.ts`). Stored as `agentSettings` in the config file. */
@@ -390,6 +408,19 @@ export interface GatewayFallbackChain {
   /** False when the chain can be read but not stored. */
   writable: boolean;
   chain: FavoriteModel[];
+}
+
+/** Sub-agent default model and effort stored on a gateway profile (optional bridge route/RPC). */
+export interface GatewayDelegationDefaults {
+  /** False when the gateway does not have the bridge plugin's delegation defaults route/RPC. */
+  bridgeAvailable: boolean;
+  /** False when the profile configuration is read-only or managed. */
+  writable: boolean;
+  /** True when the host defines a custom endpoint (model or base_url with no provider). */
+  customEndpoint?: boolean;
+  provider: string | null;
+  model: string | null;
+  reasoningEffort: ReasoningEffort | null;
 }
 
 /** One switch from a model that could not answer to the next model of the chain. */

@@ -527,6 +527,17 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "get_agent_delegation_defaults" => map_cmd(
+            agent_models::get_agent_delegation_defaults(state, req_arg(&args, "agentId")?).await,
+        ),
+        "set_agent_delegation_defaults" => map_cmd(
+            agent_models::set_agent_delegation_defaults(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "defaults")?,
+            )
+            .await,
+        ),
         "get_session_model_events" => map_cmd(
             agent_models::get_session_model_events(
                 state,

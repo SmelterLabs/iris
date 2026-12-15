@@ -514,6 +514,7 @@ Open **Settings → Agents**. (**Agents & projects** is a different page, where 
 
 - **Default model:** the model new sessions start on. **Each agent's own default**, the first row of the picker, clears it, and each host's configured model is used. If no host offers the saved model it is marked **No longer offered**, kept, and skipped.
 - **Fallback models:** the models tried in order when the current model cannot answer. It starts as one empty picker labelled **Fallback**. **+ Add fallback** adds another row (**Fallback 2**, **Fallback 3**, up to ten). **Remove** deletes a row. Reorder by dragging the **⠿** handle, with **↑** and **↓**, or with the arrow keys while the handle has the focus. The picker does not let you add the default model or the same model twice. A change here updates only agents that already use the global list and whose hosts are connected and can accept it.
+- **Sub-agent model:** the default model and reasoning effort for delegated sub-agents across all agents. Starts on **Same as agent** with **Effort: Inherit**. Pick any model (and optionally pin its effort or keep **Inherit** in the picker's Effort bar), or leave **Same as agent** and set an effort-only override with the compact **Effort** selector (**Inherit**, **Off**, **Minimal**, **Low**, **Medium**, **High**, **XHigh**, **Max**). Updates connected, writable agents that already use the global setting.
 
 Below that is one card per agent, grouped by host when you have more than one host.
 
@@ -523,6 +524,11 @@ Below that is one card per agent, grouped by host when you have more than one ho
   - **Set for this agent:** the list is editable here. **Use global** goes back to the global list; the button says how many models that gives you on this host, or **Use global and clear fallbacks** when none would remain.
   - **Configured directly on the host:** the host has a different list, and it already applies. **Edit this list** starts from those models in order and saves each change as this agent's list; **Keep host list** records it in Iris without changing the host.
   - **Read-only. This host cannot save changes from Iris.** The list is shown but cannot be edited here. A host list longer than ten models is shown in full and must be edited on the host.
+- **Sub-agent model & effort** (grouped with **Sub-agent model routing**) syncs with the agent profile's `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort` through the `iris-gateway-bridge` plugin:
+  - Supports all four combinations: inherit agent model + inherit effort, inherit agent model + pinned effort (via the compact **Effort** selector), pinned model + inherit effort, and pinned model + pinned effort.
+  - Detects when the host was configured directly and differs from Iris settings, offering **Keep host setting** (save in Iris without changing the host) and **Use global** (clear the override and sync the global setting).
+  - Warns inline with **Not offered** when a saved sub-agent model is not offered by that host, and shows a quiet note when `model_map` or `profile_routes` named routes override the default sub-agent model.
+  - Degrades cleanly when the host lacks the bridge route/RPC or has a read-only managed configuration.
 - **Before anything is cleared,** Iris asks once (**Clear fallback models?**), naming each agent and the models it would lose. **Cancel** leaves both Iris and the hosts unchanged.
 - **If a host update fails,** the card says **Saved in Iris. Could not update …** and offers a retry button that checks the host again and asks again before clearing.
 - **Agents that are gone:** settings for an agent you removed are kept under **No longer available** at the bottom, apply again if the agent returns, and can be deleted with **Remove**.
