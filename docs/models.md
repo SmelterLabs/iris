@@ -17,7 +17,8 @@ Related guides: [transport and the bridge plugin core](transport.md), [technical
 | The model a new session starts on | Iris settings, checked against the gateway's list | [`agentModels.ts`](../src/lib/agentModels.ts), [`sessionSetup.ts`](../src/lib/sessionSetup.ts) |
 | Fallback chain and the walk along it | Hermes, per profile; Iris reads and writes it through the bridge | [`model_chain.py`](../plugins/iris-gateway-bridge/model_chain.py), [`agent_models.rs`](../src-tauri/src/agent_models.rs) |
 | Sub-agent default model & effort | Hermes `delegation` config, per profile; Iris reads and writes it through the bridge | [`delegation_defaults.py`](../plugins/iris-gateway-bridge/delegation_defaults.py), [`agent_models.rs`](../src-tauri/src/agent_models.rs), [`hostDelegation.ts`](../src/lib/settings/agents/hostDelegation.ts) |
-| Notice that a turn moved to another model | Iris, from bridge events or the run's own report | [`modelNotices.ts`](../src/lib/modelNotices.ts), [`ModelNoticeLine.svelte`](../src/lib/components/ModelNoticeLine.svelte) |
+| Computer use model routing | Hermes `tool_routes` (`name: computer_use`), per profile; Iris reads/writes it and discovers scopes through the bridge | [`tool_routes.py`](../plugins/iris-gateway-bridge/tool_routes.py), [`agent_models.rs`](../src-tauri/src/agent_models.rs), [`hostToolRoutes.ts`](../src/lib/settings/agents/hostToolRoutes.ts), [`ComputerUseModelRow.svelte`](../src/lib/settings/agents/ComputerUseModelRow.svelte) |
+| Notice that a turn moved to another model | Iris, from bridge events, live `model.route` stream frames, or the run's own report | [`modelNotices.ts`](../src/lib/modelNotices.ts), [`ModelNoticeLine.svelte`](../src/lib/components/ModelNoticeLine.svelte) |
 | Provider sign-in status and sign-in | Hermes; Iris shows it and starts what the gateway allows | [`provider_auth.py`](../plugins/iris-gateway-bridge/provider_auth.py), [`provider_auth.rs`](../src-tauri/src/provider_auth.rs), [`providerAuth.ts`](../src/lib/settings/providerAuth.ts) |
 | Pooled provider accounts | Hermes credential pool; Iris reorders it through the bridge | [`account_pool.py`](../plugins/iris-gateway-bridge/account_pool.py), [`account_pool.rs`](../src-tauri/src/account_pool.rs) |
 
@@ -53,9 +54,11 @@ Rules that hold everywhere:
 | Composer bar and `/model` | [`ChatWorkspace.svelte`](../src/lib/components/ChatWorkspace.svelte) | the session's agent (composer cache) | **Agent default**, only in a new session before its first message; the trigger then shows only the model it resolves to (`triggerOrder: 'model-only'`) |
 | Settings → Agents, **All agents**: default model | [`AgentsSection.svelte`](../src/lib/settings/sections/AgentsSection.svelte) | union of every reachable host | **Each agent's own default** |
 | Settings → Agents, **All agents**: sub-agent model | `AgentsSection.svelte` | union of every reachable host | **Same as agent** (`showReasoning`, `allowInheritEffort`) |
+| Settings → Agents, **All agents**: computer use model | [`ComputerUseModelRow.svelte`](../src/lib/settings/agents/ComputerUseModelRow.svelte) | union of every reachable host | **Off — use default model** (`showReasoning`, `allowInheritEffort`) |
 | Settings → Agents, **All agents**: each fallback | [`FallbackModelsList.svelte`](../src/lib/settings/agents/FallbackModelsList.svelte) | union of every reachable host | none |
 | Settings → Agents, one agent: default model | [`AgentModelCard.svelte`](../src/lib/settings/agents/AgentModelCard.svelte) | that agent | the inherited value, model first, muted, then **inherited** or **host default** (`triggerOrder: 'model-first'`) |
 | Settings → Agents, one agent: sub-agent model | `AgentModelCard.svelte` | that agent | **Same as agent** (`showReasoning`, `allowInheritEffort`) |
+| Settings → Agents, one agent: computer use model | `ComputerUseModelRow.svelte` | that agent | **Off — use default model** (`showReasoning`, `allowInheritEffort`) |
 | Settings → Agents, one agent: each fallback | `FallbackModelsList.svelte` | that agent | none |
 | Settings → New session defaults: naming model | [`NewSessionDefaultsSection.svelte`](../src/lib/settings/sections/NewSessionDefaultsSection.svelte) (behaviour owned by session naming) | the agent new sessions would start on | **Automatic (a small, fast model)** |
 
@@ -169,17 +172,30 @@ One list for every picker and every agent: `{ provider, model }` pairs in `ui.fa
   "agentSettings": {
     "global": {
       "defaultModel": { "provider": "provider-alpha", "model": "alpha-large" },
-      "fallbackModels": [{ "provider": "provider-beta", "model": "beta-one" }]
+      "fallbackModels": [{ "provider": "provider-beta", "model": "beta-one" }],
+      "subagentModel": { "model": { "provider": "provider-alpha", "model": "alpha-small" }, "reasoningEffort": "low" },
+      "computerUse": {
+        "enabled": true,
+        "model": { "provider": "provider-beta", "model": "beta-one" },
+        "reasoningEffort": "medium",
+        "includeBuiltinTools": true,
+        "mcpServers": [],
+        "extraTools": [],
+        "exitTools": [],
+        "activation": "second_call"
+      }
     },
     "agents": [
       { "hostId": "local", "agentId": "local-root",
         "defaultModel": { "provider": "provider-beta", "model": "beta-two" },
-        "fallbackModels": null }
+        "fallbackModels": null,
+        "subagentModel": null,
+        "computerUse": null }
     ]
   }
   ```
 
-  In an agent entry `null` means inherit; `fallbackModels: []` means "no fallback for this agent". `AgentSettings::normalized` (Rust) and `parseAgentSettings` (TypeScript) trim ids, drop half-filled models, remove repeats inside a chain ignoring case, cut a chain at `MAX_FALLBACK_MODELS` (10), keep one entry per agent and drop an entry that overrides nothing. Entries of agents no longer configured are kept until removed. Nothing in it is a secret.
+  In an agent entry `null` means inherit; `fallbackModels: []` means "no fallback for this agent", `subagentModel: { model: null, reasoningEffort: null }` explicitly inherits the parent agent despite a global sub-agent model, and `computerUse: { enabled: false, ... }` explicitly turns off computer-use routing despite a global route. `AgentSettings::normalized` (Rust) and `parseAgentSettings` (TypeScript) trim ids, drop half-filled models, remove repeats ignoring case, cap fallback chains at `MAX_FALLBACK_MODELS` (10) and scope lists at `MAX_TOOL_ROUTE_SCOPES` (64), keep one entry per agent and drop an entry that overrides nothing. Entries of agents no longer configured are kept until removed. Nothing in it is a secret.
 - **Migration:** older files kept one default model in `ui.newSessionDefaults.model`. `IrisConfig::migrate` moves it to `agentSettings.global.defaultModel` unless one is set, drops the old key and writes the file back once, best effort.
 - **Page layout:** an intro, then **All agents** (default model and fallback models over the union of hosts), then one card per agent ([`AgentModelCard.svelte`](../src/lib/settings/agents/AgentModelCard.svelte)) grouped under host headings when there is more than one host, then **No longer available (N)** for orphaned entries with **Remove**.
 - **Agent card, default model:** the picker shows the agent's own model, or the inherited one muted with **inherited**, **host default** or **Host default**; **Use global** removes the override. A saved default the host does not offer shows **Not offered** and what new sessions start on instead. Default-model changes never write a fallback chain.
@@ -227,13 +243,35 @@ Only a successful bridge read, including a read-only one, supplies rows; a missi
 - **Reference walk:** `nextFallbackModel` / `walkFallbackChain` define the order a walk follows (forward only, skipping missing and already-tried entries, ending when the chain is used up). Iris uses them in tests; it does not walk a chain itself.
 - **Scope:** the chain belongs to the Hermes profile, so it also applies to turns started from other clients and to the profile's unpinned cron jobs. Without the plugin, default models, overrides and the per-run model still work, because they need only stock routes.
 
+## Sub-agent default model & reasoning effort
+
+Hermes executes `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort` per profile whenever a delegated sub-agent does not pin its own `@model` / `target_model`. Iris manages those keys in **Settings → Agents** (both globally in **All agents** and per agent in [`AgentModelCard.svelte`](../src/lib/settings/agents/AgentModelCard.svelte), grouped with **Sub-agent model routing**) through [`delegation_defaults.py`](../plugins/iris-gateway-bridge/delegation_defaults.py) (`GET`/`PUT /api/iris/delegation/defaults` and `plugin.iris-gateway-bridge.delegation_defaults_get`/`_set`), [`agent_models.rs`](../src-tauri/src/agent_models.rs) (`get_agent_delegation_defaults`, `set_agent_delegation_defaults`), and [`hostDelegation.ts`](../src/lib/settings/agents/hostDelegation.ts).
+
+- **Four combinations:** inherit model + inherit effort, inherit model + pinned effort (via the compact **Effort** selector shown whenever the model is **Same as agent**), pinned model + inherit effort (`allowInheritEffort` in `ModelPicker`), and pinned model + pinned effort.
+- **Stale-endpoint safety:** changing or clearing `delegation.provider` drops stale `base_url`, `api_mode`, and `api_key` keys on the host while preserving untouched keys (`backend`, `backends`, `fallback_providers`, `max_concurrent_children`). Secrets never leave the gateway.
+- **Drift and custom endpoints:** `delegationSource` detects host-edited defaults (**Keep host setting** / **Use global**). Hosts with a custom endpoint (model or `base_url` without a provider slug) report `customEndpoint: true` and are never overwritten by global edits. When `delegation.backend` is `model_map` or `profile_routes`, the card shows a quiet hint that named routes override the default sub-agent model.
+
+## Computer use model routing
+
+Hermes supports temporary per-turn model switching during matching tool loops through `tool_routes` in each profile's `config.yaml` (`agent/tool_turn_route.py`). Iris exposes the `name: computer_use` entry in **Settings → Agents** through [`tool_routes.py`](../plugins/iris-gateway-bridge/tool_routes.py), [`agent_models.rs`](../src-tauri/src/agent_models.rs), [`hostToolRoutes.ts`](../src/lib/settings/agents/hostToolRoutes.ts), and [`ComputerUseModelRow.svelte`](../src/lib/settings/agents/ComputerUseModelRow.svelte).
+
+- **Bridge & Rust IPC:** `GET`/`PUT /api/iris/model/tool-routes` (Legacy HTTP) and `plugin.iris-gateway-bridge.tool_routes_get` / `tool_routes_set` (Native WS `plugin-rpc-v1`), surfaced as `get_agent_tool_routes` and `set_agent_tool_routes`. Writes touch only the `name: computer_use` entry (preserving other user-defined `tool_routes` entries, custom toolsets, and `exit_after_non_matching_rounds`), clear stale provider endpoint keys when the provider changes, and never return secrets, MCP URLs, or headers.
+- **Activation hysteresis:** defaults to `second_call` (**After 2nd computer-use step (Recommended)**, `min_calls: 2`) so one-step lookups stay on the warm primary model, with an option for `immediate` (**Immediately on 1st step**, `min_calls: 1`).
+- **Generic scope discovery:** `availableScopes` returns read-only `{ toolsets, mcpServers }` (names and enabled flags only) discovered on each profile. Each per-agent card renders a collapsible **Tools & MCP scope** disclosure with a built-in `browser`/`computer_use` toolsets toggle, multi-select chips for discovered MCP servers, and optional comma-separated **Additional tool names** (`extraTools`) and **Exit / release tool names** (`exitTools`).
+- **Global sync, drift & graceful degradation:** `computerUseSource` detects `global`, `agent`, and `host` states (**Keep host setting** / **Use global**). Global edits push only to connected, writable agents that already inherit the global setting and offer the model. When `bridgeAvailable === false` (older or missing bridge) or `supported === false` (older Hermes build without `agent.tool_turn_route`), controls remain editable so preferences save cleanly in Iris, with an inline notice explaining what the host needs to activate routing.
+
 ## Model notices in the chat
 
-A run that moved to another model gets one quiet line under its turn ([`ModelNoticeLine.svelte`](../src/lib/components/ModelNoticeLine.svelte), `role="note"`), outside the activity list so folding cannot hide it: "{models} could not answer ({reason}). This turn used {model}." or, when the turn failed, "No model could answer this turn. Tried, in order: …". Models are drawn with `ModelLabel`; the whole sentence is the accessible name.
+A run that moved to another model gets one quiet line under its turn ([`ModelNoticeLine.svelte`](../src/lib/components/ModelNoticeLine.svelte), `role="note"`), outside the activity list so folding cannot hide it:
 
-- **When asked (`refreshModelNotice` in `App.svelte`):** when a run's first output arrives and again when it ends. Only the newest question of a run may answer, so a slow mid-run answer cannot replace the final notice.
-- **Which switches belong to a run (`switchesOfRun`):** those recorded since the run started, comparing the gateway's own clock with the run's age, with 3 seconds of slack. Because the window is loose, `claimSwitches` counts each switch for the first run that sees it, so a turn sent right after one that fell back does not repeat its notice.
-- **Without the plugin (`deriveModelNotice`):** a completed run whose `runtime.requested.model` differs from `runtime.model` (ignoring case) gets a two-model notice without a reason. A run for which Iris named no model is not guessed at; a failed run gets no notice.
+- **Fallback (`kind: 'switched'` / `'exhausted'`):** "{models} could not answer ({reason}). This turn used {model}." or, when the turn failed, "No model could answer this turn. Tried, in order: …".
+- **Temporary tool route (`kind: 'routed'`):** `↪ Used <Model> (<Effort>) for computer use` (with `data-model-notice="routed"` and matching screen-reader `aria-label`). A turn that activated a temporary tool route **never** triggers fallback failure copy (`"could not answer"`), even when it finishes while still on the routed model (`servedModel !== requestedModel`) or fails open back to the primary model.
+
+Models are drawn with `ModelLabel`; the whole sentence is the accessible name.
+
+- **When asked (`refreshModelNotice` in `App.svelte`):** when a run's first output arrives, when a live `model.route` stream event records a temporary route (`runs.ts` → `usedRoutes`), and again when the run ends. Only the newest question of a run may answer, so a slow mid-run answer cannot replace the final notice.
+- **Which switches belong to a run (`switchesOfRun`):** both fallback and routed events recorded since the run started, comparing the gateway's own clock with the run's age, with 3 seconds of slack. Because the window is loose, `claimSwitches` counts each event for the first run that sees it, so a turn sent right after one that switched does not repeat its notice.
+- **Without the plugin (`deriveModelNotice`):** if no fallback or tool-route events (or live `usedRoutes`) were recorded, a completed run whose `runtime.requested.model` differs from `runtime.model` (ignoring case) gets a two-model fallback notice without a reason. A run for which Iris named no model is not guessed at; a failed run gets no notice.
 - **Anchoring:** notices live in memory per session (the newest 50). They move from the live turn to the stored turn like fold choices; when history loads before the notice, the stored turn id is remembered (`rememberNoticeAnchor`, newest 200) and applied when the notice arrives (`upsertModelNotice`).
 
 ## Provider sign-in
@@ -303,19 +341,21 @@ Registered like the other bridge routes, each behind the gateway's bearer check.
 | Where | What | Notes |
 |---|---|---|
 | `config.json` → `ui.favoriteModels` | favorite models | complete `ui` object saved by `save_ui_preferences` |
-| `config.json` → `agentSettings` | default and fallback models | own command `save_agent_settings`; migration from `ui.newSessionDefaults.model` |
+| `config.json` → `agentSettings` | default, fallback, sub-agent, and computer-use models | own command `save_agent_settings`; migration from `ui.newSessionDefaults.model` |
 | `session-models.json` (beside the config) | model, provider and `model_options` (the reasoning effort) per session | Rust only; never sent to a gateway as a whole |
 | `session-state.json` → pending `reasoningEffort` | reasoning effort picked for a session that has no first message yet | only when a level was picked |
 | `session-state.json` → `usualReasoningEffort` | the level the user last chose; new sessions start on it | absent until a level was chosen once |
 | Gateway profile `config.yaml` → `fallback_providers` | the fallback chain in use | read and written through the bridge |
+| Gateway profile `config.yaml` → `delegation` | default sub-agent provider, model, and reasoning effort | read and written through the bridge (`delegation_defaults.py`) |
+| Gateway profile `config.yaml` → `tool_routes` | `name: computer_use` temporary tool route | read and written through the bridge (`tool_routes.py`); other routes preserved |
 | Gateway credential pool and `.env` | provider credentials and account order | never read by Iris |
 
 ## Tests and checks
 
-- **Unit (Vitest, Node):** [`modelPicker.test.ts`](../src/lib/modelPicker.test.ts) (sorting, search, markers, trigger text, placement, favorites, the provider opened first, the effort control's model and level, same-host merging), [`reasoningEffort.test.ts`](../src/lib/reasoningEffort.test.ts) (one row per family rule, the gateway's word, fitting), [`modelDisplay.test.ts`](../src/lib/modelDisplay.test.ts) (names, labs, logos including reseller cases, collisions), [`labIcons.test.ts`](../src/lib/labIcons.test.ts) (every file imported and listed in the README, 24 × 24 view box, nothing external, no fixed black or white, ink marks listed), [`modelDisplaySites.test.ts`](../src/lib/modelDisplaySites.test.ts) (fails when component markup prints a model id or puts one in `title` or `aria-label` without the helpers), [`agentModels.test.ts`](../src/lib/agentModels.test.ts), [`modelNotices.test.ts`](../src/lib/modelNotices.test.ts), [`sessionSetup.test.ts`](../src/lib/sessionSetup.test.ts), [`sessionDefaults.test.ts`](../src/lib/sessionDefaults.test.ts), [`providerAuth.test.ts`](../src/lib/settings/providerAuth.test.ts).
-- **Components (jsdom):** [`modelPickerSurfaces.svelte.test.ts`](../src/lib/components/modelPickerSurfaces.svelte.test.ts) (the shared picker, search, the effort control and the levels on rows, keyboard, shared favorites, the new-session defaults section), [`sessionSetupControls.svelte.test.ts`](../src/lib/components/sessionSetupControls.svelte.test.ts) (the composer picker inside the chat view, **Agent default**, served model ahead of session model, the level on the button), [`modelLabel.svelte.test.ts`](../src/lib/components/modelLabel.svelte.test.ts), [`modelNoticeLine.svelte.test.ts`](../src/lib/components/modelNoticeLine.svelte.test.ts), [`agentsSection.svelte.test.ts`](../src/lib/settings/sections/agentsSection.svelte.test.ts) (layout, inheritance, the editor, orphans, offline recovery, focus, host lists, confirmation, reconciliation).
-- **Rust:** `session_models.rs` (store, restart, inheritance, run body, the effort a choice names) and `a_chosen_session_model_is_sent_with_every_run_and_survives_refresh_restart_and_fork` in `gateway.rs` (model and effort on the session); `agent_models.rs`; `provider_auth.rs` (allow-lists, `https` checks, ids); `account_pool.rs` (parsing, provider ids); `config.rs` (agent settings, migration, preserving unknown legacy keys).
-- **Plugin (pytest):** [`test_model_chain.py`](../plugins/iris-gateway-bridge/tests/test_model_chain.py), [`test_provider_auth.py`](../plugins/iris-gateway-bridge/tests/test_provider_auth.py), [`test_account_pool.py`](../plugins/iris-gateway-bridge/tests/test_account_pool.py).
+- **Unit (Vitest, Node):** [`modelPicker.test.ts`](../src/lib/modelPicker.test.ts) (sorting, search, markers, trigger text, placement, favorites, the provider opened first, the effort control's model and level, same-host merging), [`reasoningEffort.test.ts`](../src/lib/reasoningEffort.test.ts) (one row per family rule, the gateway's word, fitting), [`modelDisplay.test.ts`](../src/lib/modelDisplay.test.ts) (names, labs, logos including reseller cases, collisions), [`labIcons.test.ts`](../src/lib/labIcons.test.ts) (every file imported and listed in the README, 24 × 24 view box, nothing external, no fixed black or white, ink marks listed), [`modelDisplaySites.test.ts`](../src/lib/modelDisplaySites.test.ts) (fails when component markup prints a model id or puts one in `title` or `aria-label` without the helpers), [`agentModels.test.ts`](../src/lib/agentModels.test.ts), [`hostDelegation.test.ts`](../src/lib/settings/agents/hostDelegation.test.ts), [`hostToolRoutes.test.ts`](../src/lib/settings/agents/hostToolRoutes.test.ts), [`modelNotices.test.ts`](../src/lib/modelNotices.test.ts) (`routed` vs `fallback`, routed-then-failed-open, routed-and-finished), [`sessionSetup.test.ts`](../src/lib/sessionSetup.test.ts), [`sessionDefaults.test.ts`](../src/lib/sessionDefaults.test.ts), [`providerAuth.test.ts`](../src/lib/settings/providerAuth.test.ts).
+- **Components (jsdom):** [`modelPickerSurfaces.svelte.test.ts`](../src/lib/components/modelPickerSurfaces.svelte.test.ts) (the shared picker, search, the effort control and the levels on rows, keyboard, shared favorites, the new-session defaults section), [`sessionSetupControls.svelte.test.ts`](../src/lib/components/sessionSetupControls.svelte.test.ts) (the composer picker inside the chat view, **Agent default**, served model ahead of session model, the level on the button), [`modelLabel.svelte.test.ts`](../src/lib/components/modelLabel.svelte.test.ts), [`modelNoticeLine.svelte.test.ts`](../src/lib/components/modelNoticeLine.svelte.test.ts) (routed, switched, and exhausted notices), [`computerUseModelRow.svelte.test.ts`](../src/lib/settings/agents/computerUseModelRow.svelte.test.ts), [`agentModelCard.svelte.test.ts`](../src/lib/settings/agents/agentModelCard.svelte.test.ts), [`agentsSection.svelte.test.ts`](../src/lib/settings/sections/agentsSection.svelte.test.ts) (layout, inheritance, fallback editor, sub-agent defaults, computer-use routing & MCP scopes, orphans, offline recovery, focus, host lists, confirmation, reconciliation).
+- **Rust:** `session_models.rs` (store, restart, inheritance, run body, the effort a choice names) and `a_chosen_session_model_is_sent_with_every_run_and_survives_refresh_restart_and_fork` in `gateway.rs` (model and effort on the session); `agent_models.rs` (fallback chain, delegation defaults, tool routes, model events); `session_link/tests.rs` (`model_route` event capture); `provider_auth.rs` (allow-lists, `https` checks, ids); `account_pool.rs` (parsing, provider ids); `config.rs` (agent settings, migration, preserving unknown legacy keys).
+- **Plugin (pytest):** [`test_model_chain.py`](../plugins/iris-gateway-bridge/tests/test_model_chain.py), [`test_delegation_defaults.py`](../plugins/iris-gateway-bridge/tests/test_delegation_defaults.py), [`test_tool_routes.py`](../plugins/iris-gateway-bridge/tests/test_tool_routes.py), [`test_provider_auth.py`](../plugins/iris-gateway-bridge/tests/test_provider_auth.py), [`test_account_pool.py`](../plugins/iris-gateway-bridge/tests/test_account_pool.py).
 - **Dev pages:** `pnpm run dev`, then `/dev-checks/model-picker.html` (the picker as the composer and as a settings field use it, over sample models of several families; `?favorites=0`, `?default=1`, `?list=loading|error|empty`, `?open=composer|settings`), `/dev-checks/model-logos.html` (every logo at 12, 14, 16 and 24 px, model labels and provider headers on the theme surface and a light one) and `/dev-checks/settings-sections.html` (`?agents=1` for saved agent model settings, some stale; `?missing=1` for removed defaults). Neither is in the production build.
 - **Not covered by tests:** the favorite-triggered reload, the Accounts menu and Settings → Accounts, and the account-pool routes' HTTP handlers.
 

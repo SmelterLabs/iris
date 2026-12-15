@@ -87,7 +87,7 @@ describe('model notices', () => {
     expect(switchesOfRun({ ...answer, gatewayNow: null }, nowMs - 20_000, nowMs)).toEqual([]);
   });
 
-  it('excludes temporary tool-route events from fallback notices on both completed and failed turns', () => {
+  it('emits a quiet routed notice for temporary tool routes and never triggers fallback failure copy', () => {
     const routed: ModelSwitchEvent = {
       seq: 2,
       at: 4_990,
@@ -109,11 +109,95 @@ describe('model notices', () => {
       events: [routed, fallback],
     };
     const nowMs = 1_000_000;
-    expect(switchesOfRun(answer, nowMs - 20_000, nowMs).map((e) => e.seq)).toEqual([3]);
+    // Both routed and fallback events in the run's window are returned for claiming & derivation.
+    expect(switchesOfRun(answer, nowMs - 20_000, nowMs).map((e) => e.seq)).toEqual([2, 3]);
 
-    // Passing routed events directly to deriveModelNotice never emits a fallback or exhausted notice.
-    expect(deriveModelNotice(run, [routed])).toBeNull();
-    expect(deriveModelNotice({ ...run, status: 'failed', servedModel: null }, [routed])).toBeNull();
+    // When both a fallback and a tool route occurred, the fallback failure takes precedence.
+    expect(deriveModelNotice(run, [routed, fallback])).toMatchObject({
+      kind: 'switched',
+      tried: [LARGE, GAMMA],
+      reason: 'rate limited',
+    });
+
+    // Routed-and-finished: turn finishes while still on the routed model (servedModel !== requestedModel).
+    const routedAndFinished = deriveModelNotice(
+      { ...run, servedModel: BETA.model, servedProvider: BETA.provider },
+      [routed],
+    );
+    expect(routedAndFinished).toEqual({
+      runId: 'run-1',
+      turnId: null,
+      kind: 'routed',
+      tried: [BETA],
+      reason: 'computer_use',
+      route: 'computer_use',
+      effort: 'medium',
+    });
+
+    // Routed-then-failed-open: route activated, then failed open back to primary model.
+    const failedOpen: ModelSwitchEvent = {
+      seq: 4,
+      at: 4_996,
+      kind: 'routed',
+      route: 'computer_use',
+      action: 'failed_open',
+      from: BETA,
+      to: LARGE,
+      reason: 'rate_limit',
+    };
+    expect(deriveModelNotice(run, [routed, failedOpen])).toMatchObject({
+      kind: 'routed',
+      tried: [BETA],
+      route: 'computer_use',
+      effort: 'medium',
+    });
+
+    // If only a failed_open or restored event is seen without an activation, never emit fallback copy.
+    expect(
+      deriveModelNotice(
+        { ...run, servedModel: BETA.model, servedProvider: BETA.provider },
+        [failedOpen],
+      ),
+    ).toBeNull();
+
+    // Even if a turn later fails after routing (with no fallback switches), never emit 'exhausted'.
+    expect(
+      deriveModelNotice({ ...run, status: 'failed', servedModel: null }, [routed]),
+    ).toMatchObject({
+      kind: 'routed',
+      tried: [BETA],
+    });
+
+    // Live stream `usedRoutes` (Native WS `model.route` frame) also produces a routed notice
+    // and suppresses requested-vs-served fallback misdetection when the bridge event list is empty.
+    expect(
+      deriveModelNotice(
+        {
+          ...run,
+          servedModel: BETA.model,
+          servedProvider: BETA.provider,
+          usedRoutes: [
+            {
+              route: 'computer_use',
+              action: 'activated',
+              model: BETA.model,
+              provider: BETA.provider,
+              effort: 'low',
+              reason: 'computer_use',
+            },
+          ],
+        },
+        [],
+      ),
+    ).toEqual({
+      runId: 'run-1',
+      turnId: null,
+      kind: 'routed',
+      tried: [BETA],
+      reason: 'computer_use',
+      route: 'computer_use',
+      effort: 'low',
+    });
   });
 
   it('does not show the switch of one turn again under a turn sent right after it', () => {

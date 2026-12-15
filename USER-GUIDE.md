@@ -480,7 +480,7 @@ The model button sits in the row under the message box, next to the **+** (Attac
 
 ### Using the model picker
 
-Every place where you choose a model uses this same picker: the model button in the chat, the default and fallback models in **Settings → Agents**, and the naming model in **Settings → New session defaults**.
+Every place where you choose a model uses this same picker: the model button in the chat, the default, fallback, sub-agent and computer-use models in **Settings → Agents**, and the naming model in **Settings → New session defaults**.
 
 - **Favorites** come first: click **☆** on any model's row to keep it at the top of every picker; click **★** to remove it. The star shows when you point at a row. A favorite your gateway no longer offers stays listed, crossed out and marked **unavailable**, until you unstar it.
 - **All models:** the providers your gateway is signed in to, each with its logo, name and model count; **default** marks the gateway's default provider and **custom** a custom endpoint. Click a provider to show its models. The provider of the model you are on is open when the picker opens, unless that model is one of your favorites. Providers the gateway is not signed in to are folded under **Not connected** at the end.
@@ -515,6 +515,7 @@ Open **Settings → Agents**. (**Agents & projects** is a different page, where 
 - **Default model:** the model new sessions start on. **Each agent's own default**, the first row of the picker, clears it, and each host's configured model is used. If no host offers the saved model it is marked **No longer offered**, kept, and skipped.
 - **Fallback models:** the models tried in order when the current model cannot answer. It starts as one empty picker labelled **Fallback**. **+ Add fallback** adds another row (**Fallback 2**, **Fallback 3**, up to ten). **Remove** deletes a row. Reorder by dragging the **⠿** handle, with **↑** and **↓**, or with the arrow keys while the handle has the focus. The picker does not let you add the default model or the same model twice. A change here updates only agents that already use the global list and whose hosts are connected and can accept it.
 - **Sub-agent model:** the default model and reasoning effort for delegated sub-agents across all agents. Starts on **Same as agent** with **Effort: Inherit**. Pick any model (and optionally pin its effort or keep **Inherit** in the picker's Effort bar), or leave **Same as agent** and set an effort-only override with the compact **Effort** selector (**Inherit**, **Off**, **Minimal**, **Low**, **Medium**, **High**, **XHigh**, **Max**). Updates connected, writable agents that already use the global setting.
+- **Computer use model:** an optional temporary model (with reasoning effort) that takes over during multi-step browser and desktop tool loops, then restores the conversation's primary model cleanly afterward. Starts on **Off — use default model**. When enabled, choose **When to switch** — **After 2nd computer-use step (Recommended)** (keeps quick single lookups on the warm primary model) or **Immediately on 1st step** — and whether to include **Built-in browser & computer-use tools** (on by default). Updates connected, writable agents that already use the global setting.
 
 Below that is one card per agent, grouped by host when you have more than one host.
 
@@ -529,6 +530,11 @@ Below that is one card per agent, grouped by host when you have more than one ho
   - Detects when the host was configured directly and differs from Iris settings, offering **Keep host setting** (save in Iris without changing the host) and **Use global** (clear the override and sync the global setting).
   - Warns inline with **Not offered** when a saved sub-agent model is not offered by that host, and shows a quiet note when `model_map` or `profile_routes` named routes override the default sub-agent model.
   - Degrades cleanly when the host lacks the bridge route/RPC or has a read-only managed configuration.
+- **Computer use model** syncs with the `computer_use` entry in the agent profile's `tool_routes` through the `iris-gateway-bridge` plugin:
+  - Inherits from **All agents**, overrides per agent, or detects when the host was configured directly (**Keep host setting** / **Use global**).
+  - When enabled, expand **Tools & MCP scope** to toggle built-in browser & computer-use toolsets, select which **MCP servers discovered on this agent** trigger the route, and optionally list comma-separated **Additional tool names** or **Exit / release tool names** (tools that restore the primary model right away).
+  - Warns inline with **Not offered** if a saved model is not available on that host.
+  - On hosts without the bridge route or running an older Hermes build without `tool_routes` support, settings still save cleanly in Iris and the card explains what the host needs to activate automatic computer-use routing.
 - **Before anything is cleared,** Iris asks once (**Clear fallback models?**), naming each agent and the models it would lose. **Cancel** leaves both Iris and the hosts unchanged.
 - **If a host update fails,** the card says **Saved in Iris. Could not update …** and offers a retry button that checks the host again and asks again before clearing.
 - **Agents that are gone:** settings for an agent you removed are kept under **No longer available** at the bottom, apply again if the agent returns, and can be deleted with **Remove**.
@@ -542,7 +548,7 @@ The switching is done by the agent's host (Hermes) in the middle of a turn: when
 
 - **The list is stored on the host,** so it also applies to turns started outside Iris and to the agent's scheduled jobs that name no model.
 - **Reading and changing the list from Iris needs the optional `iris-gateway-bridge` plugin** on that host. Without it the card says the host keeps its own fallback configuration; default models still work.
-- **You are always told.** A turn that moved to another model gets a quiet line under it, for example "… could not answer (rate limited). This turn used …", or "No model could answer this turn. Tried, in order: …". The line is kept until Iris restarts.
+- **You are always told.** A turn that fell back to another model gets a quiet line under it, for example "… could not answer (rate limited). This turn used …", or "No model could answer this turn. Tried, in order: …". A turn that temporarily switched for a configured tool route (such as computer use) shows a distinct, quiet line — for example `↪ Used <Model> (Medium) for computer use` — and never shows fallback failure wording. Both lines stay outside collapsible activity and are kept until Iris restarts.
 
 ### Provider sign-in
 

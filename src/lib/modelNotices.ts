@@ -27,7 +27,7 @@ export function switchesOfRun(
   if (!answer.bridgeAvailable || answer.gatewayNow === null) return [];
   const ageSec = Math.max(0, (nowMs - runStartedAtMs) / 1000);
   const since = answer.gatewayNow - ageSec - RUN_WINDOW_SLACK_SEC;
-  return answer.events.filter((event) => event.at >= since && event.kind !== 'routed');
+  return answer.events.filter((event) => event.at >= since);
 }
 
 /** Which run each recorded switch of a session was counted for, by switch identity. */
@@ -82,17 +82,28 @@ export function triedFromSwitches(events: readonly ModelSwitchEvent[]): NoticeMo
 }
 
 /**
- * The notice for a run, or null when it ran on the model it started on.
+ * The notice for a run, or null when it ran solely on the model it started on.
  *
- * Recorded switches are the precise source. Without them (a gateway without the bridge
- * plugin), a finished run still tells which model answered and which one Iris asked for;
- * when the two differ the gateway moved to another model. A run whose requested model is
- * unknown is never guessed at.
+ * Recorded switches are the precise source:
+ * - Fallback-chain switches (`kind !== 'routed'`) produce `'switched'` or `'exhausted'`.
+ * - Temporary tool-route events (`kind === 'routed'` or live `run.usedRoutes`) produce a
+ *   quiet `'routed'` notice and NEVER fall through to fallback failure copy (`"could not
+ *   answer"`), even when the turn finishes while still on the routed model or after failing
+ *   open back to the primary model.
+ * - Without recorded switches (a gateway without the bridge plugin), a completed run whose
+ *   requested and served models differ produces `'switched'`. A run whose requested model is
+ *   unknown is never guessed at.
  */
 export function deriveModelNotice(
   run: Pick<
     ActiveRunState,
-    'runId' | 'status' | 'servedModel' | 'servedProvider' | 'requestedModel' | 'requestedProvider'
+    | 'runId'
+    | 'status'
+    | 'servedModel'
+    | 'servedProvider'
+    | 'requestedModel'
+    | 'requestedProvider'
+    | 'usedRoutes'
   >,
   switches: readonly ModelSwitchEvent[],
 ): ModelNotice | null {
@@ -106,6 +117,42 @@ export function deriveModelNotice(
       reason: fallbackSwitches[0].reason,
     };
   }
+
+  const routedSwitches = switches.filter((event) => event.kind === 'routed');
+  const activatedSwitch = routedSwitches.find(
+    (event) => !event.action || event.action === 'activated',
+  );
+  if (activatedSwitch) {
+    return {
+      runId: run.runId,
+      turnId: null,
+      kind: 'routed',
+      tried: [{ model: activatedSwitch.to.model, provider: activatedSwitch.to.provider }],
+      reason: activatedSwitch.reason ?? activatedSwitch.route ?? null,
+      route: activatedSwitch.route ?? 'computer_use',
+      effort: activatedSwitch.effort ?? null,
+    };
+  }
+
+  const streamRoute = run.usedRoutes?.find((r) => !r.action || r.action === 'activated');
+  if (streamRoute) {
+    return {
+      runId: run.runId,
+      turnId: null,
+      kind: 'routed',
+      tried: [{ model: streamRoute.model, provider: streamRoute.provider }],
+      reason: streamRoute.reason ?? streamRoute.route ?? null,
+      route: streamRoute.route ?? 'computer_use',
+      effort: streamRoute.effort ?? null,
+    };
+  }
+
+  // If a tool-route transition (such as restore or fail-open) occurred during this turn without
+  // an activation record, still never misclassify the turn as a fallback failure.
+  if (routedSwitches.length > 0 || (run.usedRoutes?.length ?? 0) > 0) {
+    return null;
+  }
+
   if (run.status !== 'completed') return null;
   if (!run.requestedModel || !run.servedModel || sameId(run.requestedModel, run.servedModel)) {
     return null;

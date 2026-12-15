@@ -416,4 +416,38 @@ describe('the Preview mode backend', () => {
     ];
     expect(previewCommandNames()).toEqual(expect.arrayContaining(startup));
   });
+
+  it('serves computer-use tool routes with generic MCP scopes and emits routed events on tool replies', async () => {
+    const routes = await call<{
+      bridgeAvailable: boolean;
+      supported: boolean;
+      computerUse: { enabled: boolean; model: string | null; mcpServers: string[] } | null;
+      availableScopes: { mcpServers: Array<{ name: string; enabled: boolean }> };
+    }>('get_agent_tool_routes', { agentId: 'agent-alpha' });
+    expect(routes.bridgeAvailable).toBe(true);
+    expect(routes.supported).toBe(true);
+    expect(routes.computerUse?.enabled).toBe(true);
+    expect(routes.availableScopes.mcpServers.map((s) => s.name)).toContain('browser-tools');
+
+    const events: RunStreamPayload[] = [];
+    connectPreviewEvents((name, payload) => {
+      if (name === 'iris://run-event') events.push(payload as RunStreamPayload);
+    });
+    await call('send_turn', {
+      agentId: 'agent-alpha',
+      request: { body: { session_id: 'session-dark-mode' }, text: 'Open the browser settings' },
+    });
+    await vi.runAllTimersAsync();
+
+    expect(
+      events.some((e) => (e.frame?.json as { event?: string })?.event === 'model.route'),
+    ).toBe(true);
+    const modelEvents = await call<{ events: Array<{ kind?: string; route?: string }> }>(
+      'get_session_model_events',
+      { agentId: 'agent-alpha', sessionId: 'session-dark-mode' },
+    );
+    expect(modelEvents.events.some((e) => e.kind === 'routed' && e.route === 'computer_use')).toBe(
+      true,
+    );
+  });
 });
