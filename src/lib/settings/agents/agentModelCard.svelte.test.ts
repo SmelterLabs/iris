@@ -7,12 +7,15 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   EMPTY_AGENT_SETTINGS,
+  setAgentComputerUse,
   setAgentSubagentModel,
+  setGlobalComputerUse,
   setGlobalSubagentModel,
 } from '../../agentModels';
 import type {
   AgentConfig,
   AgentSettings,
+  ComputerUseRouteConfig,
   DelegationRoutingResponse,
   FavoriteModel,
   ModelOptionsResponse,
@@ -21,6 +24,7 @@ import type {
 import AgentModelCard from './AgentModelCard.svelte';
 import { UNKNOWN_HOST_CHAIN } from './hostChain';
 import { hostDelegationResult, type HostDelegationView } from './hostDelegation';
+import { hostToolRoutesResult, type HostToolRoutesView } from './hostToolRoutes';
 
 const LOCAL_OPTIONS: ModelOptionsResponse = {
   model: 'alpha-large',
@@ -77,15 +81,55 @@ function readyDelegation(
   });
 }
 
+function readyToolRoutes(
+  route: ComputerUseRouteConfig | null = null,
+  opts: { supported?: boolean; writable?: boolean; mcpServers?: Array<{ name: string; enabled: boolean }> } = {},
+): HostToolRoutesView {
+  return hostToolRoutesResult({
+    bridgeAvailable: true,
+    supported: opts.supported ?? true,
+    writable: opts.writable ?? true,
+    computerUse:
+      route && route.enabled && route.model
+        ? {
+            enabled: true,
+            provider: route.model.provider,
+            model: route.model.model,
+            reasoningEffort: route.reasoningEffort,
+            toolsets: route.includeBuiltinTools ? ['browser', 'computer_use'] : [],
+            mcpServers: route.mcpServers,
+            tools: route.extraTools,
+            exitTools: route.exitTools,
+            minCalls: route.activation === 'immediate' ? 1 : 2,
+            exitAfterNonMatchingRounds: 3,
+          }
+        : null,
+    availableScopes: {
+      toolsets: [
+        { name: 'browser', enabled: true },
+        { name: 'computer_use', enabled: true },
+      ],
+      mcpServers: opts.mcpServers ?? [
+        { name: 'browser-tools', enabled: true },
+        { name: 'desktop-control', enabled: true },
+      ],
+    },
+  });
+}
+
 function renderCard(overrides: {
   settings?: AgentSettings;
   options?: ModelOptionsResponse | null;
   hostDelegation?: HostDelegationView;
+  hostToolRoutes?: HostToolRoutesView;
   delegationRouting?: DelegationRoutingResponse | null;
 } = {}) {
   const onSubagentChange = vi.fn();
   const onAdoptHostSubagent = vi.fn();
   const onRetrySubagent = vi.fn();
+  const onComputerUseChange = vi.fn();
+  const onAdoptHostComputerUse = vi.fn();
+  const onRetryComputerUse = vi.fn();
   const onChangeDelegationBackend = vi.fn();
 
   const props = $state({
@@ -110,6 +154,10 @@ function renderCard(overrides: {
     onSubagentChange,
     onRetrySubagent,
     onAdoptHostSubagent,
+    hostToolRoutes: overrides.hostToolRoutes ?? readyToolRoutes(null),
+    onComputerUseChange,
+    onRetryComputerUse,
+    onAdoptHostComputerUse,
     delegationRouting: overrides.delegationRouting ?? null,
     onChangeDelegationBackend,
   });
@@ -124,6 +172,9 @@ function renderCard(overrides: {
     onSubagentChange,
     onAdoptHostSubagent,
     onRetrySubagent,
+    onComputerUseChange,
+    onAdoptHostComputerUse,
+    onRetryComputerUse,
     onChangeDelegationBackend,
   };
 }
@@ -320,5 +371,74 @@ describe('AgentModelCard sub-agent model & effort', () => {
     );
     expect(text(customSub)).toContain('Edit this custom endpoint on the host');
     expect(customSub.querySelector('[data-model-picker-trigger]')).toBeNull();
+  });
+});
+
+describe('AgentModelCard computer use model', () => {
+  const CU_BETA: ComputerUseRouteConfig = {
+    enabled: true,
+    model: BETA_ONE,
+    reasoningEffort: 'medium',
+    includeBuiltinTools: true,
+    mcpServers: ['browser-tools'],
+    extraTools: [],
+    exitTools: [],
+    activation: 'second_call',
+  };
+
+  it('detects host-custom computer-use drift and offers Keep host setting and Use global actions', () => {
+    const view = renderCard({
+      settings: EMPTY_AGENT_SETTINGS,
+      hostToolRoutes: readyToolRoutes(CU_BETA),
+    });
+    const cu = view.target.querySelector('[data-agent-computer-use]')!;
+    expect(cu.getAttribute('data-agent-computer-use')).toBe('host');
+    expect(cu.querySelector('[data-agent-computer-use-host-differs]')).not.toBeNull();
+
+    cu.querySelector<HTMLButtonElement>('[data-agent-adopt-computer-use]')!.click();
+    expect(view.onAdoptHostComputerUse).toHaveBeenCalledTimes(1);
+
+    cu.querySelector<HTMLButtonElement>('[data-agent-clear-computer-use]')!.click();
+    expect(view.onComputerUseChange).toHaveBeenCalledWith(null);
+  });
+
+  it('warns inline when a saved global computer-use model is not offered by this host', () => {
+    const view = renderCard({
+      settings: setGlobalComputerUse(EMPTY_AGENT_SETTINGS, { ...CU_BETA, model: GAMMA_ONE }),
+      hostToolRoutes: readyToolRoutes(null),
+    });
+    const warning = view.target.querySelector('[data-agent-warning="computer-use"]');
+    expect(text(warning)).toContain('Not offered');
+    expect(text(warning)).toContain('Local Host does not offer the global computer-use model');
+  });
+
+  it('degrades gracefully when bridgeAvailable is false or supported is false while keeping Iris controls editable', () => {
+    const absentView = renderCard({
+      settings: setAgentComputerUse(EMPTY_AGENT_SETTINGS, ALPHA, CU_BETA),
+      hostToolRoutes: hostToolRoutesResult({
+        bridgeAvailable: false,
+        supported: false,
+        writable: false,
+        computerUse: null,
+        availableScopes: { toolsets: [], mcpServers: [] },
+      }),
+    });
+    const absentCu = absentView.target.querySelector('[data-agent-computer-use]')!;
+    expect(absentCu.getAttribute('data-agent-host-tool-routes')).toBe('absent');
+    expect(absentCu.querySelector('[data-agent-computer-use-absent]')).not.toBeNull();
+    expect(absentCu.querySelector('[data-model-picker-trigger]')).not.toBeNull();
+
+    for (const c of mounted.splice(0)) unmount(c);
+    document.body.innerHTML = '';
+
+    const unsupportedView = renderCard({
+      settings: setAgentComputerUse(EMPTY_AGENT_SETTINGS, ALPHA, CU_BETA),
+      hostToolRoutes: readyToolRoutes(CU_BETA, { supported: false, writable: true }),
+    });
+    const unsupportedCu = unsupportedView.target.querySelector('[data-agent-computer-use]')!;
+    expect(text(unsupportedCu.querySelector('[data-agent-computer-use-unsupported]'))).toContain(
+      'Needs Hermes update',
+    );
+    expect(unsupportedCu.querySelector('[data-model-picker-trigger]')).not.toBeNull();
   });
 });

@@ -533,4 +533,56 @@ describe('native gateway event reducer', () => {
     expect(interrupted.status).toBe('interrupted');
     expect(interrupted.error).toBe('Gateway restarted');
   });
+
+  it('tracks temporary model.route activations and restores without altering servedModel', () => {
+    let state = createInitialRunState({
+      runId: 'run_route_1',
+      agentId: 'agent-alpha',
+      sessionId: 'sess_1',
+      userText: 'Click the submit button',
+      nowMs: 1000,
+    });
+
+    state = applyRunStreamPayload(
+      state,
+      framePayload('run_route_1', 1, {
+        event: 'model.route',
+        route: 'computer_use',
+        action: 'activated',
+        to: { provider: 'provider-beta', model: 'beta-gui', reasoning_effort: 'medium' },
+        active_model: 'beta-gui',
+        active_provider: 'provider-beta',
+        active_effort: 'medium',
+        temporary: true,
+        reason: 'computer_use',
+      }),
+      1020,
+    );
+    expect(state.activeRoute).toEqual({
+      route: 'computer_use',
+      action: 'activated',
+      model: 'beta-gui',
+      provider: 'provider-beta',
+      effort: 'medium',
+      reason: 'computer_use',
+    });
+    expect(state.usedRoutes).toHaveLength(1);
+    expect(state.servedModel).toBeNull();
+
+    state = applyRunStreamPayload(
+      state,
+      framePayload('run_route_1', 2, {
+        event: 'model.route',
+        route: 'computer_use',
+        action: 'restored',
+        to: { provider: 'provider-alpha', model: 'alpha-large' },
+        temporary: false,
+        reason: 'exit_tool',
+      }),
+      1050,
+    );
+    expect(state.activeRoute).toBeNull();
+    // Previously activated route remains recorded for the turn notice.
+    expect(state.usedRoutes).toHaveLength(1);
+  });
 });

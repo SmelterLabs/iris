@@ -2,6 +2,7 @@
   import { EMPTY_AGENT_SETTINGS, findAgentOverride } from '../lib/agentModels';
   import { saveNewSessionDefaults } from '../lib/ipc';
   import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from '../lib/sessionDefaults';
+  import ModelNoticeLine from '../lib/components/ModelNoticeLine.svelte';
   import AgentsSection from '../lib/settings/sections/AgentsSection.svelte';
   import KeyboardShortcutsSection from '../lib/settings/sections/KeyboardShortcutsSection.svelte';
   import NewSessionDefaultsSection from '../lib/settings/sections/NewSessionDefaultsSection.svelte';
@@ -13,6 +14,7 @@
     CHECK_FAVORITES,
     CHECK_HOSTS,
     CHECK_MISSING_DEFAULTS,
+    CHECK_MODEL_NOTICES,
     CHECK_PROJECTS,
   } from './settingsSectionsFixtures';
 
@@ -87,6 +89,12 @@
         config={{ hosts: CHECK_HOSTS, agents: CHECK_AGENTS }}
         onUiChange={handleUiChange}
       />
+      <h1 class="pt-4 text-sm font-semibold iris-ink">Chat model notices</h1>
+      <div class="iris-card space-y-2 px-4 py-3" data-check="model-notices">
+        {#each CHECK_MODEL_NOTICES as notice (notice.runId)}
+          <ModelNoticeLine {notice} />
+        {/each}
+      </div>
       <h1 class="pt-4 text-sm font-semibold iris-ink">Keyboard shortcuts</h1>
       <KeyboardShortcutsSection />
     </div>
