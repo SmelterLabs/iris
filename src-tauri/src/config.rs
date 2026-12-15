@@ -463,6 +463,92 @@ fn clean_chain(chain: Vec<FavoriteModel>) -> Vec<FavoriteModel> {
     out
 }
 
+/// Valid Hermes reasoning effort levels.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl ReasoningEffort {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::Xhigh),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ReasoningEffort {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown reasoning effort '{raw}'")))
+    }
+}
+
+/// Reads an optional reasoning effort leniently: unknown values or non-strings load as `None`
+/// so a hand-edited or future config file never fails to parse.
+fn lenient_opt_reasoning_effort<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ReasoningEffort>, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(raw
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(ReasoningEffort::parse))
+}
+
+/// Default model and reasoning effort used for delegated sub-agents.
+/// Either field may be omitted/null to inherit from the parent agent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SubagentModelConfig {
+    /// Unset means inherit the parent agent's model.
+    #[serde(default)]
+    pub model: Option<FavoriteModel>,
+    /// Unset means inherit the parent agent's reasoning effort.
+    #[serde(default, deserialize_with = "lenient_opt_reasoning_effort")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl SubagentModelConfig {
+    pub fn normalized(self) -> Self {
+        Self {
+            model: self.model.and_then(clean_model),
+            reasoning_effort: self.reasoning_effort,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.reasoning_effort.is_none()
+    }
+}
+
 /// The model settings that apply to every agent unless an agent overrides them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -473,6 +559,9 @@ pub struct GlobalAgentSettings {
     /// Models tried in this order when the current one is unavailable; empty means none.
     #[serde(default)]
     pub fallback_models: Vec<FavoriteModel>,
+    /// Default model and effort for delegated sub-agents; unset means inherit parent agent.
+    #[serde(default)]
+    pub subagent_model: Option<SubagentModelConfig>,
 }
 
 /// One agent's own settings. The agent is named by host id plus agent id, so agents with
@@ -489,9 +578,14 @@ pub struct AgentOverride {
     /// agent has no fallback. A list replaces the global chain; the two are never merged.
     #[serde(default)]
     pub fallback_models: Option<Vec<FavoriteModel>>,
+    /// Unset means the global sub-agent setting is used. `Some(...)` is this agent's own
+    /// override, even when `{ model: None, reasoning_effort: None }` (explicitly inherit
+    /// parent agent model and effort despite a global sub-agent setting).
+    #[serde(default)]
+    pub subagent_model: Option<SubagentModelConfig>,
 }
 
-/// Settings → Agents: default model and fallback chain for all agents and per agent.
+/// Settings → Agents: default model, fallback chain and sub-agent model for all agents and per agent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSettings {
@@ -518,9 +612,13 @@ impl AgentSettings {
                 agent_id,
                 default_model: entry.default_model.and_then(clean_model),
                 fallback_models: entry.fallback_models.map(clean_chain),
+                subagent_model: entry.subagent_model.map(SubagentModelConfig::normalized),
             };
             agents.retain(|a| !(a.host_id == cleaned.host_id && a.agent_id == cleaned.agent_id));
-            if cleaned.default_model.is_some() || cleaned.fallback_models.is_some() {
+            if cleaned.default_model.is_some()
+                || cleaned.fallback_models.is_some()
+                || cleaned.subagent_model.is_some()
+            {
                 agents.push(cleaned);
             }
         }
@@ -528,6 +626,11 @@ impl AgentSettings {
             global: GlobalAgentSettings {
                 default_model: self.global.default_model.and_then(clean_model),
                 fallback_models: clean_chain(self.global.fallback_models),
+                subagent_model: self
+                    .global
+                    .subagent_model
+                    .map(SubagentModelConfig::normalized)
+                    .filter(|cfg| !cfg.is_empty()),
             },
             agents,
         }
@@ -1286,6 +1389,10 @@ mod tests {
                     model("provider-alpha", "alpha-small"),
                     model("provider-gamma", "gamma-one"),
                 ],
+                subagent_model: Some(SubagentModelConfig {
+                    model: Some(model("provider-beta", "beta-one")),
+                    reasoning_effort: Some(ReasoningEffort::Low),
+                }),
             },
             agents: vec![
                 AgentOverride {
@@ -1293,12 +1400,17 @@ mod tests {
                     agent_id: "agent-alpha".to_string(),
                     default_model: Some(model("provider-beta", "beta-two")),
                     fallback_models: None,
+                    subagent_model: None,
                 },
                 AgentOverride {
                     host_id: "host-remote".to_string(),
                     agent_id: "agent-alpha".to_string(),
                     default_model: None,
                     fallback_models: Some(Vec::new()),
+                    subagent_model: Some(SubagentModelConfig {
+                        model: None,
+                        reasoning_effort: None,
+                    }),
                 },
             ],
         };
@@ -1328,6 +1440,7 @@ mod tests {
             agent_id: "agent-alpha".to_string(),
             default_model,
             fallback_models,
+            subagent_model: None,
         };
         let long_chain: Vec<FavoriteModel> = (0..MAX_FALLBACK_MODELS + 4)
             .map(|i| model("provider-alpha", &format!("alpha-{i}")))
@@ -1340,6 +1453,7 @@ mod tests {
                     model("", "beta-two"),
                     model("provider-beta", "beta-one"),
                 ],
+                subagent_model: None,
             },
             agents: vec![
                 entry("host-local", Some(model("provider-alpha", "alpha-small")), None),
@@ -1376,6 +1490,7 @@ mod tests {
                     model("Provider-Beta", "BETA-ONE"),
                     model("provider-beta", "beta-two"),
                 ],
+                subagent_model: None,
             },
             agents: Vec::new(),
         }
@@ -1383,6 +1498,82 @@ mod tests {
         assert_eq!(
             cleaned.global.fallback_models,
             vec![model("provider-beta", "beta-one"), model("provider-beta", "beta-two")]
+        );
+    }
+
+    #[test]
+    fn subagent_model_settings_load_leniently_and_retain_explicit_inherit_overrides() {
+        // Older config without subagentModel fields loads cleanly.
+        let older: AgentSettings = serde_json::from_str(
+            r#"{
+                "global": { "defaultModel": null, "fallbackModels": [] },
+                "agents": [{ "hostId": "host-local", "agentId": "agent-alpha", "defaultModel": null, "fallbackModels": [] }]
+            }"#,
+        )
+        .expect("parse older agentSettings");
+        assert_eq!(older.global.subagent_model, None);
+        assert_eq!(older.agents[0].subagent_model, None);
+
+        // Unknown reasoningEffort string in config degrades to None instead of failing load.
+        let lenient: SubagentModelConfig = serde_json::from_str(
+            r#"{ "model": { "provider": "provider-alpha", "model": "alpha-small" }, "reasoningEffort": "future-tier" }"#,
+        )
+        .expect("parse lenient subagentModel");
+        assert_eq!(lenient.model, Some(model("provider-alpha", "alpha-small")));
+        assert_eq!(lenient.reasoning_effort, None);
+
+        // AgentOverride with only subagent_model set (even explicit inherit { None, None }) is retained.
+        let cleaned = AgentSettings {
+            global: GlobalAgentSettings {
+                default_model: None,
+                fallback_models: Vec::new(),
+                subagent_model: Some(SubagentModelConfig {
+                    model: Some(model(" provider-alpha ", "  ")),
+                    reasoning_effort: None,
+                }),
+            },
+            agents: vec![
+                AgentOverride {
+                    host_id: "host-local".to_string(),
+                    agent_id: "agent-inherit".to_string(),
+                    default_model: None,
+                    fallback_models: None,
+                    subagent_model: Some(SubagentModelConfig {
+                        model: None,
+                        reasoning_effort: None,
+                    }),
+                },
+                AgentOverride {
+                    host_id: "host-local".to_string(),
+                    agent_id: "agent-effort-only".to_string(),
+                    default_model: None,
+                    fallback_models: None,
+                    subagent_model: Some(SubagentModelConfig {
+                        model: None,
+                        reasoning_effort: Some(ReasoningEffort::Xhigh),
+                    }),
+                },
+            ],
+        }
+        .normalized();
+
+        // Empty global subagent_model collapses to None.
+        assert_eq!(cleaned.global.subagent_model, None);
+        // Both agent overrides survive normalization.
+        assert_eq!(cleaned.agents.len(), 2);
+        assert_eq!(
+            cleaned.agents[0].subagent_model,
+            Some(SubagentModelConfig {
+                model: None,
+                reasoning_effort: None,
+            })
+        );
+        assert_eq!(
+            cleaned.agents[1].subagent_model,
+            Some(SubagentModelConfig {
+                model: None,
+                reasoning_effort: Some(ReasoningEffort::Xhigh),
+            })
         );
     }
 

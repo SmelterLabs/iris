@@ -26,6 +26,20 @@ vi.mock('../ipc', () => ({
   getHostsHealth: vi.fn(async () => []),
   getAgentFallbackChain: vi.fn(async () => ({ bridgeAvailable: false, writable: false, chain: [] })),
   setAgentFallbackChain: vi.fn(async () => ({ bridgeAvailable: false, writable: false, chain: [] })),
+  getAgentDelegationDefaults: vi.fn(async () => ({
+    bridgeAvailable: false,
+    writable: false,
+    provider: null,
+    model: null,
+    reasoningEffort: null,
+  })),
+  setAgentDelegationDefaults: vi.fn(async () => ({
+    bridgeAvailable: false,
+    writable: false,
+    provider: null,
+    model: null,
+    reasoningEffort: null,
+  })),
 }));
 
 function provider(overrides: Partial<ModelProviderOption> & { slug: string }): ModelProviderOption {
@@ -651,6 +665,47 @@ describe('shared model picker', () => {
     expect(panel.querySelector('[data-picker-effort]')).toBeNull();
     expect(panel.querySelector('[data-level]')).toBeNull();
     expect(trigger().querySelector('[data-picker-trigger-effort]')).toBeNull();
+  });
+
+  it('supports explicit Inherit effort when allowInheritEffort is enabled', async () => {
+    const props = renderPicker({
+      showReasoning: true,
+      allowInheritEffort: true,
+      defaultOption: { label: 'Same as agent' },
+      currentModel: 'beta-two',
+      currentProvider: 'provider-beta',
+      reasoningEffort: 'high',
+    });
+    expect(trigger().querySelector('[data-picker-trigger-effort]')!.textContent).toContain('High');
+
+    let panel = await openPicker();
+    expect(effortLabels(panel)).toEqual(['Inherit', 'Off', 'Low', 'High', 'Max']);
+    expect(pressedEffort(panel)).toEqual(['High']);
+
+    // Clicking Inherit clears reasoningEffort back to undefined with effortChosen: true.
+    buttonByText(effortControl(panel), 'Inherit').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenCalledExactlyOnceWith({
+      provider: 'provider-beta',
+      model: 'beta-two',
+      reasoningEffort: undefined,
+      effortChosen: true,
+    });
+
+    // When effort is null (inherit), trigger shows "Inherit" and clicking another model keeps it unset.
+    props.reasoningEffort = null;
+    flushSync();
+    expect(trigger().querySelector('[data-picker-trigger-effort]')!.textContent).toContain('Inherit');
+
+    panel = await openPicker();
+    expect(pressedEffort(panel)).toEqual(['Inherit']);
+    buttonByText(rowOf(panel, 'beta-one'), 'Beta One').click();
+    await settle();
+    expect(props.onSelect).toHaveBeenLastCalledWith({
+      provider: 'provider-beta',
+      model: 'beta-one',
+      reasoningEffort: undefined,
+    });
   });
 });
 

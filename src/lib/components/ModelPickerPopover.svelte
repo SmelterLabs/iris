@@ -61,6 +61,8 @@
     /** One line under the search box saying whose models are listed. */
     sourceNote: string | null;
     showReasoning: boolean;
+    /** When true alongside `showReasoning`, offers an explicit "Inherit" effort option. */
+    allowInheritEffort?: boolean;
     /** The level sent for what is being picked for; null when none was sent. */
     reasoningEffort: string | null;
     /** The level a picked model gets while none was sent: the one the user last chose. */
@@ -97,6 +99,7 @@
     activeLabel,
     sourceNote,
     showReasoning,
+    allowInheritEffort = false,
     reasoningEffort,
     usualEffort,
     defaultOption,
@@ -231,8 +234,14 @@
       : null,
   );
   /** The one level of the effort control the arrow keys land on. */
-  const effortStop = $derived(
-    effort ? (effort.current ?? effortInEffect(effort.levels, carried)) : null,
+  const effortStop = $derived<ReasoningEffort | 'inherit' | null>(
+    effort
+      ? effort.current !== null
+        ? effort.current
+        : allowInheritEffort
+          ? 'inherit'
+          : effortInEffect(effort.levels, carried)
+      : null,
   );
   const listKnown = $derived(options !== null);
 
@@ -330,7 +339,9 @@
               provider: providerSlug,
               model: modelId,
               reasoningEffort: showReasoning ? (level ?? undefined) : undefined,
-              ...(showReasoning && level && levelChosen ? { effortChosen: true as const } : {}),
+              ...(showReasoning && (level || (allowInheritEffort && level === null)) && levelChosen
+                ? { effortChosen: true as const }
+                : {}),
             }
           : null,
       );
@@ -409,7 +420,8 @@
   {@const name = modelAccessibleName(row.model, { provider: row.providerSlug })}
   {@const levels =
     showReasoning && selectable ? providerModelEfforts(row.provider, row.model).levels : []}
-  {@const wanted = effortInEffect(levels, carried)}
+  {@const wanted =
+    allowInheritEffort && reasoningEffort === null ? null : effortInEffect(levels, carried)}
   {@const marked = isActive ? (effort?.current ?? null) : wanted}
   <div
     class="iris-picker-row {isActive ? 'iris-row-selected' : row.available ? 'iris-row' : ''}"
@@ -757,6 +769,21 @@
               ? 'The gateway does not say which levels this model has. A level it lacks runs at the nearest lower one.'
               : undefined}
           >
+            {#if allowInheritEffort}
+              <button
+                type="button"
+                data-level="inherit"
+                data-effort="inherit"
+                data-nav={effortStop === 'inherit' ? '' : undefined}
+                tabindex={effortStop === 'inherit' ? 0 : -1}
+                aria-pressed={effort.current === null}
+                disabled={saving}
+                title="Inherit reasoning effort from the parent agent"
+                onclick={() => pick(effort.provider, effort.model, null, true)}
+              >
+                Inherit
+              </button>
+            {/if}
             {#each effort.levels as level (level)}
               <button
                 type="button"

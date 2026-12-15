@@ -24,6 +24,7 @@ import type {
   DeviceLoginStart,
   DeviceLoginStatus,
   FavoriteModel,
+  GatewayDelegationDefaults,
   GatewayFallbackChain,
   GatewayPendingApproval,
   HostHealthStatus,
@@ -44,6 +45,7 @@ import type {
   SessionSummary,
   SessionTurnEvent,
   SkillInfo,
+  SubagentModelConfig,
   TitleCapabilities,
   TitleRequest,
   TitleResult,
@@ -143,6 +145,24 @@ export async function setAgentFallbackChain(
   chain: FavoriteModel[],
 ): Promise<GatewayFallbackChain> {
   return invokeCommand<GatewayFallbackChain>('set_agent_fallback_chain', { agentId, chain });
+}
+
+/** The sub-agent default model and reasoning effort the agent's gateway profile uses now. */
+export async function getAgentDelegationDefaults(
+  agentId: string,
+): Promise<GatewayDelegationDefaults> {
+  return invokeCommand<GatewayDelegationDefaults>('get_agent_delegation_defaults', { agentId });
+}
+
+/** Update the sub-agent default model and reasoning effort of the agent's gateway profile. */
+export async function setAgentDelegationDefaults(
+  agentId: string,
+  defaults: SubagentModelConfig,
+): Promise<GatewayDelegationDefaults> {
+  return invokeCommand<GatewayDelegationDefaults>('set_agent_delegation_defaults', {
+    agentId,
+    defaults,
+  });
 }
 
 /** The model switches the gateway recorded for a session. */

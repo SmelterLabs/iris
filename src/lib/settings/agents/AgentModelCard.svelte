@@ -3,23 +3,48 @@
   import ModelLabel from '../../components/ModelLabel.svelte';
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
+    applicableSubagentModel,
     describeChain,
+    EMPTY_SUBAGENT_MODEL,
     MAX_FALLBACK_MODELS,
     findAgentOverride,
     gatewayChainFor,
+    gatewaySubagentModelFor,
+    modelAvailability,
     resolveDefaultModel,
     setAgentDefaultModel,
     setAgentFallbackModels,
+    setAgentSubagentModel,
   } from '../../agentModels';
   import { modelAccessibleName, modelDisplayName } from '../../modelDisplay';
+  import { effortText, parseReasoningEffort, type ReasoningEffort } from '../../reasoningEffort';
   import type {
     AgentConfig,
     AgentSettings,
+    DelegationRoutingResponse,
     FavoriteModel,
     ModelOptionsResponse,
+    SubagentModelConfig,
   } from '../../types';
   import { chainSource, chainNames, type HostChainView } from './hostChain';
+  import {
+    delegationSource,
+    subagentSummary,
+    UNKNOWN_HOST_DELEGATION,
+    type HostDelegationView,
+  } from './hostDelegation';
   import FallbackModelsList from './FallbackModelsList.svelte';
+
+  const SUBAGENT_EFFORT_OPTIONS: ReadonlyArray<{ value: ReasoningEffort | ''; label: string }> = [
+    { value: '', label: 'Inherit' },
+    { value: 'none', label: 'Off' },
+    { value: 'minimal', label: 'Minimal' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'xhigh', label: 'XHigh' },
+    { value: 'max', label: 'Max' },
+  ];
 
   /**
    * One agent's settings card. Today it holds the model settings; a further setting is
@@ -45,6 +70,15 @@
     onFallbackChange: (chain: FavoriteModel[] | null) => Promise<void>;
     onRetry: () => void;
     onAdoptHostChain: () => void;
+    checkingSubagent?: boolean;
+    hostDelegation?: HostDelegationView;
+    onSubagentChange?: (subagent: SubagentModelConfig | null) => Promise<void> | void;
+    onRetrySubagent?: () => void;
+    onAdoptHostSubagent?: () => void;
+    delegationRouting?: DelegationRoutingResponse | null;
+    savingDelegation?: boolean;
+    delegationError?: string | null;
+    onChangeDelegationBackend?: (backend: string) => Promise<void> | void;
     /** Further rows for this agent, rendered below the model settings. */
     extra?: Snippet;
   }
@@ -66,6 +100,15 @@
     onFallbackChange,
     onRetry,
     onAdoptHostChain,
+    checkingSubagent = false,
+    hostDelegation = UNKNOWN_HOST_DELEGATION,
+    onSubagentChange = () => {},
+    onRetrySubagent = () => {},
+    onAdoptHostSubagent = () => {},
+    delegationRouting = null,
+    savingDelegation = false,
+    delegationError = null,
+    onChangeDelegationBackend = () => {},
     extra,
   }: Props = $props();
 
@@ -123,6 +166,54 @@
   /** What new sessions start on, in words, for the note under a skipped choice. */
   const startsOn = $derived(
     resolved.model ? nameOf(resolved.model) : "the host's own default",
+  );
+
+  // --- Sub-agent default model & reasoning effort ---
+  const subSource = $derived(delegationSource(settings, agent, options, hostDelegation));
+  const ownSubagent = $derived(override?.subagentModel ?? null);
+  const globalSubagent = $derived(settings.global.subagentModel ?? EMPTY_SUBAGENT_MODEL);
+  const savedSubagent = $derived(applicableSubagentModel(settings, agent));
+  const displayedSubagent = $derived(
+    hostDelegation.status === 'ready' ? hostDelegation.defaults : savedSubagent,
+  );
+  const subagentEditable = $derived(
+    hostDelegation.status === 'ready' &&
+      hostDelegation.writable &&
+      !hostDelegation.customEndpoint &&
+      !hostDelegation.pushing,
+  );
+  const ownSubagentMissing = $derived(
+    ownSubagent?.model != null && modelAvailability(options, ownSubagent.model) === 'missing',
+  );
+  const globalSubagentMissing = $derived(
+    ownSubagent === null &&
+      globalSubagent.model !== null &&
+      modelAvailability(options, globalSubagent.model) === 'missing',
+  );
+  const hostSubagentMissing = $derived(
+    !ownSubagentMissing &&
+      !globalSubagentMissing &&
+      hostDelegation.status === 'ready' &&
+      hostDelegation.defaults.model !== null &&
+      modelAvailability(options, hostDelegation.defaults.model) === 'missing',
+  );
+  const globalSubagentTarget = $derived(
+    gatewaySubagentModelFor(
+      setAgentSubagentModel(settings, agent, null),
+      agent,
+      options,
+      hostDelegation.defaults,
+    ) ?? EMPTY_SUBAGENT_MODEL,
+  );
+  const retrySubagentTarget = $derived(
+    gatewaySubagentModelFor(settings, agent, options, hostDelegation.defaults) ?? EMPTY_SUBAGENT_MODEL,
+  );
+  const namedRoutesOverrideDefault = $derived(
+    Boolean(
+      delegationRouting?.supported &&
+        (delegationRouting.configured === 'model_map' ||
+          delegationRouting.configured === 'profile_routes'),
+    ),
   );
 </script>
 
@@ -383,6 +474,242 @@
           <button type="button" class="iris-control ml-1 max-w-full break-words px-2 py-0.5 text-[11px]" onclick={onRetry}>
             {retryTarget.length ? `Retry with ${chainNames(retryTarget)}` : 'Retry clearing fallbacks'}
           </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <!-- Sub-agent default model, reasoning effort, and delegation routing -->
+  <div
+    class="iris-hairline-t mt-3 pt-3"
+    data-agent-subagent={subSource === 'agent' ? 'own' : subSource === 'global' ? 'inherited' : subSource ?? 'unknown'}
+    data-agent-host-delegation={hostDelegation.status}
+  >
+    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+      <div class="min-w-[10rem] flex-1">
+        <label for="{idPrefix}-subagent" class="text-xs font-medium iris-text">
+          Sub-agent model &amp; effort
+        </label>
+        <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+          {#if checkingSubagent || hostDelegation.status === 'loading'}
+            <span role="status">Checking sub-agent settings on {hostName}…</span>
+          {:else if hostDelegation.pushing}
+            <span role="status">Updating {hostName}…</span>
+          {:else if hostDelegation.status === 'absent'}
+            {hostName} keeps its own sub-agent settings. Update or install the Iris gateway bridge to sync them here.
+          {:else if hostDelegation.status === 'unavailable'}
+            <span role="status">Could not verify sub-agent settings on {hostName}.</span>
+          {:else if hostDelegation.pushError}
+            Current setting on {hostName}. The update is unconfirmed.
+          {:else if subSource === 'host'}
+            <span data-agent-subagent-host-differs>
+              Configured directly on {hostName}. Differs from Iris settings.
+            </span>
+          {:else if subSource === 'global'}
+            Inherited from All agents.
+          {:else}
+            Set for this agent.
+          {/if}
+        </p>
+      </div>
+      <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+        {#if hostDelegation.status === 'unavailable' && !loadError}
+          <button type="button" class="iris-control px-2 py-1 text-[11px]" onclick={onRefresh}>
+            Try again
+          </button>
+        {:else if subagentEditable}
+          <ModelPicker
+            triggerId="{idPrefix}-subagent"
+            title="Sub-agent default model for {agent.name}"
+            {sourceNote}
+            defaultOption={{
+              label: 'Same as agent',
+              hint: "Sub-agents use this agent's model.",
+            }}
+            currentModel={displayedSubagent.model?.model ?? null}
+            currentProvider={displayedSubagent.model?.provider ?? null}
+            showReasoning={true}
+            allowInheritEffort={true}
+            reasoningEffort={displayedSubagent.reasoningEffort}
+            {options}
+            {loading}
+            {loadError}
+            {favorites}
+            triggerClass="iris-control flex min-w-0 max-w-[20rem] items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
+            triggerAriaLabel={displayedSubagent.model
+              ? `Sub-agent model for ${agent.name}: ${modelAccessibleName(displayedSubagent.model.model, { provider: displayedSubagent.model.provider })}. Change model`
+              : `Sub-agent model for ${agent.name}: same as agent. Change model`}
+            {onRefresh}
+            {onToggleFavorite}
+            onSelect={(selection) =>
+              onSubagentChange(
+                selection
+                  ? {
+                      model: { provider: selection.provider, model: selection.model },
+                      reasoningEffort: parseReasoningEffort(selection.reasoningEffort) ?? null,
+                    }
+                  : {
+                      model: null,
+                      reasoningEffort: displayedSubagent.reasoningEffort,
+                    },
+              )}
+          />
+          {#if displayedSubagent.model === null}
+            <label class="flex items-center gap-1.5 text-[11px] iris-muted">
+              <span>Effort</span>
+              <select
+                class="iris-control rounded-lg px-2 py-1 text-xs"
+                aria-label="Sub-agent reasoning effort for {agent.name}"
+                data-agent-subagent-effort
+                value={displayedSubagent.reasoningEffort ?? ''}
+                disabled={busy}
+                onchange={(e) =>
+                  void onSubagentChange({
+                    model: null,
+                    reasoningEffort:
+                      parseReasoningEffort((e.currentTarget as HTMLSelectElement).value) ?? null,
+                  })}
+              >
+                {#each SUBAGENT_EFFORT_OPTIONS as opt (opt.value)}
+                  <option value={opt.value}>{opt.label}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          {#if subSource === 'host'}
+            <button
+              type="button"
+              class="iris-control shrink-0 px-2 py-1 text-[11px]"
+              title="Save this as the agent's sub-agent setting in Iris without changing {hostName}"
+              data-agent-adopt-subagent
+              onclick={onAdoptHostSubagent}
+            >
+              Keep host setting
+            </button>
+          {/if}
+          {#if subSource === 'agent' || subSource === 'host'}
+            <button
+              type="button"
+              class="iris-control shrink-0 px-2 py-1 text-[11px]"
+              title={subagentSummary(globalSubagentTarget)}
+              aria-label="Use the global sub-agent setting for {agent.name}"
+              data-agent-clear-subagent
+              onclick={() => void onSubagentChange(null)}
+            >
+              Use global
+            </button>
+          {/if}
+        {:else if hostDelegation.status === 'ready' && hostDelegation.customEndpoint}
+          <span class="text-xs iris-muted" data-agent-subagent-custom-endpoint>
+            Custom endpoint{hostDelegation.defaults.reasoningEffort
+              ? ` · ${effortText(hostDelegation.defaults.reasoningEffort).name}`
+              : ''}
+          </span>
+        {:else if hostDelegation.status === 'ready'}
+          <span class="text-xs iris-muted" data-agent-subagent-readonly>
+            {subagentSummary(hostDelegation.defaults)}
+          </span>
+        {/if}
+      </div>
+    </div>
+
+    {#if ownSubagentMissing && ownSubagent?.model}
+      <p class="mt-1.5 text-[11px]" data-agent-warning="subagent">
+        <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">Not offered</span>
+        <span class="iris-muted">
+          {hostName} does not offer {modelDisplayName(ownSubagent.model.model, { provider: ownSubagent.model.provider })}.
+          The saved choice is kept while sub-agents fall back to this agent's model.
+        </span>
+      </p>
+    {:else if globalSubagentMissing && globalSubagent.model}
+      <p class="mt-1.5 text-[11px]" data-agent-warning="subagent">
+        <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">Not offered</span>
+        <span class="iris-muted">
+          {hostName} does not offer the global sub-agent model,
+          {modelDisplayName(globalSubagent.model.model, { provider: globalSubagent.model.provider })},
+          so sub-agents use this agent's model.
+        </span>
+      </p>
+    {:else if hostSubagentMissing && hostDelegation.defaults.model}
+      <p class="mt-1.5 text-[11px]" data-agent-warning="subagent">
+        <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">Not offered</span>
+        <span class="iris-muted">
+          {hostName} does not list
+          {modelDisplayName(hostDelegation.defaults.model.model, { provider: hostDelegation.defaults.model.provider })}
+          in its model catalog.
+        </span>
+      </p>
+    {/if}
+
+    {#if namedRoutesOverrideDefault && delegationRouting}
+      <p class="mt-1.5 text-[11px] leading-relaxed iris-dim" data-agent-subagent-route-hint>
+        Named routes (<code class="iris-ink">{delegationRouting.configured}</code>) override the
+        default sub-agent model when matched.
+      </p>
+    {/if}
+
+    {#if hostDelegation.status === 'ready' && !hostDelegation.pushing}
+      <p
+        class="mt-1.5 text-[11px] leading-relaxed iris-dim"
+        data-agent-host-delegation-in-sync={subSource !== 'host' ? '' : undefined}
+      >
+        In use on {hostName}.
+        {#if !hostDelegation.writable}
+          Read-only. This host cannot save changes from Iris.
+        {:else if hostDelegation.customEndpoint}
+          Edit this custom endpoint on the host.
+        {/if}
+      </p>
+    {/if}
+
+    {#if hostDelegation.pushError && !hostDelegation.pushing}
+      <div class="mt-1.5 text-[11px] iris-muted" role="status" data-agent-host-subagent-error>
+        Saved in Iris. Could not update {hostName}. {hostDelegation.pushError}
+        {#if subagentEditable}
+          <button
+            type="button"
+            class="iris-control ml-1 max-w-full break-words px-2 py-0.5 text-[11px]"
+            onclick={onRetrySubagent}
+          >
+            Retry with {subagentSummary(retrySubagentTarget)}
+          </button>
+        {/if}
+      </div>
+    {/if}
+
+    {#if delegationRouting?.supported}
+      <div class="mt-3 pt-2.5 iris-hairline-t" data-agent-delegation-routing={agent.id}>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-medium iris-ink">Sub-agent model routing</div>
+            <p class="text-[11px] iris-dim">
+              Choose how delegated workers pick their model (use <code class="iris-ink">iris_models</code> for <code class="iris-ink">@model</code> mentions in chat).
+            </p>
+          </div>
+          <select
+            class="iris-control rounded-lg px-2 py-1 text-xs"
+            aria-label={`Sub-agent model routing for ${agent.name}`}
+            value={delegationRouting.configured}
+            disabled={busy || savingDelegation}
+            onchange={(e) =>
+              void onChangeDelegationBackend((e.currentTarget as HTMLSelectElement).value)}
+          >
+            {#each delegationRouting.backends as backend (backend.name)}
+              <option value={backend.name} disabled={backend.available === false}>
+                {backend.name}{backend.available === false ? ' (unavailable)' : ''}
+              </option>
+            {/each}
+          </select>
+        </div>
+        {#if delegationRouting.blockedReason}
+          <p class="iris-tint-warn mt-1.5 rounded px-2 py-1 text-[11px]" role="status">
+            {delegationRouting.blockedReason}
+          </p>
+        {/if}
+        {#if delegationError}
+          <p class="iris-tint-err mt-1.5 rounded px-2 py-1 text-[11px]" role="alert">
+            {delegationError}
+          </p>
         {/if}
       </div>
     {/if}

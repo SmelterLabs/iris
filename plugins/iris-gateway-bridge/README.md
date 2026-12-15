@@ -57,6 +57,7 @@ All routes also exist under `/p/<profile>`.
 | `GET` / `POST /api/iris/titles` | [Session Titles Route](#session-titles-route) |
 | `GET /api/iris/attachments/capabilities`, `PUT` / `DELETE /api/iris/attachments/uploads`, `GET /api/iris/fs/files`, `GET /api/iris/models/vision`, `GET /api/iris/media` | [Attachment Routes](#attachment-routes) |
 | `GET` / `PUT /api/iris/model/fallback`, `GET /api/iris/sessions/{id}/model-events` | [Fallback Model Chain Routes](#fallback-model-chain-routes) |
+| `GET` / `PUT /api/iris/delegation/defaults` | [Sub-agent Default Model Routes](#sub-agent-default-model-routes) |
 
 ## Session Fields
 
@@ -300,6 +301,20 @@ All three also exist under `/p/<profile>` and act on that profile.
 - Switches are recorded by listening to the agent's own status notices; the listener Hermes already installed still runs. The record is kept in memory (the last 20 per session, for the most recently active sessions) and is empty after a gateway restart.
 - The plugin never retries a turn and never changes which model a turn runs on; Hermes does the switching.
 
+## Sub-agent Default Model Routes
+
+Hermes reads `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort` from each profile's `config.yaml` when spawning sub-agents. `delegation_defaults.py` exposes those three keys over both Legacy HTTP (including `/p/<profile>`) and Native WS `plugin-rpc-v1`:
+
+| Route | Purpose |
+|---|---|
+| `GET /api/iris/delegation/defaults` | Return `{ "api_version": 1, "provider", "model", "reasoning_effort", "writable", "custom_endpoint" }`. |
+| `PUT /api/iris/delegation/defaults` | Update `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort`. Either both `provider` and `model` are valid non-empty IDs, or both are `null`/empty to inherit the parent agent's model. |
+
+- Whenever a configured `delegation.provider` changes or is cleared back to inherit, stale `delegation.base_url`, `delegation.api_mode`, and `delegation.api_key` keys are removed so spawned sub-agents never 404 against the previous provider's endpoint.
+- Profiles configured with a custom endpoint (`delegation.model` or `delegation.base_url` without `delegation.provider`) report `custom_endpoint: true` so Iris treats them as configured directly on the host rather than inheriting global defaults, and writes with `provider: null` leave their `model`, `base_url`, `api_mode`, and `api_key` intact.
+- All untouched `delegation` keys (`backend`, `backends`, `fallback_providers`, `max_concurrent_children`, etc.) are preserved, and secrets or endpoint URLs are never returned.
+- Managed or read-only configurations (including `hermes_cli.config.is_managed()`) report `writable: false` and refuse writes with HTTP `409`.
+
 ## Native Gateway RPCs (`plugin-rpc-v1`)
 
 Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods over Hermes's native WebSocket (`ctx.register_rpc`, failing open on older Hermes builds without `plugin-rpc-v1`) so local native Iris clients never need `:8642` even for bridge-only features:
@@ -309,6 +324,7 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 | `plugin.iris-gateway-bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs. |
 | `plugin.iris-gateway-bridge.approval_respond` | Respond to a pending approval (`session_id`, `request_id`, `execution_generation`, `choice`). |
 | `plugin.iris-gateway-bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
+| `plugin.iris-gateway-bridge.delegation_defaults_get` / `_set` | Read or update the profile's sub-agent default model and reasoning effort (`delegation.provider`, `delegation.model`, `delegation.reasoning_effort`). |
 | `plugin.iris-gateway-bridge.account_pool_list` / `_priority` / `_reset` / `_label` / `_order` | List or edit pooled provider accounts. |
 | `plugin.iris-gateway-bridge.title_capabilities` / `title_generate` | Query custom title generation capabilities or generate a session title. |
 

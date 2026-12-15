@@ -1,20 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
   EMPTY_AGENT_SETTINGS,
+  EMPTY_SUBAGENT_MODEL,
   MAX_FALLBACK_MODELS,
   addFallback,
   agentsWithChangedChain,
+  agentsWithChangedSubagentModel,
   applicableChain,
+  applicableSubagentModel,
   chainsEqual,
   describeChain,
   describeGlobalChain,
   gatewayChainFor,
+  gatewaySubagentModelFor,
   globalModelAvailability,
   mergeModelOptions,
   moveFallback,
   nextFallbackModel,
   orphanedOverrides,
   parseAgentSettings,
+  parseSubagentModel,
   removeAgentOverride,
   removeFallbackAt,
   replaceFallbackAt,
@@ -23,8 +28,11 @@ import {
   resolveSessionStartModel,
   setAgentDefaultModel,
   setAgentFallbackModels,
+  setAgentSubagentModel,
   setGlobalDefaultModel,
   setGlobalFallbackModels,
+  setGlobalSubagentModel,
+  subagentModelsEqual,
   walkFallbackChain,
 } from './agentModels';
 import type { AgentSettings, FavoriteModel, ModelOptionsResponse, ModelProviderOption } from './types';
@@ -61,7 +69,7 @@ const ALPHA = { id: 'agent-alpha', hostId: 'host-local' };
 const BETA_AGENT = { id: 'agent-beta', hostId: 'host-remote' };
 
 function settings(patch: Partial<AgentSettings['global']> = {}, agents: AgentSettings['agents'] = []): AgentSettings {
-  return { global: { defaultModel: null, fallbackModels: [], ...patch }, agents };
+  return { global: { defaultModel: null, fallbackModels: [], subagentModel: null, ...patch }, agents };
 }
 
 describe('default model resolution', () => {
@@ -247,10 +255,14 @@ describe('saved settings', () => {
         { hostId: 'host-remote', agentId: 'agent-beta', defaultModel: null, fallbackModels: [] },
       ],
     });
-    expect(parsed.global).toEqual({ defaultModel: LARGE, fallbackModels: [BETA, SMALL, GAMMA] });
+    expect(parsed.global).toEqual({
+      defaultModel: LARGE,
+      fallbackModels: [BETA, SMALL, GAMMA],
+      subagentModel: null,
+    });
     expect(parsed.agents).toEqual([
-      { hostId: 'host-local', agentId: 'agent-alpha', defaultModel: BETA, fallbackModels: null },
-      { hostId: 'host-remote', agentId: 'agent-beta', defaultModel: null, fallbackModels: [] },
+      { hostId: 'host-local', agentId: 'agent-alpha', defaultModel: BETA, fallbackModels: null, subagentModel: null },
+      { hostId: 'host-remote', agentId: 'agent-beta', defaultModel: null, fallbackModels: [], subagentModel: null },
     ]);
   });
 
@@ -273,7 +285,7 @@ describe('saved settings', () => {
         { hostId: 'host-remote', agentId: 'agent-beta', defaultModel: GAMMA },
       ],
     });
-    expect(parsed.global).toEqual({ defaultModel: null, fallbackModels: [BETA, SMALL] });
+    expect(parsed.global).toEqual({ defaultModel: null, fallbackModels: [BETA, SMALL], subagentModel: null });
     expect(parsed.agents.map((a) => a.agentId)).toEqual(['agent-long', 'agent-beta']);
     expect(parsed.agents[0].fallbackModels).toHaveLength(MAX_FALLBACK_MODELS);
     expect(parsed.agents[1].defaultModel).toEqual(GAMMA);
@@ -287,7 +299,17 @@ describe('saved settings', () => {
       return value;
     });
     expect([...keys].sort()).toEqual(
-      ['agentId', 'agents', 'defaultModel', 'fallbackModels', 'global', 'hostId', 'model', 'provider'].sort(),
+      [
+        'agentId',
+        'agents',
+        'defaultModel',
+        'fallbackModels',
+        'global',
+        'hostId',
+        'model',
+        'provider',
+        'subagentModel',
+      ].sort(),
     );
   });
 });
@@ -295,7 +317,9 @@ describe('saved settings', () => {
 describe('editing', () => {
   it('sets and clears the default and the chain of an agent independently', () => {
     let s = setAgentDefaultModel(settings({ defaultModel: LARGE, fallbackModels: [BETA] }), ALPHA, SMALL);
-    expect(s.agents).toEqual([{ hostId: 'host-local', agentId: 'agent-alpha', defaultModel: SMALL, fallbackModels: null }]);
+    expect(s.agents).toEqual([
+      { hostId: 'host-local', agentId: 'agent-alpha', defaultModel: SMALL, fallbackModels: null, subagentModel: null },
+    ]);
     s = setAgentFallbackModels(s, ALPHA, [BETA2]);
     expect(s.agents[0]).toMatchObject({ defaultModel: SMALL, fallbackModels: [BETA2] });
     // Clearing the default keeps the chain.
@@ -304,7 +328,7 @@ describe('editing', () => {
     // Clearing the chain as well leaves nothing to keep.
     s = setAgentFallbackModels(s, ALPHA, null);
     expect(s.agents).toEqual([]);
-    expect(s.global).toEqual({ defaultModel: LARGE, fallbackModels: [BETA] });
+    expect(s.global).toEqual({ defaultModel: LARGE, fallbackModels: [BETA], subagentModel: null });
   });
 
   it('keeps an empty chain of an agent as "no fallback"', () => {
@@ -317,7 +341,7 @@ describe('editing', () => {
   it('sets the global values without touching agents', () => {
     const start = setAgentDefaultModel(settings(), ALPHA, SMALL);
     const s = setGlobalFallbackModels(setGlobalDefaultModel(start, LARGE), [BETA, GAMMA]);
-    expect(s.global).toEqual({ defaultModel: LARGE, fallbackModels: [BETA, GAMMA] });
+    expect(s.global).toEqual({ defaultModel: LARGE, fallbackModels: [BETA, GAMMA], subagentModel: null });
     expect(s.agents).toEqual(start.agents);
   });
 
@@ -420,5 +444,65 @@ describe('the chain stored on a gateway', () => {
     expect(chainsEqual([LARGE, BETA], [shouting, BETA])).toBe(true);
     expect(addFallback([LARGE], shouting)).toEqual([LARGE]);
     expect(replaceFallbackAt([LARGE, BETA], 1, shouting)).toEqual([LARGE, BETA]);
+  });
+});
+
+describe('sub-agent default model and effort', () => {
+  it('parses all four combinations and keeps an explicit inherit override on an agent', () => {
+    const parsed = parseAgentSettings({
+      global: { subagentModel: { model: SMALL, reasoningEffort: 'low' } },
+      agents: [
+        { hostId: 'host-local', agentId: 'agent-alpha', subagentModel: { model: null, reasoningEffort: null } },
+        { hostId: 'host-remote', agentId: 'agent-beta', subagentModel: { model: null, reasoningEffort: 'xhigh' } },
+      ],
+    });
+    expect(parsed.global.subagentModel).toEqual({ model: SMALL, reasoningEffort: 'low' });
+    expect(parsed.agents).toHaveLength(2);
+    expect(parsed.agents[0].subagentModel).toEqual(EMPTY_SUBAGENT_MODEL);
+    expect(parsed.agents[1].subagentModel).toEqual({ model: null, reasoningEffort: 'xhigh' });
+    expect(parseSubagentModel({ model: null, reasoningEffort: 'bogus' })).toEqual(EMPTY_SUBAGENT_MODEL);
+  });
+
+  it('resolves global, per-agent override, and explicit inherit override independently', () => {
+    let s = setGlobalSubagentModel(settings(), { model: LARGE, reasoningEffort: 'medium' });
+    expect(applicableSubagentModel(s, ALPHA)).toEqual({ model: LARGE, reasoningEffort: 'medium' });
+
+    // Explicit inherit override beats global setting.
+    s = setAgentSubagentModel(s, ALPHA, { model: null, reasoningEffort: null });
+    expect(applicableSubagentModel(s, ALPHA)).toEqual(EMPTY_SUBAGENT_MODEL);
+    expect(applicableSubagentModel(s, BETA_AGENT)).toEqual({ model: LARGE, reasoningEffort: 'medium' });
+
+    // Clearing the override returns to global.
+    s = setAgentSubagentModel(s, ALPHA, null);
+    expect(s.agents).toEqual([]);
+    expect(applicableSubagentModel(s, ALPHA)).toEqual({ model: LARGE, reasoningEffort: 'medium' });
+  });
+
+  it('computes gateway target: checks availability and falls back to parent model while preserving effort', () => {
+    const s = setGlobalSubagentModel(settings(), { model: LARGE, reasoningEffort: 'low' });
+    expect(gatewaySubagentModelFor(s, ALPHA, LOCAL)).toEqual({ model: LARGE, reasoningEffort: 'low' });
+    // Remote host does not offer LARGE: falls back to model: null, keeps effort.
+    expect(gatewaySubagentModelFor(s, BETA_AGENT, REMOTE)).toEqual({ model: null, reasoningEffort: 'low' });
+    // Unknown options with a pinned model waits rather than guessing.
+    expect(gatewaySubagentModelFor(s, ALPHA, null)).toBeNull();
+    // Effort-only override needs no model verification.
+    const effortOnly = setGlobalSubagentModel(settings(), { model: null, reasoningEffort: 'high' });
+    expect(gatewaySubagentModelFor(effortOnly, ALPHA, null)).toEqual({ model: null, reasoningEffort: 'high' });
+  });
+
+  it('identifies only agents whose applicable sub-agent setting changed', () => {
+    const before = setAgentSubagentModel(
+      setGlobalSubagentModel(settings(), { model: SMALL, reasoningEffort: 'low' }),
+      ALPHA,
+      { model: BETA, reasoningEffort: null },
+    );
+    const afterGlobal = setGlobalSubagentModel(before, { model: SMALL, reasoningEffort: 'high' });
+    expect(agentsWithChangedSubagentModel(before, afterGlobal, [ALPHA, BETA_AGENT])).toEqual([BETA_AGENT]);
+    expect(
+      subagentModelsEqual(
+        { model: m('PROVIDER-ALPHA', 'ALPHA-SMALL'), reasoningEffort: 'low' },
+        { model: SMALL, reasoningEffort: 'low' },
+      ),
+    ).toBe(true);
   });
 });

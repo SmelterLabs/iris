@@ -28,8 +28,10 @@ import type {
   RunStreamPayload,
   SandboxConfig,
   SessionSummary,
+  SubagentModelConfig,
   UiPreferences,
 } from '../types';
+import { parseReasoningEffort } from '../reasoningEffort';
 import {
   PREVIEW_CONFIG_PATH,
   PREVIEW_SKILLS,
@@ -117,6 +119,7 @@ interface PreviewState {
   seen: Record<string, unknown>;
   notes: Map<string, string>;
   fallbackChains: Map<string, FavoriteModel[]>;
+  delegationDefaults: Map<string, SubagentModelConfig>;
   tokensCleared: Set<string>;
   accountPools: Map<string, ReturnType<typeof previewAccountPool>>;
   serial: number;
@@ -192,6 +195,7 @@ function freshState(): PreviewState {
     seen,
     notes: new Map([['demo-app', 'Ship dark mode behind the settings toggle first.\n- [x] theme storage\n- [ ] first paint']]),
     fallbackChains: new Map(),
+    delegationDefaults: new Map(),
     tokensCleared: new Set(),
     accountPools: new Map(),
     serial: 0,
@@ -1220,6 +1224,41 @@ const handlers: Record<string, Handler> = {
     const next = clone(Array.isArray(chain) ? chain : []) as FavoriteModel[];
     state.fallbackChains.set(String(agentId), next);
     return { bridgeAvailable: true, writable: true, chain: clone(next) };
+  },
+  get_agent_delegation_defaults: ({ agentId }) => {
+    const cur = state.delegationDefaults.get(String(agentId)) ?? {
+      model: null,
+      reasoningEffort: null,
+    };
+    return {
+      bridgeAvailable: true,
+      writable: true,
+      customEndpoint: false,
+      provider: cur.model?.provider ?? null,
+      model: cur.model?.model ?? null,
+      reasoningEffort: cur.reasoningEffort ?? null,
+    };
+  },
+  set_agent_delegation_defaults: ({ agentId, defaults }) => {
+    const raw = (defaults && typeof defaults === 'object' ? defaults : {}) as {
+      model?: FavoriteModel | null;
+      reasoningEffort?: unknown;
+    };
+    const model =
+      raw.model && typeof raw.model.provider === 'string' && typeof raw.model.model === 'string'
+        ? { provider: raw.model.provider, model: raw.model.model }
+        : null;
+    const reasoningEffort = parseReasoningEffort(raw.reasoningEffort) ?? null;
+    const next: SubagentModelConfig = { model, reasoningEffort };
+    state.delegationDefaults.set(String(agentId), next);
+    return {
+      bridgeAvailable: true,
+      writable: true,
+      customEndpoint: false,
+      provider: next.model?.provider ?? null,
+      model: next.model?.model ?? null,
+      reasoningEffort: next.reasoningEffort,
+    };
   },
   get_delegation_routing: () => ({
     supported: false,

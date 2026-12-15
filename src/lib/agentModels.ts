@@ -13,19 +13,26 @@
  *   the global chain. The two are never merged.
  */
 import { providerModels } from './modelPicker';
+import { parseReasoningEffort } from './reasoningEffort';
 import type {
   AgentConfig,
   AgentOverride,
   AgentSettings,
   FavoriteModel,
   ModelOptionsResponse,
+  SubagentModelConfig,
 } from './types';
 
 /** Most entries a fallback chain may hold; the same limit is applied when the file is saved. */
 export const MAX_FALLBACK_MODELS = 10;
 
+export const EMPTY_SUBAGENT_MODEL: SubagentModelConfig = {
+  model: null,
+  reasoningEffort: null,
+};
+
 export const EMPTY_AGENT_SETTINGS: AgentSettings = {
-  global: { defaultModel: null, fallbackModels: [] },
+  global: { defaultModel: null, fallbackModels: [], subagentModel: null },
   agents: [],
 };
 
@@ -64,9 +71,35 @@ function parseChain(raw: unknown): FavoriteModel[] {
   return out.slice(0, MAX_FALLBACK_MODELS);
 }
 
+export function parseSubagentModel(raw: unknown): SubagentModelConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  return {
+    model: parseModel(obj.model),
+    reasoningEffort: parseReasoningEffort(obj.reasoningEffort) ?? null,
+  };
+}
+
+export function isEmptySubagentModel(cfg: SubagentModelConfig | null | undefined): boolean {
+  return !cfg || (cfg.model === null && cfg.reasoningEffort === null);
+}
+
+export function subagentModelsEqual(
+  a: SubagentModelConfig | null | undefined,
+  b: SubagentModelConfig | null | undefined,
+): boolean {
+  const left = a ?? EMPTY_SUBAGENT_MODEL;
+  const right = b ?? EMPTY_SUBAGENT_MODEL;
+  const modelsMatch =
+    (left.model === null && right.model === null) || sameModel(left.model, right.model);
+  return modelsMatch && (left.reasoningEffort ?? null) === (right.reasoningEffort ?? null);
+}
+
 /** Sanitize settings read back from persisted configuration; anything malformed is dropped. */
 export function parseAgentSettings(raw: unknown): AgentSettings {
-  if (!raw || typeof raw !== 'object') return { global: { defaultModel: null, fallbackModels: [] }, agents: [] };
+  if (!raw || typeof raw !== 'object') {
+    return { global: { defaultModel: null, fallbackModels: [], subagentModel: null }, agents: [] };
+  }
   const src = raw as Record<string, unknown>;
   const global = (src.global && typeof src.global === 'object' ? src.global : {}) as Record<string, unknown>;
   const agents: AgentOverride[] = [];
@@ -77,22 +110,28 @@ export function parseAgentSettings(raw: unknown): AgentSettings {
       const hostId = typeof entry.hostId === 'string' ? entry.hostId.trim() : '';
       const agentId = typeof entry.agentId === 'string' ? entry.agentId.trim() : '';
       if (!hostId || !agentId) continue;
+      const subagentModel = parseSubagentModel(entry.subagentModel);
       const cleaned: AgentOverride = {
         hostId,
         agentId,
         defaultModel: parseModel(entry.defaultModel),
         // Only an array is a chain of its own; anything else inherits.
         fallbackModels: Array.isArray(entry.fallbackModels) ? parseChain(entry.fallbackModels) : null,
+        subagentModel,
       };
       const at = agents.findIndex((a) => a.hostId === hostId && a.agentId === agentId);
       if (at >= 0) agents.splice(at, 1);
-      if (cleaned.defaultModel || cleaned.fallbackModels) agents.push(cleaned);
+      if (cleaned.defaultModel || cleaned.fallbackModels || cleaned.subagentModel !== null) {
+        agents.push(cleaned);
+      }
     }
   }
+  const parsedGlobalSubagent = parseSubagentModel(global.subagentModel);
   return {
     global: {
       defaultModel: parseModel(global.defaultModel),
       fallbackModels: parseChain(global.fallbackModels),
+      subagentModel: isEmptySubagentModel(parsedGlobalSubagent) ? null : parsedGlobalSubagent,
     },
     agents,
   };
@@ -111,11 +150,20 @@ function withOverride(
 ): AgentSettings {
   const current =
     findAgentOverride(settings, agent) ??
-    ({ hostId: agent.hostId, agentId: agent.id, defaultModel: null, fallbackModels: null } as AgentOverride);
+    ({
+      hostId: agent.hostId,
+      agentId: agent.id,
+      defaultModel: null,
+      fallbackModels: null,
+      subagentModel: null,
+    } as AgentOverride);
   const next = change(current);
   const others = settings.agents.filter((a) => !(a.hostId === agent.hostId && a.agentId === agent.id));
   // An entry that overrides nothing is not kept.
-  const keep = next.defaultModel !== null || next.fallbackModels !== null;
+  const keep =
+    next.defaultModel !== null ||
+    next.fallbackModels !== null ||
+    (next.subagentModel ?? null) !== null;
   if (!keep) return { ...settings, agents: others };
   const at = settings.agents.findIndex((a) => a.hostId === agent.hostId && a.agentId === agent.id);
   if (at < 0) return { ...settings, agents: [...settings.agents, next] };
@@ -128,6 +176,14 @@ export function setGlobalDefaultModel(settings: AgentSettings, model: FavoriteMo
 
 export function setGlobalFallbackModels(settings: AgentSettings, chain: FavoriteModel[]): AgentSettings {
   return { ...settings, global: { ...settings.global, fallbackModels: chain } };
+}
+
+export function setGlobalSubagentModel(
+  settings: AgentSettings,
+  subagent: SubagentModelConfig | null,
+): AgentSettings {
+  const normalized = isEmptySubagentModel(subagent) ? null : subagent;
+  return { ...settings, global: { ...settings.global, subagentModel: normalized } };
 }
 
 /** Set an agent's own default model; `null` goes back to the global default. */
@@ -149,6 +205,18 @@ export function setAgentFallbackModels(
   chain: FavoriteModel[] | null,
 ): AgentSettings {
   return withOverride(settings, agent, (entry) => ({ ...entry, fallbackModels: chain }));
+}
+
+/**
+ * Set an agent's own sub-agent default model & effort. `null` inherits the global setting;
+ * `{ model: null, reasoningEffort: null }` is kept as an explicit "Same as agent" override.
+ */
+export function setAgentSubagentModel(
+  settings: AgentSettings,
+  agent: AgentRef,
+  subagent: SubagentModelConfig | null,
+): AgentSettings {
+  return withOverride(settings, agent, (entry) => ({ ...entry, subagentModel: subagent }));
 }
 
 export function removeAgentOverride(
@@ -564,5 +632,58 @@ export function agentsWithChangedChain<T extends AgentRef>(
 ): T[] {
   return agents.filter(
     (agent) => !chainsEqual(applicableChain(before, agent), applicableChain(after, agent)),
+  );
+}
+
+// --- Sub-agent default model & effort on the gateway ---------------------------------
+
+/** The saved sub-agent default that applies to an agent: its own override, else global. */
+export function applicableSubagentModel(
+  settings: AgentSettings,
+  agent: AgentRef,
+): SubagentModelConfig {
+  const own = findAgentOverride(settings, agent)?.subagentModel;
+  if (own !== undefined && own !== null) return own;
+  return settings.global.subagentModel ?? EMPTY_SUBAGENT_MODEL;
+}
+
+/**
+ * The sub-agent defaults to store on an agent's gateway. If the applicable model is not
+ * offered by that host (and is not already set on the host), fall back to inheriting the
+ * parent agent's model (`model: null`) while still applying `reasoningEffort`. Returns
+ * `null` while the host's model list is unknown and a specific model needs verification.
+ */
+export function gatewaySubagentModelFor(
+  settings: AgentSettings,
+  agent: AgentRef,
+  options: ModelOptionsResponse | null,
+  existing: SubagentModelConfig | null = null,
+): SubagentModelConfig | null {
+  const wanted = applicableSubagentModel(settings, agent);
+  if (!wanted.model) {
+    return { model: null, reasoningEffort: wanted.reasoningEffort };
+  }
+  if (!options) return null;
+  const offered =
+    modelAvailability(options, wanted.model) === 'offered' ||
+    sameModel(wanted.model, existing?.model ?? null);
+  return {
+    model: offered ? wanted.model : null,
+    reasoningEffort: wanted.reasoningEffort,
+  };
+}
+
+/** Candidates for a global sub-agent model/effort edit. */
+export function agentsWithChangedSubagentModel<T extends AgentRef>(
+  before: AgentSettings,
+  after: AgentSettings,
+  agents: readonly T[],
+): T[] {
+  return agents.filter(
+    (agent) =>
+      !subagentModelsEqual(
+        applicableSubagentModel(before, agent),
+        applicableSubagentModel(after, agent),
+      ),
   );
 }
