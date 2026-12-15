@@ -2594,6 +2594,26 @@
     if (bootstrap) void persistUiQuietly();
   }
 
+  function handleCloseRightRailPane(pane: 'primary' | 'secondary') {
+    if (!rightRailSplit) return;
+    if (pane === 'primary') {
+      const keptTab = rightRailSecondaryTab;
+      const previousPrimary = shownRightRail.tab;
+      const before = railState;
+      rightRailSplit = false;
+      rightRailSecondaryTab =
+        previousPrimary !== keptTab ? previousPrimary : defaultSecondaryRightRailTab(keptTab);
+      if (keptTab !== previousPrimary) {
+        setRightRailOpen(true, keptTab);
+      }
+      if (bootstrap && railState.open === before.open && railState.tab === before.tab) {
+        void persistUiQuietly();
+      }
+      return;
+    }
+    handleRightRailSplitChange(false);
+  }
+
   function handleEnvironmentHiddenSectionsChange(hidden: string[]) {
     environmentHiddenSections = parseHiddenEnvironmentSections(hidden);
     if (bootstrap) void persistUiQuietly();
@@ -2685,7 +2705,10 @@
   });
 
   // Leaving Agents ends inspection so the same pill can reopen it in one click.
-  const agentsVisible = $derived(shownRightRail.open && shownRightRail.tab === 'agents');
+  const agentsVisible = $derived(
+    shownRightRail.open &&
+      (shownRightRail.tab === 'agents' || (rightRailSplit && rightRailSecondaryTab === 'agents')),
+  );
   $effect(() => {
     if (!agentsVisible) {
       subagentInspection.clear();
@@ -4039,6 +4062,7 @@
       onTabChange={(tab) => setRightRailOpen(true, tab)}
       onSplitChange={handleRightRailSplitChange}
       onSecondaryTabChange={handleRightRailSecondaryTabChange}
+      onClosePane={handleCloseRightRailPane}
       onMaximizedChange={(next) => (rightRailMaximized = next)}
       onClose={closeRightRail}
     />

@@ -46,6 +46,8 @@ export interface RailTabMenuInput {
 export interface RailTabMenuHandlers {
   /** Unmount the body of a tab that is not on screen, ending what it runs. */
   closeTab: () => void;
+  /** Close this split pane while keeping the other pane open. Only supplied while split. */
+  closePane?: (() => void) | null;
   /** Close the whole rail, as its close button does. */
   closeRail: () => void;
 }
@@ -63,20 +65,31 @@ export function railTabMenuItems(input: RailTabMenuInput, handlers: RailTabMenuH
     },
     ...(input.mounted ? (input.actions?.extra ?? []) : []),
     { separator: true },
-    input.selected
-      ? {
-          id: 'close-rail',
-          label: 'Close workspace rail',
-          icon: 'close',
-          title: 'Close the rail. Its tabs end what they are running.',
-          run: handlers.closeRail,
-        }
-      : input.mounted && {
-          id: 'close-tab',
-          label: 'Close tab',
-          icon: 'close',
-          title: `End what ${input.label} is running. The other tabs stay as they are.`,
-          run: handlers.closeTab,
-        },
+    ...(input.selected
+      ? [
+          handlers.closePane && {
+            id: 'close-pane',
+            label: 'Close pane',
+            icon: 'close' as const,
+            title: 'Close this pane and keep the other pane open.',
+            run: handlers.closePane,
+          },
+          {
+            id: 'close-rail',
+            label: 'Close workspace rail',
+            icon: 'close' as const,
+            title: 'Close the rail. Its tabs end what they are running.',
+            run: handlers.closeRail,
+          },
+        ]
+      : [
+          input.mounted && {
+            id: 'close-tab',
+            label: 'Close tab',
+            icon: 'close' as const,
+            title: `End what ${input.label} is running. The other tabs stay as they are.`,
+            run: handlers.closeTab,
+          },
+        ]),
   ];
 }
