@@ -65,7 +65,8 @@
   import { sameModel } from '../agentModels';
   import { isFavorite } from '../modelPicker';
   import { canSaveFiles, codeFileName, saveTextAsFile } from '../saveFile';
-  import { appendBlockToDraft } from '../terminal';
+  import { fileExplorerBackend } from '../fileExplorerIpc';
+  import { appendBlockToDraft, isLocalBaseUrl } from '../terminal';
   import { getDelegationRouting, setDelegationBackend } from '../delegationIpc';
   import { getSessionMessages } from '../ipc';
   import {
@@ -815,7 +816,21 @@
   }
 
   // Right-click menus of the transcript and the composer (`contextMenus/chat.ts`).
+  const revealBase = $derived.by(() => {
+    if (sessionFolder) return sessionFolder;
+    const name = session.projectName?.trim().toLowerCase();
+    if (!name) return null;
+    const matches = projects.filter((project) => project.name.trim().toLowerCase() === name);
+    return matches.length === 1 ? matches[0].path.trim() || null : null;
+  });
   const chatMenuActions = (): ChatMenuActions => ({
+    files: {
+      agentId: session.agentId,
+      hostId: session.hostId,
+      local: sessionAgent?.hostId === session.hostId && isLocalBaseUrl(sessionHost?.baseUrl),
+      base: revealBase,
+      openFolder: fileExplorerBackend.openFolder,
+    },
     quote: (text) => {
       composerError = null;
       const next = appendBlockToDraft(draft, quoteMarkdown(text));

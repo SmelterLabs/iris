@@ -543,6 +543,7 @@ select optgroup {
 /* A file path or file link in a chat reply or a document that opens in the Artifacts tab. */
 .iris-artifact-link {
   display: inline;
+  user-select: text;
   padding: 0;
   border: 0;
   background: none;
@@ -562,22 +563,33 @@ select optgroup {
   text-decoration-style: solid;
 }
 
-.iris-artifact-link:focus-visible {
+/* Keep the keyboard target inline. An absolutely positioned button creates
+   a block boundary in innerText, adding a newline to Copy message. */
+.iris-artifact-link > button {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+}
+
+.iris-artifact-link:has(> button:focus-visible) {
   box-shadow: 0 0 0 2px var(--glass-input-focus);
 }
 
 /* A path written as code keeps its chip and takes the link's colour and underline. */
-.iris-md button.iris-artifact-link {
+.iris-md .iris-artifact-link {
   text-decoration: none;
 }
 
-.iris-md button.iris-artifact-link > code {
+.iris-md .iris-artifact-link code {
   color: var(--accent-ink);
   text-decoration: underline dotted;
   text-underline-offset: 2px;
 }
 
-.iris-md button.iris-artifact-link:hover > code {
+.iris-md .iris-artifact-link:hover code {
   color: var(--ink);
   text-decoration-style: solid;
 }

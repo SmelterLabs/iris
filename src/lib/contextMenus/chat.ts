@@ -9,8 +9,18 @@ import { detectPlatform, formatChord } from '../shortcuts';
 import { canCopyImage, copyImage, copyText } from './clipboard';
 import type { FavoriteModel } from '../types';
 import { editableMenuItems, pasteClipboardText } from './editable';
+import { isAbsoluteArtifactPath } from '../artifacts';
+import type { FileExplorerBackend } from '../fileExplorerIpc';
+import { revealMenuItem } from './files';
 
 export interface ChatMenuActions {
+  files?: {
+    agentId: string;
+    hostId: string;
+    local: boolean;
+    base: string | null;
+    openFolder: FileExplorerBackend['openFolder'];
+  };
   /** Add quoted text to the message being written. */
   quote: (text: string) => void;
   /** Start a new session whose message begins with the quoted text. Absent: no item. */
@@ -147,13 +157,45 @@ export interface MessageMenuInput {
   fork?: { reason: string | null; busy: boolean; run: () => void } | null;
 }
 
+function linkedPathItems(target: Element, { files, report }: ChatMenuActions): MenuEntry[] {
+  const link = target.closest<HTMLElement>('.iris-md :is([data-artifact-path], [data-reveal-path])');
+  const encoded = link?.dataset.artifactPath ?? link?.dataset.revealPath;
+  if (!files || !encoded) return [];
+  let path: string;
+  try {
+    path = decodeURIComponent(encoded);
+  } catch {
+    return [];
+  }
+  const { agentId, hostId, local, base, openFolder } = files;
+  const reason = !openFolder
+    ? 'Opening the file manager needs the Iris desktop app'
+    : !local || !hostId || !agentId
+      ? 'Only paths on this computer can be revealed'
+      : !base && !isAbsoluteArtifactPath(path)
+        ? 'This relative path needs a project folder'
+        : '';
+  return [
+    revealMenuItem({ canReveal: !reason, revealTitle: reason }, async () => {
+      if (reason || !openFolder) return;
+      try {
+        await openFolder(agentId, path, { selectHostId: hostId, base });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+        report(detail || 'Could not reveal the linked file or folder.');
+      }
+    }),
+    { separator: true },
+  ];
+}
+
 /** What a right-click on one message offers. */
 export function messageMenu(input: () => MessageMenuInput, actions: () => ChatMenuActions): MenuSource {
   return {
     label: 'Message',
     exclusive: true,
     desktopOnly: true,
-    items: ({ element, selection }: MenuContext) => {
+    items: ({ element, target, selection }: MenuContext) => {
       const message = input();
       const act = actions();
       const body = element.querySelector('.iris-md');
@@ -161,6 +203,7 @@ export function messageMenu(input: () => MessageMenuInput, actions: () => ChatMe
       const hasText = message.text.trim().length > 0;
       const fork = message.fork;
       return [
+        ...linkedPathItems(target, act),
         ...selectionItems(selection, act),
         { separator: true },
         hasText && {

@@ -1069,24 +1069,61 @@ fn file_manager_command(folder: &Path) -> (&'static str, String) {
     (program, display_path(folder))
 }
 
-/// The folder `open_folder_in_file_manager` would show, after every check.
-fn folder_to_show(cfg: &IrisConfig, agent_id: &str, raw_path: &str) -> Result<PathBuf, String> {
-    let (_agent, host) = cfg
-        .host_for_agent(agent_id)
-        .ok_or_else(|| "This agent no longer exists.".to_string())?;
-    if !is_local_base_url(&host.base_url) {
-        return Err("Only folders on this computer can be opened in the file manager.".to_string());
+/// Resolve chat targets with the same base and restrictions as local previews.
+fn selection_target(raw: &str, base: Option<&str>) -> Result<PathBuf, String> {
+    let path = resolve_local_target(raw, base)?;
+    if !path.is_absolute() || is_network_path(&display_path(&path)) {
+        return Err("Select a path on this computer.".into());
     }
-    resolve_local_folder(raw_path).map_err(|(_, reason)| reason.to_string())
+    let target = fs::canonicalize(path)
+        .map_err(|_| "The linked file or folder was not found or cannot be accessed.")?;
+    if is_network_path(&display_path(&target)) || is_denied_path(&target) || is_secret_file(&target) {
+        return Err("Iris cannot reveal network paths or private files and folders.".into());
+    }
+    if !target.is_file() && !target.is_dir() {
+        return Err("Only files and folders can be revealed.".into());
+    }
+    Ok(target)
 }
 
-/// Show a folder of this computer in the platform file manager. The path is only ever handed
-/// over as a folder to show: it must exist, be a folder and pass the same checks as a listing.
-pub fn open_folder_in_file_manager(cfg: &IrisConfig, agent_id: &str, raw_path: &str) -> Result<(), String> {
-    let folder = folder_to_show(cfg, agent_id, raw_path)?;
-    let (program, arg) = file_manager_command(&folder);
+fn selection_command(target: &Path) -> (&'static str, Vec<String>) {
+    if let Some(parent) = target.parent() {
+        if cfg!(windows) {
+            return ("explorer.exe", vec!["/select,".into(), display_path(target)]);
+        }
+        if cfg!(target_os = "macos") {
+            return ("open", vec!["-R".into(), display_path(target)]);
+        }
+        let (program, folder) = file_manager_command(parent);
+        return (program, vec![folder]);
+    }
+    let (program, root) = file_manager_command(target);
+    (program, vec![root])
+}
+
+/// Files opens a folder. Chat selects an entry on the host captured at menu time.
+pub fn open_folder_in_file_manager(
+    cfg: &IrisConfig,
+    agent_id: &str,
+    raw_path: &str,
+    select_host_id: Option<&str>,
+    base: Option<&str>,
+) -> Result<(), String> {
+    let (_, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if !is_local_base_url(&host.base_url) || select_host_id.is_some_and(|id| id != host.id) {
+        return Err("Only paths on this computer's current host can be revealed.".into());
+    }
+    let (program, args) = if select_host_id.is_some() {
+        selection_command(&selection_target(raw_path, base)?)
+    } else {
+        let folder = resolve_local_folder(raw_path).map_err(|(_, reason)| reason.to_string())?;
+        let (program, arg) = file_manager_command(&folder);
+        (program, vec![arg])
+    };
     Command::new(program)
-        .arg(arg)
+        .args(args)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Could not open the folder with {program}: {e}"))
@@ -2403,6 +2440,45 @@ UU src/conflict.ts\0!! dist/\0";
         assert!(outcome.entries[1].dir);
         assert_eq!(parse_remote_git_status(&json!({ "status": "not_a_repo" })).status, "not_a_repo");
         assert_eq!(parse_remote_git_status(&Value::Null).status, "error");
+    }
+
+    #[test]
+    fn selects_existing_files_and_folders_without_opening_files() {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("demo app");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("index.html");
+        fs::write(&file, "hello").unwrap();
+        let base = path_text(dir.path());
+        let target = selection_target("demo app/index.html", Some(&base)).unwrap();
+        assert_eq!(target, fs::canonicalize(&file).unwrap());
+        for path in [target, selection_target(&path_text(&folder), None).unwrap()] {
+            let (program, args) = selection_command(&path);
+            if cfg!(windows) {
+                assert_eq!(program, "explorer.exe");
+                assert_eq!(args, ["/select,", &display_path(&path)]);
+            } else if cfg!(target_os = "macos") {
+                assert_eq!(args, ["-R", &display_path(&path)]);
+            } else {
+                assert_eq!(args, [display_path(path.parent().unwrap())]);
+            }
+        }
+        fs::write(folder.join("id_rsa"), "private").unwrap();
+        assert!(selection_target("demo app/id_rsa", Some(&base)).is_err());
+        assert!(selection_target("missing", Some(&base)).is_err());
+        assert!(selection_target("demo app/index.html", None).is_err());
+        assert!(selection_target(r"\\server\share", None).is_err());
+    }
+
+    #[test]
+    fn refuses_remote_or_reassigned_agents_before_resolving_a_chat_path() {
+        let mut cfg = IrisConfig::default();
+        for (url, expected) in [("http://remote.example", "local"), ("http://localhost", "other")] {
+            cfg.hosts[0].base_url = url.into();
+            let error = open_folder_in_file_manager(&cfg, "local-root", "", Some(expected), None)
+                .unwrap_err();
+            assert!(error.contains("host"));
+        }
     }
 
     #[test]

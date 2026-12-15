@@ -289,6 +289,7 @@
     const link = target?.closest<HTMLElement>('[data-artifact-path]');
     if (link && item) {
       e.preventDefault();
+      if (e.detail && window.getSelection()?.isCollapsed === false) return;
       let path = '';
       try {
         path = decodeURIComponent(link.dataset.artifactPath ?? '');

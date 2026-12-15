@@ -61,11 +61,11 @@ describe('renderMarkdown', () => {
       'See [the guide](docs/guide.md), [the report](/workspace/demo-app/report.pdf) and [the site](https://example.com/guide.md).',
     );
     expect(html).toContain(
-      `<button type="button" class="iris-artifact-link" data-artifact-path="${encodeURIComponent('docs/guide.md')}"`,
+      `<span class="iris-artifact-link" data-artifact-path="${encodeURIComponent('docs/guide.md')}"`,
     );
     expect(html).toContain(`data-artifact-path="${encodeURIComponent('/workspace/demo-app/report.pdf')}"`);
     expect(html).toContain('title="Open docs/guide.md in Artifacts"');
-    expect(html).toContain('>the guide</button>');
+    expect(html).toContain('>the guide</span>');
     // A web address stays a link, whatever it ends in.
     expect(html).toContain('href="https://example.com/guide.md"');
     expect(html.match(/data-artifact-path=/g)).toHaveLength(2);
@@ -76,8 +76,9 @@ describe('renderMarkdown', () => {
       'Changed `src/lib/artifacts.ts:42` and `C:\\workspace\\demo-app\\notes.md`; run `pnpm run test` and keep `config.json`.',
     );
     expect(html).toContain(
-      `data-artifact-path="${encodeURIComponent('src/lib/artifacts.ts')}" title="Open src/lib/artifacts.ts in Artifacts"><code>src/lib/artifacts.ts:42</code></button>`,
+      `data-artifact-path="${encodeURIComponent('src/lib/artifacts.ts')}" title="Open src/lib/artifacts.ts in Artifacts"`,
     );
+    expect(html).toContain('<code>src/<wbr>lib/<wbr>artifacts.ts:42</code></span>');
     expect(html).toContain(`data-artifact-path="${encodeURIComponent('C:\\workspace\\demo-app\\notes.md')}"`);
     expect(html).toContain('<code>pnpm run test</code>');
     expect(html).toContain('<code>config.json</code>');
@@ -105,8 +106,9 @@ describe('renderMarkdown', () => {
     const file = renderMarkdown('[`src/app.ts`](/workspace/demo-app/src/app.ts)', { cache: false });
     expect(file.match(/<button/g)).toHaveLength(1);
     expect(file).toContain(
-      `data-artifact-path="${encodeURIComponent('/workspace/demo-app/src/app.ts')}" title="Open /workspace/demo-app/src/app.ts in Artifacts"><code>src/app.ts</code></button>`,
+      `data-artifact-path="${encodeURIComponent('/workspace/demo-app/src/app.ts')}" title="Open /workspace/demo-app/src/app.ts in Artifacts"`,
     );
+    expect(file).toContain('<code>src/app.ts</code></span>');
 
     // Code after a link is linked again.
     const after = renderMarkdown('[`a/b.ts`](https://example.com/x) then `src/c.ts`', { cache: false });
