@@ -1042,4 +1042,45 @@ describe('sub-agent default model & reasoning effort', () => {
     expect(text(subRow(ALPHA))).toContain('keeps its own sub-agent settings');
     expect(ipc.setAgentDelegationDefaults).not.toHaveBeenCalled();
   });
+
+  it('never overwrites a host with a custom-endpoint sub-agent setup on global edits', async () => {
+    ipc.getAgentDelegationDefaults.mockImplementation(async (id: string) =>
+      id === ALPHA.id
+        ? {
+            bridgeAvailable: true,
+            writable: true,
+            customEndpoint: false,
+            provider: null,
+            model: null,
+            reasoningEffort: null,
+          }
+        : {
+            bridgeAvailable: true,
+            writable: true,
+            customEndpoint: true,
+            provider: null,
+            model: null,
+            reasoningEffort: null,
+          },
+    );
+    ipc.setAgentDelegationDefaults.mockImplementation(async (_id: string, next: SubagentModelConfig) =>
+      readyDefaults(next),
+    );
+    renderSection();
+    await settle();
+
+    expect(subRow(BETA).getAttribute('data-agent-subagent')).toBe('host');
+    expect(subRow(BETA).querySelector('[data-agent-subagent-host-differs]')).not.toBeNull();
+
+    // Global effort-only edit updates Alpha, never touching Beta's custom endpoint.
+    const effortSelect = globalBlock().querySelector<HTMLSelectElement>('[data-global-subagent-effort]')!;
+    effortSelect.value = 'low';
+    effortSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+
+    expect(ipc.setAgentDelegationDefaults).toHaveBeenCalledExactlyOnceWith(ALPHA.id, {
+      model: null,
+      reasoningEffort: 'low',
+    });
+  });
 });

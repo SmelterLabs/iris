@@ -57,6 +57,8 @@ pub struct GatewayDelegationDefaults {
     pub bridge_available: bool,
     /// False when the plugin can read delegation defaults but the host config is read-only.
     pub writable: bool,
+    /// True when the host configures a custom endpoint (model or base_url with no provider).
+    pub custom_endpoint: bool,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
@@ -67,6 +69,7 @@ impl GatewayDelegationDefaults {
         Self {
             bridge_available: false,
             writable: false,
+            custom_endpoint: false,
             provider: None,
             model: None,
             reasoning_effort: None,
@@ -154,9 +157,15 @@ pub fn parse_chain(raw: &Value) -> GatewayFallbackChain {
 }
 
 pub fn parse_delegation_defaults(raw: &Value) -> GatewayDelegationDefaults {
-    let provider = label(raw.get("provider"));
-    let model = label(raw.get("model"));
-    let (provider, model) = match (provider, model) {
+    let raw_provider = label(raw.get("provider"));
+    let raw_model = label(raw.get("model"));
+    let custom_endpoint = raw
+        .get("custom_endpoint")
+        .or_else(|| raw.get("customEndpoint"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || (raw_provider.is_none() && raw_model.is_some());
+    let (provider, model) = match (raw_provider, raw_model) {
         (Some(p), Some(m)) => (Some(p), Some(m)),
         _ => (None, None),
     };
@@ -171,6 +180,7 @@ pub fn parse_delegation_defaults(raw: &Value) -> GatewayDelegationDefaults {
     GatewayDelegationDefaults {
         bridge_available: true,
         writable,
+        custom_endpoint,
         provider,
         model,
         reasoning_effort,
@@ -564,10 +574,33 @@ mod tests {
         }));
         assert!(half.bridge_available);
         assert!(!half.writable);
+        assert!(!half.custom_endpoint);
         assert_eq!(half.provider, None);
         assert_eq!(half.model, None);
         assert_eq!(half.reasoning_effort, None);
         assert!(!GatewayDelegationDefaults::bridge_absent().bridge_available);
+
+        // Custom-endpoint config (flagged or model without provider) sets custom_endpoint: true.
+        let custom = parse_delegation_defaults(&json!({
+            "api_version": 1,
+            "provider": null,
+            "model": null,
+            "reasoning_effort": "low",
+            "writable": true,
+            "custom_endpoint": true
+        }));
+        assert!(custom.custom_endpoint);
+        assert_eq!(custom.reasoning_effort, Some(ReasoningEffort::Low));
+        assert!(serde_json::to_string(&custom).unwrap().contains("\"customEndpoint\":true"));
+
+        let model_only = parse_delegation_defaults(&json!({
+            "api_version": 1,
+            "provider": null,
+            "model": "local-custom-model",
+            "writable": true
+        }));
+        assert!(model_only.custom_endpoint);
+        assert_eq!(model_only.model, None);
     }
 
     #[test]

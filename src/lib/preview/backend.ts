@@ -1233,6 +1233,7 @@ const handlers: Record<string, Handler> = {
     return {
       bridgeAvailable: true,
       writable: true,
+      customEndpoint: false,
       provider: cur.model?.provider ?? null,
       model: cur.model?.model ?? null,
       reasoningEffort: cur.reasoningEffort ?? null,
@@ -1253,6 +1254,7 @@ const handlers: Record<string, Handler> = {
     return {
       bridgeAvailable: true,
       writable: true,
+      customEndpoint: false,
       provider: next.model?.provider ?? null,
       model: next.model?.model ?? null,
       reasoningEffort: next.reasoningEffort,

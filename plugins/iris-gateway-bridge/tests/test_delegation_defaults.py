@@ -142,6 +142,7 @@ def test_all_four_model_and_effort_combinations_round_trip(payload, expected):
         "model": expected["model"],
         "reasoning_effort": expected["reasoning_effort"],
         "writable": True,
+        "custom_endpoint": False,
     }
 
     get_resp = _run(dd.handle_get_defaults(OpenAdapter(), FakeRequest(), access))
@@ -242,6 +243,57 @@ def test_keeping_same_provider_preserves_provider_endpoint_fields():
     assert delegation["api_key"] == "sk-secret-alpha"
 
 
+def test_custom_endpoint_without_provider_is_reported_and_preserved_on_null_provider_write():
+    access = FakeAccess(
+        {
+            "delegation": {
+                "backend": "default",
+                "model": "local-custom-model",
+                "base_url": "http://127.0.0.1:9000/v1",
+                "api_mode": "chat_completions",
+                "api_key": "sk-custom-local-secret",
+            }
+        }
+    )
+    read_result = dd.read_delegation_defaults(access=access)
+    assert read_result == {
+        "api_version": 1,
+        "provider": None,
+        "model": None,
+        "reasoning_effort": None,
+        "writable": True,
+        "custom_endpoint": True,
+    }
+    serialized = json.dumps(read_result)
+    assert "sk-custom-local-secret" not in serialized
+    assert "127.0.0.1:9000" not in serialized
+
+    # A write with provider=None (e.g. effort-only update) must not erase the custom endpoint.
+    write_result = dd.write_delegation_defaults(
+        {"provider": None, "model": None, "reasoning_effort": "low"},
+        access=access,
+    )
+    assert write_result == {
+        "api_version": 1,
+        "provider": None,
+        "model": None,
+        "reasoning_effort": "low",
+        "writable": True,
+        "custom_endpoint": True,
+    }
+    delegation = access.config["delegation"]
+    assert delegation["model"] == "local-custom-model"
+    assert delegation["base_url"] == "http://127.0.0.1:9000/v1"
+    assert delegation["api_mode"] == "chat_completions"
+    assert delegation["api_key"] == "sk-custom-local-secret"
+    assert delegation["reasoning_effort"] == "low"
+    assert "provider" not in delegation
+
+    # A config with base_url alone and no provider is also reported as custom_endpoint.
+    base_url_only = FakeAccess({"delegation": {"base_url": "http://127.0.0.1:9001/v1"}})
+    assert dd.read_delegation_defaults(access=base_url_only)["custom_endpoint"] is True
+
+
 # --------------------------------------------------------------------------- preservation & non-leakage
 
 
@@ -271,6 +323,7 @@ def test_preserves_untouched_delegation_keys_and_never_leaks_secrets():
         "model": "alpha-small",
         "reasoning_effort": "low",
         "writable": True,
+        "custom_endpoint": False,
     }
     assert "super-secret-value" not in serialized
     assert "internal.example.test" not in serialized
@@ -343,7 +396,7 @@ def test_hermes_config_access_respects_managed_install_guards(monkeypatch):
     fake_cfg = types.ModuleType("hermes_cli.config")
     setattr(fake_cfg, "load_config", lambda: {})
     setattr(fake_cfg, "save_config", lambda cfg: None)
-    setattr(fake_cfg, "is_managed_config", lambda: True)
+    setattr(fake_cfg, "is_managed", lambda: True)
     fake_pkg = types.ModuleType("hermes_cli")
     setattr(fake_pkg, "config", fake_cfg)
 
@@ -353,7 +406,24 @@ def test_hermes_config_access_respects_managed_install_guards(monkeypatch):
 
     access = dd.HermesConfigAccess()
     assert access.can_write() is False
+    assert dd.read_delegation_defaults(access=access)["writable"] is False
+    with pytest.raises(dd.DelegationDefaultsError) as excinfo:
+        dd.write_delegation_defaults(
+            {"provider": "provider-alpha", "model": "alpha-small", "reasoning_effort": None},
+            access=access,
+        )
+    assert excinfo.value.status == 409
 
+    setattr(fake_cfg, "is_managed", lambda: False)
+    assert access.can_write() is True
+
+    setattr(fake_cfg, "user_config_ignored", lambda: True)
+    assert access.can_write() is False
+    setattr(fake_cfg, "user_config_ignored", lambda: False)
+    assert access.can_write() is True
+
+    setattr(fake_cfg, "is_managed_config", lambda: True)
+    assert access.can_write() is False
     setattr(fake_cfg, "is_managed_config", lambda: False)
     assert access.can_write() is True
 

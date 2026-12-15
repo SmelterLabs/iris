@@ -17,7 +17,7 @@
     setAgentSubagentModel,
   } from '../../agentModels';
   import { modelAccessibleName, modelDisplayName } from '../../modelDisplay';
-  import { parseReasoningEffort, type ReasoningEffort } from '../../reasoningEffort';
+  import { effortText, parseReasoningEffort, type ReasoningEffort } from '../../reasoningEffort';
   import type {
     AgentConfig,
     AgentSettings,
@@ -177,7 +177,10 @@
     hostDelegation.status === 'ready' ? hostDelegation.defaults : savedSubagent,
   );
   const subagentEditable = $derived(
-    hostDelegation.status === 'ready' && hostDelegation.writable && !hostDelegation.pushing,
+    hostDelegation.status === 'ready' &&
+      hostDelegation.writable &&
+      !hostDelegation.customEndpoint &&
+      !hostDelegation.pushing,
   );
   const ownSubagentMissing = $derived(
     ownSubagent?.model != null && modelAvailability(options, ownSubagent.model) === 'missing',
@@ -596,6 +599,12 @@
               Use global
             </button>
           {/if}
+        {:else if hostDelegation.status === 'ready' && hostDelegation.customEndpoint}
+          <span class="text-xs iris-muted" data-agent-subagent-custom-endpoint>
+            Custom endpoint{hostDelegation.defaults.reasoningEffort
+              ? ` · ${effortText(hostDelegation.defaults.reasoningEffort).name}`
+              : ''}
+          </span>
         {:else if hostDelegation.status === 'ready'}
           <span class="text-xs iris-muted" data-agent-subagent-readonly>
             {subagentSummary(hostDelegation.defaults)}
@@ -647,6 +656,8 @@
         In use on {hostName}.
         {#if !hostDelegation.writable}
           Read-only. This host cannot save changes from Iris.
+        {:else if hostDelegation.customEndpoint}
+          Edit this custom endpoint on the host.
         {/if}
       </p>
     {/if}

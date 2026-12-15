@@ -21,6 +21,8 @@ export interface HostDelegationView {
   status: 'loading' | 'ready' | 'absent' | 'unavailable';
   defaults: SubagentModelConfig;
   writable: boolean;
+  /** True when the host configures a custom endpoint (model or base_url without a provider). */
+  customEndpoint: boolean;
   pushing: boolean;
   pushError: string | null;
 }
@@ -29,6 +31,7 @@ export const UNKNOWN_HOST_DELEGATION: HostDelegationView = {
   status: 'loading',
   defaults: EMPTY_SUBAGENT_MODEL,
   writable: false,
+  customEndpoint: false,
   pushing: false,
   pushError: null,
 };
@@ -49,6 +52,7 @@ export function hostDelegationResult(answer: GatewayDelegationDefaults): HostDel
       reasoningEffort: answer.reasoningEffort ?? null,
     },
     writable: answer.writable,
+    customEndpoint: Boolean(answer.customEndpoint),
   };
 }
 
@@ -63,6 +67,7 @@ export function delegationSource(
   host: HostDelegationView,
 ): ModelSource | null {
   if (host.status !== 'ready') return null;
+  if (host.customEndpoint) return 'host';
   const applicable = applicableSubagentModel(settings, agent);
   const filtered = gatewaySubagentModelFor(settings, agent, options, host.defaults);
   if (

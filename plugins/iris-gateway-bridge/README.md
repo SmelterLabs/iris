@@ -307,12 +307,13 @@ Hermes reads `delegation.provider`, `delegation.model`, and `delegation.reasonin
 
 | Route | Purpose |
 |---|---|
-| `GET /api/iris/delegation/defaults` | Return `{ "api_version": 1, "provider", "model", "reasoning_effort", "writable" }`. |
+| `GET /api/iris/delegation/defaults` | Return `{ "api_version": 1, "provider", "model", "reasoning_effort", "writable", "custom_endpoint" }`. |
 | `PUT /api/iris/delegation/defaults` | Update `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort`. Either both `provider` and `model` are valid non-empty IDs, or both are `null`/empty to inherit the parent agent's model. |
 
-- Whenever `delegation.provider` changes or is cleared back to inherit, stale `delegation.base_url`, `delegation.api_mode`, and `delegation.api_key` keys are removed so spawned sub-agents never 404 against the previous provider's endpoint.
+- Whenever a configured `delegation.provider` changes or is cleared back to inherit, stale `delegation.base_url`, `delegation.api_mode`, and `delegation.api_key` keys are removed so spawned sub-agents never 404 against the previous provider's endpoint.
+- Profiles configured with a custom endpoint (`delegation.model` or `delegation.base_url` without `delegation.provider`) report `custom_endpoint: true` so Iris treats them as configured directly on the host rather than inheriting global defaults, and writes with `provider: null` leave their `model`, `base_url`, `api_mode`, and `api_key` intact.
 - All untouched `delegation` keys (`backend`, `backends`, `fallback_providers`, `max_concurrent_children`, etc.) are preserved, and secrets or endpoint URLs are never returned.
-- Managed or read-only configurations report `writable: false` and refuse writes with HTTP `409`.
+- Managed or read-only configurations (including `hermes_cli.config.is_managed()`) report `writable: false` and refuse writes with HTTP `409`.
 
 ## Native Gateway RPCs (`plugin-rpc-v1`)
 

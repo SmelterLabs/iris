@@ -298,5 +298,27 @@ describe('AgentModelCard sub-agent model & effort', () => {
     );
     expect(text(roSub)).toContain('Read-only');
     expect(roSub.querySelector('[data-model-picker-trigger]')).toBeNull();
+
+    for (const c of mounted.splice(0)) unmount(c);
+    document.body.innerHTML = '';
+
+    const customView = renderCard({
+      hostDelegation: hostDelegationResult({
+        bridgeAvailable: true,
+        writable: true,
+        customEndpoint: true,
+        provider: null,
+        model: null,
+        reasoningEffort: 'low',
+      }),
+    });
+    const customSub = customView.target.querySelector('[data-agent-subagent]')!;
+    expect(customSub.getAttribute('data-agent-subagent')).toBe('host');
+    expect(customSub.querySelector('[data-agent-subagent-host-differs]')).not.toBeNull();
+    expect(text(customSub.querySelector('[data-agent-subagent-custom-endpoint]'))).toBe(
+      'Custom endpoint · Low',
+    );
+    expect(text(customSub)).toContain('Edit this custom endpoint on the host');
+    expect(customSub.querySelector('[data-model-picker-trigger]')).toBeNull();
   });
 });

@@ -114,6 +114,18 @@ describe('hostDelegation helpers', () => {
       reasoningEffort: 'low',
     });
     expect(delegationSource(withUnavailableGlobal, ALPHA, LOCAL_OPTIONS, hostEffortOnly)).toBe('global');
+
+    // A host with a custom endpoint (model or base_url with no provider) is always reported as 'host'.
+    const hostCustom = hostDelegationResult({
+      bridgeAvailable: true,
+      writable: true,
+      customEndpoint: true,
+      provider: null,
+      model: null,
+      reasoningEffort: null,
+    });
+    expect(hostCustom.customEndpoint).toBe(true);
+    expect(delegationSource(EMPTY_AGENT_SETTINGS, ALPHA, LOCAL_OPTIONS, hostCustom)).toBe('host');
   });
 
   it('formats readable summaries for all four combinations', () => {

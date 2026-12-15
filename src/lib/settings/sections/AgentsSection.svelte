@@ -440,7 +440,7 @@
   function inheritsSubagent(agent: AgentConfig) {
     const host = hostDelegationOf(agent.id);
     const { loading, options } = stateOf(agent.id);
-    if (!host.writable || host.pushError || loading || !options) return false;
+    if (!host.writable || host.customEndpoint || host.pushError || loading || !options) return false;
     return delegationSource(settings, agent, options, host) === 'global';
   }
 
@@ -457,6 +457,8 @@
     if (
       host.status !== 'ready' ||
       !host.writable ||
+      host.customEndpoint ||
+      host.customEndpoint !== shown.customEndpoint ||
       !subagentModelsEqual(host.defaults, shown.defaults) ||
       (globalEdit && !inheritsSubagent(agent))
     ) {

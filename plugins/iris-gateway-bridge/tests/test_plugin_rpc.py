@@ -156,6 +156,7 @@ def test_delegation_defaults_rpc_round_trips(monkeypatch):
         "model": None,
         "reasoning_effort": None,
         "writable": True,
+        "custom_endpoint": False,
     }
 
     updated = plugin_rpc.rpc_delegation_defaults_set(
@@ -167,6 +168,7 @@ def test_delegation_defaults_rpc_round_trips(monkeypatch):
         "model": "alpha-small",
         "reasoning_effort": "low",
         "writable": True,
+        "custom_endpoint": False,
     }
 
 

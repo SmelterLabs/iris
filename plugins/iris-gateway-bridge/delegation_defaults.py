@@ -79,12 +79,30 @@ def _clean_effort(value: Any) -> Optional[str]:
     return text if text in VALID_EFFORTS else None
 
 
-def public_defaults(delegation: Any) -> dict[str, Optional[str]]:
+def _is_custom_endpoint(delegation: Any) -> bool:
+    """True when ``delegation`` targets a custom endpoint (model or base_url with no provider)."""
+    if not isinstance(delegation, dict):
+        return False
+    if _clean_id(delegation.get("provider")) is not None:
+        return False
+    return (
+        _clean_id(delegation.get("model")) is not None
+        or _clean_id(delegation.get("base_url")) is not None
+    )
+
+
+def public_defaults(delegation: Any) -> dict[str, Any]:
     """Client-safe projection of a profile's ``delegation`` section (no secrets/URLs)."""
     if not isinstance(delegation, dict):
-        return {"provider": None, "model": None, "reasoning_effort": None}
+        return {
+            "provider": None,
+            "model": None,
+            "reasoning_effort": None,
+            "custom_endpoint": False,
+        }
     provider = _clean_id(delegation.get("provider"))
     model = _clean_id(delegation.get("model"))
+    custom_endpoint = _is_custom_endpoint(delegation)
     if not provider or not model:
         provider, model = None, None
     effort = _clean_effort(delegation.get("reasoning_effort"))
@@ -92,6 +110,7 @@ def public_defaults(delegation: Any) -> dict[str, Optional[str]]:
         "provider": provider,
         "model": model,
         "reasoning_effort": effort,
+        "custom_endpoint": custom_endpoint,
     }
 
 
@@ -191,21 +210,28 @@ def apply_delegation_defaults(
     new_model = requested["model"]
     new_effort = requested["reasoning_effort"]
 
-    provider_changed_or_cleared = (
-        new_provider is None
-        or old_provider is None
-        or old_provider.lower() != new_provider.lower()
-    )
-    if provider_changed_or_cleared:
-        for stale_key in STALE_PROVIDER_KEYS:
-            delegation.pop(stale_key, None)
-
     if new_provider is not None and new_model is not None:
+        # Clear stale provider-specific endpoint keys only when replacing a different
+        # previously-configured provider (never drop a custom endpoint unless explicitly
+        # switching away from a previous provider or overriding with a named provider).
+        if old_provider is not None and old_provider.lower() != new_provider.lower():
+            for stale_key in STALE_PROVIDER_KEYS:
+                delegation.pop(stale_key, None)
+        elif old_provider is None and _is_custom_endpoint(delegation):
+            for stale_key in STALE_PROVIDER_KEYS:
+                delegation.pop(stale_key, None)
         delegation["provider"] = new_provider
         delegation["model"] = new_model
     else:
-        delegation.pop("provider", None)
-        delegation.pop("model", None)
+        if old_provider is not None:
+            for stale_key in STALE_PROVIDER_KEYS:
+                delegation.pop(stale_key, None)
+            delegation.pop("provider", None)
+            delegation.pop("model", None)
+        else:
+            # No provider was configured (e.g. a custom-endpoint setup with model/base_url/api_key):
+            # leave existing model and endpoint keys intact.
+            delegation.pop("provider", None)
 
     if new_effort is not None:
         delegation["reasoning_effort"] = new_effort
@@ -227,7 +253,13 @@ def _is_managed_readonly(hermes_config: Any) -> bool:
     env_flag = os.environ.get("HERMES_MANAGED_CONFIG", "").strip().lower()
     if env_flag in ("1", "true", "yes", "readonly", "read-only"):
         return True
-    for attr in ("is_managed_config", "is_config_read_only", "is_managed_install"):
+    for attr in (
+        "is_managed",
+        "user_config_ignored",
+        "is_managed_config",
+        "is_config_read_only",
+        "is_managed_install",
+    ):
         fn = getattr(hermes_config, attr, None)
         if callable(fn):
             try:
@@ -286,6 +318,7 @@ def _defaults_payload(access: Any, delegation: Any) -> dict[str, Any]:
         "model": pub["model"],
         "reasoning_effort": pub["reasoning_effort"],
         "writable": bool(access.can_write()),
+        "custom_endpoint": bool(pub["custom_endpoint"]),
     }
 
 

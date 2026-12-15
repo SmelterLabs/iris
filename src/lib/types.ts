@@ -416,6 +416,8 @@ export interface GatewayDelegationDefaults {
   bridgeAvailable: boolean;
   /** False when the profile configuration is read-only or managed. */
   writable: boolean;
+  /** True when the host defines a custom endpoint (model or base_url with no provider). */
+  customEndpoint?: boolean;
   provider: string | null;
   model: string | null;
   reasoningEffort: ReasoningEffort | null;
