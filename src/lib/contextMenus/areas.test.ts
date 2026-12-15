@@ -191,6 +191,16 @@ describe('a tab of the right rail', () => {
     expect(labels(items)).toEqual(['Close workspace rail']);
   });
 
+  it('offers Close pane before Close workspace rail while split', () => {
+    const closePane = vi.fn();
+    const acts = { ...handlers(), closePane };
+    const items = railTabMenuItems({ label: 'Files', selected: true, mounted: true, actions: null }, acts);
+    expect(labels(items)).toEqual(['Close pane', 'Close workspace rail']);
+    void find(items, 'close-pane')!.run!();
+    expect(closePane).toHaveBeenCalledTimes(1);
+    expect(acts.closeRail).not.toHaveBeenCalled();
+  });
+
   it('keeps what a body provides only while that body is mounted', () => {
     expect(railTabActions('changes')).toBeNull();
     const undo = provideRailTabActions('changes', () => ({ reload: { run: () => {} } }));
