@@ -9,8 +9,8 @@
 //! host has passed `tickets --probe` (Rule 1), refusals never fall back to `:8642`.
 
 use crate::account_pool::{AccountPoolSnapshot, ProviderAccountPool};
-use crate::agent_models::{GatewayFallbackChain, SessionModelEvents};
-use crate::config::{FavoriteModel, IrisConfig};
+use crate::agent_models::{GatewayDelegationDefaults, GatewayFallbackChain, SessionModelEvents};
+use crate::config::{FavoriteModel, IrisConfig, SubagentModelConfig};
 use crate::gateway::{
     platform_issues, AgentFetchError, AllJobsResponse, AllSessionsResponse,
     GatewayPendingApproval, HostHealthStatus, JobRecord, ModelOptionsResponse, NormalizedSession,
@@ -2017,6 +2017,58 @@ pub async fn set_fallback_chain_native(
             "Fallback chain editing requires syncing the Iris bridge plugin to this gateway."
                 .to_string(),
         ),
+        Err(err) => Err(map_native_err(err)),
+    }
+}
+
+pub async fn get_delegation_defaults_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<Option<GatewayDelegationDefaults>, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(None);
+    };
+    match host_link
+        .rpc_call(
+            profile.as_deref(),
+            &bridge_method("delegation_defaults_get"),
+            json!({}),
+            RPC_TIMEOUT,
+        )
+        .await
+    {
+        Ok(raw) => Ok(Some(crate::agent_models::parse_delegation_defaults(&raw))),
+        Err(err) if is_method_not_found(&err) => {
+            Ok(Some(GatewayDelegationDefaults::bridge_absent()))
+        }
+        Err(err) => Err(map_native_err(err)),
+    }
+}
+
+pub async fn set_delegation_defaults_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    defaults: &SubagentModelConfig,
+) -> Result<Option<GatewayDelegationDefaults>, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(None);
+    };
+    let body = crate::agent_models::delegation_defaults_wire_body(defaults);
+    match host_link
+        .rpc_call(
+            profile.as_deref(),
+            &bridge_method("delegation_defaults_set"),
+            body,
+            RPC_TIMEOUT,
+        )
+        .await
+    {
+        Ok(raw) => Ok(Some(crate::agent_models::parse_delegation_defaults(&raw))),
+        Err(err) if is_method_not_found(&err) => {
+            Ok(Some(GatewayDelegationDefaults::bridge_absent()))
+        }
         Err(err) => Err(map_native_err(err)),
     }
 }

@@ -51,6 +51,11 @@
      * popover (only where the choice can carry it).
      */
     showReasoning?: boolean;
+    /**
+     * When true alongside `showReasoning`, offers an explicit "Inherit" effort choice so users
+     * can clear effort back to unset (`null`) and preserves unset effort when switching models.
+     */
+    allowInheritEffort?: boolean;
     /** The reasoning effort sent for the current choice; null when none was sent. */
     reasoningEffort?: string | null;
     /** The level a picked model gets while none was sent: the one the user last chose. */
@@ -96,6 +101,7 @@
     activeLabel = 'selected',
     sourceNote = null,
     showReasoning = false,
+    allowInheritEffort = false,
     reasoningEffort = null,
     usualEffort = null,
     prefer = 'below',
@@ -143,7 +149,11 @@
       },
       reasoningEffort,
     );
-    return effort?.current ? effortText(effort.current, effort.levels) : null;
+    if (effort?.current) return effortText(effort.current, effort.levels);
+    if (allowInheritEffort && currentModel && effort && effort.levels.length > 0) {
+      return { label: 'Inherit', name: 'Inherit' };
+    }
+    return null;
   });
   // The chevron points the way the popover goes, and turns over while it is open.
   const chevron = $derived((prefer === 'above') !== open ? '▴' : '▾');
@@ -222,6 +232,7 @@
   {activeLabel}
   {sourceNote}
   {showReasoning}
+  {allowInheritEffort}
   {reasoningEffort}
   {usualEffort}
   {defaultOption}

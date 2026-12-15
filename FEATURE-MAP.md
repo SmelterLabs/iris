@@ -373,6 +373,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Per-agent fallback list** — Set, inherit, clear or keep the host's own fallback list for one agent.
 - **Host fallback list view** — See the list Hermes actually uses, including read-only and longer host lists.
 - **Confirmed clearing** — Confirm once before any fallback list is cleared, with every affected agent named.
+- **Global & per-agent sub-agent default model and reasoning effort** — Set a global or per-agent default sub-agent model and reasoning effort in Settings → Agents (all four inherit/pin combinations, compact effort selector when Same as agent, host drift detection with Keep host setting / Use global, inline availability warning, quiet named-route hint for `model_map`/`profile_routes`, and graceful degradation without the bridge), synced directly to each profile's `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort`.
 - **Failed host update recovery** — See when a host did not take a list and retry after a fresh check.
 - **Removed agents' settings** — Keep or remove model settings of agents that are no longer configured.
 - **Offline host recovery** — Keep saved values while a host is offline and reload when it answers.

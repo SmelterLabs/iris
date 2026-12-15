@@ -13,7 +13,9 @@
 //! gateway sent (endpoint URLs, key names) is dropped. The bearer token is attached in
 //! `GatewayClient` and never returned.
 
-use crate::config::{FavoriteModel, IrisConfig, MAX_FALLBACK_MODELS};
+use crate::config::{
+    FavoriteModel, IrisConfig, ReasoningEffort, SubagentModelConfig, MAX_FALLBACK_MODELS,
+};
 use crate::gateway::{GatewayClient, GatewayError};
 use crate::provider_auth::{is_bridge_absent, validate_path_id};
 use crate::AppState;
@@ -23,6 +25,7 @@ use serde_json::{json, Value};
 use crate::IrisState as State;
 
 const CHAIN_PATH: &str = "/api/iris/model/fallback";
+const DELEGATION_DEFAULTS_PATH: &str = "/api/iris/delegation/defaults";
 /// A hand-written host chain can be longer than the chain Iris writes; it is shown, not edited.
 const MAX_READ_ENTRIES: usize = 32;
 const MAX_EVENTS: usize = 64;
@@ -43,6 +46,30 @@ impl GatewayFallbackChain {
             bridge_available: false,
             writable: false,
             chain: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayDelegationDefaults {
+    /// False when the gateway does not have the bridge plugin's delegation defaults route/RPC.
+    pub bridge_available: bool,
+    /// False when the plugin can read delegation defaults but the host config is read-only.
+    pub writable: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl GatewayDelegationDefaults {
+    pub fn bridge_absent() -> Self {
+        Self {
+            bridge_available: false,
+            writable: false,
+            provider: None,
+            model: None,
+            reasoning_effort: None,
         }
     }
 }
@@ -124,6 +151,63 @@ pub fn parse_chain(raw: &Value) -> GatewayFallbackChain {
             .unwrap_or(false),
         chain: parse_chain_entries(raw.get("chain")),
     }
+}
+
+pub fn parse_delegation_defaults(raw: &Value) -> GatewayDelegationDefaults {
+    let provider = label(raw.get("provider"));
+    let model = label(raw.get("model"));
+    let (provider, model) = match (provider, model) {
+        (Some(p), Some(m)) => (Some(p), Some(m)),
+        _ => (None, None),
+    };
+    let reasoning_effort = label(raw.get("reasoning_effort"))
+        .or_else(|| label(raw.get("reasoningEffort")))
+        .and_then(|s| ReasoningEffort::parse(&s));
+    let writable = raw
+        .get("writable")
+        .and_then(Value::as_bool)
+        .or_else(|| raw.get("bridge").and_then(|b| b.get("write")).and_then(Value::as_bool))
+        .unwrap_or(false);
+    GatewayDelegationDefaults {
+        bridge_available: true,
+        writable,
+        provider,
+        model,
+        reasoning_effort,
+    }
+}
+
+/// Validate a sub-agent default model & effort payload before sending it to a gateway.
+pub fn clean_requested_delegation_defaults(
+    defaults: &SubagentModelConfig,
+) -> Result<SubagentModelConfig, String> {
+    let bad = |s: &str| s.is_empty() || s.len() > 200 || s.chars().any(char::is_control);
+    let model = match &defaults.model {
+        None => None,
+        Some(entry) => {
+            let provider = entry.provider.trim();
+            let model = entry.model.trim();
+            if bad(provider) || bad(model) {
+                return Err("Invalid sub-agent model.".to_string());
+            }
+            Some(FavoriteModel {
+                provider: provider.to_string(),
+                model: model.to_string(),
+            })
+        }
+    };
+    Ok(SubagentModelConfig {
+        model,
+        reasoning_effort: defaults.reasoning_effort,
+    })
+}
+
+pub fn delegation_defaults_wire_body(defaults: &SubagentModelConfig) -> Value {
+    json!({
+        "provider": defaults.model.as_ref().map(|m| m.provider.as_str()),
+        "model": defaults.model.as_ref().map(|m| m.model.as_str()),
+        "reasoning_effort": defaults.reasoning_effort.map(|e| e.as_str()),
+    })
 }
 
 pub fn parse_model_events(raw: &Value) -> SessionModelEvents {
@@ -270,6 +354,73 @@ pub async fn set_agent_fallback_chain(
         .map_err(|e| e.to_string())
 }
 
+pub async fn fetch_delegation_defaults(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<GatewayDelegationDefaults, GatewayError> {
+    match gateway
+        .agent_json(cfg, agent_id, Method::GET, DELEGATION_DEFAULTS_PATH, None)
+        .await
+    {
+        Ok(raw) => Ok(parse_delegation_defaults(&raw)),
+        Err(err) if is_bridge_absent(&err) => Ok(GatewayDelegationDefaults::bridge_absent()),
+        Err(err) => Err(err),
+    }
+}
+
+pub async fn store_delegation_defaults(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    defaults: &SubagentModelConfig,
+) -> Result<GatewayDelegationDefaults, GatewayError> {
+    let body = delegation_defaults_wire_body(defaults);
+    match gateway
+        .agent_json(cfg, agent_id, Method::PUT, DELEGATION_DEFAULTS_PATH, Some(&body))
+        .await
+    {
+        Ok(raw) => Ok(parse_delegation_defaults(&raw)),
+        Err(err) if is_bridge_absent(&err) => Ok(GatewayDelegationDefaults::bridge_absent()),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn get_agent_delegation_defaults(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<GatewayDelegationDefaults, String> {
+    let cfg = state.snapshot_config()?;
+    if let Some(defaults) =
+        crate::native_gateway::get_delegation_defaults_native(&state, &cfg, &agent_id).await?
+    {
+        return Ok(defaults);
+    }
+    fetch_delegation_defaults(&state.gateway, &cfg, &agent_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_agent_delegation_defaults(
+    state: State<'_, AppState>,
+    agent_id: String,
+    defaults: SubagentModelConfig,
+) -> Result<GatewayDelegationDefaults, String> {
+    let defaults = clean_requested_delegation_defaults(&defaults)?;
+    let cfg = state.snapshot_config()?;
+    if let Some(updated) =
+        crate::native_gateway::set_delegation_defaults_native(&state, &cfg, &agent_id, &defaults)
+            .await?
+    {
+        return Ok(updated);
+    }
+    store_delegation_defaults(&state.gateway, &cfg, &agent_id, &defaults)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_session_model_events(
     state: State<'_, AppState>,
@@ -380,5 +531,84 @@ mod tests {
             .map(|i| model("provider-alpha", &format!("alpha-{i}")))
             .collect();
         assert!(clean_requested_chain(&long).is_err());
+    }
+
+    #[test]
+    fn parses_delegation_defaults_and_drops_secrets_and_half_pairs() {
+        let parsed = parse_delegation_defaults(&json!({
+            "api_version": 1,
+            "provider": "provider-beta",
+            "model": "beta-one",
+            "reasoning_effort": "high",
+            "writable": true,
+            "api_key": "never-forwarded",
+            "base_url": "https://internal.example.test/v1"
+        }));
+        assert!(parsed.bridge_available);
+        assert!(parsed.writable);
+        assert_eq!(parsed.provider.as_deref(), Some("provider-beta"));
+        assert_eq!(parsed.model.as_deref(), Some("beta-one"));
+        assert_eq!(parsed.reasoning_effort, Some(ReasoningEffort::High));
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(!serialized.contains("never-forwarded"));
+        assert!(!serialized.contains("base_url"));
+        assert!(serialized.contains("\"bridgeAvailable\":true"));
+
+        // Half-set provider without model drops both; unknown effort becomes None.
+        let half = parse_delegation_defaults(&json!({
+            "api_version": 1,
+            "provider": "provider-alpha",
+            "model": null,
+            "reasoning_effort": "unknown-tier",
+            "writable": false
+        }));
+        assert!(half.bridge_available);
+        assert!(!half.writable);
+        assert_eq!(half.provider, None);
+        assert_eq!(half.model, None);
+        assert_eq!(half.reasoning_effort, None);
+        assert!(!GatewayDelegationDefaults::bridge_absent().bridge_available);
+    }
+
+    #[test]
+    fn validates_and_serializes_delegation_defaults_wire_body() {
+        let valid = clean_requested_delegation_defaults(&SubagentModelConfig {
+            model: Some(model(" provider-alpha ", " alpha-small ")),
+            reasoning_effort: Some(ReasoningEffort::Xhigh),
+        })
+        .unwrap();
+        assert_eq!(
+            delegation_defaults_wire_body(&valid),
+            json!({
+                "provider": "provider-alpha",
+                "model": "alpha-small",
+                "reasoning_effort": "xhigh"
+            })
+        );
+
+        let inherit = clean_requested_delegation_defaults(&SubagentModelConfig {
+            model: None,
+            reasoning_effort: Some(ReasoningEffort::Low),
+        })
+        .unwrap();
+        assert_eq!(
+            delegation_defaults_wire_body(&inherit),
+            json!({
+                "provider": null,
+                "model": null,
+                "reasoning_effort": "low"
+            })
+        );
+
+        assert!(clean_requested_delegation_defaults(&SubagentModelConfig {
+            model: Some(model("provider-alpha", "")),
+            reasoning_effort: None,
+        })
+        .is_err());
+        assert!(clean_requested_delegation_defaults(&SubagentModelConfig {
+            model: Some(model("provider-alpha", "bad\nmodel")),
+            reasoning_effort: None,
+        })
+        .is_err());
     }
 }

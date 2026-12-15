@@ -4,27 +4,36 @@
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
     agentsWithChangedChain,
+    agentsWithChangedSubagentModel,
     chainsEqual,
+    EMPTY_SUBAGENT_MODEL,
     findAgentOverride,
     setAgentFallbackModels,
+    setAgentSubagentModel,
     describeGlobalChain,
     gatewayChainFor,
+    gatewaySubagentModelFor,
     globalModelAvailability,
     mergeModelOptions,
     orphanedOverrides,
     removeAgentOverride,
     setGlobalDefaultModel,
     setGlobalFallbackModels,
+    setGlobalSubagentModel,
+    subagentModelsEqual,
   } from '../../agentModels';
   import { getDelegationRouting, setDelegationBackend } from '../../delegationIpc';
   import {
+    getAgentDelegationDefaults,
     getAgentFallbackChain,
     getHostsHealth,
     getModelOptions,
+    setAgentDelegationDefaults,
     setAgentFallbackChain,
   } from '../../ipc';
   import { modelAccessibleName, modelDisplayName } from '../../modelDisplay';
   import { toggleFavorite } from '../../modelPicker';
+  import { parseReasoningEffort, type ReasoningEffort } from '../../reasoningEffort';
   import type {
     AgentConfig,
     AgentSettings,
@@ -32,12 +41,31 @@
     FavoriteModel,
     HostConfig,
     ModelOptionsResponse,
+    SubagentModelConfig,
   } from '../../types';
   import AgentModelCard from '../agents/AgentModelCard.svelte';
   import FallbackModelsList from '../agents/FallbackModelsList.svelte';
   import { confirmDialog } from '../../confirmDialog.svelte';
   import { captureFallbackFocus } from '../agents/fallbackFocus';
   import { chainNames, chainSource, hostResult, UNKNOWN_HOST_CHAIN, type HostChainView } from '../agents/hostChain';
+  import {
+    delegationSource,
+    hostDelegationResult,
+    subagentSummary,
+    UNKNOWN_HOST_DELEGATION,
+    type HostDelegationView,
+  } from '../agents/hostDelegation';
+
+  const SUBAGENT_EFFORT_OPTIONS: ReadonlyArray<{ value: ReasoningEffort | ''; label: string }> = [
+    { value: '', label: 'Inherit' },
+    { value: 'none', label: 'Off' },
+    { value: 'minimal', label: 'Minimal' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'xhigh', label: 'XHigh' },
+    { value: 'max', label: 'Max' },
+  ];
 
   /**
    * Settings → Agents: the default model and the fallback chain for all agents, and the
@@ -75,11 +103,13 @@
   }
 
   let hostChains = $state<Record<string, HostChainView>>({});
+  let hostDelegations = $state<Record<string, HostDelegationView>>({});
   let delegationByAgent = $state<Record<string, DelegationRoutingResponse>>({});
   let savingDelegation = $state<Record<string, boolean>>({});
   let delegationError = $state<Record<string, string | null>>({});
   let busy = $state(false);
   let checking = $state<string[]>([]);
+  let checkingSubagent = $state<string[]>([]);
   let confirming = $state(false);
   let closed = false;
 
@@ -87,11 +117,23 @@
     return hostChains[agentId] ?? UNKNOWN_HOST_CHAIN;
   }
 
+  function hostDelegationOf(agentId: string): HostDelegationView {
+    return hostDelegations[agentId] ?? UNKNOWN_HOST_DELEGATION;
+  }
+
   async function readChain(agentId: string): Promise<HostChainView> {
     try {
       return hostResult(await getAgentFallbackChain(agentId));
     } catch {
       return { ...UNKNOWN_HOST_CHAIN, status: 'unavailable' };
+    }
+  }
+
+  async function readDelegationDefaults(agentId: string): Promise<HostDelegationView> {
+    try {
+      return hostDelegationResult(await getAgentDelegationDefaults(agentId));
+    } catch {
+      return { ...UNKNOWN_HOST_DELEGATION, status: 'unavailable' };
     }
   }
 
@@ -136,13 +178,20 @@
     requestSeq.set(agentId, seq);
     models[agentId] = { ...stateOf(agentId), loading: true };
     const pushError = hostChainOf(agentId).pushError;
+    const subPushError = hostDelegationOf(agentId).pushError;
     hostChains[agentId] = { ...UNKNOWN_HOST_CHAIN, pushError };
+    hostDelegations[agentId] = { ...UNKNOWN_HOST_DELEGATION, pushError: subPushError };
     await Promise.all([
       readModels(agentId).then((result) => {
         if (requestSeq.get(agentId) === seq) models[agentId] = result;
       }),
       readChain(agentId).then((result) => {
         if (requestSeq.get(agentId) === seq) hostChains[agentId] = { ...result, pushError };
+      }),
+      readDelegationDefaults(agentId).then((result) => {
+        if (requestSeq.get(agentId) === seq) {
+          hostDelegations[agentId] = { ...result, pushError: subPushError };
+        }
       }),
       readDelegation(agentId).then((result) => {
         if (requestSeq.get(agentId) === seq && result) delegationByAgent[agentId] = result;
@@ -166,7 +215,10 @@
   async function recoverUnavailable() {
     if (typeof document !== 'undefined' && document.hidden) return;
     const failed = config.agents.filter(({ id }) =>
-      !stateOf(id).loading && (stateOf(id).error || hostChainOf(id).status === 'unavailable'),
+      !stateOf(id).loading &&
+      (stateOf(id).error ||
+        hostChainOf(id).status === 'unavailable' ||
+        hostDelegationOf(id).status === 'unavailable'),
     );
     if (busy || !failed.length) return;
     try {
@@ -205,6 +257,11 @@
   const globalDefaultMissing = $derived(
     globalDefault !== null &&
       globalModelAvailability(merged, everyHostAnswered, globalDefault) === 'missing',
+  );
+  const globalSubagent = $derived(settings.global.subagentModel ?? EMPTY_SUBAGENT_MODEL);
+  const globalSubagentMissing = $derived(
+    globalSubagent.model !== null &&
+      globalModelAvailability(merged, everyHostAnswered, globalSubagent.model) === 'missing',
   );
   const globalEntries = $derived(
     describeGlobalChain(settings.global.fallbackModels, globalDefault, merged, everyHostAnswered),
@@ -374,6 +431,109 @@
     }
   }
 
+  interface SubagentWrite {
+    agent: AgentConfig;
+    before: SubagentModelConfig;
+    target: SubagentModelConfig;
+  }
+
+  function inheritsSubagent(agent: AgentConfig) {
+    const host = hostDelegationOf(agent.id);
+    const { loading, options } = stateOf(agent.id);
+    if (!host.writable || host.pushError || loading || !options) return false;
+    return delegationSource(settings, agent, options, host) === 'global';
+  }
+
+  async function planSubagentWrite(
+    agent: AgentConfig,
+    next: AgentSettings,
+    globalEdit: boolean,
+  ): Promise<SubagentWrite | null> {
+    const id = agent.id;
+    const shown = hostDelegationOf(id);
+    const [host, modelState] = await Promise.all([readDelegationDefaults(id), readModels(id)]);
+    models[id] = modelState;
+    hostDelegations[id] = { ...host, pushError: shown.pushError };
+    if (
+      host.status !== 'ready' ||
+      !host.writable ||
+      !subagentModelsEqual(host.defaults, shown.defaults) ||
+      (globalEdit && !inheritsSubagent(agent))
+    ) {
+      if (!globalEdit) {
+        throw new Error(`Review the refreshed sub-agent settings for ${agent.name} and try again.`);
+      }
+      return null;
+    }
+    const target = gatewaySubagentModelFor(next, agent, modelState.options, host.defaults);
+    if (!target || subagentModelsEqual(host.defaults, target)) return null;
+    return { agent, before: host.defaults, target };
+  }
+
+  async function writeSubagentDefaults({ agent, before, target }: SubagentWrite) {
+    const id = agent.id;
+    try {
+      const current = await readDelegationDefaults(id);
+      if (current.status !== 'ready' || !current.writable || !subagentModelsEqual(current.defaults, before)) {
+        throw new Error(
+          'The host sub-agent setting changed or could not be verified. Review it before retrying.',
+        );
+      }
+      const result = hostDelegationResult(await setAgentDelegationDefaults(id, target));
+      if (result.status !== 'ready' || !subagentModelsEqual(result.defaults, target)) {
+        throw new Error('The host did not confirm the requested sub-agent setting.');
+      }
+      hostDelegations[id] = result;
+    } catch (err) {
+      const actual = await readDelegationDefaults(id);
+      hostDelegations[id] = {
+        ...actual,
+        pushError:
+          actual.status === 'ready' && subagentModelsEqual(actual.defaults, target)
+            ? null
+            : err instanceof Error
+              ? err.message
+              : String(err),
+      };
+    }
+  }
+
+  async function changeSubagent(
+    next: AgentSettings,
+    agent?: AgentConfig,
+    action: 'edit' | 'keep' | 'retry' = 'edit',
+  ) {
+    if (busy) return;
+    busy = true;
+    saveError = null;
+    const affected = agent ? [agent] : agentsWithChangedSubagentModel(settings, next, config.agents);
+    const candidates = agent ? [agent] : affected.filter(inheritsSubagent);
+    try {
+      checkingSubagent = candidates.map((a) => a.id);
+      const plans =
+        action === 'keep'
+          ? []
+          : await Promise.all(candidates.map((a) => planSubagentWrite(a, next, !agent)));
+      checkingSubagent = [];
+      if (closed) return;
+      const writes = plans.filter((w): w is SubagentWrite => w !== null);
+      for (const { agent: a } of writes) hostDelegations[a.id].pushing = true;
+      if (action !== 'retry' && !(await apply({ agentSettings: next }))) return;
+      for (const a of affected) {
+        if (hostDelegations[a.id]) hostDelegations[a.id].pushError = null;
+      }
+      await Promise.all(writes.map(writeSubagentDefaults));
+    } catch (err) {
+      saveError = err instanceof Error ? err.message : String(err);
+    } finally {
+      checkingSubagent = [];
+      for (const a of candidates) {
+        if (hostDelegations[a.id]) hostDelegations[a.id].pushing = false;
+      }
+      busy = false;
+    }
+  }
+
   async function removeOrphan(entry: AgentSettings['agents'][number]) {
     if (entry.fallbackModels?.length && !(await confirmClear([
       `Remove saved settings for ${entry.agentId} on ${hostName(entry.hostId)}, including ${chainNames(entry.fallbackModels)}.`,
@@ -484,6 +644,93 @@
       />
     </div>
   </div>
+
+  <div
+    class="iris-hairline-t mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 pt-3"
+    data-global-subagent
+  >
+    <div class="min-w-[10rem] flex-1">
+      <label for="agents-global-subagent" class="text-xs font-medium iris-text">Sub-agent model</label>
+      <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+        Default model and reasoning effort for delegated sub-agents. Updates connected, writable
+        agents that already use the global setting.
+      </p>
+    </div>
+    <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+      <ModelPicker
+        triggerId="agents-global-subagent"
+        title="Sub-agent default model for all agents"
+        sourceNote={globalSourceNote}
+        defaultOption={{
+          label: 'Same as agent',
+          hint: 'Sub-agents inherit the model of the agent that spawns them.',
+        }}
+        currentModel={globalSubagent.model?.model ?? null}
+        currentProvider={globalSubagent.model?.provider ?? null}
+        showReasoning={true}
+        allowInheritEffort={true}
+        reasoningEffort={globalSubagent.reasoningEffort}
+        options={merged}
+        loading={anyLoading}
+        loadError={globalLoadError}
+        {favorites}
+        triggerClass="iris-control flex min-w-0 max-w-[20rem] items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
+        triggerAriaLabel={globalSubagent.model
+          ? `Sub-agent model for all agents: ${modelAccessibleName(globalSubagent.model.model, { provider: globalSubagent.model.provider })}. Change model`
+          : 'Sub-agent model for all agents: same as agent. Change model'}
+        onRefresh={config.agents.length > 0 ? reloadAll : null}
+        onToggleFavorite={handleToggleFavorite}
+        onSelect={(selection) =>
+          changeSubagent(
+            setGlobalSubagentModel(
+              settings,
+              selection
+                ? {
+                    model: { provider: selection.provider, model: selection.model },
+                    reasoningEffort: parseReasoningEffort(selection.reasoningEffort) ?? null,
+                  }
+                : {
+                    model: null,
+                    reasoningEffort: globalSubagent.reasoningEffort,
+                  },
+            ),
+          )}
+      />
+      {#if globalSubagent.model === null}
+        <label class="flex items-center gap-1.5 text-[11px] iris-muted">
+          <span>Effort</span>
+          <select
+            class="iris-control rounded-lg px-2 py-1 text-xs"
+            aria-label="Sub-agent reasoning effort for all agents"
+            data-global-subagent-effort
+            value={globalSubagent.reasoningEffort ?? ''}
+            disabled={busy}
+            onchange={(e) =>
+              void changeSubagent(
+                setGlobalSubagentModel(settings, {
+                  model: null,
+                  reasoningEffort:
+                    parseReasoningEffort((e.currentTarget as HTMLSelectElement).value) ?? null,
+                }),
+              )}
+          >
+            {#each SUBAGENT_EFFORT_OPTIONS as opt (opt.value)}
+              <option value={opt.value}>{opt.label}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
+    </div>
+    {#if globalSubagentMissing && globalSubagent.model}
+      <p class="w-full text-[11px]" data-global-warning="subagent">
+        <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">No longer offered</span>
+        <span class="iris-muted">
+          No host offers {modelDisplayName(globalSubagent.model.model, { provider: globalSubagent.model.provider })}
+          now. The choice is kept and skipped until a host offers it again.
+        </span>
+      </p>
+    {/if}
+  </div>
 </section>
 
 <!-- Each agent -->
@@ -522,53 +769,22 @@
         onAdoptHostChain={() => changeFallbacks(
           setAgentFallbackModels(settings, agent, hostChainOf(agent.id).chain), agent, 'keep',
         )}
-      >
-        {#snippet extra()}
-          {@const routing = delegationByAgent[agent.id]}
-          {#if routing?.supported}
-            <div
-              class="iris-hairline-t mt-3 pt-3"
-              data-agent-delegation-routing={agent.id}
-            >
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div class="text-xs font-medium iris-ink">Sub-agent model routing</div>
-                  <p class="text-[11px] iris-dim">
-                    Choose how delegated workers pick their model (use <code class="iris-ink">iris_models</code> for <code class="iris-ink">@model</code> mentions in chat).
-                  </p>
-                </div>
-                <select
-                  class="iris-control rounded-lg px-2 py-1 text-xs"
-                  aria-label={`Sub-agent model routing for ${agent.name}`}
-                  value={routing.configured}
-                  disabled={busy || Boolean(savingDelegation[agent.id])}
-                  onchange={(e) =>
-                    void handleChangeDelegationBackend(
-                      agent.id,
-                      (e.currentTarget as HTMLSelectElement).value,
-                    )}
-                >
-                  {#each routing.backends as backend (backend.name)}
-                    <option value={backend.name} disabled={backend.available === false}>
-                      {backend.name}{backend.available === false ? ' (unavailable)' : ''}
-                    </option>
-                  {/each}
-                </select>
-              </div>
-              {#if routing.blockedReason}
-                <p class="iris-tint-warn mt-1.5 rounded px-2 py-1 text-[11px]" role="status">
-                  {routing.blockedReason}
-                </p>
-              {/if}
-              {#if delegationError[agent.id]}
-                <p class="iris-tint-err mt-1.5 rounded px-2 py-1 text-[11px]" role="alert">
-                  {delegationError[agent.id]}
-                </p>
-              {/if}
-            </div>
-          {/if}
-        {/snippet}
-      </AgentModelCard>
+        checkingSubagent={checkingSubagent.includes(agent.id)}
+        hostDelegation={hostDelegationOf(agent.id)}
+        onSubagentChange={(subagent) =>
+          changeSubagent(setAgentSubagentModel(settings, agent, subagent), agent)}
+        onRetrySubagent={() => changeSubagent(settings, agent, 'retry')}
+        onAdoptHostSubagent={() =>
+          changeSubagent(
+            setAgentSubagentModel(settings, agent, hostDelegationOf(agent.id).defaults),
+            agent,
+            'keep',
+          )}
+        delegationRouting={delegationByAgent[agent.id] ?? null}
+        savingDelegation={Boolean(savingDelegation[agent.id])}
+        delegationError={delegationError[agent.id] ?? null}
+        onChangeDelegationBackend={(backend) => handleChangeDelegationBackend(agent.id, backend)}
+      />
     {/each}
   {/each}
 {/if}
@@ -609,6 +825,9 @@
                     ? 'No fallback'
                     : `${entry.fallbackModels.length} fallback ${entry.fallbackModels.length === 1 ? 'model' : 'models'}`}
                 </span>
+              {/if}
+              {#if entry.subagentModel}
+                <span>Sub-agent: {subagentSummary(entry.subagentModel)}</span>
               {/if}
             </div>
           </div>

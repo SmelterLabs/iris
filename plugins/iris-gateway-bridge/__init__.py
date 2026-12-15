@@ -458,6 +458,13 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
     except Exception as exc:
         logger.warning("iris-gateway-bridge: fallback chain routes unavailable: %s", exc)
     try:
+        # Sub-agent default model and reasoning effort of the profile (see delegation_defaults.py).
+        from . import delegation_defaults
+
+        delegation_defaults.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: delegation defaults routes unavailable: %s", exc)
+    try:
         # One-shot session naming through the gateway's own auxiliary model client
         # (see session_titles.py).
         from . import session_titles

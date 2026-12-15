@@ -17,7 +17,14 @@ def _load_plugin_pkg():
         pkg = types.ModuleType(pkg_name)
         pkg.__path__ = [str(pkg_dir)]
         sys.modules[pkg_name] = pkg
-    for mod_name in ("approvals", "model_chain", "account_pool", "session_titles", "plugin_rpc"):
+    for mod_name in (
+        "approvals",
+        "model_chain",
+        "delegation_defaults",
+        "account_pool",
+        "session_titles",
+        "plugin_rpc",
+    ):
         full = f"{pkg_name}.{mod_name}"
         if full not in sys.modules:
             spec = importlib.util.spec_from_file_location(full, pkg_dir / f"{mod_name}.py")
@@ -47,6 +54,8 @@ def test_install_rpc_registers_every_method_and_skips_when_absent():
     assert "approvals" in registered
     assert "account_pool_priority" in registered
     assert "model_fallback_set" in registered
+    assert "delegation_defaults_get" in registered
+    assert "delegation_defaults_set" in registered
     assert "title_generate" in registered
 
 
@@ -119,6 +128,46 @@ def test_model_fallback_rpc_round_trips(monkeypatch):
         {"chain": [{"provider": "provider-beta", "model": "model-b"}]}
     )
     assert updated["chain"] == [{"provider": "provider-beta", "model": "model-b"}]
+
+
+def test_delegation_defaults_rpc_round_trips(monkeypatch):
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    delegation_defaults = sys.modules["iris_gateway_bridge_rpc_test.delegation_defaults"]
+    config = {"delegation": {"backend": "iris_models"}}
+
+    class FakeAccess:
+        def read_delegation(self):
+            return dict(config.get("delegation") or {})
+
+        def write_delegation(self, req):
+            nonlocal config
+            config = delegation_defaults.apply_delegation_defaults(config, req)
+            return self.read_delegation()
+
+        def can_write(self):
+            return True
+
+    monkeypatch.setattr(delegation_defaults, "HermesConfigAccess", lambda: FakeAccess())
+
+    got = plugin_rpc.rpc_delegation_defaults_get({})
+    assert got == {
+        "api_version": 1,
+        "provider": None,
+        "model": None,
+        "reasoning_effort": None,
+        "writable": True,
+    }
+
+    updated = plugin_rpc.rpc_delegation_defaults_set(
+        {"provider": "provider-alpha", "model": "alpha-small", "reasoning_effort": "low"}
+    )
+    assert updated == {
+        "api_version": 1,
+        "provider": "provider-alpha",
+        "model": "alpha-small",
+        "reasoning_effort": "low",
+        "writable": True,
+    }
 
 
 def test_subagents_list_rpc_reads_lineage_and_merges_compression_segments(tmp_path, monkeypatch):

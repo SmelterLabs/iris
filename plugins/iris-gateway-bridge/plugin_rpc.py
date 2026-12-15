@@ -152,6 +152,24 @@ def rpc_model_fallback_set(
     return model_chain._chain_payload(access, stored)
 
 
+def rpc_delegation_defaults_get(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import delegation_defaults
+
+    _ = (params, session_id)
+    return delegation_defaults.read_delegation_defaults()
+
+
+def rpc_delegation_defaults_set(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import delegation_defaults
+
+    _ = session_id
+    return delegation_defaults.write_delegation_defaults(params)
+
+
 def rpc_account_pool_list(
     params: dict[str, Any], *, session_id: Optional[str] = None
 ) -> dict[str, Any]:
@@ -467,6 +485,8 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("approval_respond", rpc_approval_respond),
     ("model_fallback_get", rpc_model_fallback_get),
     ("model_fallback_set", rpc_model_fallback_set),
+    ("delegation_defaults_get", rpc_delegation_defaults_get),
+    ("delegation_defaults_set", rpc_delegation_defaults_set),
     ("account_pool_list", rpc_account_pool_list),
     ("account_pool_priority", rpc_account_pool_priority),
     ("account_pool_reset", rpc_account_pool_reset),

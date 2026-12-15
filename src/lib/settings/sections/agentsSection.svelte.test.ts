@@ -11,10 +11,12 @@ import type {
   AgentConfig,
   AgentSettings,
   FavoriteModel,
+  GatewayDelegationDefaults,
   GatewayFallbackChain,
   HostConfig,
   ModelOptionsResponse,
   ModelProviderOption,
+  SubagentModelConfig,
 } from '../../types';
 import ConfirmDialogHost from '../../components/ConfirmDialogHost.svelte';
 import { settleConfirmDialog } from '../../confirmDialog.svelte';
@@ -25,6 +27,8 @@ const ipc = vi.hoisted(() => ({
   getHostsHealth: vi.fn(),
   getAgentFallbackChain: vi.fn(),
   setAgentFallbackChain: vi.fn(),
+  getAgentDelegationDefaults: vi.fn(),
+  setAgentDelegationDefaults: vi.fn(),
 }));
 vi.mock('../../ipc', () => ipc);
 
@@ -63,6 +67,13 @@ const BETA_TWO: FavoriteModel = { provider: 'provider-beta', model: 'beta-two' }
 const GAMMA: FavoriteModel = { provider: 'provider-gamma', model: 'gamma-one' };
 
 const NO_PLUGIN: GatewayFallbackChain = { bridgeAvailable: false, writable: false, chain: [] };
+const NO_DELEGATION_PLUGIN: GatewayDelegationDefaults = {
+  bridgeAvailable: false,
+  writable: false,
+  provider: null,
+  model: null,
+  reasoningEffort: null,
+};
 
 const mounted: Array<Record<string, unknown>> = [];
 
@@ -139,6 +150,8 @@ beforeEach(() => {
   ipc.getHostsHealth.mockResolvedValue([]);
   ipc.getAgentFallbackChain.mockResolvedValue(NO_PLUGIN);
   ipc.setAgentFallbackChain.mockResolvedValue(NO_PLUGIN);
+  ipc.getAgentDelegationDefaults.mockResolvedValue(NO_DELEGATION_PLUGIN);
+  ipc.setAgentDelegationDefaults.mockResolvedValue(NO_DELEGATION_PLUGIN);
 });
 
 afterEach(() => {
@@ -213,7 +226,13 @@ describe('default model: inherited and overridden', () => {
       'Beta Two',
     );
     expect(lastSaved(props).agents).toEqual([
-      { hostId: 'host-local', agentId: 'agent-alpha', defaultModel: BETA_TWO, fallbackModels: null },
+      {
+        hostId: 'host-local',
+        agentId: 'agent-alpha',
+        defaultModel: BETA_TWO,
+        fallbackModels: null,
+        subagentModel: null,
+      },
     ]);
     const trigger = card(ALPHA).querySelector<HTMLElement>('[data-agent-default] [data-model-picker-trigger]')!;
     expect(text(trigger)).toContain('Beta Two');
@@ -430,11 +449,20 @@ const fallback = (agent = ALPHA) => card(agent).querySelector<HTMLElement>('[dat
 const rows = (agent = ALPHA) =>
   [...fallback(agent).querySelectorAll('ol [data-model-id]')].map((el) => el.getAttribute('data-model-id'));
 const globalSettings = (...fallbackModels: FavoriteModel[]): AgentSettings => ({
-  global: { defaultModel: null, fallbackModels }, agents: [],
+  global: { defaultModel: null, fallbackModels, subagentModel: null },
+  agents: [],
 });
 const alphaSettings = (...fallbackModels: FavoriteModel[]): AgentSettings => ({
   ...globalSettings(),
-  agents: [{ hostId: ALPHA.hostId, agentId: ALPHA.id, defaultModel: null, fallbackModels }],
+  agents: [
+    {
+      hostId: ALPHA.hostId,
+      agentId: ALPHA.id,
+      defaultModel: null,
+      fallbackModels,
+      subagentModel: null,
+    },
+  ],
 });
 
 async function answer(accept: boolean) {
@@ -872,5 +900,146 @@ describe('safe reconciliation and recovery', () => {
     expect(rows()).toEqual(['beta-two']);
     expect(props.onUiChange).toHaveBeenCalledTimes(1);
     expect(ipc.setAgentFallbackChain).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sub-agent default model & reasoning effort', () => {
+  const readyDefaults = (cfg: SubagentModelConfig, writable = true): GatewayDelegationDefaults => ({
+    bridgeAvailable: true,
+    writable,
+    provider: cfg.model?.provider ?? null,
+    model: cfg.model?.model ?? null,
+    reasoningEffort: cfg.reasoningEffort,
+  });
+
+  function delegationProfiles(
+    alpha: SubagentModelConfig = { model: null, reasoningEffort: null },
+    beta: SubagentModelConfig = { model: null, reasoningEffort: null },
+  ) {
+    const state: Record<string, SubagentModelConfig> = { [ALPHA.id]: alpha, [BETA.id]: beta };
+    ipc.getAgentDelegationDefaults.mockImplementation(async (id: string) => readyDefaults(state[id]));
+    ipc.setAgentDelegationDefaults.mockImplementation(async (id: string, next: SubagentModelConfig) => {
+      state[id] = next;
+      return readyDefaults(next);
+    });
+    return state;
+  }
+
+  const subRow = (agent = ALPHA) => card(agent).querySelector<HTMLElement>('[data-agent-subagent]')!;
+
+  it('defaults to Same as agent + Inherit effort globally and syncs global effort-only overrides to inheriting hosts', async () => {
+    const state = delegationProfiles();
+    const props = renderSection();
+    await settle();
+
+    const globalRow = globalBlock().querySelector<HTMLElement>('[data-global-subagent]')!;
+    expect(text(globalRow.querySelector('[data-model-picker-trigger]'))).toContain('Same as agent');
+    const effortSelect = globalRow.querySelector<HTMLSelectElement>('[data-global-subagent-effort]')!;
+    expect(effortSelect.value).toBe('');
+
+    effortSelect.value = 'low';
+    effortSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+
+    expect(lastSaved(props).global.subagentModel).toEqual({ model: null, reasoningEffort: 'low' });
+    expect(ipc.setAgentDelegationDefaults.mock.calls).toEqual([
+      [ALPHA.id, { model: null, reasoningEffort: 'low' }],
+      [BETA.id, { model: null, reasoningEffort: 'low' }],
+    ]);
+    expect(state[ALPHA.id]).toEqual({ model: null, reasoningEffort: 'low' });
+    expect(state[BETA.id]).toEqual({ model: null, reasoningEffort: 'low' });
+  });
+
+  it('syncs a pinned global model only where offered and leaves host-drifted agents untouched', async () => {
+    const state = delegationProfiles(
+      { model: null, reasoningEffort: null },
+      { model: GAMMA, reasoningEffort: 'high' }, // drifted directly on Remote Host
+    );
+    const props = renderSection();
+    await settle();
+
+    expect(subRow(BETA).getAttribute('data-agent-subagent')).toBe('host');
+    expect(subRow(BETA).querySelector('[data-agent-subagent-host-differs]')).not.toBeNull();
+
+    // Pick Beta Two globally (with Inherit effort preserved).
+    await pick(
+      globalBlock().querySelector<HTMLElement>('[data-global-subagent] [data-model-picker-trigger]')!,
+      'Provider Beta',
+      'Beta Two',
+    );
+    expect(lastSaved(props).global.subagentModel).toEqual({ model: BETA_TWO, reasoningEffort: null });
+    // Only Alpha (inheriting) was updated; drifted Beta was left untouched.
+    expect(ipc.setAgentDelegationDefaults).toHaveBeenCalledExactlyOnceWith(ALPHA.id, {
+      model: BETA_TWO,
+      reasoningEffort: null,
+    });
+    expect(state[BETA.id]).toEqual({ model: GAMMA, reasoningEffort: 'high' });
+
+    // Keep host setting on Beta adopts it in Iris without writing to Beta's host.
+    subRow(BETA).querySelector<HTMLButtonElement>('[data-agent-adopt-subagent]')!.click();
+    await settle();
+    expect(lastSaved(props).agents).toContainEqual({
+      hostId: BETA.hostId,
+      agentId: BETA.id,
+      defaultModel: null,
+      fallbackModels: null,
+      subagentModel: { model: GAMMA, reasoningEffort: 'high' },
+    });
+    expect(ipc.setAgentDelegationDefaults).toHaveBeenCalledTimes(1);
+
+    // Use global on Beta clears its override and falls back to model: null (since Beta lacks Beta Two).
+    subRow(BETA).querySelector<HTMLButtonElement>('[data-agent-clear-subagent]')!.click();
+    await settle();
+    expect(lastSaved(props).agents).toEqual([]);
+    expect(ipc.setAgentDelegationDefaults).toHaveBeenLastCalledWith(BETA.id, {
+      model: null,
+      reasoningEffort: null,
+    });
+    expect(text(card(BETA).querySelector('[data-agent-warning="subagent"]'))).toContain('Not offered');
+  });
+
+  it('supports per-agent explicit Same as agent override despite a global sub-agent model', async () => {
+    delegationProfiles({ model: BETA_ONE, reasoningEffort: 'medium' }, { model: BETA_ONE, reasoningEffort: 'medium' });
+    const props = renderSection({
+      settings: {
+        global: { defaultModel: null, fallbackModels: [], subagentModel: { model: BETA_ONE, reasoningEffort: 'medium' } },
+        agents: [],
+      },
+    });
+    await settle();
+
+    // Open Alpha's sub-agent picker and click "Same as agent".
+    subRow(ALPHA).querySelector<HTMLElement>('[data-model-picker-trigger]')!.click();
+    await settle();
+    popover()!.querySelector<HTMLButtonElement>('[data-picker-default]')!.click();
+    await settle();
+
+    // Alpha now overrides global with model: null (effort carried as medium, editable via compact Effort select).
+    expect(lastSaved(props).agents[0].subagentModel).toEqual({ model: null, reasoningEffort: 'medium' });
+    expect(ipc.setAgentDelegationDefaults).toHaveBeenLastCalledWith(ALPHA.id, {
+      model: null,
+      reasoningEffort: 'medium',
+    });
+
+    // Clear effort to Inherit via the compact Effort dropdown.
+    const effortSelect = subRow(ALPHA).querySelector<HTMLSelectElement>('[data-agent-subagent-effort]')!;
+    effortSelect.value = '';
+    effortSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+
+    // Explicit { model: null, reasoningEffort: null } override is retained so Alpha stays Same as agent.
+    expect(lastSaved(props).agents[0].subagentModel).toEqual({ model: null, reasoningEffort: null });
+    expect(ipc.setAgentDelegationDefaults).toHaveBeenLastCalledWith(ALPHA.id, {
+      model: null,
+      reasoningEffort: null,
+    });
+  });
+
+  it('degrades cleanly when bridgeAvailable is false', async () => {
+    renderSection();
+    await settle();
+    expect(subRow(ALPHA).getAttribute('data-agent-host-delegation')).toBe('absent');
+    expect(text(subRow(ALPHA))).toContain('keeps its own sub-agent settings');
+    expect(ipc.setAgentDelegationDefaults).not.toHaveBeenCalled();
   });
 });
