@@ -21,6 +21,7 @@ def _load_plugin_pkg():
         "approvals",
         "model_chain",
         "delegation_defaults",
+        "tool_routes",
         "account_pool",
         "session_titles",
         "plugin_rpc",
@@ -56,6 +57,8 @@ def test_install_rpc_registers_every_method_and_skips_when_absent():
     assert "model_fallback_set" in registered
     assert "delegation_defaults_get" in registered
     assert "delegation_defaults_set" in registered
+    assert "tool_routes_get" in registered
+    assert "tool_routes_set" in registered
     assert "title_generate" in registered
 
 
@@ -170,6 +173,87 @@ def test_delegation_defaults_rpc_round_trips(monkeypatch):
         "writable": True,
         "custom_endpoint": False,
     }
+
+
+def test_tool_routes_rpc_round_trips(monkeypatch):
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    tool_routes = sys.modules["iris_gateway_bridge_rpc_test.tool_routes"]
+    config = {
+        "tool_routes": [
+            {
+                "name": "other_route",
+                "enabled": True,
+                "provider": "provider-gamma",
+                "model": "gamma-one",
+            }
+        ]
+    }
+
+    class FakeAccess:
+        def read_routes(self):
+            return list(config.get("tool_routes") or [])
+
+        def write_computer_use(self, req):
+            nonlocal config
+            config = tool_routes.apply_computer_use_route(config, req)
+            return self.read_routes()
+
+        def can_write(self):
+            return True
+
+        def is_supported(self):
+            return True
+
+        def discover_scopes(self):
+            return {
+                "toolsets": [{"name": "browser", "enabled": True}],
+                "mcp_servers": [{"name": "workstation", "enabled": True}],
+            }
+
+    monkeypatch.setattr(tool_routes, "HermesConfigAccess", lambda: FakeAccess())
+
+    got = plugin_rpc.rpc_tool_routes_get({})
+    assert got == {
+        "api_version": 1,
+        "supported": True,
+        "writable": True,
+        "computer_use": None,
+        "available_scopes": {
+            "toolsets": [{"name": "browser", "enabled": True}],
+            "mcp_servers": [{"name": "workstation", "enabled": True}],
+        },
+    }
+
+    updated = plugin_rpc.rpc_tool_routes_set(
+        {
+            "computer_use": {
+                "enabled": True,
+                "provider": "provider-alpha",
+                "model": "alpha-gui",
+                "reasoning_effort": "medium",
+                "toolsets": ["browser", "computer_use"],
+                "mcp_servers": ["workstation"],
+                "tools": [],
+                "exit_tools": ["release_workstation"],
+                "min_calls": 2,
+                "exit_after_non_matching_rounds": 3,
+            }
+        }
+    )
+    assert updated["computer_use"] == {
+        "name": "computer_use",
+        "enabled": True,
+        "provider": "provider-alpha",
+        "model": "alpha-gui",
+        "reasoning_effort": "medium",
+        "toolsets": ["browser", "computer_use"],
+        "mcp_servers": ["workstation"],
+        "tools": [],
+        "exit_tools": ["release_workstation"],
+        "min_calls": 2,
+        "exit_after_non_matching_rounds": 3,
+    }
+    assert [r["name"] for r in config["tool_routes"]] == ["other_route", "computer_use"]
 
 
 def test_subagents_list_rpc_reads_lineage_and_merges_compression_segments(tmp_path, monkeypatch):

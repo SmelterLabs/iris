@@ -549,6 +549,184 @@ impl SubagentModelConfig {
     }
 }
 
+/// Maximum number of scope entries (MCP servers, extra tools, exit tools) stored per route.
+pub const MAX_TOOL_ROUTE_SCOPES: usize = 64;
+
+fn clean_scope_list(items: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 200
+            || trimmed.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+        if out.len() >= MAX_TOOL_ROUTE_SCOPES {
+            break;
+        }
+    }
+    out
+}
+
+/// Reads a string list leniently so malformed or future config values never break config load.
+fn lenient_string_vec<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    let Some(Value::Array(items)) = raw else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect())
+}
+
+fn lenient_bool_default_false<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(raw.as_ref().and_then(Value::as_bool).unwrap_or(false))
+}
+
+fn lenient_bool_default_true<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(raw.as_ref().and_then(Value::as_bool).unwrap_or(true))
+}
+
+fn lenient_opt_model<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FavoriteModel>, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(raw.and_then(|v| serde_json::from_value::<FavoriteModel>(v).ok()))
+}
+
+/// When the temporary computer-use model activates during a matching tool loop.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseActivation {
+    /// Switch after the 2nd matching tool round (`min_calls = 2`, recommended default).
+    #[default]
+    SecondCall,
+    /// Switch immediately after the 1st matching tool round (`min_calls = 1`).
+    Immediate,
+}
+
+impl ComputerUseActivation {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::SecondCall => "second_call",
+            Self::Immediate => "immediate",
+        }
+    }
+
+    pub fn min_calls(&self) -> u32 {
+        match self {
+            Self::SecondCall => 2,
+            Self::Immediate => 1,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "second_call" | "second-call" | "secondcall" => Some(Self::SecondCall),
+            "immediate" | "first_call" | "first-call" => Some(Self::Immediate),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ComputerUseActivation {
+    /// Any unknown or non-string value reads as `second_call` so hand-edited or future
+    /// config files never fail to load.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(deserializer)?;
+        Ok(raw
+            .as_str()
+            .and_then(Self::parse)
+            .unwrap_or(Self::SecondCall))
+    }
+}
+
+/// Temporary per-turn computer-use model routing settings, synced to Hermes `tool_routes`
+/// under `name: computer_use`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ComputerUseRouteConfig {
+    /// Whether temporary computer-use routing is enabled.
+    #[serde(default, deserialize_with = "lenient_bool_default_false")]
+    pub enabled: bool,
+    /// Target model used during computer-use loops; `None` means no model selected.
+    #[serde(default, deserialize_with = "lenient_opt_model")]
+    pub model: Option<FavoriteModel>,
+    /// Optional reasoning effort for the routed model; `None` keeps target default.
+    #[serde(default, deserialize_with = "lenient_opt_reasoning_effort")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Include Hermes's built-in `browser` and `computer_use` toolsets (default true).
+    #[serde(default = "default_true", deserialize_with = "lenient_bool_default_true")]
+    pub include_builtin_tools: bool,
+    /// Configured MCP server slugs whose tools trigger this route (`mcp__<slug>__*`).
+    #[serde(default, deserialize_with = "lenient_string_vec")]
+    pub mcp_servers: Vec<String>,
+    /// Optional exact tool names or glob patterns that trigger this route.
+    #[serde(default, deserialize_with = "lenient_string_vec")]
+    pub extra_tools: Vec<String>,
+    /// Optional tool names or globs that immediately restore the primary model.
+    #[serde(default, deserialize_with = "lenient_string_vec")]
+    pub exit_tools: Vec<String>,
+    /// Whether to switch after the 2nd matching tool round (`second_call`) or 1st (`immediate`).
+    #[serde(default)]
+    pub activation: ComputerUseActivation,
+}
+
+impl Default for ComputerUseRouteConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model: None,
+            reasoning_effort: None,
+            include_builtin_tools: true,
+            mcp_servers: Vec::new(),
+            extra_tools: Vec::new(),
+            exit_tools: Vec::new(),
+            activation: ComputerUseActivation::SecondCall,
+        }
+    }
+}
+
+impl ComputerUseRouteConfig {
+    pub fn normalized(self) -> Self {
+        let model = self.model.and_then(clean_model);
+        Self {
+            enabled: self.enabled && model.is_some(),
+            model,
+            reasoning_effort: self.reasoning_effort,
+            include_builtin_tools: self.include_builtin_tools,
+            mcp_servers: clean_scope_list(self.mcp_servers),
+            extra_tools: clean_scope_list(self.extra_tools),
+            exit_tools: clean_scope_list(self.exit_tools),
+            activation: self.activation,
+        }
+    }
+
+    pub fn is_default_off(&self) -> bool {
+        !self.enabled
+            && self.model.is_none()
+            && self.reasoning_effort.is_none()
+            && self.include_builtin_tools
+            && self.mcp_servers.is_empty()
+            && self.extra_tools.is_empty()
+            && self.exit_tools.is_empty()
+            && self.activation == ComputerUseActivation::SecondCall
+    }
+}
+
 /// The model settings that apply to every agent unless an agent overrides them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -562,6 +740,9 @@ pub struct GlobalAgentSettings {
     /// Default model and effort for delegated sub-agents; unset means inherit parent agent.
     #[serde(default)]
     pub subagent_model: Option<SubagentModelConfig>,
+    /// Temporary computer-use model routing; unset means off.
+    #[serde(default)]
+    pub computer_use: Option<ComputerUseRouteConfig>,
 }
 
 /// One agent's own settings. The agent is named by host id plus agent id, so agents with
@@ -583,9 +764,13 @@ pub struct AgentOverride {
     /// parent agent model and effort despite a global sub-agent setting).
     #[serde(default)]
     pub subagent_model: Option<SubagentModelConfig>,
+    /// Unset means the global computer-use setting is used. `Some(...)` is this agent's own
+    /// override, even when disabled (`enabled: false`) despite a global computer-use route.
+    #[serde(default)]
+    pub computer_use: Option<ComputerUseRouteConfig>,
 }
 
-/// Settings → Agents: default model, fallback chain and sub-agent model for all agents and per agent.
+/// Settings → Agents: default model, fallback chain, sub-agent model, and computer-use route.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSettings {
@@ -613,11 +798,13 @@ impl AgentSettings {
                 default_model: entry.default_model.and_then(clean_model),
                 fallback_models: entry.fallback_models.map(clean_chain),
                 subagent_model: entry.subagent_model.map(SubagentModelConfig::normalized),
+                computer_use: entry.computer_use.map(ComputerUseRouteConfig::normalized),
             };
             agents.retain(|a| !(a.host_id == cleaned.host_id && a.agent_id == cleaned.agent_id));
             if cleaned.default_model.is_some()
                 || cleaned.fallback_models.is_some()
                 || cleaned.subagent_model.is_some()
+                || cleaned.computer_use.is_some()
             {
                 agents.push(cleaned);
             }
@@ -631,6 +818,11 @@ impl AgentSettings {
                     .subagent_model
                     .map(SubagentModelConfig::normalized)
                     .filter(|cfg| !cfg.is_empty()),
+                computer_use: self
+                    .global
+                    .computer_use
+                    .map(ComputerUseRouteConfig::normalized)
+                    .filter(|cfg| !cfg.is_default_off()),
             },
             agents,
         }
@@ -1393,6 +1585,16 @@ mod tests {
                     model: Some(model("provider-beta", "beta-one")),
                     reasoning_effort: Some(ReasoningEffort::Low),
                 }),
+                computer_use: Some(ComputerUseRouteConfig {
+                    enabled: true,
+                    model: Some(model("provider-gamma", "gamma-gui")),
+                    reasoning_effort: Some(ReasoningEffort::Medium),
+                    include_builtin_tools: true,
+                    mcp_servers: vec!["workstation".to_string()],
+                    extra_tools: Vec::new(),
+                    exit_tools: vec!["release_workstation".to_string()],
+                    activation: ComputerUseActivation::SecondCall,
+                }),
             },
             agents: vec![
                 AgentOverride {
@@ -1401,6 +1603,7 @@ mod tests {
                     default_model: Some(model("provider-beta", "beta-two")),
                     fallback_models: None,
                     subagent_model: None,
+                    computer_use: None,
                 },
                 AgentOverride {
                     host_id: "host-remote".to_string(),
@@ -1411,6 +1614,7 @@ mod tests {
                         model: None,
                         reasoning_effort: None,
                     }),
+                    computer_use: Some(ComputerUseRouteConfig::default()),
                 },
             ],
         };
@@ -1441,6 +1645,7 @@ mod tests {
             default_model,
             fallback_models,
             subagent_model: None,
+            computer_use: None,
         };
         let long_chain: Vec<FavoriteModel> = (0..MAX_FALLBACK_MODELS + 4)
             .map(|i| model("provider-alpha", &format!("alpha-{i}")))
@@ -1454,6 +1659,7 @@ mod tests {
                     model("provider-beta", "beta-one"),
                 ],
                 subagent_model: None,
+                computer_use: None,
             },
             agents: vec![
                 entry("host-local", Some(model("provider-alpha", "alpha-small")), None),
@@ -1491,6 +1697,7 @@ mod tests {
                     model("provider-beta", "beta-two"),
                 ],
                 subagent_model: None,
+                computer_use: None,
             },
             agents: Vec::new(),
         }
@@ -1531,6 +1738,7 @@ mod tests {
                     model: Some(model(" provider-alpha ", "  ")),
                     reasoning_effort: None,
                 }),
+                computer_use: None,
             },
             agents: vec![
                 AgentOverride {
@@ -1542,6 +1750,7 @@ mod tests {
                         model: None,
                         reasoning_effort: None,
                     }),
+                    computer_use: None,
                 },
                 AgentOverride {
                     host_id: "host-local".to_string(),
@@ -1552,6 +1761,7 @@ mod tests {
                         model: None,
                         reasoning_effort: Some(ReasoningEffort::Xhigh),
                     }),
+                    computer_use: None,
                 },
             ],
         }
@@ -1575,6 +1785,98 @@ mod tests {
                 reasoning_effort: Some(ReasoningEffort::Xhigh),
             })
         );
+    }
+
+    #[test]
+    fn computer_use_route_settings_load_leniently_and_retain_computer_use_only_overrides() {
+        // Older config.json without computerUse loads cleanly.
+        let older: AgentSettings = serde_json::from_str(
+            r#"{
+                "global": { "defaultModel": null, "fallbackModels": [] },
+                "agents": [{ "hostId": "host-local", "agentId": "agent-alpha", "defaultModel": null, "fallbackModels": [] }]
+            }"#,
+        )
+        .expect("parse older agentSettings");
+        assert_eq!(older.global.computer_use, None);
+        assert_eq!(older.agents[0].computer_use, None);
+
+        // Unknown activation / reasoningEffort / malformed fields degrade leniently.
+        let lenient: ComputerUseRouteConfig = serde_json::from_str(
+            r#"{
+                "enabled": true,
+                "model": { "provider": "provider-beta", "model": "beta-gui" },
+                "reasoningEffort": "future-tier",
+                "includeBuiltinTools": "not-a-bool",
+                "mcpServers": ["workstation", 42, "  workstation  ", "bad\nname"],
+                "extraTools": "not-an-array",
+                "exitTools": ["release_workstation"],
+                "activation": "future_mode"
+            }"#,
+        )
+        .expect("parse lenient computerUse");
+        assert!(lenient.enabled);
+        assert_eq!(lenient.reasoning_effort, None);
+        assert!(lenient.include_builtin_tools);
+        assert_eq!(lenient.activation, ComputerUseActivation::SecondCall);
+        assert!(lenient.extra_tools.is_empty());
+
+        let normalized_lenient = lenient.normalized();
+        assert_eq!(normalized_lenient.mcp_servers, vec!["workstation".to_string()]);
+        assert_eq!(normalized_lenient.exit_tools, vec!["release_workstation".to_string()]);
+
+        // AgentOverride with ONLY computer_use set (even explicit off) is retained by normalized().
+        let cleaned = AgentSettings {
+            global: GlobalAgentSettings {
+                default_model: None,
+                fallback_models: Vec::new(),
+                subagent_model: None,
+                computer_use: Some(ComputerUseRouteConfig {
+                    enabled: true,
+                    model: Some(model(" provider-alpha ", "  ")),
+                    ..ComputerUseRouteConfig::default()
+                }),
+            },
+            agents: vec![
+                AgentOverride {
+                    host_id: "host-local".to_string(),
+                    agent_id: "agent-off".to_string(),
+                    default_model: None,
+                    fallback_models: None,
+                    subagent_model: None,
+                    computer_use: Some(ComputerUseRouteConfig::default()),
+                },
+                AgentOverride {
+                    host_id: "host-local".to_string(),
+                    agent_id: "agent-immediate".to_string(),
+                    default_model: None,
+                    fallback_models: None,
+                    subagent_model: None,
+                    computer_use: Some(ComputerUseRouteConfig {
+                        enabled: true,
+                        model: Some(model(" provider-beta ", " beta-gui ")),
+                        reasoning_effort: Some(ReasoningEffort::Medium),
+                        include_builtin_tools: false,
+                        mcp_servers: vec![" workstation ".to_string(), "workstation".to_string()],
+                        extra_tools: vec!["remote_click".to_string()],
+                        exit_tools: vec!["release_workstation".to_string()],
+                        activation: ComputerUseActivation::Immediate,
+                    }),
+                },
+            ],
+        }
+        .normalized();
+
+        // Blank-model enabled global config collapses to disabled default -> None.
+        assert_eq!(cleaned.global.computer_use, None);
+        assert_eq!(cleaned.agents.len(), 2);
+        assert_eq!(cleaned.agents[0].agent_id, "agent-off");
+        assert_eq!(cleaned.agents[0].computer_use, Some(ComputerUseRouteConfig::default()));
+        assert_eq!(cleaned.agents[1].agent_id, "agent-immediate");
+        let cu = cleaned.agents[1].computer_use.as_ref().expect("computer_use");
+        assert!(cu.enabled);
+        assert_eq!(cu.model, Some(model("provider-beta", "beta-gui")));
+        assert_eq!(cu.activation, ComputerUseActivation::Immediate);
+        assert_eq!(cu.mcp_servers, vec!["workstation".to_string()]);
     }
 
     #[test]

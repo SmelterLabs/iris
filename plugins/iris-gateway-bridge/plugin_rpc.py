@@ -170,6 +170,24 @@ def rpc_delegation_defaults_set(
     return delegation_defaults.write_delegation_defaults(params)
 
 
+def rpc_tool_routes_get(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import tool_routes
+
+    _ = (params, session_id)
+    return tool_routes.read_tool_routes()
+
+
+def rpc_tool_routes_set(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import tool_routes
+
+    _ = session_id
+    return tool_routes.write_tool_routes(params)
+
+
 def rpc_account_pool_list(
     params: dict[str, Any], *, session_id: Optional[str] = None
 ) -> dict[str, Any]:
@@ -487,6 +505,8 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("model_fallback_set", rpc_model_fallback_set),
     ("delegation_defaults_get", rpc_delegation_defaults_get),
     ("delegation_defaults_set", rpc_delegation_defaults_set),
+    ("tool_routes_get", rpc_tool_routes_get),
+    ("tool_routes_set", rpc_tool_routes_set),
     ("account_pool_list", rpc_account_pool_list),
     ("account_pool_priority", rpc_account_pool_priority),
     ("account_pool_reset", rpc_account_pool_reset),

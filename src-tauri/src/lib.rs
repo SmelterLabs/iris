@@ -1724,6 +1724,8 @@ pub fn run() {
             agent_models::set_agent_fallback_chain,
             agent_models::get_agent_delegation_defaults,
             agent_models::set_agent_delegation_defaults,
+            agent_models::get_agent_tool_routes,
+            agent_models::set_agent_tool_routes,
             agent_models::get_session_model_events,
             session_titles::get_title_capabilities,
             session_titles::generate_session_title,

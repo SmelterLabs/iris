@@ -2130,3 +2130,149 @@ async fn a_steer_sends_text_only_and_a_refused_one_is_reported() {
     assert_eq!(fields, ["execution_generation", "session_id", "text"]);
     assert_eq!(sent["text"], "Look");
 }
+
+#[tokio::test]
+async fn model_route_status_records_routed_events_and_streams_temporary_model_without_mutating_primary() {
+    let fake = Fake::start(basic(|method, _| {
+        if method == "session.resume" {
+            return Some(Reply::Ok(snapshot(json!({
+                "last_sequence": 0,
+                "info": {
+                    "model": "alpha-large",
+                    "provider": "provider-alpha",
+                    "reasoning_effort": "high",
+                },
+            }))));
+        }
+        None
+    }))
+    .await;
+    let mut b = bench(&fake);
+    let (run_id, _) = b
+        .link
+        .send_turn(SID, "Click through the workflow", Vec::new(), None, "sub-route-1")
+        .await
+        .expect("send");
+    b.link.subscribe(&run_id, false).await.expect("subscribe");
+
+    let adm = "a1";
+    fake.event("message.start", 1, Some(adm), json!({}));
+    assert_eq!(b.next_frame().await["event"], "message.start");
+
+    // 1. Activate temporary computer_use route (emitted with admission_id).
+    fake.event(
+        "status.update",
+        2,
+        Some(adm),
+        json!({
+            "kind": "model_route",
+            "text": "Switched to beta-gui (medium) for computer_use",
+            "payload": {
+                "kind": "tool_route",
+                "route": "computer_use",
+                "action": "activated",
+                "from": {
+                    "provider": "provider-alpha",
+                    "model": "alpha-large",
+                    "reasoning_effort": "high"
+                },
+                "to": {
+                    "provider": "provider-beta",
+                    "model": "beta-gui",
+                    "reasoning_effort": "medium"
+                },
+                "reason": "computer_use"
+            }
+        }),
+    );
+
+    let activated_frame = b.next_frame().await;
+    assert_eq!(activated_frame["event"], "model.route");
+    assert_eq!(activated_frame["route"], "computer_use");
+    assert_eq!(activated_frame["action"], "activated");
+    assert_eq!(activated_frame["active_model"], "beta-gui");
+    assert_eq!(activated_frame["active_provider"], "provider-beta");
+    assert_eq!(activated_frame["active_effort"], "medium");
+    assert_eq!(activated_frame["temporary"], true);
+
+    // 2. Restore primary model (emitted without admission_id — still delivered to active run).
+    fake.event(
+        "status.update",
+        3,
+        None,
+        json!({
+            "kind": "model_route",
+            "text": "Restored alpha-large (high) after computer_use",
+            "payload": {
+                "kind": "tool_route",
+                "route": "computer_use",
+                "action": "restored",
+                "from": {
+                    "provider": "provider-beta",
+                    "model": "beta-gui",
+                    "reasoning_effort": "medium"
+                },
+                "to": {
+                    "provider": "provider-alpha",
+                    "model": "alpha-large",
+                    "reasoning_effort": "high"
+                },
+                "reason": "turn_end"
+            }
+        }),
+    );
+
+    let restored_frame = b.next_frame().await;
+    assert_eq!(restored_frame["event"], "model.route");
+    assert_eq!(restored_frame["action"], "restored");
+    assert_eq!(restored_frame["active_model"], "alpha-large");
+    assert_eq!(restored_frame["temporary"], false);
+
+    // 3. A fallback switch afterward still sees the untouched primary model as `from`.
+    fake.event(
+        "status.update",
+        4,
+        Some(adm),
+        json!({
+            "kind": "fallback",
+            "model": "gamma-backup",
+            "provider": "provider-gamma",
+            "message": "Model fallback: alpha-large could not respond (rate limited); using gamma-backup"
+        }),
+    );
+    // Sync with a delta so we know event 4 has been processed by HostLink.
+    fake.event("message.delta", 5, Some(adm), json!({ "text": "Done." }));
+    assert_eq!(b.next_frame().await["event"], "message.delta");
+
+    // Verify captured model_events keep `routed` and `fallback` cleanly separated.
+    let raw_events = b.link.host.model_events_for(SID);
+    assert_eq!(raw_events.len(), 3);
+    assert_eq!(raw_events[0]["kind"], "routed");
+    assert_eq!(raw_events[0]["route"], "computer_use");
+    assert_eq!(raw_events[0]["action"], "activated");
+    assert_eq!(raw_events[0]["from"]["model"], "alpha-large");
+    assert_eq!(raw_events[0]["to"]["model"], "beta-gui");
+    assert_eq!(raw_events[0]["effort"], "medium");
+    assert_eq!(raw_events[0]["reason"], "computer_use");
+
+    assert_eq!(raw_events[1]["kind"], "routed");
+    assert_eq!(raw_events[1]["action"], "restored");
+    assert_eq!(raw_events[1]["to"]["model"], "alpha-large");
+    assert_eq!(raw_events[1]["reason"], "turn_end");
+
+    assert_eq!(raw_events[2]["kind"], "fallback");
+    assert_eq!(raw_events[2]["from"]["model"], "alpha-large");
+    assert_eq!(raw_events[2]["to"]["model"], "gamma-backup");
+
+    // Verify track.model was NOT mutated by the temporary route.
+    let parsed = crate::agent_models::parse_model_events(&json!({
+        "bridge": { "version": 1 },
+        "now": 1_700_000_000.0,
+        "events": raw_events,
+    }));
+    assert_eq!(parsed.events.len(), 3);
+    assert_eq!(parsed.events[0].kind, "routed");
+    assert_eq!(parsed.events[0].route.as_deref(), Some("computer_use"));
+    assert_eq!(parsed.events[0].effort.as_deref(), Some("medium"));
+    assert_eq!(parsed.events[2].kind, "fallback");
+}
