@@ -152,7 +152,8 @@ describe('restarting the gateway from the banner', () => {
 
     const dialog = document.querySelector('[data-restart-guard]')!;
     expect(dialog.textContent).toContain('A background task is still running');
-    expect(dialog.textContent).toContain('pnpm run dev');
+    expect(dialog.textContent).toContain('Dev server');
+    expect(dialog.querySelector('[title="pnpm run dev"]')).not.toBeNull();
     expect(ipc.restartLocalGateway).not.toHaveBeenCalled();
 
     await click('[data-restart-guard-cancel]');

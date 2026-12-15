@@ -808,3 +808,18 @@ def test_rpc_handlers_degrade_without_a_registry_or_an_authority(bg, monkeypatch
     assert (control["supported"], control["ok"]) == (False, False)
     with pytest.raises(ValueError):
         plugin_rpc.rpc_background_process_control({"id": "proc_aaaaaaaaaaaa", "action": "launch"})
+
+
+def test_label_honors_explicit_label_and_leading_comment_labels(bg):
+    labeled = make_proc("proc_1", command="# Showcase preview server\npython serve_showcase.py --port 8789")
+    assert bg.describe(FakeRegistry([labeled]), labeled, now=NOW)["label"] == "Showcase preview server"
+
+    explicit = make_proc("proc_2", command="python serve_showcase.py --port 8789")
+    explicit.label = "Custom preview server"
+    assert bg.describe(FakeRegistry([explicit]), explicit, now=NOW)["label"] == "Custom preview server"
+
+    # Shebangs, dividers, pragmas, and comment-only strings are not treated as human titles.
+    shebang = make_proc("proc_3", command="#!/usr/bin/env bash\npython serve_showcase.py")
+    assert bg.describe(FakeRegistry([shebang]), shebang, now=NOW)["label"] == "#!/usr/bin/env bash"
+    pragma = make_proc("proc_4", command="# noqa: E501\npython serve_showcase.py")
+    assert bg.describe(FakeRegistry([pragma]), pragma, now=NOW)["label"] == "# noqa: E501"

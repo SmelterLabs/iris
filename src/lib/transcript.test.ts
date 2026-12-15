@@ -910,6 +910,49 @@ describe('turns the gateway or another client started', () => {
     expect(buildHistoryTurns(earlier)[0].noticeKind).toBeUndefined();
   });
 
+  it('names each finished background task on process_complete notices while keeping raw detail', () => {
+    const batchText = [
+      '[IMPORTANT: 2 background process results arrived while this session was busy.]',
+      '[IMPORTANT: Background process proc_1 completed normally (exit code 0).',
+      'Command: ssh buildbox python /workspace/demo/draft.py',
+      'Output:\ndone\n]',
+      '[IMPORTANT: Background process proc_2 completed normally (exit code 0).',
+      'Command: pnpm run build',
+      'Output:\nok\n]',
+    ].join('\n');
+    const stored: PersistedMessage[] = [
+      {
+        id: 10,
+        role: 'user',
+        content: batchText,
+        display_kind: 'process_complete',
+        display_metadata: { display_text: '2 Background Processes Finished' },
+        timestamp: 1010,
+      },
+    ];
+    const firstItem = (turn: ReturnType<typeof buildLiveTurn>) =>
+      turn.blocks[0]?.kind === 'activity' ? turn.blocks[0].items[0] : null;
+    const storedTurn = buildHistoryTurns(stored)[0];
+    expect(firstItem(storedTurn)).toMatchObject({
+      kind: 'status',
+      text: '2 background tasks finished: Running draft script on buildbox, Building project',
+      detail: batchText,
+    });
+
+    const liveTurn = buildLiveTurn(
+      foreignRun({
+        noticeKind: 'process_complete',
+        noticeTitle: '2 Background Processes Finished',
+        noticeText: batchText,
+      }),
+    );
+    expect(firstItem(liveTurn)).toMatchObject({
+      kind: 'status',
+      text: '2 background tasks finished: Running draft script on buildbox, Building project',
+      detail: batchText,
+    });
+  });
+
   it('replaces the stored copy of a turn the gateway started, placed by message id', () => {
     const run = play(foreignRun(), [{ event: 'message.delta', delta: 'The audit found 3 things.' }]);
     // The transcript on screen was read before the turn began: message 2 was the newest.
