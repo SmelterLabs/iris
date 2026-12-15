@@ -11,6 +11,7 @@ import {
   listAllBackgroundTasks,
   listBackgroundTasks,
 } from './ipc';
+import { describeBackgroundTask } from './plainActivity';
 import type {
   BackgroundTask,
   BackgroundTaskAction,
@@ -20,6 +21,9 @@ import type {
   BackgroundTaskOutputOptions,
   BackgroundTaskSource,
 } from './types';
+
+/** The plain-language title shown for a background task (honors `# ...` comment labels). */
+export const displayTaskLabel = describeBackgroundTask;
 
 /** The calls a task surface makes; injectable in tests. */
 export interface BackgroundTaskApi {
