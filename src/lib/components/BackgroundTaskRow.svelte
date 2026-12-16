@@ -3,14 +3,18 @@
     describeTaskStatus,
     displayTaskLabel,
     formatTaskElapsed,
+    isTaskActive,
     taskElapsedSecs,
   } from '../backgroundTasks';
   import type { BackgroundTask, BackgroundTaskAction } from '../types';
 
   /**
-   * One background task as a compact row: its state and command with the run time, then who
-   * owns it (the agent, and the chat that started it as a link) and its latest line of
-   * output, and the actions the gateway allows for it.
+   * One background task row:
+   * - `compact` mode (floating right-edge drawer): a single ~23-24px unbolded line with an
+   *   11px status indicator, single-line ellipsized label, and right-aligned tabular mono
+   *   elapsed time; transparent at rest, subtle hover wash, dimmed when finished.
+   * - full mode (right-rail Agents tab): adds status text, optional agent/chat links,
+   *   latest output preview, and gateway controls (Output, Pause/Resume, Stop).
    *
    * The row keeps no state and starts no timer: the host passes the clock (`nowMs`) and when
    * the task was read (`fetchedAtMs`), and decides what every action does.
@@ -19,7 +23,7 @@
     task: BackgroundTask;
     fetchedAtMs: number;
     nowMs: number;
-    /** Drawer summary with a single action to open the rail. */
+    /** Single-line drawer summary with a single action to open the rail. */
     compact?: boolean;
     /** Show the owning agent in the All profiles scope. */
     showAgent?: boolean;
@@ -55,9 +59,22 @@
     error = null,
   }: Props = $props();
 
+  const active = $derived(isTaskActive(task));
   const state = $derived(describeTaskStatus(task));
+  const indicatorTone = $derived(stale ? 'stale' : state.tone);
   const label = $derived(displayTaskLabel(task));
   const elapsed = $derived(formatTaskElapsed(taskElapsedSecs(task, fetchedAtMs, nowMs)));
+  const rowTitle = $derived(
+    compact
+      ? [
+          task.command,
+          stale ? 'Stale — waiting for gateway confirmation' : state.label,
+          task.lastOutputLine.trim() || null,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : task.command,
+  );
   const agentTitle = $derived(
     `${task.agentName} · ${task.hostName}${task.profile ? ` · profile ${task.profile}` : ''}`,
   );
@@ -66,16 +83,60 @@
 <div
   class="iris-task-row"
   class:compact
+  class:iris-task-row-closed={!active}
   class:iris-task-row-open={outputOpen}
   data-background-task={task.id}
   data-task-status={task.status}
+  data-task-stale={stale ? 'true' : undefined}
+  data-task-closed={!active ? 'true' : undefined}
 >
   <div class="iris-task-row-top">
-    <span class="iris-task-dot iris-task-dot-{stale ? 'stale' : state.tone}" aria-hidden="true"></span>
+    <span
+      class="iris-task-indicator iris-task-indicator-{indicatorTone}"
+      data-task-indicator={indicatorTone}
+      aria-hidden="true"
+    >
+      {#if indicatorTone === 'running'}
+        <svg class="iris-task-spinner" viewBox="0 0 12 12" width="11" height="11" data-task-spinner>
+          <circle class="iris-task-spinner-track" cx="6" cy="6" r="4.25" fill="none" stroke-width="1.5" />
+          <circle
+            class="iris-task-spinner-arc"
+            cx="6"
+            cy="6"
+            r="4.25"
+            fill="none"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-dasharray="10 18"
+          />
+        </svg>
+      {:else if indicatorTone === 'paused'}
+        <svg viewBox="0 0 11 11" width="11" height="11">
+          <rect x="2.4" y="2" width="2.1" height="7" rx="0.6" fill="currentColor" />
+          <rect x="6.5" y="2" width="2.1" height="7" rx="0.6" fill="currentColor" />
+        </svg>
+      {:else if indicatorTone === 'done'}
+        <svg viewBox="0 0 11 11" width="11" height="11">
+          <path d="M2.2 5.7 4.5 8l4.3-4.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      {:else if indicatorTone === 'failed'}
+        <svg viewBox="0 0 11 11" width="11" height="11">
+          <path d="M2.8 2.8 8.2 8.2M8.2 2.8 2.8 8.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+      {:else if indicatorTone === 'stopped'}
+        <svg viewBox="0 0 11 11" width="11" height="11">
+          <rect x="2.75" y="2.75" width="5.5" height="5.5" rx="1.1" fill="currentColor" />
+        </svg>
+      {:else}
+        <svg viewBox="0 0 11 11" width="11" height="11">
+          <circle cx="5.5" cy="5.5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 2" />
+        </svg>
+      {/if}
+    </span>
     <button
       type="button"
-      class="iris-task-label iris-focus-ring text-scaled-[12px]"
-      title={task.command}
+      class="iris-task-label iris-focus-ring {compact ? 'text-scaled-[11.5px]' : 'text-scaled-[12px]'}"
+      title={rowTitle}
       aria-expanded={compact ? undefined : outputOpen}
       aria-label="{label}: {stale ? 'Stale' : state.label}, {elapsed}. {compact ? 'Show output in Agents' : outputOpen ? 'Hide output' : 'Show output'}"
       data-task-toggle-output
@@ -84,53 +145,43 @@
       {label}
     </button>
     <span class="iris-task-time text-scaled-[10.5px]" data-task-elapsed>{elapsed}</span>
-    {#if compact}
-      <svg class="iris-dim" viewBox="0 0 8 12" width="7" height="10" aria-hidden="true">
-        <path d="M1.5 1.5 6 6l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" />
-      </svg>
-    {/if}
   </div>
-
-  <div class="iris-task-meta text-scaled-[10.5px]">
-    <span class="iris-task-state iris-task-state-{stale ? 'stale' : state.tone}" data-task-state
-      title={stale ? 'Showing last update. Controls resume when the gateway confirms this task.' : undefined}
-    >{stale ? 'Stale' : state.label}</span>
-    {#if showAgent}
-      <span class="iris-task-agent" title={agentTitle} data-task-agent>
-        <span class="iris-task-agent-dot" style="background: {task.agentColor}" aria-hidden="true"></span>
-        <span class="truncate">{task.agentName}</span>
-      </span>
-    {/if}
-    {#if sessionLink}
-      {#if sessionLink.current || !onOpenSession}
-        <span class="truncate iris-dim" data-task-session-current>{sessionLink.text}</span>
-      {:else}
-        <button
-          type="button"
-          class="iris-task-session iris-focus-ring"
-          title="Open the chat that started this task"
-          data-task-session
-          onclick={() => onOpenSession?.()}
-        >
-          <span class="truncate">{sessionLink.text}</span>
-          <span aria-hidden="true">↗</span>
-        </button>
-      {/if}
-    {/if}
-    {#if compact && !outputOpen && task.lastOutputLine.trim()}
-      <span class="activity truncate" title={task.lastOutputLine} data-task-last-line>
-        {task.lastOutputLine}
-      </span>
-    {/if}
-  </div>
-
-  {#if !compact && task.lastOutputLine && !outputOpen}
-    <div class="iris-task-last text-scaled-[10.5px]" title={task.lastOutputLine} data-task-last-line>
-      {task.lastOutputLine}
-    </div>
-  {/if}
 
   {#if !compact}
+    <div class="iris-task-meta text-scaled-[10.5px]">
+      <span class="iris-task-state iris-task-state-{indicatorTone}" data-task-state
+        title={stale ? 'Showing last update. Controls resume when the gateway confirms this task.' : undefined}
+      >{stale ? 'Stale' : state.label}</span>
+      {#if showAgent}
+        <span class="iris-task-agent" title={agentTitle} data-task-agent>
+          <span class="iris-task-agent-dot" style="background: {task.agentColor}" aria-hidden="true"></span>
+          <span class="truncate">{task.agentName}</span>
+        </span>
+      {/if}
+      {#if sessionLink}
+        {#if sessionLink.current || !onOpenSession}
+          <span class="truncate iris-dim" data-task-session-current>{sessionLink.text}</span>
+        {:else}
+          <button
+            type="button"
+            class="iris-task-session iris-focus-ring"
+            title="Open the chat that started this task"
+            data-task-session
+            onclick={() => onOpenSession?.()}
+          >
+            <span class="truncate">{sessionLink.text}</span>
+            <span aria-hidden="true">↗</span>
+          </button>
+        {/if}
+      {/if}
+    </div>
+
+    {#if task.lastOutputLine && !outputOpen}
+      <div class="iris-task-last text-scaled-[10.5px]" title={task.lastOutputLine} data-task-last-line>
+        {task.lastOutputLine}
+      </div>
+    {/if}
+
     <div class="iris-task-actions">
       <button
         type="button"
@@ -176,7 +227,6 @@
         </button>
       {/if}
     </div>
-
   {/if}
 
   {#if error}
@@ -194,14 +244,6 @@
   .iris-task-actions button, .iris-task-session {
     position: relative;
   }
-  .compact .iris-task-meta {
-    overflow: hidden;
-    flex-wrap: nowrap;
-  }
-  .activity {
-    color: var(--text-muted);
-    font-family: var(--font-mono);
-  }
   .iris-task-row {
     position: relative;
     display: flex;
@@ -213,9 +255,18 @@
     background: var(--subagent-row-wash);
     line-height: 1.2;
     font-weight: 400;
+    transition: background 150ms ease;
   }
   .iris-task-row.compact {
+    justify-content: center;
+    min-height: 23px;
     padding-block: 2px;
+    padding-inline: 5px;
+    border-radius: 6px;
+    background: transparent;
+  }
+  .iris-task-row.compact:hover {
+    background: var(--subagent-row-wash-hover);
   }
   .iris-task-row-open {
     background: var(--subagent-row-wash-hover);
@@ -226,22 +277,37 @@
     gap: 5px;
     min-width: 0;
   }
-  .iris-task-dot {
+  .iris-task-indicator {
+    display: inline-flex;
     flex: none;
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: var(--text-dim);
+    align-items: center;
+    justify-content: center;
+    width: 11px;
+    height: 11px;
+    color: var(--text-dim);
   }
-  .iris-task-dot-running {
-    background: var(--ok);
-    box-shadow: 0 0 0 3px var(--ok-soft);
+  .iris-task-indicator-paused {
+    color: var(--warn);
   }
-  .iris-task-dot-paused {
-    background: var(--warn);
+  .iris-task-indicator-failed {
+    color: var(--err);
   }
-  .iris-task-dot-failed {
-    background: var(--err);
+  .iris-task-indicator-done,
+  .iris-task-indicator-stopped,
+  .iris-task-indicator-stale {
+    color: var(--text-dim);
+    opacity: 0.8;
+  }
+  .iris-task-spinner {
+    overflow: visible;
+  }
+  .iris-task-spinner-track {
+    stroke: var(--working-spinner-track);
+  }
+  .iris-task-spinner-arc {
+    stroke: var(--working-spinner);
+    transform-origin: center;
+    animation: iris-task-spin 0.9s linear infinite;
   }
   .iris-task-label {
     flex: 1;
@@ -257,26 +323,50 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     cursor: pointer;
+    transition:
+      color 150ms ease,
+      opacity 150ms ease;
+  }
+  .iris-task-row.compact .iris-task-label {
+    color: var(--text);
+  }
+  .iris-task-row.compact:hover .iris-task-label {
+    color: var(--ink);
+  }
+  .iris-task-row.compact.iris-task-row-closed .iris-task-label {
+    color: var(--text-dim);
+    opacity: 0.82;
+  }
+  .iris-task-row.compact.iris-task-row-closed .iris-task-time {
+    opacity: 0.72;
+  }
+  .iris-task-row.compact.iris-task-row-closed:hover .iris-task-label {
+    color: var(--text);
+    opacity: 1;
+  }
+  .iris-task-row.compact.iris-task-row-closed:hover .iris-task-time {
+    opacity: 1;
   }
   .iris-task-time {
     flex: none;
     color: var(--text-dim);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+    transition: opacity 150ms ease;
   }
   .iris-task-meta {
     display: flex;
     align-items: center;
     gap: 5px;
     min-width: 0;
-    padding-left: 12px;
+    padding-left: 16px;
     color: var(--text-muted);
   }
   .iris-task-state {
     flex: none;
   }
   .iris-task-state-running {
-    color: var(--ok-ink);
+    color: var(--info-ink);
   }
   .iris-task-state-paused,
   .iris-task-state-stopped {
@@ -314,7 +404,7 @@
     text-decoration: underline;
   }
   .iris-task-last {
-    padding-left: 12px;
+    padding-left: 16px;
     overflow: hidden;
     color: var(--text-dim);
     font-family: var(--font-mono);
@@ -325,17 +415,34 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-    padding: 1px 0 0 12px;
+    padding: 1px 0 0 16px;
   }
   .iris-task-stop:hover:not(:disabled) {
     color: var(--err-ink);
   }
   .iris-task-error {
-    margin: 2px 0 0 12px;
+    margin: 2px 0 0 16px;
     padding: 4px 7px;
     border-radius: 7px;
     background: var(--err-soft);
     color: var(--err-ink);
     line-height: 1.4;
+  }
+
+  @keyframes iris-task-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .iris-task-row,
+    .iris-task-label,
+    .iris-task-time {
+      transition: none;
+    }
+    .iris-task-spinner-arc {
+      animation: none;
+    }
   }
 </style>

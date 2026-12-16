@@ -53,6 +53,8 @@ export interface SettingsUiState {
   menuTransparency: MenuTransparency;
   /** Release channel for in-app updates (`stable` default, or `main`). */
   updateChannel: UpdateChannel;
+  /** Whether Iris re-attaches and resumes active sessions after app or local gateway restarts. */
+  autoResumeAfterRestart: boolean;
 }
 
 /** The configured roster, for sections that offer hosts, agents or projects to choose from. */

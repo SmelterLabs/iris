@@ -10,7 +10,7 @@
  *
  * Plain TypeScript with no Svelte or DOM dependency (tests in `unread.test.ts`).
  */
-import { isWorkingStatus } from './sessions';
+import { filterSessions, isWorkingStatus } from './sessions';
 import type { SeenMarker, SeenMarkers, SessionSummary } from './types';
 
 /** Most markers kept; beyond it the ones with the oldest activity are dropped. */
@@ -220,4 +220,62 @@ export function parseSeenMarkers(raw: unknown): SeenMarkers {
     out[key] = marker;
   }
   return out;
+}
+
+export interface AgentUnreadOptions {
+  /** Optional host scope matching the header host filter. */
+  hostId?: string | null;
+  /** Include archived sessions when the sidebar is currently showing them. */
+  showArchived?: boolean;
+  /** Exclude automated/cron sessions when the sidebar is hiding them. */
+  hideAutomated?: boolean;
+}
+
+/**
+ * Count unread sessions per `agentId` across the sidebar's visibility scope (`hostId`,
+ * `showArchived`, `hideAutomated`, and excluding internal worker sessions), intentionally
+ * ignoring `agentFilter` and `search` so unread indicators remain visible on other agents.
+ */
+export function countUnreadByAgent(
+  sessions: readonly SessionSummary[],
+  opts: AgentUnreadOptions = {},
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const visible = filterSessions(sessions, {
+    hostId: opts.hostId,
+    showArchived: opts.showArchived,
+    hideAutomated: opts.hideAutomated,
+  });
+  for (const session of visible) {
+    if (session.unread !== true) continue;
+    counts.set(session.agentId, (counts.get(session.agentId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** Compact count label for an agent filter pill unread badge (`1`..`99`, then `99+`). */
+export function formatUnreadCount(count: number): string {
+  return count > 99 ? '99+' : String(count);
+}
+
+/**
+ * Tooltip (`title`) and accessible name (`aria-label`) for an agent filter pill.
+ * Keeps existing behavior when there are no unread sessions and appends the exact
+ * unread count when `unreadCount > 0`.
+ */
+export function agentChipLabel(
+  agentName: string,
+  hostName: string | null,
+  showHosts: boolean,
+  unreadCount: number,
+): { title: string | undefined; ariaLabel: string | undefined } {
+  const base = showHosts && hostName ? `${agentName} on ${hostName}` : agentName;
+  if (unreadCount > 0) {
+    const label = `${base} · ${unreadCount} unread`;
+    return { title: label, ariaLabel: label };
+  }
+  return {
+    title: showHosts && hostName ? base : undefined,
+    ariaLabel: undefined,
+  };
 }

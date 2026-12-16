@@ -145,9 +145,12 @@ describe('taskKey', () => {
 });
 
 describe('taskPaneSummary', () => {
-  it('includes finished rows exactly once and distinguishes paused work', () => {
+  it('uses the Background tasks title with active counts, or finished count when idle', () => {
     expect(taskPaneSummary([status('running'), status('paused'), status('exited')]))
-      .toBe('Tasks · 1 running · 1 paused · 1 finished');
-    expect(taskPaneSummary([status('killed'), status('exited')])).toBe('Tasks · 2 finished');
+      .toBe('Background tasks · 1 running · 1 paused');
+    expect(taskPaneSummary([status('running'), status('exited')]))
+      .toBe('Background tasks · 1 running');
+    expect(taskPaneSummary([status('killed'), status('exited')]))
+      .toBe('Background tasks · 2 finished');
   });
 });

@@ -111,12 +111,17 @@
   --subagent-pill-sheen: rgb(255 255 255 / 0.13);
   --subagent-pill-quiet: rgb(255 255 255 / 0.08);
   --subagent-pill-quiet-hover: rgb(255 255 255 / 0.16);
-  /* Sub-agent rows and the agent pane: a row's resting and hovered wash, the bar on the
-     pane's edge tick, and the accent light under the pane. */
+  /* Sub-agent rows and the working panes: a row's resting and hovered wash, the resize
+     grip bar, the softer right-docked drawer border/shadow, and the working spinner ring. */
   --subagent-row-wash: rgb(255 255 255 / 0.025);
   --subagent-row-wash-hover: rgb(255 255 255 / 0.06);
   --agent-pane-tick-bar: rgb(255 255 255 / 0.28);
-  --agent-pane-glow: rgb(144 128 248 / 0.22);
+  --agent-pane-glow: rgb(144 128 248 / 0.14);
+  --working-pane-border: rgb(255 255 255 / 0.10);
+  --working-pane-border-hover: rgb(255 255 255 / 0.18);
+  --working-pane-shadow: 0 6px 20px -10px rgb(0 0 0 / 0.50);
+  --working-spinner: #8a96ff;
+  --working-spinner-track: rgb(138 150 255 / 0.24);
   /* The sub-agent stream pane: the task bubble, the translucent wells of its reasoning and
      tool calls, the reply bubble, the footer's shade and the Stop button's hover. */
   --subagent-stream-task: rgb(144 128 248 / 0.14);

@@ -162,7 +162,7 @@ export function isOlderApiChat(
 }
 
 export function filterSessions(
-  sessions: SessionSummary[],
+  sessions: readonly SessionSummary[],
   opts: SessionFilterOptions,
 ): SessionSummary[] {
   const needle = (opts.search ?? '').trim().toLowerCase();
