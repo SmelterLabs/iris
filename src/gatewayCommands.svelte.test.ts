@@ -265,13 +265,20 @@ it('shows multiple gateway command replies and keeps chronological order when a 
   expect(transcript().textContent?.match(/Here is the explanation\./g)).toHaveLength(1);
 });
 
-it('shows gateway command errors once without stuck running state and preserves local Iris commands', async () => {
-  vi.mocked(sendTurn).mockResolvedValueOnce({
-    runId: 'adm_cmd_err',
-    status: 'started',
-    inputText: '/save invalid-format',
-    images: [],
-  });
+it('shows gateway command errors once, keeps them across subsequent sends and dismiss, and preserves local Iris commands', async () => {
+  vi.mocked(sendTurn)
+    .mockResolvedValueOnce({
+      runId: 'adm_cmd_err',
+      status: 'started',
+      inputText: '/save invalid-format',
+      images: [],
+    })
+    .mockResolvedValueOnce({
+      runId: 'adm_next_turn',
+      status: 'started',
+      inputText: 'Follow up question',
+      images: [],
+    });
 
   typeDraft('/save invalid-format').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await settle();
@@ -293,10 +300,77 @@ it('shows gateway command errors once without stuck running state and preserves 
   await settle();
   expect(transcript().textContent?.match(/Unsupported export format: invalid-format/g)).toHaveLength(1);
 
+  // Sending another message replaces activeRuns[key], yet the failed command and its error
+  // stay in the transcript in chronological order without disappearing or duplicating.
+  typeDraft('Follow up question').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+  storedBySession.first = [
+    ...storedBySession.first,
+    { id: 3, role: 'user', content: 'Follow up question', timestamp: 200 },
+    { id: 4, role: 'assistant', content: 'Follow up answer.', timestamp: 201 },
+  ];
+  emitFrame('adm_next_turn', 3, { event: 'message.start' });
+  emitFrame('adm_next_turn', 4, { event: 'message.delta', delta: 'Follow up answer.' });
+  emitFrame('adm_next_turn', 5, {
+    event: 'message.complete',
+    status: 'completed',
+    output: 'Follow up answer.',
+    persisted: true,
+  });
+  await settle();
+
+  const userTexts = [...transcript().querySelectorAll<HTMLElement>('[data-block="user"] [data-sent-text]')].map((el) =>
+    el.textContent?.trim(),
+  );
+  expect(userTexts).toEqual(['Hello', '/save invalid-format', 'Follow up question']);
+  expect(transcript().textContent?.match(/Unsupported export format: invalid-format/g)).toHaveLength(1);
+  expect(transcript().textContent?.match(/Follow up answer\./g)).toHaveLength(1);
+
+  // Reload again to confirm both remain once each.
+  openMenu();
+  reloadMenuItem()!.click();
+  await settle();
+  expect(transcript().textContent?.match(/Unsupported export format: invalid-format/g)).toHaveLength(1);
+  expect(transcript().textContent?.match(/Follow up answer\./g)).toHaveLength(1);
+
   // Local Iris built-in commands (e.g. /title, /model) stay local and never call sendTurn.
   vi.mocked(ipc.patchSession).mockResolvedValueOnce({ ...sessions[0], title: 'Renamed Locally' });
   typeDraft('/title Renamed Locally').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await settle();
   expect(ipc.patchSession).toHaveBeenCalledWith('local-root', 'first', { title: 'Renamed Locally' });
-  expect(sendTurn).toHaveBeenCalledTimes(1);
+  expect(sendTurn).toHaveBeenCalledTimes(2);
+});
+
+it('keeps an unpersisted failed command in the transcript when Dismiss clears its overlay notice', async () => {
+  vi.mocked(sendTurn).mockResolvedValueOnce({
+    runId: 'adm_cmd_dismiss',
+    status: 'started',
+    inputText: '/save bad',
+    images: [],
+  });
+
+  typeDraft('/save bad').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+  emitFrame('adm_cmd_dismiss', 1, { event: 'message.start' });
+  emitFrame('adm_cmd_dismiss', 2, {
+    event: 'message.complete',
+    status: 'failed',
+    error: 'Unsupported export format: bad',
+  });
+  await settle();
+
+  const dismissBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+    (btn) => btn.textContent?.trim() === 'Dismiss',
+  )!;
+  expect(dismissBtn).toBeTruthy();
+  dismissBtn.click();
+  await settle();
+
+  expect(
+    [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Dismiss',
+    ),
+  ).toBeUndefined();
+  expect(transcript().textContent).toContain('/save bad');
+  expect(transcript().textContent?.match(/Unsupported export format: bad/g)).toHaveLength(1);
 });

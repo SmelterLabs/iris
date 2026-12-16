@@ -2089,6 +2089,40 @@
   }
 
   const MAX_EPHEMERAL_TURNS_PER_SESSION = 50;
+  const lastHistorySnapshotBySession = new Map<
+    string,
+    { messages: PersistedMessage[]; historyTurns: Turn[]; highestId: number | null }
+  >();
+
+  function rememberUnpersistedRun(
+    key: string,
+    run: ActiveRunState,
+    info?: {
+      messages: PersistedMessage[];
+      historyTurns: Turn[];
+      anchorId: number | null;
+      anchorTurnCount: number | null;
+    },
+  ) {
+    if (!isRunTerminal(run.status)) return;
+    const cached = info ? undefined : lastHistorySnapshotBySession.get(key);
+    if (!info && !cached) return;
+    const messages = info ? info.messages : cached!.messages;
+    const historyTurns = info ? info.historyTurns : cached!.historyTurns;
+    const anchorId = info ? info.anchorId : cached!.highestId;
+    const anchorTurnCount = info ? info.anchorTurnCount : historyTurns.length;
+    const context = liveMatchContext(run, anchorId, messages);
+    if (isRunPersistedInHistory(run, historyTurns, messages, context)) return;
+    const afterMessageId = anchorId ?? highestMessageId(messages);
+    const afterTurnCount = anchorTurnCount ?? historyTurns.length;
+    const entry = createEphemeralTurn(run, afterMessageId, afterTurnCount, context);
+    if (!entry) return;
+    const existing = ephemeralTurnsBySession[key] ?? [];
+    const nextList = [...existing.filter((item) => item.runId !== entry.runId), entry].slice(
+      -MAX_EPHEMERAL_TURNS_PER_SESSION,
+    );
+    ephemeralTurnsBySession = { ...ephemeralTurnsBySession, [key]: nextList };
+  }
 
   function handleHistoryLoaded(
     key: string,
@@ -2099,11 +2133,17 @@
       anchorTurnCount: number | null;
     },
   ) {
-    let existing = ephemeralTurnsBySession[key] ?? [];
+    if (info) {
+      lastHistorySnapshotBySession.set(key, {
+        messages: info.messages,
+        historyTurns: info.historyTurns,
+        highestId: highestMessageId(info.messages),
+      });
+    }
+    const existing = ephemeralTurnsBySession[key] ?? [];
     if (info && existing.length > 0) {
       const pruned = prunePersistedEphemeralTurns(existing, info.historyTurns, info.messages);
       if (pruned.length !== existing.length) {
-        existing = pruned;
         if (pruned.length === 0) {
           const nextEphemeral = { ...ephemeralTurnsBySession };
           delete nextEphemeral[key];
@@ -2115,25 +2155,14 @@
     }
 
     const current = activeRuns[key];
-    if (current && current.status === 'completed' && !current.pendingSteer) {
-      if (info) {
-        const context = liveMatchContext(current, info.anchorId, info.messages);
-        if (!isRunPersistedInHistory(current, info.historyTurns, info.messages, context)) {
-          const afterMessageId = info.anchorId ?? highestMessageId(info.messages);
-          const afterTurnCount = info.anchorTurnCount ?? info.historyTurns.length;
-          const entry = createEphemeralTurn(current, afterMessageId, afterTurnCount, context);
-          if (entry) {
-            const nextList = [...existing.filter((item) => item.runId !== entry.runId), entry].slice(
-              -MAX_EPHEMERAL_TURNS_PER_SESSION,
-            );
-            ephemeralTurnsBySession = { ...ephemeralTurnsBySession, [key]: nextList };
-          }
-        }
+    if (current && isRunTerminal(current.status)) {
+      rememberUnpersistedRun(key, current, info);
+      if (current.status === 'completed' && !current.pendingSteer) {
+        const next = { ...activeRuns };
+        delete next[key];
+        activeRuns = next;
+        runIdToSessionKey.delete(current.runId);
       }
-      const next = { ...activeRuns };
-      delete next[key];
-      activeRuns = next;
-      runIdToSessionKey.delete(current.runId);
     }
   }
 
@@ -2305,6 +2334,9 @@
     ephemeralTurnsBySession = Object.fromEntries(
       Object.entries(ephemeralTurnsBySession).filter(([key]) => agentIds.has(key.split(':')[0] ?? '')),
     );
+    for (const key of [...lastHistorySnapshotBySession.keys()]) {
+      if (!agentIds.has(key.split(':')[0] ?? '')) lastHistorySnapshotBySession.delete(key);
+    }
     titleCapsByAgent = {};
     for (const p of pendingSessions) {
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
@@ -3045,6 +3077,7 @@
         delete nextEphemeral[key];
         ephemeralTurnsBySession = nextEphemeral;
       }
+      lastHistorySnapshotBySession.delete(key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -3287,6 +3320,11 @@
     sentAtMs: number,
   ) {
     const key = sessionKey(target);
+    const previous = activeRuns[key];
+    if (previous && isRunTerminal(previous.status)) {
+      rememberUnpersistedRun(key, previous);
+      runIdToSessionKey.delete(previous.runId);
+    }
     const { runId } = accepted;
     const initial = createInitialRunState({
       runId,
@@ -3976,6 +4014,11 @@
           directSend={canSendDirectly(selectedSession, connectionAgents)}
           olderApiChat={isOlderApiChat(selectedSession, connectionAgents)}
           onDismissRun={() => {
+            const current = activeRuns[selKey];
+            if (current && isRunTerminal(current.status)) {
+              rememberUnpersistedRun(selKey, current);
+              runIdToSessionKey.delete(current.runId);
+            }
             const next = { ...activeRuns };
             delete next[selKey];
             activeRuns = next;
