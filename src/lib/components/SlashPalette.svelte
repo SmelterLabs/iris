@@ -13,7 +13,7 @@
 </script>
 
 <div
-  class="iris-float absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-64 overflow-y-auto p-1.5"
+  class="iris-float absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-[min(16rem,var(--iris-palette-max-h,16rem))] overflow-y-auto p-1.5"
 >
   <div class="mb-1 flex items-center justify-between px-2 py-0.5 text-scaled-[10px] uppercase tracking-wider iris-dim">
     <span>Commands &amp; Agent Skills</span>
