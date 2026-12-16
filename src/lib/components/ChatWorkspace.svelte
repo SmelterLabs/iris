@@ -1754,10 +1754,14 @@
         const loadedMessages = messages;
         const loadedTurns = buildHistoryTurns(loadedMessages);
         const currentRun = untrack(() => activeRun);
-        const runAnchor =
-          currentRun && currentRun.sessionKey === loadKey
-            ? (anchorByRun.get(currentRun.runId) ?? sendAnchorBySession.get(loadKey) ?? null)
-            : (sendAnchorBySession.get(loadKey) ?? null);
+        let runAnchor: SendAnchor | null = null;
+        if (currentRun && currentRun.sessionKey === loadKey) {
+          runAnchor = anchorByRun.get(currentRun.runId) ?? null;
+          if (!runAnchor) {
+            runAnchor = anchorFor(currentRun);
+            rememberRunAnchor(currentRun.runId, runAnchor);
+          }
+        }
         onHistoryLoaded?.({
           sessionKey: loadKey,
           messages: loadedMessages,
@@ -1799,22 +1803,25 @@
     turnCount: number;
   }
 
-  // Highest stored message id (and turn count) at the moment a message was sent, keyed by
-  // session and run. Tells a stored copy of the running turn apart from an earlier identical
-  // message, and places unpersisted command replies in chronological order.
+  // One-shot handoff of the highest stored message id (and turn count) from `handleSubmit`
+  // until the resulting `activeRun` claims it into `anchorByRun` by run id.
   const sendAnchorBySession = new Map<string, SendAnchor>();
   /** When the stored messages in `messages` were read. */
   let historyLoadedAtMs: number | null = null;
 
   /**
    * Highest stored message id that is certainly older than the run, or null. For a message
-   * sent from here that is the id noted at the send. A turn that was not sent from here has
-   * one only when the transcript on screen was read before the turn began.
+   * sent from here that is the id noted at the send (consumed once into `anchorByRun`). A turn
+   * that was not sent from this composer has one only when the transcript on screen was read
+   * before the turn began.
    */
   function anchorFor(run: ActiveRunState): SendAnchor {
     if (isOwnRun(run)) {
       const recorded = sendAnchorBySession.get(run.sessionKey);
-      if (recorded) return recorded;
+      if (recorded) {
+        sendAnchorBySession.delete(run.sessionKey);
+        return recorded;
+      }
     }
     const readBefore =
       loadedSessionKey === run.sessionKey && historyLoadedAtMs !== null && historyLoadedAtMs < run.startedAt;
@@ -1825,7 +1832,15 @@
         }
       : { id: null, turnCount: 0 };
   }
+  const MAX_RUN_ANCHORS = 50;
   const anchorByRun = new Map<string, SendAnchor>();
+  function rememberRunAnchor(runId: string, anchor: SendAnchor) {
+    anchorByRun.set(runId, anchor);
+    if (anchorByRun.size > MAX_RUN_ANCHORS) {
+      const oldest = anchorByRun.keys().next().value;
+      if (oldest !== undefined) anchorByRun.delete(oldest);
+    }
+  }
 
   const viewKey = $derived(`${session.agentId}:${session.id}`);
   /** Chips can go with a steer: the gateway is known to take them and has not refused them here. */
@@ -1881,7 +1896,7 @@
   });
   const liveContext = $derived.by((): LiveMatchContext | null => {
     if (!activeRun) return null;
-    if (!anchorByRun.has(activeRun.runId)) anchorByRun.set(activeRun.runId, anchorFor(activeRun));
+    if (!anchorByRun.has(activeRun.runId)) rememberRunAnchor(activeRun.runId, anchorFor(activeRun));
     return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId)?.id ?? null, messages);
   });
   const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext, ephemeralTurns));
@@ -2179,6 +2194,7 @@
       await onSend(trimmed, currentAttachments);
       saveRecents(rememberRecentFiles(recents, currentAttachments, Date.now()));
     } catch (err) {
+      sendAnchorBySession.delete(originKey);
       // Only restore draft/error if the user is still viewing the same session
       if (`${session.agentId}:${session.id}` === originKey) {
         onDraftChange(trimmed);

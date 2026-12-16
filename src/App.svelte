@@ -2089,9 +2089,10 @@
   }
 
   const MAX_EPHEMERAL_TURNS_PER_SESSION = 50;
-  const lastHistorySnapshotBySession = new Map<
+  /** Lightweight pre-send anchor metadata per session (scalar counts only; never retains message arrays). */
+  const lastHistoryAnchorBySession = new Map<
     string,
-    { messages: PersistedMessage[]; historyTurns: Turn[]; highestId: number | null }
+    { highestId: number | null; turnCount: number }
   >();
   /** Pre-send history anchor recorded per run so post-run reloads never shift a run's own anchor. */
   const runSendAnchorByRunId = new Map<
@@ -2119,15 +2120,19 @@
   ) {
     if (!isRunTerminal(run.status)) return;
     if (persistedRunIds.has(run.runId)) return;
-    const cached = info ? undefined : lastHistorySnapshotBySession.get(key);
-    if (!info && !cached) return;
-    const messages = info ? info.messages : cached!.messages;
-    const historyTurns = info ? info.historyTurns : cached!.historyTurns;
+    const existing = ephemeralTurnsBySession[key] ?? [];
+    if (!info && existing.some((item) => item.runId === run.runId)) return;
     const recordedAnchor = runSendAnchorByRunId.get(run.runId);
-    const anchorId = info ? info.anchorId : (recordedAnchor ? recordedAnchor.anchorId : null);
+    const sessionAnchor = info ? undefined : lastHistoryAnchorBySession.get(key);
+    if (!info && !recordedAnchor && !sessionAnchor) return;
+    const messages = info ? info.messages : [];
+    const historyTurns = info ? info.historyTurns : [];
+    const anchorId = info
+      ? info.anchorId
+      : (recordedAnchor ? recordedAnchor.anchorId : (sessionAnchor?.highestId ?? null));
     const anchorTurnCount = info
       ? info.anchorTurnCount
-      : (recordedAnchor ? recordedAnchor.anchorTurnCount : null);
+      : (recordedAnchor ? recordedAnchor.anchorTurnCount : (sessionAnchor?.turnCount ?? null));
     if (info && !recordedAnchor) {
       runSendAnchorByRunId.set(run.runId, {
         anchorId: info.anchorId,
@@ -2135,15 +2140,14 @@
       });
     }
     const context = liveMatchContext(run, anchorId, messages);
-    if (isRunPersistedInHistory(run, historyTurns, messages, context)) {
+    if (info && isRunPersistedInHistory(run, historyTurns, messages, context)) {
       persistedRunIds.add(run.runId);
       return;
     }
-    const afterMessageId = anchorId ?? highestMessageId(messages);
-    const afterTurnCount = anchorTurnCount ?? historyTurns.length;
+    const afterMessageId = anchorId ?? (info ? highestMessageId(messages) : null);
+    const afterTurnCount = anchorTurnCount ?? (info ? historyTurns.length : 0);
     const entry = createEphemeralTurn(run, afterMessageId, afterTurnCount, context);
     if (!entry) return;
-    const existing = ephemeralTurnsBySession[key] ?? [];
     const nextList = [...existing.filter((item) => item.runId !== entry.runId), entry].slice(
       -MAX_EPHEMERAL_TURNS_PER_SESSION,
     );
@@ -2160,10 +2164,9 @@
     },
   ) {
     if (info) {
-      lastHistorySnapshotBySession.set(key, {
-        messages: info.messages,
-        historyTurns: info.historyTurns,
+      lastHistoryAnchorBySession.set(key, {
         highestId: highestMessageId(info.messages),
+        turnCount: info.historyTurns.length,
       });
     }
     const existing = ephemeralTurnsBySession[key] ?? [];
@@ -2360,8 +2363,8 @@
     ephemeralTurnsBySession = Object.fromEntries(
       Object.entries(ephemeralTurnsBySession).filter(([key]) => agentIds.has(key.split(':')[0] ?? '')),
     );
-    for (const key of [...lastHistorySnapshotBySession.keys()]) {
-      if (!agentIds.has(key.split(':')[0] ?? '')) lastHistorySnapshotBySession.delete(key);
+    for (const key of [...lastHistoryAnchorBySession.keys()]) {
+      if (!agentIds.has(key.split(':')[0] ?? '')) lastHistoryAnchorBySession.delete(key);
     }
     titleCapsByAgent = {};
     for (const p of pendingSessions) {
@@ -3103,7 +3106,7 @@
         delete nextEphemeral[key];
         ephemeralTurnsBySession = nextEphemeral;
       }
-      lastHistorySnapshotBySession.delete(key);
+      lastHistoryAnchorBySession.delete(key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -3352,10 +3355,10 @@
       forgetRunTracking(previous.runId);
     }
     const { runId } = accepted;
-    const preSendSnapshot = lastHistorySnapshotBySession.get(key);
+    const preSendAnchor = lastHistoryAnchorBySession.get(key);
     runSendAnchorByRunId.set(runId, {
-      anchorId: preSendSnapshot ? preSendSnapshot.highestId : null,
-      anchorTurnCount: preSendSnapshot ? preSendSnapshot.historyTurns.length : 0,
+      anchorId: preSendAnchor ? preSendAnchor.highestId : null,
+      anchorTurnCount: preSendAnchor ? preSendAnchor.turnCount : 0,
     });
     const initial = createInitialRunState({
       runId,
