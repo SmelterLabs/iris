@@ -1086,7 +1086,7 @@ fn selection_target(raw: &str, base: Option<&str>) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-fn selection_command(target: &Path) -> (&'static str, Vec<String>) {
+pub(crate) fn selection_command(target: &Path) -> (&'static str, Vec<String>) {
     if let Some(parent) = target.parent() {
         if cfg!(windows) {
             return ("explorer.exe", vec!["/select,".into(), display_path(target)]);

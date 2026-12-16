@@ -604,6 +604,7 @@ pub(crate) async fn resolve_media(
                         Source::Local(file.into()),
                         result.size.unwrap(),
                         mime,
+                        &result.name,
                     )
                     .await?,
             );
@@ -683,7 +684,7 @@ pub(crate) async fn resolve_media(
         };
         let url = state
             .media
-            .register(state, cfg, agent_id, web, source, size, mime)
+            .register(state, cfg, agent_id, web, source, size, mime, remote_name)
             .await?;
         return Ok(InlineMediaResult {
             status: "ok".into(),
