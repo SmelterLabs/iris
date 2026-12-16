@@ -1002,6 +1002,15 @@ Select **Update available** on the status bar or **Update** in **Settings → Ab
 
 **Reload UI** refreshes a development window. **Restart Iris** starts an available build; **Rebuild & Restart** builds from source first. **Sync & Restart Gateway** copies the local bridge and restarts the local gateway. **Restart Gateway** is not a way to fix an incorrect key. If agents on that gateway still have background tasks running, Iris lists them before a restart (also before an update that restarts the gateway) and lets you cancel, stop them first, or continue without stopping them; a restart can end such a task or leave it running where its output can no longer be read. If the gateway is still starting, Iris keeps checking. Don't issue another restart. If a build fails, read the error and check the checkout and build prerequisites before retrying.
 
+### Resume active sessions after restarts
+
+**Resume active sessions after restarts** in **Settings → About → Updates** is **On** by default so updates and local gateway restarts do not leave your active chats stranded:
+
+- **During an Iris update or app restart:** Iris remembers the chat you had open and reopens it automatically when it comes back (without overriding an `iris://` session link you clicked). Any turns still running on your gateways are re-attached automatically so live streaming, tool activity, and status indicators resume without you having to click or send another message.
+- **During a local gateway restart (including Sync & Restart Gateway):** Once the gateway is healthy again, Iris checks every session that was active before the restart, clears any stuck interrupted turn state, skips turns that already finished, and sends a single automatic continuation turn preserving each session's model and reasoning effort so work picks up where it left off.
+- **Chats waiting for you are never auto-sent:** If a chat was waiting for your tool approval or answer to a question before the restart, Iris skips automatic continuation, re-attaches it so its prompt reappears, and lets you decide.
+- **Status feedback:** When sessions are resumed, re-attached, or left paused waiting on your input, Iris shows a quiet, dismissible banner at the top of the workspace summarizing what happened (with a quick link to open any waiting chat). Turn **Resume active sessions after restarts** **Off** in **Settings → About → Updates** if you prefer not to auto-continue interrupted turns after a gateway restart.
+
 ## Using Iris on the web
 
 Open the private address supplied by your operator. The server runs the workspace, not your phone. Its configuration decides which agents and sessions you see. Desktop credentials do not carry over. If you operate the service, see [server setup](TECHNICAL-GUIDE.md#web-server).
