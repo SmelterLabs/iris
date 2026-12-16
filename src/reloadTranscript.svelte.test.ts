@@ -243,3 +243,63 @@ it('deduplicates a live turn on reload and still loads saved history at completi
   expect(transcript().textContent).toContain('Saved answer');
   expect(transcript().textContent?.match(/Continue/g)).toHaveLength(1);
 });
+
+it('loads earlier pages when clicking or scrolling to top and keeps them across reload', async () => {
+  messages.mockReset();
+  messages
+    .mockResolvedValueOnce({
+      data: [{ id: 10, role: 'user', content: 'Latest turn' }],
+      session_id: 'second',
+      pagination: { has_more: true, next_cursor: 'cur-older-1' },
+    })
+    .mockResolvedValueOnce({
+      data: [{ id: 5, role: 'user', content: 'Middle turn' }],
+      session_id: 'second',
+      pagination: { has_more: true, next_cursor: 'cur-older-2' },
+    })
+    .mockResolvedValueOnce({
+      data: [{ id: 1, role: 'user', content: 'Earliest turn' }],
+      session_id: 'second',
+      pagination: { has_more: false, next_cursor: null },
+    })
+    .mockResolvedValueOnce({
+      data: [
+        { id: 10, role: 'user', content: 'Latest turn' },
+        { id: 11, role: 'assistant', content: 'Fresh reply' },
+      ],
+      session_id: 'second',
+      pagination: { has_more: true, next_cursor: 'cur-older-1' },
+    });
+
+  row('Second').querySelector('button')!.click();
+  await settle();
+  expect(transcript().textContent).toContain('Latest turn');
+  const loadBtn = document.querySelector<HTMLButtonElement>('[data-older-history-bar] button');
+  expect(loadBtn?.textContent?.trim()).toBe('Load earlier messages');
+
+  // Click to load first older page
+  loadBtn!.click();
+  await settle();
+  expect(messages).toHaveBeenNthCalledWith(2, 'local-root', 'second', 200, undefined, 'cur-older-1');
+  expect(transcript().textContent).toContain('Middle turn');
+  expect(transcript().textContent).toContain('Latest turn');
+
+  // Scroll near top to auto-load next older page
+  const el = transcript();
+  Object.defineProperty(el, 'scrollHeight', { value: 1200, configurable: true });
+  Object.defineProperty(el, 'clientHeight', { value: 400, configurable: true });
+  el.scrollTop = 20;
+  el.dispatchEvent(new Event('scroll'));
+  await settle();
+  expect(messages).toHaveBeenNthCalledWith(3, 'local-root', 'second', 200, undefined, 'cur-older-2');
+  expect(transcript().textContent).toContain('Earliest turn');
+  expect(document.querySelector('[data-older-history-bar]')).toBeNull();
+
+  // Reloading the latest page keeps previously loaded older turns
+  openMenu(row('Second'));
+  reload()!.click();
+  await settle();
+  expect(transcript().textContent).toContain('Earliest turn');
+  expect(transcript().textContent).toContain('Middle turn');
+  expect(transcript().textContent).toContain('Fresh reply');
+});
