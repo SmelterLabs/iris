@@ -127,6 +127,7 @@ interface PreviewState {
   modelEvents: Map<string, ModelSwitchEvent[]>;
   tokensCleared: Set<string>;
   accountPools: Map<string, ReturnType<typeof previewAccountPool>>;
+  activeSessionHint: { agentId: string; sessionId: string } | null;
   serial: number;
   replies: number;
 }
@@ -279,6 +280,7 @@ function freshState(): PreviewState {
     modelEvents: new Map(),
     tokensCleared: new Set(),
     accountPools: new Map(),
+    activeSessionHint: null,
     serial: 0,
     replies: 0,
   };
@@ -1885,6 +1887,16 @@ const handlers: Record<string, Handler> = {
     state.notes.set(String(projectId), str(text) ?? '');
     return null;
   },
+
+  // Post-restart session resume: remember the open session in memory; nothing restarts in Preview.
+  set_active_session_hint: ({ agentId, sessionId }) => {
+    const a = str(agentId)?.trim() ?? '';
+    const s = str(sessionId)?.trim() ?? '';
+    state.activeSessionHint = a && s ? { agentId: a, sessionId: s } : null;
+    return null;
+  },
+  get_restart_resume_state: () => null,
+  run_restart_resume: () => null,
 
   // Attachments: sending files needs a real host, so only the questions are answered.
   attachments_capabilities: () => ({

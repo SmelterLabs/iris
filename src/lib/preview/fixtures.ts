@@ -88,6 +88,7 @@ export function previewConfig(): IrisConfig {
       chatTextSize: 100,
       sidebarTextSize: 100,
       menuTransparency: 'glass',
+      autoResumeAfterRestart: true,
       favoriteModels: [{ provider: 'anthropic', model: 'claude-fable-5-2' }],
     },
     agentSettings: {

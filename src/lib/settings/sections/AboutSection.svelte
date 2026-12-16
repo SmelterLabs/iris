@@ -87,6 +87,11 @@
     await onUiChange({ updateChannel: next });
   }
 
+  async function handleAutoResumeChange(next: boolean) {
+    if (next === ui.autoResumeAfterRestart) return;
+    await onUiChange({ autoResumeAfterRestart: next });
+  }
+
   function handleOpenUpdate() {
     if (updating || !onOpenUpdate) return;
     onOpenUpdate(updateCheck);
@@ -161,6 +166,40 @@
         onclick={() => handleChannelChange('main')}
       >
         Main
+      </button>
+    </div>
+  </SettingRow>
+
+  <SettingRow
+    label="Resume active sessions after restarts"
+    description="Re-attaches still-running chats after app updates and automatically continues interrupted turns after a gateway restart. Chats waiting on approval or a question are always left for you."
+  >
+    <div
+      class="iris-card-subtle inline-flex items-center gap-0.5 rounded-lg p-0.5"
+      role="radiogroup"
+      aria-label="Resume active sessions after restarts"
+    >
+      <button
+        type="button"
+        role="radio"
+        aria-checked={ui.autoResumeAfterRestart}
+        class="rounded-md px-3 py-1 text-xs transition-colors {ui.autoResumeAfterRestart
+          ? 'iris-pill-active font-medium iris-ink'
+          : 'iris-muted hover:iris-text'}"
+        onclick={() => handleAutoResumeChange(true)}
+      >
+        On
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={!ui.autoResumeAfterRestart}
+        class="rounded-md px-3 py-1 text-xs transition-colors {!ui.autoResumeAfterRestart
+          ? 'iris-pill-active font-medium iris-ink'
+          : 'iris-muted hover:iris-text'}"
+        onclick={() => handleAutoResumeChange(false)}
+      >
+        Off
       </button>
     </div>
   </SettingRow>

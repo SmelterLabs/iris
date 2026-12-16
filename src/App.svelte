@@ -11,6 +11,7 @@
   import GatewayRestartGuardHost from './lib/components/GatewayRestartGuardHost.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
+  import RestartResumeToast from './lib/components/RestartResumeToast.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
   import ChatLinks from './lib/components/ChatLinks.svelte';
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
@@ -43,6 +44,7 @@
     getSession,
     getSessionLinks,
     getAccountPool,
+    getRestartResumeState,
     getSessionMessages,
     getSessionSeen,
     getSessionMetrics,
@@ -54,6 +56,7 @@
     listSkills,
     listenDeepLink,
     listenHostLinkReady,
+    listenRestartResumeUpdated,
     listenRunEvents,
     listenSessionsChanged,
     listenSessionTurns,
@@ -62,11 +65,13 @@
     loadLocalSessionState,
     patchSession,
     respondPendingApproval,
+    runRestartResume,
     saveAgentSettings,
     saveLocalSessionState,
     saveNewSessionDefaults,
     saveSessionSeen,
     saveUiPreferences,
+    setActiveSessionHint,
     setSessionModel,
     steerRun,
     stopRun,
@@ -109,6 +114,14 @@
     type MenuTransparency,
   } from './lib/menuGlass';
   import { DEFAULT_UPDATE_CHANNEL, parseUpdateChannel } from './lib/updater';
+  import {
+    DEFAULT_AUTO_RESUME_AFTER_RESTART,
+    describeRestartResumeNotice,
+    parseAutoResumeAfterRestart,
+    resolveRestartReopenSession,
+    sessionsToReattachFromResume,
+    type RestartResumeNotice,
+  } from './lib/restartResume';
   import {
     hasColdUnavailableFavorite,
     mergeSameHostModelOptions,
@@ -288,6 +301,7 @@
   } from './lib/textZoom';
   import type {
     ActiveRunState,
+    ActiveSessionHint,
     ActivityDetailMode,
     AgentFetchError,
     AgentSettings,
@@ -308,6 +322,7 @@
     ModelOptionsResponse,
     ModelSwitchEvent,
     NewSessionDefaults,
+    RestartResumeUpdatedEvent,
     OrderByDial,
     OrderDirection,
     PersistedMessage,
@@ -400,6 +415,12 @@
   let refreshingAccountUsage = $state(false);
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
   let updateChannel = $state<UpdateChannel>(DEFAULT_UPDATE_CHANNEL);
+  let autoResumeAfterRestart = $state(DEFAULT_AUTO_RESUME_AFTER_RESTART);
+  let restartResumeNotice = $state<RestartResumeNotice | null>(null);
+  let dismissedRestartNoticeId: string | null = null;
+  let appliedRestartReopenId: string | null = null;
+  let startupHasDeepLink = false;
+  let lastActiveSessionHintKey: string | null = null;
   let updateCheck = $state<UpdateCheckResult | null>(null);
   let updateChecking = $state(false);
   let updateCheckError = $state<string | null>(null);
@@ -467,6 +488,7 @@
       statusBarAccountUsage,
       menuTransparency,
       updateChannel,
+      autoResumeAfterRestart,
       rightRailOpen: railState.open,
       rightRailWidth,
       rightRailTab: railState.tab,
@@ -658,6 +680,7 @@
   let unlistenSubagentEvents: UnlistenFn | null = null;
   let unlistenSessionsChanged: UnlistenFn | null = null;
   let unlistenHostLinkReady: UnlistenFn | null = null;
+  let unlistenRestartResumeUpdated: UnlistenFn | null = null;
   let gatewayPushRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let unlistenStreamReconnect: (() => void) | null = null;
   /**
@@ -1723,6 +1746,19 @@
     }
   });
 
+  // Keep the backend informed of the open chat so a pre-restart snapshot can reopen it afterwards.
+  $effect(() => {
+    if (!bootstrap) return;
+    const target =
+      selectedSession && !selectedSession.localOnly
+        ? { agentId: selectedSession.agentId, sessionId: selectedSession.id }
+        : null;
+    const key = target ? `${target.agentId}:${target.sessionId}` : '';
+    if (key === lastActiveSessionHintKey) return;
+    lastActiveSessionHintKey = key;
+    void setActiveSessionHint(target?.agentId ?? null, target?.sessionId ?? null).catch(() => {});
+  });
+
   /**
    * Ask the gateways which sessions are working, so a turn started by another client or
    * another agent's message shows in the sidebar. Skipped while the window is hidden.
@@ -2354,6 +2390,7 @@
     projectOrder = config.ui.projectOrder ?? [];
     agentOrder = parseAgentOrder(config.ui.agentOrder);
     smartFolders = config.ui.smartFolders ?? [];
+    autoResumeAfterRestart = parseAutoResumeAfterRestart(config.ui.autoResumeAfterRestart);
     agentSettings = parseAgentSettings(config.agentSettings);
 
     const agentIds = new Set(config.agents.map((a) => a.id));
@@ -2398,11 +2435,14 @@
         if (watchedSession) {
           void refreshSessionSubagents(watchedSession.agentId, watchedSession.id);
         }
+        void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
       });
+      unlistenRestartResumeUpdated = await listenRestartResumeUpdated(handleRestartResumeUpdated);
       unlistenStreamReconnect = onEventStreamReconnected(handleEventStreamReconnected);
       unlistenSandboxes = await listenSandboxesChanged((list) => (agentSandboxes = list));
       agentSandboxes = await listSandboxes();
       unlistenDeepLink = await listenDeepLink((target) => {
+        startupHasDeepLink = true;
         void openDeepLinkTarget(target);
       });
       unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
@@ -2446,6 +2486,7 @@
       statusBarAccountUsage = parseStatusBarAccountUsage(data.config.ui.statusBarAccountUsage);
       menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
       updateChannel = parseUpdateChannel(data.config.ui.updateChannel);
+      autoResumeAfterRestart = parseAutoResumeAfterRestart(data.config.ui.autoResumeAfterRestart);
       startupAgentId = parseStartupAgentId(data.config.ui.startupAgentId);
       ({ hostFilter, agentFilter: sidebarAgentFilter } = resolveStartupView(
         startupAgentId,
@@ -2472,9 +2513,11 @@
       await refreshAll();
       void pollRemoteRunning();
       const initialLink = await takePendingDeepLink();
+      startupHasDeepLink = Boolean(initialLink);
       if (initialLink) {
         void openDeepLinkTarget(initialLink);
       }
+      void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
       void cleanUpEmptyGatewaySessions().catch(() => {
         // Quiet by design; the next launch looks again.
       });
@@ -2491,6 +2534,7 @@
     unlistenSubagentEvents?.();
     unlistenSessionsChanged?.();
     unlistenHostLinkReady?.();
+    unlistenRestartResumeUpdated?.();
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
     unlistenStreamReconnect?.();
     unlistenSandboxes?.();
@@ -2603,6 +2647,9 @@
     if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
       updateChannel = patch.updateChannel;
       void refreshAppUpdateCheck(updateChannel);
+    }
+    if (patch.autoResumeAfterRestart !== undefined) {
+      autoResumeAfterRestart = patch.autoResumeAfterRestart;
     }
     try {
       // Favorites, new-session defaults and the agent settings have their own save paths,
@@ -3670,6 +3717,112 @@
   let sessionReveal = $state<{ seq: number; agentId: string; archived?: boolean } | null>(null);
   let sessionRevealSeq = 0;
 
+  function revealAndSelectSession(found: SessionSummary) {
+    actionError = null;
+    setSettingsOpen(false);
+    activeView = 'sessions';
+    selectedSessionKey = sessionKey(found);
+    // Only widen the in-memory host view when the target lives on a different host;
+    // never overwrite the user's saved hostFilter preference in config.json.
+    if (hostFilter !== null && hostFilter !== found.hostId) {
+      hostFilter = null;
+    }
+    sessionReveal = {
+      seq: ++sessionRevealSeq,
+      agentId: found.agentId,
+      archived: found.archived,
+    };
+  }
+
+  function watchReattachedSessions(targets: ActiveSessionHint[]) {
+    for (const target of targets) {
+      void watchSession(target.agentId, target.sessionId).catch(() => {});
+    }
+  }
+
+  async function reconcileRestartResume(options: { hasDeepLink: boolean }) {
+    let state;
+    try {
+      state = await getRestartResumeState();
+    } catch {
+      return;
+    }
+    if (!state) return;
+
+    let reopen = resolveRestartReopenSession(state, sessions, {
+      hasDeepLink: options.hasDeepLink,
+      currentSelectedKey: selectedSessionKey,
+      appliedRestartId: appliedRestartReopenId,
+    });
+    if (
+      !reopen &&
+      state.activeSession &&
+      !options.hasDeepLink &&
+      !selectedSessionKey &&
+      appliedRestartReopenId !== state.restartId
+    ) {
+      try {
+        const fetched = await getSession(state.activeSession.agentId, state.activeSession.sessionId);
+        // Re-check after awaiting in case a deep link or user click arrived meanwhile.
+        if (!startupHasDeepLink && !selectedSessionKey && appliedRestartReopenId !== state.restartId) {
+          replaceSession(fetched);
+          reopen = fetched;
+        }
+      } catch {
+        // Session may no longer exist or its host may still be connecting.
+      }
+    }
+    if (reopen) {
+      appliedRestartReopenId = state.restartId;
+      revealAndSelectSession(reopen);
+    }
+
+    const targets = sessionsToReattachFromResume(state);
+    if (reopen && !targets.some((t) => t.agentId === reopen.agentId && t.sessionId === reopen.id)) {
+      targets.push({ agentId: reopen.agentId, sessionId: reopen.id });
+    }
+    watchReattachedSessions(targets);
+
+    if (state.settled) {
+      const notice = describeRestartResumeNotice(state);
+      if (notice && notice.restartId !== dismissedRestartNoticeId) {
+        restartResumeNotice = notice;
+      }
+      return;
+    }
+
+    if (state.counts.pending > 0 && autoResumeAfterRestart) {
+      void runRestartResume()
+        .then((updated) => {
+          if (!updated) return;
+          const notice = describeRestartResumeNotice(updated);
+          if (notice && notice.restartId !== dismissedRestartNoticeId) {
+            restartResumeNotice = notice;
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  function handleRestartResumeUpdated(event: RestartResumeUpdatedEvent) {
+    const notice = describeRestartResumeNotice(event);
+    if (notice && notice.restartId !== dismissedRestartNoticeId) {
+      restartResumeNotice = notice;
+    }
+    watchReattachedSessions(sessionsToReattachFromResume(event));
+    if (
+      selectedSession &&
+      !selectedSession.localOnly &&
+      event.sessionIds.includes(selectedSession.id)
+    ) {
+      invalidateHistory(sessionKey(selectedSession));
+    }
+    void pollRemoteRunning();
+    if (!loadingSessions) {
+      void refreshAll();
+    }
+  }
+
   async function openDeepLinkTarget(target: DeepLinkTarget) {
     const agents = bootstrap?.config.agents ?? [];
     const { session: found, fetchedDirectly } = await resolveDeepLinkTarget(target, {
@@ -3685,20 +3838,7 @@
     if (fetchedDirectly) {
       replaceSession(found);
     }
-    actionError = null;
-    setSettingsOpen(false);
-    activeView = 'sessions';
-    selectedSessionKey = sessionKey(found);
-    // Only widen the in-memory host view when the target lives on a different host;
-    // never overwrite the user's saved hostFilter preference in config.json.
-    if (hostFilter !== null && hostFilter !== found.hostId) {
-      hostFilter = null;
-    }
-    sessionReveal = {
-      seq: ++sessionRevealSeq,
-      agentId: found.agentId,
-      archived: found.archived,
-    };
+    revealAndSelectSession(found);
   }
 
   function jumpToNextApproval() {
@@ -3866,6 +4006,22 @@
     onStatus={(status, checkedAtMs) => {
       deployStatus = status;
       deployCheckedAtMs = checkedAtMs;
+    }}
+  />
+
+  <RestartResumeToast
+    notice={restartResumeNotice}
+    onDismiss={() => {
+      if (restartResumeNotice) dismissedRestartNoticeId = restartResumeNotice.restartId;
+      restartResumeNotice = null;
+    }}
+    onOpenSession={(target) => {
+      void openDeepLinkTarget({
+        sessionId: target.sessionId,
+        agentId: target.agentId,
+        host: null,
+        profile: null,
+      });
     }}
   />
 
@@ -4232,6 +4388,7 @@
             statusBarAccountUsage,
             menuTransparency,
             updateChannel,
+            autoResumeAfterRestart,
           }}
           config={{
             hosts: about.config.hosts,
