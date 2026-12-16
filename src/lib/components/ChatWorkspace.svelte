@@ -596,6 +596,12 @@
   }
 
   let pinnedToBottom = $state(true);
+  let nextHistoryCursor = $state<string | null>(null);
+  let hasMoreHistory = $state(false);
+  let loadingOlderHistory = $state(false);
+  let olderHistoryError = $state<string | null>(null);
+  let olderPagesLoaded = false;
+  let olderLoadSeq = 0;
 
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
   /** The session's model as assistive technology reads it on the composer's model button. */
@@ -1535,6 +1541,130 @@
     }
   }
 
+  const HISTORY_PAGE_SIZE = 200;
+  const TOP_LOAD_THRESHOLD_PX = 160;
+  const MAX_INITIAL_AUTO_FILL_PAGES = 2;
+
+  interface HistoryPageResponse {
+    data?: PersistedMessage[];
+    messages?: PersistedMessage[];
+    session_id?: string;
+    forkRevision?: string;
+    next_cursor?: string | null;
+    pagination?: { has_more?: boolean; next_cursor?: string | null };
+  }
+
+  function parseHistoryPage(res: unknown): {
+    items: PersistedMessage[];
+    nextCursor: string | null;
+    hasMore: boolean;
+    sessionId?: string;
+    forkRevision?: string;
+  } {
+    if (Array.isArray(res)) {
+      return { items: res as PersistedMessage[], nextCursor: null, hasMore: false };
+    }
+    const raw = (res ?? {}) as HistoryPageResponse;
+    const items = raw.data ?? raw.messages ?? [];
+    const rawCursor = raw.pagination?.next_cursor ?? raw.next_cursor ?? null;
+    const nextCursor =
+      typeof rawCursor === 'string' && rawCursor.trim().length > 0 ? rawCursor : null;
+    const hasMore = nextCursor !== null && (raw.pagination?.has_more ?? true);
+    return {
+      items,
+      nextCursor,
+      hasMore,
+      sessionId: raw.session_id,
+      forkRevision: raw.forkRevision,
+    };
+  }
+
+  function firstNumericId(list: PersistedMessage[]): number | null {
+    for (const m of list) {
+      if (typeof m.id === 'number') return m.id;
+    }
+    return null;
+  }
+
+  function lastNumericId(list: PersistedMessage[]): number | null {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (typeof list[i].id === 'number') return list[i].id as number;
+    }
+    return null;
+  }
+
+  async function loadOlderHistory(options: { keepBottom?: boolean } = {}): Promise<boolean> {
+    const cursor = nextHistoryCursor;
+    const aid = historyAgentId;
+    const sid = historySessionId;
+    const loadKey = `${aid}:${sid}`;
+    if (!cursor || !hasMoreHistory || loadingOlderHistory || loadingHistory || historyLocalOnly) {
+      return false;
+    }
+    const seq = ++olderLoadSeq;
+    loadingOlderHistory = true;
+    olderHistoryError = null;
+    try {
+      const res = await getSessionMessages(aid, sid, HISTORY_PAGE_SIZE, undefined, cursor);
+      if (seq !== olderLoadSeq || loadedSessionKey !== loadKey) return false;
+      const page = parseHistoryPage(res);
+      const existingIds = new Set(
+        messages.map((m) => m.id).filter((id): id is number => typeof id === 'number'),
+      );
+      const older = page.items.filter(
+        (m) => typeof m.id !== 'number' || !existingIds.has(m.id),
+      );
+      const prevScrollHeight = transcriptEl?.scrollHeight ?? 0;
+      const prevScrollTop = transcriptEl?.scrollTop ?? 0;
+      if (older.length > 0) {
+        if (!options.keepBottom) pinnedToBottom = false;
+        messages = [...older, ...messages];
+        olderPagesLoaded = true;
+      }
+      const nextCursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+      nextHistoryCursor = nextCursor;
+      hasMoreHistory = nextCursor !== null && page.hasMore && older.length > 0;
+      await tick();
+      if (seq !== olderLoadSeq || loadedSessionKey !== loadKey) return false;
+      if (transcriptEl) {
+        if (options.keepBottom) {
+          transcriptEl.scrollTop = transcriptEl.scrollHeight;
+        } else {
+          const delta = transcriptEl.scrollHeight - prevScrollHeight;
+          if (delta > 0) {
+            transcriptEl.scrollTop = prevScrollTop + delta;
+          }
+        }
+      }
+      return older.length > 0;
+    } catch (err) {
+      if (seq === olderLoadSeq && loadedSessionKey === loadKey) {
+        olderHistoryError = err instanceof Error ? err.message : String(err);
+      }
+      return false;
+    } finally {
+      if (seq === olderLoadSeq) {
+        loadingOlderHistory = false;
+      }
+    }
+  }
+
+  async function fillViewportWithOlderHistory(loadKey: string, maxPages: number) {
+    for (let i = 0; i < maxPages; i += 1) {
+      if (
+        loadedSessionKey !== loadKey ||
+        !hasMoreHistory ||
+        !transcriptEl ||
+        transcriptEl.clientHeight <= 0 ||
+        transcriptEl.scrollHeight > transcriptEl.clientHeight + 40
+      ) {
+        break;
+      }
+      const loaded = await loadOlderHistory({ keepBottom: true });
+      if (!loaded) break;
+    }
+  }
+
   // Load persisted messages whenever session or historyVersion changes
   $effect(() => {
     const aid = historyAgentId;
@@ -1547,6 +1677,12 @@
     if (loadedSessionKey !== loadKey || historyLocalOnly) {
       messages = [];
       loadedSessionKey = null;
+      nextHistoryCursor = null;
+      hasMoreHistory = false;
+      loadingOlderHistory = false;
+      olderHistoryError = null;
+      olderPagesLoaded = false;
+      olderLoadSeq += 1;
     }
     // A new session that has not been created on the gateway yet has no history to load.
     if (historyLocalOnly) {
@@ -1558,21 +1694,60 @@
     loadingHistory = true;
     historyError = null;
 
-    getSessionMessages(aid, sid, 200)
+    getSessionMessages(aid, sid, HISTORY_PAGE_SIZE)
       .then((res) => {
         if (cancelled) return;
-        const raw = res as { data?: PersistedMessage[]; messages?: PersistedMessage[]; session_id?: string; forkRevision?: string };
-        messages = raw?.data ?? raw?.messages ?? [];
-        forkRevision = raw?.session_id === sid ? raw.forkRevision ?? null : raw?.session_id ? 'lineage' : null;
+        const page = parseHistoryPage(res);
+        const firstLoad = loadedSessionKey !== loadKey;
+        if (!firstLoad && olderPagesLoaded && page.items.length > 0) {
+          const firstNewId = firstNumericId(page.items);
+          const lastNewId = lastNumericId(page.items);
+          const lastOldId = lastNumericId(messages);
+          if (
+            firstNewId !== null &&
+            lastNewId !== null &&
+            (lastOldId === null || lastNewId >= lastOldId)
+          ) {
+            const olderPrefix = messages.filter(
+              (m) => typeof m.id === 'number' && m.id < firstNewId,
+            );
+            if (olderPrefix.length > 0) {
+              messages = [...olderPrefix, ...page.items];
+            } else {
+              messages = page.items;
+              nextHistoryCursor = page.nextCursor;
+              hasMoreHistory = page.hasMore;
+            }
+          } else {
+            messages = page.items;
+            nextHistoryCursor = page.nextCursor;
+            hasMoreHistory = page.hasMore;
+            olderPagesLoaded = false;
+          }
+        } else {
+          messages = page.items;
+          nextHistoryCursor = page.nextCursor;
+          hasMoreHistory = page.hasMore;
+          if (firstLoad) olderPagesLoaded = false;
+        }
+        forkRevision =
+          page.sessionId === sid
+            ? page.forkRevision ?? null
+            : page.sessionId
+              ? 'lineage'
+              : null;
         // Opening a session starts at its end. Reloading the session in view (after a
         // turn, or from the session menu) keeps the reading position.
-        const firstLoad = loadedSessionKey !== loadKey;
         loadedSessionKey = loadKey;
         historyLoadedAtMs = Date.now();
         if (firstLoad) pinnedToBottom = true;
         onHistoryLoaded?.();
         tick().then(() => {
-          if (!cancelled) scrollToBottom(firstLoad);
+          if (cancelled) return;
+          scrollToBottom(firstLoad);
+          if (firstLoad && hasMoreHistory) {
+            void fillViewportWithOlderHistory(loadKey, MAX_INITIAL_AUTO_FILL_PAGES);
+          }
         });
       })
       .catch((err) => {
@@ -1783,6 +1958,15 @@
       transcriptEl.scrollTop,
       transcriptEl.clientHeight,
     );
+    if (
+      hasMoreHistory &&
+      !loadingOlderHistory &&
+      !loadingHistory &&
+      !olderHistoryError &&
+      transcriptEl.scrollTop <= TOP_LOAD_THRESHOLD_PX
+    ) {
+      void loadOlderHistory();
+    }
   }
 
   async function handleTranscriptClick(e: MouseEvent) {
@@ -2347,6 +2531,32 @@
       <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
            turns and the turn in progress are the same structure and render the same way. -->
       <div class="iris-chat-column space-y-4" data-zoom-anchors>
+        {#if hasMoreHistory || loadingOlderHistory || olderHistoryError}
+          <div class="flex items-center justify-center py-1" data-older-history-bar>
+            {#if loadingOlderHistory}
+              <span class="text-scaled-[11px] iris-muted">Loading earlier messages…</span>
+            {:else if olderHistoryError}
+              <div class="flex items-center gap-2 text-scaled-[11px] iris-muted">
+                <span>Could not load earlier messages: {olderHistoryError}</span>
+                <button
+                  type="button"
+                  class="iris-pill iris-focus-ring px-2.5 py-0.5 text-scaled-[11px] iris-ink"
+                  onclick={() => void loadOlderHistory()}
+                >
+                  Retry
+                </button>
+              </div>
+            {:else}
+              <button
+                type="button"
+                class="iris-pill iris-focus-ring px-3 py-1 text-scaled-[11px] iris-muted hover:iris-ink"
+                onclick={() => void loadOlderHistory()}
+              >
+                Load earlier messages
+              </button>
+            {/if}
+          </div>
+        {/if}
         {#each turns as turn, turnIndex (turn.id)}
           {@const tail = tailBlock(turn)}
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
