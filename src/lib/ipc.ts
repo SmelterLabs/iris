@@ -38,6 +38,8 @@ import type {
   ProviderAccountPool,
   ProviderAuthSnapshot,
   RespondPendingApprovalRequest,
+  RestartResumeState,
+  RestartResumeUpdatedEvent,
   RunStreamPayload,
   SeenMarkers,
   SessionLinkStatus,
@@ -961,4 +963,37 @@ export async function controlBackgroundTask(
     taskId,
     action,
   });
+}
+
+// --- Post-restart session resume --------------------------------------------------------------
+
+/** Record the currently open session so a pre-restart snapshot can reopen it afterwards. */
+export async function setActiveSessionHint(
+  agentId: string | null,
+  sessionId: string | null,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeCommand('set_active_session_hint', { agentId, sessionId });
+}
+
+/** Return pending or recently reconciled restart-resume state, including any session to reopen. */
+export async function getRestartResumeState(): Promise<RestartResumeState | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCommand<RestartResumeState | null>('get_restart_resume_state');
+}
+
+/** Idempotently reconcile and resume any pending sessions captured before a recent restart. */
+export async function runRestartResume(): Promise<RestartResumeState | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCommand<RestartResumeState | null>('run_restart_resume');
+}
+
+/** Subscribe to post-restart session resume updates emitted by the backend. */
+export async function listenRestartResumeUpdated(
+  handler: (event: RestartResumeUpdatedEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listenEvent<RestartResumeUpdatedEvent>('iris://restart-resume-updated', (event) =>
+    handler(event.payload),
+  );
 }

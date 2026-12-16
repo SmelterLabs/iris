@@ -64,6 +64,7 @@ const UI: SettingsUiState = {
   statusBarAccountUsage: false,
   menuTransparency: 'glass',
   updateChannel: 'stable',
+  autoResumeAfterRestart: true,
 };
 
 const APP: SettingsAppInfo = {
@@ -97,18 +98,19 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-async function mountAbout(app: SettingsAppInfo) {
+async function mountAbout(app: SettingsAppInfo, uiOverrides: Partial<SettingsUiState> = {}) {
   const onOpenUpdate = vi.fn();
+  const onUiChange = vi.fn();
   const target = document.createElement('div');
   document.body.appendChild(target);
   mounted.push(
     mount(AboutSection, {
       target,
-      props: { ui: UI, app, config: CONFIG, onUiChange: vi.fn(), onOpenUpdate },
+      props: { ui: { ...UI, ...uiOverrides }, app, config: CONFIG, onUiChange, onOpenUpdate },
     }),
   );
   await settle();
-  return { target, onOpenUpdate };
+  return { target, onOpenUpdate, onUiChange };
 }
 
 describe('AboutSection', () => {
@@ -138,5 +140,45 @@ describe('AboutSection', () => {
     expect(onOpenUpdate).toHaveBeenCalledTimes(1);
     expect(onOpenUpdate).toHaveBeenCalledWith(UPDATE_AVAILABLE);
     expect(ipc.applyAppUpdate).not.toHaveBeenCalled();
+  });
+
+  it('defaults Resume active sessions after restarts to On and persists toggle changes', async () => {
+    const { target, onUiChange } = await mountAbout(APP);
+    const group = target.querySelector<HTMLElement>(
+      '[role="radiogroup"][aria-label="Resume active sessions after restarts"]',
+    );
+    expect(group).not.toBeNull();
+    const radios = Array.from(group!.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    const onBtn = radios.find((b) => b.textContent?.trim() === 'On');
+    const offBtn = radios.find((b) => b.textContent?.trim() === 'Off');
+    expect(onBtn?.getAttribute('aria-checked')).toBe('true');
+    expect(offBtn?.getAttribute('aria-checked')).toBe('false');
+
+    // Clicking the already-selected option does nothing.
+    onBtn!.click();
+    await settle();
+    expect(onUiChange).not.toHaveBeenCalled();
+
+    // Turning it off persists autoResumeAfterRestart: false.
+    offBtn!.click();
+    await settle();
+    expect(onUiChange).toHaveBeenCalledTimes(1);
+    expect(onUiChange).toHaveBeenCalledWith({ autoResumeAfterRestart: false });
+  });
+
+  it('allows turning Resume active sessions after restarts back On when disabled', async () => {
+    const { target, onUiChange } = await mountAbout(APP, { autoResumeAfterRestart: false });
+    const group = target.querySelector<HTMLElement>(
+      '[role="radiogroup"][aria-label="Resume active sessions after restarts"]',
+    );
+    const radios = Array.from(group!.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    const onBtn = radios.find((b) => b.textContent?.trim() === 'On');
+    const offBtn = radios.find((b) => b.textContent?.trim() === 'Off');
+    expect(onBtn?.getAttribute('aria-checked')).toBe('false');
+    expect(offBtn?.getAttribute('aria-checked')).toBe('true');
+
+    onBtn!.click();
+    await settle();
+    expect(onUiChange).toHaveBeenCalledWith({ autoResumeAfterRestart: true });
   });
 });

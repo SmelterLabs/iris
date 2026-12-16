@@ -5,7 +5,7 @@
 //! streaming. All gateway bearer tokens remain strictly inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
-use crate::{account_pool, agent_models, folders, provider_auth, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, workspace_settings, AppState, IrisState};
+use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, workspace_settings, AppState, IrisState};
 use axum::extract::{Path as AxumPath, State as AxumState};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -1043,6 +1043,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             let resolved = crate::updater::UpdateChannel::parse(
                 channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
             );
+            let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
             map_cmd(
                 crate::updater::apply_web_update(
                     resolved,
@@ -1051,10 +1052,18 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
                     &state.gateway,
                     &state.links,
                     active,
+                    &resume_ctx,
                 )
                 .await,
             )
         }
+        "set_active_session_hint" => map_cmd(restart_resume::set_active_session_hint(
+            state,
+            opt_arg(&args, "agentId")?,
+            opt_arg(&args, "sessionId")?,
+        )),
+        "get_restart_resume_state" => map_cmd(restart_resume::get_restart_resume_state(state)),
+        "run_restart_resume" => map_cmd(restart_resume::run_restart_resume(state).await),
 
         // Desktop-only commands return a clear message when invoked from a browser.
         "open_config_folder"
@@ -1140,6 +1149,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // Restart-resume IPC commands are exposed over HTTP too.
+        let hint_resp = client
+            .post(format!("{base}/api/cmd/set_active_session_hint"))
+            .json(&json!({ "agentId": "agent-alpha", "sessionId": "sess-1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hint_resp.status(), reqwest::StatusCode::OK);
+
+        let state_resp = client
+            .post(format!("{base}/api/cmd/get_restart_resume_state"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(state_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(state_resp.json::<Value>().await.unwrap(), Value::Null);
+
+        let run_resp = client
+            .post(format!("{base}/api/cmd/run_restart_resume"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(run_resp.status(), reqwest::StatusCode::OK);
 
         server.abort();
     }
