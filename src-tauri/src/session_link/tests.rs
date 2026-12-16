@@ -2276,3 +2276,189 @@ async fn model_route_status_records_routed_events_and_streams_temporary_model_wi
     assert_eq!(parsed.events[0].effort.as_deref(), Some("medium"));
     assert_eq!(parsed.events[2].kind, "fallback");
 }
+
+#[tokio::test]
+async fn immediate_gateway_command_replies_deliver_output_without_deltas_or_stuck_state() {
+    let save_usage = concat!(
+        "Usage: /save <format> [path]\n",
+        "\n",
+        "Export the current conversation to a file.\n",
+        "Formats:\n",
+        "  markdown, md   Save as Markdown\n",
+        "  json           Save as raw JSON transcript\n",
+        "  html           Save as standalone HTML\n",
+    );
+    let status_reply = "Session: s-1\nModel: alpha-large\nMessages: 2\nStatus: idle";
+
+    let call_num = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&call_num);
+    let fake = Fake::start(basic(move |method, _| match method {
+        "prompt.submit" => {
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            Some(Reply::Ok(json!({ "admission_id": format!("cmd-{n}"), "status": "started" })))
+        }
+        _ => None,
+    }))
+    .await;
+    let mut b = bench(&fake);
+
+    // 1. Bare /save command: message.start + message.complete with text and zero deltas, no persisted_turn.
+    let (run1, _) = b.link.send_turn(SID, "/save", Vec::new(), None, "sub-save").await.expect("send /save");
+    b.link.subscribe(&run1, false).await.expect("subscribe /save");
+    fake.event("message.start", 1, Some("cmd-1"), json!({}));
+    fake.event("message.complete", 2, Some("cmd-1"), json!({
+        "text": save_usage,
+        "content": save_usage,
+        "status": "complete",
+        "outcome": "completed"
+    }));
+    assert_eq!(b.next_frame().await["event"], "message.start");
+    let done1 = b.next_frame().await;
+    assert_eq!(done1["event"], "message.complete");
+    assert_eq!(done1["status"], "completed");
+    assert_eq!(done1["output"], save_usage);
+    assert!(done1.get("persisted").is_none());
+    assert_eq!(b.link.get_run(&run1).await.unwrap()["status"], "completed");
+    assert_eq!(b.link.get_run(&run1).await.unwrap()["output"], save_usage);
+
+    // 2. Another gateway command (/status) returning reply via `content` only (no `text`, no deltas).
+    let (run2, _) = b.link.send_turn(SID, "/status", Vec::new(), None, "sub-status").await.expect("send /status");
+    b.link.subscribe(&run2, false).await.expect("subscribe /status");
+    fake.event("message.start", 3, Some("cmd-2"), json!({}));
+    fake.event("message.complete", 4, Some("cmd-2"), json!({
+        "content": status_reply,
+        "status": "complete",
+        "outcome": "completed"
+    }));
+    assert_eq!(b.next_frame().await["event"], "message.start");
+    let done2 = b.next_frame().await;
+    assert_eq!(done2["event"], "message.complete");
+    assert_eq!(done2["status"], "completed");
+    assert_eq!(done2["output"], status_reply);
+    assert!(done2.get("persisted").is_none());
+}
+
+#[tokio::test]
+async fn fast_command_reply_without_start_or_with_terminal_receipt_never_strands() {
+    // Case A: terminal receipt on prompt.submit with no WS frames emitted (e.g. synchronous settle).
+    let status_text = "Active model: alpha-large";
+    let fake = Fake::start(basic(move |method, params| match method {
+        "prompt.submit" => {
+            if params["text"] == "/status" {
+                Some(Reply::Ok(json!({ "admission_id": "sync-1", "status": "terminal" })))
+            } else {
+                Some(Reply::Ok(json!({ "admission_id": "fast-2", "status": "started" })))
+            }
+        }
+        "prompt.receipt" => Some(Reply::Ok(json!({
+            "admission_id": "sync-1",
+            "status": "terminal",
+            "outcome": "completed",
+            "result": { "final_response": status_text }
+        }))),
+        _ => None,
+    }))
+    .await;
+    let mut b = bench(&fake);
+
+    let (run1, _) = b.link.send_turn(SID, "/status", Vec::new(), None, "sub-sync").await.expect("send /status");
+    b.link.subscribe(&run1, false).await.expect("subscribe /status");
+    let done1 = b.next_frame().await;
+    assert_eq!(done1["event"], "message.complete");
+    assert_eq!(done1["status"], "completed");
+    assert_eq!(done1["output"], status_text);
+    assert_eq!(b.link.get_run(&run1).await.unwrap()["status"], "completed");
+
+    // Case B: message.complete arrives directly (no message.start) while prompt.submit is in flight.
+    let key = SessionKey::new("agent-alpha", SID);
+    let conn = {
+        let mut guard = b.link.lock();
+        let track = guard.sessions.get_mut(&key).unwrap();
+        track.expecting = 1;
+        track.conn
+    };
+    let out = b.link.host.on_event(
+        conn,
+        Some("agent-alpha"),
+        &json!({
+            "type": "message.complete",
+            "session_id": SID,
+            "seq": 2,
+            "admission_id": "direct-1",
+            "payload": { "text": "Direct command output", "status": "complete" }
+        }),
+        false,
+    );
+    assert!(out.is_empty());
+    b.link.subscribe(&run_id_of("direct-1"), false).await.expect("subscribe direct");
+    let done2 = b.next_frame().await;
+    assert_eq!(done2["event"], "message.complete");
+    assert_eq!(done2["status"], "completed");
+    assert_eq!(done2["output"], "Direct command output");
+}
+
+#[tokio::test]
+async fn gateway_command_errors_and_replay_epoch_rotation_settle_cleanly() {
+    let call_num = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&call_num);
+    let fake = Fake::start(basic(move |method, _| match method {
+        "prompt.submit" => {
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            Some(Reply::Ok(json!({ "admission_id": format!("err-{n}"), "status": "started" })))
+        }
+        _ => None,
+    }))
+    .await;
+    let mut b = bench(&fake);
+
+    // 1. An `error` event carrying an `admission_id` fails the run cleanly instead of stranding it.
+    let (run1, _) = b.link.send_turn(SID, "/save bogus", Vec::new(), None, "sub-err-1").await.expect("send");
+    b.link.subscribe(&run1, false).await.expect("subscribe");
+    fake.event("message.start", 10, Some("err-1"), json!({}));
+    assert_eq!(b.next_frame().await["event"], "message.start");
+    fake.event("error", 11, Some("err-1"), json!({ "message": "Unsupported export format: bogus" }));
+    let failed1 = b.next_frame().await;
+    assert_eq!(failed1["event"], "message.complete");
+    assert_eq!(failed1["status"], "failed");
+    assert_eq!(failed1["error"], "Unsupported export format: bogus");
+    assert_eq!(b.link.get_run(&run1).await.unwrap()["status"], "failed");
+
+    // 2. After an idle replay_epoch rotation (seq resets to 1), command events are still delivered.
+    let (run2, _) = b.link.send_turn(SID, "/save", Vec::new(), None, "sub-epoch").await.expect("send");
+    b.link.subscribe(&run2, false).await.expect("subscribe");
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "message.start",
+            "session_id": SID,
+            "seq": 1,
+            "replay_epoch": "epoch-2",
+            "execution_generation": 1,
+            "admission_id": "err-2",
+            "payload": {}
+        }
+    })));
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "message.complete",
+            "session_id": SID,
+            "seq": 2,
+            "replay_epoch": "epoch-2",
+            "execution_generation": 1,
+            "admission_id": "err-2",
+            "payload": {
+                "text": "Usage: /save <format>",
+                "status": "complete",
+                "outcome": "completed"
+            }
+        }
+    })));
+    assert_eq!(b.next_frame().await["event"], "message.start");
+    let done2 = b.next_frame().await;
+    assert_eq!(done2["event"], "message.complete");
+    assert_eq!(done2["status"], "completed");
+    assert_eq!(done2["output"], "Usage: /save <format>");
+}

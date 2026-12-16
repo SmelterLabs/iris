@@ -585,4 +585,54 @@ describe('native gateway event reducer', () => {
     // Previously activated route remains recorded for the turn notice.
     expect(state.usedRoutes).toHaveLength(1);
   });
+
+  it('populates reply text from message.complete without prior deltas and tracks persisted flag', () => {
+    let state = createInitialRunState({
+      runId: 'adm_cmd_1',
+      agentId: 'agent-alpha',
+      sessionId: 'sess_1',
+      userText: '/save',
+      sentText: '/save',
+      nowMs: 1000,
+    });
+
+    state = applyRunStreamPayload(state, framePayload('adm_cmd_1', 1, { event: 'message.start' }), 1010);
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_cmd_1', 2, {
+        event: 'message.complete',
+        status: 'completed',
+        output: 'Usage: /save <format>',
+      }),
+      1020,
+    );
+
+    expect(state.status).toBe('completed');
+    expect(state.content).toBe('Usage: /save <format>');
+    expect(state.persisted).toBeUndefined();
+    expect(state.parts).toEqual([
+      { kind: 'text', id: 'text-0', text: 'Usage: /save <format>', at: 1020, endAt: 1020 },
+    ]);
+
+    let persisted = createInitialRunState({
+      runId: 'adm_turn_1',
+      agentId: 'agent-alpha',
+      sessionId: 'sess_1',
+      userText: '/plan ship it',
+      sentText: '/plan ship it',
+      nowMs: 2000,
+    });
+    persisted = applyRunStreamPayload(
+      persisted,
+      framePayload('adm_turn_1', 3, {
+        event: 'message.complete',
+        status: 'completed',
+        output: 'Plan ready.',
+        persisted: true,
+      }),
+      2050,
+    );
+    expect(persisted.persisted).toBe(true);
+    expect(persisted.content).toBe('Plan ready.');
+  });
 });

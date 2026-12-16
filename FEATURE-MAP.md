@@ -251,6 +251,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Bubbles and activity** — only messages and replies are bubbles; tool work is gray lines between them.
 - **Live and stored parity** — merge streamed turns with stored history to avoid duplicate replies.
+- **Gateway command replies** — show immediate gateway command usage, results and errors once in the originating chat without stuck running state or duplicates on reload.
 - **Reload transcript** — the open session's history can be reloaded in place, keeping the reading position, with Retry after a failure.
 - **Jump to latest** — the chat follows its end until scrolled up, then offers a jump back.
 - **Screen reader announcements** — turn state changes are announced once.

@@ -1061,6 +1061,8 @@ export interface ActiveRunState {
   /** Temporary tool routes activated during this turn, in order. */
   usedRoutes?: RunModelRoute[];
   error: string | null;
+  /** True when the terminal event reported that the gateway persisted this turn in session history. */
+  persisted?: boolean;
   lastSeq: number | null;
   reconnectAttempts: number;
   startedAt: number;
