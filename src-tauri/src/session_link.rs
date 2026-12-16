@@ -650,13 +650,23 @@ pub fn terminal_frame(
     model: Option<&str>,
     provider: Option<&str>,
 ) -> Value {
-    let text = text_of(payload.get("text")).unwrap_or_default();
+    let text = text_of(payload.get("text"))
+        .or_else(|| text_of(payload.get("content")))
+        .unwrap_or_default();
     let mut data = Map::new();
     data.insert("event".into(), json!("message.complete"));
     match run_end(payload) {
         RunEnd::Completed => {
+            let output = if !text.is_empty() {
+                text
+            } else {
+                text_of(payload.get("warning")).unwrap_or_default()
+            };
             data.insert("status".into(), json!("completed"));
-            data.insert("output".into(), json!(text));
+            data.insert("output".into(), json!(output));
+            if payload.get("persisted_turn").is_some_and(Value::is_object) {
+                data.insert("persisted".into(), json!(true));
+            }
             if let Some(usage) = usage {
                 data.insert("usage".into(), usage);
             }
@@ -669,8 +679,9 @@ pub fn terminal_frame(
         }
         RunEnd::Failed => {
             let error = text_of(payload.get("error"))
-                .or_else(|| text_of(payload.get("failure_reason")))
+                .or_else(|| text_of(payload.pointer("/error_surface/message")))
                 .or_else(|| (!text.is_empty()).then_some(text))
+                .or_else(|| text_of(payload.get("failure_reason")))
                 .unwrap_or_else(|| "The turn failed.".to_string());
             data.insert("status".into(), json!("failed"));
             data.insert("error".into(), json!(error));
@@ -741,6 +752,7 @@ struct RunTrack {
     status: RunStatus,
     output: Option<String>,
     error: Option<String>,
+    persisted: bool,
     usage: Option<Value>,
     model: Option<String>,
     baseline: Option<Counters>,
@@ -756,6 +768,7 @@ impl RunTrack {
             status,
             output: None,
             error: None,
+            persisted: false,
             usage: None,
             model: None,
             baseline: None,
@@ -2047,6 +2060,16 @@ impl HostLink {
         if track.conn != conn_id && !replay {
             return out;
         }
+        if !replay {
+            if let Some(epoch) = replay_epoch.filter(|e| !e.is_empty()) {
+                if track.replay_epoch.as_deref() != Some(epoch) {
+                    if track.replay_epoch.is_some() {
+                        track.last_seq = 0;
+                    }
+                    track.replay_epoch = Some(epoch.to_string());
+                }
+            }
+        }
         if let Some(seq) = seq {
             if seq <= track.last_seq {
                 return out;
@@ -2193,6 +2216,8 @@ impl HostLink {
             let is_turn_event = matches!(
                 kind,
                 "message.start"
+                    | "message.complete"
+                    | "error"
                     | "message.delta"
                     | "message.interim"
                     | "reasoning.delta"
@@ -2208,9 +2233,14 @@ impl HostLink {
             let automation = payload.get("display_kind").and_then(Value::as_str).is_some();
             let mut run = RunTrack::new(&agent_id, session_id, RunStatus::Running);
             run.baseline = track.counters;
-            if !automation && track.expecting > 0 && kind == "message.start" {
+            if !automation
+                && track.expecting > 0
+                && matches!(kind, "message.start" | "message.complete" | "error")
+            {
                 track.expecting -= 1;
                 state.add_run(&admission, run);
+            } else if matches!(kind, "message.complete" | "error") {
+                return out;
             } else {
                 state.add_run(&admission, run);
                 out.push(Out::Turn(SessionTurn {
@@ -2293,7 +2323,33 @@ impl HostLink {
                     .get("error")
                     .and_then(Value::as_str)
                     .map(str::to_string);
+                run.persisted = frame
+                    .get("persisted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 Some(frame)
+            }
+            "error" => {
+                if track.active.as_deref() == Some(admission.as_str()) {
+                    track.active = None;
+                    track.running = false;
+                }
+                track
+                    .prompts
+                    .retain(|_, p| p.admission.as_deref() != Some(admission.as_str()));
+                let Some(run) = state.runs.get_mut(&admission) else {
+                    return out;
+                };
+                if run.status.is_terminal() {
+                    return out;
+                }
+                let message = text_of(payload.get("message"))
+                    .or_else(|| text_of(payload.get("error")))
+                    .or_else(|| text_of(payload.get("text")))
+                    .unwrap_or_else(|| "The session reported an error.".into());
+                run.status = RunStatus::Failed;
+                run.error = Some(message.clone());
+                Some(json!({ "event": "message.complete", "status": "failed", "error": message }))
             }
             "approval.request" | "clarify.request" => {
                 if let Some(prompt_id) = payload.get("prompt_id").and_then(Value::as_str) {
@@ -3117,55 +3173,67 @@ impl HostLink {
                 SUBMIT_TIMEOUT,
             )
             .await;
-        let mut state = self.lock();
-        let receipt = match answer {
-            Ok(receipt) => receipt,
-            Err(err) => {
+        let (admission_id, status_str, needs_reconcile) = {
+            let mut state = self.lock();
+            let receipt = match answer {
+                Ok(receipt) => receipt,
+                Err(err) => {
+                    if let Some(track) = state.sessions.get_mut(&key) {
+                        track.expecting = track.expecting.saturating_sub(1);
+                    }
+                    return Err(err);
+                }
+            };
+            let Some(admission) = receipt.get("admission_id").and_then(Value::as_str) else {
                 if let Some(track) = state.sessions.get_mut(&key) {
                     track.expecting = track.expecting.saturating_sub(1);
                 }
-                return Err(err);
+                return Err(LinkError::Other(
+                    "The gateway accepted the message without saying which turn it became.".into(),
+                ));
+            };
+            let status = receipt
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("queued");
+            if !state.runs.contains_key(admission) {
+                if let Some(track) = state.sessions.get_mut(&key) {
+                    track.expecting = track.expecting.saturating_sub(1);
+                }
+                let started = status == "started";
+                state.add_run(
+                    admission,
+                    RunTrack::new(
+                        agent_id,
+                        session_id,
+                        if started {
+                            RunStatus::Running
+                        } else {
+                            RunStatus::Queued
+                        },
+                    ),
+                );
             }
+            let needs_reconcile = status == "terminal"
+                && state
+                    .runs
+                    .get(admission)
+                    .is_some_and(|r| !r.status.is_terminal());
+            (
+                admission.to_string(),
+                if status == "started" {
+                    "started"
+                } else {
+                    "queued"
+                }
+                .to_string(),
+                needs_reconcile,
+            )
         };
-        let Some(admission) = receipt.get("admission_id").and_then(Value::as_str) else {
-            if let Some(track) = state.sessions.get_mut(&key) {
-                track.expecting = track.expecting.saturating_sub(1);
-            }
-            return Err(LinkError::Other(
-                "The gateway accepted the message without saying which turn it became.".into(),
-            ));
-        };
-        let status = receipt
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("queued");
-        if !state.runs.contains_key(admission) {
-            if let Some(track) = state.sessions.get_mut(&key) {
-                track.expecting = track.expecting.saturating_sub(1);
-            }
-            let started = status == "started";
-            state.add_run(
-                admission,
-                RunTrack::new(
-                    agent_id,
-                    session_id,
-                    if started {
-                        RunStatus::Running
-                    } else {
-                        RunStatus::Queued
-                    },
-                ),
-            );
+        if needs_reconcile {
+            let _ = self.reconcile(agent_id, profile, &admission_id).await;
         }
-        Ok((
-            run_id_of(admission),
-            if status == "started" {
-                "started"
-            } else {
-                "queued"
-            }
-            .to_string(),
-        ))
+        Ok((run_id_of(&admission_id), status_str))
     }
 
     async fn subscribe(
@@ -3289,16 +3357,36 @@ impl HostLink {
             .get("outcome")
             .and_then(Value::as_str)
             .unwrap_or("");
+        let failed = detailed
+            .pointer("/result/failed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let text = detailed
+            .pointer("/result/final_response")
+            .or_else(|| detailed.pointer("/result/text"))
+            .or_else(|| detailed.pointer("/result/content"))
+            .cloned()
+            .unwrap_or(Value::Null);
         let payload = json!({
-            "text": detailed.pointer("/result/final_response").cloned().unwrap_or(Value::Null),
-            "outcome": outcome,
+            "text": text,
+            "outcome": if failed && outcome.is_empty() { "failed" } else { outcome },
+            "status": if failed { "error" } else { "" },
             "error": detailed.pointer("/result/error").cloned().unwrap_or(Value::Null),
+            "error_surface": detailed.pointer("/result/error_surface").cloned().unwrap_or(Value::Null),
             "failure_reason": detailed.pointer("/result/failure_reason").cloned().unwrap_or(Value::Null),
+            "warning": detailed.pointer("/result/warning").cloned().unwrap_or(Value::Null),
+            "persisted_turn": detailed.pointer("/result/persisted_turn").cloned().unwrap_or(Value::Null),
         });
         let mut out = Vec::new();
         {
             let mut guard = self.lock();
             let state = &mut *guard;
+            if let Some(track) = state.sessions.get_mut(&key) {
+                if track.active.as_deref() == Some(admission) {
+                    track.active = None;
+                    track.running = false;
+                }
+            }
             if let Some(run) = state.runs.get_mut(admission) {
                 if !run.status.is_terminal() {
                     run.status = match run_end(&payload) {
@@ -3315,6 +3403,10 @@ impl HostLink {
                         .get("error")
                         .and_then(Value::as_str)
                         .map(str::to_string);
+                    run.persisted = frame
+                        .get("persisted")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let payload = Self::frame(agent_id, &run_id_of(admission), None, frame);
                     Self::deliver(state, admission, payload, &mut out);
                 }
@@ -3375,6 +3467,9 @@ impl HostLink {
         }
         if let Some(error) = &run.error {
             answer.insert("error".into(), json!(error));
+        }
+        if run.persisted {
+            answer.insert("persisted".into(), json!(true));
         }
         if let Some(usage) = &run.usage {
             answer.insert("usage".into(), usage.clone());

@@ -642,6 +642,7 @@ export function applyRunStreamPayload(
       next.pendingQuestion = null;
       next.activeRoute = null;
       next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
+      if (data.persisted === true) next.persisted = true;
       if (outcome === 'cancelled') {
         next.status = 'cancelled';
         return next;
@@ -650,12 +651,17 @@ export function applyRunStreamPayload(
         next.status = outcome === 'interrupted' ? 'interrupted' : 'failed';
         next.error =
           asString(data.error) ??
+          asString(data.text) ??
+          asString(data.content) ??
           asString(data.turn_exit_reason) ??
           (outcome === 'interrupted' ? 'Run interrupted by gateway restart.' : 'Run failed.');
         return next;
       }
       next.status = 'completed';
-      const finalOutput = typeof data.output === 'string' ? data.output : null;
+      const finalOutput =
+        typeof data.output === 'string' && data.output.length > 0
+          ? data.output
+          : (asString(data.text) ?? asString(data.content) ?? asString(data.warning));
       if (finalOutput && (!prev.content || finalOutput.length >= prev.content.length)) {
         next.content = finalOutput;
       }
@@ -800,6 +806,10 @@ export function applyPolledRunStatus(
     next.error = asString(polled.error) ?? prev.error ?? 'Run failed.';
   } else if (status === 'completed') {
     next.error = null;
+  }
+
+  if (polled.persisted === true) {
+    next.persisted = true;
   }
 
   next.pendingSteer = asString(polled.pending_steer) ?? prev.pendingSteer;

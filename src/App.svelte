@@ -227,7 +227,16 @@
     runsOverSessionConnection,
     sessionConnectionAgents,
   } from './lib/sessions';
-  import { isOwnRun } from './lib/transcript';
+  import {
+    createEphemeralTurn,
+    highestMessageId,
+    isOwnRun,
+    isRunPersistedInHistory,
+    liveMatchContext,
+    prunePersistedEphemeralTurns,
+    type EphemeralTurn,
+    type Turn,
+  } from './lib/transcript';
   import {
     forgetSeenMarker,
     isSessionUnread,
@@ -301,6 +310,7 @@
     NewSessionDefaults,
     OrderByDial,
     OrderDirection,
+    PersistedMessage,
     RightRailTabId,
     RunApprovalRequest,
     SessionTurnEvent,
@@ -610,6 +620,8 @@
   // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
   // never drops active streams, tool approvals, drafts, or attachments.
   let activeRuns = $state<Record<string, ActiveRunState>>({});
+  /** Completed turns that the gateway did not persist to session storage (e.g. slash command replies), by sessionKey. */
+  let ephemeralTurnsBySession = $state<Record<string, EphemeralTurn[]>>({});
   let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
   let historyVersions = $state<Record<string, number>>({});
   let loadingHistory = $state(false);
@@ -2076,9 +2088,48 @@
     invalidateHistory(key);
   }
 
-  function handleHistoryLoaded(key: string) {
+  const MAX_EPHEMERAL_TURNS_PER_SESSION = 50;
+
+  function handleHistoryLoaded(
+    key: string,
+    info?: {
+      messages: PersistedMessage[];
+      historyTurns: Turn[];
+      anchorId: number | null;
+      anchorTurnCount: number | null;
+    },
+  ) {
+    let existing = ephemeralTurnsBySession[key] ?? [];
+    if (info && existing.length > 0) {
+      const pruned = prunePersistedEphemeralTurns(existing, info.historyTurns, info.messages);
+      if (pruned.length !== existing.length) {
+        existing = pruned;
+        if (pruned.length === 0) {
+          const nextEphemeral = { ...ephemeralTurnsBySession };
+          delete nextEphemeral[key];
+          ephemeralTurnsBySession = nextEphemeral;
+        } else {
+          ephemeralTurnsBySession = { ...ephemeralTurnsBySession, [key]: pruned };
+        }
+      }
+    }
+
     const current = activeRuns[key];
     if (current && current.status === 'completed' && !current.pendingSteer) {
+      if (info) {
+        const context = liveMatchContext(current, info.anchorId, info.messages);
+        if (!isRunPersistedInHistory(current, info.historyTurns, info.messages, context)) {
+          const afterMessageId = info.anchorId ?? highestMessageId(info.messages);
+          const afterTurnCount = info.anchorTurnCount ?? info.historyTurns.length;
+          const entry = createEphemeralTurn(current, afterMessageId, afterTurnCount, context);
+          if (entry) {
+            const nextList = [...existing.filter((item) => item.runId !== entry.runId), entry].slice(
+              -MAX_EPHEMERAL_TURNS_PER_SESSION,
+            );
+            ephemeralTurnsBySession = { ...ephemeralTurnsBySession, [key]: nextList };
+          }
+        }
+      }
       const next = { ...activeRuns };
       delete next[key];
       activeRuns = next;
@@ -2251,6 +2302,9 @@
     setHostFilter(parseHostFilter(hostFilter, config.hosts));
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
+    ephemeralTurnsBySession = Object.fromEntries(
+      Object.entries(ephemeralTurnsBySession).filter(([key]) => agentIds.has(key.split(':')[0] ?? '')),
+    );
     titleCapsByAgent = {};
     for (const p of pendingSessions) {
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
@@ -2986,6 +3040,11 @@
       settleTitle(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       railState = forgetSandboxUse(railState, key);
+      if (ephemeralTurnsBySession[key]) {
+        const nextEphemeral = { ...ephemeralTurnsBySession };
+        delete nextEphemeral[key];
+        ephemeralTurnsBySession = nextEphemeral;
+      }
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -3859,6 +3918,7 @@
           session={selectedSession}
           hostName={hostNameFor(selectedSession.hostId)}
           activeRun={activeRuns[selKey] ?? null}
+          ephemeralTurns={ephemeralTurnsBySession[selKey] ?? []}
           externalApproval={externalApprovalsBySession[selKey]
             ? ({
                 runId: externalApprovalsBySession[selKey].runId ?? '',
@@ -3955,7 +4015,7 @@
           onForkSession={() => handleFork(selectedSession)}
           onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}
-          onHistoryLoaded={() => handleHistoryLoaded(selKey)}
+          onHistoryLoaded={(info) => handleHistoryLoaded(info.sessionKey, info)}
           subagentRoster={subagentsBySession[
             subagentSessionKey(selectedSession.agentId, selectedSession.id)
           ] ?? null}
