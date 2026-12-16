@@ -379,6 +379,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
                 req_arg(&args, "sessionId")?,
                 opt_arg(&args, "limit")?,
                 opt_arg(&args, "offset")?,
+                opt_arg(&args, "beforeCursor")?,
             )
             .await,
         ),

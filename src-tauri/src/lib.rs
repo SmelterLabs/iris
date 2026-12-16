@@ -699,6 +699,7 @@ async fn get_session_messages(
     session_id: String,
     limit: Option<u32>,
     offset: Option<u32>,
+    before_cursor: Option<String>,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
     if let Some(messages) = native_gateway::get_session_messages_native(
@@ -708,6 +709,7 @@ async fn get_session_messages(
         &session_id,
         limit,
         offset,
+        before_cursor.as_deref(),
     )
     .await?
     {
@@ -715,7 +717,14 @@ async fn get_session_messages(
     }
     state
         .gateway
-        .get_session_messages(&cfg, &agent_id, &session_id, limit, offset)
+        .get_session_messages(
+            &cfg,
+            &agent_id,
+            &session_id,
+            limit,
+            offset,
+            before_cursor.as_deref(),
+        )
         .await
         .map_err(|e| e.to_string())
 }
