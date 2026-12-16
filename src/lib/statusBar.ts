@@ -392,7 +392,10 @@ export function describeRate(input: RateInput): StatusSegment {
     compactText: null,
     label: 'Tokens per second',
   };
-  const definition = 'Output tokens per second while generating; the wait for the first token is not counted.';
+  const streamDefinition =
+    'Output tokens per second while generating; the wait for the first token is not counted.';
+  const modelTimeDefinition =
+    'Effective output tokens per second across active model time; tool execution and wait pauses are excluded.';
   const rate = input.streaming ? input.live : input.last;
 
   if (!rate) {
@@ -403,7 +406,7 @@ export function describeRate(input: RateInput): StatusSegment {
       tooltip: [
         'Tokens per second',
         input.streaming ? 'Waiting for the first tokens of this turn.' : 'Shown after a turn finishes in this window.',
-        definition,
+        streamDefinition,
       ].join('\n'),
     };
   }
@@ -412,11 +415,15 @@ export function describeRate(input: RateInput): StatusSegment {
     rate.timeToFirstTokenMs === null
       ? 'Time to first token: not measured'
       : `Time to first token: ${formatSeconds(rate.timeToFirstTokenMs)}`;
+  const isModelTime = !input.streaming && rate.basis === 'model_time';
   const basis = input.streaming
     ? `About ${formatExactTokens(rate.outputTokens)} tokens in ${formatSeconds(rate.generationMs)} so far, estimated from the streamed text. The measured rate replaces it when the turn ends.`
-    : `${formatExactTokens(rate.outputTokens)} output tokens in ${formatSeconds(rate.generationMs)} of generation${
-        rate.approximate ? ' (approximate: the end of the turn was not seen on the stream)' : ''
-      }.`;
+    : isModelTime
+      ? `${formatExactTokens(rate.outputTokens)} output tokens in ${formatSeconds(rate.generationMs)} of model time (tool and wait time excluded).`
+      : `${formatExactTokens(rate.outputTokens)} output tokens in ${formatSeconds(rate.generationMs)} of generation${
+          rate.approximate ? ' (approximate: the end of the turn was not seen on the stream)' : ''
+        }.`;
+  const definition = isModelTime ? modelTimeDefinition : streamDefinition;
   return {
     ...base,
     text: formatRate(rate),

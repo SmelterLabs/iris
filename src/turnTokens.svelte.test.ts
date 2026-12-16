@@ -115,3 +115,55 @@ it('keeps turn usage out of the header even with the bar disabled', async () => 
   expect(query('footer[aria-label="Status bar"]')).toBeNull();
   expect(document.body.textContent).not.toContain('12.4k in');
 });
+
+it('captures lastRate on completion and preserves it across session switches and history reloads', async () => {
+  const rateText = () => query('footer [data-segment="rate"] span[aria-hidden]').textContent;
+  const rateTip = () => query('footer [data-segment="rate"]').getAttribute('title') ?? '';
+
+  app = mount(App, { target: document.body });
+  await settle();
+  await select('First');
+  expect(rateText()).toBe('— t/s');
+
+  const input = document.querySelector('textarea')!;
+  input.value = 'Run checks';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+
+  // Native WS flow: message.start -> 5s active model time -> non-streamed message.complete (300 output tokens).
+  const startJson = { event: 'message.start', seq: 1 };
+  stream({
+    kind: 'frame',
+    agentId: 'local-root',
+    runId: 'reply',
+    error: null,
+    frame: { id: '1', event: null, data: JSON.stringify(startJson), json: startJson },
+  });
+  await vi.advanceTimersByTimeAsync(5000);
+  const doneJson = {
+    event: 'message.complete',
+    status: 'completed',
+    output: 'All checks passed.',
+    seq: 2,
+    usage: { input_tokens: 1200, output_tokens: 300 },
+  };
+  stream({
+    kind: 'frame',
+    agentId: 'local-root',
+    runId: 'reply',
+    error: null,
+    frame: { id: '2', event: null, data: JSON.stringify(doneJson), json: doneJson },
+  });
+  await settle();
+
+  expect(rateText()).toBe('~60 t/s');
+  expect(rateTip()).toContain('300 output tokens in 5.0s of model time (tool and wait time excluded).');
+
+  // Switching to Second shows Second's dash; switching back to First preserves First's rate.
+  await select('Second');
+  expect(rateText()).toBe('— t/s');
+  await select('First');
+  expect(rateText()).toBe('~60 t/s');
+});

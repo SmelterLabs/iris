@@ -838,34 +838,66 @@ export interface RunUsage {
 
 /**
  * When a run generated output (see `turnTiming.ts`). All times are milliseconds since the
- * epoch. Generating time is measured on the gateway's event clock; the wait for the first
- * token is measured on this computer's clock, from the moment the message was sent.
+ * epoch. Streamed generation time and active model time are measured on the gateway's event
+ * clock when available (otherwise on the local arrival clock); the wait for the first token
+ * is always measured on this computer's clock, from the moment the message was sent.
  */
 export interface RunTiming {
-  /** Local time the message was sent. */
+  /** Local time the message was sent; null when unknown (such as a joined mid-flight run). */
   sentAt: number | null;
   /** Local time the first streamed token of the run arrived. */
   firstTokenSeenAt: number | null;
   /** First token of the stretch being generated now; null while waiting or running tools. */
   phaseTokenAt: number | null;
-  /** Generating time of the stretches that have ended. */
+  /** Generating time of the stretches that have ended (streamed token spans). */
   generationMs: number;
+  /** Start of the current active model stretch; null while paused on tools/waits or ended. */
+  modelPhaseAt: number | null;
+  /** Accumulated active model time (excluding tool, sub-agent, approval, and question waits). */
+  modelActiveMs: number;
+  /** True while the model is paused waiting on a tool, sub-agent, approval, or clarify prompt. */
+  paused: boolean;
   /** Characters of answer and reasoning text streamed so far. */
   streamedChars: number;
+  /** Count of distinct streamed token delta events received. */
+  tokenEvents: number;
+  /** True once streamed `reasoning.delta` chunks have been seen in this run. */
+  sawReasoningDelta: boolean;
+  /**
+   * True when the turn included output whose generation time was not streamed token-by-token
+   * (such as tool calls or a non-streamed `reasoning.available` summary).
+   */
+  hadUnstreamedOutput: boolean;
+  /** True when Iris joined a turn that was already under way. */
+  joined: boolean;
+  /** True when at least one event carried a gateway-supplied timestamp. */
+  sawGatewayTimestamp: boolean;
+  /** True when a `run.started` or `message.start` event arrived with a gateway timestamp. */
+  sawStartWithGatewayTimestamp: boolean;
   lastEventAt: number | null;
   /** The timings are incomplete (the end of the run was not seen on the stream). */
   approximate: boolean;
 }
 
+/** How a turn's tokens-per-second rate was measured. */
+export type TurnRateBasis = 'stream' | 'model_time' | 'live_estimate';
+
 /** Tokens per second for one turn, measured from its stream. */
 export interface TurnRate {
   tokensPerSecond: number;
-  /** An estimate from streamed text; replaced when the turn reports its real token count. */
+  /**
+   * True when the rate is an estimate or effective rate rather than an exact streamed-delta
+   * measurement (while streaming, when measured over active model time, or when the end of
+   * the turn was learned by polling).
+   */
   approximate: boolean;
+  /** What duration `generationMs` measures; absent on older fixtures (treated as `stream`). */
+  basis?: TurnRateBasis;
   /** Milliseconds from sending the message to its first token arriving; null when none was seen. */
   timeToFirstTokenMs: number | null;
-  /** Output tokens the rate is based on (estimated while `approximate`). */
+  /** Output tokens the rate is based on (estimated while streaming). */
   outputTokens: number;
+  /** Duration in milliseconds used as the denominator (streamed generation or active model time). */
   generationMs: number;
 }
 

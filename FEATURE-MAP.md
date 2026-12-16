@@ -326,7 +326,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Context ring** — beside Send in the composer: the provider's context use against the model's window, green, amber from 50% and red from 80%, with a popover of the figures on hover, focus or click (needs the bridge plugin).
 - **Prompt cache countdown** — time left on the provider's cached prompt (needs the bridge plugin).
 - **Turn tokens** — input and output tokens of one turn with cache reads and writes.
-- **Tokens per second** — live estimate and measured generation rate with time to first token.
+- **Tokens per second** — live streaming estimate and final streamed generation or active model-time rate (excluding tool, approval, and question waits) with time to first token.
 
 ## Manage scheduled jobs
 

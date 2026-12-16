@@ -380,6 +380,22 @@ describe('tokens per second', () => {
     expect(segment.text).toBe('~42 t/s');
     expect(segment.tooltip).toContain('approximate');
   });
+
+  it('explains active model time clearly for multi-tool, hidden-reasoning, or buffered turns', () => {
+    const modelTime: TurnRate = {
+      tokensPerSecond: 48.0,
+      approximate: true,
+      basis: 'model_time',
+      timeToFirstTokenMs: 1400,
+      outputTokens: 2200,
+      generationMs: 45_800,
+    };
+    const segment = describeRate({ live: null, last: modelTime, streaming: false });
+    expect(segment.text).toBe('~48 t/s');
+    expect(segment.tone).toBe('normal');
+    expect(segment.tooltip).toContain('2,200 output tokens in 46s of model time (tool and wait time excluded).');
+    expect(segment.tooltip).toContain('tool execution and wait pauses are excluded');
+  });
 });
 
 describe('version, commits behind and update marker', () => {
