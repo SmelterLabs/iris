@@ -12,6 +12,7 @@
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
   import RestartResumeToast from './lib/components/RestartResumeToast.svelte';
+  import DownloadToast from './lib/components/DownloadToast.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
   import ChatLinks from './lib/components/ChatLinks.svelte';
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
@@ -4577,6 +4578,8 @@
     setSettingsOpen(true);
   }}
 />
+
+<DownloadToast />
 
 {#if zoomIndicator}
   <TextZoomIndicator

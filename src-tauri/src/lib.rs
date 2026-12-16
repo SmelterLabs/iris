@@ -16,6 +16,8 @@ pub mod browser_import;
 pub mod config;
 pub mod deep_link;
 pub mod deploy;
+#[cfg(feature = "desktop")]
+pub mod downloads;
 pub mod folders;
 pub mod gateway;
 pub mod gateway_contract;
@@ -1652,6 +1654,21 @@ pub fn run() {
             if let Ok(mut guard) = app_handle_slot.write() {
                 *guard = Some(app.handle().clone());
             }
+            // The main window is built here rather than from the config alone so that its
+            // webview reports downloads (`tauri.conf.json` marks it `create: false`).
+            if let Some(window_config) = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == browser::MAIN_LABEL)
+                .cloned()
+            {
+                let download_app = app.handle().clone();
+                tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+                    .on_download(move |_webview, event| downloads::handle(&download_app, event))
+                    .build()?;
+            }
             browser_extensions::init(app.handle());
             tauri::async_runtime::spawn(async move {
                 restart_resume::spawn_startup_resume_listener(
@@ -1672,6 +1689,7 @@ pub fn run() {
         .manage(terminal::TerminalManager::new())
         .manage(browser_pane)
         .manage(browser_import::ImportState::default())
+        .manage(downloads::DownloadTracker::default())
         .invoke_handler(main_webview_only(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
@@ -1823,6 +1841,7 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_kill,
             save_file::save_text_file,
+            downloads::reveal_download,
             browser::browser_support,
             browser::browser_open,
             browser::browser_close,
