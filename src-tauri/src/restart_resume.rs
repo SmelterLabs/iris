@@ -170,6 +170,11 @@ pub struct RestartResumeJournal {
     /// `iris://host-link-ready` event cannot re-attach to the old still-running gateway.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_restart: bool,
+    /// True when an Iris-only rebuild/installer capture merged into this gateway-restart journal
+    /// (for example during a combined plugin + app update). If the gateway restart then fails,
+    /// cancelling the gateway restart downgrades the journal to Iris-only instead of deleting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub iris_restart_merged: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restarted_host_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -498,6 +503,7 @@ impl RestartResumeManager {
         if !gateway_restarted {
             if let Some(mut existing) = load_journal_at(&self.path, now) {
                 if existing.gateway_restarted && existing.has_pending() {
+                    existing.iris_restart_merged = true;
                     if let Some(hint) = active_session {
                         existing.active_session = Some(hint);
                     }
@@ -522,6 +528,7 @@ impl RestartResumeManager {
             ttl_secs: DEFAULT_TTL_SECS,
             gateway_restarted,
             awaiting_restart: gateway_restarted && awaiting_restart,
+            iris_restart_merged: false,
             restarted_host_id,
             active_session,
             sessions: entries,
@@ -564,15 +571,18 @@ impl RestartResumeManager {
         save_journal_atomic(&self.path, &journal).is_ok()
     }
 
-    /// Removes an unarmed gateway-restart journal when the restart command failed before the
-    /// gateway restarted, so stale unarmed entries do not linger on disk.
+    /// Cancels an unarmed gateway-restart journal when the restart command fails before the
+    /// gateway restarts. If an Iris-only rebuild/installer capture merged into the journal
+    /// (combined update), downgrades it in place to an Iris-only journal (`gateway_restarted = false`,
+    /// `awaiting_restart = false`) so the relaunched app still reopens the active chat and
+    /// re-attaches running turns; otherwise removes the journal file.
     pub fn cancel_unarmed_journal(&self, restart_id: Option<&str>) -> bool {
         self.cancel_unarmed_journal_at(restart_id, now_secs())
     }
 
     pub fn cancel_unarmed_journal_at(&self, restart_id: Option<&str>, now: u64) -> bool {
         let _guard = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(journal) = load_journal_at(&self.path, now) else {
+        let Some(mut journal) = load_journal_at(&self.path, now) else {
             return false;
         };
         if !journal.awaiting_restart {
@@ -582,6 +592,12 @@ impl RestartResumeManager {
             if journal.restart_id != expected {
                 return false;
             }
+        }
+        if journal.iris_restart_merged {
+            journal.gateway_restarted = false;
+            journal.awaiting_restart = false;
+            journal.restarted_host_id = None;
+            return save_journal_atomic(&self.path, &journal).is_ok();
         }
         remove_journal(&self.path);
         true
@@ -2806,5 +2822,58 @@ mod tests {
             .expect("still pending on disk");
         assert!(!after_startup.awaiting_restart);
         assert!(after_startup.has_runnable_pending());
+    }
+
+    #[test]
+    fn failed_gateway_restart_preserves_merged_iris_only_capture() {
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.json");
+        let mgr = RestartResumeManager::beside_config(&cfg_path);
+
+        // 1. Combined update: restart_local_gateway writes an unarmed gateway-restart journal.
+        mgr.set_active_hint(Some("agent-alpha".into()), Some("sess-local".into()));
+        let gw_journal = mgr
+            .write_captured_journal_with_arm_at(
+                true,
+                Some("host-local".into()),
+                vec![sample_entry("sess-local", RestartSessionStatus::Running)],
+                true,
+                1_700_000_000,
+            )
+            .expect("write unarmed gateway journal");
+        assert!(gw_journal.awaiting_restart);
+        assert!(!gw_journal.iris_restart_merged);
+
+        // 2. start_background_rebuild then merges an Iris-only capture (including remote host
+        //    session and activeSession hint) into the pending gateway journal.
+        let mut remote_entry = sample_entry("sess-remote", RestartSessionStatus::Running);
+        remote_entry.agent_id = "agent-remote".to_string();
+        remote_entry.host_id = "host-remote".to_string();
+        mgr.set_active_hint(Some("agent-remote".into()), Some("sess-remote".into()));
+        let merged = mgr
+            .write_captured_journal_at(false, None, vec![remote_entry], 1_700_000_005)
+            .expect("merge iris-only capture");
+        assert_eq!(merged.restart_id, gw_journal.restart_id);
+        assert!(merged.gateway_restarted);
+        assert!(merged.awaiting_restart);
+        assert!(merged.iris_restart_merged);
+        assert_eq!(merged.sessions.len(), 2);
+
+        // 3. Gateway restart command fails -> cancel_unarmed_journal downgrades in place to an
+        //    Iris-only journal instead of deleting the file, preserving activeSession + sessions.
+        assert!(mgr.cancel_unarmed_journal_at(Some(&gw_journal.restart_id), 1_700_000_010));
+        let preserved = mgr
+            .load_live_journal_at(1_700_000_015)
+            .expect("merged Iris-only journal must survive gateway restart failure");
+        assert_eq!(preserved.restart_id, gw_journal.restart_id);
+        assert!(!preserved.gateway_restarted);
+        assert!(!preserved.awaiting_restart);
+        assert_eq!(preserved.restarted_host_id, None);
+        assert_eq!(
+            preserved.active_session.as_ref().map(|h| h.session_id.as_str()),
+            Some("sess-remote")
+        );
+        assert_eq!(preserved.sessions.len(), 2);
+        assert!(preserved.has_runnable_pending());
     }
 }
