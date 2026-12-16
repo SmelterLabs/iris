@@ -801,7 +801,59 @@ struct SessionTrack {
     provider_seen: Option<String>,
     prompts: HashMap<String, Prompt>,
     active: Option<String>,
-    expecting: u32,
+    /// Number of `prompt.submit` RPCs currently awaiting a response on this session.
+    in_flight: u32,
+    /// Admissions already claimed from inbound events while `in_flight > 0` and not yet
+    /// reconciled with their returning `prompt.submit` call. The boolean marks admissions
+    /// claimed directly from a terminal/error event without a prior `message.start`.
+    claimed_events: Vec<(String, bool)>,
+}
+
+impl SessionTrack {
+    fn expecting_remaining(&self) -> u32 {
+        self.in_flight
+            .saturating_sub(self.claimed_events.len() as u32)
+    }
+
+    fn claim_from_event(&mut self, admission: &str, terminal_direct: bool) {
+        if !self.claimed_events.iter().any(|(id, _)| id == admission) {
+            self.claimed_events
+                .push((admission.to_string(), terminal_direct));
+        }
+    }
+
+    fn settle_submit_ok(&mut self, admission: &str) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        if let Some(pos) = self.claimed_events.iter().position(|(id, _)| id == admission) {
+            self.claimed_events.remove(pos);
+        }
+        if self.in_flight == 0 {
+            self.claimed_events.clear();
+        }
+    }
+
+    fn settle_submit_err(
+        &mut self,
+        rejected_admission: Option<&str>,
+        runs: &HashMap<String, RunTrack>,
+    ) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        if self.in_flight == 0 {
+            self.claimed_events.clear();
+            return;
+        }
+        if let Some(adm) = rejected_admission {
+            if let Some(pos) = self.claimed_events.iter().position(|(id, _)| id == adm) {
+                self.claimed_events.remove(pos);
+                return;
+            }
+        }
+        if let Some(pos) = self.claimed_events.iter().position(|(id, terminal_direct)| {
+            *terminal_direct || runs.get(id).is_some_and(|r| r.status == RunStatus::Failed)
+        }) {
+            self.claimed_events.remove(pos);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -2234,10 +2286,10 @@ impl HostLink {
             let mut run = RunTrack::new(&agent_id, session_id, RunStatus::Running);
             run.baseline = track.counters;
             if !automation
-                && track.expecting > 0
+                && track.expecting_remaining() > 0
                 && matches!(kind, "message.start" | "message.complete" | "error")
             {
-                track.expecting -= 1;
+                track.claim_from_event(&admission, matches!(kind, "message.complete" | "error"));
                 state.add_run(&admission, run);
             } else if matches!(kind, "message.complete" | "error") {
                 return out;
@@ -2407,7 +2459,8 @@ impl HostLink {
             for track in state.sessions.values_mut() {
                 if track.conn == conn_id {
                     track.conn = 0;
-                    track.expecting = 0;
+                    track.in_flight = 0;
+                    track.claimed_events.clear();
                 }
             }
             let busy =
@@ -3164,7 +3217,7 @@ impl HostLink {
             submit_req.model_override = Some(Value::Object(chosen));
         }
         if let Some(track) = self.lock().sessions.get_mut(&key) {
-            track.expecting += 1;
+            track.in_flight += 1;
         }
         let answer = conn
             .call(
@@ -3174,19 +3227,26 @@ impl HostLink {
             )
             .await;
         let (admission_id, status_str, needs_reconcile) = {
-            let mut state = self.lock();
+            let mut guard = self.lock();
+            let state = &mut *guard;
             let receipt = match answer {
                 Ok(receipt) => receipt,
                 Err(err) => {
+                    let rejected_adm = match &err {
+                        LinkError::Refused { data, .. } => {
+                            data.get("admission_id").and_then(Value::as_str)
+                        }
+                        _ => None,
+                    };
                     if let Some(track) = state.sessions.get_mut(&key) {
-                        track.expecting = track.expecting.saturating_sub(1);
+                        track.settle_submit_err(rejected_adm, &state.runs);
                     }
                     return Err(err);
                 }
             };
             let Some(admission) = receipt.get("admission_id").and_then(Value::as_str) else {
                 if let Some(track) = state.sessions.get_mut(&key) {
-                    track.expecting = track.expecting.saturating_sub(1);
+                    track.settle_submit_err(None, &state.runs);
                 }
                 return Err(LinkError::Other(
                     "The gateway accepted the message without saying which turn it became.".into(),
@@ -3196,10 +3256,10 @@ impl HostLink {
                 .get("status")
                 .and_then(Value::as_str)
                 .unwrap_or("queued");
+            if let Some(track) = state.sessions.get_mut(&key) {
+                track.settle_submit_ok(admission);
+            }
             if !state.runs.contains_key(admission) {
-                if let Some(track) = state.sessions.get_mut(&key) {
-                    track.expecting = track.expecting.saturating_sub(1);
-                }
                 let started = status == "started";
                 state.add_run(
                     admission,

@@ -2374,7 +2374,7 @@ async fn fast_command_reply_without_start_or_with_terminal_receipt_never_strands
     let conn = {
         let mut guard = b.link.lock();
         let track = guard.sessions.get_mut(&key).unwrap();
-        track.expecting = 1;
+        track.in_flight = 1;
         track.conn
     };
     let out = b.link.host.on_event(
@@ -2461,4 +2461,96 @@ async fn gateway_command_errors_and_replay_epoch_rotation_settle_cleanly() {
     assert_eq!(done2["event"], "message.complete");
     assert_eq!(done2["status"], "completed");
     assert_eq!(done2["output"], "Usage: /save <format>");
+}
+
+#[tokio::test]
+async fn rejected_submit_after_direct_error_event_does_not_steal_concurrent_send_expecting() {
+    let fake = Fake::start(basic(move |method, params| match method {
+        "prompt.submit" => {
+            if params["text"] == "/save bogus" {
+                Some(Reply::After(
+                    vec![event(
+                        "error",
+                        1,
+                        Some("rej-1"),
+                        json!({ "message": "Unsupported export format: bogus" }),
+                    )],
+                    // Rejected after emitting the error event; does not echo admission_id.
+                    json!({ "error": { "code": -32000, "message": "command rejected" } }),
+                ))
+            } else {
+                Some(Reply::Ok(json!({ "admission_id": "ok-2", "status": "started" })))
+            }
+        }
+        _ => None,
+    }))
+    .await;
+    let b = bench(&fake);
+
+    // Attach the session via one normal turn first so the track exists on this connection.
+    let (init_run, _) = b.link.send_turn(SID, "/init", Vec::new(), None, "sub-0").await.expect("init");
+    b.link.subscribe(&init_run, false).await.expect("sub-0");
+
+    // Simulate two concurrent in-flight submits: send 1 receives a direct error event and then
+    // rejects on RPC; send 2 is still in flight and receives its message.start before its receipt.
+    let key = SessionKey::new("agent-alpha", SID);
+    let conn = {
+        let mut guard = b.link.lock();
+        let track = guard.sessions.get_mut(&key).unwrap();
+        track.in_flight = 2;
+        track.conn
+    };
+
+    // 1. Direct `error` event claims send 1's slot.
+    let out1 = b.link.host.on_event(
+        conn,
+        Some("agent-alpha"),
+        &json!({
+            "type": "error",
+            "session_id": SID,
+            "seq": 5,
+            "admission_id": "rej-1",
+            "payload": { "message": "Unsupported export format: bogus" }
+        }),
+        false,
+    );
+    assert!(out1.is_empty());
+
+    // 2. Send 1's RPC returns an error (without echoing admission_id); expecting must stay 1 for send 2.
+    {
+        let mut guard = b.link.lock();
+        let state = &mut *guard;
+        let track = state.sessions.get_mut(&key).unwrap();
+        track.settle_submit_err(None, &state.runs);
+        assert_eq!(track.in_flight, 1);
+        assert_eq!(track.expecting_remaining(), 1);
+    }
+
+    // 3. Send 2's `message.start` arrives before its receipt: must NOT be announced as external.
+    let out2 = b.link.host.on_event(
+        conn,
+        Some("agent-alpha"),
+        &json!({
+            "type": "message.start",
+            "session_id": SID,
+            "seq": 6,
+            "admission_id": "ok-2",
+            "payload": {}
+        }),
+        false,
+    );
+    assert!(
+        !out2.iter().any(|item| matches!(item, Out::Turn(_))),
+        "concurrent send must not be misclassified as an external turn"
+    );
+
+    // 4. Send 2's receipt arrives and settles cleanly back to zero.
+    {
+        let mut guard = b.link.lock();
+        let track = guard.sessions.get_mut(&key).unwrap();
+        track.settle_submit_ok("ok-2");
+        assert_eq!(track.in_flight, 0);
+        assert!(track.claimed_events.is_empty());
+        assert_eq!(track.expecting_remaining(), 0);
+    }
 }
