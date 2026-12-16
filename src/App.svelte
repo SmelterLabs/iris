@@ -637,11 +637,20 @@
   // one the update banner already runs; the banner reports each answer here.
   let metricsBySession = $state<Record<string, SessionMetricsView>>({});
   let lastRateBySession = $state<Record<string, TurnRate>>({});
+  /** `last_turn` `capturedAt` already seen for a session when each run began. */
+  const priorMetricsCapturedAtByRunId = new Map<string, number | null>();
   /** Completed turns that reported no stream `usage.output_tokens`, awaiting bridge metrics. */
   const pendingRateFallbackBySession = new Map<
     string,
-    { runId: string; timing: ActiveRunState['timing']; startedAt: number }
+    {
+      runId: string;
+      timing: ActiveRunState['timing'];
+      startedAt: number;
+      priorCapturedAt: number | null;
+    }
   >();
+  /** Maximum clock/rounding jitter tolerated when matching a bridge snapshot to a run's start. */
+  const RATE_FALLBACK_CLOCK_SLACK_MS = 250;
   let deployStatus = $state<DeployStatus | null>(null);
   let deployCheckedAtMs = $state<number | null>(null);
   let deployRevealRequest = $state(0);
@@ -1575,7 +1584,10 @@
           typeof view.gatewayNow === 'number' && view.gatewayNow > 0
             ? view.fetchedAtMs - (view.gatewayNow - view.capturedAt) * 1000
             : view.capturedAt * 1000;
-        if (capturedLocalMs >= runStartMs - 5000) {
+        const newerThanPrior =
+          pendingFallback.priorCapturedAt === null ||
+          view.capturedAt > pendingFallback.priorCapturedAt;
+        if (newerThanPrior && capturedLocalMs >= runStartMs - RATE_FALLBACK_CLOCK_SLACK_MS) {
           pendingRateFallbackBySession.delete(key);
           const current = activeRuns[key];
           if (!current || current.runId === pendingFallback.runId) {
@@ -1944,6 +1956,7 @@
       status: 'running',
     };
     runIdToSessionKey.set(turn.runId, key);
+    priorMetricsCapturedAtByRunId.set(turn.runId, lastTurnCapturedAt(key));
     pendingRateFallbackBySession.delete(key);
     activeRuns = { ...activeRuns, [key]: run };
     void subscribeRunEvents(turn.agentId, turn.runId, null).catch(() => {
@@ -2050,6 +2063,7 @@
         runId: run.runId,
         timing: run.timing,
         startedAt: run.startedAt,
+        priorCapturedAt: priorMetricsCapturedAtByRunId.get(run.runId) ?? null,
       });
     }
     void refreshSessionMetrics(run.agentId, run.sessionId);
@@ -2154,9 +2168,19 @@
   /** Runs already verified as persisted in reloaded session history (never promoted to ephemeral). */
   const persistedRunIds = new Set<string>();
 
+  function lastTurnCapturedAt(key: string): number | null {
+    const existing = metricsBySession[key];
+    return existing?.source === 'last_turn' &&
+      typeof existing.capturedAt === 'number' &&
+      Number.isFinite(existing.capturedAt)
+      ? existing.capturedAt
+      : null;
+  }
+
   function forgetRunTracking(runId: string) {
     runIdToSessionKey.delete(runId);
     runSendAnchorByRunId.delete(runId);
+    priorMetricsCapturedAtByRunId.delete(runId);
     persistedRunIds.delete(runId);
   }
 
@@ -3444,6 +3468,7 @@
       nowMs: sentAtMs,
     });
     runIdToSessionKey.set(runId, key);
+    priorMetricsCapturedAtByRunId.set(runId, lastTurnCapturedAt(key));
     pendingRateFallbackBySession.delete(key);
     activeRuns = { ...activeRuns, [key]: initial };
     await subscribeRunEvents(target.agentId, runId, null);
