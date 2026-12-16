@@ -374,3 +374,101 @@ it('keeps an unpersisted failed command in the transcript when Dismiss clears it
   expect(transcript().textContent).toContain('/save bad');
   expect(transcript().textContent?.match(/Unsupported export format: bad/g)).toHaveLength(1);
 });
+
+it('does not duplicate a saved cancelled or failed normal turn after Dismiss or a subsequent send', async () => {
+  vi.mocked(sendTurn)
+    .mockResolvedValueOnce({
+      runId: 'adm_cancelled_saved',
+      status: 'started',
+      inputText: 'Write a long essay',
+      images: [],
+    })
+    .mockResolvedValueOnce({
+      runId: 'adm_failed_saved',
+      status: 'started',
+      inputText: 'Run provider call',
+      images: [],
+    })
+    .mockResolvedValueOnce({
+      runId: 'adm_after_saved',
+      status: 'started',
+      inputText: 'Final check',
+      images: [],
+    });
+
+  // 1. Cancelled normal turn whose user message + partial reply were persisted by the gateway.
+  typeDraft('Write a long essay').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+  storedBySession.first = [
+    ...storedBySession.first,
+    { id: 3, role: 'user', content: 'Write a long essay', timestamp: 200 },
+    { id: 4, role: 'assistant', content: 'Partial essay start.', timestamp: 201 },
+    { id: 5, role: 'assistant', content: '', display_kind: 'hidden', finish_reason: 'interrupted', timestamp: 202 },
+  ];
+  emitFrame('adm_cancelled_saved', 1, { event: 'message.start' });
+  emitFrame('adm_cancelled_saved', 2, { event: 'message.delta', delta: 'Partial essay start.' });
+  emitFrame('adm_cancelled_saved', 3, { event: 'message.complete', status: 'cancelled' });
+  await settle();
+
+  expect(transcript().textContent?.match(/Write a long essay/g)).toHaveLength(1);
+  expect(transcript().textContent?.match(/Partial essay start\./g)).toHaveLength(1);
+
+  // Clicking Dismiss on the saved cancelled turn must NOT duplicate it.
+  const dismissBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+    (btn) => btn.textContent?.trim() === 'Dismiss',
+  )!;
+  expect(dismissBtn).toBeTruthy();
+  dismissBtn.click();
+  await settle();
+  expect(transcript().textContent?.match(/Write a long essay/g)).toHaveLength(1);
+  expect(transcript().textContent?.match(/Partial essay start\./g)).toHaveLength(1);
+
+  // 2. Failed normal turn whose rows were persisted by the gateway, followed directly by a new send.
+  typeDraft('Run provider call').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+  storedBySession.first = [
+    ...storedBySession.first,
+    { id: 6, role: 'user', content: 'Run provider call', timestamp: 210 },
+    { id: 7, role: 'assistant', content: 'Provider quota exceeded', display_kind: 'failed_turn', timestamp: 211 },
+  ];
+  emitFrame('adm_failed_saved', 4, { event: 'message.start' });
+  emitFrame('adm_failed_saved', 5, {
+    event: 'message.complete',
+    status: 'failed',
+    error: 'Provider quota exceeded',
+  });
+  await settle();
+  expect(transcript().textContent?.match(/Run provider call/g)).toHaveLength(1);
+  expect(transcript().textContent?.match(/Provider quota exceeded/g)).toHaveLength(1);
+
+  // Sending a new turn replaces the failed overlay without duplicating the saved failed turn.
+  typeDraft('Final check').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+  storedBySession.first = [
+    ...storedBySession.first,
+    { id: 8, role: 'user', content: 'Final check', timestamp: 220 },
+    { id: 9, role: 'assistant', content: 'All clear.', timestamp: 221 },
+  ];
+  emitFrame('adm_after_saved', 6, { event: 'message.start' });
+  emitFrame('adm_after_saved', 7, { event: 'message.delta', delta: 'All clear.' });
+  emitFrame('adm_after_saved', 8, {
+    event: 'message.complete',
+    status: 'completed',
+    output: 'All clear.',
+    persisted: true,
+  });
+  await settle();
+
+  // Reload and verify every saved turn appears exactly once.
+  openMenu();
+  reloadMenuItem()!.click();
+  await settle();
+
+  const userTexts = [...transcript().querySelectorAll<HTMLElement>('[data-block="user"] [data-sent-text]')].map((el) =>
+    el.textContent?.trim(),
+  );
+  expect(userTexts).toEqual(['Hello', 'Write a long essay', 'Run provider call', 'Final check']);
+  expect(transcript().textContent?.match(/Partial essay start\./g)).toHaveLength(1);
+  expect(transcript().textContent?.match(/Provider quota exceeded/g)).toHaveLength(1);
+  expect(transcript().textContent?.match(/All clear\./g)).toHaveLength(1);
+});
