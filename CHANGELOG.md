@@ -6,20 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Added
+## [0.3.3] - 2026-12-16
 
-- Click a picture or video in chat to view it fullscreen. Use `Space` on a focused video and return with `Esc` or the close button without losing your place.
-- Each Smart Folder shows how many of its sessions are unread, whether it is open or closed.
-- Downloading from the chat in the desktop app (an audio or video player's **Download**, or a download link) now shows a small confirmation with **Show in folder**, or says the download failed. Downloaded audio and video keep their real file names.
+### Added
+- **Environment tab, split & maximize workspace rail:** New **Environment** tab with a **Customize Sections** popover and tucked-in Context & Usage drill-down; split the right rail into up to two panes (`Ctrl+\`) with per-pane close controls, or maximize it. Added a message footer (Copy and optional Usage pill), colorized status bar icons, and an optional right-side Account Usage strip in the status bar.
+- **Auto-resume after restarts:** Active sessions automatically reopen and re-attach to live runs after Iris updates or gateway restarts, with toast feedback and a Settings toggle.
+- **Session-scoped Changes tab:** The right-rail **Changes** tab now defaults to **This session** (tracking files created, edited, patched, moved, or deleted during the open chat, backfilling older transcript pages on demand) with a **Repo** toggle for full repository git status.
+- **Sub-agent & computer-use model routing:** Global and per-agent default model and reasoning effort settings for sub-agents, plus computer-use `tool_routes` bridge sync, route configuration UI, and in-chat notices when a tool call uses a routed model.
+- **Compact floating Background Tasks drawer:** Sleek floating background tasks drawer with live spinner and micro pull-out chip, alongside unified sub-agent streams and background task details in the **Agents** tab.
+- **Sidebar unread badges:** Agent filter pills and Smart Folders (whether open or closed) now show unread session counts.
+- **Fullscreen media viewer & HTTP 206 streaming:** Click a picture or video in chat to view it fullscreen (`Space` to play/pause a focused video, `Esc` or close button to return without losing your place), and stream inline audio and video over HTTP 206 byte ranges (lifting the 25 MB limit).
+- **Chat download confirmation & reveal in folder:** Downloading from chat in the desktop app (an audio or video player's **Download**, or a download link) shows a confirmation toast with **Show in folder** (or an error if it fails), keeping real filenames on downloaded media. Linked files and folders in chat can also be revealed from the right-click menu.
+- **Auto-growing resizable composer & inline `@model:` pills:** The chat composer grows automatically as you type, adds a top-edge resize handle, and displays `@model:` mentions as inline pills while composing.
+- **MIT License:** Added MIT `LICENSE` and cleaned up unreferenced assets for public release.
 
 ### Changed
-
-- An agent chip's unread count no longer includes sessions a Smart Folder keeps out of the regular list; those are counted on the folder instead.
-- The centered message box now gives you up to 192 more pixels for writing and steering without changing the transcript width.
+- **Centered, wider composer layout:** Centered chat and composer layout with up to 60rem composer width (up to 192 more pixels for writing and steering without changing transcript width).
+- **Smart Folder unread counts:** An agent chip's unread count no longer includes sessions a Smart Folder keeps out of the regular list; those are counted on the folder instead.
+- **Agents pane persistence & plain-language labels:** The floating Agents pane auto-opens and remembers its state, and background tasks, sub-agents, and completion notices use clearer plain-language labels.
 
 ### Fixed
-
-- Inline videos in completed replies keep playing through chat refreshes. Oversized files keep their size-limit labels without repeated requests.
+- **Tokens-per-second (t/s) accuracy:** Fixed inflated and missing tokens-per-second readings in the status bar across reasoning turns, multi-tool rounds, and non-streamed replies, ignoring stale prior-turn snapshots.
+- **Gateway slash-command replies:** Unpersisted Hermes gateway slash-command replies (including failed command turns) now appear in chat without duplicating saved turns or skewing pending-send counts.
+- **Compacted transcript history:** Load compacted transcript history cleanly and paginate earlier messages on scroll.
+- **Inline video stability & narrow link wrapping:** Inline videos in completed replies keep playing through chat refreshes, oversized files keep their size-limit labels without repeated requests, and long links or inline paths wrap cleanly inside narrow chat bubbles.
 
 ## [0.3.2] - 2026-12-13
 
