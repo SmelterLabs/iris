@@ -83,6 +83,18 @@
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import { draftRenderer, draftSelection, draftText, placeDraftCaret, revealDraftCaret } from '../composerMentions';
+  import {
+    COMPOSER_DEFAULT_HEIGHT_PX,
+    COMPOSER_KEY_STEP_PX,
+    COMPOSER_MAX_HEIGHT_PX,
+    computeComposerHeight,
+    computeDragFloorHeight,
+    computeMaxComposerHeight,
+    computePaletteMaxHeight,
+    measureComposerRestingHeight,
+    measureWorkspaceOverhead,
+    type ComposerHeightResult,
+  } from '../composerHeight';
   import { continueList, continueListInTextarea } from '../composerLists';
   import { revealComposerLine } from '../composerScroll';
   import { modelAccessibleName } from '../modelDisplay';
@@ -380,6 +392,10 @@
   let composerError = $state<string | null>(null);
 
   let slashIndex = $state(0);
+  let workspaceEl = $state<HTMLDivElement | null>(null);
+  let stageEl = $state<HTMLDivElement | null>(null);
+  let composerColumnEl = $state<HTMLDivElement | null>(null);
+  let composerEl = $state<HTMLDivElement | null>(null);
   let transcriptEl = $state<HTMLDivElement | null>(null);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
   let mentionEl = $state<HTMLDivElement | null>(null);
@@ -388,6 +404,191 @@
   const composerField = $derived(inline ? mentionEl : textareaEl);
   const renderer = draftRenderer();
   onDestroy(renderer.clear);
+
+  /** Manual drag floor in pixels; null means automatic sizing from content height. */
+  let composerManualFloor = $state<number | null>(null);
+  let composerMinHeight = $state(COMPOSER_DEFAULT_HEIGHT_PX);
+  let composerMaxHeight = $state(COMPOSER_MAX_HEIGHT_PX);
+  let composerCurrentHeight = $state(COMPOSER_DEFAULT_HEIGHT_PX);
+  let composerDragging = $state(false);
+  let paletteMaxHeight = $state<number | null>(null);
+  let composerDrag: {
+    startY: number;
+    startHeight: number;
+    pointerId: number;
+    handle: HTMLElement;
+  } | null = null;
+
+  function activeComposerEditor(): HTMLElement | null {
+    if (mentionEl && !mentionEl.hidden) return mentionEl;
+    if (textareaEl && !textareaEl.hidden) return textareaEl;
+    return inline ? mentionEl : textareaEl;
+  }
+
+  function applyResolvedComposerHeight(
+    editor: HTMLElement,
+    result: ComposerHeightResult,
+    minHeight: number,
+    maxHeight: number,
+    prevScrollTop: number,
+  ) {
+    // Leave inline height unset when resting at the default 2-line CSS height so
+    // regional text zoom scales the empty composer immediately.
+    const nextHeight = result.resting ? '' : `${result.height}px`;
+    const nextOverflowY = result.overflow ? 'auto' : 'hidden';
+    editor.style.height = nextHeight;
+    editor.style.overflowY = nextOverflowY;
+    if (!result.overflow && editor.scrollHeight <= editor.clientHeight) {
+      editor.scrollTop = 0;
+    } else if (editor.scrollTop !== prevScrollTop) {
+      editor.scrollTop = prevScrollTop;
+    }
+    const other = editor === textareaEl ? mentionEl : textareaEl;
+    if (other) {
+      other.style.height = nextHeight;
+      other.style.overflowY = nextOverflowY;
+    }
+    composerMinHeight = minHeight;
+    composerMaxHeight = maxHeight;
+    const grew = result.height > composerCurrentHeight;
+    composerCurrentHeight = result.height;
+    paletteMaxHeight = computePaletteMaxHeight(stageEl, composerColumnEl);
+    if (grew && pinnedToBottom && transcriptEl) {
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    }
+  }
+
+  function syncComposerHeight(target: HTMLElement | null = activeComposerEditor()) {
+    // Never measure a hidden editor (its scrollHeight is 0 and would clobber the active editor).
+    if (!target || target.hidden) return;
+    const minHeight = measureComposerRestingHeight(target);
+    const containerHeight = workspaceEl?.clientHeight ?? 0;
+    const overheadHeight = measureWorkspaceOverhead(workspaceEl, target);
+    const maxHeight = computeMaxComposerHeight({
+      containerHeight,
+      overheadHeight,
+      minHeight,
+    });
+    const prevScrollTop = target.scrollTop;
+    target.style.height = '0px';
+    target.style.overflowY = 'hidden';
+    const contentHeight = target.scrollHeight;
+    const result = computeComposerHeight({
+      contentHeight,
+      minHeight,
+      maxHeight,
+      manualFloorHeight: composerManualFloor,
+    });
+    applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop);
+  }
+
+  function startComposerResize(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const editor = activeComposerEditor();
+    if (!editor) return;
+    e.preventDefault();
+    cancelReveal();
+    const handle = e.currentTarget as HTMLElement;
+    handle.setPointerCapture?.(e.pointerId);
+    const measured = Math.round(editor.getBoundingClientRect().height);
+    const startHeight = measured > 0 ? measured : composerCurrentHeight;
+    composerDrag = {
+      startY: e.clientY,
+      startHeight,
+      pointerId: e.pointerId,
+      handle,
+    };
+    composerDragging = true;
+  }
+
+  function moveComposerResize(e: PointerEvent) {
+    if (!composerDrag) return;
+    const editor = activeComposerEditor();
+    if (!editor) return;
+    const minHeight = measureComposerRestingHeight(editor);
+    const containerHeight = workspaceEl?.clientHeight ?? 0;
+    const overheadHeight = measureWorkspaceOverhead(workspaceEl, editor);
+    const maxHeight = computeMaxComposerHeight({
+      containerHeight,
+      overheadHeight,
+      minHeight,
+    });
+    const prevScrollTop = editor.scrollTop;
+    editor.style.height = '0px';
+    editor.style.overflowY = 'hidden';
+    const contentHeight = editor.scrollHeight;
+    const nextFloor = computeDragFloorHeight({
+      startHeight: composerDrag.startHeight,
+      startY: composerDrag.startY,
+      clientY: e.clientY,
+      minHeight,
+      maxHeight,
+      contentHeight,
+      currentFloorHeight: composerManualFloor,
+    });
+    composerManualFloor = nextFloor;
+    const result = computeComposerHeight({
+      contentHeight,
+      minHeight,
+      maxHeight,
+      manualFloorHeight: nextFloor,
+    });
+    applyResolvedComposerHeight(editor, result, minHeight, maxHeight, prevScrollTop);
+  }
+
+  function endComposerResize(e: PointerEvent) {
+    if (!composerDrag) return;
+    if (composerDrag.handle.hasPointerCapture?.(composerDrag.pointerId)) {
+      composerDrag.handle.releasePointerCapture?.(composerDrag.pointerId);
+    } else if (e.pointerId !== undefined) {
+      try {
+        composerDrag.handle.releasePointerCapture?.(e.pointerId);
+      } catch {
+        // Capture was already released by the browser.
+      }
+    }
+    composerDrag = null;
+    composerDragging = false;
+  }
+
+  function resetComposerHeight() {
+    composerDrag = null;
+    composerDragging = false;
+    composerManualFloor = null;
+    syncComposerHeight();
+  }
+
+  function handleComposerResizeKeydown(e: KeyboardEvent) {
+    const editor = activeComposerEditor();
+    if (!editor) return;
+    const minHeight = measureComposerRestingHeight(editor);
+    const containerHeight = workspaceEl?.clientHeight ?? 0;
+    const overheadHeight = measureWorkspaceOverhead(workspaceEl, editor);
+    const maxHeight = computeMaxComposerHeight({
+      containerHeight,
+      overheadHeight,
+      minHeight,
+    });
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const base = Math.max(composerCurrentHeight, composerManualFloor ?? minHeight);
+      composerManualFloor = Math.min(maxHeight, base + COMPOSER_KEY_STEP_PX);
+      syncComposerHeight(editor);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const base = composerManualFloor ?? composerCurrentHeight;
+      const next = base - COMPOSER_KEY_STEP_PX;
+      composerManualFloor = next <= minHeight ? null : Math.min(maxHeight, next);
+      syncComposerHeight(editor);
+    } else if (e.key === 'Home' || e.key === 'Enter') {
+      e.preventDefault();
+      resetComposerHeight();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      composerManualFloor = maxHeight;
+      syncComposerHeight(editor);
+    }
+  }
 
   function composerSelection() {
     if (inline && mentionEl) return draftSelection(mentionEl);
@@ -1104,7 +1305,6 @@
       const changed = show && renderer.sync(rich, draft, parts);
       if (inline !== show) {
         const next = show ? rich : plain;
-        next.style.height = previous.style.height;
         next.hidden = false;
         previous.hidden = true;
         inline = show;
@@ -1112,7 +1312,11 @@
           renderer.clear();
           rich.replaceChildren();
         }
+        syncComposerHeight(next);
       } else if (!changed) return;
+      else {
+        syncComposerHeight(show ? rich : plain);
+      }
       if (focused) {
         // An explicit insertion restores its own new offset after this render.
         const offset = Math.min(pos, draft.length);
@@ -1122,6 +1326,57 @@
         requestReveal();
       }
     });
+  });
+
+  // Recompute auto-grown / manual floor height whenever the draft, session, editor mode,
+  // manual drag floor, or cards stacked above the composer change.
+  $effect(() => {
+    void draft;
+    void viewKey;
+    void inline;
+    void composerManualFloor;
+    void attachments.length;
+    void draftModelMentions.length;
+    void activeRun?.pendingApproval;
+    void externalApproval;
+    void openQuestion;
+    void composerError;
+    void visionNote;
+    void steerChipsNotice;
+    void needsAutoFork;
+    untrack(() => {
+      syncComposerHeight();
+    });
+  });
+
+  // Re-clamp and re-measure when the workspace height or composer width changes (window
+  // resize, sidebar/rail toggle, or line reflow).
+  $effect(() => {
+    const workspace = workspaceEl;
+    const composer = composerEl;
+    if (!workspace || !composer) return;
+    let lastWorkspaceHeight = workspace.clientHeight;
+    let lastComposerWidth = composer.clientWidth;
+    const handleResize = () => {
+      const nextWorkspaceHeight = workspace.clientHeight;
+      const nextComposerWidth = composer.clientWidth;
+      if (nextWorkspaceHeight === lastWorkspaceHeight && nextComposerWidth === lastComposerWidth) return;
+      lastWorkspaceHeight = nextWorkspaceHeight;
+      lastComposerWidth = nextComposerWidth;
+      syncComposerHeight();
+    };
+    const handleWindowResize = () => syncComposerHeight();
+    window.addEventListener('resize', handleWindowResize);
+    if (typeof ResizeObserver === 'undefined') {
+      return () => window.removeEventListener('resize', handleWindowResize);
+    }
+    const observer = new ResizeObserver(handleResize);
+    observer.observe(workspace);
+    observer.observe(composer);
+    return () => {
+      window.removeEventListener('resize', handleWindowResize);
+      observer.disconnect();
+    };
   });
 
   $effect(() => {
@@ -1923,8 +2178,9 @@
       e.preventDefault();
       caret = textareaEl.selectionStart;
       // The list command has restored both the selection and the pre-edit viewport.
-      // Reveal it now, replacing any frame queued by the intermediate input events.
+      // Grow first if needed, then reveal the line, replacing any queued input frame.
       cancelReveal();
+      syncComposerHeight(textareaEl);
       revealComposerLine(textareaEl);
       return;
     }
@@ -1940,7 +2196,7 @@
 
 <!-- Files dragged in from the file manager are followed by the app shell, which finds this
      area by its `data-folder-drop` mark and hands the dropped paths over. -->
-<div class="relative flex min-h-0 flex-1 flex-col" data-folder-drop="chat">
+<div bind:this={workspaceEl} class="relative flex min-h-0 flex-1 flex-col" data-folder-drop="chat">
   {#if dropActive}
     <div
       class="iris-drag-overlay pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-1 rounded-xl text-sm font-medium"
@@ -2062,7 +2318,7 @@
   {/if}
 
   <!-- The floating worker and task lists share the transcript stage. -->
-  <div class="relative flex min-h-0 flex-1 flex-col" data-chat-stage>
+  <div bind:this={stageEl} class="relative flex min-h-0 flex-1 flex-col" data-chat-stage>
   <!-- Transcript Scroll Container -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2396,7 +2652,11 @@
 
   <!-- Composer Area -->
   <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2">
-    <div class="iris-composer-column relative">
+    <div
+      bind:this={composerColumnEl}
+      class="iris-composer-column relative"
+      style={paletteMaxHeight !== null ? `--iris-palette-max-h: ${paletteMaxHeight}px;` : undefined}
+    >
       {#if activeRun?.pendingApproval ?? externalApproval}
         <ApprovalCard
           approval={(activeRun?.pendingApproval ?? externalApproval)!}
@@ -2560,7 +2820,35 @@
         />
       {/if}
 
-      <div class="iris-composer p-2" data-composer>
+      <div
+        bind:this={composerEl}
+        class="iris-composer relative p-2"
+        class:iris-composer-resizing={composerDragging}
+        data-composer
+      >
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+        <div
+          class="iris-composer-resize"
+          class:iris-composer-resize-active={composerDragging}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize message composer"
+          aria-valuemin={composerMinHeight}
+          aria-valuemax={composerMaxHeight}
+          aria-valuenow={composerCurrentHeight}
+          aria-valuetext={composerManualFloor === null ? 'Automatic height' : `${composerCurrentHeight} pixels tall`}
+          tabindex="0"
+          title="Drag to resize composer. Double-click to reset to automatic height."
+          data-composer-resize
+          onpointerdown={startComposerResize}
+          onpointermove={moveComposerResize}
+          onpointerup={endComposerResize}
+          onpointercancel={endComposerResize}
+          ondblclick={resetComposerHeight}
+          onkeydown={handleComposerResizeKeydown}
+        >
+          <span class="iris-composer-resize-grip" aria-hidden="true"></span>
+        </div>
         <textarea
           bind:this={textareaEl}
           value={draft}
@@ -2568,10 +2856,11 @@
             const el = e.currentTarget as HTMLTextAreaElement;
             caret = el.selectionStart;
             onDraftChange(el.value);
+            syncComposerHeight(el);
             if (!(e instanceof InputEvent && e.isComposing)) requestReveal();
           }}
           oncompositionstart={() => { composing = true; cancelReveal(); }}
-          oncompositionend={() => { composing = false; requestReveal(); }}
+          oncompositionend={() => { composing = false; syncComposerHeight(textareaEl); requestReveal(); }}
           onblur={cancelReveal}
           onpointerdown={cancelReveal}
           onwheel={cancelReveal}
@@ -2584,7 +2873,7 @@
           placeholder={isRunning
             ? 'Type course-correction and press Enter to steer this run…'
             : `Message ${session.agentName}… (type / for skills & commands, @ for models & files, paste or drop files)`}
-          class="min-h-[calc(1lh+2*var(--spacing))] max-h-48 w-full resize-y bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
+          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] max-h-[672px] w-full resize-none overflow-y-hidden bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
         ></textarea>
         <div
           bind:this={mentionEl}
@@ -2598,10 +2887,11 @@
             const el = e.currentTarget;
             caret = draftSelection(el).start;
             onDraftChange(draftText(el));
+            syncComposerHeight(el);
             if (!composing) requestReveal();
           }}
           oncompositionstart={() => { composing = true; cancelReveal(); }}
-          oncompositionend={() => { composing = false; requestReveal(); }}
+          oncompositionend={() => { composing = false; syncComposerHeight(mentionEl); requestReveal(); }}
           onblur={cancelReveal}
           onpointerdown={cancelReveal}
           onwheel={cancelReveal}
@@ -2609,7 +2899,7 @@
           onkeyup={trackCaret}
           onclick={trackCaret}
           onpaste={handlePaste}
-          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(1lh+2*var(--spacing))] max-h-48 w-full resize-y overflow-auto whitespace-pre-wrap break-words bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink focus:outline-none"
+          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] max-h-[672px] w-full resize-none overflow-x-hidden overflow-y-hidden whitespace-pre-wrap break-words bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink focus:outline-none"
         ></div>
 
         <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5">

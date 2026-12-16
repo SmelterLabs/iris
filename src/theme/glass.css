@@ -714,6 +714,85 @@ select optgroup {
     0 14px 32px -16px var(--glass-lift);
 }
 
+/* Top-edge drag handle on the chat composer: an unobtrusive 10px hit strip across the top
+   rim with a centered glass pill grip and a subtle accent hairline on hover, focus or drag. */
+.iris-composer-resize {
+  position: absolute;
+  top: -4px;
+  left: 12px;
+  right: 12px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 10px;
+  cursor: ns-resize;
+  touch-action: none;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.iris-composer-resize::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 0;
+  right: 0;
+  height: 1px;
+  border-radius: var(--g-radius-pill);
+  background: transparent;
+  transition: background var(--g-ease);
+}
+
+.iris-composer-resize-grip {
+  position: relative;
+  width: 34px;
+  height: 3px;
+  border-radius: var(--g-radius-pill);
+  background: var(--glass-hairline-strong);
+  opacity: 0.45;
+  transition: width var(--g-ease), opacity var(--g-ease), background var(--g-ease);
+}
+
+.iris-composer:hover .iris-composer-resize-grip,
+.iris-composer:focus-within .iris-composer-resize-grip {
+  opacity: 0.7;
+  background: var(--agent-pane-tick-bar);
+}
+
+.iris-composer-resize:hover::before,
+.iris-composer-resize:focus-visible::before,
+.iris-composer-resize-active::before {
+  background: var(--glass-input-focus);
+}
+
+.iris-composer-resize:hover .iris-composer-resize-grip,
+.iris-composer-resize:focus-visible .iris-composer-resize-grip,
+.iris-composer-resize-active .iris-composer-resize-grip {
+  width: 48px;
+  opacity: 1;
+  background: var(--accent-ink);
+}
+
+.iris-composer-resizing {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Keep the textarea block-level when visible so it matches the contenteditable mention
+   editor's box metrics without overriding the native [hidden] attribute. */
+.iris-composer textarea:not([hidden]) {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-composer-resize::before,
+  .iris-composer-resize-grip {
+    transition: none;
+  }
+}
+
 /* ============================================================================
  * Heavy Glass Pills, Controls, Inputs & Rows
  * ============================================================================ */
