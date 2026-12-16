@@ -398,6 +398,28 @@ describe('countUnreadByAgent', () => {
     expect(all.get('agent-alpha')).toBe(1);
     expect(all.get('agent-gamma')).toBe(1);
   });
+
+  it('leaves out sessions a separate Smart Folder holds, but not pins or shared folders', () => {
+    const separate = {
+      id: 'folder-a', name: 'Checks', titlePrefix: ' [check] ', alsoShowInRegular: false, open: false,
+    };
+    const shared = { ...separate, id: 'folder-b', name: 'Reports', titlePrefix: 'Report', alsoShowInRegular: true };
+    const list = [
+      summary({ id: 's1', unread: true, title: '  [Check] Links' }),
+      summary({ id: 's2', unread: true, title: '[Check] Pinned', pinned: true }),
+      summary({ id: 's3', unread: true, title: 'Report weekly' }),
+      summary({ id: 's4', unread: true, title: 'Plain chat' }),
+      summary({ id: 's5', unread: true, title: '[Check] Beta', agentId: 'agent-beta' }),
+    ];
+    const counts = countUnreadByAgent(list, { smartFolders: [separate, shared] });
+    expect(counts.get('agent-alpha')).toBe(3);
+    expect(counts.has('agent-beta')).toBe(false);
+    expect(countUnreadByAgent(list, { smartFolders: [] }).get('agent-alpha')).toBe(4);
+    expect(countUnreadByAgent(list).get('agent-beta')).toBe(1);
+    // A blank rule is ignored rather than swallowing every session.
+    const blank = { ...separate, titlePrefix: '  ' };
+    expect(countUnreadByAgent(list, { smartFolders: [blank] }).get('agent-alpha')).toBe(4);
+  });
 });
 
 describe('formatUnreadCount and agentChipLabel', () => {

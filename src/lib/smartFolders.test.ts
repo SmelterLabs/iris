@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { filterSessions, GROUP_PREVIEW_COUNT, organizeSessions } from './sessions';
-import { deriveSmartFolders, normalizeSmartFolder } from './smartFolders';
+import { deriveSmartFolders, isSeparatedIntoSmartFolder, normalizeSmartFolder } from './smartFolders';
 import type { SessionSummary, SmartFolderRule } from './types';
 
 const recent = { orderBy: 'updated', direction: 'desc' } as const;
@@ -113,6 +113,23 @@ describe('Smart Folder rules', () => {
     const remaining = deriveSmartFolders(input, [inclusive], order);
     expect(remaining.regular).toEqual([b, a]);
     expect(remaining.byFolderId.get(inclusive.id)).toEqual([b, a]);
+  });
+
+  it('says which sessions a folder takes out of the regular list, as deriveSmartFolders does', () => {
+    const inclusive = { ...checks, id: 'folder-b', titlePrefix: 'Report', alsoShowInRegular: true };
+    const rules = [{ ...checks, titlePrefix: ' [check] ' }, inclusive];
+    const rows = [
+      session('held', { title: '  [CHECK] Links' }),
+      session('pinned', { pinned: true }),
+      session('shared', { title: 'Report weekly' }),
+      session('plain', { title: 'Notes' }),
+    ];
+    expect(rows.map((s) => isSeparatedIntoSmartFolder(s, rules))).toEqual([true, false, false, false]);
+    expect(isSeparatedIntoSmartFolder(rows[0], [inclusive])).toBe(false);
+    expect(isSeparatedIntoSmartFolder(rows[0], [{ ...checks, id: ' ' }])).toBe(false);
+    const view = deriveSmartFolders(rows, rules, recent);
+    expect(rows.filter((s) => isSeparatedIntoSmartFolder(s, rules)))
+      .toEqual(view.search.filter((s) => !s.pinned && !view.regular.includes(s)));
   });
 
   it('uses the same eligible population for folders and search', () => {

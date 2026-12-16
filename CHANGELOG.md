@@ -9,9 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Click a picture or video in chat to view it fullscreen. Use `Space` on a focused video and return with `Esc` or the close button without losing your place.
+- Each Smart Folder shows how many of its sessions are unread, whether it is open or closed.
 
 ### Changed
 
+- An agent chip's unread count no longer includes sessions a Smart Folder keeps out of the regular list; those are counted on the folder instead.
 - The centered message box now gives you up to 192 more pixels for writing and steering without changing the transcript width.
 
 ### Fixed
