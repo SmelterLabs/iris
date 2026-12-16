@@ -80,6 +80,8 @@ Every body receives `RightRailTabProps`: `active`, `context` (`RightRailContext`
 | `attachToChat` | sets `railAttachments = { key, files, seq }`, which `ChatWorkspace` adds through `attachProjectEntries`, the same path as the project file picker. A request for a session that is no longer on screen is dropped. Absent with no session. | Files |
 | `openSettings(sectionId)` | opens Settings on a section | Sandbox, Browser |
 | `sandboxSelection` | `{ selectedId, onSelect }` from `railState` for the session on screen ([Open per chat session](#open-per-chat-session)) | Sandbox |
+| `activeRun` | `activeRuns[railKey] ?? null` for the open session | Changes (live tool extraction & refresh on completed file mutations) |
+| `sessionHistoryFiles` | Lightweight `SessionTouchedFile[]` extracted in `App.svelte` when `ChatWorkspace` loads or prepends persisted messages | Changes (reuses already-fetched transcript with zero extra `getSessionMessages` round trip) |
 
 To give a tab more context, extend the interface and the `context` object in `App.svelte`. The frame's markup does not change.
 
@@ -218,11 +220,18 @@ The file tree of the folder the session on screen works in. Source: [`fileExplor
 
 ## Changes tab
 
-Two parts: the files that differ from the last commit in the session's repository, and a Markdown scratchpad kept per project. Source: [`changes.ts`](../src/lib/changes.ts) (tests in [`changes.test.ts`](../src/lib/changes.test.ts)), [`changesIpc.ts`](../src/lib/changesIpc.ts), [`ChangesTab.svelte`](../src/lib/components/ChangesTab.svelte) (tests in [`changesTab.svelte.test.ts`](../src/lib/components/changesTab.svelte.test.ts)).
+Two parts: the files changed during the open session (**This session**, default) or across the whole repository (**Repo**), and a Markdown scratchpad kept per project. Source: [`changes.ts`](../src/lib/changes.ts) (tests in [`changes.test.ts`](../src/lib/changes.test.ts)), [`sessionChanges.ts`](../src/lib/sessionChanges.ts) (tests in [`sessionChanges.test.ts`](../src/lib/sessionChanges.test.ts)), [`changesIpc.ts`](../src/lib/changesIpc.ts), [`ChangesTab.svelte`](../src/lib/components/ChangesTab.svelte) (tests in [`changesTab.svelte.test.ts`](../src/lib/components/changesTab.svelte.test.ts)).
 
 **Rule: the tab only reads the repository.** It runs `rev-parse`, `symbolic-ref`, `hash-object`, `status` and `diff`, and nothing that stages, commits, checks out or writes. Do not add a write action to these commands; a tab that changes the repository needs its own design.
 
-**Rule: no timer.** The list is read when the tab is first shown, on **Refresh**, and when a turn of the session finishes (`turnJustFinished`: the status was working and no longer is). A read that falls due while another tab is on screen is marked stale and runs when the tab is shown again. A change of session or folder clears the list and in-flight diff requests.
+**Rule: no timer.** Git status is read when the tab is first shown, on **Refresh**, when a file-mutating tool finishes during a live run (`completedMutatingToolCount`), and when a turn of the session finishes (`turnJustFinished`: the status was working and no longer is). A read that falls due while another tab is on screen is marked stale and runs when the tab is shown again. A change of session or folder clears the list and in-flight diff requests.
+
+### Scope toggle (`This session` vs `Repo`) and session file extraction
+
+- **Segmented toggle.** The header uses `.iris-artifact-segmented` with **This session** (default) and **Repo**. The selected mode is remembered in module state across session switches and rail reopenings, defaulting to **This session**.
+- **Extraction (`sessionChanges.ts`).** Inspects persisted session messages (reused from `ChatWorkspace`'s loaded transcript via `context.sessionHistoryFiles`, with `changesApi.loadSessionMessages` used on explicit **Refresh** or standalone mounts) merged with live `context.activeRun` tool calls (deduplicated by tool call id). Recognizes file-mutating tools (`write_file`, `create_file`, `edit_file`, `replace_file_content`, `multi_replace_file_content`, `delete_file`, `remove_file`, `move_file`, `rename_file`, `patch`, `apply_patch`, etc., including V4A `*** Update/Add/Delete/Move to` and unified diff headers), skips read-only and failed tool calls, deduplicates repeated edits (preserving `editCount` and latest `action`), normalizes Windows/POSIX slashes, and matches paths case-insensitively on Windows and exact-case on POSIX.
+- **Cross-reference (`reconcileSessionChanges`).** Session-touched paths present in git `SessionChanges.files` display their exact git `ChangeKind` badge and `+added / −deleted` counts and open their unified diff in Artifacts. Session-touched paths absent from git's dirty list (non-git folder, outside the repo root, or already committed during the session) remain listed with a quiet action badge (`W` / `E` / `R` / `D`) and `file` / `committed` / `deleted` tag; clicking opens the workspace file preview via `openInArtifacts` (or displays an inline notice when deleted).
+- **Scoped totals & empty state.** **This session** counts and sums `+added / −deleted` strictly over the session's files. When no files were modified in the session yet, it shows **No files changed in this session** — and if the repository has uncommitted git changes from outside the session, it renders a quiet hint (`N uncommitted files in repo — switch to Repo to view`) with a one-click switch. **Repo** preserves the full repository `git status` / `git diff` view, clearly labelled **Repository**.
 
 ### Changed files
 

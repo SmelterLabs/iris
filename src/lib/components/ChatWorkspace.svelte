@@ -282,6 +282,8 @@
       anchorId: number | null;
       anchorTurnCount: number | null;
     }) => void;
+    /** Called when older history pages are prepended into the open session's transcript. */
+    onOlderHistoryLoaded?: (info: { sessionKey: string; messages: PersistedMessage[] }) => void;
     /** Session-scoped delegated sub-agents for this chat. */
     subagentRoster?: SessionSubagentRoster | null;
     /** Open the 2-up compare view for two workers in this chat. */
@@ -358,6 +360,7 @@
     onRenameSession,
     onAskInNewSession,
     onHistoryLoaded,
+    onOlderHistoryLoaded,
     subagentRoster = null,
     onCompareSubagents,
     onSendToTerminal = null,
@@ -1630,6 +1633,7 @@
         if (!options.keepBottom) pinnedToBottom = false;
         messages = [...older, ...messages];
         olderPagesLoaded = true;
+        onOlderHistoryLoaded?.({ sessionKey: loadKey, messages });
       }
       const nextCursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
       nextHistoryCursor = nextCursor;

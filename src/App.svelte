@@ -15,8 +15,9 @@
   import ChatLinks from './lib/components/ChatLinks.svelte';
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
   import SubagentCompareModal from './lib/components/SubagentCompareModal.svelte';
-  import type { RailAttachment } from './lib/rightRailTabs';
+  import type { RailAttachment, SessionHistoryFiles } from './lib/rightRailTabs';
   import { scratchpadProject } from './lib/changes';
+  import { extractSessionFilesFromMessages } from './lib/sessionChanges';
   import { resolveDeepLinkTarget } from './lib/deepLink';
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
   import { sandboxForTool, showSandbox, type SandboxConfig } from './lib/sandboxes';
@@ -624,6 +625,8 @@
   let ephemeralTurnsBySession = $state<Record<string, EphemeralTurn[]>>({});
   let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
   let historyVersions = $state<Record<string, number>>({});
+  /** Extracted file mutations from the currently open session's loaded transcript (lightweight summary only). */
+  let sessionHistoryFiles = $state.raw<SessionHistoryFiles | null>(null);
   let loadingHistory = $state(false);
   let lastUsageBySession = $state<Record<string, RunUsage>>({});
   let draftsBySession = $state<Record<string, string>>({});
@@ -2154,6 +2157,17 @@
     ephemeralTurnsBySession = { ...ephemeralTurnsBySession, [key]: nextList };
   }
 
+  function updateSessionHistoryFiles(key: string, messages: readonly PersistedMessage[]) {
+    const sess = rawSession(key) ?? (selectedSessionKey === key ? selectedSession : null);
+    const baseDir = sess?.cwd?.trim() || sess?.gitRepoRoot?.trim() || null;
+    const extracted = extractSessionFilesFromMessages(messages, baseDir);
+    sessionHistoryFiles = {
+      sessionKey: key,
+      files: extracted.files,
+      callIds: extracted.callIds,
+    };
+  }
+
   function handleHistoryLoaded(
     key: string,
     info?: {
@@ -2164,6 +2178,7 @@
     },
   ) {
     if (info) {
+      updateSessionHistoryFiles(key, info.messages);
       lastHistoryAnchorBySession.set(key, {
         highestId: highestMessageId(info.messages),
         turnCount: info.historyTurns.length,
@@ -4093,6 +4108,7 @@
           onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}
           onHistoryLoaded={(info) => handleHistoryLoaded(info.sessionKey, info)}
+          onOlderHistoryLoaded={(info) => updateSessionHistoryFiles(info.sessionKey, info.messages)}
           subagentRoster={subagentsBySession[
             subagentSessionKey(selectedSession.agentId, selectedSession.id)
           ] ?? null}
@@ -4194,6 +4210,9 @@
         environmentHiddenSections,
         onEnvironmentHiddenSectionsChange: handleEnvironmentHiddenSectionsChange,
         openRailTab: openRailTabSmart,
+        activeRun: railSession ? (activeRuns[railKey] ?? null) : null,
+        sessionHistoryFiles:
+          railSession && sessionHistoryFiles?.sessionKey === railKey ? sessionHistoryFiles : null,
       }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}

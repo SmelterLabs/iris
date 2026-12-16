@@ -13,9 +13,11 @@
 import type { Component } from 'svelte';
 import type { ScratchpadProject } from './changes';
 import type { RightRailTabId } from './rightRail';
+import type { SessionTouchedFile } from './sessionChanges';
 import type { SessionMetricsView } from './statusBar';
 import type { SessionSubagentRoster } from './subagents';
 import type {
+  ActiveRunState,
   HostConfig,
   HostHealthStatus,
   RunUsage,
@@ -23,6 +25,13 @@ import type {
   SessionSummary,
   SkillInfo,
 } from './types';
+
+/** Persisted session file mutations extracted from the open chat's loaded transcript. */
+export interface SessionHistoryFiles {
+  sessionKey: string;
+  files: readonly SessionTouchedFile[];
+  callIds: ReadonlySet<string>;
+}
 
 /** What the app tells every tab body about where the user is. */
 export interface RightRailContext {
@@ -92,6 +101,10 @@ export interface RightRailContext {
   onEnvironmentHiddenSectionsChange?: (hidden: string[]) => void;
   /** Open a specific rail tab (automatically targeting pane 2 when split). */
   openRailTab?: (tab: RightRailTabId) => void;
+  /** Active live run for the open session, when one is in flight or awaiting cleanup. */
+  activeRun?: ActiveRunState | null;
+  /** Extracted file mutations from the open session's loaded transcript (null while loading). */
+  sessionHistoryFiles?: SessionHistoryFiles | null;
 }
 
 /** The Sandbox tab's selection, kept by the app for each chat session. */

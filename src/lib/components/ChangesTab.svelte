@@ -1,3 +1,15 @@
+<script module lang="ts">
+  import type { ChangesScope } from '../sessionChanges';
+
+  /** Remember the selected scope while Iris stays open (defaults to session-specific). */
+  let rememberedScope: ChangesScope = 'session';
+
+  /** Test helper to restore the default scope between component test runs. */
+  export function _resetChangesScopeForTest(): void {
+    rememberedScope = 'session';
+  }
+</script>
+
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { artifactSessionKey, openInArtifacts } from '../artifacts';
@@ -20,17 +32,29 @@
   } from '../changes';
   import { changesApi, errorText, type ChangesApi } from '../changesIpc';
   import { provideRailTabActions } from '../contextMenus/rightRail';
-  import type { RightRailTabProps } from '../rightRailTabs';
+  import type { RightRailTabProps, SessionHistoryFiles } from '../rightRailTabs';
+  import {
+    completedMutatingToolCount,
+    extractSessionFilesFromMessages,
+    extractSessionFilesFromRun,
+    mergeSessionTouchedFiles,
+    reconcileSessionChanges,
+    repoUncommittedHint,
+    sessionChangeTotals,
+    sessionCountLabel,
+    sessionFileBadge,
+    type SessionChangeRow,
+  } from '../sessionChanges';
   import type { SessionStatus } from '../types';
 
   /**
-   * The Changes tab of the right rail: the files the session's repository has changed since
-   * its last commit, and the scratchpad note of the session's project.
+   * The Changes tab of the right rail: files changed by the currently open session (default)
+   * or full repository git status (`Repo`), plus the scratchpad note of the session's project.
    *
-   * The list is read when the tab is shown, when Refresh is pressed and when a turn of the
-   * session finishes; there is no timer. A read that falls due while another tab is on screen
-   * waits until this one is shown again. The note is saved a moment after the last keystroke,
-   * and at once when the tab goes away.
+   * Git status is read when the tab is shown, when Refresh is pressed, when a file-mutating
+   * tool finishes, and when a turn of the session finishes; there is no polling timer. A read
+   * that falls due while another tab is on screen waits until this one is shown again. The note
+   * is saved a moment after the last keystroke, and at once when the tab goes away.
    */
   interface Props extends RightRailTabProps {
     /** Talks to the backend. Replaced in tests. */
@@ -41,14 +65,20 @@
 
   let { active, context, api = changesApi, saveDelayMs = NOTE_SAVE_DELAY_MS }: Props = $props();
 
-  // --- Changed files ---
+  // --- Scope toggle & changed files ---
 
   const session = $derived(context.session);
   const sessionKey = $derived(artifactSessionKey(session));
   const folder = $derived(changesFolder(session));
+  const activeRun = $derived(context.activeRun ?? null);
+  const hostSuppliesHistory = $derived('sessionHistoryFiles' in context);
 
+  let scope = $state<ChangesScope>(rememberedScope);
   let changes = $state.raw<SessionChanges | null>(null);
   let loading = $state(false);
+  /** Persisted session files fetched directly on manual refresh or standalone mount. */
+  let fetchedHistory = $state.raw<SessionHistoryFiles | null>(null);
+  let fallbackHistoryLoaded = $state(false);
   /** The path whose diff is being read. */
   let opening = $state<string | null>(null);
   let diffProblem = $state<{ path: string; message: string } | null>(null);
@@ -57,49 +87,125 @@
   let stale = true;
   let lastTarget: string | null = null;
   let lastStatus: SessionStatus | null = null;
+  let lastMutatingCount = 0;
   let loadToken = 0;
   let diffToken = 0;
 
-  const notice = $derived(
+  function setScope(next: ChangesScope) {
+    if (next === scope) return;
+    scope = next;
+    rememberedScope = next;
+    diffProblem = null;
+  }
+
+  // Drop any manual fallback snapshot once the host chat delivers fresher transcript data.
+  $effect(() => {
+    const fromHost = context.sessionHistoryFiles;
+    if (fromHost && fromHost.sessionKey === sessionKey) {
+      untrack(() => {
+        fetchedHistory = null;
+      });
+    }
+  });
+
+  const persistedHistory = $derived.by(() => {
+    if (fetchedHistory && fetchedHistory.sessionKey === sessionKey) return fetchedHistory;
+    const fromHost = context.sessionHistoryFiles;
+    if (fromHost && fromHost.sessionKey === sessionKey) return fromHost;
+    return null;
+  });
+
+  const sessionBaseDir = $derived(session?.cwd?.trim() || folder);
+  const liveTouched = $derived(
+    extractSessionFilesFromRun(activeRun, sessionBaseDir, persistedHistory?.callIds),
+  );
+  const sessionTouched = $derived(
+    mergeSessionTouchedFiles(persistedHistory?.files ?? [], liveTouched, sessionBaseDir),
+  );
+  const sessionRows = $derived(
+    reconcileSessionChanges(sessionTouched, changes, session?.cwd?.trim() || null),
+  );
+  const sessionTotals = $derived(sessionChangeTotals(sessionRows));
+  const repoHint = $derived(repoUncommittedHint(changes));
+
+  const repoNotice = $derived(
     session ? (changes ? describeChanges(changes) : null) : NO_SESSION_NOTICE,
   );
-  const files = $derived(changes?.status === 'ok' ? changes.files : []);
-  const totals = $derived(changeTotals(files));
+  const repoFiles = $derived(changes?.status === 'ok' ? changes.files : []);
+  const repoTotals = $derived(changeTotals(repoFiles));
+
+  const sessionHistoryKnown = $derived(
+    !session ||
+      Boolean(session.localOnly) ||
+      persistedHistory !== null ||
+      fallbackHistoryLoaded ||
+      (hostSuppliesHistory && !loading),
+  );
+
+  const showSessionSummary = $derived(Boolean(session && scope === 'session' && sessionRows.length > 0));
+  const showRepoSummary = $derived(Boolean(session && scope === 'repo' && changes?.status === 'ok'));
 
   // The tab's header in the rail offers Reload while this body is mounted.
   $effect(() =>
     provideRailTabActions('changes', () => ({
-      reload: session ? { run: refresh, disabled: loading } : null,
+      reload: session ? { run: () => void refresh({ forceMessages: true }), disabled: loading } : null,
     })),
   );
 
-  async function refresh() {
+  async function refresh(options: { forceMessages?: boolean } = {}) {
     stale = false;
     diffProblem = null;
     const target = session;
+    const targetKey = sessionKey;
+    const targetFolder = folder;
+    const targetBase = sessionBaseDir;
     const token = ++loadToken;
     if (!target) {
       changes = null;
+      fetchedHistory = null;
+      fallbackHistoryLoaded = false;
       loading = false;
       return;
     }
     loading = true;
-    let answer: SessionChanges;
-    try {
-      answer = await api.loadChanges(target.agentId, folder);
-    } catch (err) {
-      answer = failedChanges('error', errorText(err, 'Something went wrong while asking git for the changes.'));
-    }
+
+    const shouldFetchMessages =
+      Boolean(api.loadSessionMessages) &&
+      !target.localOnly &&
+      (options.forceMessages === true || !hostSuppliesHistory);
+
+    const changesPromise: Promise<SessionChanges> = api
+      .loadChanges(target.agentId, targetFolder)
+      .catch((err) =>
+        failedChanges('error', errorText(err, 'Something went wrong while asking git for the changes.')),
+      );
+
+    const messagesPromise: Promise<SessionHistoryFiles | null> = shouldFetchMessages
+      ? api
+          .loadSessionMessages!(target.agentId, target.id)
+          .then((msgs) => {
+            const extracted = extractSessionFilesFromMessages(msgs, targetBase);
+            return { sessionKey: targetKey, files: extracted.files, callIds: extracted.callIds };
+          })
+          .catch(() => null)
+      : Promise.resolve(null);
+
+    const [answer, historyAnswer] = await Promise.all([changesPromise, messagesPromise]);
     if (token !== loadToken) return;
     changes = answer;
+    if (shouldFetchMessages) {
+      if (historyAnswer) fetchedHistory = historyAnswer;
+      fallbackHistoryLoaded = true;
+    }
     loading = false;
   }
 
-  // Another session or folder starts over; the end of a turn asks for a fresh list. Either
-  // is read now when this tab is on screen, and when it is shown again otherwise.
+  // Another session or folder starts over; the end of a turn or a completed mutating tool asks
+  // for a fresh git list. Either is read now when this tab is on screen, and when shown otherwise.
   $effect(() => {
     const target = `${sessionKey}\n${folder ?? ''}`;
     const status = session?.status ?? null;
+    const mutatingDone = completedMutatingToolCount(activeRun);
     const onScreen = active;
     untrack(() => {
       if (target !== lastTarget) {
@@ -107,12 +213,21 @@
         loadToken += 1;
         diffToken += 1;
         changes = null;
+        fetchedHistory = null;
+        fallbackHistoryLoaded = false;
         loading = false;
         opening = null;
         diffProblem = null;
+        lastMutatingCount = mutatingDone;
         stale = true;
-      } else if (turnJustFinished(lastStatus, status)) {
-        stale = true;
+      } else {
+        if (turnJustFinished(lastStatus, status)) {
+          stale = true;
+        }
+        if (mutatingDone > lastMutatingCount) {
+          stale = true;
+        }
+        lastMutatingCount = mutatingDone;
       }
       lastStatus = status;
       if (onScreen && stale) void refresh();
@@ -139,6 +254,35 @@
       });
     } else {
       diffProblem = { path: file.path, message: describeDiffProblem(answer) };
+    }
+  }
+
+  async function openSessionRow(row: SessionChangeRow) {
+    const target = session;
+    if (!target || opening) return;
+    diffProblem = null;
+    if (row.source === 'git' && changes?.root) {
+      await openDiff(row.gitFile);
+      return;
+    }
+    if (row.action === 'deleted') {
+      diffProblem = {
+        path: row.path,
+        message: 'This file was deleted during this session and cannot be opened.',
+      };
+      return;
+    }
+    const opened = openInArtifacts({
+      path: row.openPath,
+      agentId: target.agentId,
+      base: row.openBase,
+      sessionKey,
+    });
+    if (!opened) {
+      diffProblem = {
+        path: row.path,
+        message: 'This file could not be opened in Artifacts.',
+      };
     }
   }
 
@@ -268,46 +412,204 @@
   });
 </script>
 
-<div class="flex min-h-0 min-w-0 flex-1 flex-col" data-changes-tab>
+<div class="flex min-h-0 min-w-0 flex-1 flex-col" data-changes-tab data-changes-active-scope={scope}>
   <!-- Changed files -->
   <section class="flex min-h-0 flex-1 flex-col" aria-label="Changed files">
     <div class="iris-hairline-b flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1">
-      <h2 class="text-[11px] font-medium iris-ink">Changed files</h2>
-      {#if changes?.status === 'ok'}
-        {#if changes.branch}
-          <span class="iris-artifact-badge max-w-[10rem] truncate" title="Branch: {changes.branch}" data-changes-branch>
-            {changes.branch}
-          </span>
-        {/if}
-        {#if files.length > 0}
-          <span class="text-[11px] iris-muted" data-changes-count>{changeCountLabel(changes)}</span>
-          <span class="font-mono text-[10.5px]" data-changes-totals>
-            <span class="iris-change-added" aria-hidden="true">+{totals.added}</span>
-            <span class="iris-change-deleted" aria-hidden="true">−{totals.deleted}</span>
-            <span class="sr-only">{totals.added} lines added and {totals.deleted} deleted in all</span>
-          </span>
-        {/if}
-      {/if}
+      <h2 class="sr-only">Changed files</h2>
+      <div
+        class="iris-artifact-segmented shrink-0"
+        role="group"
+        aria-label="Changes scope"
+        data-changes-scope-toggle
+      >
+        <button
+          type="button"
+          class:iris-artifact-segment-on={scope === 'session'}
+          aria-pressed={scope === 'session'}
+          title="Files created, edited, moved or deleted during this session"
+          data-changes-scope="session"
+          onclick={() => setScope('session')}
+        >
+          This session
+        </button>
+        <button
+          type="button"
+          class:iris-artifact-segment-on={scope === 'repo'}
+          aria-pressed={scope === 'repo'}
+          title="All uncommitted and untracked files in the repository since the last commit"
+          data-changes-scope="repo"
+          onclick={() => setScope('repo')}
+        >
+          Repo
+        </button>
+      </div>
+
       <button
         type="button"
         class="iris-artifact-action ml-auto shrink-0"
         title="Read the changes again"
         data-changes-refresh
         disabled={!session || loading}
-        onclick={() => void refresh()}
+        onclick={() => void refresh({ forceMessages: true })}
       >
         {loading ? 'Refreshing…' : 'Refresh'}
       </button>
     </div>
 
-    {#if notice}
+    {#if showSessionSummary}
+      <div class="iris-hairline-b flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1">
+        {#if changes?.status === 'ok' && changes.branch}
+          <span
+            class="iris-artifact-badge max-w-[10rem] truncate"
+            title="Branch: {changes.branch}"
+            data-changes-branch
+          >
+            {changes.branch}
+          </span>
+        {/if}
+        <span class="text-[11px] iris-muted" data-changes-count>
+          {sessionCountLabel(sessionRows.length)}
+        </span>
+        {#if sessionTotals.hasCounts}
+          <span class="font-mono text-[10.5px]" data-changes-totals>
+            <span class="iris-change-added" aria-hidden="true">+{sessionTotals.added}</span>
+            <span class="iris-change-deleted" aria-hidden="true">−{sessionTotals.deleted}</span>
+            <span class="sr-only">
+              {sessionTotals.added} lines added and {sessionTotals.deleted} deleted in this session
+            </span>
+          </span>
+        {/if}
+      </div>
+    {:else if showRepoSummary && changes}
+      <div class="iris-hairline-b flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1">
+        <span class="text-[11px] font-medium iris-muted" data-changes-repo-label>Repository</span>
+        {#if changes.branch}
+          <span
+            class="iris-artifact-badge max-w-[10rem] truncate"
+            title="Branch: {changes.branch}"
+            data-changes-branch
+          >
+            {changes.branch}
+          </span>
+        {/if}
+        {#if repoFiles.length > 0}
+          <span class="text-[11px] iris-muted" data-changes-count>{changeCountLabel(changes)}</span>
+          <span class="font-mono text-[10.5px]" data-changes-totals>
+            <span class="iris-change-added" aria-hidden="true">+{repoTotals.added}</span>
+            <span class="iris-change-deleted" aria-hidden="true">−{repoTotals.deleted}</span>
+            <span class="sr-only">{repoTotals.added} lines added and {repoTotals.deleted} deleted in all</span>
+          </span>
+        {/if}
+      </div>
+    {/if}
+
+    {#if !session}
       <div
         class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto p-6 text-center"
         role="status"
-        data-changes-state={notice.kind}
+        data-changes-state={NO_SESSION_NOTICE.kind}
       >
-        <h3 class="text-sm font-medium iris-ink">{notice.title}</h3>
-        <p class="max-w-[21rem] text-xs leading-relaxed iris-muted">{notice.detail}</p>
+        <h3 class="text-sm font-medium iris-ink">{NO_SESSION_NOTICE.title}</h3>
+        <p class="max-w-[21rem] text-xs leading-relaxed iris-muted">{NO_SESSION_NOTICE.detail}</p>
+      </div>
+    {:else if scope === 'session'}
+      {#if sessionRows.length > 0}
+        {#if diffProblem}
+          <p class="iris-tint-err mx-2 mt-2 shrink-0 rounded-lg px-3 py-2 text-xs" role="alert" data-changes-diff-error>
+            <span class="font-mono">{splitChangePath(diffProblem.path).name}</span>: {diffProblem.message}
+          </p>
+        {/if}
+        <ul class="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5" data-changes-list>
+          {#each sessionRows as row (row.path)}
+            {@const shown = splitChangePath(row.path)}
+            {@const badge = row.source === 'git' ? changeBadge(row.gitFile.kind) : sessionFileBadge(row.action)}
+            {@const editNote = row.editCount > 1 ? ` (${row.editCount} edits)` : ''}
+            {@const rowTitle =
+              row.source === 'git'
+                ? `${badge.label}${editNote}: ${row.gitFile.oldPath ? `${row.gitFile.oldPath} → ` : ''}${row.path}. Click to see the diff.`
+                : row.action === 'deleted'
+                  ? `${badge.label}${editNote}: ${row.path}. Deleted during this session.`
+                  : `${badge.label}${editNote}: ${row.path}. Click to open file.`}
+            <li>
+              <button
+                type="button"
+                class="iris-change-row"
+                title={rowTitle}
+                data-change-file={row.path}
+                data-change-kind={row.source === 'git' ? row.gitFile.kind : row.action}
+                data-change-source={row.source}
+                disabled={opening !== null}
+                onclick={() => void openSessionRow(row)}
+              >
+                <span class="iris-change-mark iris-change-mark-{badge.tone}" aria-hidden="true">
+                  {badge.letter}
+                </span>
+                <span class="sr-only">{badge.label}:</span>
+                <span class="min-w-0 flex-1 truncate text-xs">
+                  <span class="iris-dim">{shown.dir}</span><span class="iris-text">{shown.name}</span>
+                </span>
+                {#if opening === row.path}
+                  <span class="shrink-0 text-[10.5px] iris-dim">Opening…</span>
+                {:else if row.inProgress}
+                  <span class="shrink-0 text-[10.5px] iris-dim" data-change-tag>updating…</span>
+                {:else if row.source === 'git'}
+                  {#if row.gitFile.binary}
+                    <span class="shrink-0 text-[10.5px] iris-dim">binary</span>
+                  {:else if row.gitFile.added !== null || row.gitFile.deleted !== null}
+                    <span class="shrink-0 font-mono text-[10.5px]" data-change-counts>
+                      <span class="iris-change-added" aria-hidden="true">+{row.gitFile.added ?? 0}</span>
+                      <span class="iris-change-deleted" aria-hidden="true">−{row.gitFile.deleted ?? 0}</span>
+                      <span class="sr-only">{row.gitFile.added ?? 0} added, {row.gitFile.deleted ?? 0} deleted</span>
+                    </span>
+                  {/if}
+                {:else}
+                  <span class="shrink-0 text-[10.5px] iris-dim" data-change-tag>
+                    {row.action === 'deleted' ? 'deleted' : row.source === 'committed' ? 'committed' : 'file'}
+                  </span>
+                {/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else if !sessionHistoryKnown && loading}
+        <p class="p-6 text-center text-xs iris-dim" role="status" data-changes-state="loading">
+          Reading the changes…
+        </p>
+      {:else}
+        <div
+          class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto p-6 text-center"
+          role="status"
+          data-changes-state="session_empty"
+        >
+          <h3 class="text-sm font-medium iris-ink">No files changed in this session</h3>
+          <p class="max-w-[21rem] text-xs leading-relaxed iris-muted">
+            Files this session creates, edits, moves or deletes will appear here.
+          </p>
+          {#if repoHint}
+            <p class="mt-0.5 max-w-[21rem] text-[11px] leading-relaxed iris-dim" data-changes-repo-hint>
+              {repoHint} —
+              <button
+                type="button"
+                class="iris-artifact-link"
+                data-changes-switch-repo
+                onclick={() => setScope('repo')}
+              >
+                switch to Repo
+              </button>
+              to view
+            </p>
+          {/if}
+        </div>
+      {/if}
+    {:else if repoNotice}
+      <div
+        class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto p-6 text-center"
+        role="status"
+        data-changes-state={repoNotice.kind}
+      >
+        <h3 class="text-sm font-medium iris-ink">{repoNotice.title}</h3>
+        <p class="max-w-[21rem] text-xs leading-relaxed iris-muted">{repoNotice.detail}</p>
         {#if changes?.root}
           <p class="max-w-full break-all font-mono text-[10.5px] iris-dim">{changes.root}</p>
         {/if}
@@ -323,7 +625,7 @@
         </p>
       {/if}
       <ul class="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5" data-changes-list>
-        {#each files as file (file.path)}
+        {#each repoFiles as file (file.path)}
           {@const badge = changeBadge(file.kind)}
           {@const shown = splitChangePath(file.path)}
           <li>
@@ -333,6 +635,7 @@
               title="{badge.label}: {file.oldPath ? `${file.oldPath} → ` : ''}{file.path}. Click to see the diff."
               data-change-file={file.path}
               data-change-kind={file.kind}
+              data-change-source="repo"
               disabled={opening !== null}
               onclick={() => void openDiff(file)}
             >
@@ -359,7 +662,7 @@
         {/each}
         {#if changes.truncated}
           <li class="px-2.5 py-2 text-[11px] iris-dim" data-changes-truncated>
-            Only the first {files.length} changed files are listed.
+            Only the first {repoFiles.length} changed files are listed.
           </li>
         {/if}
       </ul>

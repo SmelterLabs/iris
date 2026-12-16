@@ -10,17 +10,31 @@ import {
   type ChangedFile,
   type SessionChanges,
 } from './changes';
+import { getSessionMessages } from './ipc';
 import { hasBackendRuntime, invokeCommand } from './transport';
+import type { PersistedMessage } from './types';
 
 export interface ChangesApi {
   loadChanges(agentId: string, cwd: string | null): Promise<SessionChanges>;
   loadDiff(agentId: string, root: string, file: ChangedFile): Promise<ChangeDiff>;
+  /** Reads persisted session messages to extract session-touched files on demand. */
+  loadSessionMessages?(agentId: string, sessionId: string): Promise<PersistedMessage[]>;
   /** The note's text; empty for a note that was never written. Rejects when it cannot be read. */
   loadNote(projectId: string): Promise<string>;
   saveNote(projectId: string, text: string): Promise<void>;
 }
 
 const NO_BACKEND = 'This needs the Iris app or an Iris web server.';
+const SESSION_MESSAGES_LIMIT = 200;
+
+function extractMessagesList(raw: unknown): PersistedMessage[] {
+  if (Array.isArray(raw)) return raw as PersistedMessage[];
+  if (!raw || typeof raw !== 'object') return [];
+  const obj = raw as { data?: unknown; messages?: unknown };
+  if (Array.isArray(obj.data)) return obj.data as PersistedMessage[];
+  if (Array.isArray(obj.messages)) return obj.messages as PersistedMessage[];
+  return [];
+}
 
 export function errorText(err: unknown, fallback: string): string {
   const text = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
@@ -56,6 +70,12 @@ export const changesApi: ChangesApi = {
     } catch (err) {
       return failed(errorText(err, 'This diff could not be read.'));
     }
+  },
+
+  async loadSessionMessages(agentId, sessionId) {
+    if (!hasBackendRuntime()) return [];
+    const raw = await getSessionMessages(agentId, sessionId, SESSION_MESSAGES_LIMIT);
+    return extractMessagesList(raw);
   },
 
   async loadNote(projectId) {

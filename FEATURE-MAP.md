@@ -465,9 +465,10 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/workspace.md#changes-tab)
 
-- **Changed files list** — Files differing from the last commit, with branch, kind letter and line counts; read-only.
-- **Diff in Artifacts** — Clicking a row opens or replaces its unified diff in the Artifacts tab.
-- **Refresh on turn end** — List reloads on open, on Refresh and when a session turn finishes, with no timer.
+- **Session-specific scope (`This session` default)** — Lists only files created, edited, patched, moved or deleted during the open session (from persisted tool calls and live runs), cross-referenced with git badges/line counts and working in non-git or already-committed folders; empty state links to **Repo** when unrelated uncommitted files exist.
+- **Repository scope (`Repo`)** — Full list of files differing from the last commit across the repository, labelled **Repository**, with branch, kind letter and line counts; read-only.
+- **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its unified diff in the Artifacts tab; clicking a non-git or already-committed session file opens its workspace file preview in Artifacts (deleted files show a clear notice).
+- **Refresh on tool and turn end** — List reloads on open, on Refresh, when a live file-mutating tool finishes, and when a session turn finishes, with no timer.
 - **Secret diff refusal** — Secret files are listed but their diffs are never shown.
 - **Remote repository changes** — Changes on another computer listed through the bridge plugin.
 - **Project scratchpad** — One autosaved Markdown note per project, stored beside the config file, never in the project or sent to a gateway.
