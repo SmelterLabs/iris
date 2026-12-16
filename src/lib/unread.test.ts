@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { SeenMarkers, SessionStatus, SessionSummary } from './types';
 import {
+  agentChipLabel,
+  countUnreadByAgent,
   forgetSeenMarker,
+  formatUnreadCount,
   isSessionUnread,
   markSessionRead,
   markSessionUnread,
@@ -316,6 +319,115 @@ describe('marking by hand', () => {
     expect(parsed).toEqual({
       a: { messageCount: 1, updatedAt: 2 },
       b: { messageCount: 1, updatedAt: 2, manualUnread: true },
+    });
+  });
+});
+
+describe('countUnreadByAgent', () => {
+  function summary(overrides: Partial<SessionSummary> = {}): SessionSummary {
+    return {
+      id: 'session-1',
+      title: 'Demo session',
+      preview: '',
+      hostId: 'host-local',
+      agentId: 'agent-alpha',
+      agentName: 'Alpha',
+      agentColor: '#6366f1',
+      projectName: 'Demo App',
+      cwd: '/workspace/demo-app',
+      gitBranch: null,
+      model: null,
+      provider: null,
+      status: 'idle',
+      pinned: false,
+      archived: false,
+      createdAt: 1_700_000_000,
+      updatedAt: 1_700_000_000,
+      messageCount: 2,
+      ...overrides,
+    };
+  }
+
+  it('counts unread sessions per agent and omits agents with zero unread', () => {
+    const counts = countUnreadByAgent([
+      summary({ id: 's1', agentId: 'agent-alpha', unread: true }),
+      summary({ id: 's2', agentId: 'agent-alpha', unread: true }),
+      summary({ id: 's3', agentId: 'agent-alpha', unread: false }),
+      summary({ id: 's4', agentId: 'agent-beta' }),
+      summary({ id: 's5', agentId: 'agent-gamma', hostId: 'host-remote', unread: true }),
+    ]);
+    expect(counts.get('agent-alpha')).toBe(2);
+    expect(counts.has('agent-beta')).toBe(false);
+    expect(counts.get('agent-gamma')).toBe(1);
+  });
+
+  it('excludes archived sessions unless showArchived is enabled', () => {
+    const list = [
+      summary({ id: 's1', unread: true, archived: true }),
+      summary({ id: 's2', unread: true, status: 'archived' }),
+      summary({ id: 's3', unread: true }),
+    ];
+    expect(countUnreadByAgent(list, { showArchived: false }).get('agent-alpha')).toBe(1);
+    expect(countUnreadByAgent(list).get('agent-alpha')).toBe(1);
+    expect(countUnreadByAgent(list, { showArchived: true }).get('agent-alpha')).toBe(3);
+  });
+
+  it('excludes automated sessions when hideAutomated is enabled and always excludes internal workers', () => {
+    const list = [
+      summary({ id: 's1', unread: true }),
+      summary({ id: 's2', unread: true, source: 'cron' }),
+      summary({ id: 's3', unread: true, title: 'Bot chat' }),
+      summary({ id: 's4', unread: true, source: 'tool' }),
+      summary({ id: 's5', unread: true, source: 'subagent' }),
+      summary({ id: 's6', unread: true, source: 'delegate' }),
+    ];
+    expect(countUnreadByAgent(list, { hideAutomated: true }).get('agent-alpha')).toBe(1);
+    expect(countUnreadByAgent(list, { hideAutomated: false }).get('agent-alpha')).toBe(3);
+  });
+
+  it('respects hostId scope when provided', () => {
+    const list = [
+      summary({ id: 's1', hostId: 'host-local', agentId: 'agent-alpha', unread: true }),
+      summary({ id: 's2', hostId: 'host-remote', agentId: 'agent-gamma', unread: true }),
+    ];
+    const local = countUnreadByAgent(list, { hostId: 'host-local' });
+    expect(local.get('agent-alpha')).toBe(1);
+    expect(local.has('agent-gamma')).toBe(false);
+
+    const all = countUnreadByAgent(list, { hostId: null });
+    expect(all.get('agent-alpha')).toBe(1);
+    expect(all.get('agent-gamma')).toBe(1);
+  });
+});
+
+describe('formatUnreadCount and agentChipLabel', () => {
+  it('caps badge text at 99+', () => {
+    expect(formatUnreadCount(1)).toBe('1');
+    expect(formatUnreadCount(99)).toBe('99');
+    expect(formatUnreadCount(100)).toBe('99+');
+    expect(formatUnreadCount(250)).toBe('99+');
+  });
+
+  it('builds accessible chip titles and aria-labels for single-host and multi-host layouts', () => {
+    expect(agentChipLabel('Alpha', 'Local Host', false, 0)).toEqual({
+      title: undefined,
+      ariaLabel: undefined,
+    });
+    expect(agentChipLabel('Alpha', 'Local Host', true, 0)).toEqual({
+      title: 'Alpha on Local Host',
+      ariaLabel: undefined,
+    });
+    expect(agentChipLabel('Alpha', 'Local Host', false, 2)).toEqual({
+      title: 'Alpha · 2 unread',
+      ariaLabel: 'Alpha · 2 unread',
+    });
+    expect(agentChipLabel('Alpha', 'Local Host', true, 2)).toEqual({
+      title: 'Alpha on Local Host · 2 unread',
+      ariaLabel: 'Alpha on Local Host · 2 unread',
+    });
+    expect(agentChipLabel('Alpha', null, true, 3)).toEqual({
+      title: 'Alpha · 3 unread',
+      ariaLabel: 'Alpha · 3 unread',
     });
   });
 });
