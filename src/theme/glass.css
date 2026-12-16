@@ -1524,6 +1524,34 @@ select optgroup {
     0 14px 32px -18px var(--glass-lift);
 }
 
+/* An approval that no longer takes an answer: neutral, without the warning edge. */
+.iris-approval-card-expired {
+  border-left-color: var(--text-dim);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-hairline),
+    inset 0 1px 0 var(--glass-sheen),
+    0 14px 32px -18px var(--glass-lift);
+}
+
+.iris-warn-ink {
+  color: var(--warn-ink);
+}
+
+/* A neutral action next to semantic ones (Dismiss). */
+.iris-btn-quiet {
+  background: var(--glass-wash);
+  color: var(--ink);
+  border-radius: var(--g-radius-row);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-hairline),
+    inset 0 1px 0 var(--glass-edge);
+  transition: background var(--g-ease), opacity var(--g-ease);
+}
+
+.iris-btn-quiet:hover:not(:disabled) {
+  background: var(--glass-wash-hover);
+}
+
 .iris-dot-ok {
   background-color: var(--ok);
 }

@@ -15,12 +15,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Sub-agent & computer-use model routing:** Global and per-agent default model and reasoning effort settings for sub-agents, plus computer-use `tool_routes` bridge sync, route configuration UI, and in-chat notices when a tool call uses a routed model.
 - **Compact floating Background Tasks drawer:** Sleek floating background tasks drawer with live spinner and micro pull-out chip, alongside unified sub-agent streams and background task details in the **Agents** tab.
 - **Sidebar unread badges:** Agent filter pills and Smart Folders (whether open or closed) now show unread session counts.
+- **Approval timeout countdown:** Tool approval cards display how long the agent will wait for an answer (e.g. `4:12 left`) when the gateway reports its timeout.
 - **Fullscreen media viewer & HTTP 206 streaming:** Click a picture or video in chat to view it fullscreen (`Space` to play/pause a focused video, `Esc` or close button to return without losing your place), and stream inline audio and video over HTTP 206 byte ranges (lifting the 25 MB limit).
 - **Chat download confirmation & reveal in folder:** Downloading from chat in the desktop app (an audio or video player's **Download**, or a download link) shows a confirmation toast with **Show in folder** (or an error if it fails), keeping real filenames on downloaded media. Linked files and folders in chat can also be revealed from the right-click menu.
 - **Auto-growing resizable composer & inline `@model:` pills:** The chat composer grows automatically as you type, adds a top-edge resize handle, and displays `@model:` mentions as inline pills while composing.
 - **MIT License:** Added MIT `LICENSE` and cleaned up unreferenced assets for public release.
 
 ### Changed
+- **Expired tool approval state:** An approval nobody answered in time turns into an **Approval expired** notice with only **Dismiss** and stops counting toward waiting approvals in the top bar, window title, and sidebar. Clicking an answer on an already-expired request says so instead of vanishing silently.
 - **Centered, wider composer layout:** Centered chat and composer layout with up to 60rem composer width (up to 192 more pixels for writing and steering without changing transcript width).
 - **Smart Folder unread counts:** An agent chip's unread count no longer includes sessions a Smart Folder keeps out of the regular list; those are counted on the folder instead.
 - **Agents pane persistence & plain-language labels:** The floating Agents pane auto-opens and remembers its state, and background tasks, sub-agents, and completion notices use clearer plain-language labels.

@@ -30,7 +30,7 @@ For a native build use `pnpm run tauri build --no-bundle` for the executable or 
 
 ### Standalone Preview mode
 
-Open the Vite origin of `pnpm run dev` in a browser and Iris runs on sample data: two hosts, three agents, three projects, sessions with multi-turn transcripts, scheduled jobs, model lists, project files and git changes. A **Preview mode** badge beside the version in the top bar says so. Selecting, renaming, pinning, forking, archiving and creating sessions, sending a message (a scripted reply streams back), editing jobs and changing settings all work against an in-memory copy that a reload restores. No config file, credential or gateway is read or written. Use it to inspect layout and interaction, **not** to judge gateway behavior.
+Open the Vite origin of `pnpm run dev` in a browser and Iris runs on sample data: two hosts, three agents, three projects, sessions with multi-turn transcripts, scheduled jobs, model lists, project files and git changes. A **Preview mode** badge beside the version in the top bar says so. Selecting, renaming, pinning, forking, archiving and creating sessions, sending a message (a scripted reply streams back; a message with the word "approval" gets a turn that asks to approve a command and waits 20 seconds, so the approval card, its countdown and its expired state can be seen), editing jobs and changing settings all work against an in-memory copy that a reload restores. No config file, credential or gateway is read or written. Use it to inspect layout and interaction, **not** to judge gateway behavior.
 
 | Piece | Role |
 | --- | --- |

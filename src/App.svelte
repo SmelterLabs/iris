@@ -91,12 +91,16 @@
   import { subagentInspection } from './lib/subagentInspection.svelte';
   import {
     appendRunSteer,
+    applyApprovalAnswer,
+    ApprovalAnswerLog,
     applyPolledRunStatus,
     applyRunStreamPayload,
     buildApprovalResponseBody,
-    clearAnsweredApproval,
     clearAnsweredQuestion,
     createInitialRunState,
+    dismissExpiredApproval,
+    expireRunApproval,
+    isAlreadyResolvedResponse,
     isApprovalAlreadySettled,
     isRunTerminal,
   } from './lib/runs';
@@ -647,6 +651,18 @@
   /** Completed turns that the gateway did not persist to session storage (e.g. slash command replies), by sessionKey. */
   let ephemeralTurnsBySession = $state<Record<string, EphemeralTurn[]>>({});
   let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
+  /**
+   * Approvals listed by the gateway (outside this window's runs) that stopped waiting, by
+   * `agentId:sessionId:requestId`. They are left out of the waiting counts even if a later
+   * listing still has them, and keep an expired card until dismissed.
+   */
+  let closedExternalApprovals = $state<
+    Record<string, { sessionKey: string; card: RunApprovalRequest | null }>
+  >({});
+  /** When each listed approval was first seen here, by `agentId:sessionId:requestId`. */
+  const externalApprovalFirstSeen = new Map<string, number>();
+  /** Approval requests this window already answered: tells a double click from an expiry. */
+  const approvalAnswers = new ApprovalAnswerLog();
   let historyVersions = $state<Record<string, number>>({});
   /** Extracted file mutations from the currently open session's loaded transcript (lightweight summary only). */
   let sessionHistoryFiles = $state.raw<SessionHistoryFiles | null>(null);
@@ -1641,12 +1657,88 @@
     untrack(() => refreshSelectedSessionMetrics(3000));
   });
 
+  function externalApprovalKey(item: Pick<GatewayPendingApproval, 'agentId' | 'sessionId' | 'requestId'>): string {
+    return `${item.agentId}:${item.sessionId}:${item.requestId}`;
+  }
+
+  /** Stores a fresh gateway listing, noting when each approval in it was first seen. */
+  function setGatewayApprovals(items: GatewayPendingApproval[]) {
+    const now = Date.now();
+    const listed = new Set<string>();
+    for (const item of items) {
+      const key = externalApprovalKey(item);
+      listed.add(key);
+      if (!externalApprovalFirstSeen.has(key)) externalApprovalFirstSeen.set(key, now);
+    }
+    for (const key of [...externalApprovalFirstSeen.keys()]) {
+      if (!listed.has(key)) externalApprovalFirstSeen.delete(key);
+    }
+    // A closed approval the gateway no longer lists needs no record, unless its card still shows.
+    const stale = Object.keys(closedExternalApprovals).filter(
+      (key) => !listed.has(key) && !closedExternalApprovals[key].card,
+    );
+    if (stale.length > 0) {
+      const kept = { ...closedExternalApprovals };
+      for (const key of stale) delete kept[key];
+      closedExternalApprovals = kept;
+    }
+    gatewayApprovals = items;
+  }
+
+  /**
+   * The card form of a listed approval. The gateway's listing has no request time, so its
+   * deadline counts from when Iris first listed it: it is never early, and the card shows no
+   * countdown because the real deadline may come sooner.
+   */
+  function externalRunApproval(item: GatewayPendingApproval): RunApprovalRequest {
+    const seenAt = externalApprovalFirstSeen.get(externalApprovalKey(item)) ?? null;
+    const timeout = typeof item.timeoutSeconds === 'number' && item.timeoutSeconds > 0 ? item.timeoutSeconds : null;
+    return {
+      runId: item.runId ?? '',
+      requestId: item.requestId,
+      executionGeneration: item.executionGeneration,
+      tool: item.tool,
+      command: item.command,
+      description: item.description,
+      reason: item.reason,
+      choices: item.choices,
+      timeoutSeconds: timeout,
+      requestedAt: seenAt,
+      expiresAt: timeout !== null && seenAt !== null ? seenAt + timeout * 1000 : null,
+      exactStart: false,
+      expired: null,
+    };
+  }
+
   const externalApprovalsBySession = $derived.by(() => {
     const out: Record<string, GatewayPendingApproval> = {};
     for (const item of gatewayApprovals) {
       const key = `${item.agentId}:${item.sessionId}`;
       if (activeRuns[key]?.pendingApproval) continue;
+      if (closedExternalApprovals[externalApprovalKey(item)]) continue;
       if (!out[key]) out[key] = item;
+    }
+    return out;
+  });
+
+  /**
+   * Records a listed approval as closed, with the expired card to show or none. A session
+   * shows at most one such card: an older one is dropped with it.
+   */
+  function closeExternalApproval(extKey: string, sessionKeyOf: string, card: RunApprovalRequest | null) {
+    const next: typeof closedExternalApprovals = {};
+    for (const [key, closed] of Object.entries(closedExternalApprovals)) {
+      next[key] = closed.sessionKey === sessionKeyOf && closed.card ? { ...closed, card: null } : closed;
+    }
+    next[extKey] = { sessionKey: sessionKeyOf, card };
+    closedExternalApprovals = next;
+  }
+
+  /** Closed listed approvals still showing their expired card, by session. */
+  const expiredExternalBySession = $derived.by(() => {
+    const out: Record<string, RunApprovalRequest> = {};
+    for (const closed of Object.values(closedExternalApprovals)) {
+      if (closed.card) out[closed.sessionKey] = closed.card;
     }
     return out;
   });
@@ -2020,7 +2112,7 @@
         listAllSessions({ limit: SESSION_PAGE_LIMIT }),
         listPendingApprovals().catch((): GatewayPendingApproval[] => []),
       ]);
-      gatewayApprovals = pendingGatewayApprovals;
+      setGatewayApprovals(pendingGatewayApprovals);
       const prevSelected = selectedSession;
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
@@ -3753,13 +3845,21 @@
       }
       const answered = run.pendingApproval;
       const body = buildApprovalResponseBody(choice, answered, polled);
+      const answeredBefore = approvalAnswers.markSent(s.agentId, run.runId, answered.requestId);
+      let refused = false;
       try {
-        await approveRun(s.agentId, run.runId, body);
+        refused = isAlreadyResolvedResponse(await approveRun(s.agentId, run.runId, body));
       } catch (err) {
-        if (!isApprovalAlreadySettled(err)) throw err;
+        if (!isApprovalAlreadySettled(err)) {
+          if (!answeredBefore) approvalAnswers.forget(s.agentId, run.runId, answered.requestId);
+          throw err;
+        }
+        refused = true;
       }
       const latest = activeRuns[key];
-      if (latest) activeRuns = { ...activeRuns, [key]: clearAnsweredApproval(latest, answered) };
+      if (latest) {
+        activeRuns = { ...activeRuns, [key]: applyApprovalAnswer(latest, answered, { refused, answeredBefore }) };
+      }
       return;
     }
 
@@ -3768,20 +3868,67 @@
     if (ext.executionGeneration === null) {
       throw new Error('Pending approval is missing execution_generation; refresh and try again.');
     }
+    const extKey = externalApprovalKey(ext);
+    const answeredBefore = approvalAnswers.markSent(ext.agentId, ext.sessionId, ext.requestId);
+    let refused = false;
     try {
-      await respondPendingApproval(s.agentId, {
-        sessionId: ext.sessionId,
-        requestId: ext.requestId,
-        executionGeneration: ext.executionGeneration,
-        choice,
-      });
+      refused = isAlreadyResolvedResponse(
+        await respondPendingApproval(s.agentId, {
+          sessionId: ext.sessionId,
+          requestId: ext.requestId,
+          executionGeneration: ext.executionGeneration,
+          choice,
+        }),
+      );
     } catch (err) {
-      if (!isApprovalAlreadySettled(err)) throw err;
+      if (!isApprovalAlreadySettled(err)) {
+        if (!answeredBefore) approvalAnswers.forget(ext.agentId, ext.sessionId, ext.requestId);
+        throw err;
+      }
+      refused = true;
     }
-    gatewayApprovals = gatewayApprovals.filter(
-      (item) => !(item.agentId === ext.agentId && item.sessionId === ext.sessionId && item.requestId === ext.requestId),
+    closeExternalApproval(
+      extKey,
+      key,
+      refused && !answeredBefore
+        ? { ...externalRunApproval(ext), expired: { reason: 'not_pending', at: Date.now() } }
+        : null,
     );
     invalidateHistory(key);
+  }
+
+  /** The deadline of an open approval passed while its card was on screen. */
+  function handleApprovalExpired(s: SessionSummary, approval: RunApprovalRequest) {
+    const key = sessionKey(s);
+    const run = activeRuns[key];
+    if (run?.pendingApproval) {
+      activeRuns = { ...activeRuns, [key]: expireRunApproval(run, approval, 'timeout') };
+      return;
+    }
+    const ext = externalApprovalsBySession[key];
+    if (!ext || ext.requestId !== approval.requestId) return;
+    closeExternalApproval(externalApprovalKey(ext), key, {
+      ...approval,
+      expired: { reason: 'timeout', at: Date.now() },
+    });
+  }
+
+  /** The user dismissed an approval card that no longer takes an answer. */
+  function handleDismissApproval(s: SessionSummary, approval: RunApprovalRequest) {
+    const key = sessionKey(s);
+    const run = activeRuns[key];
+    if (run) {
+      let next = run.pendingApproval ? expireRunApproval(run, approval, 'timeout') : run;
+      if (next.expiredApproval && next.expiredApproval.requestId === approval.requestId) {
+        next = dismissExpiredApproval(next);
+      }
+      if (next !== run) {
+        activeRuns = { ...activeRuns, [key]: next };
+        return;
+      }
+    }
+    if (!approval.requestId) return;
+    closeExternalApproval(externalApprovalKey({ agentId: s.agentId, sessionId: s.id, requestId: approval.requestId }), key, null);
   }
 
   async function handleSelectModel(s: SessionSummary, selection: ModelPickerSelection | null) {
@@ -4248,17 +4395,11 @@
           activeRun={activeRuns[selKey] ?? null}
           ephemeralTurns={ephemeralTurnsBySession[selKey] ?? []}
           externalApproval={externalApprovalsBySession[selKey]
-            ? ({
-                runId: externalApprovalsBySession[selKey].runId ?? '',
-                requestId: externalApprovalsBySession[selKey].requestId,
-                executionGeneration: externalApprovalsBySession[selKey].executionGeneration,
-                tool: externalApprovalsBySession[selKey].tool,
-                command: externalApprovalsBySession[selKey].command,
-                description: externalApprovalsBySession[selKey].description,
-                reason: externalApprovalsBySession[selKey].reason,
-                choices: externalApprovalsBySession[selKey].choices,
-              } satisfies RunApprovalRequest)
+            ? externalRunApproval(externalApprovalsBySession[selKey])
             : null}
+          expiredExternalApproval={expiredExternalBySession[selKey] ?? null}
+          onApprovalExpired={(approval) => handleApprovalExpired(selectedSession, approval)}
+          onDismissApproval={(approval) => handleDismissApproval(selectedSession, approval)}
           historyVersion={historyVersions[selKey] ?? 0}
           bind:loadingHistory
           onReloadTranscript={reloadTranscript}

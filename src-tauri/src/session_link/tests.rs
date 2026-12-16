@@ -275,9 +275,12 @@ fn events_are_translated_into_the_frames_the_interface_reads() {
     let sub = frame("subagent.complete", json!({ "subagent_id": "sa-1", "text": "done", "status": "completed" })).unwrap();
     assert_eq!(sub["summary"], "done");
 
-    let approval = frame("approval.request", json!({ "prompt_id": "p1", "execution_generation": 4, "command": "rm x", "choices": ["once", "deny"] })).unwrap();
+    let approval = frame("approval.request", json!({ "prompt_id": "p1", "execution_generation": 4, "command": "rm x", "choices": ["once", "deny"], "timeout_s": 300 })).unwrap();
     assert_eq!(approval["request_id"], "p1");
     assert_eq!(approval["execution_generation"], 4);
+    assert_eq!(approval["timeout_s"], 300.0);
+    let untimed = frame("approval.request", json!({ "prompt_id": "p2", "command": "rm y" })).unwrap();
+    assert!(untimed["timeout_s"].is_null());
     let question = frame("clarify.request", json!({ "prompt_id": "q1", "execution_generation": 4, "question": "Tea?", "choices": ["Tea", "Coffee"], "timeout_s": 90 })).unwrap();
     assert_eq!(question["event"], "clarify.request");
     assert_eq!(question["question"], "Tea?");
