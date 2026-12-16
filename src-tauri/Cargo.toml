@@ -3,6 +3,7 @@ name = "iris"
 version = "0.3.2"
 description = "Fast native desktop client for headless Hermes Agent gateways"
 authors = ["Iris Contributors"]
+license = "MIT"
 edition = "2021"
 
 [lib]
