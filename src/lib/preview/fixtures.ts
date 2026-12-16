@@ -132,13 +132,20 @@ export function previewConfig(): IrisConfig {
 
 // --- Sessions and transcripts -----------------------------------------------------------
 
-/** One step of a sample transcript; `tool` adds a tool call and its result to a reply. */
+export interface SampleToolCall {
+  name: string;
+  args: Record<string, unknown>;
+  result: string;
+}
+
+/** One step of a sample transcript; `tool` or `tools` adds tool calls and results to a reply. */
 export type SampleStep =
   | { user: string }
   | {
       assistant: string;
       reasoning?: string;
-      tool?: { name: string; args: Record<string, unknown>; result: string };
+      tool?: SampleToolCall;
+      tools?: SampleToolCall[];
     };
 
 export interface SampleSession {
@@ -188,6 +195,29 @@ export const SAMPLE_SESSIONS: SampleSession[] = [
           result:
             "export const theme = { mode: 'light' };\n\nexport function applyTheme() {\n  document.documentElement.dataset.theme = theme.mode;\n}\n",
         },
+      },
+      {
+        assistant: 'I will update `src/theme.ts` and add the new toggle component.',
+        tools: [
+          {
+            name: 'patch',
+            args: {
+              mode: 'replace',
+              path: 'src/theme.ts',
+              old_string: "export const theme = { mode: 'light' };",
+              new_string: "export type ThemeChoice = 'system' | 'light' | 'dark';",
+            },
+            result: '{"ok": true, "path": "src/theme.ts"}',
+          },
+          {
+            name: 'write_file',
+            args: {
+              path: 'src/settings/ThemeToggle.tsx',
+              content: "import { saveTheme, type ThemeChoice } from '../theme';\n",
+            },
+            result: '{"ok": true, "path": "src/settings/ThemeToggle.tsx"}',
+          },
+        ],
       },
       {
         assistant: [
@@ -348,6 +378,17 @@ export const SAMPLE_SESSIONS: SampleSession[] = [
       },
       { user: 'Add a short troubleshooting list.' },
       {
+        assistant: 'I saved the updated guide draft.',
+        tool: {
+          name: 'write_file',
+          args: {
+            path: 'src/migration-2.0.md',
+            content: '# Migrating to 2.0\n',
+          },
+          result: '{"ok": true, "path": "src/migration-2.0.md"}',
+        },
+      },
+      {
         assistant: [
           '## Troubleshooting',
           '',
@@ -355,7 +396,7 @@ export const SAMPLE_SESSIONS: SampleSession[] = [
           '- **`Unknown option "key"`**: the client is still created with two arguments.',
           '- **Tests hang**: an unawaited promise. Turn on `no-floating-promises` in the linter.',
           '',
-          'The draft is in `guides/migrating-to-2.0.md`.',
+          'The draft is in `src/migration-2.0.md`.',
         ].join('\n'),
       },
     ],
@@ -477,22 +518,28 @@ export function sampleMessages(session: SampleSession, endsAt: number): Persiste
       push({ role: 'user', content: step.user });
       return;
     }
-    if (step.tool) {
-      const callId = `${session.id}-call-${index}`;
+    const stepTools = step.tools ?? (step.tool ? [step.tool] : []);
+    if (stepTools.length > 0) {
+      const toolCalls = stepTools.map((tool, toolIdx) => ({
+        id: `${session.id}-call-${index}-${toolIdx}`,
+        type: 'function',
+        function: { name: tool.name, arguments: JSON.stringify(tool.args) },
+      }));
       push({
         role: 'assistant',
         content: step.assistant,
         reasoning: step.reasoning ?? null,
-        tool_calls: [
-          {
-            id: callId,
-            type: 'function',
-            function: { name: step.tool.name, arguments: JSON.stringify(step.tool.args) },
-          },
-        ],
+        tool_calls: toolCalls,
         finish_reason: 'tool_calls',
       });
-      push({ role: 'tool', tool_call_id: callId, tool_name: step.tool.name, content: step.tool.result });
+      stepTools.forEach((tool, toolIdx) => {
+        push({
+          role: 'tool',
+          tool_call_id: toolCalls[toolIdx].id,
+          tool_name: tool.name,
+          content: tool.result,
+        });
+      });
       return;
     }
     push({
@@ -921,6 +968,17 @@ export const SAMPLE_FILES: Record<string, string> = {
     '}',
     '',
   ].join('\n'),
+  'src/migration-2.0.md': [
+    '# Migrating to 2.0',
+    '',
+    'Upgrade to 1.9 first to see deprecation warnings for every removed API.',
+    '',
+    '## Breaking changes',
+    '',
+    '- `createClient({ url, key })` replaces positional arguments.',
+    '- All client methods now return promises.',
+    '',
+  ].join('\n'),
   'tests/checkout.spec.ts': [
     "import { expect, it } from 'vitest';",
     '',
@@ -971,6 +1029,23 @@ export const SAMPLE_CHANGES = [
       '+## Settings',
       '+',
       '+- **Theme**: System, Light or Dark. The choice is kept across reloads.',
+      '',
+    ].join('\n'),
+  },
+  {
+    path: 'src/main.ts',
+    kind: 'modified' as const,
+    added: 2,
+    deleted: 1,
+    diff: [
+      'diff --git a/src/main.ts b/src/main.ts',
+      '--- a/src/main.ts',
+      '+++ b/src/main.ts',
+      '@@ -1,3 +1,4 @@',
+      "-import { applyTheme } from './theme';",
+      "+import { resolveTheme } from './theme';",
+      ' ',
+      '+document.documentElement.dataset.theme = resolveTheme("system");',
       '',
     ].join('\n'),
   },

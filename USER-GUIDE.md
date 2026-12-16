@@ -707,9 +707,14 @@ The file tree of the folder your session works in. It starts at the session's wo
 
 ### Changes
 
-**Changed files.** The upper part lists every file that differs from the last commit in the session's git repository, staged or not. A session working in a sub-folder still lists the whole repository. The header shows the branch, the number of changed files and the total lines added and removed.
+**Changed files.** The upper part uses a **This session** / **Repo** toggle in the header so unrelated files in a busy repository do not crowd out the conversation's own edits:
 
-Each row shows a letter for the kind of change, the path with its folder dimmed, and **+N −M** lines (or **binary**):
+- **This session** (default) lists only the files created, edited, patched, moved or deleted during the currently open conversation (including live edits as a turn runs). When a file is also modified in the session's git repository, it shows its git letter and **+N −M** line counts; clicking it opens its unified diff in the Artifacts tab. Files touched in a non-git folder, outside the repository root, or already committed during the session stay listed with a quiet badge (**W** created, **E** edited, **R** moved, **D** deleted) and a **file**, **committed** or **deleted** tag; clicking a readable file opens it directly in the Artifacts tab. When the current session has not changed any files yet, the empty state notes whether the repository has uncommitted files from outside this session and offers a one-click **switch to Repo** link.
+- **Repo** shows every uncommitted and untracked file that differs from the last commit in the session's git repository, staged or not (clearly labelled **Repository**). A session working in a sub-folder still lists the whole repository.
+
+The summary strip shows the branch, the file count for the active scope, and the **+added −deleted** totals for the files shown in that scope.
+
+Each git-tracked row shows a letter for the kind of change, the path with its folder dimmed, and **+N −M** lines (or **binary**):
 
 | Letter | Meaning |
 |---|---|
@@ -721,13 +726,13 @@ Each row shows a letter for the kind of change, the path with its folder dimmed,
 | **?** | New and not yet added to git |
 | **!** | In conflict |
 
-**Seeing a diff.** Click a row. The diff opens in the Artifacts tab as "*name* (diff)", with removed and added lines in different colours. Click the row again later to see the current diff.
+**Seeing a diff or file.** Click a git-changed row to open its diff in the Artifacts tab as "*name* (diff)", with removed and added lines in different colours; click it again later to see the current diff. In **This session**, clicking a committed or non-git file opens its workspace preview in the Artifacts tab (deleted files show a brief notice instead).
 
-**When the list is updated:** when you open the tab, when a turn of the session finishes, and when you click **Refresh**. Iris does not check in the background, so click **Refresh** after you change files or commit yourself.
+**When the list is updated:** when you open the tab, as file-mutating tools finish during a run, when a turn of the session finishes, and when you click **Refresh**. Iris does not poll in the background, so click **Refresh** after you change files or commit yourself.
 
 **The tab only looks.** It never stages, commits, discards or changes anything in the repository.
 
-**When there is no list, the tab says why:** **No changes**, **Not a git repository**, **No project folder**, **Git is not installed** (install git, then click **Refresh**), **Changes are not available for this host**, **Host not reachable**, or **Could not read the changes**. That last one includes git's reason, for example a repository folder owned by another user.
+**When there is no list, the tab says why:** **This session** shows **No files changed in this session** (and still lists session edits in non-git folders). **Repo** reports **No changes**, **Not a git repository**, **No project folder**, **Git is not installed** (install git, then click **Refresh**), **Changes are not available for this host**, **Host not reachable**, or **Could not read the changes**. That last one includes git's reason, for example a repository folder owned by another user.
 
 No diff is shown for a file that usually holds passwords or keys, or for a diff larger than 2 MB. Such a file is still listed by name.
 
