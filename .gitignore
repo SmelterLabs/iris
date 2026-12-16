@@ -19,7 +19,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Local working record (never committed to GitHub)
+# Local scratch & working notes
 current-work.md
 journal/
 plans/

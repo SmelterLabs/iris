@@ -8,14 +8,12 @@ Iris is a fast, lightweight native desktop client built with **Tauri 2 (Rust)** 
 
 ## Startup Reads
 
-Before making changes in any session:
-1. Read `TECHNICAL-GUIDE.md` for architecture, gateway contracts, build/test commands, and design rules.
-2. Read the git-ignored local working record in the repository root if present: `current-work.md`, `plans/`, and recent entries in `journal/`. (A clean checkout or task copy does not include git-ignored files; read them from the primary working copy when working in a worktree.)
+Before making changes in any session, read `TECHNICAL-GUIDE.md` for architecture, gateway contracts, build/test commands, and design rules.
 
 ## Modes of Work
 
-- **Direct desktop session** in the project root: read startup files, implement on a feature or fix branch, verify with tests and live UI inspection, update docs, and open a Pull Request.
-- **Delegated / task-copy session**: stay strictly within the assigned slice on a branch; never commit git-ignored working-record files or personal/local environment configuration.
+- **Direct session**: read `TECHNICAL-GUIDE.md`, implement on a feature or fix branch, verify with tests and live UI inspection, update docs, and open a Pull Request.
+- **Delegated / worktree session**: stay strictly within the assigned slice on a branch; never commit local scratch files or personal environment configuration.
 
 ## Pull Request & Product-Only Repository Rule
 
@@ -23,7 +21,8 @@ Every change to `main` must go through a branch and Pull Request (never push dir
 - Never hardcode or mention personal names, private hostnames, Tailscale URLs, local machine paths, credentials, or private agent names in code, commits, PRs, or update notes.
 - Write PR summaries and update notes from an external user's perspective (what changed, why it matters, and how it behaves in Iris), not as internal scratchpad notes.
 - All host URLs, agent rosters, project roots, and secrets come from user runtime configuration (`%APPDATA%\Iris\config.json` on Windows / XDG config on Linux/macOS) and the OS credential store.
-- Test fixtures use invented generic data (e.g., `host-local`, `agent-alpha`, `/workspace/demo-app`).
+- Test fixtures use invented generic data (e.g., `host-local`, `agent-alpha`, `/workspace/demo-app`; handles like `alex`, `my-agent`, `other-agent`, `agent`, `guest`).
+- Run `python scripts/check_private_terms.py` (enforced via `.githooks/`) to verify no private terms enter tracked files or commit messages.
 
 ## Build, Test, and Run Commands
 
