@@ -2,15 +2,18 @@ import type {
   ActiveRunState,
   ActiveRunStatus,
   ChatAttachment,
+  RunApprovalExpiry,
   RunApprovalRequest,
   RunModelRoute,
   RunPart,
   RunQuestion,
   RunStreamPayload,
   RunTiming,
+  RunToolCall,
   RunUsage,
   SentImage,
 } from './types';
+import { isApprovalPastDeadline, movedOnReason } from './approvalExpiry';
 import {
   advanceRunTiming,
   createRunTiming,
@@ -64,6 +67,7 @@ export function createInitialRunState(params: {
     toolCalls: [],
     parts: [],
     pendingApproval: null,
+    expiredApproval: null,
     pendingQuestion: null,
     origin: params.origin ?? 'user',
     noticeKind: params.noticeKind ?? null,
@@ -130,10 +134,27 @@ function parseUsage(raw: unknown): RunUsage | null {
   return Object.keys(out).length > 0 ? out : null;
 }
 
-function parseApproval(runId: string, data: Record<string, unknown>): RunApprovalRequest {
+/** A positive `timeout_s`, or null. */
+function parseTimeoutSeconds(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : null;
+}
+
+/**
+ * Reads an `approval.request` event. The deadline is counted from `nowMs`, when Iris saw the
+ * request, so it is never earlier than the gateway's own. The tool calls running at that moment
+ * are the candidates for the call that waits on it, unless the gateway names the call.
+ */
+function parseApproval(
+  runId: string,
+  data: Record<string, unknown>,
+  nowMs: number,
+  toolCalls: RunToolCall[] = [],
+): RunApprovalRequest {
   const rawChoices = Array.isArray(data.choices)
     ? data.choices.filter((c): c is string => typeof c === 'string' && c.length > 0)
     : [];
+  const timeoutSeconds = parseTimeoutSeconds(data.timeout_s);
+  const gatedCall = asString(data.tool_call_id);
   return {
     runId,
     requestId: asString(data.request_id) ?? asString(data.prompt_id),
@@ -146,7 +167,160 @@ function parseApproval(runId: string, data: Record<string, unknown>): RunApprova
     description: asString(data.description) ?? asString(data.message),
     reason: asString(data.reason) ?? asString(data.category),
     choices: rawChoices.length > 0 ? rawChoices : ['once', 'session', 'deny'],
+    timeoutSeconds,
+    requestedAt: nowMs,
+    expiresAt: timeoutSeconds !== null ? nowMs + timeoutSeconds * 1000 : null,
+    exactStart: true,
+    gatedToolCallIds: gatedCall
+      ? [gatedCall]
+      : toolCalls.filter((t) => t.status === 'running').map((t) => t.id),
+    expired: null,
   };
+}
+
+/** True when both describe the same request. */
+function isSameApproval(a: RunApprovalRequest, b: RunApprovalRequest): boolean {
+  return a.requestId ? a.requestId === b.requestId : a === b;
+}
+
+/**
+ * A request read again (a polled snapshot) keeps the clock and candidates of the first reading,
+ * so its deadline does not move later each time it is read.
+ */
+function keepApprovalClock(
+  previous: RunApprovalRequest | null,
+  fresh: RunApprovalRequest,
+): RunApprovalRequest {
+  if (!previous || !fresh.requestId || previous.requestId !== fresh.requestId) return fresh;
+  return {
+    ...fresh,
+    timeoutSeconds: fresh.timeoutSeconds ?? previous.timeoutSeconds ?? null,
+    requestedAt: previous.requestedAt ?? fresh.requestedAt,
+    expiresAt: previous.expiresAt ?? fresh.expiresAt,
+    gatedToolCallIds: previous.gatedToolCallIds ?? fresh.gatedToolCallIds,
+  };
+}
+
+/** Moves the run's open approval to `expiredApproval` (mutates `next`). */
+function moveApprovalToExpired(
+  next: ActiveRunState,
+  approval: RunApprovalRequest,
+  reason: RunApprovalExpiry['reason'],
+  nowMs: number,
+): void {
+  next.expiredApproval = { ...approval, expired: { reason, at: nowMs } };
+  next.pendingApproval = null;
+  if (next.status === 'waiting_for_approval') next.status = 'running';
+}
+
+/**
+ * Marks the run's open approval as no longer waiting (its deadline passed, or the gateway
+ * refused an answer because nothing was waiting). The run stops counting as waiting on the
+ * user and the card turns into an expired notice. A different approval is left in place.
+ */
+export function expireRunApproval(
+  run: ActiveRunState,
+  approval: RunApprovalRequest,
+  reason: RunApprovalExpiry['reason'],
+  nowMs: number = Date.now(),
+): ActiveRunState {
+  const current = run.pendingApproval;
+  if (!current || !isSameApproval(current, approval)) return run;
+  const next: ActiveRunState = { ...run };
+  moveApprovalToExpired(next, current, reason, nowMs);
+  if (!hasOpenModelBlocker(next) && run.timing.paused && !run.timing.sawGatewayTimestamp) {
+    next.timing = advanceRunTiming(run.timing, 'resume', nowMs, 0, nowMs);
+  }
+  return next;
+}
+
+/**
+ * Remembers which approval requests this window already sent an answer for, so a refusal can
+ * be told apart: after our own answer it is a repeated click, otherwise the request expired.
+ */
+export class ApprovalAnswerLog {
+  private readonly sent = new Set<string>();
+
+  /** Records an answer about to be sent; true when one was already sent for this request. */
+  markSent(agentId: string, runId: string, requestId: string | null): boolean {
+    const key = `${agentId}:${runId}:${requestId ?? ''}`;
+    const before = this.sent.has(key);
+    this.sent.add(key);
+    return before;
+  }
+}
+
+/**
+ * Applies the gateway's reply to an approval answer. An accepted answer, or a refusal after
+ * this window's own earlier answer (a double click), clears the card. A refusal of the first
+ * answer means the request had already stopped waiting: the card says it expired.
+ */
+export function applyApprovalAnswer(
+  run: ActiveRunState,
+  answered: RunApprovalRequest,
+  outcome: { refused: boolean; answeredBefore: boolean },
+  nowMs: number = Date.now(),
+): ActiveRunState {
+  return outcome.refused && !outcome.answeredBefore
+    ? expireRunApproval(run, answered, 'not_pending', nowMs)
+    : clearAnsweredApproval(run, answered, nowMs);
+}
+
+/** Removes the expired-approval notice the user dismissed. */
+export function dismissExpiredApproval(run: ActiveRunState): ActiveRunState {
+  return run.expiredApproval ? { ...run, expiredApproval: null } : run;
+}
+
+const TEXT_STREAM_EVENTS = new Set(['message.delta', 'assistant.delta', 'reasoning.delta']);
+const TOOL_END_EVENTS = new Set(['tool.completed', 'tool.complete', 'tool.failed', 'subagent.complete']);
+
+/**
+ * Whether the event shows the run went past an approval that is still marked open, and why.
+ * The gateway does not announce a timed-out approval, so this is read from what follows it:
+ * - the deadline has passed by the local clock;
+ * - every tool call that may be the one waiting has ended (a parallel call that started or
+ *   ended on its own does not count);
+ * - the model streams text again, which it only does once the tools of its round are done.
+ */
+function approvalPassedBy(
+  approval: RunApprovalRequest,
+  next: ActiveRunState,
+  eventName: string,
+  data: Record<string, unknown>,
+  nowMs: number,
+): RunApprovalExpiry['reason'] | null {
+  if (isApprovalPastDeadline(approval, nowMs)) return 'timeout';
+  let movedOn = false;
+  if (TEXT_STREAM_EVENTS.has(eventName)) {
+    movedOn = streamedTextLength(eventName, data) > 0;
+  } else if (TOOL_END_EVENTS.has(eventName)) {
+    const ids = approval.gatedToolCallIds ?? [];
+    movedOn =
+      ids.length > 0 &&
+      ids.every((id) => {
+        const call = next.toolCalls.find((t) => t.id === id);
+        return call !== undefined && call.status !== 'running';
+      });
+  }
+  return movedOn ? movedOnReason(approval, nowMs) : null;
+}
+
+/**
+ * True when the gateway refused an approval answer because nothing is waiting any more:
+ * the request was already answered (an earlier click, another app), it timed out, or the run
+ * moved on. Callers decide whether that is a duplicate of their own answer or an expiry.
+ */
+export function isApprovalAlreadySettled(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return /approval_not_pending|approval_not_active|already_resolved|no longer pending/i.test(message);
+}
+
+/**
+ * True when the gateway accepted the call but reports that the request was already settled
+ * (`{"status": "already_resolved"}` from a session connection): the answer was not applied.
+ */
+export function isAlreadyResolvedResponse(result: unknown): boolean {
+  return asRecord(result)?.status === 'already_resolved';
 }
 
 /** Reads a `clarify.request` event. Null when it names no question to answer. */
@@ -186,16 +360,6 @@ export function clearAnsweredQuestion(
     next.timing = advanceRunTiming(run.timing, 'resume', nowMs, 0, nowMs);
   }
   return next;
-}
-
-/**
- * True when the gateway refused an approval answer because nothing is waiting any more:
- * the request was already answered (an earlier click, another window) or the run moved on.
- * The prompt is settled either way, so the client clears its card instead of showing an error.
- */
-export function isApprovalAlreadySettled(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err ?? '');
-  return /approval_not_pending|approval_not_active/.test(message);
 }
 
 /**
@@ -495,6 +659,13 @@ export function applyRunStreamPayload(
   };
 
   applyRunEventBody(prev, next, eventName, data, nowMs);
+  // An approval this event left untouched may have been passed by: the gateway sends no event
+  // when its wait runs out, so the run's own progress says so.
+  const open = prev.pendingApproval;
+  if (open && next.pendingApproval === open && !isRunTerminal(next.status)) {
+    const reason = approvalPassedBy(open, next, eventName, data, nowMs);
+    if (reason) moveApprovalToExpired(next, open, reason, nowMs);
+  }
   next.timing = advanceRunTimingFromEvent(prev, next, eventName, data, nowMs);
   return next;
 }
@@ -672,7 +843,9 @@ function applyRunEventBody(
 
     case 'approval.request': {
       next.status = 'waiting_for_approval';
-      next.pendingApproval = parseApproval(prev.runId, data);
+      next.pendingApproval = parseApproval(prev.runId, data, nowMs, prev.toolCalls);
+      // A newer request replaces the notice of one that expired.
+      next.expiredApproval = null;
       return;
     }
 
@@ -889,7 +1062,19 @@ export function applyPolledRunStatus(
   if (status === 'waiting_for_approval') {
     const approval = asRecord(polled.approval);
     if (approval) {
-      next.pendingApproval = parseApproval(prev.runId, approval);
+      next.pendingApproval = keepApprovalClock(
+        prev.pendingApproval,
+        parseApproval(prev.runId, approval, nowMs, prev.toolCalls),
+      );
+    }
+    const open = next.pendingApproval;
+    const expired = prev.expiredApproval;
+    if (open && expired?.requestId && open.requestId === expired.requestId) {
+      // The gateway's status lags behind: this request already stopped waiting.
+      next.pendingApproval = null;
+      next.status = 'running';
+    } else if (open && isApprovalPastDeadline(open, nowMs)) {
+      moveApprovalToExpired(next, open, 'timeout', nowMs);
     }
   } else {
     next.pendingApproval = null;

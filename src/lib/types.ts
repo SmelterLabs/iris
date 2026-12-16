@@ -967,6 +967,40 @@ export interface RunApprovalRequest {
   description: string | null;
   reason: string | null;
   choices: string[];
+  /** Seconds the gateway waits for an answer before it refuses the action; null when unknown. */
+  timeoutSeconds?: number | null;
+  /** Local time in milliseconds the request was first seen; null when unknown. */
+  requestedAt?: number | null;
+  /**
+   * Local time in milliseconds after which the gateway no longer waits. Never earlier than the
+   * gateway's own deadline: it is counted from when Iris saw the request, not when it was made.
+   */
+  expiresAt?: number | null;
+  /**
+   * Whether `requestedAt` is when the request was made (`true`) or only when this client first
+   * listed it (`false`). Only an exact start shows a countdown.
+   */
+  exactStart?: boolean;
+  /**
+   * Tool calls that may be the one waiting on this approval: the call the gateway named, or
+   * else every call still running when the request arrived. Once all of them have ended, the
+   * wait is over.
+   */
+  gatedToolCallIds?: string[];
+  /** Set once the gateway stopped waiting for an answer to this request. */
+  expired?: RunApprovalExpiry | null;
+}
+
+/**
+ * Why an approval request no longer takes an answer:
+ * - `timeout`: the gateway's wait ran out, so the action was refused.
+ * - `moved_on`: the agent carried on before the wait ran out (answered elsewhere or cancelled).
+ * - `not_pending`: the gateway refused an answer from this client because nothing was waiting.
+ */
+export interface RunApprovalExpiry {
+  reason: 'timeout' | 'moved_on' | 'not_pending';
+  /** Local time in milliseconds Iris noticed. */
+  at: number;
 }
 
 /** A question the agent asks the user in the middle of a turn. */
@@ -996,6 +1030,8 @@ export interface GatewayPendingApproval {
   description: string | null;
   reason: string | null;
   choices: string[];
+  /** Seconds the gateway waits for an answer, when the gateway reports it. */
+  timeoutSeconds?: number | null;
 }
 
 export interface RespondPendingApprovalRequest {
@@ -1063,6 +1099,11 @@ export interface ActiveRunState {
   /** Ordered timeline of everything streamed so far (see `RunPart`). */
   parts: RunPart[];
   pendingApproval: RunApprovalRequest | null;
+  /**
+   * An approval request the gateway stopped waiting on, kept so its card can say so until the
+   * user dismisses it. It never counts as waiting on the user.
+   */
+  expiredApproval?: RunApprovalRequest | null;
   /** A question of the agent that waits for the user's answer. */
   pendingQuestion?: RunQuestion | null;
   /**

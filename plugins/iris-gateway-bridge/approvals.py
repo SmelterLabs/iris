@@ -89,6 +89,12 @@ def _extract_prompt_fields(
     )
     if not choices:
         choices = ["once", "session", "deny"]
+    raw_timeout = prompt.get("timeout_s", payload.get("timeout_s"))
+    timeout_s = (
+        raw_timeout
+        if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool) and raw_timeout > 0
+        else None
+    )
 
     return {
         "session_id": session_id,
@@ -108,6 +114,7 @@ def _extract_prompt_fields(
             or _str_or_none(payload.get("category"))
         ),
         "choices": choices,
+        "timeout_s": timeout_s,
     }
 
 

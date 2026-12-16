@@ -432,6 +432,7 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
             "command": s("command"),
             "description": s("description"),
             "choices": get("choices").cloned().unwrap_or(Value::Null),
+            "timeout_s": get("timeout_s").and_then(Value::as_f64),
         })),
         "approval.settled" => Some(json!({
             "event": "approval.settled",

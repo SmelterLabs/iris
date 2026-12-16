@@ -94,6 +94,8 @@ interface PreviewRun {
   output: string;
   seq: number;
   timers: Array<ReturnType<typeof setTimeout>>;
+  /** The approval a scripted turn waits on, while it waits. */
+  approval?: { requestId: string; callId: string; answer: (choice: string) => void } | null;
 }
 
 /** A sample background task and what happened to it since the page was loaded. */
@@ -598,10 +600,131 @@ function emitRunFrame(run: PreviewRun, body: Args): void {
   emit('iris://run-event', payload);
 }
 
+/** Seconds a scripted approval waits before the turn goes on without it. */
+export const PREVIEW_APPROVAL_TIMEOUT_S = 20;
+/** How long the scripted turn keeps working after its approval timed out. */
+const PREVIEW_APPROVAL_CONTINUE_MS = 8000;
+
+/**
+ * A scripted turn that asks to approve a command and waits `PREVIEW_APPROVAL_TIMEOUT_S`, as a
+ * gateway does: answered in time, the command runs; otherwise it is refused and the turn goes on.
+ * The gateway sends no event when the wait runs out, and neither does this.
+ */
+function startApprovalReply(session: StoredSession, run: PreviewRun): PreviewRun {
+  const callId = `${run.runId}-call`;
+  const requestId = `${run.runId}-approval`;
+  const command = 'rm -rf build/';
+  const timers = run.timers;
+  const at = (ms: number, step: () => void) => {
+    timers.push(
+      setTimeout(() => {
+        if (run.status === 'running') step();
+      }, ms),
+    );
+  };
+  const finish = (text: string, afterMs: number) => {
+    let delay = afterMs;
+    for (const chunk of text.match(/[\s\S]{1,18}/g) ?? []) {
+      delay += 35;
+      at(delay, () => {
+        run.output += chunk;
+        emitRunFrame(run, { event: 'message.delta', delta: chunk });
+      });
+    }
+    at(delay + 150, () => {
+      run.status = 'completed';
+      appendMessage(session, { role: 'assistant', content: run.output, finish_reason: 'stop' });
+      emitRunFrame(run, { event: 'run.completed', output: run.output });
+    });
+  };
+
+  at(250, () => emitRunFrame(run, { event: 'run.started' }));
+  at(500, () => {
+    const lead = 'Clearing the old build output first. ';
+    run.output += lead;
+    emitRunFrame(run, { event: 'message.delta', delta: lead });
+  });
+  at(700, () => {
+    emitRunFrame(run, { event: 'tool.started', tool: 'terminal', preview: command, tool_call_id: callId });
+    emitRunFrame(run, {
+      event: 'approval.request',
+      request_id: requestId,
+      command,
+      description: 'Recursive delete of a folder',
+      choices: ['once', 'session', 'deny'],
+      timeout_s: PREVIEW_APPROVAL_TIMEOUT_S,
+    });
+    const timeout = setTimeout(() => {
+      if (run.status !== 'running' || run.approval?.requestId !== requestId) return;
+      run.approval = null;
+      emitRunFrame(run, {
+        event: 'tool.failed',
+        tool: 'terminal',
+        tool_call_id: callId,
+        error: true,
+        preview: 'BLOCKED: approval timed out',
+      });
+      // The turn goes on with other work, as a long turn does after a refused action.
+      const nextCall = `${run.runId}-call-2`;
+      at(400, () =>
+        emitRunFrame(run, { event: 'tool.started', tool: 'terminal', preview: 'du -sh build/', tool_call_id: nextCall }),
+      );
+      at(PREVIEW_APPROVAL_CONTINUE_MS, () =>
+        emitRunFrame(run, {
+          event: 'tool.completed',
+          tool: 'terminal',
+          tool_call_id: nextCall,
+          duration: 1.2,
+          preview: '412M\tbuild/',
+        }),
+      );
+      finish(
+        'The delete was not approved in time, so the build folder (412 MB) was left in place.',
+        PREVIEW_APPROVAL_CONTINUE_MS + 200,
+      );
+    }, 700 + PREVIEW_APPROVAL_TIMEOUT_S * 1000);
+    timers.push(timeout);
+    run.approval = {
+      requestId,
+      callId,
+      answer: (choice) => {
+        clearTimeout(timeout);
+        run.approval = null;
+        emitRunFrame(run, { event: 'approval.responded', choice, request_id: requestId, resolved: 1 });
+        const denied = choice === 'deny';
+        emitRunFrame(run, {
+          event: denied ? 'tool.failed' : 'tool.completed',
+          tool: 'terminal',
+          tool_call_id: callId,
+          error: denied,
+          preview: denied ? 'BLOCKED: denied by the user' : '',
+        });
+        finish(denied ? 'Understood, the build folder stays.' : 'Done: the build folder is gone.', 0);
+      },
+    };
+  });
+  return run;
+}
+
 /** Store the user's message and stream a scripted reply to it, as a gateway run would. */
 function startReply(agentId: string, sessionId: string, prompt: string) {
   const session = findSession(agentId, sessionId);
   appendMessage(session, { role: 'user', content: prompt });
+
+  if (/\bapproval\b/i.test(prompt)) {
+    const run: PreviewRun = {
+      runId: nextId('preview-run'),
+      agentId,
+      sessionId,
+      status: 'running',
+      output: '',
+      seq: 0,
+      timers: [],
+      approval: null,
+    };
+    state.runs.set(run.runId, run);
+    return startApprovalReply(session, run);
+  }
 
   const reply = SAMPLE_REPLIES[state.replies % SAMPLE_REPLIES.length].replace(
     '{prompt}',
@@ -1527,6 +1650,18 @@ const handlers: Record<string, Handler> = {
   stop_run: ({ runId }) => {
     stopReply(runId);
     return { ok: true };
+  },
+  approve_run: ({ runId, body }) => {
+    const run = state.runs.get(String(runId));
+    const choice = str(record(body).choice) ?? 'once';
+    const requestId = str(record(body).request_id);
+    const waiting = run?.status === 'running' ? run.approval : null;
+    if (!waiting || (requestId && requestId !== waiting.requestId)) {
+      // What a gateway answers once its wait has run out.
+      throw new Error(`HTTP 409: approval_not_pending: Run has no pending approval: ${String(runId)}`);
+    }
+    waiting.answer(choice);
+    return { run_id: String(runId), choice, resolved: 1 };
   },
   steer_run: () => ({ ok: true }),
 
