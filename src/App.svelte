@@ -227,7 +227,16 @@
     runsOverSessionConnection,
     sessionConnectionAgents,
   } from './lib/sessions';
-  import { isOwnRun } from './lib/transcript';
+  import {
+    createEphemeralTurn,
+    highestMessageId,
+    isOwnRun,
+    isRunPersistedInHistory,
+    liveMatchContext,
+    prunePersistedEphemeralTurns,
+    type EphemeralTurn,
+    type Turn,
+  } from './lib/transcript';
   import {
     forgetSeenMarker,
     isSessionUnread,
@@ -301,6 +310,7 @@
     NewSessionDefaults,
     OrderByDial,
     OrderDirection,
+    PersistedMessage,
     RightRailTabId,
     RunApprovalRequest,
     SessionTurnEvent,
@@ -610,6 +620,8 @@
   // Durable M3 state keyed by sessionKey (`${agentId}:${sessionId}`) so switching sessions
   // never drops active streams, tool approvals, drafts, or attachments.
   let activeRuns = $state<Record<string, ActiveRunState>>({});
+  /** Completed turns that the gateway did not persist to session storage (e.g. slash command replies), by sessionKey. */
+  let ephemeralTurnsBySession = $state<Record<string, EphemeralTurn[]>>({});
   let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
   let historyVersions = $state<Record<string, number>>({});
   let loadingHistory = $state(false);
@@ -2076,13 +2088,110 @@
     invalidateHistory(key);
   }
 
-  function handleHistoryLoaded(key: string) {
+  const MAX_EPHEMERAL_TURNS_PER_SESSION = 50;
+  /** Lightweight pre-send anchor metadata per session (scalar counts only; never retains message arrays). */
+  const lastHistoryAnchorBySession = new Map<
+    string,
+    { highestId: number | null; turnCount: number }
+  >();
+  /** Pre-send history anchor recorded per run so post-run reloads never shift a run's own anchor. */
+  const runSendAnchorByRunId = new Map<
+    string,
+    { anchorId: number | null; anchorTurnCount: number | null }
+  >();
+  /** Runs already verified as persisted in reloaded session history (never promoted to ephemeral). */
+  const persistedRunIds = new Set<string>();
+
+  function forgetRunTracking(runId: string) {
+    runIdToSessionKey.delete(runId);
+    runSendAnchorByRunId.delete(runId);
+    persistedRunIds.delete(runId);
+  }
+
+  function rememberUnpersistedRun(
+    key: string,
+    run: ActiveRunState,
+    info?: {
+      messages: PersistedMessage[];
+      historyTurns: Turn[];
+      anchorId: number | null;
+      anchorTurnCount: number | null;
+    },
+  ) {
+    if (!isRunTerminal(run.status)) return;
+    if (persistedRunIds.has(run.runId)) return;
+    const existing = ephemeralTurnsBySession[key] ?? [];
+    if (!info && existing.some((item) => item.runId === run.runId)) return;
+    const recordedAnchor = runSendAnchorByRunId.get(run.runId);
+    const sessionAnchor = info ? undefined : lastHistoryAnchorBySession.get(key);
+    if (!info && !recordedAnchor && !sessionAnchor) return;
+    const messages = info ? info.messages : [];
+    const historyTurns = info ? info.historyTurns : [];
+    const anchorId = info
+      ? info.anchorId
+      : (recordedAnchor ? recordedAnchor.anchorId : (sessionAnchor?.highestId ?? null));
+    const anchorTurnCount = info
+      ? info.anchorTurnCount
+      : (recordedAnchor ? recordedAnchor.anchorTurnCount : (sessionAnchor?.turnCount ?? null));
+    if (info && !recordedAnchor) {
+      runSendAnchorByRunId.set(run.runId, {
+        anchorId: info.anchorId,
+        anchorTurnCount: info.anchorTurnCount,
+      });
+    }
+    const context = liveMatchContext(run, anchorId, messages);
+    if (info && isRunPersistedInHistory(run, historyTurns, messages, context)) {
+      persistedRunIds.add(run.runId);
+      return;
+    }
+    const afterMessageId = anchorId ?? (info ? highestMessageId(messages) : null);
+    const afterTurnCount = anchorTurnCount ?? (info ? historyTurns.length : 0);
+    const entry = createEphemeralTurn(run, afterMessageId, afterTurnCount, context);
+    if (!entry) return;
+    const nextList = [...existing.filter((item) => item.runId !== entry.runId), entry].slice(
+      -MAX_EPHEMERAL_TURNS_PER_SESSION,
+    );
+    ephemeralTurnsBySession = { ...ephemeralTurnsBySession, [key]: nextList };
+  }
+
+  function handleHistoryLoaded(
+    key: string,
+    info?: {
+      messages: PersistedMessage[];
+      historyTurns: Turn[];
+      anchorId: number | null;
+      anchorTurnCount: number | null;
+    },
+  ) {
+    if (info) {
+      lastHistoryAnchorBySession.set(key, {
+        highestId: highestMessageId(info.messages),
+        turnCount: info.historyTurns.length,
+      });
+    }
+    const existing = ephemeralTurnsBySession[key] ?? [];
+    if (info && existing.length > 0) {
+      const pruned = prunePersistedEphemeralTurns(existing, info.historyTurns, info.messages);
+      if (pruned.length !== existing.length) {
+        if (pruned.length === 0) {
+          const nextEphemeral = { ...ephemeralTurnsBySession };
+          delete nextEphemeral[key];
+          ephemeralTurnsBySession = nextEphemeral;
+        } else {
+          ephemeralTurnsBySession = { ...ephemeralTurnsBySession, [key]: pruned };
+        }
+      }
+    }
+
     const current = activeRuns[key];
-    if (current && current.status === 'completed' && !current.pendingSteer) {
-      const next = { ...activeRuns };
-      delete next[key];
-      activeRuns = next;
-      runIdToSessionKey.delete(current.runId);
+    if (current && isRunTerminal(current.status)) {
+      rememberUnpersistedRun(key, current, info);
+      if (current.status === 'completed' && !current.pendingSteer) {
+        const next = { ...activeRuns };
+        delete next[key];
+        activeRuns = next;
+        forgetRunTracking(current.runId);
+      }
     }
   }
 
@@ -2251,6 +2360,12 @@
     setHostFilter(parseHostFilter(hostFilter, config.hosts));
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
+    ephemeralTurnsBySession = Object.fromEntries(
+      Object.entries(ephemeralTurnsBySession).filter(([key]) => agentIds.has(key.split(':')[0] ?? '')),
+    );
+    for (const key of [...lastHistoryAnchorBySession.keys()]) {
+      if (!agentIds.has(key.split(':')[0] ?? '')) lastHistoryAnchorBySession.delete(key);
+    }
     titleCapsByAgent = {};
     for (const p of pendingSessions) {
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
@@ -2986,6 +3101,12 @@
       settleTitle(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       railState = forgetSandboxUse(railState, key);
+      if (ephemeralTurnsBySession[key]) {
+        const nextEphemeral = { ...ephemeralTurnsBySession };
+        delete nextEphemeral[key];
+        ephemeralTurnsBySession = nextEphemeral;
+      }
+      lastHistoryAnchorBySession.delete(key);
       if (selectedSessionKey === key) {
         selectedSessionKey = null;
       }
@@ -3228,7 +3349,17 @@
     sentAtMs: number,
   ) {
     const key = sessionKey(target);
+    const previous = activeRuns[key];
+    if (previous && isRunTerminal(previous.status)) {
+      rememberUnpersistedRun(key, previous);
+      forgetRunTracking(previous.runId);
+    }
     const { runId } = accepted;
+    const preSendAnchor = lastHistoryAnchorBySession.get(key);
+    runSendAnchorByRunId.set(runId, {
+      anchorId: preSendAnchor ? preSendAnchor.highestId : null,
+      anchorTurnCount: preSendAnchor ? preSendAnchor.turnCount : 0,
+    });
     const initial = createInitialRunState({
       runId,
       agentId: target.agentId,
@@ -3859,6 +3990,7 @@
           session={selectedSession}
           hostName={hostNameFor(selectedSession.hostId)}
           activeRun={activeRuns[selKey] ?? null}
+          ephemeralTurns={ephemeralTurnsBySession[selKey] ?? []}
           externalApproval={externalApprovalsBySession[selKey]
             ? ({
                 runId: externalApprovalsBySession[selKey].runId ?? '',
@@ -3916,6 +4048,11 @@
           directSend={canSendDirectly(selectedSession, connectionAgents)}
           olderApiChat={isOlderApiChat(selectedSession, connectionAgents)}
           onDismissRun={() => {
+            const current = activeRuns[selKey];
+            if (current && isRunTerminal(current.status)) {
+              rememberUnpersistedRun(selKey, current);
+              forgetRunTracking(current.runId);
+            }
             const next = { ...activeRuns };
             delete next[selKey];
             activeRuns = next;
@@ -3955,7 +4092,7 @@
           onForkSession={() => handleFork(selectedSession)}
           onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}
-          onHistoryLoaded={() => handleHistoryLoaded(selKey)}
+          onHistoryLoaded={(info) => handleHistoryLoaded(info.sessionKey, info)}
           subagentRoster={subagentsBySession[
             subagentSessionKey(selectedSession.agentId, selectedSession.id)
           ] ?? null}

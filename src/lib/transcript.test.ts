@@ -8,6 +8,7 @@ import {
   buildPendingTurn,
   carryFoldChoices,
   collapseSkillInvocation,
+  createEphemeralTurn,
   describeLiveStatus,
   describeTurnAnnouncement,
   findLiveTurnInHistory,
@@ -19,16 +20,20 @@ import {
   highestMessageId,
   isActivityOpen,
   isOwnRun,
+  isRunPersistedInHistory,
   isToolResultError,
   liveMatchContext,
   liveTurnId,
   mergeTurns,
   parseActivityDetail,
+  prunePersistedEphemeralTurns,
   summarizeToolArgs,
   unwrapSteer,
   type ActivityBlock,
   type ActivityItem,
+  type ReplyBlock,
   type Turn,
+  type UserBlock,
 } from './transcript';
 import type { ActiveRunState, PersistedMessage, RunStreamPayload } from './types';
 
@@ -1202,5 +1207,91 @@ describe('buildHistoryTurns of work that is still going', () => {
     );
     expect(stopped[1].outcome).toBe('stopped');
     expect(tools(stopped).map((item) => item.state)).toEqual(['unknown', 'unknown']);
+  });
+});
+
+describe('unpersisted gateway command replies (ephemeral turns)', () => {
+  function completedCommandRun(runId: string, command: string, output: string, startedAt: number): ActiveRunState {
+    return {
+      ...createInitialRunState({
+        runId,
+        agentId: 'agent-alpha',
+        sessionId: 'sess-1',
+        userText: command,
+        sentText: command,
+        nowMs: startedAt,
+      }),
+      status: 'completed',
+      content: output,
+      parts: [{ kind: 'text', id: 'text-0', text: output, at: startedAt + 10, endAt: startedAt + 10 }],
+      endedAt: startedAt + 10,
+      updatedAt: startedAt + 10,
+    };
+  }
+
+  it('keeps unpersisted command replies in chronological order before later saved turns without duplicating', () => {
+    const prior: PersistedMessage[] = [
+      { id: 1, role: 'user', content: 'Hello', timestamp: 100 },
+      { id: 2, role: 'assistant', content: 'Hi there', timestamp: 101 },
+    ];
+    const priorTurns = buildHistoryTurns(prior);
+
+    const saveRun = completedCommandRun('adm_save', '/save', 'Usage: /save <format>', 200_000);
+    const saveCtx = liveMatchContext(saveRun, 2, prior);
+    expect(isRunPersistedInHistory(saveRun, priorTurns, prior, saveCtx)).toBe(false);
+    const saveEphemeral = createEphemeralTurn(saveRun, 2, priorTurns.length, saveCtx)!;
+    expect(saveEphemeral.turn.ephemeral).toBe(true);
+    expect(saveEphemeral.turn.live).toBe(false);
+
+    const statusRun = completedCommandRun('adm_status', '/status', 'Model: alpha-large', 210_000);
+    const statusCtx = liveMatchContext(statusRun, 2, prior);
+    expect(isRunPersistedInHistory(statusRun, priorTurns, prior, statusCtx)).toBe(false);
+    const statusEphemeral = createEphemeralTurn(statusRun, 2, priorTurns.length, statusCtx)!;
+
+    // Later a normal persisted turn arrives after both commands.
+    const afterNormal: PersistedMessage[] = [
+      ...prior,
+      { id: 3, role: 'user', content: 'Next question', timestamp: 220 },
+      { id: 4, role: 'assistant', content: 'Next answer', timestamp: 221 },
+    ];
+    const afterTurns = buildHistoryTurns(afterNormal);
+    const kept = prunePersistedEphemeralTurns([saveEphemeral, statusEphemeral], afterTurns, afterNormal);
+    expect(kept).toHaveLength(2);
+
+    const merged = mergeTurns(afterTurns, null, null, kept);
+    expect(merged.map((t) => (t.blocks[0] as UserBlock).text)).toEqual([
+      'Hello',
+      '/save',
+      '/status',
+      'Next question',
+    ]);
+    expect((merged[1].blocks[1] as ReplyBlock).text).toBe('Usage: /save <format>');
+    expect((merged[2].blocks[1] as ReplyBlock).text).toBe('Model: alpha-large');
+  });
+
+  it('recognizes persisted prompt-rewriting turns and prunes delayed persistence without duplicates', () => {
+    const prior: PersistedMessage[] = [
+      { id: 1, role: 'user', content: 'Start', timestamp: 100 },
+      { id: 2, role: 'assistant', content: 'Ready', timestamp: 101 },
+    ];
+    const planRun: ActiveRunState = {
+      ...completedCommandRun('adm_plan', '/plan build tests', 'Here is the plan.', 200_000),
+      persisted: true,
+    };
+    const storedAfter: PersistedMessage[] = [
+      ...prior,
+      { id: 3, role: 'user', content: '[Expanded plan prompt] build tests', timestamp: 201 },
+      { id: 4, role: 'assistant', content: 'Here is the plan.', timestamp: 202 },
+    ];
+    const turnsAfter = buildHistoryTurns(storedAfter);
+
+    // Persisted immediately on reload -> not treated as ephemeral.
+    expect(isRunPersistedInHistory(planRun, turnsAfter, storedAfter, liveMatchContext(planRun, 2, storedAfter))).toBe(true);
+
+    // If a reload raced before DB commit, it stays ephemeral briefly and prunes once stored.
+    const earlyCtx = liveMatchContext(planRun, 2, prior);
+    expect(isRunPersistedInHistory(planRun, buildHistoryTurns(prior), prior, earlyCtx)).toBe(false);
+    const temporary = createEphemeralTurn(planRun, 2, 1, earlyCtx)!;
+    expect(prunePersistedEphemeralTurns([temporary], turnsAfter, storedAfter)).toEqual([]);
   });
 });

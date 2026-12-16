@@ -311,6 +311,7 @@ Type `/` at the start of the message box to open **Commands & Agent Skills**: Ir
 - `Up` / `Down` move, `Tab` or `Enter` inserts the highlighted item, `Esc` closes the list and clears what you typed.
 - `/new`, `/model`, `/fork` and `/stop` run as soon as you pick them. `/title` puts `/title ` in the box for you to type the name.
 - Picking a skill puts `/skill-name ` in the box; add your request and send it. The agent runs the skill.
+- Gateway commands that Iris does not intercept (for example Hermes built-in commands that return usage text, status output, or command errors without running a model turn) show their reply once in the originating chat and stay visible across transcript reloads and session switches.
 - The list is not shown while the agent is working, but `/stop` and `Enter` still stop the turn.
 - A command typed together with attachments is sent to the agent as text, and so is `/title` without a name.
 

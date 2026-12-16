@@ -122,6 +122,7 @@
     liveTurnId,
     mergeTurns,
     type ActivityBlock,
+    type EphemeralTurn,
     type LiveMatchContext,
     type LiveStatus,
     type SavedBoundary,
@@ -181,6 +182,8 @@
     session: SessionSummary;
     hostName: string;
     activeRun: ActiveRunState | null;
+    /** Completed turns not persisted in gateway storage (e.g. slash command replies) for this session. */
+    ephemeralTurns?: readonly EphemeralTurn[];
     externalApproval?: RunApprovalRequest | null;
     historyVersion: number;
     loadingHistory?: boolean;
@@ -272,7 +275,13 @@
     onRenameSession: (title: string) => Promise<void>;
     /** Start a new session whose message begins with `text`; the selection menu offers it when given. */
     onAskInNewSession?: (text: string) => void;
-    onHistoryLoaded?: () => void;
+    onHistoryLoaded?: (info: {
+      sessionKey: string;
+      messages: PersistedMessage[];
+      historyTurns: Turn[];
+      anchorId: number | null;
+      anchorTurnCount: number | null;
+    }) => void;
     /** Session-scoped delegated sub-agents for this chat. */
     subagentRoster?: SessionSubagentRoster | null;
     /** Open the 2-up compare view for two workers in this chat. */
@@ -297,6 +306,7 @@
     session,
     hostName,
     activeRun,
+    ephemeralTurns = [],
     externalApproval = null,
     historyVersion,
     loadingHistory = $bindable(false),
@@ -1741,7 +1751,24 @@
         loadedSessionKey = loadKey;
         historyLoadedAtMs = Date.now();
         if (firstLoad) pinnedToBottom = true;
-        onHistoryLoaded?.();
+        const loadedMessages = messages;
+        const loadedTurns = buildHistoryTurns(loadedMessages);
+        const currentRun = untrack(() => activeRun);
+        let runAnchor: SendAnchor | null = null;
+        if (currentRun && currentRun.sessionKey === loadKey) {
+          runAnchor = anchorByRun.get(currentRun.runId) ?? null;
+          if (!runAnchor) {
+            runAnchor = anchorFor(currentRun);
+            rememberRunAnchor(currentRun.runId, runAnchor);
+          }
+        }
+        onHistoryLoaded?.({
+          sessionKey: loadKey,
+          messages: loadedMessages,
+          historyTurns: loadedTurns,
+          anchorId: runAnchor ? runAnchor.id : null,
+          anchorTurnCount: runAnchor ? runAnchor.turnCount : null,
+        });
         tick().then(() => {
           if (cancelled) return;
           scrollToBottom(firstLoad);
@@ -1771,26 +1798,49 @@
   let expandedItems = $state<Record<string, boolean>>({});
   let loadedSessionKey: string | null = null;
 
-  // Highest stored message id at the moment a message was sent, and the same per run. It
-  // tells a stored copy of the running turn apart from an earlier, identical message.
-  let sendAnchor: { sessionKey: string; id: number | null } | null = null;
+  interface SendAnchor {
+    id: number | null;
+    turnCount: number;
+  }
+
+  // One-shot handoff of the highest stored message id (and turn count) from `handleSubmit`
+  // until the resulting `activeRun` claims it into `anchorByRun` by run id.
+  const sendAnchorBySession = new Map<string, SendAnchor>();
   /** When the stored messages in `messages` were read. */
   let historyLoadedAtMs: number | null = null;
 
   /**
    * Highest stored message id that is certainly older than the run, or null. For a message
-   * sent from here that is the id noted at the send. A turn that was not sent from here has
-   * one only when the transcript on screen was read before the turn began.
+   * sent from here that is the id noted at the send (consumed once into `anchorByRun`). A turn
+   * that was not sent from this composer has one only when the transcript on screen was read
+   * before the turn began.
    */
-  function anchorFor(run: ActiveRunState): number | null {
+  function anchorFor(run: ActiveRunState): SendAnchor {
     if (isOwnRun(run)) {
-      return sendAnchor && sendAnchor.sessionKey === run.sessionKey ? sendAnchor.id : null;
+      const recorded = sendAnchorBySession.get(run.sessionKey);
+      if (recorded) {
+        sendAnchorBySession.delete(run.sessionKey);
+        return recorded;
+      }
     }
     const readBefore =
       loadedSessionKey === run.sessionKey && historyLoadedAtMs !== null && historyLoadedAtMs < run.startedAt;
-    return readBefore ? highestMessageId(untrack(() => messages)) : null;
+    return readBefore
+      ? {
+          id: highestMessageId(untrack(() => messages)),
+          turnCount: untrack(() => historyTurns.length),
+        }
+      : { id: null, turnCount: 0 };
   }
-  const anchorByRun = new Map<string, number | null>();
+  const MAX_RUN_ANCHORS = 50;
+  const anchorByRun = new Map<string, SendAnchor>();
+  function rememberRunAnchor(runId: string, anchor: SendAnchor) {
+    anchorByRun.set(runId, anchor);
+    if (anchorByRun.size > MAX_RUN_ANCHORS) {
+      const oldest = anchorByRun.keys().next().value;
+      if (oldest !== undefined) anchorByRun.delete(oldest);
+    }
+  }
 
   const viewKey = $derived(`${session.agentId}:${session.id}`);
   /** Chips can go with a steer: the gateway is known to take them and has not refused them here. */
@@ -1846,10 +1896,10 @@
   });
   const liveContext = $derived.by((): LiveMatchContext | null => {
     if (!activeRun) return null;
-    if (!anchorByRun.has(activeRun.runId)) anchorByRun.set(activeRun.runId, anchorFor(activeRun));
-    return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId) ?? null, messages);
+    if (!anchorByRun.has(activeRun.runId)) rememberRunAnchor(activeRun.runId, anchorFor(activeRun));
+    return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId)?.id ?? null, messages);
   });
-  const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext));
+  const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext, ephemeralTurns));
   const anchoredSubagents = $derived(
     subagentRoster && subagentRoster.items.length > 0
       ? anchorSubagentBatchesToTurns(groupSubagentBatches(subagentRoster.items), turns)
@@ -2132,7 +2182,10 @@
       startedAtMs: Date.now(),
     };
     // Stored messages with a higher id than this were written after the send.
-    sendAnchor = { sessionKey: originKey, id: highestMessageId(messages) };
+    sendAnchorBySession.set(originKey, {
+      id: highestMessageId(messages),
+      turnCount: historyTurns.length,
+    });
     try {
       onDraftChange('');
       onAttachmentsPatch(originKey, () => []);
@@ -2141,6 +2194,7 @@
       await onSend(trimmed, currentAttachments);
       saveRecents(rememberRecentFiles(recents, currentAttachments, Date.now()));
     } catch (err) {
+      sendAnchorBySession.delete(originKey);
       // Only restore draft/error if the user is still viewing the same session
       if (`${session.agentId}:${session.id}` === originKey) {
         onDraftChange(trimmed);
@@ -2514,7 +2568,7 @@
     onscroll={handleTranscriptScroll}
     onclick={handleTranscriptClick}
   >
-    {#if loadingHistory && messages.length === 0 && !liveTurn}
+    {#if loadingHistory && turns.length === 0}
       <div class="iris-chat-column space-y-3">
         {#each [1, 2, 3] as _}
           <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>
@@ -2671,7 +2725,7 @@
                     ? block.tokenCount
                     : isLastReplyInTurn && turn === liveTurn
                       ? usageTotalTokens(activeRun?.usage)
-                      : isLastReplyInTurn && turnIndex === turns.length - 1
+                      : !turn.ephemeral && isLastReplyInTurn && turnIndex === turns.length - 1
                         ? (usageTotalTokens(lastUsage) ??
                           (sessionMetrics?.bridgeAvailable &&
                           sessionMetrics.source !== 'none' &&

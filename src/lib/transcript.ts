@@ -287,6 +287,30 @@ export interface Turn {
    * background process); absent on a turn a message started.
    */
   noticeKind?: string;
+  /**
+   * True when the turn was not persisted to the gateway's stored transcript (for example,
+   * an immediate gateway slash-command reply) and is kept in memory for its session.
+   */
+  ephemeral?: boolean;
+}
+
+/**
+ * A completed turn whose messages were not written to the gateway's stored transcript
+ * (such as a gateway command usage reply, status output, or command result). Kept per
+ * session so transcript refreshes and session switches preserve it without duplicates.
+ */
+export interface EphemeralTurn {
+  runId: string;
+  /** Highest stored numeric message id known when the turn was sent, or null. */
+  afterMessageId: number | null;
+  /** Number of stored turns known when the turn was sent (fallback when message ids are non-numeric). */
+  afterTurnCount: number;
+  /** Normalized reply text used to detect if the gateway later persisted this turn. */
+  replyText: string;
+  /** True if the terminal frame reported a persisted turn (so a later reload should drop the copy). */
+  persisted: boolean;
+  matchContext: LiveMatchContext;
+  turn: Turn;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1334,19 +1358,207 @@ export function highestMessageId(messages: PersistedMessage[]): number | null {
   return highest;
 }
 
+function turnReplyText(turn: Turn): string {
+  return turn.blocks
+    .filter((b): b is ReplyBlock => b.kind === 'reply')
+    .map((b) => b.text)
+    .join('\n');
+}
+
+function turnWrittenAfterAnchor(
+  turn: Turn,
+  anchorId: number | null,
+  startedAtMs: number,
+  turnStartedAt: Record<string, number | null> | undefined,
+  foreign: boolean,
+): boolean {
+  const storedId = numericMessageId(turn.id);
+  if (anchorId !== null && storedId !== null) {
+    return storedId > anchorId;
+  }
+  const startedAt = turnStartedAt?.[turn.id] ?? null;
+  if (foreign) {
+    if (startedAt === null) return false;
+    return startedAt >= startedAtMs / 1000 - FOREIGN_MATCH_SLACK_SEC;
+  }
+  if (startedAt !== null && startedAt < startedAtMs / 1000 - LIVE_MATCH_CLOCK_SLACK_SEC) {
+    return false;
+  }
+  return true;
+}
+
+function matchesStoredTurn(
+  turn: Turn,
+  context: LiveMatchContext,
+  replyText: string,
+  turnStartedAt: Record<string, number | null> | undefined,
+): boolean {
+  if (!turnWrittenAfterAnchor(turn, context.historyAnchorId, context.startedAtMs, turnStartedAt, Boolean(context.foreign))) {
+    return false;
+  }
+  if (context.foreign) {
+    if ((turn.noticeKind ?? null) === context.foreign.noticeKind) {
+      if (turn.noticeKind || firstUserBlock(turn)) return true;
+    }
+  } else {
+    const user = firstUserBlock(turn);
+    if (user && normalizeForMatch(user.matchText) === normalizeForMatch(sentMatchKey(context.inputText))) {
+      return true;
+    }
+  }
+  const normalizedReply = normalizeForMatch(replyText);
+  if (normalizedReply) {
+    const storedReply = normalizeForMatch(turnReplyText(turn));
+    if (storedReply && storedReply === normalizedReply) return true;
+  }
+  return false;
+}
+
 /**
- * The turns to show: stored turns, then the live turn. A stored copy of the live turn is
- * left out, so a message is never shown twice.
+ * Whether a completed run already appears in the reloaded stored transcript.
+ *
+ * Normal turns persist into session history (and may rewrite the stored prompt on commands
+ * such as `/plan`), whereas immediate gateway command replies (e.g. usage text, status,
+ * command errors) often settle without writing any rows to session storage.
  */
-export function mergeTurns(history: Turn[], live: Turn | null, context: LiveMatchContext | null): Turn[] {
-  if (!live) return history;
-  if (!context) return [...history, live];
+export function isRunPersistedInHistory(
+  run: ActiveRunState,
+  history: Turn[],
+  messages: PersistedMessage[],
+  context: LiveMatchContext,
+): boolean {
+  if (findLiveTurnInHistory(history, context) !== -1) return true;
+
+  const times = context.turnStartedAt ?? historyTurnTimes(messages);
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const turn = history[i];
+    if (matchesStoredTurn(turn, context, run.content, times)) return true;
+    if (
+      run.persisted === true &&
+      turnWrittenAfterAnchor(turn, context.historyAnchorId, context.startedAtMs, times, Boolean(context.foreign))
+    ) {
+      if (context.historyAnchorId !== null) return true;
+      if (messages.length > 0 && (times[turn.id] ?? null) !== null) return true;
+      if (messages.length > 0 && Object.values(times).every((t) => t === null)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Turns a completed, unpersisted run into an in-memory `EphemeralTurn` for the originating
+ * session. Returns null when the run produced no visible reply or activity.
+ */
+export function createEphemeralTurn(
+  run: ActiveRunState,
+  afterMessageId: number | null,
+  afterTurnCount: number,
+  matchContext: LiveMatchContext,
+): EphemeralTurn | null {
+  const built = buildLiveTurn(run);
+  const hasVisibleResponse = built.blocks.some((b) => b.kind === 'reply' || b.kind === 'activity');
+  if (!hasVisibleResponse) return null;
+  const turn: Turn = {
+    ...built,
+    live: false,
+    ephemeral: true,
+    startedAtMs: null,
+    needsInput: null,
+    needsAnswer: false,
+  };
+  return {
+    runId: run.runId,
+    afterMessageId,
+    afterTurnCount: Math.max(0, afterTurnCount),
+    replyText: run.content || turnReplyText(turn),
+    persisted: run.persisted === true,
+    matchContext,
+    turn,
+  };
+}
+
+/**
+ * Drops any in-memory ephemeral turns whose messages have since appeared in stored history.
+ */
+export function prunePersistedEphemeralTurns(
+  ephemeral: readonly EphemeralTurn[],
+  history: Turn[],
+  messages: PersistedMessage[],
+): EphemeralTurn[] {
+  if (ephemeral.length === 0) return [];
+  const times = historyTurnTimes(messages);
+  return ephemeral.filter((entry) => {
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+      if (matchesStoredTurn(history[i], entry.matchContext, entry.replyText, times)) {
+        return false;
+      }
+      if (
+        entry.persisted &&
+        entry.afterMessageId !== null &&
+        turnWrittenAfterAnchor(history[i], entry.afterMessageId, entry.matchContext.startedAtMs, times, Boolean(entry.matchContext.foreign))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+function ephemeralInsertIndex(history: Turn[], entry: EphemeralTurn): number {
+  if (entry.afterMessageId !== null) {
+    for (let i = 0; i < history.length; i += 1) {
+      const storedId = numericMessageId(history[i].id);
+      if (storedId !== null && storedId > entry.afterMessageId) return i;
+    }
+    return history.length;
+  }
+  return Math.min(entry.afterTurnCount, history.length);
+}
+
+/**
+ * The turns to show: stored turns, any unpersisted in-memory turns in chronological order,
+ * and then the live turn. A stored copy of the live turn is left out, so a message is never
+ * shown twice.
+ */
+export function mergeTurns(
+  history: Turn[],
+  live: Turn | null,
+  context: LiveMatchContext | null,
+  ephemeral: readonly EphemeralTurn[] = [],
+): Turn[] {
+  let base: Turn[] = history;
+  if (ephemeral.length > 0) {
+    const liveId = live?.id ?? null;
+    const activeEphemeral = ephemeral.filter((entry) => entry.turn.id !== liveId);
+    if (activeEphemeral.length > 0) {
+      const buckets = new Map<number, Turn[]>();
+      for (const entry of activeEphemeral) {
+        const slot = ephemeralInsertIndex(history, entry);
+        const list = buckets.get(slot);
+        if (list) list.push(entry.turn);
+        else buckets.set(slot, [entry.turn]);
+      }
+      const combined: Turn[] = [];
+      for (let i = 0; i <= history.length; i += 1) {
+        const before = buckets.get(i);
+        if (before) combined.push(...before);
+        if (i < history.length) combined.push(history[i]);
+      }
+      base = combined;
+    }
+  }
+
+  if (!live) return base;
+  if (!context) return [...base, live];
   const duplicate = findLiveTurnInHistory(history, context);
-  if (duplicate === -1) return [...history, live];
+  if (duplicate === -1) return [...base, live];
+  const duplicateTurn = history[duplicate];
+  const duplicateInBase = base.indexOf(duplicateTurn);
+  if (duplicateInBase === -1) return [...base, live];
   // A turn another client started streams without its message: keep the stored one in front.
-  const message = context.foreign && !live.noticeKind ? firstUserBlock(history[duplicate]) : null;
+  const message = context.foreign && !live.noticeKind ? firstUserBlock(duplicateTurn) : null;
   const shown = message && live.blocks[0]?.kind !== 'user' ? { ...live, blocks: [message, ...live.blocks] } : live;
-  return [...history.slice(0, duplicate), shown];
+  return [...base.slice(0, duplicateInBase), shown, ...base.slice(duplicateInBase + 1)];
 }
 
 /** Match context of a run, for `mergeTurns`. */
