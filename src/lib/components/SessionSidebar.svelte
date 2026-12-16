@@ -37,6 +37,7 @@
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import { textScaleStyle } from '../textZoom';
   import { pullToRefresh } from '../pullToRefresh';
+  import { agentChipLabel, countUnreadByAgent, formatUnreadCount } from '../unread';
   import type { NewSessionTrigger } from '../quickSession';
   import OfflineBanner from './OfflineBanner.svelte';
   import OverflowRow from './OverflowRow.svelte';
@@ -250,6 +251,16 @@
   // together, and a row gets a tag only when its name would otherwise match another id's.
   const modelLabels = $derived(
     labelModelIds([...new Set(sessions.map((s) => s.model).filter((m): m is string => !!m))]),
+  );
+
+  // Unread session counts per agent across the active host and view filters, intentionally
+  // ignoring agentFilter and search so unread activity on other agents stays visible.
+  const unreadCounts = $derived(
+    countUnreadByAgent(sessions, {
+      hostId: hostFilter,
+      showArchived,
+      hideAutomated,
+    }),
   );
 
   const eligible = $derived(
@@ -1531,6 +1542,8 @@
         {@const movable = onAgentOrderChange !== null && group.agents.length > 1}
         {#each group.agents as a, chipIndex (a.id)}
           {@const dropHere = chipDrag !== null && chipDrag.groupKey === group.key}
+          {@const unreadCount = unreadCounts.get(a.id) ?? 0}
+          {@const chipText = agentChipLabel(a.name, group.hostName, chipLayout.showHosts, unreadCount)}
           <button
             type="button"
             class="relative inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-0.5 {agentFilter ===
@@ -1538,9 +1551,10 @@
               ? 'iris-pill-active font-medium'
               : 'iris-pill'} {chipDrag?.id === a.id ? 'opacity-60' : ''}"
             aria-pressed={agentFilter === a.id}
+            aria-label={chipText.ariaLabel}
             aria-keyshortcuts={movable ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined}
             data-overflow-current={agentFilter === a.id ? '' : undefined}
-            title={chipLayout.showHosts && group.hostName ? `${a.name} on ${group.hostName}` : undefined}
+            title={chipText.title}
             data-agent-chip={a.id}
             data-chip-group={group.key}
             use:menuTarget={{ label: `${a.name} agent`, exclusive: true, items: () => agentChipMenu(a) }}
@@ -1552,8 +1566,17 @@
             {#if dropHere && chipDrag?.slot === chipIndex}
               <span class="iris-drop-line iris-chip-drop-line" data-side="before" aria-hidden="true"></span>
             {/if}
-            <span class="h-1.5 w-1.5 rounded-full" style="background-color: {a.color};"></span>
+            <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background-color: {a.color};"></span>
             <span>{a.name}</span>
+            {#if unreadCount > 0}
+              <span
+                class="iris-agent-unread text-scaled-[10px]"
+                data-agent-unread={unreadCount}
+                aria-hidden="true"
+              >
+                {formatUnreadCount(unreadCount)}
+              </span>
+            {/if}
             {#if dropHere && chipDrag?.slot === group.agents.length && chipIndex === group.agents.length - 1}
               <span class="iris-drop-line iris-chip-drop-line" data-side="after" aria-hidden="true"></span>
             {/if}

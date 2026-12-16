@@ -47,7 +47,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/sessions.md#hosts-agent-chips-and-the-startup-agent)
 
 - **Host pills** — All or one host, in a labelled **Hosts** group on the left of the top bar; the selection is remembered across restarts.
-- **Agent chips** — filter the list to one agent; grouped by host in the All view of several hosts.
+- **Agent chips** — filter the list to one agent, with a subtle trailing unread count badge (`99+` cap) per agent that stays visible across agent filters and search; grouped by host in the All view of several hosts.
 - **Agent chip order** — drag a chip, Alt+Left / Alt+Right or the chip menu to reorder within its host; remembered, with Reset agent order.
 - **Agent shown at startup** — a fixed agent chip to open on, set in New session defaults.
 - **Scrolling chip rows** — chips and host pills scroll sideways with wheel, edge arrows or scrollbar.

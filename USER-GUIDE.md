@@ -42,7 +42,7 @@ The list loads up to 100 sessions per agent. Search filters the loaded rows, not
 From top to bottom:
 
 1. **Search** (`Ctrl+K`) with **+ New** beside it.
-2. **Agent chips.** Click an agent to show only its sessions; click it again or **All** to show every agent. Drag a chip to [put the agents in the order you want](#arranging-the-agent-chips).
+2. **Agent chips.** Click an agent to show only its sessions; click it again or **All** to show every agent. When an agent has unread sessions, a subtle green count badge appears on the right side of its chip so you can spot activity on other agents without switching filters. Drag a chip to [put the agents in the order you want](#arranging-the-agent-chips).
 3. If an agent's host cannot be reached, a banner such as **1 offline (Alpha)**. The sessions of the other agents stay usable. **Retry** tries again; it shows a spinner and **Retrying…** until the attempt is over.
 4. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click a session to pin or unpin it.
 5. **Sessions**, titled **Projects** when grouped by project. Hover the header for **+** (a new session, or the **New project** dialog when grouped by project) and the filter button that opens the view menu.
@@ -157,6 +157,7 @@ A session turns unread when new messages arrive while you are not looking at it:
 - The first time Iris sees a session (first launch, a new host or agent) it counts as read.
 - Renaming, pinning or archiving does not make a session unread.
 - **Mark as unread** in the session menu flags a session to come back to; on an unread session the item reads **Mark as read**. A session you mark stays unread until you open it, also across restarts. If you mark the session you are in, it stays unread until you open it again after visiting another session. A new session that has not sent its first message cannot be marked.
+- Each agent chip at the top of the sidebar shows a compact green unread count (capped at `99+`) while that agent has unread sessions, following the **Archived** and **Bot and cron sessions** filters and staying visible while you are filtered to another agent or searching.
 
 ### Session actions
 
