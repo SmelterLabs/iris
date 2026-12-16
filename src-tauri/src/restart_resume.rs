@@ -41,6 +41,7 @@ pub const SKIP_WAITING_USER: &str = "waiting for user input/approval";
 pub const SKIP_ALREADY_COMPLETED: &str = "already completed";
 pub const SKIP_AUTO_RESUME_DISABLED: &str = "auto-resume disabled";
 const FAILED_REASON_PREFIX: &str = "failed: ";
+pub const SKIP_INTERRUPTED_RESUME: &str = "failed: interrupted before resume completed";
 
 pub const RESTART_CONTINUATION_PROMPT: &str = "The Hermes gateway restarted for an update while your previous turn was still in progress. Please inspect the current workspace and conversation transcript, verify what work was already completed, and continue from where you left off without repeating completed side effects.";
 
@@ -164,6 +165,11 @@ pub struct RestartResumeJournal {
     #[serde(default = "default_ttl_secs")]
     pub ttl_secs: u64,
     pub gateway_restarted: bool,
+    /// True between pre-restart capture and the local gateway actually completing its restart.
+    /// While true, entries on the restarting host are not reconciled so an unrelated
+    /// `iris://host-link-ready` event cannot re-attach to the old still-running gateway.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_restart: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restarted_host_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,6 +191,20 @@ impl RestartResumeJournal {
         self.sessions
             .iter()
             .any(|e| e.state == RestartSessionState::Pending)
+    }
+
+    /// True when this entry belongs to a gateway whose restart has been captured but has not yet
+    /// completed, so reconciling it now would talk to the old pre-restart gateway.
+    pub fn is_entry_blocked_by_awaiting_restart(&self, entry: &RestartSessionEntry) -> bool {
+        self.awaiting_restart && self.host_gateway_restarted(&entry.host_id)
+    }
+
+    /// True if at least one `Pending` entry is armed and eligible to be reconciled right now.
+    pub fn has_runnable_pending(&self) -> bool {
+        self.sessions.iter().any(|e| {
+            e.state == RestartSessionState::Pending
+                && !self.is_entry_blocked_by_awaiting_restart(e)
+        })
     }
 
     /// True if the given entry belongs to a host whose gateway actually restarted.
@@ -455,12 +475,29 @@ impl RestartResumeManager {
         entries: Vec<RestartSessionEntry>,
         now: u64,
     ) -> Result<RestartResumeJournal, String> {
+        self.write_captured_journal_with_arm_at(
+            gateway_restarted,
+            restarted_host_id,
+            entries,
+            false,
+            now,
+        )
+    }
+
+    pub fn write_captured_journal_with_arm_at(
+        &self,
+        gateway_restarted: bool,
+        restarted_host_id: Option<String>,
+        entries: Vec<RestartSessionEntry>,
+        awaiting_restart: bool,
+        now: u64,
+    ) -> Result<RestartResumeJournal, String> {
         let _guard = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
         let active_session = self.active_hint();
 
         if !gateway_restarted {
             if let Some(mut existing) = load_journal_at(&self.path, now) {
-                if existing.gateway_restarted && !existing.is_settled() {
+                if existing.gateway_restarted && existing.has_pending() {
                     if let Some(hint) = active_session {
                         existing.active_session = Some(hint);
                     }
@@ -484,6 +521,7 @@ impl RestartResumeManager {
             captured_at_secs: now,
             ttl_secs: DEFAULT_TTL_SECS,
             gateway_restarted,
+            awaiting_restart: gateway_restarted && awaiting_restart,
             restarted_host_id,
             active_session,
             sessions: entries,
@@ -501,6 +539,93 @@ impl RestartResumeManager {
         save_journal_atomic(&self.path, &journal)
             .map_err(|e| format!("failed to write restart-resume journal: {e}"))?;
         Ok(journal)
+    }
+
+    /// Marks a captured gateway-restart journal as armed once the gateway restart has actually
+    /// completed (or entered post-stop `StillStarting`), allowing reconciliation to proceed.
+    pub fn arm_gateway_restart(&self, restart_id: Option<&str>) -> bool {
+        self.arm_gateway_restart_at(restart_id, now_secs())
+    }
+
+    pub fn arm_gateway_restart_at(&self, restart_id: Option<&str>, now: u64) -> bool {
+        let _guard = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(mut journal) = load_journal_at(&self.path, now) else {
+            return false;
+        };
+        if let Some(expected) = restart_id {
+            if journal.restart_id != expected {
+                return false;
+            }
+        }
+        if !journal.awaiting_restart {
+            return false;
+        }
+        journal.awaiting_restart = false;
+        save_journal_atomic(&self.path, &journal).is_ok()
+    }
+
+    /// Removes an unarmed gateway-restart journal when the restart command failed before the
+    /// gateway restarted, so stale unarmed entries do not linger on disk.
+    pub fn cancel_unarmed_journal(&self, restart_id: Option<&str>) -> bool {
+        self.cancel_unarmed_journal_at(restart_id, now_secs())
+    }
+
+    pub fn cancel_unarmed_journal_at(&self, restart_id: Option<&str>, now: u64) -> bool {
+        let _guard = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(journal) = load_journal_at(&self.path, now) else {
+            return false;
+        };
+        if !journal.awaiting_restart {
+            return false;
+        }
+        if let Some(expected) = restart_id {
+            if journal.restart_id != expected {
+                return false;
+            }
+        }
+        remove_journal(&self.path);
+        true
+    }
+
+    /// Recovers stale in-flight journal state left on disk when a previous Iris process exited:
+    /// - Any entry still marked `Resuming` was interrupted before completion and is settled as
+    ///   `Skipped` (`SKIP_INTERRUPTED_RESUME`) so it never wedges the journal or absorbs later
+    ///   Iris-only captures.
+    /// - Any `awaiting_restart` flag from a prior process is cleared so pending entries can be
+    ///   reconciled once hosts connect.
+    /// - If every entry is now settled, caches the state in memory and prunes the journal file.
+    pub fn recover_stale_on_startup(&self) -> Option<RestartResumeState> {
+        self.recover_stale_on_startup_at(now_secs())
+    }
+
+    pub fn recover_stale_on_startup_at(&self, now: u64) -> Option<RestartResumeState> {
+        let _guard = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut journal = load_journal_at(&self.path, now)?;
+        let mut changed = false;
+        for entry in &mut journal.sessions {
+            if entry.state == RestartSessionState::Resuming {
+                entry.state = RestartSessionState::Skipped;
+                entry.skip_reason = Some(SKIP_INTERRUPTED_RESUME.to_string());
+                changed = true;
+            }
+        }
+        if journal.awaiting_restart {
+            journal.awaiting_restart = false;
+            changed = true;
+        }
+        if !changed {
+            return None;
+        }
+        let state = RestartResumeState::from_journal(&journal);
+        if journal.is_settled() {
+            if let Ok(mut recent) = self.recent_state.lock() {
+                *recent = Some(state.clone());
+            }
+            remove_journal(&self.path);
+        } else {
+            let _ = save_journal_atomic(&self.path, &journal);
+        }
+        Some(state)
     }
 
     /// Atomically transitions one `Pending` entry to `Resuming` on disk before any network send.
@@ -526,10 +651,19 @@ impl RestartResumeManager {
         if journal.restart_id != restart_id {
             return None;
         }
+        let blocked_host = journal.awaiting_restart;
+        let restarted_host = journal.restarted_host_id.clone();
+        let gw_restarted = journal.gateway_restarted;
         let entry = journal.sessions.iter_mut().find(|e| {
+            let entry_blocked = blocked_host
+                && gw_restarted
+                && restarted_host
+                    .as_deref()
+                    .map_or(true, |restarted| restarted == e.host_id);
             e.agent_id == agent_id
                 && e.session_id == session_id
                 && e.state == RestartSessionState::Pending
+                && !entry_blocked
         })?;
         entry.state = RestartSessionState::Resuming;
         let claimed = entry.clone();
@@ -858,8 +992,13 @@ pub async fn capture_before_restart(
         })
         .collect();
 
-    ctx.manager
-        .write_captured_journal(gateway_restarted, restarted_host_id, entries)
+    ctx.manager.write_captured_journal_with_arm_at(
+        gateway_restarted,
+        restarted_host_id,
+        entries,
+        gateway_restarted,
+        now_secs(),
+    )
 }
 
 fn classify_run_status(run: &Value) -> RestartSessionStatus {
@@ -1100,18 +1239,24 @@ pub async fn run_restart_resume_with_context(
         return Ok(ctx.manager.get_state());
     };
 
-    if !journal.has_pending() {
-        let settled = ctx.manager.prune_if_settled();
-        return Ok(settled.or_else(|| ctx.manager.get_state()));
+    if !journal.has_runnable_pending() {
+        if journal.is_settled() {
+            let settled = ctx.manager.prune_if_settled();
+            return Ok(settled.or_else(|| ctx.manager.get_state()));
+        }
+        return Ok(ctx.manager.get_state());
     }
 
-    // Collect distinct host IDs that have pending entries and wait for them to become healthy.
+    // Collect distinct host IDs that have armed pending entries and wait for them to become healthy.
     let pending_hosts: Vec<String> = {
         let mut seen = HashSet::new();
         journal
             .sessions
             .iter()
-            .filter(|e| e.state == RestartSessionState::Pending)
+            .filter(|e| {
+                e.state == RestartSessionState::Pending
+                    && !journal.is_entry_blocked_by_awaiting_restart(e)
+            })
             .filter_map(|e| seen.insert(e.host_id.clone()).then_some(e.host_id.clone()))
             .collect()
     };
@@ -1131,6 +1276,9 @@ pub async fn run_restart_resume_with_context(
 
     for candidate in &journal.sessions {
         if candidate.state != RestartSessionState::Pending {
+            continue;
+        }
+        if journal.is_entry_blocked_by_awaiting_restart(candidate) {
             continue;
         }
         if !ready_hosts.contains(&candidate.host_id) {
@@ -1479,6 +1627,13 @@ pub fn spawn_startup_resume_listener(
     ctx: RestartResumeContext,
     mut events: broadcast::Receiver<WebEvent>,
 ) {
+    // Settle any stale `Resuming` entries or orphaned `awaiting_restart` flags left by a prior
+    // Iris exit before background listeners or frontend bootstrap inspect the journal.
+    if let Some(recovered) = ctx.manager.recover_stale_on_startup() {
+        ctx.emitter
+            .emit(EVENT_RESTART_RESUME_UPDATED, &recovered.to_updated_event());
+    }
+
     let ctx_for_events = ctx.clone();
     tokio::spawn(async move {
         loop {
@@ -1491,7 +1646,7 @@ pub fn spawn_startup_resume_listener(
                         && ctx_for_events
                             .manager
                             .load_live_journal()
-                            .is_some_and(|j| j.has_pending());
+                            .is_some_and(|j| j.has_runnable_pending());
                     if should_run {
                         let bg = ctx_for_events.clone();
                         tokio::spawn(async move {
@@ -1514,8 +1669,10 @@ pub fn spawn_startup_resume_listener(
         let Ok(cfg) = ctx.snapshot_config() else {
             return;
         };
-        if !journal.has_pending() {
-            let _ = ctx.manager.prune_if_settled();
+        if !journal.has_runnable_pending() {
+            if journal.is_settled() {
+                let _ = ctx.manager.prune_if_settled();
+            }
             return;
         }
         if !cfg.ui.auto_resume_after_restart {
@@ -1523,6 +1680,7 @@ pub fn spawn_startup_resume_listener(
         }
         let has_legacy_or_ready_native = journal.sessions.iter().any(|e| {
             e.state == RestartSessionState::Pending
+                && !journal.is_entry_blocked_by_awaiting_restart(e)
                 && (cfg.host_uses_legacy_http_api(&e.host_id)
                     || ctx
                         .links
@@ -2364,5 +2522,289 @@ mod tests {
         assert!(final_state.settled);
         assert_eq!(final_state.counts.resumed, 1);
         assert_eq!(submit_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn unarmed_gateway_restart_journal_is_not_reconciled_until_armed() {
+        let gateway_has_restarted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let restarted_flag = Arc::clone(&gateway_has_restarted);
+        let submit_count = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&submit_count);
+
+        let script: Arc<dyn Fn(&str, &Value) -> Value + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "runtime.describe" => json!({
+                    "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                    "session_create": { "sources": ["tui"], "parameters": ["cwd"] },
+                }),
+                "session.list" => json!({
+                    "sessions": [{ "session_id": "sess-race", "running": true }]
+                }),
+                "session.resume" => {
+                    let sid = params.get("session_id").and_then(Value::as_str).unwrap_or("");
+                    if !restarted_flag.load(Ordering::SeqCst) {
+                        // Old gateway is still alive and the turn is still inflight!
+                        json!({
+                            "session_id": sid,
+                            "running": true,
+                            "last_sequence": 2,
+                            "replay_epoch": "epoch-1",
+                            "revision": 1,
+                            "execution_generation": 1,
+                            "pending": [{ "admission_id": "adm-old", "status": "started", "execution_generation": 1 }],
+                            "inflight": { "user": "Keep going", "assistant": "Working..." },
+                            "prompts": []
+                        })
+                    } else {
+                        // New restarted gateway reports lost turn as `unknown`.
+                        json!({
+                            "session_id": sid,
+                            "running": false,
+                            "last_sequence": 2,
+                            "replay_epoch": "epoch-2",
+                            "revision": 1,
+                            "execution_generation": 2,
+                            "pending": [{ "admission_id": "adm-old", "status": "unknown", "execution_generation": 2 }],
+                            "prompts": []
+                        })
+                    }
+                }
+                "session.transcript" => json!({ "rows": [] }),
+                "prompt.submit" => {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    json!({ "admission_id": "adm-continued", "status": "queued" })
+                }
+                _ => json!({}),
+            });
+
+        let (ws_url, calls) = start_scripted_ws_gateway(script).await;
+        let dir = tempdir().expect("tempdir");
+        let (ctx, rx) = build_test_context(dir.path(), local_test_config(true), ws_url);
+        let cfg = ctx.snapshot_config().unwrap();
+
+        // Start listener BEFORE pre-restart capture (matching a live Iris app).
+        spawn_startup_resume_listener(ctx.clone(), rx);
+
+        // Watch the running session and capture a gateway-restart journal (starts unarmed).
+        let link = ctx.links.link(&cfg, "agent-alpha").expect("link");
+        link.watch(Some("sess-race")).await.expect("watch");
+        let journal = capture_before_restart(&ctx, true, Some("host-local".into()))
+            .await
+            .expect("capture");
+        assert!(journal.awaiting_restart);
+        assert!(!journal.has_runnable_pending());
+
+        // Emit an unrelated `iris://host-link-ready` AND call `run_restart_resume_with_context`
+        // directly while the old gateway is still running.
+        ctx.emitter
+            .emit("iris://host-link-ready", &json!({ "hostId": "host-other" }));
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let premature = run_restart_resume_with_context(&ctx)
+            .await
+            .expect("run while unarmed")
+            .expect("state");
+        assert!(!premature.settled, "must not settle before gateway actually restarts");
+        assert_eq!(premature.counts.pending, 1);
+        assert_eq!(premature.counts.reattached, 0);
+        assert_eq!(premature.counts.resumed, 0);
+        assert!(
+            ctx.manager.load_live_journal().is_some(),
+            "unarmed journal must stay on disk until the gateway restarts"
+        );
+        assert_eq!(submit_count.load(Ordering::SeqCst), 0);
+
+        // Now simulate the gateway finishing its restart and `deploy.rs` arming the journal.
+        gateway_has_restarted.store(true, Ordering::SeqCst);
+        assert!(ctx.manager.arm_gateway_restart(Some(&journal.restart_id)));
+
+        let settled = run_restart_resume_with_context(&ctx)
+            .await
+            .expect("run after armed")
+            .expect("state");
+        assert!(settled.settled);
+        assert_eq!(settled.counts.resumed, 1);
+        assert_eq!(submit_count.load(Ordering::SeqCst), 1);
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(m, _)| m == "prompt.resolve_unknown"),
+            "armed post-restart reconcile must unblock unknown admission"
+        );
+        assert!(ctx.manager.load_live_journal().is_none());
+
+        // Also verify cancel_unarmed_journal removes a failed restart's unarmed journal.
+        let failed_journal = ctx
+            .manager
+            .write_captured_journal_with_arm_at(
+                true,
+                Some("host-local".into()),
+                vec![sample_entry("sess-cancel", RestartSessionStatus::Running)],
+                true,
+                1_700_000_500,
+            )
+            .expect("write unarmed");
+        assert!(ctx
+            .manager
+            .cancel_unarmed_journal_at(Some(&failed_journal.restart_id), 1_700_000_505));
+        assert!(ctx.manager.load_live_journal_at(1_700_000_505).is_none());
+    }
+
+    #[test]
+    fn stale_resuming_entries_settle_on_startup_and_do_not_absorb_iris_only_captures() {
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.json");
+        let mgr = RestartResumeManager::beside_config(&cfg_path);
+        mgr.set_active_hint(Some("agent-alpha".into()), Some("sess-mid-send".into()));
+
+        // 1. Capture a gateway-restart journal and claim its only entry (`Resuming`),
+        //    then simulate Iris exiting before `settle_entry`.
+        let gw_journal = mgr
+            .write_captured_journal_at(
+                true,
+                Some("host-local".into()),
+                vec![sample_entry("sess-mid-send", RestartSessionStatus::Running)],
+                1_700_000_000,
+            )
+            .expect("write gw journal");
+        assert!(mgr
+            .claim_pending_entry_at(
+                &gw_journal.restart_id,
+                "agent-alpha",
+                "sess-mid-send",
+                1_700_000_005,
+            )
+            .is_some());
+
+        // An Iris-only capture arriving while only `Resuming` remains (zero `Pending`) MUST NOT
+        // merge into the old gateway-restart journal or inherit its timestamp/semantics.
+        let iris_journal = mgr
+            .write_captured_journal_at(
+                false,
+                None,
+                vec![sample_entry("sess-fresh", RestartSessionStatus::Running)],
+                1_700_000_100,
+            )
+            .expect("write iris-only journal");
+        assert_ne!(iris_journal.restart_id, gw_journal.restart_id);
+        assert!(!iris_journal.gateway_restarted);
+        assert_eq!(iris_journal.captured_at_secs, 1_700_000_100);
+        assert_eq!(iris_journal.sessions.len(), 1);
+        assert_eq!(iris_journal.sessions[0].session_id, "sess-fresh");
+
+        // 2. Startup recovery when only a stale `Resuming` entry exists settles & prunes the file
+        //    while keeping `recent_state` (including `activeSession`) for the UI.
+        let mgr2 = RestartResumeManager::beside_config(&cfg_path);
+        mgr2.set_active_hint(Some("agent-alpha".into()), Some("sess-crashed".into()));
+        let crashed = mgr2
+            .write_captured_journal_at(
+                true,
+                Some("host-local".into()),
+                vec![sample_entry("sess-crashed", RestartSessionStatus::Running)],
+                1_700_000_200,
+            )
+            .expect("write crashed");
+        assert!(mgr2
+            .claim_pending_entry_at(
+                &crashed.restart_id,
+                "agent-alpha",
+                "sess-crashed",
+                1_700_000_201,
+            )
+            .is_some());
+
+        let recovered = mgr2
+            .recover_stale_on_startup_at(1_700_000_220)
+            .expect("startup recovery state");
+        assert!(recovered.settled);
+        assert_eq!(recovered.counts.resuming, 0);
+        assert_eq!(recovered.counts.failed, 1);
+        assert_eq!(
+            recovered.sessions[0].skip_reason.as_deref(),
+            Some(SKIP_INTERRUPTED_RESUME)
+        );
+        assert_eq!(
+            recovered.active_session.as_ref().unwrap().session_id,
+            "sess-crashed"
+        );
+        assert!(
+            mgr2.load_live_journal_at(1_700_000_220).is_none(),
+            "settled journal must be pruned from disk"
+        );
+        assert_eq!(
+            mgr2.get_state_at(1_700_000_220)
+                .expect("cached recent state")
+                .counts
+                .failed,
+            1
+        );
+
+        // 3a. Startup recovery with mixed `Resuming` + `Pending` settles the stale `Resuming`
+        //     entry and preserves the `Pending` entry on disk.
+        let mixed = mgr2
+            .write_captured_journal_at(
+                true,
+                Some("host-local".into()),
+                vec![
+                    sample_entry("sess-stale", RestartSessionStatus::Running),
+                    sample_entry("sess-still-pending", RestartSessionStatus::Running),
+                ],
+                1_700_000_300,
+            )
+            .expect("write mixed");
+        assert!(mgr2
+            .claim_pending_entry_at(
+                &mixed.restart_id,
+                "agent-alpha",
+                "sess-stale",
+                1_700_000_301,
+            )
+            .is_some());
+
+        let partial = mgr2
+            .recover_stale_on_startup_at(1_700_000_320)
+            .expect("partial recovery");
+        assert!(!partial.settled);
+        assert_eq!(partial.counts.resuming, 0);
+        assert_eq!(partial.counts.failed, 1);
+        assert_eq!(partial.counts.pending, 1);
+        let remaining = mgr2
+            .load_live_journal_at(1_700_000_320)
+            .expect("pending journal remains on disk");
+        assert!(!remaining.awaiting_restart);
+        assert!(remaining.has_runnable_pending());
+
+        // 3b. An orphaned `awaiting_restart: true` journal from a prior process cannot be claimed
+        //     while unarmed, and fresh startup clears `awaiting_restart` so it becomes runnable.
+        let orphaned_unarmed = mgr2
+            .write_captured_journal_with_arm_at(
+                true,
+                Some("host-local".into()),
+                vec![sample_entry("sess-orphaned", RestartSessionStatus::Running)],
+                true,
+                1_700_000_400,
+            )
+            .expect("write orphaned unarmed");
+        assert!(
+            mgr2.claim_pending_entry_at(
+                &orphaned_unarmed.restart_id,
+                "agent-alpha",
+                "sess-orphaned",
+                1_700_000_401,
+            )
+            .is_none(),
+            "claim_pending_entry must refuse unarmed gateway-restart entries"
+        );
+        let armed_on_startup = mgr2
+            .recover_stale_on_startup_at(1_700_000_420)
+            .expect("startup clears orphaned awaiting_restart");
+        assert!(!armed_on_startup.settled);
+        assert_eq!(armed_on_startup.counts.pending, 1);
+        let after_startup = mgr2
+            .load_live_journal_at(1_700_000_420)
+            .expect("still pending on disk");
+        assert!(!after_startup.awaiting_restart);
+        assert!(after_startup.has_runnable_pending());
     }
 }

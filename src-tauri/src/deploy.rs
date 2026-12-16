@@ -747,14 +747,14 @@ impl DeployManager {
             }
         }
 
-        if let Some(ref ctx) = resume_ctx {
-            let _ = restart_resume::capture_before_restart(
-                ctx,
-                true,
-                Some(local_host.id.clone()),
-            )
-            .await;
-        }
+        let captured_restart_id = if let Some(ref ctx) = resume_ctx {
+            restart_resume::capture_before_restart(ctx, true, Some(local_host.id.clone()))
+                .await
+                .ok()
+                .map(|j| j.restart_id)
+        } else {
+            None
+        };
 
         let started_at = Instant::now();
         {
@@ -763,6 +763,10 @@ impl DeployManager {
                 .lock()
                 .map_err(|_| "deploy state lock poisoned".to_string())?;
             if rt.gateway_restart.in_flight() {
+                if let Some(ref ctx) = resume_ctx {
+                    ctx.manager
+                        .cancel_unarmed_journal(captured_restart_id.as_deref());
+                }
                 return Ok(DeployActionResult {
                     action: "already_in_progress".to_string(),
                     message: "Local gateway restart is already in progress.".to_string(),
@@ -770,6 +774,10 @@ impl DeployManager {
             }
             // A second restart command would stop the gateway the first one is still starting.
             if rt.restart_command_running() {
+                if let Some(ref ctx) = resume_ctx {
+                    ctx.manager
+                        .cancel_unarmed_journal(captured_restart_id.as_deref());
+                }
                 return Err(
                     "The previous gateway restart command is still running. Wait for it to finish; \
                      Iris reconnects by itself when /health returns 200."
@@ -816,10 +824,18 @@ impl DeployManager {
             let command = match launched {
                 Ok(Ok(command)) => command,
                 Ok(Err(err)) => {
+                    if let Some(ref ctx) = resume_ctx {
+                        ctx.manager
+                            .cancel_unarmed_journal(captured_restart_id.as_deref());
+                    }
                     mgr.finish_restart(RestartOutcome::Failed(err));
                     return;
                 }
                 Err(join_err) => {
+                    if let Some(ref ctx) = resume_ctx {
+                        ctx.manager
+                            .cancel_unarmed_journal(captured_restart_id.as_deref());
+                    }
                     mgr.finish_restart(RestartOutcome::Failed(format!(
                         "Gateway restart task failed: {join_err}"
                     )));
@@ -854,9 +870,12 @@ impl DeployManager {
             )
             .await;
             let succeeded = matches!(outcome, RestartOutcome::Succeeded);
+            let still_starting = matches!(outcome, RestartOutcome::StillStarting);
             mgr.finish_restart(outcome);
-            if succeeded {
-                if let Some(ctx) = resume_ctx {
+            if let Some(ctx) = resume_ctx {
+                if succeeded {
+                    ctx.manager
+                        .arm_gateway_restart(captured_restart_id.as_deref());
                     let auto_enabled = ctx
                         .snapshot_config()
                         .map(|c| c.ui.auto_resume_after_restart)
@@ -864,6 +883,14 @@ impl DeployManager {
                     if auto_enabled {
                         let _ = restart_resume::run_restart_resume_with_context(&ctx).await;
                     }
+                } else if still_starting {
+                    // The old gateway already went down and is slowly booting; arm the journal so
+                    // `iris://host-link-ready` reconciles as soon as it finishes starting.
+                    ctx.manager
+                        .arm_gateway_restart(captured_restart_id.as_deref());
+                } else {
+                    ctx.manager
+                        .cancel_unarmed_journal(captured_restart_id.as_deref());
                 }
             }
         });

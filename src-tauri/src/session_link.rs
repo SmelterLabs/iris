@@ -2773,7 +2773,7 @@ impl HostLink {
         profile: Option<&str>,
         session_id: &str,
     ) -> Result<Option<Value>, LinkError> {
-        self.attach_session_detailed(agent_id, profile, session_id)
+        self.attach_session_detailed(agent_id, profile, session_id, false)
             .await
             .map(|opt| opt.map(|(snap, _)| snap))
     }
@@ -2783,15 +2783,17 @@ impl HostLink {
         agent_id: &str,
         profile: Option<&str>,
         session_id: &str,
+        force_resume: bool,
     ) -> Result<Option<(Value, usize)>, LinkError> {
         let conn = self.connection().await?;
         let _op = self.ops.lock().await;
         let key = SessionKey::new(agent_id, session_id);
-        if self
-            .lock()
-            .sessions
-            .get(&key)
-            .is_some_and(|t| t.conn == conn.id)
+        if !force_resume
+            && self
+                .lock()
+                .sessions
+                .get(&key)
+                .is_some_and(|t| t.conn == conn.id)
         {
             return Ok(None);
         }
@@ -2991,7 +2993,7 @@ impl HostLink {
             }
         }
         let attached = self
-            .attach_session_detailed(agent_id, profile, session_id)
+            .attach_session_detailed(agent_id, profile, session_id, true)
             .await?;
         let key = SessionKey::new(agent_id, session_id);
         let (state_inflight, state_approval, state_clarify) = {
@@ -3046,7 +3048,7 @@ impl HostLink {
                 in_prompts || in_open
             };
             Ok(ResumeAttachInfo {
-                has_inflight: state_inflight || snap_running || snap_inflight_obj || snap_pending_active,
+                has_inflight: snap_running || snap_inflight_obj || snap_pending_active,
                 has_open_approval: state_approval || snap_has_prompt("approval"),
                 has_open_clarify: state_clarify || snap_has_prompt("clarify"),
                 resolved_unknown,
