@@ -71,9 +71,10 @@
   const earlierId = `agent-pane-earlier-${uid}`;
 
   const items = $derived(roster?.items ?? []);
-  // The pulse on the tick follows every worker of the chat; the header
+  // The tucked handle's active count follows every worker of the chat; the header
   // and the list follow the current set.
-  const working = $derived(items.some((item) => isSubagentActive(item.status)));
+  const activeCount = $derived(items.filter((item) => isSubagentActive(item.status)).length);
+  const working = $derived(activeCount > 0);
   const grouped = $derived(groupAgentPaneRuns(items, anchored));
   const latest = $derived(grouped.at(-1));
   const runs = $derived(splitAgentPaneRuns(items, grouped));
@@ -185,7 +186,7 @@
 
 {#if items.length > 0}
   <WorkingPane
-    {tucked} {listOpen} {working} {summary} {toggleTuck}
+    {tucked} {listOpen} {working} {activeCount} {summary} {toggleTuck}
     toggleList={() => (collapsed = listOpen ? latest?.items[0]?.subagentId ?? null : null)}
   >
     {#snippet icon()}

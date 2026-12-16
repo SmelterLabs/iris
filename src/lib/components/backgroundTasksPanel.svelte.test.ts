@@ -851,8 +851,10 @@ describe('hosts that cannot list background tasks', () => {
 
 describe('floating background tasks on the chat stage', () => {
   const pane = () => q('[data-task-pane]');
-  const tick = '[data-task-pane-tick]';
+  const tuck = '[data-task-pane-tuck]';
+  const handle = '[data-task-pane-handle]';
   const collapse = '[data-task-pane-collapse]';
+  const closedToggle = '[data-task-pane-closed-toggle]';
   const storageKey = 'iris.taskPaneDismissed:agent-alpha::sess-1';
 
   beforeEach(() => {
@@ -881,6 +883,97 @@ describe('floating background tasks on the chat stage', () => {
     await settle();
   }
 
+  it('shows the Background tasks heading, quiet count, header controls, and single-line spinning rows', async () => {
+    const api = fakeApi({
+      list: vi.fn(async () =>
+        listOf([
+          task(),
+          task({ id: 'proc_paused', command: 'pnpm run check', label: 'pnpm run check', status: 'paused', canPause: false, canResume: true }),
+        ]),
+      ),
+    });
+    await stage(api);
+
+    // Header has semibold "Background tasks" + quiet normal-weight count, no terminal SVG or pulse dot.
+    const summaryEl = q('[data-task-pane-summary]')!;
+    expect(summaryEl.querySelector('.iris-agent-pane-heading')?.textContent).toBe('Background tasks');
+    expect(summaryEl.querySelector('.iris-agent-pane-count')?.textContent?.trim()).toBe('· 1 running · 1 paused');
+    expect(q('.iris-agent-pane-head .iris-agent-pane-pulse')).toBeNull();
+    expect(q(handle)).toBeNull();
+    expect(q(tuck)?.getAttribute('title')).toBe('Tuck the background tasks pane away');
+
+    // Single-line compact rows: no second metadata line, spinning ring for running (no green dot), pause bars for paused.
+    expect(q('.iris-task-meta')).toBeNull();
+    expect(q('.iris-task-dot-running')).toBeNull();
+    const runningRow = row('proc_devserver001');
+    expect(runningRow.querySelector('[data-task-indicator]')?.getAttribute('data-task-indicator')).toBe('running');
+    expect(runningRow.querySelector('[data-task-spinner]')).not.toBeNull();
+    const pausedRow = row('proc_paused');
+    expect(pausedRow.querySelector('[data-task-indicator]')?.getAttribute('data-task-indicator')).toBe('paused');
+    expect(pausedRow.querySelector('[data-task-spinner]')).toBeNull();
+  });
+
+  it('replaces the green dot with a spinning indicator in the right-rail panel too', async () => {
+    await render(fakeApi());
+    const runningRow = row('proc_devserver001');
+    expect(runningRow.querySelector('.iris-task-dot-running')).toBeNull();
+    expect(runningRow.querySelector('[data-task-indicator]')?.getAttribute('data-task-indicator')).toBe('running');
+    expect(runningRow.querySelector('[data-task-spinner]')).not.toBeNull();
+  });
+
+  it('folds closed tasks behind a collapsible footer when active tasks exist and shows them directly when none are active', async () => {
+    const doneOk = task({
+      id: 'proc_done', command: 'pnpm run build', label: 'pnpm run build',
+      status: 'exited', exitCode: 0, canStop: false, canPause: false,
+    });
+    const doneFail = task({
+      id: 'proc_fail', command: 'pnpm run test', label: 'pnpm run test',
+      status: 'exited', exitCode: 1, canStop: false, canPause: false,
+    });
+    const stopped = task({
+      id: 'proc_stop', command: 'python serve.py', label: 'python serve.py',
+      status: 'killed', exitCode: -15, canStop: false, canPause: false,
+    });
+    const api = fakeApi({
+      list: vi.fn(async () => listOf([task(), doneOk, doneFail, stopped])),
+    });
+    await stage(api);
+
+    // Active row at top; closed rows collapsed by default behind `3 finished`.
+    expect(q('[data-task-pane-summary]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Background tasks · 1 running');
+    expect(rows().map((el) => el.dataset.backgroundTask)).toEqual(['proc_devserver001']);
+    const toggle = q<HTMLButtonElement>(closedToggle)!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent?.replace(/\s+/g, ' ').trim()).toBe('3 finished');
+
+    // Expand closed rows inline: dimmed rows with distinct state indicators.
+    await click(closedToggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(rows().map((el) => el.dataset.backgroundTask)).toEqual([
+      'proc_devserver001', 'proc_done', 'proc_fail', 'proc_stop',
+    ]);
+    expect(row('proc_done').dataset.taskClosed).toBe('true');
+    expect(row('proc_done').querySelector('[data-task-indicator]')?.getAttribute('data-task-indicator')).toBe('done');
+    expect(row('proc_fail').querySelector('[data-task-indicator]')?.getAttribute('data-task-indicator')).toBe('failed');
+    expect(row('proc_stop').querySelector('[data-task-indicator]')?.getAttribute('data-task-indicator')).toBe('stopped');
+
+    // Collapse closed rows again.
+    await click(closedToggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(rows()).toHaveLength(1);
+
+    // When active tasks finish leaving only closed tasks, no duplicate sub-header appears and header collapse works cleanly.
+    api.list.mockResolvedValue(listOf([doneOk, doneFail]));
+    await poll();
+    expect(q('[data-task-pane-summary]')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Background tasks · 2 finished');
+    expect(q(closedToggle)).toBeNull();
+    expect(rows().map((el) => el.dataset.backgroundTask)).toEqual(['proc_done', 'proc_fail']);
+    await click(collapse);
+    expect(rows()).toHaveLength(0);
+    await click(collapse);
+    expect(rows()).toHaveLength(2);
+  });
+
   it('keeps drawer summaries on partial reads and accepts a confirmed exit', async () => {
     const api = fakeApi();
     api.list.mockResolvedValue(listOf([task(), task({ id: 'watch' })]));
@@ -888,14 +981,17 @@ describe('floating background tasks on the chat stage', () => {
     const first = rows()[0];
     api.list.mockRejectedValueOnce(new Error('offline'));
     await poll();
-    expect(q('[data-task-state]')!.textContent).toBe('Stale');
+    expect(first.dataset.taskStale).toBe('true');
+    expect(first.querySelector('[data-task-indicator]')?.getAttribute('data-task-indicator')).toBe('stale');
+    expect(first.querySelector('[data-task-toggle-output]')?.getAttribute('title')).toContain('Stale');
     api.list.mockResolvedValueOnce(listOf([task({ id: 'watch', status: 'exited', exitCode: 0 })],
       [source({ truncated: true })]));
     await poll();
     expect(rows()[0]).toBe(first);
-    expect(pane()?.textContent).toContain('1 finished');
+    expect(q(closedToggle)?.textContent).toContain('1 finished');
     await poll();
-    expect(q('[data-task-state]')!.textContent).toBe('Running');
+    expect(first.dataset.taskStale).toBeUndefined();
+    expect(first.querySelector('[data-task-indicator]')?.getAttribute('data-task-indicator')).toBe('running');
   });
 
   it('discovers a task mid-turn without idle or per-token reads, then holds the final row', async () => {
@@ -918,10 +1014,12 @@ describe('floating background tasks on the chat stage', () => {
     expect(pane()?.dataset.tucked).toBe('false');
     expect(q('[data-agent-pane]')).toBeNull();
     expect(q('[data-task-elapsed]')?.textContent).toBe('1m 05s');
-    expect(q('[data-task-last-line]')?.textContent).toContain('ready');
+    // Compact rows keep full command, status, and latest output on the hover tooltip.
+    expect(q('[data-task-last-line]')).toBeNull();
+    expect(q('[data-task-toggle-output]')?.getAttribute('title')).toContain('ready in 412 ms');
     api.list.mockResolvedValue(listOf([task({ lastOutputLine: 'compiled module' })]));
     await poll();
-    expect(q('[data-task-last-line]')?.textContent).toContain('compiled module');
+    expect(q('[data-task-toggle-output]')?.getAttribute('title')).toContain('compiled module');
     expect(api.output).not.toHaveBeenCalled();
 
     api.list.mockResolvedValue(listOf([task({ status: 'exited' })]));
@@ -956,36 +1054,50 @@ describe('floating background tasks on the chat stage', () => {
     expect(pane()?.dataset.tucked).toBe('false');
   });
 
-  it('remembers a tucked set across mounts, expands for overlapping starts and drops expired rows', async () => {
+  it('remembers a tucked set across mounts, shows Handle 1 micro chip when tucked, expands for overlapping starts and drops expired rows', async () => {
     const api = fakeApi();
     await stage(api);
     await click(collapse);
     expect(rows()).toHaveLength(0);
     await click(collapse);
     expect(rows()).toHaveLength(1);
-    await click(tick);
-    expect(q('[data-task-pane-pulse]')).not.toBeNull();
+    await click(tuck);
+    expect(q(handle)?.getAttribute('aria-expanded')).toBe('false');
+    expect(q('[data-task-pane-spinner]')).not.toBeNull();
+    expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('1');
     await unmount(mounted!);
     document.body.innerHTML = '';
     await stage(api);
     expect(pane()?.dataset.tucked).toBe('true');
-    await click(tick);
+    await click(handle);
     expect(pane()?.dataset.tucked).toBe('false');
+    expect(q(handle)).toBeNull();
     await click(collapse);
-    await click(tick);
+    await click(tuck);
     api.list.mockResolvedValue(listOf([task({ status: 'paused' })]));
     await poll();
     expect(pane()?.dataset.tucked).toBe('true');
+    expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('1');
     api.list.mockResolvedValue(listOf([task({ id: 'new' }), task()]));
     await poll();
     expect(pane()?.dataset.tucked).toBe('false');
     expect(rows()).toHaveLength(2);
-    await click(tick);
+    await click(tuck);
+    expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('2');
     api.list.mockResolvedValue(listOf([task()]));
     await poll();
     expect(pane()?.dataset.tucked).toBe('true');
-    api.list.mockResolvedValue(listOf([]));
+    expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('1');
+    api.list.mockResolvedValue(listOf([task({ status: 'exited', exitCode: 0 })]));
     await poll();
+    expect(pane()?.dataset.tucked).toBe('true');
+    // Idle tucked handle switches to quiet chevron (no spinner or count).
+    expect(q('[data-task-pane-spinner]')).toBeNull();
+    expect(q('[data-task-pane-count]')).toBeNull();
+    expect(q(handle)?.classList.contains('iris-agent-pane-handle-idle')).toBe(true);
+    api.list.mockResolvedValue(listOf([]));
+    window.dispatchEvent(new Event('focus'));
+    await settle();
     expect(pane()).toBeNull();
   });
 

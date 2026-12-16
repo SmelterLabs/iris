@@ -75,6 +75,32 @@ describe('describeCommand', () => {
     expect(describeCommand('powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process"'))
       .toBe('Checking running processes');
   });
+
+  it('unwraps for, while, until, and if shell control-flow commands instead of outputting "Running for"', () => {
+    expect(
+      describeCommand('for i in $(seq 1 40); do pnpm vitest run tests/checkout.spec.ts || break; done'),
+    ).toBe('Running tests');
+    expect(describeCommand('for ((i=0; i<10; i++)); do pytest -q; done')).toBe('Running tests');
+    expect(describeCommand('while true; do curl -sS https://api.example.com/health; sleep 5; done'))
+      .toBe('Fetching api.example.com');
+    expect(describeCommand('until curl -sf http://localhost:5173/health; do sleep 1; done'))
+      .toBe('Waiting');
+    expect(describeCommand('if [ -f package.json ]; then pnpm run build; fi')).toBe('Building project');
+    expect(
+      describeCommand('cd /workspace/demo-app && for d in a b; do cd "$d" && cargo test; done'),
+    ).toBe('Running tests');
+    expect(
+      describeCommand('for f in src/*.ts; do\n  # check types\n  pnpm run check\ndone'),
+    ).toBe('Checking types');
+    expect(
+      describeCommand('for d in a b; do if [ -f "$d/Makefile" ]; then make -C "$d"; fi; done'),
+    ).toBe('Building project');
+    expect(describeCommand('bash -c "while true; do python scripts/sync_data.py; sleep 10; done"'))
+      .toBe('Syncing data');
+    expect(describeCommand('for i in 1 2 3; do :; done')).toBe('Running shell loop');
+    expect(describeCommand('while true; do break; done')).toBe('Running shell loop');
+    expect(describeCommand('if [ -f foo ]; then :; fi')).toBe('Running command');
+  });
 });
 
 describe('describeBackgroundTask', () => {

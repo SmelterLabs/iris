@@ -102,11 +102,12 @@ function tokenizeShell(segment: string): string[] {
   return tokens;
 }
 
-/** Splits a command on top-level `&&`, `||`, or `;` while respecting quotes. */
+/** Splits a command on top-level `&&`, `||`, or `;` while respecting quotes and parentheses. */
 function splitShellSegments(command: string): string[] {
   const segments: string[] = [];
   let current = '';
   let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
 
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i];
@@ -120,7 +121,17 @@ function splitShellSegments(command: string): string[] {
       current += ch;
       continue;
     }
-    if (ch === ';' || ((ch === '&' || ch === '|') && command[i + 1] === ch)) {
+    if (ch === '(') {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (parenDepth === 0 && (ch === ';' || ((ch === '&' || ch === '|') && command[i + 1] === ch))) {
       if (current.trim()) segments.push(current.trim());
       current = '';
       if (ch !== ';') i += 1;
@@ -130,6 +141,194 @@ function splitShellSegments(command: string): string[] {
   }
   if (current.trim()) segments.push(current.trim());
   return segments;
+}
+
+const SHELL_LOOP_KEYWORDS = new Set(['for', 'while', 'until', 'select']);
+const SHELL_CONTROL_KEYWORDS = new Set([
+  'if',
+  'then',
+  'elif',
+  'else',
+  'fi',
+  'do',
+  'done',
+  'case',
+  'esac',
+  'function',
+  'in',
+  'break',
+  'continue',
+  'return',
+  'exit',
+  'true',
+  'false',
+  ':',
+  '[',
+  '[[',
+  '{',
+  '}',
+]);
+
+/** Strips leading setup segments (`cd`, `export`, etc.) while keeping the rest intact across lines. */
+function stripLeadingSetup(text: string): string {
+  let rest = text.trimStart();
+  let guard = 0;
+  while (rest && guard < 12) {
+    guard += 1;
+    let quote: '"' | "'" | null = null;
+    let parenDepth = 0;
+    let sepIndex = -1;
+    let sepLen = 0;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const ch = rest[i];
+      if (quote) {
+        if (ch === quote && rest[i - 1] !== '\\') quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === '(') {
+        parenDepth += 1;
+        continue;
+      }
+      if (ch === ')' && parenDepth > 0) {
+        parenDepth -= 1;
+        continue;
+      }
+      if (parenDepth > 0) continue;
+      if (ch === ';' || ch === '\n') {
+        sepIndex = i;
+        sepLen = 1;
+        break;
+      }
+      if ((ch === '&' || ch === '|') && rest[i + 1] === ch) {
+        sepIndex = i;
+        sepLen = 2;
+        break;
+      }
+    }
+
+    if (sepIndex === -1) break;
+    const head = rest.slice(0, sepIndex).trim();
+    const tokens = tokenizeShell(head);
+    if (tokens.length === 0 || isSetupSegment(tokens)) {
+      rest = rest.slice(sepIndex + sepLen).trimStart();
+      continue;
+    }
+    break;
+  }
+  return rest;
+}
+
+/**
+ * Unwraps a leading shell control-flow construct (`for ...; do <body>; done`,
+ * `while ...; do <body>; done`, `until ...; do <body>; done`, or `if ...; then <body>; fi`)
+ * so we describe the actual command executed in its body rather than the keyword itself.
+ */
+function extractControlFlowBody(text: string): { kind: 'loop' | 'branch'; body: string } | null {
+  const trimmed = text.trimStart();
+  const leadMatch = /^(for|while|until|if)(?=\s|\(\()/i.exec(trimmed);
+  if (!leadMatch) return null;
+
+  const lead = leadMatch[1].toLowerCase();
+  const kind: 'loop' | 'branch' = lead === 'if' ? 'branch' : 'loop';
+  const bodyKeyword = kind === 'loop' ? 'do' : 'then';
+  const endKeywords = kind === 'loop' ? new Set(['done']) : new Set(['fi', 'elif', 'else']);
+  const nestOpeners = kind === 'loop' ? new Set(['for', 'while', 'until']) : new Set(['if']);
+  const nestCloser = kind === 'loop' ? 'done' : 'fi';
+
+  let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
+  let atCmdStart = false;
+  let bodyStart = -1;
+  let bodyEnd = -1;
+  let nesting = 0;
+
+  let i = leadMatch[0].length;
+  while (i < trimmed.length) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === quote && trimmed[i - 1] !== '\\') quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      atCmdStart = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      atCmdStart = false;
+      i += 1;
+      continue;
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+      i += 1;
+      continue;
+    }
+    if (parenDepth > 0) {
+      i += 1;
+      continue;
+    }
+    if (ch === ';' || ch === '\n') {
+      atCmdStart = true;
+      i += 1;
+      continue;
+    }
+    if ((ch === '&' || ch === '|') && trimmed[i + 1] === ch) {
+      atCmdStart = true;
+      i += 2;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+
+    // Read one unquoted word token.
+    const wordStart = i;
+    while (i < trimmed.length && !/[\s;|&()\n"']/.test(trimmed[i])) {
+      i += 1;
+    }
+    const word = trimmed.slice(wordStart, i).toLowerCase();
+
+    if (atCmdStart) {
+      if (bodyStart === -1) {
+        if (word === bodyKeyword) {
+          bodyStart = i;
+          // Skip separators/whitespace right after `do` or `then`.
+          while (bodyStart < trimmed.length && /[\s;\n]/.test(trimmed[bodyStart])) {
+            bodyStart += 1;
+          }
+          i = bodyStart;
+          atCmdStart = true;
+          continue;
+        }
+      } else {
+        if (nestOpeners.has(word)) {
+          nesting += 1;
+        } else if (nesting === 0 && endKeywords.has(word)) {
+          bodyEnd = wordStart;
+          break;
+        } else if (nesting > 0 && word === nestCloser) {
+          nesting -= 1;
+        }
+      }
+      atCmdStart = false;
+    }
+  }
+
+  if (bodyStart === -1) return { kind, body: '' };
+  const rawBody = (bodyEnd === -1 ? trimmed.slice(bodyStart) : trimmed.slice(bodyStart, bodyEnd))
+    .replace(/[;\s]+$/, '')
+    .trim();
+  return { kind, body: rawBody };
 }
 
 function baseName(pathOrExe: string): string {
@@ -288,6 +487,19 @@ function describePackageRunner(tokens: string[], raw: string): string {
     if (rest.length > 0) return describeTokens(rest, raw);
     return `Running ${runner}`;
   }
+  if (
+    sub === 'vitest' ||
+    sub === 'jest' ||
+    sub === 'mocha' ||
+    sub === 'playwright' ||
+    sub === 'tsc' ||
+    sub === 'svelte-check' ||
+    sub === 'eslint' ||
+    sub === 'prettier' ||
+    sub === 'biome'
+  ) {
+    return describeTokens(tokens.slice(idx), raw);
+  }
 
   const script = sub === 'run' ? (tokens[idx + 1] ?? '').toLowerCase() : sub;
   const restStart = sub === 'run' ? idx + 2 : idx + 1;
@@ -378,7 +590,7 @@ function describeSsh(tokens: string[], raw: string): string {
   const remoteTokens = tokens.slice(idx + 1);
   if (remoteTokens.length === 0) return clip(`Connecting to ${host}`, MAX_LABEL_CHARS);
   const remoteRaw = remoteTokens.join(' ');
-  const remoteDesc = describeSegment(remoteRaw);
+  const remoteDesc = describeCommandBody(remoteRaw);
   if (remoteDesc && remoteDesc !== 'Running command') {
     return clip(`${remoteDesc} on ${host}`, MAX_LABEL_CHARS);
   }
@@ -593,6 +805,10 @@ function describeTokens(rawTokens: string[], raw: string): string {
     return describeScriptPath(tokens[0], tokens, raw);
   }
 
+  // Never fall through to "Running for" / "Running while" / "Running if" on shell keywords.
+  if (SHELL_LOOP_KEYWORDS.has(head)) return 'Running shell loop';
+  if (SHELL_CONTROL_KEYWORDS.has(head)) return 'Running command';
+
   // Fallback: clean program name without flags or raw paths.
   if (/^[a-z][a-z0-9._-]{1,28}$/i.test(head)) {
     return `Running ${head}`;
@@ -610,6 +826,33 @@ function describeSegment(segment: string): string {
   return describeTokens(tokens, trimmed);
 }
 
+function describeCommandBody(text: string, depth = 0): string {
+  if (depth > 6) return 'Running command';
+  const remaining = stripLeadingSetup(text);
+  if (!remaining) return 'Running command';
+
+  const controlFlow = extractControlFlowBody(remaining);
+  if (controlFlow) {
+    if (controlFlow.body) {
+      const inner = describeCommandBody(controlFlow.body, depth + 1);
+      if (inner !== 'Running command') return inner;
+    }
+    return controlFlow.kind === 'loop' ? 'Running shell loop' : 'Running command';
+  }
+
+  const firstLine = firstNonEmptyLine(remaining);
+  const segments = splitShellSegments(firstLine);
+  const mainSegment =
+    segments.find((segment) => {
+      const tokens = tokenizeShell(segment);
+      return tokens.length > 0 && !isSetupSegment(tokens);
+    }) ??
+    segments[0] ??
+    firstLine;
+
+  return describeSegment(mainSegment);
+}
+
 /**
  * Turns a raw shell command into a short plain-language description.
  * Honors an explicit leading `# ...` comment when followed by a command.
@@ -623,15 +866,9 @@ export function describeCommand(command: string | null | undefined): string {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('#'));
-  const body = nonCommentLines[0] ?? firstNonEmptyLine(command);
-  const segments = splitShellSegments(body);
-  const mainSegment =
-    segments.find((segment) => {
-      const tokens = tokenizeShell(segment);
-      return tokens.length > 0 && !isSetupSegment(tokens);
-    }) ?? segments[0] ?? body;
+  const joined = nonCommentLines.length > 0 ? nonCommentLines.join('\n') : firstNonEmptyLine(command);
 
-  return describeSegment(mainSegment);
+  return describeCommandBody(joined);
 }
 
 function isRawCommandLabel(label: string, command: string): boolean {
