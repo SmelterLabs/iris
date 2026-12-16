@@ -30,22 +30,39 @@
     type ChangedFile,
     type SessionChanges,
   } from '../changes';
-  import { changesApi, errorText, type ChangesApi } from '../changesIpc';
+  import {
+    SESSION_MESSAGES_PAGE_LIMIT,
+    changesApi,
+    errorText,
+    parseSessionMessagesPage,
+    type ChangesApi,
+  } from '../changesIpc';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import type { RightRailTabProps, SessionHistoryFiles } from '../rightRailTabs';
   import {
     completedMutatingToolCount,
     extractSessionFilesFromMessages,
     extractSessionFilesFromRun,
+    mergeExtractedSessionFiles,
     mergeSessionTouchedFiles,
     reconcileSessionChanges,
     repoUncommittedHint,
     sessionChangeTotals,
     sessionCountLabel,
     sessionFileBadge,
+    type ExtractedSessionFiles,
     type SessionChangeRow,
   } from '../sessionChanges';
   import type { SessionStatus } from '../types';
+
+  /** Maximum older history pages walked on demand for a single session (20 × 200 = 4,000 messages). */
+  const DEFAULT_MAX_HISTORY_PAGES = 20;
+
+  interface CachedHistoryChunk {
+    nextCursor: string | null;
+    hasMore: boolean;
+    extracted: ExtractedSessionFiles;
+  }
 
   /**
    * The Changes tab of the right rail: files changed by the currently open session (default)
@@ -53,17 +70,26 @@
    *
    * Git status is read when the tab is shown, when Refresh is pressed, when a file-mutating
    * tool finishes, and when a turn of the session finishes; there is no polling timer. A read
-   * that falls due while another tab is on screen waits until this one is shown again. The note
-   * is saved a moment after the last keystroke, and at once when the tab goes away.
+   * that falls due while another tab is on screen waits until this one is shown again. For long
+   * sessions with unloaded older messages, older pages are scanned on demand when `This session`
+   * is visible, discarding raw message text immediately after extracting file mutations.
    */
   interface Props extends RightRailTabProps {
     /** Talks to the backend. Replaced in tests. */
     api?: ChangesApi;
     /** How long after the last keystroke the note is saved. */
     saveDelayMs?: number;
+    /** Maximum message pages scanned when backfilling older session history. Replaced in tests. */
+    maxHistoryPages?: number;
   }
 
-  let { active, context, api = changesApi, saveDelayMs = NOTE_SAVE_DELAY_MS }: Props = $props();
+  let {
+    active,
+    context,
+    api = changesApi,
+    saveDelayMs = NOTE_SAVE_DELAY_MS,
+    maxHistoryPages = DEFAULT_MAX_HISTORY_PAGES,
+  }: Props = $props();
 
   // --- Scope toggle & changed files ---
 
@@ -76,9 +102,17 @@
   let scope = $state<ChangesScope>(rememberedScope);
   let changes = $state.raw<SessionChanges | null>(null);
   let loading = $state(false);
-  /** Persisted session files fetched directly on manual refresh or standalone mount. */
-  let fetchedHistory = $state.raw<SessionHistoryFiles | null>(null);
+  /** Extra file mutations discovered on manual Refresh beyond what the host transcript already holds. */
+  let refreshExtras = $state.raw<SessionHistoryFiles | null>(null);
+  /** Complete extracted history used only when no host transcript is provided (standalone/tests). */
+  let standaloneHistory = $state.raw<SessionHistoryFiles | null>(null);
+  let standaloneTruncated = $state(false);
   let fallbackHistoryLoaded = $state(false);
+  /** Lightweight per-cursor cache of backfilled older pages for the active session (zero raw messages). */
+  const backfillChunks = new Map<string, CachedHistoryChunk>();
+  let backfillVersion = $state(0);
+  let backfillLoading = $state(false);
+  let backfillTruncated = $state(false);
   /** The path whose diff is being read. */
   let opening = $state<string | null>(null);
   let diffProblem = $state<{ path: string; message: string } | null>(null);
@@ -89,6 +123,7 @@
   let lastStatus: SessionStatus | null = null;
   let lastMutatingCount = 0;
   let loadToken = 0;
+  let backfillToken = 0;
   let diffToken = 0;
 
   function setScope(next: ChangesScope) {
@@ -98,24 +133,62 @@
     diffProblem = null;
   }
 
-  // Drop any manual fallback snapshot once the host chat delivers fresher transcript data.
+  const hostHistory = $derived(
+    context.sessionHistoryFiles && context.sessionHistoryFiles.sessionKey === sessionKey
+      ? context.sessionHistoryFiles
+      : null,
+  );
+
+  // Drop manual refresh deltas once the host chat delivers fresher transcript data.
   $effect(() => {
-    const fromHost = context.sessionHistoryFiles;
-    if (fromHost && fromHost.sessionKey === sessionKey) {
+    if (hostHistory) {
       untrack(() => {
-        fetchedHistory = null;
+        refreshExtras = null;
       });
     }
   });
 
-  const persistedHistory = $derived.by(() => {
-    if (fetchedHistory && fetchedHistory.sessionKey === sessionKey) return fetchedHistory;
-    const fromHost = context.sessionHistoryFiles;
-    if (fromHost && fromHost.sessionKey === sessionKey) return fromHost;
-    return null;
+  const sessionBaseDir = $derived(session?.cwd?.trim() || folder);
+
+  const persistedHistory = $derived.by((): ExtractedSessionFiles | null => {
+    if (!hostSuppliesHistory) {
+      return standaloneHistory && standaloneHistory.sessionKey === sessionKey
+        ? { files: [...standaloneHistory.files], callIds: standaloneHistory.callIds }
+        : null;
+    }
+
+    void backfillVersion;
+    const extras =
+      refreshExtras && refreshExtras.sessionKey === sessionKey
+        ? { files: refreshExtras.files, callIds: refreshExtras.callIds }
+        : null;
+    if (!hostHistory && !extras) return null;
+
+    // Fold any cached older pages strictly before the host's loaded window (oldest -> newest).
+    const olderNewestFirst: ExtractedSessionFiles[] = [];
+    const olderPageBudget = Math.max(1, maxHistoryPages - 1);
+    if (hostHistory?.hasMore && hostHistory.nextCursor) {
+      const seen = new Set<string>();
+      let cursor: string | null = hostHistory.nextCursor;
+      while (cursor && !seen.has(cursor) && olderNewestFirst.length < olderPageBudget) {
+        seen.add(cursor);
+        const chunk = backfillChunks.get(cursor);
+        if (!chunk) break;
+        olderNewestFirst.push(chunk.extracted);
+        cursor = chunk.hasMore ? chunk.nextCursor : null;
+      }
+    }
+
+    const chronological: ExtractedSessionFiles[] = [...olderNewestFirst.reverse()];
+    if (hostHistory) {
+      chronological.push({ files: [...hostHistory.files], callIds: hostHistory.callIds });
+    }
+    if (extras) {
+      chronological.push({ files: [...extras.files], callIds: extras.callIds });
+    }
+    return mergeExtractedSessionFiles(chronological, sessionBaseDir);
   });
 
-  const sessionBaseDir = $derived(session?.cwd?.trim() || folder);
   const liveTouched = $derived(
     extractSessionFilesFromRun(activeRun, sessionBaseDir, persistedHistory?.callIds),
   );
@@ -127,6 +200,10 @@
   );
   const sessionTotals = $derived(sessionChangeTotals(sessionRows));
   const repoHint = $derived(repoUncommittedHint(changes));
+  const historyTruncated = $derived(hostSuppliesHistory ? backfillTruncated : standaloneTruncated);
+  const maxScannedMessagesLabel = $derived(
+    (maxHistoryPages * SESSION_MESSAGES_PAGE_LIMIT).toLocaleString('en-US'),
+  );
 
   const repoNotice = $derived(
     session ? (changes ? describeChanges(changes) : null) : NO_SESSION_NOTICE,
@@ -137,9 +214,9 @@
   const sessionHistoryKnown = $derived(
     !session ||
       Boolean(session.localOnly) ||
-      persistedHistory !== null ||
+      (persistedHistory !== null && !backfillLoading) ||
       fallbackHistoryLoaded ||
-      (hostSuppliesHistory && !loading),
+      (hostSuppliesHistory && !loading && !backfillLoading),
   );
 
   const showSessionSummary = $derived(Boolean(session && scope === 'session' && sessionRows.length > 0));
@@ -152,6 +229,101 @@
     })),
   );
 
+  /** Walks older pages from `startCursor` into `backfillChunks` without retaining raw messages. */
+  async function backfillOlderPages(
+    agentId: string,
+    sessionId: string,
+    startCursor: string,
+    targetBase: string | null,
+  ) {
+    if (!api.loadSessionMessages) return;
+    const token = ++backfillToken;
+    const olderPageBudget = Math.max(1, maxHistoryPages - 1);
+    const seen = new Set<string>();
+    let cursor: string | null = startCursor;
+    let scanned = 0;
+    let hitLimit = false;
+    backfillLoading = true;
+
+    try {
+      while (cursor && !seen.has(cursor)) {
+        if (scanned >= olderPageBudget) {
+          hitLimit = true;
+          break;
+        }
+        seen.add(cursor);
+        const cached = backfillChunks.get(cursor);
+        if (cached) {
+          scanned += 1;
+          cursor = cached.hasMore ? cached.nextCursor : null;
+          continue;
+        }
+        const raw = await api.loadSessionMessages(agentId, sessionId, { beforeCursor: cursor });
+        if (token !== backfillToken) return;
+        const page = parseSessionMessagesPage(raw);
+        const extracted = extractSessionFilesFromMessages(page.messages, targetBase);
+        const nextCursor: string | null =
+          page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+        const hasMore = Boolean(page.hasMore && nextCursor && page.messages.length > 0);
+        backfillChunks.set(cursor, { nextCursor, hasMore, extracted });
+        backfillVersion += 1;
+        scanned += 1;
+        cursor = hasMore ? nextCursor : null;
+      }
+      if (token === backfillToken) {
+        backfillTruncated = hitLimit;
+      }
+    } catch {
+      // Non-fatal: keep whatever pages were already scanned.
+    } finally {
+      if (token === backfillToken) {
+        backfillLoading = false;
+      }
+    }
+  }
+
+  /** Fetches all available pages (up to `maxHistoryPages`) for standalone/test usage. */
+  async function loadAllStandaloneHistory(
+    agentId: string,
+    sessionId: string,
+    targetKey: string,
+    targetBase: string | null,
+  ): Promise<{ history: SessionHistoryFiles; truncated: boolean } | null> {
+    if (!api.loadSessionMessages) return null;
+    const pagesNewestFirst: ExtractedSessionFiles[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    let truncated = false;
+
+    for (let i = 0; i < maxHistoryPages; i += 1) {
+      const raw = await api.loadSessionMessages(
+        agentId,
+        sessionId,
+        cursor ? { beforeCursor: cursor } : undefined,
+      );
+      const page = parseSessionMessagesPage(raw);
+      pagesNewestFirst.push(extractSessionFilesFromMessages(page.messages, targetBase));
+      const nextCursor: string | null =
+        page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+      const hasMore = Boolean(page.hasMore && nextCursor && page.messages.length > 0);
+      if (!hasMore || !nextCursor || seen.has(nextCursor)) {
+        break;
+      }
+      seen.add(nextCursor);
+      if (i + 1 >= maxHistoryPages) {
+        truncated = true;
+        break;
+      }
+      cursor = nextCursor;
+    }
+
+    const merged = mergeExtractedSessionFiles(pagesNewestFirst.reverse(), targetBase);
+    return {
+      history: { sessionKey: targetKey, files: merged.files, callIds: merged.callIds },
+      truncated,
+    };
+  }
+
   async function refresh(options: { forceMessages?: boolean } = {}) {
     stale = false;
     diffProblem = null;
@@ -162,7 +334,9 @@
     const token = ++loadToken;
     if (!target) {
       changes = null;
-      fetchedHistory = null;
+      refreshExtras = null;
+      standaloneHistory = null;
+      standaloneTruncated = false;
       fallbackHistoryLoaded = false;
       loading = false;
       return;
@@ -180,21 +354,47 @@
         failedChanges('error', errorText(err, 'Something went wrong while asking git for the changes.')),
       );
 
-    const messagesPromise: Promise<SessionHistoryFiles | null> = shouldFetchMessages
-      ? api
-          .loadSessionMessages!(target.agentId, target.id)
-          .then((msgs) => {
-            const extracted = extractSessionFilesFromMessages(msgs, targetBase);
-            return { sessionKey: targetKey, files: extracted.files, callIds: extracted.callIds };
+    let messagesPromise: Promise<void> = Promise.resolve();
+    if (shouldFetchMessages) {
+      if (!hostSuppliesHistory) {
+        messagesPromise = loadAllStandaloneHistory(target.agentId, target.id, targetKey, targetBase)
+          .then((result) => {
+            if (token !== loadToken || !result) return;
+            standaloneHistory = result.history;
+            standaloneTruncated = result.truncated;
           })
-          .catch(() => null)
-      : Promise.resolve(null);
+          .catch(() => {});
+      } else {
+        // Manual Refresh with host-supplied history: only extract brand-new calls from the
+        // newest page and merge them on top so earlier loaded/backfilled pages are never dropped.
+        const knownIds = new Set<string>(persistedHistory?.callIds ?? []);
+        messagesPromise = api
+          .loadSessionMessages!(target.agentId, target.id)
+          .then((raw) => {
+            if (token !== loadToken) return;
+            const page = parseSessionMessagesPage(raw);
+            const delta = extractSessionFilesFromMessages(page.messages, targetBase, knownIds);
+            if (delta.files.length > 0) {
+              const prevExtras =
+                refreshExtras && refreshExtras.sessionKey === targetKey
+                  ? [{ files: [...refreshExtras.files], callIds: refreshExtras.callIds }]
+                  : [];
+              const combined = mergeExtractedSessionFiles([...prevExtras, delta], targetBase);
+              refreshExtras = {
+                sessionKey: targetKey,
+                files: combined.files,
+                callIds: combined.callIds,
+              };
+            }
+          })
+          .catch(() => {});
+      }
+    }
 
-    const [answer, historyAnswer] = await Promise.all([changesPromise, messagesPromise]);
+    const [answer] = await Promise.all([changesPromise, messagesPromise]);
     if (token !== loadToken) return;
     changes = answer;
     if (shouldFetchMessages) {
-      if (historyAnswer) fetchedHistory = historyAnswer;
       fallbackHistoryLoaded = true;
     }
     loading = false;
@@ -202,6 +402,7 @@
 
   // Another session or folder starts over; the end of a turn or a completed mutating tool asks
   // for a fresh git list. Either is read now when this tab is on screen, and when shown otherwise.
+  // Kept before the older-page backfill effect so a session change resets tokens/cache first.
   $effect(() => {
     const target = `${sessionKey}\n${folder ?? ''}`;
     const status = session?.status ?? null;
@@ -211,10 +412,17 @@
       if (target !== lastTarget) {
         lastTarget = target;
         loadToken += 1;
+        backfillToken += 1;
         diffToken += 1;
         changes = null;
-        fetchedHistory = null;
+        refreshExtras = null;
+        standaloneHistory = null;
+        standaloneTruncated = false;
         fallbackHistoryLoaded = false;
+        backfillChunks.clear();
+        backfillVersion += 1;
+        backfillLoading = false;
+        backfillTruncated = false;
         loading = false;
         opening = null;
         diffProblem = null;
@@ -231,6 +439,33 @@
       }
       lastStatus = status;
       if (onScreen && stale) void refresh();
+    });
+  });
+
+  // On-demand older-page backfill for long sessions (>200 messages) when `This session` is visible.
+  $effect(() => {
+    const onScreen = active && scope === 'session';
+    const target = session;
+    const history = hostHistory;
+    const targetBase = sessionBaseDir;
+    if (
+      !onScreen ||
+      !target ||
+      target.localOnly ||
+      !hostSuppliesHistory ||
+      !api.loadSessionMessages
+    ) {
+      return;
+    }
+    if (!history?.hasMore || !history.nextCursor) {
+      untrack(() => {
+        backfillTruncated = false;
+      });
+      return;
+    }
+    const startCursor = history.nextCursor;
+    untrack(() => {
+      void backfillOlderPages(target.agentId, target.id, startCursor, targetBase);
     });
   });
 
@@ -571,8 +806,13 @@
               </button>
             </li>
           {/each}
+          {#if historyTruncated}
+            <li class="px-2.5 py-2 text-[11px] iris-dim" data-changes-history-truncated>
+              Only files from the most recent {maxScannedMessagesLabel} messages are included.
+            </li>
+          {/if}
         </ul>
-      {:else if !sessionHistoryKnown && loading}
+      {:else if !sessionHistoryKnown && (loading || backfillLoading)}
         <p class="p-6 text-center text-xs iris-dim" role="status" data-changes-state="loading">
           Reading the changes…
         </p>
@@ -586,6 +826,11 @@
           <p class="max-w-[21rem] text-xs leading-relaxed iris-muted">
             Files this session creates, edits, moves or deletes will appear here.
           </p>
+          {#if historyTruncated}
+            <p class="max-w-[21rem] text-[11px] leading-relaxed iris-dim" data-changes-history-truncated>
+              Checked the most recent {maxScannedMessagesLabel} messages.
+            </p>
+          {/if}
           {#if repoHint}
             <p class="mt-0.5 max-w-[21rem] text-[11px] leading-relaxed iris-dim" data-changes-repo-hint>
               {repoHint} —

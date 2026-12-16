@@ -31,6 +31,10 @@ export interface SessionHistoryFiles {
   sessionKey: string;
   files: readonly SessionTouchedFile[];
   callIds: ReadonlySet<string>;
+  /** True when older message pages exist beyond what the chat transcript has loaded so far. */
+  hasMore?: boolean;
+  /** Cursor (`beforeCursor`) to read the next older page of messages when `hasMore` is true. */
+  nextCursor?: string | null;
 }
 
 /** What the app tells every tab body about where the user is. */

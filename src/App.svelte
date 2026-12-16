@@ -2157,7 +2157,12 @@
     ephemeralTurnsBySession = { ...ephemeralTurnsBySession, [key]: nextList };
   }
 
-  function updateSessionHistoryFiles(key: string, messages: readonly PersistedMessage[]) {
+  function updateSessionHistoryFiles(
+    key: string,
+    messages: readonly PersistedMessage[],
+    hasMore = false,
+    nextCursor: string | null = null,
+  ) {
     const sess = rawSession(key) ?? (selectedSessionKey === key ? selectedSession : null);
     const baseDir = sess?.cwd?.trim() || sess?.gitRepoRoot?.trim() || null;
     const extracted = extractSessionFilesFromMessages(messages, baseDir);
@@ -2165,6 +2170,8 @@
       sessionKey: key,
       files: extracted.files,
       callIds: extracted.callIds,
+      hasMore: Boolean(hasMore && nextCursor),
+      nextCursor: hasMore ? nextCursor : null,
     };
   }
 
@@ -2175,10 +2182,12 @@
       historyTurns: Turn[];
       anchorId: number | null;
       anchorTurnCount: number | null;
+      hasMore?: boolean;
+      nextCursor?: string | null;
     },
   ) {
     if (info) {
-      updateSessionHistoryFiles(key, info.messages);
+      updateSessionHistoryFiles(key, info.messages, info.hasMore ?? false, info.nextCursor ?? null);
       lastHistoryAnchorBySession.set(key, {
         highestId: highestMessageId(info.messages),
         turnCount: info.historyTurns.length,
@@ -4108,7 +4117,8 @@
           onForkMessage={handleMessageFork}
           onRenameSession={(title) => handleRename(selectedSession, title)}
           onHistoryLoaded={(info) => handleHistoryLoaded(info.sessionKey, info)}
-          onOlderHistoryLoaded={(info) => updateSessionHistoryFiles(info.sessionKey, info.messages)}
+          onOlderHistoryLoaded={(info) =>
+            updateSessionHistoryFiles(info.sessionKey, info.messages, info.hasMore, info.nextCursor)}
           subagentRoster={subagentsBySession[
             subagentSessionKey(selectedSession.agentId, selectedSession.id)
           ] ?? null}

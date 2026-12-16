@@ -21,8 +21,9 @@ import {
   type ChangesStatus,
   type SessionChanges,
 } from '../changes';
-import type { ChangesApi } from '../changesIpc';
+import type { ChangesApi, SessionMessagesPage } from '../changesIpc';
 import type { RightRailContext, SessionHistoryFiles } from '../rightRailTabs';
+import { extractSessionFilesFromMessages } from '../sessionChanges';
 import type { ActiveRunState, PersistedMessage, SessionSummary } from '../types';
 import ChangesTab, { _resetChangesScopeForTest } from './ChangesTab.svelte';
 
@@ -92,18 +93,20 @@ function backend(
   initial: {
     changes?: SessionChanges;
     messages?: PersistedMessage[];
+    messagePages?: Record<string, SessionMessagesPage>;
     notes?: Record<string, string>;
   } = {},
 ) {
   const state = {
     changes: initial.changes ?? listing([]),
     messages: initial.messages ?? ([] as PersistedMessage[]),
+    messagePages: initial.messagePages ?? null,
     diffs: {} as Record<string, ChangeDiff>,
     notes: { ...(initial.notes ?? {}) } as Record<string, string>,
     failSave: null as string | null,
     failLoad: null as string | null,
     changeCalls: [] as Array<{ agentId: string; cwd: string | null }>,
-    messageCalls: [] as Array<{ agentId: string; sessionId: string }>,
+    messageCalls: [] as Array<{ agentId: string; sessionId: string; beforeCursor: string | null }>,
     diffCalls: [] as Array<{ agentId: string; root: string; path: string }>,
     saves: [] as Array<{ projectId: string; text: string }>,
   };
@@ -123,8 +126,18 @@ function backend(
         }
       );
     },
-    async loadSessionMessages(agentId, sessionId) {
-      state.messageCalls.push({ agentId, sessionId });
+    async loadSessionMessages(agentId, sessionId, options) {
+      const beforeCursor = options?.beforeCursor ?? null;
+      state.messageCalls.push({ agentId, sessionId, beforeCursor });
+      if (state.messagePages) {
+        return (
+          state.messagePages[beforeCursor ?? 'latest'] ?? {
+            messages: [],
+            hasMore: false,
+            nextCursor: null,
+          }
+        );
+      }
       return state.messages;
     },
     async loadNote(projectId) {
@@ -155,6 +168,7 @@ function render(
     project: RightRailContext['project'];
     activeRun: ActiveRunState | null;
     sessionHistoryFiles: SessionHistoryFiles | null;
+    maxHistoryPages: number;
   }> = {},
 ) {
   const ctx: RightRailContext = {
@@ -170,6 +184,7 @@ function render(
     context: ctx,
     api,
     saveDelayMs: SAVE_DELAY,
+    ...(initial.maxHistoryPages !== undefined ? { maxHistoryPages: initial.maxHistoryPages } : {}),
   });
   mounted = mount(ChangesTab, { target: document.body, props });
   flushSync();
@@ -421,6 +436,139 @@ describe('This session scope (default)', () => {
     };
     await settle();
     expect(activeScope()).toBe('repo');
+  });
+
+  it('backfills older history pages on demand for long sessions (>200 messages) without scrolling chat', async () => {
+    const latestExtracted = extractSessionFilesFromMessages(
+      toolMessages([{ id: 'c-recent', name: 'patch', args: { path: 'src/app.ts' } }]),
+      '/workspace/demo-app',
+    );
+    const { api, state: calls } = backend({
+      changes: listing([
+        changed('src/early.ts', { added: 6, deleted: 0 }),
+        changed('src/app.ts', { added: 12, deleted: 3 }),
+      ]),
+      messagePages: {
+        'cursor-200': {
+          messages: toolMessages([{ id: 'c-mid', name: 'edit_file', args: { path: 'src/early.ts' } }]),
+          hasMore: true,
+          nextCursor: 'cursor-100',
+        },
+        'cursor-100': {
+          messages: toolMessages([
+            { id: 'c-earliest', name: 'write_file', args: { path: 'notes/early-note.md' } },
+          ]),
+          hasMore: false,
+          nextCursor: null,
+        },
+      },
+    });
+
+    // While hidden, no older pages are fetched.
+    const props = render(api, {
+      active: false,
+      sessionHistoryFiles: {
+        sessionKey: 'agent-alpha:session-1',
+        files: latestExtracted.files,
+        callIds: latestExtracted.callIds,
+        hasMore: true,
+        nextCursor: 'cursor-200',
+      },
+    });
+    await settle();
+    expect(calls.messageCalls).toEqual([]);
+
+    // Opening the Changes tab backfills older pages and surfaces earlier edits immediately.
+    props.active = true;
+    await settle();
+    expect(calls.messageCalls.map((c) => c.beforeCursor)).toEqual(['cursor-200', 'cursor-100']);
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual([
+      'notes/early-note.md',
+      'src/app.ts',
+      'src/early.ts',
+    ]);
+    expect(document.querySelector('[data-changes-history-truncated]')).toBeNull();
+  });
+
+  it('shows a quiet notice when a very long session exceeds the history scan page budget', async () => {
+    const latestExtracted = extractSessionFilesFromMessages(
+      toolMessages([{ id: 'c-recent', name: 'patch', args: { path: 'src/app.ts' } }]),
+      '/workspace/demo-app',
+    );
+    const { api } = backend({
+      changes: listing([changed('src/app.ts')]),
+      messagePages: {
+        'cursor-400': {
+          messages: toolMessages([{ id: 'c-mid', name: 'edit_file', args: { path: 'src/mid.ts' } }]),
+          hasMore: true,
+          nextCursor: 'cursor-200',
+        },
+      },
+    });
+
+    render(api, {
+      maxHistoryPages: 2,
+      sessionHistoryFiles: {
+        sessionKey: 'agent-alpha:session-1',
+        files: latestExtracted.files,
+        callIds: latestExtracted.callIds,
+        hasMore: true,
+        nextCursor: 'cursor-400',
+      },
+    });
+    await settle();
+
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/app.ts', 'src/mid.ts']);
+    expect(document.querySelector('[data-changes-history-truncated]')?.textContent).toContain(
+      'most recent 400 messages',
+    );
+  });
+
+  it('never drops earlier loaded files when manual Refresh is clicked', async () => {
+    // Host transcript has scrolled up to include both an earlier edit and a recent edit.
+    const hostExtracted = extractSessionFilesFromMessages(
+      toolMessages([
+        { id: 'c-early', name: 'write_file', args: { path: 'src/early.ts' } },
+        { id: 'c-recent', name: 'patch', args: { path: 'src/app.ts' } },
+      ]),
+      '/workspace/demo-app',
+    );
+    const { api, state: calls } = backend({
+      changes: listing([
+        changed('src/early.ts', { added: 4, deleted: 0 }),
+        changed('src/app.ts', { added: 12, deleted: 3 }),
+        changed('src/newest.ts', { kind: 'untracked', added: 5, deleted: 0 }),
+      ]),
+      // Manual Refresh returns only the latest 200-message window (missing c-early, adding c-newest).
+      messages: toolMessages([
+        { id: 'c-recent', name: 'patch', args: { path: 'src/app.ts' } },
+        { id: 'c-newest', name: 'write_file', args: { path: 'src/newest.ts' } },
+      ]),
+    });
+
+    render(api, {
+      sessionHistoryFiles: {
+        sessionKey: 'agent-alpha:session-1',
+        files: hostExtracted.files,
+        callIds: hostExtracted.callIds,
+        hasMore: false,
+        nextCursor: null,
+      },
+    });
+    await settle();
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/app.ts', 'src/early.ts']);
+    expect(calls.messageCalls).toEqual([]);
+
+    // Clicking Refresh merges new files without dropping src/early.ts or double-counting src/app.ts.
+    refreshButton().click();
+    await settle();
+    expect(calls.messageCalls).toHaveLength(1);
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual([
+      'src/app.ts',
+      'src/early.ts',
+      'src/newest.ts',
+    ]);
+    expect(rows()[0].title).not.toContain('(2 edits)');
   });
 });
 

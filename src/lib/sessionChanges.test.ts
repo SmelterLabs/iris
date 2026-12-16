@@ -6,6 +6,7 @@ import {
   extractSessionFilesFromMessages,
   extractSessionFilesFromRun,
   extractTargetsFromToolCall,
+  mergeExtractedSessionFiles,
   mergeSessionTouchedFiles,
   parsePatchTargets,
   reconcileSessionChanges,
@@ -271,6 +272,40 @@ describe('extractSessionFilesFromMessages & deduplication', () => {
 
     const { files } = extractSessionFilesFromMessages(messages, '/workspace/demo-app');
     expect(files.map((f) => f.rawPath)).toEqual(['src/succeeded.ts']);
+  });
+
+  it('skips already-known callIds and merges chronological page summaries oldest-first', () => {
+    const olderPage = extractSessionFilesFromMessages(
+      [
+        assistantToolMsg([
+          { id: 'c1', name: 'write_file', args: { path: 'src/early.ts' } },
+          { id: 'c2', name: 'write_file', args: { path: 'src/shared.ts' } },
+        ]),
+        toolResultMsg('c1', 'write_file', '{"ok": true}'),
+        toolResultMsg('c2', 'write_file', '{"ok": true}'),
+      ],
+      '/workspace/demo-app',
+    );
+    const newerPage = extractSessionFilesFromMessages(
+      [
+        assistantToolMsg([
+          { id: 'c2', name: 'write_file', args: { path: 'src/shared.ts' } },
+          { id: 'c3', name: 'patch', args: { path: 'src/shared.ts' } },
+        ]),
+        toolResultMsg('c2', 'write_file', '{"ok": true}'),
+        toolResultMsg('c3', 'patch', '{"ok": true}'),
+      ],
+      '/workspace/demo-app',
+      olderPage.callIds,
+    );
+
+    const merged = mergeExtractedSessionFiles([olderPage, newerPage], '/workspace/demo-app');
+    expect(merged.files.map((f) => f.rawPath)).toEqual(['src/early.ts', 'src/shared.ts']);
+    expect(merged.files.find((f) => f.rawPath === 'src/shared.ts')).toMatchObject({
+      action: 'edited',
+      editCount: 2,
+    });
+    expect([...merged.callIds].sort()).toEqual(['c1', 'c2', 'c3']);
   });
 });
 

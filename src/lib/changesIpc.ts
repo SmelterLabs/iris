@@ -14,26 +14,59 @@ import { getSessionMessages } from './ipc';
 import { hasBackendRuntime, invokeCommand } from './transport';
 import type { PersistedMessage } from './types';
 
+export interface SessionMessagesPage {
+  messages: PersistedMessage[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
 export interface ChangesApi {
   loadChanges(agentId: string, cwd: string | null): Promise<SessionChanges>;
   loadDiff(agentId: string, root: string, file: ChangedFile): Promise<ChangeDiff>;
-  /** Reads persisted session messages to extract session-touched files on demand. */
-  loadSessionMessages?(agentId: string, sessionId: string): Promise<PersistedMessage[]>;
+  /**
+   * Reads one page of persisted session messages (newest first when `beforeCursor` is omitted)
+   * to extract session-touched files on demand. Callers/tests may return either a flat
+   * `PersistedMessage[]` or a paginated `SessionMessagesPage`.
+   */
+  loadSessionMessages?(
+    agentId: string,
+    sessionId: string,
+    options?: { beforeCursor?: string | null },
+  ): Promise<PersistedMessage[] | SessionMessagesPage>;
   /** The note's text; empty for a note that was never written. Rejects when it cannot be read. */
   loadNote(projectId: string): Promise<string>;
   saveNote(projectId: string, text: string): Promise<void>;
 }
 
 const NO_BACKEND = 'This needs the Iris app or an Iris web server.';
-const SESSION_MESSAGES_LIMIT = 200;
+export const SESSION_MESSAGES_PAGE_LIMIT = 200;
 
-function extractMessagesList(raw: unknown): PersistedMessage[] {
-  if (Array.isArray(raw)) return raw as PersistedMessage[];
-  if (!raw || typeof raw !== 'object') return [];
-  const obj = raw as { data?: unknown; messages?: unknown };
-  if (Array.isArray(obj.data)) return obj.data as PersistedMessage[];
-  if (Array.isArray(obj.messages)) return obj.messages as PersistedMessage[];
-  return [];
+export function parseSessionMessagesPage(raw: unknown): SessionMessagesPage {
+  if (Array.isArray(raw)) {
+    return { messages: raw as PersistedMessage[], hasMore: false, nextCursor: null };
+  }
+  if (!raw || typeof raw !== 'object') {
+    return { messages: [], hasMore: false, nextCursor: null };
+  }
+  const obj = raw as {
+    data?: unknown;
+    messages?: unknown;
+    hasMore?: unknown;
+    nextCursor?: unknown;
+    next_cursor?: unknown;
+    pagination?: { has_more?: unknown; next_cursor?: unknown } | null;
+  };
+  const messages = Array.isArray(obj.data)
+    ? (obj.data as PersistedMessage[])
+    : Array.isArray(obj.messages)
+      ? (obj.messages as PersistedMessage[])
+      : [];
+  const rawCursor = obj.pagination?.next_cursor ?? obj.next_cursor ?? obj.nextCursor ?? null;
+  const nextCursor =
+    typeof rawCursor === 'string' && rawCursor.trim().length > 0 ? rawCursor.trim() : null;
+  const rawHasMore = obj.pagination?.has_more ?? obj.hasMore;
+  const hasMore = nextCursor !== null && (typeof rawHasMore === 'boolean' ? rawHasMore : true);
+  return { messages, hasMore, nextCursor };
 }
 
 export function errorText(err: unknown, fallback: string): string {
@@ -72,10 +105,16 @@ export const changesApi: ChangesApi = {
     }
   },
 
-  async loadSessionMessages(agentId, sessionId) {
-    if (!hasBackendRuntime()) return [];
-    const raw = await getSessionMessages(agentId, sessionId, SESSION_MESSAGES_LIMIT);
-    return extractMessagesList(raw);
+  async loadSessionMessages(agentId, sessionId, options) {
+    if (!hasBackendRuntime()) return { messages: [], hasMore: false, nextCursor: null };
+    const raw = await getSessionMessages(
+      agentId,
+      sessionId,
+      SESSION_MESSAGES_PAGE_LIMIT,
+      undefined,
+      options?.beforeCursor ?? null,
+    );
+    return parseSessionMessagesPage(raw);
   },
 
   async loadNote(projectId) {

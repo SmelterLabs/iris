@@ -748,11 +748,13 @@ function accumulateTargets(
 
 /**
  * Extracts deduplicated file mutations from persisted session messages.
- * Skips tool calls whose recorded tool result indicates an error.
+ * Skips tool calls whose recorded tool result indicates an error, and optionally skips
+ * tool calls whose ids are already in `skipCallIds`.
  */
 export function extractSessionFilesFromMessages(
   messages: readonly PersistedMessage[],
   baseDir: string | null = null,
+  skipCallIds?: ReadonlySet<string>,
 ): ExtractedSessionFiles {
   const windowsMode = isWindowsDrivePath(baseDir);
 
@@ -818,12 +820,33 @@ export function extractSessionFilesFromMessages(
 
   for (const call of calls) {
     if (call.failed) continue;
+    if (call.id && skipCallIds?.has(call.id)) continue;
     const targets = extractTargetsFromToolCall(call.toolName, call.rawArgs, call.result);
     if (targets.length === 0) continue;
     accumulateTargets(map, targets, baseDir, windowsMode, false, orderRef);
   }
 
   const files: SessionTouchedFile[] = [...map.values()].map(({ resolvedKey: _k, ...rest }) => rest);
+  return { files, callIds };
+}
+
+/**
+ * Merges a chronological sequence (oldest to newest) of extracted message-page summaries into
+ * one deduplicated `ExtractedSessionFiles` without retaining raw messages.
+ */
+export function mergeExtractedSessionFiles(
+  pagesOldestFirst: readonly ExtractedSessionFiles[],
+  baseDir: string | null = null,
+): ExtractedSessionFiles {
+  if (pagesOldestFirst.length === 0) return { files: [], callIds: new Set() };
+  if (pagesOldestFirst.length === 1) return pagesOldestFirst[0];
+
+  let files: SessionTouchedFile[] = [];
+  const callIds = new Set<string>();
+  for (const page of pagesOldestFirst) {
+    files = mergeSessionTouchedFiles(files, page.files, baseDir);
+    for (const id of page.callIds) callIds.add(id);
+  }
   return { files, callIds };
 }
 
