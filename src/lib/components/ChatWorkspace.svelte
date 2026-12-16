@@ -281,6 +281,15 @@
       historyTurns: Turn[];
       anchorId: number | null;
       anchorTurnCount: number | null;
+      hasMore: boolean;
+      nextCursor: string | null;
+    }) => void;
+    /** Called when older history pages are prepended into the open session's transcript. */
+    onOlderHistoryLoaded?: (info: {
+      sessionKey: string;
+      messages: PersistedMessage[];
+      hasMore: boolean;
+      nextCursor: string | null;
     }) => void;
     /** Session-scoped delegated sub-agents for this chat. */
     subagentRoster?: SessionSubagentRoster | null;
@@ -358,6 +367,7 @@
     onRenameSession,
     onAskInNewSession,
     onHistoryLoaded,
+    onOlderHistoryLoaded,
     subagentRoster = null,
     onCompareSubagents,
     onSendToTerminal = null,
@@ -1634,6 +1644,14 @@
       const nextCursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
       nextHistoryCursor = nextCursor;
       hasMoreHistory = nextCursor !== null && page.hasMore && older.length > 0;
+      if (older.length > 0) {
+        onOlderHistoryLoaded?.({
+          sessionKey: loadKey,
+          messages,
+          hasMore: hasMoreHistory,
+          nextCursor: nextHistoryCursor,
+        });
+      }
       await tick();
       if (seq !== olderLoadSeq || loadedSessionKey !== loadKey) return false;
       if (transcriptEl) {
@@ -1768,6 +1786,8 @@
           historyTurns: loadedTurns,
           anchorId: runAnchor ? runAnchor.id : null,
           anchorTurnCount: runAnchor ? runAnchor.turnCount : null,
+          hasMore: hasMoreHistory,
+          nextCursor: nextHistoryCursor,
         });
         tick().then(() => {
           if (cancelled) return;

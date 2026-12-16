@@ -1,16 +1,31 @@
 // @vitest-environment jsdom
 /**
- * The Changes tab: every state of the list of changed files, when the list is read again,
- * opening a diff in the Artifacts tab, and saving the project scratchpad.
+ * The Changes tab: `This session` (default) vs `Repo` segmented toggle, session-specific file
+ * extraction and cross-referencing, opening diffs vs file previews, turn/tool refresh rules,
+ * and saving the project scratchpad.
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { activeArtifact, artifacts, resetArtifacts, shelfFor, type ArtifactsState } from '../artifacts';
-import { failedChanges, type ChangeDiff, type ChangedFile, type ChangesStatus, type SessionChanges } from '../changes';
-import type { ChangesApi } from '../changesIpc';
-import type { RightRailContext } from '../rightRailTabs';
-import type { SessionSummary } from '../types';
-import ChangesTab from './ChangesTab.svelte';
+import {
+  activeArtifact,
+  artifacts,
+  registerArtifactRail,
+  resetArtifacts,
+  shelfFor,
+  type ArtifactsState,
+} from '../artifacts';
+import {
+  failedChanges,
+  type ChangeDiff,
+  type ChangedFile,
+  type ChangesStatus,
+  type SessionChanges,
+} from '../changes';
+import type { ChangesApi, SessionMessagesPage } from '../changesIpc';
+import type { RightRailContext, SessionHistoryFiles } from '../rightRailTabs';
+import { extractSessionFilesFromMessages } from '../sessionChanges';
+import type { ActiveRunState, PersistedMessage, SessionSummary } from '../types';
+import ChangesTab, { _resetChangesScopeForTest } from './ChangesTab.svelte';
 
 const SESSION = {
   id: 'session-1',
@@ -26,7 +41,16 @@ const SAVE_DELAY = 500;
 let mounted: Record<string, unknown> | null = null;
 
 function changed(path: string, patch: Partial<ChangedFile> = {}): ChangedFile {
-  return { path, oldPath: null, kind: 'modified', staged: false, added: 2, deleted: 1, binary: false, ...patch };
+  return {
+    path,
+    oldPath: null,
+    kind: 'modified',
+    staged: false,
+    added: 2,
+    deleted: 1,
+    binary: false,
+    ...patch,
+  };
 }
 
 function listing(files: ChangedFile[], patch: Partial<SessionChanges> = {}): SessionChanges {
@@ -42,15 +66,47 @@ function listing(files: ChangedFile[], patch: Partial<SessionChanges> = {}): Ses
   };
 }
 
+function toolMessages(
+  calls: Array<{ id: string; name: string; args: Record<string, unknown>; result?: string }>,
+): PersistedMessage[] {
+  return [
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: calls.map((call) => ({
+        id: call.id,
+        type: 'function',
+        function: { name: call.name, arguments: JSON.stringify(call.args) },
+      })),
+    },
+    ...calls.map((call) => ({
+      role: 'tool',
+      tool_call_id: call.id,
+      tool_name: call.name,
+      content: call.result ?? '{"ok": true}',
+    })),
+  ];
+}
+
 /** A backend that answers from what the test sets, and records what it was asked. */
-function backend(initial: { changes?: SessionChanges; notes?: Record<string, string> } = {}) {
+function backend(
+  initial: {
+    changes?: SessionChanges;
+    messages?: PersistedMessage[];
+    messagePages?: Record<string, SessionMessagesPage>;
+    notes?: Record<string, string>;
+  } = {},
+) {
   const state = {
     changes: initial.changes ?? listing([]),
+    messages: initial.messages ?? ([] as PersistedMessage[]),
+    messagePages: initial.messagePages ?? null,
     diffs: {} as Record<string, ChangeDiff>,
     notes: { ...(initial.notes ?? {}) } as Record<string, string>,
     failSave: null as string | null,
     failLoad: null as string | null,
     changeCalls: [] as Array<{ agentId: string; cwd: string | null }>,
+    messageCalls: [] as Array<{ agentId: string; sessionId: string; beforeCursor: string | null }>,
     diffCalls: [] as Array<{ agentId: string; root: string; path: string }>,
     saves: [] as Array<{ projectId: string; text: string }>,
   };
@@ -69,6 +125,20 @@ function backend(initial: { changes?: SessionChanges; notes?: Record<string, str
           reason: null,
         }
       );
+    },
+    async loadSessionMessages(agentId, sessionId, options) {
+      const beforeCursor = options?.beforeCursor ?? null;
+      state.messageCalls.push({ agentId, sessionId, beforeCursor });
+      if (state.messagePages) {
+        return (
+          state.messagePages[beforeCursor ?? 'latest'] ?? {
+            messages: [],
+            hasMore: false,
+            nextCursor: null,
+          }
+        );
+      }
+      return state.messages;
     },
     async loadNote(projectId) {
       if (state.failLoad) throw new Error(state.failLoad);
@@ -92,16 +162,29 @@ async function settle() {
 
 function render(
   api: ChangesApi,
-  initial: Partial<{ active: boolean; session: SessionSummary | null; project: RightRailContext['project'] }> = {},
+  initial: Partial<{
+    active: boolean;
+    session: SessionSummary | null;
+    project: RightRailContext['project'];
+    activeRun: ActiveRunState | null;
+    sessionHistoryFiles: SessionHistoryFiles | null;
+    maxHistoryPages: number;
+  }> = {},
 ) {
+  const ctx: RightRailContext = {
+    session: initial.session === undefined ? SESSION : initial.session,
+    project: initial.project === undefined ? PROJECT : initial.project,
+    ...(initial.activeRun !== undefined ? { activeRun: initial.activeRun } : {}),
+    ...(initial.sessionHistoryFiles !== undefined
+      ? { sessionHistoryFiles: initial.sessionHistoryFiles }
+      : {}),
+  };
   const props = $state({
     active: initial.active ?? true,
-    context: {
-      session: initial.session === undefined ? SESSION : initial.session,
-      project: initial.project === undefined ? PROJECT : initial.project,
-    } as RightRailContext,
+    context: ctx,
     api,
     saveDelayMs: SAVE_DELAY,
+    ...(initial.maxHistoryPages !== undefined ? { maxHistoryPages: initial.maxHistoryPages } : {}),
   });
   mounted = mount(ChangesTab, { target: document.body, props });
   flushSync();
@@ -114,10 +197,19 @@ function close() {
 }
 
 const state = () => document.querySelector<HTMLElement>('[data-changes-state]')?.dataset.changesState;
+const activeScope = () =>
+  document.querySelector<HTMLElement>('[data-changes-tab]')?.dataset.changesActiveScope;
+const scopeButton = (scope: 'session' | 'repo') =>
+  document.querySelector<HTMLButtonElement>(`[data-changes-scope="${scope}"]`)!;
 const rows = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-change-file]'));
 const refreshButton = () => document.querySelector<HTMLButtonElement>('[data-changes-refresh]')!;
 const noteBox = () => document.querySelector<HTMLTextAreaElement>('[data-note-input]');
 const noteStatus = () => document.querySelector<HTMLElement>('[data-note-status]')?.dataset.noteStatus;
+
+function switchTo(scope: 'session' | 'repo') {
+  scopeButton(scope).click();
+  flushSync();
+}
 
 function type(text: string) {
   const box = noteBox()!;
@@ -135,6 +227,7 @@ function shelf() {
 beforeEach(() => {
   vi.useFakeTimers();
   resetArtifacts();
+  _resetChangesScopeForTest();
 });
 
 afterEach(() => {
@@ -143,7 +236,343 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('changed files: states', () => {
+describe('This session scope (default)', () => {
+  const REPO_FILES = [
+    changed('README.md', { added: 4, deleted: 0 }),
+    changed('notes/unrelated.md', { kind: 'untracked', added: 50, deleted: 0 }),
+    changed('src/app.ts', { added: 12, deleted: 3 }),
+    changed('src/new.ts', { kind: 'untracked', added: 7, deleted: 0 }),
+  ];
+
+  it('defaults to This session and shows only files modified by this session', async () => {
+    const { api } = backend({
+      changes: listing(REPO_FILES),
+      messages: toolMessages([
+        { id: 'c1', name: 'patch', args: { path: 'src/app.ts' } },
+        { id: 'c2', name: 'write_file', args: { path: 'src/new.ts' } },
+      ]),
+    });
+    render(api);
+    await settle();
+
+    expect(activeScope()).toBe('session');
+    expect(scopeButton('session').getAttribute('aria-pressed')).toBe('true');
+    expect(scopeButton('repo').getAttribute('aria-pressed')).toBe('false');
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/app.ts', 'src/new.ts']);
+    expect(rows()[0].dataset.changeKind).toBe('modified');
+    expect(rows()[1].dataset.changeKind).toBe('untracked');
+    expect(document.querySelector('[data-changes-count]')?.textContent?.trim()).toBe('2 changed files');
+    expect(document.querySelector('[data-changes-totals]')?.textContent).toContain('+19');
+    expect(document.querySelector('[data-changes-totals]')?.textContent).toContain('−3');
+  });
+
+  it('shows empty state with clickable Repo shortcut when session made no edits but repo is dirty', async () => {
+    const { api } = backend({ changes: listing(REPO_FILES), messages: [] });
+    render(api);
+    await settle();
+
+    expect(state()).toBe('session_empty');
+    expect(document.querySelector('[data-changes-state] h3')?.textContent).toBe(
+      'No files changed in this session',
+    );
+    expect(document.querySelector('[data-changes-repo-hint]')?.textContent).toContain(
+      '4 uncommitted files in repo',
+    );
+
+    document.querySelector<HTMLButtonElement>('[data-changes-switch-repo]')!.click();
+    flushSync();
+
+    expect(activeScope()).toBe('repo');
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(REPO_FILES.map((f) => f.path));
+  });
+
+  it('shows session-edited files cleanly even when the folder is not a git repository', async () => {
+    const { api } = backend({
+      changes: failedChanges('not_repo', 'Not a git repository'),
+      messages: toolMessages([
+        { id: 'c1', name: 'write_file', args: { path: 'notes/daily.md' } },
+        { id: 'c2', name: 'delete_file', args: { path: 'notes/old.md' } },
+      ]),
+    });
+    let railOpened = 0;
+    registerArtifactRail(() => (railOpened += 1));
+    render(api);
+    await settle();
+
+    expect(state()).toBeUndefined();
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['notes/daily.md', 'notes/old.md']);
+    expect(rows()[0].dataset.changeSource).toBe('file');
+    expect(rows()[0].querySelector('[data-change-tag]')?.textContent?.trim()).toBe('file');
+    expect(rows()[1].querySelector('[data-change-tag]')?.textContent?.trim()).toBe('deleted');
+    expect(document.querySelector('[data-changes-totals]')).toBeNull();
+
+    // Clicking a non-git file opens its workspace preview in Artifacts.
+    rows()[0].click();
+    await settle();
+    expect(railOpened).toBe(1);
+    const opened = activeArtifact(shelf());
+    expect(opened?.name).toBe('daily.md');
+    expect(opened?.path).toBe('/workspace/demo-app/notes/daily.md');
+
+    // Clicking a deleted file shows a clear inline notice instead of opening Artifacts.
+    rows()[1].click();
+    await settle();
+    expect(document.querySelector('[data-changes-diff-error]')?.textContent).toContain('deleted');
+    expect(shelf().items).toHaveLength(1);
+  });
+
+  it('opens a diff for git-matched files and a file preview for already-committed session files', async () => {
+    const { api, state: calls } = backend({
+      changes: listing([changed('src/app.ts', { added: 5, deleted: 1 })]),
+      messages: toolMessages([
+        { id: 'c1', name: 'patch', args: { path: 'src/app.ts' } },
+        { id: 'c2', name: 'write_file', args: { path: 'src/committed.ts' } },
+      ]),
+    });
+    let railOpened = 0;
+    registerArtifactRail(() => (railOpened += 1));
+    render(api);
+    await settle();
+
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/app.ts', 'src/committed.ts']);
+    expect(rows()[1].dataset.changeSource).toBe('committed');
+    expect(rows()[1].querySelector('[data-change-tag]')?.textContent?.trim()).toBe('committed');
+
+    // Git-dirty file opens its diff.
+    rows()[0].click();
+    await settle();
+    expect(calls.diffCalls).toEqual([{ agentId: 'agent-alpha', root: '/workspace/demo-app', path: 'src/app.ts' }]);
+    expect(activeArtifact(shelf())?.name).toBe('app.ts (diff)');
+
+    // Committed file opens as a workspace file preview in Artifacts.
+    rows()[1].click();
+    await settle();
+    expect(activeArtifact(shelf())?.name).toBe('committed.ts');
+    expect(activeArtifact(shelf())?.path).toBe('/workspace/demo-app/src/committed.ts');
+    expect(railOpened).toBe(2);
+  });
+
+  it('shows live activeRun file mutations and refreshes git when a mutating tool finishes', async () => {
+    const { api, state: calls } = backend({
+      changes: listing([]),
+    });
+    const props = render(api, {
+      sessionHistoryFiles: { sessionKey: 'agent-alpha:session-1', files: [], callIds: new Set() },
+      activeRun: {
+        runId: 'run-1',
+        agentId: 'agent-alpha',
+        sessionId: 'session-1',
+        sessionKey: 'agent-alpha:session-1',
+        userText: 'Edit app',
+        attachments: [],
+        status: 'running',
+        content: '',
+        interim: [],
+        reasoning: '',
+        toolCalls: [
+          { id: 'live-1', tool: 'write_file', preview: 'src/live.ts', status: 'running', startedAt: 10 },
+        ],
+        parts: [],
+        pendingApproval: null,
+        steers: [],
+        pendingSteer: null,
+        usage: null,
+        servedModel: null,
+        servedProvider: null,
+        error: null,
+        lastSeq: null,
+        reconnectAttempts: 0,
+        startedAt: 10,
+        updatedAt: 10,
+        endedAt: null,
+        timing: {
+          sentAt: 10,
+          firstTokenSeenAt: null,
+          phaseTokenAt: null,
+          generationMs: 0,
+          streamedChars: 0,
+          lastEventAt: null,
+          approximate: true,
+        },
+      } as ActiveRunState,
+    });
+    await settle();
+
+    // Reused host sessionHistoryFiles without redundant loadSessionMessages fetch.
+    expect(calls.messageCalls).toEqual([]);
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/live.ts']);
+    expect(rows()[0].querySelector('[data-change-tag]')?.textContent?.trim()).toBe('updating…');
+    expect(calls.changeCalls).toHaveLength(1);
+
+    // Completing the live mutating tool triggers a fresh git read.
+    calls.changes = listing([changed('src/live.ts', { kind: 'untracked', added: 6, deleted: 0 })]);
+    props.context = {
+      ...props.context,
+      activeRun: {
+        ...props.context.activeRun!,
+        toolCalls: [
+          { id: 'live-1', tool: 'write_file', preview: 'src/live.ts', status: 'completed', startedAt: 10 },
+        ],
+      },
+    };
+    await settle();
+
+    expect(calls.changeCalls).toHaveLength(2);
+    expect(rows()[0].dataset.changeSource).toBe('git');
+    expect(rows()[0].querySelector('[data-change-counts]')?.textContent).toContain('+6');
+  });
+
+  it('preserves the chosen scope when switching sessions', async () => {
+    const { api } = backend({ changes: listing(REPO_FILES) });
+    const props = render(api);
+    await settle();
+
+    switchTo('repo');
+    expect(activeScope()).toBe('repo');
+
+    props.context = {
+      ...props.context,
+      session: { ...SESSION, id: 'session-2', cwd: '/workspace/docs-site' },
+    };
+    await settle();
+    expect(activeScope()).toBe('repo');
+  });
+
+  it('backfills older history pages on demand for long sessions (>200 messages) without scrolling chat', async () => {
+    const latestExtracted = extractSessionFilesFromMessages(
+      toolMessages([{ id: 'c-recent', name: 'patch', args: { path: 'src/app.ts' } }]),
+      '/workspace/demo-app',
+    );
+    const { api, state: calls } = backend({
+      changes: listing([
+        changed('src/early.ts', { added: 6, deleted: 0 }),
+        changed('src/app.ts', { added: 12, deleted: 3 }),
+      ]),
+      messagePages: {
+        'cursor-200': {
+          messages: toolMessages([{ id: 'c-mid', name: 'edit_file', args: { path: 'src/early.ts' } }]),
+          hasMore: true,
+          nextCursor: 'cursor-100',
+        },
+        'cursor-100': {
+          messages: toolMessages([
+            { id: 'c-earliest', name: 'write_file', args: { path: 'notes/early-note.md' } },
+          ]),
+          hasMore: false,
+          nextCursor: null,
+        },
+      },
+    });
+
+    // While hidden, no older pages are fetched.
+    const props = render(api, {
+      active: false,
+      sessionHistoryFiles: {
+        sessionKey: 'agent-alpha:session-1',
+        files: latestExtracted.files,
+        callIds: latestExtracted.callIds,
+        hasMore: true,
+        nextCursor: 'cursor-200',
+      },
+    });
+    await settle();
+    expect(calls.messageCalls).toEqual([]);
+
+    // Opening the Changes tab backfills older pages and surfaces earlier edits immediately.
+    props.active = true;
+    await settle();
+    expect(calls.messageCalls.map((c) => c.beforeCursor)).toEqual(['cursor-200', 'cursor-100']);
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual([
+      'notes/early-note.md',
+      'src/app.ts',
+      'src/early.ts',
+    ]);
+    expect(document.querySelector('[data-changes-history-truncated]')).toBeNull();
+  });
+
+  it('shows a quiet notice when a very long session exceeds the history scan page budget', async () => {
+    const latestExtracted = extractSessionFilesFromMessages(
+      toolMessages([{ id: 'c-recent', name: 'patch', args: { path: 'src/app.ts' } }]),
+      '/workspace/demo-app',
+    );
+    const { api } = backend({
+      changes: listing([changed('src/app.ts')]),
+      messagePages: {
+        'cursor-400': {
+          messages: toolMessages([{ id: 'c-mid', name: 'edit_file', args: { path: 'src/mid.ts' } }]),
+          hasMore: true,
+          nextCursor: 'cursor-200',
+        },
+      },
+    });
+
+    render(api, {
+      maxHistoryPages: 2,
+      sessionHistoryFiles: {
+        sessionKey: 'agent-alpha:session-1',
+        files: latestExtracted.files,
+        callIds: latestExtracted.callIds,
+        hasMore: true,
+        nextCursor: 'cursor-400',
+      },
+    });
+    await settle();
+
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/app.ts', 'src/mid.ts']);
+    expect(document.querySelector('[data-changes-history-truncated]')?.textContent).toContain(
+      'most recent 400 messages',
+    );
+  });
+
+  it('never drops earlier loaded files when manual Refresh is clicked', async () => {
+    // Host transcript has scrolled up to include both an earlier edit and a recent edit.
+    const hostExtracted = extractSessionFilesFromMessages(
+      toolMessages([
+        { id: 'c-early', name: 'write_file', args: { path: 'src/early.ts' } },
+        { id: 'c-recent', name: 'patch', args: { path: 'src/app.ts' } },
+      ]),
+      '/workspace/demo-app',
+    );
+    const { api, state: calls } = backend({
+      changes: listing([
+        changed('src/early.ts', { added: 4, deleted: 0 }),
+        changed('src/app.ts', { added: 12, deleted: 3 }),
+        changed('src/newest.ts', { kind: 'untracked', added: 5, deleted: 0 }),
+      ]),
+      // Manual Refresh returns only the latest 200-message window (missing c-early, adding c-newest).
+      messages: toolMessages([
+        { id: 'c-recent', name: 'patch', args: { path: 'src/app.ts' } },
+        { id: 'c-newest', name: 'write_file', args: { path: 'src/newest.ts' } },
+      ]),
+    });
+
+    render(api, {
+      sessionHistoryFiles: {
+        sessionKey: 'agent-alpha:session-1',
+        files: hostExtracted.files,
+        callIds: hostExtracted.callIds,
+        hasMore: false,
+        nextCursor: null,
+      },
+    });
+    await settle();
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/app.ts', 'src/early.ts']);
+    expect(calls.messageCalls).toEqual([]);
+
+    // Clicking Refresh merges new files without dropping src/early.ts or double-counting src/app.ts.
+    refreshButton().click();
+    await settle();
+    expect(calls.messageCalls).toHaveLength(1);
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual([
+      'src/app.ts',
+      'src/early.ts',
+      'src/newest.ts',
+    ]);
+    expect(rows()[0].title).not.toContain('(2 edits)');
+  });
+});
+
+describe('Repo scope: states & list', () => {
   it('asks for a session to be opened when none is', async () => {
     const { api, state: calls } = backend();
     render(api, { session: null, project: null });
@@ -153,10 +582,11 @@ describe('changed files: states', () => {
     expect(refreshButton().disabled).toBe(true);
   });
 
-  it('says so when nothing has changed, and names the branch', async () => {
+  it('says so when nothing has changed in Repo mode, and names the branch', async () => {
     const { api } = backend({ changes: listing([]) });
     render(api);
     await settle();
+    switchTo('repo');
     expect(state()).toBe('clean');
     expect(document.body.textContent).toContain('Nothing differs from the last commit on main.');
     expect(rows()).toEqual([]);
@@ -171,10 +601,11 @@ describe('changed files: states', () => {
     ['error', 'Could not read the changes'],
   ];
   for (const [status, title] of cases) {
-    it(`shows a clean state for ${status}`, async () => {
+    it(`shows a clean state for ${status} in Repo mode`, async () => {
       const { api } = backend({ changes: failedChanges(status, '') });
       render(api);
       await settle();
+      switchTo('repo');
       expect(state()).toBe(status);
       expect(document.querySelector('[data-changes-state] h3')?.textContent).toBe(title);
       expect(rows()).toEqual([]);
@@ -187,11 +618,10 @@ describe('changed files: states', () => {
     const { api } = backend({ changes: failedChanges('no_bridge', reason) });
     render(api);
     await settle();
+    switchTo('repo');
     expect(document.querySelector('[data-changes-state] p')?.textContent).toBe(reason);
   });
-});
 
-describe('changed files: list', () => {
   const FILES = [
     changed('README.md', { added: 4, deleted: 0 }),
     changed('logo.png', { added: null, deleted: null, binary: true }),
@@ -199,11 +629,13 @@ describe('changed files: list', () => {
     changed('src/app.ts', { added: 12, deleted: 3 }),
   ];
 
-  it('lists each file with its kind and its counts', async () => {
+  it('lists every repo file with its kind, counts, and Repository label', async () => {
     const { api, state: calls } = backend({ changes: listing(FILES) });
     render(api);
     await settle();
+    switchTo('repo');
     expect(calls.changeCalls).toEqual([{ agentId: 'agent-alpha', cwd: '/workspace/demo-app' }]);
+    expect(document.querySelector('[data-changes-repo-label]')?.textContent?.trim()).toBe('Repository');
     expect(rows().map((row) => row.dataset.changeFile)).toEqual(FILES.map((f) => f.path));
     expect(rows()[2].dataset.changeKind).toBe('untracked');
     expect(rows()[3].querySelector('[data-change-counts]')?.textContent).toContain('+12');
@@ -218,6 +650,7 @@ describe('changed files: list', () => {
     const { api } = backend({ changes: listing(FILES, { truncated: true }) });
     render(api);
     await settle();
+    switchTo('repo');
     expect(document.querySelector('[data-changes-truncated]')).not.toBeNull();
     expect(document.querySelector('[data-changes-count]')?.textContent).toBe('4+ changed files');
   });
@@ -225,10 +658,10 @@ describe('changed files: list', () => {
   it('opens the diff of a clicked file in the Artifacts tab', async () => {
     const { api, state: calls } = backend({ changes: listing(FILES) });
     let railOpened = 0;
-    const { registerArtifactRail } = await import('../artifacts');
     registerArtifactRail(() => (railOpened += 1));
     render(api);
     await settle();
+    switchTo('repo');
     rows()[3].click();
     await settle();
     expect(calls.diffCalls).toEqual([{ agentId: 'agent-alpha', root: '/workspace/demo-app', path: 'src/app.ts' }]);
@@ -249,6 +682,7 @@ describe('changed files: list', () => {
     calls.diffs['README.md'] = { status: 'denied', path: 'README.md', diff: null, reason: 'Not shown here.' };
     render(api);
     await settle();
+    switchTo('repo');
     rows()[0].click();
     await settle();
     expect(document.querySelector('[data-changes-diff-error]')?.textContent).toContain('Not shown here.');
@@ -258,15 +692,17 @@ describe('changed files: list', () => {
 });
 
 describe('changed files: when they are read', () => {
-  it('reads again on Refresh', async () => {
+  it('reads again on Refresh (including session messages)', async () => {
     const { api, state: calls } = backend({ changes: listing([]) });
     render(api);
     await settle();
     calls.changes = listing([changed('src/app.ts')]);
+    calls.messages = toolMessages([{ id: 'c1', name: 'edit_file', args: { path: 'src/app.ts' } }]);
     refreshButton().click();
     await settle();
     expect(calls.changeCalls).toHaveLength(2);
-    expect(rows()).toHaveLength(1);
+    expect(calls.messageCalls).toHaveLength(2);
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/app.ts']);
   });
 
   it('reads again when a turn of the session finishes, and not while it runs', async () => {
@@ -277,10 +713,11 @@ describe('changed files: when they are read', () => {
     await settle();
     expect(calls.changeCalls).toHaveLength(1);
     calls.changes = listing([changed('src/app.ts')]);
+    calls.messages = toolMessages([{ id: 'c1', name: 'write_file', args: { path: 'src/app.ts' } }]);
     props.context = { ...props.context, session: { ...SESSION, status: 'idle' } };
     await settle();
     expect(calls.changeCalls).toHaveLength(2);
-    expect(rows()).toHaveLength(1);
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/app.ts']);
   });
 
   it('never reads on a timer', async () => {
