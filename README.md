@@ -28,4 +28,4 @@ pnpm run tauri dev
 
 For an installable build, a web-only server, or an isolated test instance, see the [technical guide](TECHNICAL-GUIDE.md). For remote folder browsing, account pool switching, and bridge-assisted capabilities, see the optional [gateway bridge](plugins/iris-gateway-bridge/README.md).
 
-[User guide](USER-GUIDE.md) · [Feature map](FEATURE-MAP.md) · [Technical guide](TECHNICAL-GUIDE.md) · [Changelog](CHANGELOG.md)
+[User guide](USER-GUIDE.md) · [Feature map](FEATURE-MAP.md) · [Technical guide](TECHNICAL-GUIDE.md) · [Changelog](CHANGELOG.md) · [License (MIT)](LICENSE)
