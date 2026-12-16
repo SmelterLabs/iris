@@ -749,7 +749,30 @@ pub async fn get_session_messages_native(
     offset: Option<u32>,
     before_cursor: Option<&str>,
 ) -> Result<Option<Value>, String> {
-    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+    get_session_messages_native_with(
+        &state.links,
+        &state.gateway,
+        cfg,
+        agent_id,
+        session_id,
+        limit,
+        offset,
+        before_cursor,
+    )
+    .await
+}
+
+pub(crate) async fn get_session_messages_native_with(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    before_cursor: Option<&str>,
+) -> Result<Option<Value>, String> {
+    let Some((host_link, profile)) = links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
     let path = build_session_messages_path(
@@ -761,7 +784,7 @@ pub async fn get_session_messages_native(
     );
     match host_link
         .native_http(
-            state.gateway.http_client(),
+            gateway.http_client(),
             Method::GET,
             &path,
             profile.as_deref(),
@@ -1651,16 +1674,31 @@ pub async fn list_pending_approvals_hybrid(
     state: &AppState,
     cfg: &IrisConfig,
 ) -> Vec<GatewayPendingApproval> {
+    list_pending_approvals_hybrid_with(
+        &state.links,
+        &state.gateway,
+        Some(&state.session_cache),
+        cfg,
+    )
+    .await
+}
+
+pub(crate) async fn list_pending_approvals_hybrid_with(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    session_cache: Option<&SessionCacheStore>,
+    cfg: &IrisConfig,
+) -> Vec<GatewayPendingApproval> {
     let mut out = Vec::new();
     let futs = cfg.agents.iter().map(|agent| {
         let agent_id = agent.id.clone();
         let host_id = agent.host_id.clone();
         async move {
-            if let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, &agent_id) {
+            if let Some((host_link, profile)) = links.host_link_for_agent(cfg, &agent_id) {
                 let (link_state, _, _, _) = host_link.host_status();
                 if !host_link.is_connected()
                     && matches!(link_state.as_str(), "idle" | "connecting")
-                    && state.session_cache.get_host(&host_id).is_some()
+                    && session_cache.is_some_and(|c| c.get_host(&host_id).is_some())
                 {
                     return Vec::new();
                 }
@@ -1690,8 +1728,7 @@ pub async fn list_pending_approvals_hybrid(
                 };
             }
             // Explicit LegacyHttpApi host (remote or switched to older mode): use `:8642` bridge route.
-            state
-                .gateway
+            gateway
                 .list_agent_pending_approvals(cfg, &agent_id)
                 .await
         }
