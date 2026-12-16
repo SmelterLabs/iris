@@ -255,11 +255,13 @@
 
   // Unread session counts per agent across the active host and view filters, intentionally
   // ignoring agentFilter and search so unread activity on other agents stays visible.
+  // Sessions held in a separate Smart Folder count on that folder's header instead.
   const unreadCounts = $derived(
     countUnreadByAgent(sessions, {
       hostId: hostFilter,
       showArchived,
       hideAutomated,
+      smartFolders,
     }),
   );
 
@@ -1770,16 +1772,26 @@
           {#each smartFolders as folder (folder.id)}
             {@const rows = view.byFolderId.get(folder.id) ?? []}
             {@const approvals = rows.filter((s) => (s.status === 'needs_approval' && s.awaiting !== 'answer') || hasExternalApproval(s)).length}
+            {@const folderUnread = rows.filter((s) => s.unread).length}
             <button
               type="button"
               class="iris-row iris-focus-ring flex min-h-7 w-full flex-wrap items-center gap-x-1.5 px-2 py-1 text-left"
               aria-expanded={folder.open}
-              title={folder.name}
+              title={folderUnread ? `${folder.name}, ${folderUnread} unread` : folder.name}
+              data-smart-folder={folder.id}
               onclick={() => onToggleSmartFolder?.(folder.id)}
             >
               <SidebarIcon name="chevron" size={11} class="iris-dim transition {folder.open ? 'rotate-90' : ''}" />
               <span class="min-w-0 flex-1 basis-20 truncate text-scaled-[13px]">{folder.name}</span>
+              {#if folderUnread}
+                <span class="sr-only">, {folderUnread} unread</span>
+              {/if}
               <span class="text-scaled-[11px] iris-dim">({rows.length})</span>
+              {#if folderUnread}
+                <span class="iris-agent-unread text-scaled-[10px]" data-folder-unread={folderUnread} aria-hidden="true">
+                  {formatUnreadCount(folderUnread)}
+                </span>
+              {/if}
               {#if approvals}
                 <span class="ml-auto text-scaled-[11px] text-[var(--warn-ink)]">
                   {approvals} {approvals === 1 ? 'needs' : 'need'} approval

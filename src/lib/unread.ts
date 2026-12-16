@@ -11,7 +11,8 @@
  * Plain TypeScript with no Svelte or DOM dependency (tests in `unread.test.ts`).
  */
 import { filterSessions, isWorkingStatus } from './sessions';
-import type { SeenMarker, SeenMarkers, SessionSummary } from './types';
+import { smartFolderSeparator } from './smartFolders';
+import type { SeenMarker, SeenMarkers, SessionSummary, SmartFolderRule } from './types';
 
 /** Most markers kept; beyond it the ones with the oldest activity are dropped. */
 export const SEEN_MARKER_LIMIT = 5000;
@@ -229,12 +230,18 @@ export interface AgentUnreadOptions {
   showArchived?: boolean;
   /** Exclude automated/cron sessions when the sidebar is hiding them. */
   hideAutomated?: boolean;
+  /**
+   * Smart Folder rules. A session a folder takes out of the regular list (see
+   * `isSeparatedIntoSmartFolder`) is left out: its folder header shows its own count.
+   */
+  smartFolders?: readonly SmartFolderRule[];
 }
 
 /**
  * Count unread sessions per `agentId` across the sidebar's visibility scope (`hostId`,
  * `showArchived`, `hideAutomated`, and excluding internal worker sessions), intentionally
  * ignoring `agentFilter` and `search` so unread indicators remain visible on other agents.
+ * Sessions held in a separate Smart Folder (`smartFolders`) are not counted.
  */
 export function countUnreadByAgent(
   sessions: readonly SessionSummary[],
@@ -246,14 +253,15 @@ export function countUnreadByAgent(
     showArchived: opts.showArchived,
     hideAutomated: opts.hideAutomated,
   });
+  const separated = smartFolderSeparator(opts.smartFolders ?? []);
   for (const session of visible) {
-    if (session.unread !== true) continue;
+    if (session.unread !== true || separated(session)) continue;
     counts.set(session.agentId, (counts.get(session.agentId) ?? 0) + 1);
   }
   return counts;
 }
 
-/** Compact count label for an agent filter pill unread badge (`1`..`99`, then `99+`). */
+/** Compact count label for an unread badge (agent pill, Smart Folder): `1`..`99`, then `99+`. */
 export function formatUnreadCount(count: number): string {
   return count > 99 ? '99+' : String(count);
 }

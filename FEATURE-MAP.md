@@ -76,7 +76,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Title-prefix rules** — create, edit and remove folders in Settings → Sidebar.
 - **Separate or shared** — keep matching sessions out of the regular list, or show them in both.
-- **Folder counts** — session count and approvals needed, also while closed.
+- **Folder counts** — session count, unread count and approvals needed, also while closed. Sessions held in a separate folder leave the agent chips' unread counts.
 - **Remembered open state** — each folder stays open or closed as you left it.
 
 ## Session status and unread

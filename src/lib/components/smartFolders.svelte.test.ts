@@ -168,6 +168,49 @@ it('keeps both project previews stable across six completions, opens the origina
   expect(ipc.patchSession).not.toHaveBeenCalled();
 });
 
+it('counts unread sessions on the folder header and leaves separated ones off the agent chip', async () => {
+  const reports: SmartFolderRule = {
+    ...checks, id: 'reports', name: 'Reports', titlePrefix: 'Report', alsoShowInRegular: true,
+  };
+  const quiet: SmartFolderRule = { ...checks, id: 'quiet', name: 'Quiet', titlePrefix: 'Quiet' };
+  saved.smartFolders = [checks, reports, quiet];
+  const baseline = [
+    session('links', '[Check] Links', 1),
+    session('dns', '[Check] DNS', 2),
+    { ...session('pinned', '[Check] Pinned', 3), pinned: true },
+    session('weekly', 'Report weekly', 4),
+    session('notes', 'Notes', 5),
+    session('calm', 'Quiet hours', 6),
+  ];
+  rows = baseline;
+  await open();
+  const chipBadge = () => query('[data-agent-chip="local-root"] [data-agent-unread]');
+  const badge = (id: string) => query(`[data-smart-folder="${id}"] [data-folder-unread]`);
+  expect(chipBadge()).toBeNull();
+  expect(badge('checks')).toBeNull();
+
+  // Everything but the quiet folder's session gets new messages.
+  rows = baseline.map((s) => (s.id === 'calm' ? s : { ...s, messageCount: 4, updatedAt: s.updatedAt + 10 }));
+  refresh();
+  await settle();
+  // Pinned, the shared Reports session and Notes count; the two held in Checks do not.
+  expect(chipBadge().textContent?.trim()).toBe('3');
+  expect(query('[data-smart-folder="checks"]').ariaExpanded).toBe('false');
+  expect(badge('checks').textContent?.trim()).toBe('2');
+  expect(query('[data-smart-folder="checks"]').title).toBe('Checks, 2 unread');
+  expect(query('[data-smart-folder="checks"]').textContent).toContain(', 2 unread');
+  expect(badge('reports').textContent?.trim()).toBe('1');
+  expect(badge('quiet')).toBeNull();
+  expect(query('[data-smart-folder="quiet"]').title).toBe('Quiet');
+  expect(query('[data-smart-folder="quiet"]').textContent).not.toContain('unread');
+
+  query('[data-smart-folder="checks"]').click();
+  await settle();
+  expect(query('[data-smart-folder="checks"]').ariaExpanded).toBe('true');
+  expect(badge('checks').textContent?.trim()).toBe('2');
+  expect(all(folder + ' [data-unread]').length).toBeGreaterThanOrEqual(2);
+});
+
 it('reports an external approval while collapsed and answers it from the original folder row', async () => {
   saved.smartFolders = [checks];
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([{
