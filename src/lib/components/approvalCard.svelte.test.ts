@@ -37,7 +37,7 @@ function approval(extra: Partial<RunApprovalRequest> = {}): RunApprovalRequest {
   };
 }
 
-function render(props: Partial<{ approval: RunApprovalRequest }> = {}) {
+function render(props: Partial<{ approval: RunApprovalRequest; submitting: boolean }> = {}) {
   const target = document.createElement('div');
   document.body.appendChild(target);
   const onRespond = vi.fn(async () => {});
@@ -46,7 +46,13 @@ function render(props: Partial<{ approval: RunApprovalRequest }> = {}) {
   mounted.push(
     mount(ApprovalCard, {
       target,
-      props: { approval: props.approval ?? approval(), submitting: false, onRespond, onExpire, onDismiss },
+      props: {
+        approval: props.approval ?? approval(),
+        submitting: props.submitting ?? false,
+        onRespond,
+        onExpire,
+        onDismiss,
+      },
     }),
   );
   flushSync();
@@ -96,6 +102,17 @@ describe('ApprovalCard', () => {
     dismiss.click();
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(onRespond).not.toHaveBeenCalled();
+  });
+
+  it('does not expire by the clock while an answer is being sent', () => {
+    const { target, onExpire } = render({
+      approval: approval({ expiresAt: NOW + 1500 }),
+      submitting: true,
+    });
+    vi.advanceTimersByTime(3000);
+    flushSync();
+    expect(target.querySelector('[data-approval-state]')?.getAttribute('data-approval-state')).toBe('active');
+    expect(onExpire).not.toHaveBeenCalled();
   });
 
   it('renders an approval the run marked expired with only Dismiss', () => {

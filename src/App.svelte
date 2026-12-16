@@ -3850,7 +3850,10 @@
       try {
         refused = isAlreadyResolvedResponse(await approveRun(s.agentId, run.runId, body));
       } catch (err) {
-        if (!isApprovalAlreadySettled(err)) throw err;
+        if (!isApprovalAlreadySettled(err)) {
+          if (!answeredBefore) approvalAnswers.forget(s.agentId, run.runId, answered.requestId);
+          throw err;
+        }
         refused = true;
       }
       const latest = activeRuns[key];
@@ -3878,7 +3881,10 @@
         }),
       );
     } catch (err) {
-      if (!isApprovalAlreadySettled(err)) throw err;
+      if (!isApprovalAlreadySettled(err)) {
+        if (!answeredBefore) approvalAnswers.forget(ext.agentId, ext.sessionId, ext.requestId);
+        throw err;
+      }
       refused = true;
     }
     closeExternalApproval(

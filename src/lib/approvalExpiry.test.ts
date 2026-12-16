@@ -257,6 +257,37 @@ describe('answering an approval that may have expired', () => {
     expect(next.expiredApproval ?? null).toBeNull();
   });
 
+  it('an answer accepted after the deadline passed in flight removes the expired notice', () => {
+    const run = waitingRun();
+    const answered = run.pendingApproval!;
+    const expired = expireRunApproval(run, answered, 'timeout', T0 + 300_100);
+    expect(expired.expiredApproval?.requestId).toBe('req-1');
+    const next = applyApprovalAnswer(expired, answered, { refused: false, answeredBefore: false }, T0 + 300_200);
+    expect(next.expiredApproval).toBeNull();
+    expect(next.pendingApproval).toBeNull();
+  });
+
+  it('a stream answer for a request already called expired removes the notice', () => {
+    let run = waitingRun();
+    run = expireRunApproval(run, run.pendingApproval!, 'timeout', T0 + 300_100);
+    run = step(run, { event: 'approval.responded', choice: 'once', request_id: 'req-1' }, T0 + 300_200);
+    expect(run.expiredApproval).toBeNull();
+  });
+
+  it('a stream answer for another request leaves the notice', () => {
+    let run = waitingRun();
+    run = expireRunApproval(run, run.pendingApproval!, 'timeout', T0 + 300_100);
+    run = step(run, { event: 'approval.settled', request_id: 'req-9' }, T0 + 300_200);
+    expect(run.expiredApproval?.requestId).toBe('req-1');
+  });
+
+  it('a first answer that failed for another reason does not count as sent', () => {
+    const log = new ApprovalAnswerLog();
+    expect(log.markSent('agent-alpha', 'run-1', 'req-1')).toBe(false);
+    log.forget('agent-alpha', 'run-1', 'req-1');
+    expect(log.markSent('agent-alpha', 'run-1', 'req-1')).toBe(false);
+  });
+
   it('recognises every way a gateway says nothing is waiting', () => {
     expect(isApprovalAlreadySettled(new Error('HTTP 409: approval_not_pending'))).toBe(true);
     expect(isApprovalAlreadySettled(new Error('HTTP 409: approval_not_active'))).toBe(true);

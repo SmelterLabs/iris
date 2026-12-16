@@ -25,9 +25,13 @@
 
   const deadline = $derived(approvalDeadline(approval));
   const pastDeadline = $derived(deadline !== null && now >= deadline);
-  /** Set by the run (the agent moved on, a refused answer) or by the clock. */
+  /**
+   * Set by the run (the agent moved on, a refused answer) or by the clock. While an answer is
+   * on its way the clock waits: the gateway's reply says whether it still counted.
+   */
   const expiry = $derived<RunApprovalExpiry | null>(
-    approval.expired ?? (pastDeadline && deadline !== null ? { reason: 'timeout', at: deadline } : null),
+    approval.expired ??
+      (pastDeadline && !submitting && deadline !== null ? { reason: 'timeout', at: deadline } : null),
   );
   const copy = $derived(expiry ? expiredApprovalCopy(approval, expiry) : null);
   const countdown = $derived(
@@ -48,7 +52,7 @@
 
   let reportedFor: string | null | undefined;
   $effect(() => {
-    if (!pastDeadline || approval.expired) return;
+    if (!pastDeadline || approval.expired || submitting) return;
     const key = approval.requestId ?? `${approval.runId}:${deadline}`;
     if (reportedFor === key) return;
     reportedFor = key;

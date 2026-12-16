@@ -243,10 +243,22 @@ export class ApprovalAnswerLog {
 
   /** Records an answer about to be sent; true when one was already sent for this request. */
   markSent(agentId: string, runId: string, requestId: string | null): boolean {
-    const key = `${agentId}:${runId}:${requestId ?? ''}`;
+    const key = ApprovalAnswerLog.key(agentId, runId, requestId);
     const before = this.sent.has(key);
     this.sent.add(key);
     return before;
+  }
+
+  /**
+   * Forgets an answer that failed for another reason (network, server error): the gateway
+   * never took it, so a later refusal must still read as an expiry, not a repeated click.
+   */
+  forget(agentId: string, runId: string, requestId: string | null): void {
+    this.sent.delete(ApprovalAnswerLog.key(agentId, runId, requestId));
+  }
+
+  private static key(agentId: string, runId: string, requestId: string | null): string {
+    return `${agentId}:${runId}:${requestId ?? ''}`;
   }
 }
 
@@ -373,16 +385,23 @@ export function clearAnsweredApproval(
   nowMs: number = Date.now(),
 ): ActiveRunState {
   const current = run.pendingApproval;
-  if (!current) return run;
-  const same = answered.requestId
-    ? current.requestId === answered.requestId
-    : current === answered;
-  if (!same) return run;
+  // The deadline can pass while an accepted answer is in flight: the request was answered
+  // after all, so its expired notice goes too.
+  const expired = run.expiredApproval;
+  const expiredToo = Boolean(expired && answered.requestId && expired.requestId === answered.requestId);
+  const same = current
+    ? answered.requestId
+      ? current.requestId === answered.requestId
+      : current === answered
+    : false;
+  if (!same && !expiredToo) return run;
   const next: ActiveRunState = {
     ...run,
-    pendingApproval: null,
-    status: run.status === 'waiting_for_approval' ? 'running' : run.status,
+    pendingApproval: same ? null : current,
+    status: same && run.status === 'waiting_for_approval' ? 'running' : run.status,
   };
+  if (expiredToo) next.expiredApproval = null;
+  if (!same) return next;
   if (!hasOpenModelBlocker(next) && run.timing.paused && !run.timing.sawGatewayTimestamp) {
     next.timing = advanceRunTiming(run.timing, 'resume', nowMs, 0, nowMs);
   }
@@ -853,6 +872,12 @@ function applyRunEventBody(
     case 'approval.settled': {
       next.status = 'running';
       next.pendingApproval = null;
+      // An answer for a request Iris already called expired means it was answered in time
+      // after all; an answer that names no request settles whatever was shown.
+      const settled = asString(data.request_id) ?? asString(data.prompt_id);
+      if (prev.expiredApproval && (!settled || prev.expiredApproval.requestId === settled)) {
+        next.expiredApproval = null;
+      }
       return;
     }
 
