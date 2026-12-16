@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Click a picture or video in chat to view it fullscreen. Use `Space` on a focused video and return with `Esc` or the close button without losing your place.
 - Each Smart Folder shows how many of its sessions are unread, whether it is open or closed.
+- Downloading from the chat in the desktop app (an audio or video player's **Download**, or a download link) now shows a small confirmation with **Show in folder**, or says the download failed. Downloaded audio and video keep their real file names.
 
 ### Changed
 

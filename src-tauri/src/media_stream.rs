@@ -35,6 +35,8 @@ struct Grant {
     source: Source,
     size: u64,
     mime: &'static str,
+    /// `Content-Disposition` value: names the file when the player's Download saves it.
+    disposition: String,
     agent: String,
     host: String,
     base: String,
@@ -70,6 +72,7 @@ impl Registry {
         source: Source,
         size: u64,
         mime: &'static str,
+        name: &str,
     ) -> Result<String, String> {
         let (_, host) = cfg.host_for_agent(agent).ok_or("Unknown agent")?;
         let base = cfg.agent_base_url(agent).ok_or("Unknown agent")?;
@@ -119,6 +122,7 @@ impl Registry {
                 source,
                 size,
                 mime,
+                disposition: inline_disposition(name),
                 agent: agent.into(),
                 host: host.id.clone(),
                 base,
@@ -130,6 +134,32 @@ impl Registry {
         );
         Ok(format!("{prefix}/media/{token}"))
     }
+}
+
+/// `inline` keeps the player playing; the name is what a download of the stream is saved as
+/// instead of the random token in the address. Plain ASCII `filename` for old readers and
+/// RFC 5987 `filename*` for the exact name.
+fn inline_disposition(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    if name.is_empty() {
+        return "inline".into();
+    }
+    let ascii: String = name
+        .chars()
+        .map(|c| match c {
+            ' '..='~' if c != '"' && c != '\\' => c,
+            _ => '_',
+        })
+        .collect();
+    let mut encoded = String::with_capacity(name.len() * 3);
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("inline; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
 fn range(headers: &HeaderMap, size: u64) -> Option<(u64, u64)> {
@@ -268,6 +298,7 @@ async fn serve(
     Ok(response
         .header("Content-Length", len)
         .header("Content-Type", grant.mime)
+        .header("Content-Disposition", &grant.disposition)
         .body(body)
         .unwrap())
 }
@@ -291,6 +322,27 @@ mod tests {
             .set_secret("demo", "test-only")
             .unwrap();
         state
+    }
+
+    #[test]
+    fn disposition_names_the_file_and_keeps_the_header_valid() {
+        assert_eq!(inline_disposition(""), "inline");
+        assert_eq!(inline_disposition("/workspace/demo-app/"), "inline");
+        assert_eq!(
+            inline_disposition("voice note.mp3"),
+            "inline; filename=\"voice note.mp3\"; filename*=UTF-8''voice%20note.mp3"
+        );
+        assert_eq!(
+            inline_disposition("r\u{e9}sum\u{e9} \"v2\".ogg"),
+            "inline; filename=\"r_sum_ _v2_.ogg\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%22v2%22.ogg"
+        );
+        assert_eq!(
+            inline_disposition("/workspace/demo-app/clip.mp4"),
+            "inline; filename=\"clip.mp4\"; filename*=UTF-8''clip.mp4"
+        );
+        for name in ["a\r\nb.mp3", "tab\there.wav", "naïve.mp4"] {
+            assert!(axum::http::HeaderValue::from_str(&inline_disposition(name)).is_ok());
+        }
     }
 
     #[tokio::test]
@@ -331,6 +383,11 @@ mod tests {
             format!("bytes 2-5/{size}")
         );
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        // A download of the stream is saved under the file's name, not the token.
+        assert_eq!(
+            response.headers()["content-disposition"],
+            "inline; filename=\"sample.mp4\"; filename*=UTF-8''sample.mp4"
+        );
         assert_eq!(response.content_length(), Some(4));
         assert_eq!(response.text().await.unwrap(), "cdef");
         for spec in ["bytes=31457280-", "bytes=0-1,3-4", "bytes=9-5", "bytes=-0"] {
