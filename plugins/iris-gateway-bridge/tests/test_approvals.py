@@ -45,6 +45,7 @@ def test_collect_pending_approvals_filters_and_normalizes():
                 {
                     "kind": "approval",
                     "prompt_id": "prompt_1",
+                    "timeout_s": 300,
                     "payload": {
                         "tool": "patch",
                         "command": "<write to AGENTS.md>",
@@ -79,7 +80,15 @@ def test_collect_pending_approvals_filters_and_normalizes():
         "description": "Protected file write",
         "reason": None,
         "choices": ["once", "deny"],
+        "timeout_s": 300,
     }
+
+
+def test_extract_prompt_fields_drops_unusable_timeouts():
+    mod = _load_approvals()
+    for raw in (None, 0, -5, True, "300"):
+        prompt = {"kind": "approval", "prompt_id": "p", "timeout_s": raw}
+        assert mod._extract_prompt_fields("sess-alpha", 1, prompt)["timeout_s"] is None
 
 
 def test_install_routes_adds_approval_endpoints_idempotently():

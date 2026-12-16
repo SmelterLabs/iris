@@ -13,6 +13,7 @@ import {
   _resetPreviewBackendForTest,
   connectPreviewEvents,
   handlePreviewCommand,
+  PREVIEW_APPROVAL_TIMEOUT_S,
   previewCommandNames,
 } from './backend';
 
@@ -135,6 +136,51 @@ describe('the Preview mode backend', () => {
     expect((await call<SessionSummary>('get_session', { agentId: 'agent-beta', sessionId: created.id })).messageCount).toBe(
       stored.data.length,
     );
+  });
+
+  it('scripts an approval that times out without an event and refuses a late answer', async () => {
+    const events: RunStreamPayload[] = [];
+    connectPreviewEvents((name, payload) => {
+      if (name === 'iris://run-event') events.push(payload as RunStreamPayload);
+    });
+    const created = await call<SessionSummary>('create_session', { agentId: 'agent-beta', request: {} });
+    const sent = await call<{ runId: string }>('send_turn', {
+      agentId: 'agent-beta',
+      request: { body: { session_id: created.id }, text: 'Show an approval', items: [], cwd: null, idempotencyKey: null },
+    });
+    const json = () => events.map((e) => e.frame?.json as Record<string, unknown>);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    const request = json().find((e) => e.event === 'approval.request');
+    expect(request).toMatchObject({ timeout_s: PREVIEW_APPROVAL_TIMEOUT_S, command: 'rm -rf build/' });
+
+    await vi.runAllTimersAsync();
+    const kinds = json().map((e) => e.event);
+    expect(kinds).not.toContain('approval.responded');
+    expect(kinds).toContain('tool.failed');
+    expect(kinds[kinds.length - 1]).toBe('run.completed');
+    await expect(
+      call('approve_run', { agentId: 'agent-beta', runId: sent.runId, body: { choice: 'once', request_id: request?.request_id } }),
+    ).rejects.toThrow(/approval_not_pending/);
+  });
+
+  it('runs the approved command when the scripted approval is answered in time', async () => {
+    const events: RunStreamPayload[] = [];
+    connectPreviewEvents((name, payload) => {
+      if (name === 'iris://run-event') events.push(payload as RunStreamPayload);
+    });
+    const created = await call<SessionSummary>('create_session', { agentId: 'agent-beta', request: {} });
+    const sent = await call<{ runId: string }>('send_turn', {
+      agentId: 'agent-beta',
+      request: { body: { session_id: created.id }, text: 'approval please', items: [], cwd: null, idempotencyKey: null },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await call('approve_run', { agentId: 'agent-beta', runId: sent.runId, body: { choice: 'once' } });
+    await vi.runAllTimersAsync();
+    const kinds = events.map((e) => (e.frame?.json as { event: string }).event);
+    expect(kinds).toContain('approval.responded');
+    expect(kinds).toContain('tool.completed');
+    expect(kinds).not.toContain('tool.failed');
   });
 
   it('stops a reply that is still streaming', async () => {

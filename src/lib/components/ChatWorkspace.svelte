@@ -185,6 +185,12 @@
     /** Completed turns not persisted in gateway storage (e.g. slash command replies) for this session. */
     ephemeralTurns?: readonly EphemeralTurn[];
     externalApproval?: RunApprovalRequest | null;
+    /** An approval from outside this window's runs that no longer takes an answer. */
+    expiredExternalApproval?: RunApprovalRequest | null;
+    /** The open approval's deadline passed while its card was on screen. */
+    onApprovalExpired?: (approval: RunApprovalRequest) => void;
+    /** The user dismissed an approval card that no longer takes an answer. */
+    onDismissApproval?: (approval: RunApprovalRequest) => void;
     historyVersion: number;
     loadingHistory?: boolean;
     onReloadTranscript?: (session: SessionSummary) => void;
@@ -317,6 +323,9 @@
     activeRun,
     ephemeralTurns = [],
     externalApproval = null,
+    expiredExternalApproval = null,
+    onApprovalExpired,
+    onDismissApproval,
     historyVersion,
     loadingHistory = $bindable(false),
     onReloadTranscript,
@@ -408,6 +417,12 @@
     activeRun && !isRunTerminal(activeRun.status) && !activeRun.pendingApproval
       ? (activeRun.pendingQuestion ?? null)
       : null,
+  );
+  /** The approval card that waits for an answer, if any. */
+  const liveApprovalCard = $derived(activeRun?.pendingApproval ?? externalApproval ?? null);
+  /** An approval that stopped waiting, shown until dismissed when nothing live takes its place. */
+  const expiredApprovalCard = $derived(
+    liveApprovalCard || openQuestion ? null : (activeRun?.expiredApproval ?? expiredExternalApproval ?? null),
   );
   let composerError = $state<string | null>(null);
 
@@ -1365,6 +1380,7 @@
     void draftModelMentions.length;
     void activeRun?.pendingApproval;
     void externalApproval;
+    void expiredApprovalCard;
     void openQuestion;
     void composerError;
     void visionNote;
@@ -2941,14 +2957,25 @@
       class="iris-composer-column relative"
       style={paletteMaxHeight !== null ? `--iris-palette-max-h: ${paletteMaxHeight}px;` : undefined}
     >
-      {#if activeRun?.pendingApproval ?? externalApproval}
+      {#if liveApprovalCard}
+        {@const card = liveApprovalCard}
         <ApprovalCard
-          approval={(activeRun?.pendingApproval ?? externalApproval)!}
+          approval={card}
           submitting={approving}
           onRespond={handleApprovalResponse}
+          onExpire={() => onApprovalExpired?.(card)}
+          onDismiss={() => onDismissApproval?.(card)}
         />
       {:else if openQuestion}
         <QuestionCard question={openQuestion} submitting={answering} onAnswer={handleQuestionAnswer} />
+      {:else if expiredApprovalCard}
+        {@const card = expiredApprovalCard}
+        <ApprovalCard
+          approval={card}
+          submitting={false}
+          onRespond={async () => {}}
+          onDismiss={() => onDismissApproval?.(card)}
+        />
       {/if}
       {#if showMentionPalette}
         <MentionPalette

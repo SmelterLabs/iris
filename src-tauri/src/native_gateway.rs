@@ -1815,6 +1815,7 @@ async fn collect_ws_pending_approvals(
                                     .collect()
                             })
                             .unwrap_or_else(|| vec!["once".into(), "session".into(), "deny".into()]),
+                        timeout_seconds: approval_timeout_seconds(item),
                     });
                 }
             }
@@ -1867,11 +1868,19 @@ fn parse_pending_approvals(
                                     .collect()
                             })
                             .unwrap_or_default(),
+                        timeout_seconds: approval_timeout_seconds(item),
                     })
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A positive `timeout_s` of a listed approval, when the gateway reports one.
+fn approval_timeout_seconds(item: &Value) -> Option<f64> {
+    item.get("timeout_s")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && *s > 0.0)
 }
 
 pub async fn respond_pending_approval_native(

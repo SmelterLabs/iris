@@ -86,6 +86,9 @@ pub struct GatewayPendingApproval {
     pub description: Option<String>,
     pub reason: Option<String>,
     pub choices: Vec<String>,
+    /// Seconds the gateway waits for an answer, when it reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -115,6 +118,8 @@ struct RawApprovalItem {
     reason: Option<String>,
     #[serde(default)]
     choices: Vec<String>,
+    #[serde(default)]
+    timeout_s: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1815,6 +1820,7 @@ impl GatewayClient {
                 } else {
                     item.choices
                 },
+                timeout_seconds: item.timeout_s.filter(|s| s.is_finite() && *s > 0.0),
             })
             .collect()
     }
@@ -1856,6 +1862,7 @@ impl GatewayClient {
                         } else {
                             item.choices
                         },
+                        timeout_seconds: item.timeout_s.filter(|s| s.is_finite() && *s > 0.0),
                     })
                     .collect()
             }
