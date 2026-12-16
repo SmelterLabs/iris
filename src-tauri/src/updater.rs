@@ -1,6 +1,9 @@
 use crate::config::IrisConfig;
 use crate::deploy::DeployManager;
 use crate::gateway::GatewayClient;
+#[cfg(feature = "desktop")]
+use crate::restart_resume;
+use crate::restart_resume::RestartResumeContext;
 use crate::session_link::SessionLinks;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -562,6 +565,7 @@ pub async fn apply_update(
     gateway: &Arc<GatewayClient>,
     links: &Arc<SessionLinks>,
     local_active_streams: u32,
+    resume_ctx: &RestartResumeContext,
 ) -> Result<UpdateApplyResult, String> {
     let check = check_for_updates(channel, deploy, cfg, gateway, links, local_active_streams).await?;
     if !check.update_available {
@@ -576,6 +580,7 @@ pub async fn apply_update(
     if check.mode == "installer" {
         if let (Some(asset_url), Some(asset_name)) = (check.asset_url.clone(), check.asset_name.clone()) {
             let installer_path = download_installer(&asset_url, &asset_name).await?;
+            let _ = restart_resume::capture_before_restart(resume_ctx, false, None).await;
             launch_installer_and_exit(app, installer_path)?;
             return Ok(UpdateApplyResult {
                 action: "installer_launched".to_string(),
@@ -603,7 +608,7 @@ pub async fn apply_update(
             && deploy_status.local_gateway_host_id.is_some()
         {
             let res = deploy
-                .restart_local_gateway(cfg, gateway, links)
+                .restart_local_gateway(cfg, gateway, links, Some(resume_ctx.clone()))
                 .await?;
             return Ok(UpdateApplyResult {
                 action: "gateway_restarted".to_string(),
@@ -629,7 +634,9 @@ pub async fn apply_update(
         if (check.plugin_changed || deploy_status.plugin_stale)
             && deploy_status.local_gateway_host_id.is_some()
         {
-            let _ = deploy.restart_local_gateway(cfg, gateway, links).await;
+            let _ = deploy
+                .restart_local_gateway(cfg, gateway, links, Some(resume_ctx.clone()))
+                .await;
         }
 
         let stage = match (channel, check.latest_version.as_deref()) {
@@ -638,7 +645,9 @@ pub async fn apply_update(
             _ => "Building Iris update…".to_string(),
         };
 
-        let res = deploy.start_background_rebuild(app, repo_dir, &stage)?;
+        let res = deploy
+            .start_background_rebuild(app, repo_dir, &stage, Some(resume_ctx.clone()))
+            .await?;
         return Ok(UpdateApplyResult {
             action: res.action,
             message: res.message,
@@ -666,6 +675,7 @@ pub async fn apply_web_update(
     gateway: &Arc<GatewayClient>,
     links: &Arc<SessionLinks>,
     local_active_streams: u32,
+    resume_ctx: &RestartResumeContext,
 ) -> Result<UpdateApplyResult, String> {
     let check = check_for_updates(channel, deploy, cfg, gateway, links, local_active_streams).await?;
     if !check.update_available {
@@ -695,7 +705,10 @@ pub async fn apply_web_update(
             .plugin_stale;
         let mut gateway_note = String::new();
         if check.gateway_restart_needed || plugin_changed {
-            match deploy.restart_local_gateway(cfg, gateway, links).await {
+            match deploy
+                .restart_local_gateway(cfg, gateway, links, Some(resume_ctx.clone()))
+                .await
+            {
                 Ok(gw) => {
                     gateway_note = format!(" {}", gw.message);
                 }
@@ -712,7 +725,9 @@ pub async fn apply_web_update(
                 check.latest_version.as_deref().unwrap_or("latest")
             ),
         };
-        let res = deploy.start_web_background_rebuild(repo_dir, &stage)?;
+        let res = deploy
+            .start_web_background_rebuild(repo_dir, &stage, Some(resume_ctx.clone()))
+            .await?;
         return Ok(UpdateApplyResult {
             action: res.action,
             message: format!("{}{gateway_note}", res.message),

@@ -42,7 +42,7 @@ The list loads up to 100 sessions per agent. Search filters the loaded rows, not
 From top to bottom:
 
 1. **Search** (`Ctrl+K`) with **+ New** beside it.
-2. **Agent chips.** Click an agent to show only its sessions; click it again or **All** to show every agent. Drag a chip to [put the agents in the order you want](#arranging-the-agent-chips).
+2. **Agent chips.** Click an agent to show only its sessions; click it again or **All** to show every agent. When an agent has unread sessions, a subtle green count badge appears on the right side of its chip so you can spot activity on other agents without switching filters. Drag a chip to [put the agents in the order you want](#arranging-the-agent-chips).
 3. If an agent's host cannot be reached, a banner such as **1 offline (Alpha)**. The sessions of the other agents stay usable. **Retry** tries again; it shows a spinner and **Retrying…** until the attempt is over.
 4. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click a session to pin or unpin it.
 5. **Sessions**, titled **Projects** when grouped by project. Hover the header for **+** (a new session, or the **New project** dialog when grouped by project) and the filter button that opens the view menu.
@@ -157,6 +157,7 @@ A session turns unread when new messages arrive while you are not looking at it:
 - The first time Iris sees a session (first launch, a new host or agent) it counts as read.
 - Renaming, pinning or archiving does not make a session unread.
 - **Mark as unread** in the session menu flags a session to come back to; on an unread session the item reads **Mark as read**. A session you mark stays unread until you open it, also across restarts. If you mark the session you are in, it stays unread until you open it again after visiting another session. A new session that has not sent its first message cannot be marked.
+- Each agent chip at the top of the sidebar shows a compact green unread count (capped at `99+`) while that agent has unread sessions, following the **Archived** and **Bot and cron sessions** filters and staying visible while you are filtered to another agent or searching.
 
 ### Session actions
 
@@ -1006,6 +1007,15 @@ Choose **Stable** for tagged releases (default), or **Main** to follow the lates
 Select **Update available** on the status bar or **Update** in **Settings → About** to open the update dialog. Review the versions, action, active runs and gateway warning before confirming, or select **Check** to refresh the result. Finish important work first: an app restart interrupts viewing; a gateway restart can interrupt work for everyone using that gateway. A web update affects the shared server, not just your tab.
 
 **Reload UI** refreshes a development window. **Restart Iris** starts an available build; **Rebuild & Restart** builds from source first. **Sync & Restart Gateway** copies the local bridge and restarts the local gateway. **Restart Gateway** is not a way to fix an incorrect key. If agents on that gateway still have background tasks running, Iris lists them before a restart (also before an update that restarts the gateway) and lets you cancel, stop them first, or continue without stopping them; a restart can end such a task or leave it running where its output can no longer be read. If the gateway is still starting, Iris keeps checking. Don't issue another restart. If a build fails, read the error and check the checkout and build prerequisites before retrying.
+
+### Resume active sessions after restarts
+
+**Resume active sessions after restarts** in **Settings → About → Updates** is **On** by default so updates and local gateway restarts do not leave your active chats stranded:
+
+- **During an Iris update or app restart:** Iris remembers the chat you had open and reopens it automatically when it comes back (without overriding an `iris://` session link you clicked). Any turns still running on your gateways are re-attached automatically so live streaming, tool activity, and status indicators resume without you having to click or send another message.
+- **During a local gateway restart (including Sync & Restart Gateway):** Once the gateway is healthy again, Iris checks every session that was active before the restart, clears any stuck interrupted turn state, skips turns that already finished, and sends a single automatic continuation turn preserving each session's model and reasoning effort so work picks up where it left off.
+- **Chats waiting for you are never auto-sent:** If a chat was waiting for your tool approval or answer to a question before the restart, Iris skips automatic continuation, re-attaches it so its prompt reappears, and lets you decide.
+- **Status feedback:** When sessions are resumed, re-attached, or left paused waiting on your input, Iris shows a quiet, dismissible banner at the top of the workspace summarizing what happened (with a quick link to open any waiting chat). Turn **Resume active sessions after restarts** **Off** in **Settings → About → Updates** if you prefer not to auto-continue interrupted turns after a gateway restart.
 
 ## Using Iris on the web
 

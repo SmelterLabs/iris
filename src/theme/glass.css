@@ -1068,6 +1068,38 @@ select optgroup {
   padding-right: 3px;
 }
 
+/* Subtle trailing unread count badge on an agent filter pill (SessionSidebar.svelte).
+   Sized inside the pill's text line height with an inset ring so pill height never jumps. */
+.iris-agent-unread {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: calc(15px * var(--iris-text-scale, 1));
+  height: calc(15px * var(--iris-text-scale, 1));
+  padding-inline: calc(4px * var(--iris-text-scale, 1));
+  margin-right: -2px;
+  border-radius: var(--g-radius-pill);
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 40%, transparent);
+  color: var(--ok-ink);
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.iris-pill-active .iris-agent-unread {
+  background: color-mix(in srgb, var(--ok) 22%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 48%, transparent);
+  color: var(--ok-ink);
+}
+
+@media (forced-colors: active) {
+  .iris-agent-unread {
+    outline: 1px solid Highlight;
+  }
+}
+
 /* Keyboard focus ring for sidebar rows, headers and menu items. */
 .iris-focus-ring:focus {
   outline: none;

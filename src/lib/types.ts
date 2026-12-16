@@ -158,6 +158,8 @@ export interface UiPreferences {
   menuTransparency?: MenuTransparency;
   /** Update channel (`stable` default, or `main`). */
   updateChannel?: UpdateChannel;
+  /** Whether Iris automatically resumes active sessions after app or local gateway restarts (default `true`). */
+  autoResumeAfterRestart?: boolean;
   /** Whether the right rail is open; missing means closed (see `rightRail.ts`). */
   rightRailOpen?: boolean;
   /** Right rail width in pixels; clamped by the UI when read and when shown. */
@@ -1190,6 +1192,68 @@ export interface UpdateApplyResult {
   message: string;
   url: string | null;
 }
+
+export interface ActiveSessionHint {
+  agentId: string;
+  sessionId: string;
+}
+
+export type RestartSessionStatus = 'running' | 'needs_approval' | 'needs_input';
+
+export type RestartSessionState = 'pending' | 'resuming' | 'resumed' | 'reattached' | 'skipped';
+
+export interface RestartSessionEntry {
+  agentId: string;
+  hostId: string;
+  sessionId: string;
+  runId?: string | null;
+  status: RestartSessionStatus;
+  state: RestartSessionState;
+  skipReason?: string | null;
+}
+
+export interface RestartResumeCounts {
+  pending: number;
+  resuming: number;
+  resumed: number;
+  reattached: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface RestartResumeState {
+  restartId: string;
+  capturedAtSecs: number;
+  ttlSecs: number;
+  gatewayRestarted: boolean;
+  restartedHostId?: string | null;
+  activeSession?: ActiveSessionHint | null;
+  sessions: RestartSessionEntry[];
+  counts: RestartResumeCounts;
+  settled: boolean;
+}
+
+export interface RestartResumeSummary {
+  restartId: string;
+  gatewayRestarted: boolean;
+  restartedHostId?: string | null;
+  activeSession?: ActiveSessionHint | null;
+  pending: number;
+  resuming: number;
+  resumed: number;
+  reattached: number;
+  skipped: number;
+  failed: number;
+  sessionIds: string[];
+  resumedSessionIds: string[];
+  reattachedSessionIds: string[];
+  skippedSessionIds: string[];
+  failedSessionIds: string[];
+  settled: boolean;
+  sessions: RestartSessionEntry[];
+}
+
+export type RestartResumeUpdatedEvent = RestartResumeSummary;
 
 export interface PooledAccount {
   id: string;

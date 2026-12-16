@@ -413,8 +413,22 @@ describe('the Preview mode backend', () => {
       'check_app_updates',
       'get_deploy_status',
       'get_account_pool',
+      'set_active_session_hint',
+      'get_restart_resume_state',
+      'run_restart_resume',
     ];
     expect(previewCommandNames()).toEqual(expect.arrayContaining(startup));
+  });
+
+  it('handles restart-resume commands quietly in Preview mode', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    await expect(
+      call('set_active_session_hint', { agentId: 'agent-alpha', sessionId: 'session-dark-mode' }),
+    ).resolves.toBeNull();
+    await expect(call('get_restart_resume_state')).resolves.toBeNull();
+    await expect(call('run_restart_resume')).resolves.toBeNull();
+    expect(info).not.toHaveBeenCalled();
+    info.mockRestore();
   });
 
   it('serves computer-use tool routes with generic MCP scopes and emits routed events on tool replies', async () => {
