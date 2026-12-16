@@ -24,6 +24,7 @@ import {
 import type { ChangesApi, SessionMessagesPage } from '../changesIpc';
 import type { RightRailContext, SessionHistoryFiles } from '../rightRailTabs';
 import { extractSessionFilesFromMessages } from '../sessionChanges';
+import { createRunTiming } from '../turnTiming';
 import type { ActiveRunState, PersistedMessage, SessionSummary } from '../types';
 import ChangesTab, { _resetChangesScopeForTest } from './ChangesTab.svelte';
 
@@ -385,15 +386,7 @@ describe('This session scope (default)', () => {
         startedAt: 10,
         updatedAt: 10,
         endedAt: null,
-        timing: {
-          sentAt: 10,
-          firstTokenSeenAt: null,
-          phaseTokenAt: null,
-          generationMs: 0,
-          streamedChars: 0,
-          lastEventAt: null,
-          approximate: true,
-        },
+        timing: { ...createRunTiming(10), approximate: true },
       } as ActiveRunState,
     });
     await settle();

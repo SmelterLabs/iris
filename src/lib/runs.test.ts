@@ -327,14 +327,69 @@ describe('turns over the session connection', () => {
     expect(woken).toMatchObject({ origin: 'automation', noticeKind: 'async_delegation_complete', noticeText: 'Audit finished' });
   });
 
-  it('continues one reasoning block from streamed pieces', () => {
+  it('continues one reasoning block from streamed pieces and records timing token signals', () => {
     let state = start();
     state = applyRunStreamPayload(state, framePayload('adm_1', 1, { event: 'reasoning.delta', delta: 'Tea is ' }), 1010);
-    state = applyRunStreamPayload(state, framePayload('adm_1', 2, { event: 'reasoning.delta', delta: 'warm.' }), 1020);
+    state = applyRunStreamPayload(state, framePayload('adm_1', 2, { event: 'reasoning.delta', delta: 'warm.' }), 1510);
     expect(state.status).toBe('running');
     expect(state.reasoning).toBe('Tea is warm.');
     expect(state.parts).toHaveLength(1);
     expect(state.parts[0]).toMatchObject({ kind: 'reasoning', text: 'Tea is warm.' });
+    expect(state.timing.tokenEvents).toBe(2);
+    expect(state.timing.streamedChars).toBe('Tea is warm.'.length);
+    expect(state.timing.sawReasoningDelta).toBe(true);
+    expect(state.timing.firstTokenSeenAt).toBe(1010);
+  });
+
+  it('pauses active model timing during clarify questions and resumes when settled or answered', () => {
+    let state = applyRunStreamPayload(start(), framePayload('adm_1', 1, { event: 'message.start' }), 1000);
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_1', 2, {
+        event: 'clarify.request',
+        request_id: 'q1',
+        question: 'Tea or coffee?',
+      }),
+      2000,
+    );
+    expect(state.timing.paused).toBe(true);
+    expect(state.timing.modelActiveMs).toBe(1000);
+
+    // Answering directly resumes model timing even if clarify.settled arrives late or not at all.
+    const answered = clearAnsweredQuestion(state, state.pendingQuestion!, 22_000);
+    expect(answered.timing.paused).toBe(false);
+    expect(answered.timing.modelPhaseAt).toBe(22_000);
+    expect(answered.timing.modelActiveMs).toBe(1000);
+  });
+
+  it('keeps model timing paused across approval settlement while its tool is still executing', () => {
+    let state = applyRunStreamPayload(start(), framePayload('adm_1', 1, { event: 'message.start' }), 1000);
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_1', 2, { event: 'tool.start', tool: 'terminal', tool_call_id: 'tc_1' }),
+      2000,
+    );
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_1', 3, { event: 'approval.request', request_id: 'p_1', command: 'ls' }),
+      2100,
+    );
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_1', 4, { event: 'approval.settled', request_id: 'p_1' }),
+      12_000,
+    );
+    // Tool tc_1 is still running, so model active time must remain paused.
+    expect(state.timing.paused).toBe(true);
+    expect(state.timing.modelActiveMs).toBe(1000);
+
+    state = applyRunStreamPayload(
+      state,
+      framePayload('adm_1', 5, { event: 'tool.complete', tool: 'terminal', tool_call_id: 'tc_1' }),
+      15_000,
+    );
+    expect(state.timing.paused).toBe(false);
+    expect(state.timing.modelPhaseAt).toBe(15_000);
   });
 
   it('holds a question of the agent until it is settled', () => {

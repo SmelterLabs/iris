@@ -7,6 +7,7 @@ import type {
   RunPart,
   RunQuestion,
   RunStreamPayload,
+  RunTiming,
   RunUsage,
   SentImage,
 } from './types';
@@ -14,7 +15,7 @@ import {
   advanceRunTiming,
   createRunTiming,
   endRunTimingWithoutStream,
-  eventTimeMs,
+  eventTime,
   type TimingSignal,
 } from './turnTiming';
 
@@ -82,7 +83,7 @@ export function createInitialRunState(params: {
     startedAt: now,
     updatedAt: now,
     endedAt: null,
-    timing: createRunTiming(now),
+    timing: createRunTiming(now, { joined: params.joined }),
   };
 }
 
@@ -174,9 +175,17 @@ function parseQuestion(runId: string, data: Record<string, unknown>, nowMs: numb
  * Clears an answered question from the run once the gateway has accepted the answer. A
  * different question that arrived meanwhile is left in place.
  */
-export function clearAnsweredQuestion(run: ActiveRunState, answered: RunQuestion): ActiveRunState {
+export function clearAnsweredQuestion(
+  run: ActiveRunState,
+  answered: RunQuestion,
+  nowMs: number = Date.now(),
+): ActiveRunState {
   if (!run.pendingQuestion || run.pendingQuestion.requestId !== answered.requestId) return run;
-  return { ...run, pendingQuestion: null };
+  const next: ActiveRunState = { ...run, pendingQuestion: null };
+  if (!hasOpenModelBlocker(next) && run.timing.paused && !run.timing.sawGatewayTimestamp) {
+    next.timing = advanceRunTiming(run.timing, 'resume', nowMs, 0, nowMs);
+  }
+  return next;
 }
 
 /**
@@ -197,6 +206,7 @@ export function isApprovalAlreadySettled(err: unknown): boolean {
 export function clearAnsweredApproval(
   run: ActiveRunState,
   answered: RunApprovalRequest,
+  nowMs: number = Date.now(),
 ): ActiveRunState {
   const current = run.pendingApproval;
   if (!current) return run;
@@ -204,11 +214,15 @@ export function clearAnsweredApproval(
     ? current.requestId === answered.requestId
     : current === answered;
   if (!same) return run;
-  return {
+  const next: ActiveRunState = {
     ...run,
     pendingApproval: null,
     status: run.status === 'waiting_for_approval' ? 'running' : run.status,
   };
+  if (!hasOpenModelBlocker(next) && run.timing.paused && !run.timing.sawGatewayTimestamp) {
+    next.timing = advanceRunTiming(run.timing, 'resume', nowMs, 0, nowMs);
+  }
+  return next;
 }
 
 /**
@@ -332,7 +346,32 @@ export function appendRunSteer(
   };
 }
 
-const PAUSE_EVENTS = new Set(['tool.started', 'tool.start', 'subagent.start', 'approval.request']);
+const START_EVENTS = new Set(['run.started', 'message.start']);
+const PAUSE_EVENTS = new Set([
+  'tool.started',
+  'tool.start',
+  'subagent.start',
+  'approval.request',
+  'clarify.request',
+]);
+const RESUME_EVENTS = new Set([
+  'tool.completed',
+  'tool.complete',
+  'tool.failed',
+  'subagent.complete',
+  'approval.responded',
+  'approval.settled',
+  'clarify.settled',
+]);
+const TOOL_EVENTS = new Set([
+  'tool.started',
+  'tool.start',
+  'tool.completed',
+  'tool.complete',
+  'tool.failed',
+  'subagent.start',
+  'subagent.complete',
+]);
 const END_EVENTS = new Set([
   'run.completed',
   'run.cancelled',
@@ -341,9 +380,22 @@ const END_EVENTS = new Set([
   'message.complete',
 ]);
 
+/** True while any tool, sub-agent, approval, or clarify question is still blocking the model. */
+function hasOpenModelBlocker(run: ActiveRunState): boolean {
+  return (
+    run.pendingApproval !== null ||
+    (run.pendingQuestion ?? null) !== null ||
+    run.toolCalls.some((t) => t.status === 'running')
+  );
+}
+
 /** Characters of answer or reasoning text an event streamed; 0 for every other event. */
 function streamedTextLength(eventName: string, data: Record<string, unknown>): number {
-  if (eventName === 'message.delta' || eventName === 'assistant.delta') {
+  if (
+    eventName === 'message.delta' ||
+    eventName === 'assistant.delta' ||
+    eventName === 'reasoning.delta'
+  ) {
     return typeof data.delta === 'string' ? data.delta.length : 0;
   }
   if (eventName === 'reasoning.available') {
@@ -352,11 +404,47 @@ function streamedTextLength(eventName: string, data: Record<string, unknown>): n
   return 0;
 }
 
-/** What an event means for the run's generation timing (see `turnTiming.ts`). */
-function timingSignal(eventName: string, data: Record<string, unknown>): TimingSignal {
-  if (END_EVENTS.has(eventName)) return 'end';
-  if (PAUSE_EVENTS.has(eventName)) return 'pause';
-  return streamedTextLength(eventName, data) > 0 ? 'token' : 'other';
+/** Advances generation and active model timing using the updated post-event run state. */
+function advanceRunTimingFromEvent(
+  prev: ActiveRunState,
+  next: ActiveRunState,
+  eventName: string,
+  data: Record<string, unknown>,
+  nowMs: number,
+): RunTiming {
+  const { atMs, fromGateway } = eventTime(data, nowMs);
+  const isReasoningDelta = eventName === 'reasoning.delta';
+  const isReasoningSummary = eventName === 'reasoning.available';
+  const duplicateSummary = isReasoningSummary && prev.timing.sawReasoningDelta;
+
+  let signal: TimingSignal = 'other';
+  let chars = 0;
+
+  if (END_EVENTS.has(eventName)) {
+    signal = 'end';
+  } else if (START_EVENTS.has(eventName)) {
+    signal = 'start';
+  } else if (PAUSE_EVENTS.has(eventName)) {
+    // A malformed `clarify.request` (missing id or question) is ignored and opens no blocker.
+    signal = eventName === 'clarify.request' && !next.pendingQuestion ? 'other' : 'pause';
+  } else if (RESUME_EVENTS.has(eventName)) {
+    // Only resume active model time once every parallel tool, sub-agent, approval, and question
+    // in the current round has settled.
+    signal = hasOpenModelBlocker(next) ? 'other' : 'resume';
+  } else if (!duplicateSummary) {
+    chars = streamedTextLength(eventName, data);
+    if (chars > 0) signal = 'token';
+  }
+
+  const unstreamedOutput =
+    TOOL_EVENTS.has(eventName) || (isReasoningSummary && !prev.timing.sawReasoningDelta);
+
+  return advanceRunTiming(prev.timing, signal, atMs, chars, nowMs, {
+    fromGatewayTimestamp: fromGateway,
+    isReasoningDelta,
+    unstreamedOutput,
+    isSummaryBlock: isReasoningSummary,
+  });
 }
 
 /**
@@ -404,25 +492,30 @@ export function applyRunStreamPayload(
     lastSeq: seq ?? prev.lastSeq,
     reconnectAttempts: 0,
     updatedAt: nowMs,
-    timing: advanceRunTiming(
-      prev.timing,
-      timingSignal(eventName, data),
-      eventTimeMs(data, nowMs),
-      streamedTextLength(eventName, data),
-      nowMs,
-    ),
   };
 
+  applyRunEventBody(prev, next, eventName, data, nowMs);
+  next.timing = advanceRunTimingFromEvent(prev, next, eventName, data, nowMs);
+  return next;
+}
+
+function applyRunEventBody(
+  prev: ActiveRunState,
+  next: ActiveRunState,
+  eventName: string,
+  data: Record<string, unknown>,
+  nowMs: number,
+): void {
   switch (eventName) {
     case 'run.queued': {
       next.status = 'queued';
-      return next;
+      return;
     }
 
     case 'run.started':
     case 'message.start': {
       next.status = 'running';
-      return next;
+      return;
     }
 
     case 'message.delta':
@@ -431,7 +524,7 @@ export function applyRunStreamPayload(
       if (next.status === 'queued') next.status = 'running';
       next.content = prev.content + delta;
       next.parts = appendToParts(prev.parts, 'text', delta, nowMs);
-      return next;
+      return;
     }
 
     case 'message.interim':
@@ -445,7 +538,7 @@ export function applyRunStreamPayload(
           { kind: 'note', id: `note-${prev.parts.length}`, text, at: nowMs },
         ];
       }
-      return next;
+      return;
     }
 
     case 'reasoning.delta': {
@@ -456,7 +549,7 @@ export function applyRunStreamPayload(
         next.reasoning = prev.reasoning + delta;
         next.parts = appendToParts(prev.parts, 'reasoning', delta, nowMs);
       }
-      return next;
+      return;
     }
 
     case 'reasoning.available': {
@@ -466,7 +559,7 @@ export function applyRunStreamPayload(
         next.reasoning = prev.reasoning ? `${prev.reasoning}\n${text}` : text;
         next.parts = appendToParts(prev.parts, 'reasoning', text, nowMs, '\n');
       }
-      return next;
+      return;
     }
 
     case 'tool.started':
@@ -487,7 +580,7 @@ export function applyRunStreamPayload(
         },
       ];
       next.parts = [...prev.parts, { kind: 'tool', id, at: nowMs }];
-      return next;
+      return;
     }
 
     case 'tool.completed':
@@ -536,7 +629,7 @@ export function applyRunStreamPayload(
         });
       }
       next.toolCalls = updated;
-      return next;
+      return;
     }
 
     case 'subagent.start': {
@@ -554,7 +647,7 @@ export function applyRunStreamPayload(
         },
       ];
       next.parts = [...prev.parts, { kind: 'tool', id: subId, at: nowMs }];
-      return next;
+      return;
     }
 
     case 'subagent.complete': {
@@ -562,7 +655,7 @@ export function applyRunStreamPayload(
       const summary = capDetail(asString(data.summary) ?? asString(data.preview) ?? '');
       const duration = typeof data.duration_seconds === 'number' ? data.duration_seconds : undefined;
       const isError = asString(data.status) === 'failed' || asString(data.status) === 'error';
-      if (!subId) return next;
+      if (!subId) return;
       const updated = [...prev.toolCalls];
       const idx = updated.findIndex((t) => t.id === subId);
       if (idx >= 0) {
@@ -574,37 +667,37 @@ export function applyRunStreamPayload(
         };
       }
       next.toolCalls = updated;
-      return next;
+      return;
     }
 
     case 'approval.request': {
       next.status = 'waiting_for_approval';
       next.pendingApproval = parseApproval(prev.runId, data);
-      return next;
+      return;
     }
 
     case 'approval.responded':
     case 'approval.settled': {
       next.status = 'running';
       next.pendingApproval = null;
-      return next;
+      return;
     }
 
     case 'clarify.request': {
       if (next.status === 'queued') next.status = 'running';
       next.pendingQuestion = parseQuestion(prev.runId, data, nowMs) ?? prev.pendingQuestion ?? null;
-      return next;
+      return;
     }
 
     case 'clarify.settled': {
       const settled = asString(data.request_id);
       if (!settled || prev.pendingQuestion?.requestId === settled) next.pendingQuestion = null;
-      return next;
+      return;
     }
 
     case 'run.steered': {
       next.status = 'running';
-      return next;
+      return;
     }
 
     case 'model.route': {
@@ -617,7 +710,7 @@ export function applyRunStreamPayload(
       const reason = asString(data.reason);
       if (action === 'restored' || action === 'failed_open' || data.temporary === false) {
         next.activeRoute = null;
-        return next;
+        return;
       }
       if (model) {
         const entry: RunModelRoute = { route, action, model, provider, effort, reason };
@@ -632,7 +725,7 @@ export function applyRunStreamPayload(
         );
         next.usedRoutes = duplicate ? prior : [...prior, entry];
       }
-      return next;
+      return;
     }
 
     case 'message.complete': {
@@ -645,7 +738,7 @@ export function applyRunStreamPayload(
       if (data.persisted === true) next.persisted = true;
       if (outcome === 'cancelled') {
         next.status = 'cancelled';
-        return next;
+        return;
       }
       if (outcome === 'failed' || outcome === 'error' || outcome === 'interrupted') {
         next.status = outcome === 'interrupted' ? 'interrupted' : 'failed';
@@ -655,7 +748,7 @@ export function applyRunStreamPayload(
           asString(data.content) ??
           asString(data.turn_exit_reason) ??
           (outcome === 'interrupted' ? 'Run interrupted by gateway restart.' : 'Run failed.');
-        return next;
+        return;
       }
       next.status = 'completed';
       const finalOutput =
@@ -677,7 +770,7 @@ export function applyRunStreamPayload(
         next.requestedProvider = asString(requested?.provider) ?? prev.requestedProvider ?? null;
       }
       next.error = null;
-      return next;
+      return;
     }
 
     case 'run.completed': {
@@ -703,7 +796,7 @@ export function applyRunStreamPayload(
       }
       next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
       next.error = null;
-      return next;
+      return;
     }
 
     case 'run.cancelled': {
@@ -713,7 +806,7 @@ export function applyRunStreamPayload(
       next.pendingQuestion = null;
       next.activeRoute = null;
       next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
-      return next;
+      return;
     }
 
     case 'run.failed':
@@ -728,11 +821,11 @@ export function applyRunStreamPayload(
         asString(data.turn_exit_reason) ??
         (eventName === 'run.interrupted' ? 'Run interrupted by gateway restart.' : 'Run failed.');
       next.pendingSteer = asString(data.pending_steer) ?? prev.pendingSteer;
-      return next;
+      return;
     }
 
     default:
-      return next;
+      return;
   }
 }
 
