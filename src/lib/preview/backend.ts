@@ -1238,14 +1238,31 @@ const handlers: Record<string, Handler> = {
     if (end === -1) throw new Error('Preview mode: that message is no longer in the session.');
     return summarize(copySession(source, source.messages.slice(0, end + 1)));
   },
-  get_session_messages: ({ agentId, sessionId, limit, offset }) => {
+  get_session_messages: ({ agentId, sessionId, limit, offset, beforeCursor }) => {
     const session = findSession(agentId, sessionId);
-    const start = typeof offset === 'number' ? offset : 0;
-    const end = typeof limit === 'number' ? start + limit : undefined;
+    const total = session.messages.length;
+    const pageLimit = typeof limit === 'number' && limit > 0 ? limit : total;
+    let end = total;
+    if (typeof beforeCursor === 'string' && beforeCursor.trim().length > 0) {
+      const parsed = Number.parseInt(beforeCursor, 10);
+      if (Number.isFinite(parsed) && parsed >= 0) end = Math.min(total, parsed);
+    } else if (typeof offset === 'number' && offset > 0) {
+      end = Math.max(0, total - offset);
+    }
+    const start = Math.max(0, end - pageLimit);
+    const hasMore = start > 0;
     return {
       data: clone(session.messages.slice(start, end)),
       session_id: session.id,
-      forkRevision: `preview-${session.messages.length}`,
+      forkRevision: `preview-${total}`,
+      pagination: {
+        limit: pageLimit,
+        offset: typeof offset === 'number' ? offset : 0,
+        order: 'latest',
+        returned: end - start,
+        has_more: hasMore,
+        next_cursor: hasMore ? String(start) : null,
+      },
     };
   },
   set_session_model: ({ agentId, sessionId, body }) => {

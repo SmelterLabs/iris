@@ -1340,15 +1340,21 @@ impl GatewayClient {
         session_id: &str,
         limit: Option<u32>,
         offset: Option<u32>,
+        before_cursor: Option<&str>,
     ) -> Result<Value, GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/api/sessions/{session_id}/messages");
         let mut req = self.authed_request(&self.http, Method::GET, &url, host)?;
-        let mut params: Vec<(&str, String)> = vec![("order", "latest".to_string())];
+        let mut params: Vec<(&str, String)> = vec![
+            ("order", "latest".to_string()),
+            ("include_compacted", "true".to_string()),
+        ];
         if let Some(l) = limit {
             params.push(("limit", l.to_string()));
         }
-        if let Some(o) = offset {
+        if let Some(cursor) = before_cursor.map(str::trim).filter(|c| !c.is_empty()) {
+            params.push(("before_cursor", cursor.to_string()));
+        } else if let Some(o) = offset {
             if o > 0 {
                 params.push(("offset", o.to_string()));
             }
@@ -3372,7 +3378,7 @@ mod tests {
                 assert!(head.to_lowercase().contains("authorization: bearer test-secret"));
                 let mut extra = String::new();
                 let (status, payload) = if index == 0 {
-                    assert!(head.starts_with("GET /p/worker/api/sessions/sample/messages?order=latest&limit=200"));
+                    assert!(head.starts_with("GET /p/worker/api/sessions/sample/messages?order=latest&include_compacted=true&limit=200"));
                     assert!(head.contains("x-iris-fork-revision: 1"));
                     extra = format!("x-iris-fork-revision: {}\r\n", "a".repeat(64));
                     ("200 OK", serde_json::json!({"session_id":"sample","data":[]}))
@@ -3404,7 +3410,7 @@ mod tests {
                 socket.write_all(response.as_bytes()).await.unwrap();
             }
         });
-        let page = client.get_session_messages(&cfg, "agent-worker", "sample", Some(200), None).await.unwrap();
+        let page = client.get_session_messages(&cfg, "agent-worker", "sample", Some(200), None, None).await.unwrap();
         let revision = page["forkRevision"].as_str().unwrap();
         let request_id = "b".repeat(32);
         let fork = || client.fork_through_message(&cfg, "agent-worker", "sample", 321, revision, &request_id);

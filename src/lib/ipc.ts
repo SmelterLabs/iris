@@ -283,12 +283,14 @@ export async function getSessionMessages(
   sessionId: string,
   limit?: number,
   offset?: number,
+  beforeCursor?: string | null,
 ): Promise<unknown> {
   return invokeCommand<unknown>('get_session_messages', {
     agentId,
     sessionId,
     limit: limit ?? null,
     offset: offset ?? null,
+    beforeCursor: beforeCursor ?? null,
   });
 }
 

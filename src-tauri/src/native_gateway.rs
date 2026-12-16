@@ -715,8 +715,12 @@ fn build_session_messages_path(
     profile: Option<&str>,
     limit: Option<u32>,
     offset: Option<u32>,
+    before_cursor: Option<&str>,
 ) -> String {
-    let mut parts: Vec<String> = vec!["order=latest".to_string()];
+    let mut parts: Vec<String> = vec![
+        "order=latest".to_string(),
+        "include_compacted=true".to_string(),
+    ];
     let pq = profile_query(profile);
     if !pq.is_empty() {
         parts.push(pq);
@@ -724,7 +728,9 @@ fn build_session_messages_path(
     if let Some(lim) = limit {
         parts.push(format!("limit={lim}"));
     }
-    if let Some(off) = offset.filter(|&o| o > 0) {
+    if let Some(cursor) = before_cursor.map(str::trim).filter(|c| !c.is_empty()) {
+        parts.push(format!("before_cursor={}", urlencoding_simple(cursor)));
+    } else if let Some(off) = offset.filter(|&o| o > 0) {
         parts.push(format!("offset={off}"));
     }
     format!(
@@ -741,11 +747,18 @@ pub async fn get_session_messages_native(
     session_id: &str,
     limit: Option<u32>,
     offset: Option<u32>,
+    before_cursor: Option<&str>,
 ) -> Result<Option<Value>, String> {
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let path = build_session_messages_path(session_id, profile.as_deref(), limit, offset);
+    let path = build_session_messages_path(
+        session_id,
+        profile.as_deref(),
+        limit,
+        offset,
+        before_cursor,
+    );
     match host_link
         .native_http(
             state.gateway.http_client(),
@@ -767,11 +780,14 @@ pub async fn get_session_messages_native(
     }
 
     // Fallback to WS `session.transcript` (e.g. compaction lineage or subagent transcript).
-    let params = json!({
+    let mut params = json!({
         "session_id": session_id,
         "order": "latest",
         "limit": limit.unwrap_or(200),
     });
+    if let Some(cursor) = before_cursor.map(str::trim).filter(|c| !c.is_empty()) {
+        params["cursor"] = Value::String(cursor.to_string());
+    }
     match host_link
         .rpc_call(profile.as_deref(), "session.transcript", params, RPC_TIMEOUT)
         .await
@@ -802,10 +818,16 @@ pub async fn get_session_messages_native(
                     })
                 })
                 .collect();
+            let next_cursor = val.get("next_cursor").cloned().unwrap_or(Value::Null);
+            let has_more = next_cursor.as_str().is_some_and(|s| !s.is_empty());
             Ok(Some(json!({
                 "session_id": session_id,
                 "messages": messages,
-                "next_cursor": val.get("next_cursor"),
+                "next_cursor": next_cursor,
+                "pagination": {
+                    "has_more": has_more,
+                    "next_cursor": next_cursor,
+                },
             })))
         }
         Err(err) => Err(map_native_err(err)),
@@ -2940,16 +2962,26 @@ mod tests {
     #[test]
     fn session_messages_path_always_requests_latest_order() {
         assert_eq!(
-            build_session_messages_path("local-1", None, Some(200), None),
-            "/api/sessions/local-1/messages?order=latest&limit=200"
+            build_session_messages_path("local-1", None, Some(200), None, None),
+            "/api/sessions/local-1/messages?order=latest&include_compacted=true&limit=200"
         );
         assert_eq!(
-            build_session_messages_path("local-1", Some("worker"), Some(200), Some(0)),
-            "/api/sessions/local-1/messages?order=latest&profile=worker&limit=200"
+            build_session_messages_path("local-1", Some("worker"), Some(200), Some(0), None),
+            "/api/sessions/local-1/messages?order=latest&include_compacted=true&profile=worker&limit=200"
         );
         assert_eq!(
-            build_session_messages_path("local-1", Some("worker"), Some(50), Some(200)),
-            "/api/sessions/local-1/messages?order=latest&profile=worker&limit=50&offset=200"
+            build_session_messages_path("local-1", Some("worker"), Some(50), Some(200), None),
+            "/api/sessions/local-1/messages?order=latest&include_compacted=true&profile=worker&limit=50&offset=200"
+        );
+        assert_eq!(
+            build_session_messages_path(
+                "local-1",
+                Some("worker"),
+                Some(200),
+                Some(50),
+                Some("cur+1/2=")
+            ),
+            "/api/sessions/local-1/messages?order=latest&include_compacted=true&profile=worker&limit=200&before_cursor=cur%2B1%2F2%3D"
         );
     }
 
