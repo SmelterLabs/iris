@@ -1,22 +1,46 @@
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
 
   interface Props {
     tasks?: boolean;
     tucked: boolean;
     listOpen: boolean;
     working: boolean;
+    activeCount?: number;
+    heading?: string;
     summary: string;
     toggleTuck: () => void;
     toggleList: () => void;
-    icon: Snippet;
+    icon?: Snippet;
     action?: Snippet;
     children: Snippet;
   }
 
-  let { tasks = false, tucked, listOpen, working, summary,
-    toggleTuck, toggleList, icon, action, children }: Props = $props();
+  let {
+    tasks = false,
+    tucked,
+    listOpen,
+    working,
+    activeCount,
+    heading,
+    summary,
+    toggleTuck,
+    toggleList,
+    icon,
+    action,
+    children,
+  }: Props = $props();
   const name = $derived(tasks ? 'background tasks pane' : 'agent pane');
+  const effectiveActiveCount = $derived(activeCount ?? (working ? 1 : 0));
+  const isWorking = $derived(effectiveActiveCount > 0 || (activeCount === undefined && working));
+  const fullSummary = $derived(heading ? (summary ? `${heading} · ${summary}` : heading) : summary);
+  const handleLabel = $derived(
+    tasks
+      ? summary
+        ? `Background tasks: ${summary}`
+        : 'Background tasks'
+      : `Agent pane: ${summary}`,
+  );
 
   /** Where a height set by hand is kept, with the other small preferences of the webview. */
   const HEIGHT_KEY = untrack(() => tasks ? 'iris.taskPaneHeight' : 'iris.agentPaneHeight');
@@ -50,11 +74,31 @@
 
   let layerEl = $state<HTMLElement | null>(null);
   let glowEl = $state<HTMLElement | null>(null);
+  let tuckBtn = $state<HTMLButtonElement | null>(null);
+  let handleBtn = $state<HTMLButtonElement | null>(null);
   /** The height set by hand, in pixels; null while the pane fits its rows. */
   let userHeight = $state(untrack(storedHeight));
   /** The tallest the stage allows, read when the handle is used; null before that. */
   let ceiling = $state<number | null>(null);
   let drag: { startY: number; startHeight: number } | null = null;
+
+  async function handleTuck() {
+    const moveFocus = document.activeElement === tuckBtn;
+    toggleTuck();
+    if (moveFocus) {
+      await tick();
+      handleBtn?.focus();
+    }
+  }
+
+  async function handleUntuck() {
+    const moveFocus = document.activeElement === handleBtn;
+    toggleTuck();
+    if (moveFocus) {
+      await tick();
+      tuckBtn?.focus();
+    }
+  }
 
   /**
    * Reads the stage once, at the start of a drag or a key press, never while moving. Returns
@@ -124,32 +168,70 @@
   data-agent-pane-layer={tasks ? undefined : true} data-task-pane-layer={tasks ? true : undefined}
   bind:this={layerEl}
 >
+  {#if tucked}
+    <button
+      type="button"
+      class="iris-agent-pane-handle iris-float iris-focus-ring"
+      class:iris-agent-pane-handle-working={isWorking}
+      class:iris-agent-pane-handle-idle={!isWorking}
+      aria-label={handleLabel}
+      aria-expanded="false"
+      aria-controls={paneId}
+      title="Show the {name}"
+      data-agent-pane-handle={tasks ? undefined : true}
+      data-task-pane-handle={tasks ? true : undefined}
+      bind:this={handleBtn}
+      onclick={handleUntuck}
+    >
+      {#if isWorking}
+        <svg
+          class="iris-working-spinner"
+          viewBox="0 0 12 12"
+          width="10"
+          height="10"
+          aria-hidden="true"
+          data-agent-pane-spinner={tasks ? undefined : true}
+          data-task-pane-spinner={tasks ? true : undefined}
+        >
+          <circle class="iris-working-spinner-track" cx="6" cy="6" r="4.25" fill="none" stroke-width="1.5" />
+          <circle
+            class="iris-working-spinner-arc"
+            cx="6"
+            cy="6"
+            r="4.25"
+            fill="none"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-dasharray="10 18"
+          />
+        </svg>
+        <span
+          class="iris-agent-pane-handle-count"
+          data-agent-pane-count={tasks ? undefined : true}
+          data-task-pane-count={tasks ? true : undefined}
+        >{effectiveActiveCount}</span>
+      {:else}
+        <svg
+          class="iris-agent-pane-handle-chevron"
+          viewBox="0 0 8 12"
+          width="6"
+          height="9"
+          aria-hidden="true"
+        >
+          <path d="M6.2 1.5 1.8 6l4.4 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      {/if}
+    </button>
+  {/if}
+
   <div
     class="iris-agent-pane"
+    class:iris-task-pane={tasks}
     class:iris-agent-pane-tucked={tucked}
     class:iris-agent-pane-collapsed={!listOpen}
     data-agent-pane={tasks ? undefined : true} data-task-pane={tasks ? true : undefined}
     data-tucked={tucked ? 'true' : 'false'}
   >
-    <button
-      type="button"
-      class="iris-agent-pane-tick iris-float iris-focus-ring"
-      aria-label="{tasks ? 'Background tasks' : 'Agent pane'}: {summary}"
-      aria-expanded={!tucked}
-      aria-controls={paneId}
-      title={tucked ? `Show the ${name}` : `Tuck the ${name} away`}
-      data-agent-pane-tick={tasks ? undefined : true} data-task-pane-tick={tasks ? true : undefined}
-      onclick={toggleTuck}
-    >
-      {#if tucked && working}
-        <span class="iris-agent-pane-pulse" data-agent-pane-pulse={tasks ? undefined : true} data-task-pane-pulse={tasks ? true : undefined} aria-hidden="true"></span>
-      {/if}
-      <svg class="iris-agent-pane-tick-chevron" viewBox="0 0 8 12" width="7" height="10" aria-hidden="true">
-        <path d="M1.5 1.5 6 6l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-      <span class="iris-agent-pane-tick-bar" aria-hidden="true"></span>
-    </button>
-
     <div
       class="iris-agent-pane-glow"
       class:iris-agent-pane-sized={listOpen && userHeight !== null}
@@ -166,9 +248,18 @@
         data-agent-pane-island={tasks ? undefined : true} data-task-pane-island={tasks ? true : undefined}
       >
         <div class="iris-agent-pane-head">
-          {@render icon()}
-          <span class="iris-agent-pane-title text-scaled-[11.5px]" title={summary} data-agent-pane-summary={tasks ? undefined : true} data-task-pane-summary={tasks ? true : undefined}>
-            {summary}
+          {@render icon?.()}
+          <span
+            class="iris-agent-pane-title text-scaled-[11.5px]"
+            title={fullSummary}
+            data-agent-pane-summary={tasks ? undefined : true}
+            data-task-pane-summary={tasks ? true : undefined}
+          >
+            {#if heading}
+              <span class="iris-agent-pane-heading">{heading}</span>{#if summary}<span class="iris-agent-pane-count">{' '}· {summary}</span>{/if}
+            {:else}
+              {summary}
+            {/if}
           </span>
           {@render action?.()}
           <button
@@ -177,12 +268,28 @@
             aria-label={tasks ? 'Background task list' : 'Sub-agent list'}
             aria-expanded={listOpen}
             aria-controls={listId}
-            title={`${summary}\n${listOpen ? 'Collapse the list' : 'Expand the list'}`}
+            title={`${fullSummary}\n${listOpen ? 'Collapse the list' : 'Expand the list'}`}
             data-agent-pane-collapse={tasks ? undefined : true} data-task-pane-collapse={tasks ? true : undefined}
             onclick={toggleList}
           >
-            <svg viewBox="0 0 12 8" width="10" height="7" aria-hidden="true">
-              <path d="M1.5 1.5 6 6l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+            <svg viewBox="0 0 12 8" width="9" height="6" aria-hidden="true">
+              <path d="M1.5 1.5 6 6l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="iris-agent-pane-tuck iris-focus-ring"
+            aria-label="Tuck the {name} away"
+            aria-expanded={!tucked}
+            aria-controls={paneId}
+            title="Tuck the {name} away"
+            data-agent-pane-tuck={tasks ? undefined : true}
+            data-task-pane-tuck={tasks ? true : undefined}
+            bind:this={tuckBtn}
+            onclick={handleTuck}
+          >
+            <svg viewBox="0 0 8 12" width="6" height="9" aria-hidden="true">
+              <path d="M1.8 1.5 6.2 6l-4.4 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </button>
         </div>
@@ -232,94 +339,100 @@
       container-type: size;
       pointer-events: none;
     }
-    /* Centred on the stage's right edge. One transform carries both the centring and the
+    /* Docked flush to the stage's right edge. One transform carries both the centring and the
        slide (`--agent-pane-x`), so tucking never moves the pane up or down. */
     .iris-agent-pane {
-      --agent-pane-tick: 26px;
       --agent-pane-edge: 14px;
       --agent-pane-x: 0px;
       position: absolute;
       top: 50%;
-      right: 16px;
+      right: 0;
       display: flex;
       align-items: center;
-      max-width: calc(100% - 24px);
+      max-width: calc(100% - 12px);
       pointer-events: auto;
       transform: translate(var(--agent-pane-x), -50%);
-      transition:
-        right 300ms var(--agent-pane-ease),
-        transform 300ms var(--agent-pane-ease);
+      transition: transform 280ms var(--agent-pane-ease);
     }
-    /* Tucked: everything but the tick is past the edge the pane stands against. */
+    /* Tucked: slide the drawer cleanly past the right edge. */
     .iris-agent-pane-tucked {
-      --agent-pane-x: calc(100% - var(--agent-pane-tick));
-      right: 0;
+      --agent-pane-x: 100%;
+      pointer-events: none;
     }
     /* A pane that has just appeared comes in from past the right edge, already centred. */
     @starting-style {
       .iris-agent-pane {
-        transform: translate(calc(100% + 16px), -50%);
+        transform: translate(100%, -50%);
       }
     }
 
-    .iris-agent-pane-tick {
+    /* Sleek tucked pull-out pill lip ("Handle 1 · Micro Count Chip"). */
+    .iris-agent-pane-handle {
+      position: absolute;
+      top: 50%;
+      right: 0;
       z-index: 2;
-      display: flex;
-      flex: none;
-      flex-direction: column;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 4px;
-      width: var(--agent-pane-tick);
-      height: 44px;
-      padding: 0;
-      border: 0;
-      border-radius: 12px 0 0 12px;
-      color: var(--text-muted);
+      height: 26px;
+      padding: 0 6px 0 7px;
+      border: 1px solid var(--working-pane-border);
+      border-right: 0;
+      border-radius: 999px 0 0 999px;
+      box-shadow:
+        inset 0 1px 0 var(--glass-edge),
+        var(--working-pane-shadow);
+      color: var(--text);
+      font-weight: 400;
+      line-height: 1;
       cursor: pointer;
-      transition: color 150ms ease;
+      pointer-events: auto;
+      transform: translate(0, -50%);
+      transition:
+        padding-right 160ms ease,
+        border-color 160ms ease,
+        color 160ms ease,
+        opacity 180ms ease,
+        transform 220ms var(--agent-pane-ease);
     }
-    /* Beside a pane that is only its header, the tick is no taller than the header. */
-    .iris-agent-pane-collapsed .iris-agent-pane-tick {
-      height: 28px;
-      gap: 2px;
+    .iris-agent-pane-handle-idle {
+      padding: 0 5px 0 6px;
+      color: var(--text-dim);
     }
-    .iris-agent-pane-collapsed .iris-agent-pane-tick-bar {
-      height: 8px;
-    }
-    .iris-agent-pane-tick:hover {
+    .iris-agent-pane-handle:hover {
+      padding-right: 9px;
+      border-color: var(--working-pane-border-hover);
       color: var(--ink);
     }
-    .iris-agent-pane-tick-chevron {
-      transition: transform 300ms var(--agent-pane-ease);
+    .iris-agent-pane-handle-idle:hover {
+      padding-right: 8px;
     }
-    /* Points the way the pane will go: right to tuck it, left to pull it out. */
-    .iris-agent-pane-tucked .iris-agent-pane-tick-chevron {
-      transform: rotate(180deg);
+    @starting-style {
+      .iris-agent-pane-handle {
+        opacity: 0;
+        transform: translate(100%, -50%);
+      }
     }
-    .iris-agent-pane-tick-bar {
-      width: 3px;
-      height: 14px;
-      border-radius: 999px;
-      background: var(--agent-pane-tick-bar);
-      transition:
-        background 150ms ease,
-        height 150ms ease;
+    .iris-agent-pane-handle-count {
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
     }
-    .iris-agent-pane-tick:hover .iris-agent-pane-tick-bar {
-      height: 18px;
-      background: var(--accent-ink);
+    .iris-working-spinner {
+      flex: none;
+      overflow: visible;
     }
-    .iris-agent-pane-collapsed .iris-agent-pane-tick:hover .iris-agent-pane-tick-bar {
-      height: 10px;
+    .iris-working-spinner-track {
+      stroke: var(--working-spinner-track);
     }
-    .iris-agent-pane-pulse {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--accent);
-      box-shadow: 0 0 8px var(--accent);
-      animation: iris-agent-pane-breathe 1.6s ease-in-out infinite;
+    .iris-working-spinner-arc {
+      stroke: var(--working-spinner);
+      transform-origin: center;
+      animation: iris-working-spin 0.9s linear infinite;
     }
 
     /* The accent light under the pane, on a box of its own so the glass keeps its shadow.
@@ -330,37 +443,45 @@
       flex-direction: column;
       min-width: 0;
       max-height: calc(100cqh - 2 * var(--agent-pane-edge));
-      border-radius: 13px;
-      box-shadow: 0 4px 14px -6px var(--agent-pane-glow);
+      border-radius: 10px 0 0 10px;
+      box-shadow: 0 4px 14px -8px var(--agent-pane-glow);
     }
     .iris-agent-pane-island {
       position: relative;
       display: flex;
       flex-direction: column;
-      width: 300px;
+      width: 264px;
       max-width: 100%;
       min-height: 0;
       overflow: hidden;
-      border-radius: 13px;
+      border: 1px solid var(--working-pane-border);
+      border-right: 0;
+      border-radius: 10px 0 0 10px;
+      box-shadow:
+        inset 0 1px 0 var(--glass-edge),
+        var(--working-pane-shadow);
       transition: opacity 220ms ease;
+    }
+    .iris-task-pane .iris-agent-pane-island {
+      width: 242px;
     }
     .iris-agent-pane-collapsed .iris-agent-pane-island {
       width: auto;
     }
     .iris-agent-pane-tucked .iris-agent-pane-island {
-      opacity: 0.25;
+      opacity: 0;
     }
 
-    /* The whole header collapses and expands the list: the chevron button is stretched
-       over it, and the Compare pill sits above that. Only the count line gives way when
-       the pane is narrow; the logos, Compare and the chevron keep their width. */
+    /* The left side of the header collapses and expands the list: the chevron button stretches
+       over it, while Compare and the Tuck chevron sit above at z-index 1. Only the summary
+       gives way when the pane is narrow; the logos, Compare and the icon buttons keep their width. */
     .iris-agent-pane-head {
       position: relative;
       display: flex;
       flex: none;
       align-items: center;
-      gap: 5px;
-      padding: 3px 7px;
+      gap: 4px;
+      padding: 4px 5px 4px 7px;
       font-weight: 400;
       line-height: 1.2;
       transition: background 150ms ease;
@@ -388,6 +509,14 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .iris-agent-pane-heading {
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .iris-agent-pane-count {
+      color: var(--text-dim);
+      font-weight: 400;
+    }
     .iris-agent-pane-compare {
       position: relative;
       z-index: 1;
@@ -409,7 +538,8 @@
       background: var(--subagent-pill-quiet-hover);
       color: var(--ink);
     }
-    .iris-agent-pane-chevron {
+    .iris-agent-pane-chevron,
+    .iris-agent-pane-tuck {
       display: inline-flex;
       flex: none;
       align-items: center;
@@ -418,15 +548,29 @@
       height: 18px;
       padding: 0;
       border: 0;
-      border-radius: 999px;
+      border-radius: 5px;
       background: transparent;
       color: var(--text-dim);
       cursor: pointer;
+      transition:
+        background 150ms ease,
+        color 150ms ease;
     }
     .iris-agent-pane-chevron::after {
       content: '';
       position: absolute;
       inset: 0;
+    }
+    .iris-agent-pane-chevron:hover,
+    .iris-agent-pane-tuck:hover {
+      color: var(--ink);
+    }
+    .iris-agent-pane-tuck {
+      position: relative;
+      z-index: 1;
+    }
+    .iris-agent-pane-tuck:hover {
+      background: var(--subagent-row-wash-hover);
     }
     .iris-agent-pane-chevron svg {
       transition: transform 200ms ease;
@@ -434,7 +578,7 @@
     .iris-agent-pane-chevron[aria-expanded='true'] svg {
       transform: rotate(180deg);
     }
-    /* A stage narrower than the header: the logos go first, so Compare and the chevron
+    /* A stage narrower than the header: the logos go first, so Compare and the buttons
        are never the part that is cut. */
     @container (max-width: 270px) {
       .iris-agent-pane-logos {
@@ -451,7 +595,7 @@
       gap: 1px;
       min-height: 0;
       overflow-y: auto;
-      padding: 2px 4px 6px;
+      padding: 3px 4px 6px;
       border-top: 1px solid var(--glass-hairline);
     }
     /* A height set from the handle. The ceiling on `.iris-agent-pane-glow` still wins, so a
@@ -562,15 +706,9 @@
       opacity: 1;
     }
 
-    @keyframes iris-agent-pane-breathe {
-      0%,
-      100% {
-        opacity: 0.95;
-        transform: scale(1);
-      }
-      50% {
-        opacity: 0.45;
-        transform: scale(0.92);
+    @keyframes iris-working-spin {
+      to {
+        transform: rotate(360deg);
       }
     }
 
@@ -578,15 +716,15 @@
       .iris-agent-pane-layer,
       .iris-agent-pane,
       .iris-agent-pane-island,
-      .iris-agent-pane-tick-chevron,
-      .iris-agent-pane-tick-bar,
+      .iris-agent-pane-handle,
       .iris-agent-pane-chevron svg,
+      .iris-agent-pane-tuck,
       .iris-agent-pane-earlier-toggle,
       .iris-agent-pane-earlier-toggle svg,
       .iris-agent-pane-resize-grip {
         transition: none;
       }
-      .iris-agent-pane-pulse {
+      .iris-working-spinner-arc {
         animation: none;
       }
     }
@@ -610,6 +748,7 @@
         position: relative;
         inset: auto;
         flex: none;
+        min-height: 32px;
         container-type: inline-size;
         padding-block: 3px;
       }
@@ -619,6 +758,10 @@
         margin-left: auto;
         width: fit-content;
         translate: 0 50%;
+      }
+      .iris-agent-pane-tucked {
+        height: 26px;
+        overflow: hidden;
       }
       .iris-agent-pane-glow {
         max-height: calc(50cqh - 20px);

@@ -1128,6 +1128,8 @@ select optgroup {
 @media (prefers-contrast: more) {
   :root:root {
     --float-border: var(--float-border-contrast);
+    --working-pane-border: var(--float-border-contrast);
+    --working-pane-border-hover: var(--float-border-contrast);
   }
 }
 

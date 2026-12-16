@@ -18,7 +18,7 @@ const NOW = 1_800_000_000_000;
 let mounted: Record<string, unknown>[] = [];
 
 /** The component's stylesheet. */
-const styleOf = (source: string) => source.slice(source.indexOf('<style>'));
+const styleOf = (source: string) => source.slice(source.indexOf('<style>')).replace(/\r\n/g, '\n');
 
 /** The declarations of one rule of a component's stylesheet. */
 function rule(source: string, selector: string): string {
@@ -111,11 +111,13 @@ function render(items: SubagentState[] | null, extra: Partial<PaneProps> = {}) {
 }
 
 const pane = () => document.querySelector<HTMLElement>('[data-agent-pane]');
-const tick = () => document.querySelector<HTMLButtonElement>('[data-agent-pane-tick]')!;
+const tuckBtn = () => document.querySelector<HTMLButtonElement>('[data-agent-pane-tuck]')!;
+const handle = () => document.querySelector<HTMLButtonElement>('[data-agent-pane-handle]');
 const island = () => document.querySelector<HTMLElement>('[data-agent-pane-island]')!;
 /** Whether the pane's body is out of reach of the pointer and the keyboard. */
 const inert = () => island().inert === true || island().hasAttribute('inert');
-const pulse = () => document.querySelector('[data-agent-pane-pulse]');
+const spinner = () => document.querySelector('[data-agent-pane-spinner]');
+const handleCount = () => document.querySelector('[data-agent-pane-count]')?.textContent?.trim();
 const summary = () =>
   document.querySelector('[data-agent-pane-summary]')?.textContent?.replace(/\s+/g, ' ').trim();
 const row = (id: string) =>
@@ -166,7 +168,8 @@ describe('AgentWorkingPane', () => {
 
     expect(pane()).not.toBeNull();
     expect(tucked()).toBe(false);
-    expect(tick().getAttribute('aria-expanded')).toBe('true');
+    expect(handle()).toBeNull();
+    expect(tuckBtn().getAttribute('aria-expanded')).toBe('true');
     expect(inert()).toBe(false);
     expect(row('sub-a')).not.toBeNull();
   });
@@ -187,7 +190,7 @@ describe('AgentWorkingPane', () => {
 
   it('remembers a dismissal across chat switches until a different run arrives', () => {
     const view = render([running()], { sessionKey: 'agent-a::chat' });
-    click(tick());
+    click(tuckBtn());
     const finished = returned({ subagentId: 'sub-a' });
     view.setItems([finished]);
     expect(tucked()).toBe(true);
@@ -210,7 +213,7 @@ describe('AgentWorkingPane', () => {
   it('expands a closed pane for a new task while the previous one is still running', () => {
     const view = render([running()]);
     click(document.querySelector<HTMLButtonElement>('[data-agent-pane-collapse]')!);
-    click(tick());
+    click(tuckBtn());
     const next = { subagentId: 'next', delegationId: 'del-2', startedAt: NOW };
     view.setItems([running(), running(next)]);
     expect(tucked()).toBe(false);
@@ -228,59 +231,77 @@ describe('AgentWorkingPane', () => {
     expect(summary()).toBe('1 agent working');
   });
 
-  it('tucks away and comes back out from the tick, which says which state it is in', () => {
+  it('tucks away from the header button and pulls back out from the edge handle', () => {
     render([running(), returned()]);
-    const handle = tick();
-    expect(handle.getAttribute('aria-label')).toBe('Agent pane: 1 working · 1 returned');
-    expect(handle.getAttribute('aria-controls')).toBe(island().id);
-    expect(handle.getAttribute('aria-expanded')).toBe('true');
+    // Nothing protrudes off the left edge while the drawer is open.
+    expect(handle()).toBeNull();
+    expect(tuckBtn().getAttribute('aria-controls')).toBe(island().id);
+    expect(tuckBtn().getAttribute('aria-expanded')).toBe('true');
+    expect(tuckBtn().title).toBe('Tuck the agent pane away');
 
-    click(handle);
+    click(tuckBtn());
     expect(tucked()).toBe(true);
     expect(pane()!.classList.contains('iris-agent-pane-tucked')).toBe(true);
-    expect(handle.getAttribute('aria-expanded')).toBe('false');
-    // Nothing in a tucked pane can be reached or clicked; the tick still can.
+    const chip = handle()!;
+    expect(chip).not.toBeNull();
+    expect(chip.getAttribute('aria-label')).toBe('Agent pane: 1 working · 1 returned');
+    expect(chip.getAttribute('aria-controls')).toBe(island().id);
+    expect(chip.getAttribute('aria-expanded')).toBe('false');
+    // Nothing in a tucked pane can be reached or clicked; the handle still can.
     expect(inert()).toBe(true);
-    expect(island().contains(handle)).toBe(false);
+    expect(island().contains(chip)).toBe(false);
 
-    click(handle);
+    click(chip);
     expect(tucked()).toBe(false);
-    expect(handle.getAttribute('aria-expanded')).toBe('true');
+    expect(handle()).toBeNull();
+    expect(tuckBtn().getAttribute('aria-expanded')).toBe('true');
     expect(inert()).toBe(false);
   });
 
-  it('is a real button, so the keyboard reaches it', () => {
+  it('exposes real keyboard-reachable buttons for tucking and pulling back out', () => {
     render([running()]);
-    expect(tick().tagName).toBe('BUTTON');
-    expect(tick().getAttribute('type')).toBe('button');
-    expect(tick().tabIndex).toBe(0);
+    expect(tuckBtn().tagName).toBe('BUTTON');
+    expect(tuckBtn().getAttribute('type')).toBe('button');
+    expect(tuckBtn().tabIndex).toBe(0);
+
+    click(tuckBtn());
+    const chip = handle()!;
+    expect(chip.tagName).toBe('BUTTON');
+    expect(chip.getAttribute('type')).toBe('button');
+    expect(chip.tabIndex).toBe(0);
   });
 
-  it('shows the pulsing dot on the tick only while tucked with a sub-agent working', () => {
+  it('shows a spinner and active count on the tucked handle while working, and a quiet chevron when idle', () => {
     const view = render([running(), returned()]);
-    // Out: the rows already show the work.
-    expect(pulse()).toBeNull();
+    // Open: no tucked handle or micro spinner.
+    expect(handle()).toBeNull();
+    expect(spinner()).toBeNull();
 
-    click(tick());
-    expect(pulse()).not.toBeNull();
+    click(tuckBtn());
+    expect(spinner()).not.toBeNull();
+    expect(handleCount()).toBe('1');
+    expect(handle()!.classList.contains('iris-agent-pane-handle-working')).toBe(true);
 
-    // The work finishes while the pane is tucked.
+    // The work finishes while the pane is tucked: switches to idle pull-out chevron.
     view.setItems([
       running({ status: 'completed', live: false, durationSeconds: 9 }),
       returned(),
     ]);
     expect(tucked()).toBe(true);
-    expect(pulse()).toBeNull();
+    expect(spinner()).toBeNull();
+    expect(handleCount()).toBeUndefined();
+    expect(handle()!.classList.contains('iris-agent-pane-handle-idle')).toBe(true);
   });
 
   it('stays tucked when more work starts while it is working, and slides out for new work after a pause', () => {
     const view = render([running()]);
-    click(tick());
+    click(tuckBtn());
     expect(tucked()).toBe(true);
 
-    // A second worker joins the batch already running: the user's choice stands.
+    // A second worker joins the batch already running: the user's choice stands and the count updates.
     view.setItems([running(), running({ subagentId: 'sub-c' })]);
     expect(tucked()).toBe(true);
+    expect(handleCount()).toBe('2');
 
     // Everything returns, then a new batch starts.
     const done = { status: 'completed', live: false, durationSeconds: 5 } as const;
@@ -385,9 +406,9 @@ describe('AgentWorkingPane', () => {
     expect(row('sub-a').querySelector('[data-subagent-elapsed]')?.textContent).toBe('11s');
 
     // Tucked, no timer is on screen.
-    click(tick());
+    click(tuckBtn());
     expect(secondTick.running).toBe(false);
-    click(tick());
+    click(handle()!);
     expect(secondTick.running).toBe(true);
 
     view.setItems([running({ status: 'completed', live: false, durationSeconds: 11 })]);
@@ -420,7 +441,7 @@ describe('AgentWorkingPane', () => {
   it('marks the sub-agent inspected from elsewhere and comes out for it when tucked', () => {
     const { onInspect } = render([running(), returned()]);
     click(document.querySelector<HTMLButtonElement>('[data-agent-pane-collapse]')!);
-    click(tick());
+    click(tuckBtn());
     expect(tucked()).toBe(true);
 
     // What a click on that worker's pill in the chat does.
@@ -464,29 +485,35 @@ describe('AgentWorkingPane', () => {
 });
 
 describe('where the agent pane stands on the stage', () => {
-  it('is centred on the right edge, tucked or out, with one transform for both moves', () => {
+  it('is docked flush to the right edge, tucked or out, with one transform for both moves', () => {
     const base = rule(paneSource, '.iris-agent-pane');
     expect(base).toMatch(/top:\s*50%;/);
+    expect(base).toMatch(/right:\s*0;/);
     expect(base).not.toMatch(/top:\s*\d+px/);
     expect(base).toMatch(/--agent-pane-x:\s*0px;/);
     expect(base).toMatch(/transform:\s*translate\(var\(--agent-pane-x\), -50%\);/);
 
-    // Tucking changes only how far the pane is slid, never the centring.
+    // Left-only rounded corners and no right border along the docked edge.
+    const islandRule = rule(paneSource, '.iris-agent-pane-island');
+    expect(islandRule).toMatch(/border-radius:\s*10px 0 0 10px;/);
+    expect(islandRule).toMatch(/border-right:\s*0;/);
+
+    // Tucking slides the drawer cleanly past the right edge without changing vertical centring.
     const away = rule(paneSource, '.iris-agent-pane-tucked');
-    expect(away).toMatch(/--agent-pane-x:\s*calc\(100% - var\(--agent-pane-tick\)\);/);
+    expect(away).toMatch(/--agent-pane-x:\s*100%;/);
     expect(away).not.toMatch(/transform|top:/);
 
     // A pane that has just appeared slides in at the height it will rest at.
     const css = styleOf(paneSource);
-    const entering = css.slice(css.indexOf('@starting-style'), css.indexOf('.iris-agent-pane-tick {'));
-    expect(entering).toMatch(/\.iris-agent-pane \{\s*transform:\s*translate\(calc\(100% \+ 16px\), -50%\);/);
+    const entering = css.slice(css.indexOf('@starting-style'), css.indexOf('.iris-agent-pane-handle {'));
+    expect(entering).toMatch(/\.iris-agent-pane \{\s*transform:\s*translate\(100%, -50%\);/);
   });
 
   it('slides without motion under prefers-reduced-motion', () => {
     const css = styleOf(paneSource);
     const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
     expect(reduced).toMatch(/\.iris-agent-pane-layer,\s*\.iris-agent-pane,[^{]*\{\s*transition:\s*none;/);
-    expect(reduced).toMatch(/\.iris-agent-pane-pulse \{\s*animation:\s*none;/);
+    expect(reduced).toMatch(/\.iris-working-spinner-arc \{\s*animation:\s*none;/);
   });
 
   it('is never taller than the stage: the list scrolls instead of being cut', () => {
@@ -527,8 +554,8 @@ describe('where the agent pane stands on the stage', () => {
     expect(sized).not.toMatch(/max-height/);
   });
 
-  it('gives up the count line, then the logos, before Compare or the chevron', () => {
-    for (const fixed of ['.iris-agent-pane-logos', '.iris-agent-pane-compare', '.iris-agent-pane-chevron']) {
+  it('gives up the count line, then the logos, before Compare or the header icon buttons', () => {
+    for (const fixed of ['.iris-agent-pane-logos', '.iris-agent-pane-compare', '.iris-agent-pane-chevron,\n    .iris-agent-pane-tuck']) {
       expect([fixed, /flex:\s*none;/.test(rule(paneSource, fixed))]).toEqual([fixed, true]);
     }
     expect(rule(paneSource, '.iris-agent-pane-compare')).toMatch(/white-space:\s*nowrap;/);
@@ -544,18 +571,21 @@ describe('where the agent pane stands on the stage', () => {
 });
 
 describe('how compact the agent pane is', () => {
-  it('uses normal weight for drawer headers and the shared worker and command rows', () => {
-    for (const source of [paneSource, rowSource, taskSource]) {
+  it('keeps rows unbolded and restricts semibold weight to the drawer heading only', () => {
+    for (const source of [rowSource, taskSource]) {
       expect(styleOf(source)).not.toMatch(/font-weight:\s*(?:[5-9]00|bold)/);
     }
     for (const [source, selector] of [
       [paneSource, '.iris-agent-pane-head'],
+      [paneSource, '.iris-agent-pane-count'],
       [rowSource, '.iris-subagent-row'],
       [taskSource, '.iris-task-row'],
     ]) {
       expect(rule(source, selector)).toMatch(/font-weight:\s*400;/);
     }
+    expect(rule(paneSource, '.iris-agent-pane-heading')).toMatch(/font-weight:\s*600;/);
     expect(px(rule(taskSource, '.iris-task-row.compact'), 'padding-block')[0]).toBeLessThanOrEqual(2);
+    expect(rule(taskSource, '.iris-task-row.compact')).toMatch(/background:\s*transparent;/);
     expect(px(rule(taskSource, '.iris-task-row'), 'gap')[0]).toBeLessThanOrEqual(1);
   });
 
@@ -684,10 +714,9 @@ describe('the runs of a chat in the agent pane', () => {
     expect(earlierToggle()).toBeNull();
   });
 
-  it('counts and draws the latest run only in the header, and pulses for any running worker', () => {
+  it('counts and draws the latest run only in the header, and counts any active worker on the tucked handle', () => {
     const view = render(threeRuns());
     expect(summary()).toBe('2 working · 1 returned');
-    expect(tick().getAttribute('aria-label')).toBe('Agent pane: 2 working · 1 returned');
     expect(document.querySelectorAll('[data-agent-pane-logos] [data-model-logo]')).toHaveLength(3);
     expect(document.querySelector('[data-agent-pane-more]')).toBeNull();
 
@@ -698,7 +727,7 @@ describe('the runs of a chat in the agent pane', () => {
     expect(rowIds()).toEqual(['new-a', 'new-b', 'new-c']);
     expect(earlierToggle()!.textContent).toContain('(3)');
 
-    // A worker of an older run still running keeps its run on show and the tick pulsing.
+    // A worker of an older run still running keeps its run on show and the tucked handle spinning with count 1.
     view.setItems(
       threeRuns().map((item) => ({
         ...item,
@@ -709,8 +738,10 @@ describe('the runs of a chat in the agent pane', () => {
     expect(rowIds()).toEqual(['old-a', 'old-b', 'new-a', 'new-b', 'new-c']);
     expect(summary()).toBe('1 working · 4 returned');
     expect(earlierToggle()!.textContent).toContain('(1)');
-    click(tick());
-    expect(pulse()).not.toBeNull();
+    click(tuckBtn());
+    expect(handle()!.getAttribute('aria-label')).toBe('Agent pane: 1 working · 4 returned');
+    expect(spinner()).not.toBeNull();
+    expect(handleCount()).toBe('1');
   });
 
   it('opens the group on its runs, each under its own header, the most recent first', () => {
@@ -775,7 +806,7 @@ describe('the runs of a chat in the agent pane', () => {
 
   it('opens the group for a worker of an earlier run inspected from elsewhere', () => {
     render(threeRuns());
-    click(tick());
+    click(tuckBtn());
     expect(runGroups()).toHaveLength(0);
 
     subagentInspection.toggle('old-a');
@@ -1010,10 +1041,10 @@ describe('the height of the agent pane', () => {
     expect(height()).toBe('260px');
 
     // Tucked, the handle is out of reach with the rest of the pane, and the height stands.
-    click(tick());
+    click(tuckBtn());
     expect(inert()).toBe(true);
     expect(island().contains(handle())).toBe(true);
-    click(tick());
+    click(document.querySelector<HTMLButtonElement>('[data-agent-pane-handle]')!);
     expect(height()).toBe('260px');
   });
 });
