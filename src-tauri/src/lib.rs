@@ -25,6 +25,7 @@ pub mod local_state;
 pub mod native_gateway;
 pub mod project_files;
 pub mod provider_auth;
+pub mod restart_resume;
 pub mod sandboxes;
 pub mod secrets;
 pub mod session_link;
@@ -136,6 +137,7 @@ pub struct AppState {
     /// Startup session metadata cache (`session-cache.json` beside `config.json`, zero secrets).
     pub session_cache: Arc<native_gateway::SessionCacheStore>,
     pub deploy: Arc<DeployManager>,
+    pub restart_resume: Arc<restart_resume::RestartResumeManager>,
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
     pub web_events: broadcast::Sender<WebEvent>,
     #[cfg(feature = "desktop")]
@@ -150,6 +152,7 @@ impl AppState {
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
         let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
+        let restart_resume = Arc::new(restart_resume::RestartResumeManager::beside_config(&config_path));
         let gateway = Arc::new(GatewayClient::with_local_stores(
             Arc::new(OsSecretStore::new()),
             session_cwds_path,
@@ -169,6 +172,7 @@ impl AppState {
             links,
             session_cache,
             deploy: Arc::new(DeployManager::default()),
+            restart_resume,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             web_events,
             app_handle,
@@ -184,6 +188,7 @@ impl AppState {
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
         let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
+        let restart_resume = Arc::new(restart_resume::RestartResumeManager::beside_config(&config_path));
         let secret_store: Arc<dyn secrets::SecretStore> =
             Arc::new(FileSecretStore::beside_config(&config_path));
         let gateway = Arc::new(GatewayClient::with_local_stores(
@@ -207,6 +212,7 @@ impl AppState {
             links,
             session_cache,
             deploy: Arc::new(DeployManager::default()),
+            restart_resume,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             web_events,
             #[cfg(feature = "desktop")]
@@ -1370,9 +1376,10 @@ async fn reload_or_restart_app(
 ) -> Result<DeployActionResult, String> {
     let cfg = state.snapshot_config()?;
     let active = state.active_stream_count();
+    let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
     state
         .deploy
-        .reload_or_restart_app(app, &cfg, &state.gateway, &state.links, active)
+        .reload_or_restart_app(app, &cfg, &state.gateway, &state.links, active, Some(resume_ctx))
         .await
 }
 
@@ -1381,9 +1388,10 @@ async fn restart_local_gateway(
     state: State<'_, AppState>,
 ) -> Result<DeployActionResult, String> {
     let cfg = state.snapshot_config()?;
+    let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
     state
         .deploy
-        .restart_local_gateway(&cfg, &state.gateway, &state.links)
+        .restart_local_gateway(&cfg, &state.gateway, &state.links, Some(resume_ctx))
         .await
 }
 
@@ -1555,8 +1563,18 @@ async fn apply_app_update(
     let resolved = updater::UpdateChannel::parse(
         channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
     );
-    updater::apply_update(app, resolved, &state.deploy, &cfg, &state.gateway, &state.links, active)
-        .await
+    let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
+    updater::apply_update(
+        app,
+        resolved,
+        &state.deploy,
+        &cfg,
+        &state.gateway,
+        &state.links,
+        active,
+        &resume_ctx,
+    )
+    .await
 }
 
 /// Wrap the command handler so that only the Iris interface can call a command.
@@ -1625,6 +1643,8 @@ pub fn run() {
     let app_handle_slot = Arc::clone(&state.app_handle);
     let startup_links = Arc::clone(&state.links);
     let startup_cfg = state.snapshot_config().ok();
+    let startup_resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
+    let startup_events_rx = state.web_events.subscribe();
 
     builder
         .plugin(tauri_plugin_dialog::init())
@@ -1633,13 +1653,17 @@ pub fn run() {
                 *guard = Some(app.handle().clone());
             }
             browser_extensions::init(app.handle());
-            if let Some(cfg) = startup_cfg {
-                tauri::async_runtime::spawn(async move {
+            tauri::async_runtime::spawn(async move {
+                restart_resume::spawn_startup_resume_listener(
+                    startup_resume_ctx,
+                    startup_events_rx,
+                );
+                if let Some(cfg) = startup_cfg {
                     // Start warming local host ticket channels immediately at launch so native-http
                     // and WS are ready as soon as possible (cached session lists paint immediately).
                     startup_links.warm_local_hosts(&cfg);
-                });
-            }
+                }
+            });
             Ok(())
         })
         .manage(state)
@@ -1699,6 +1723,9 @@ pub fn run() {
             dismiss_deploy_error,
             check_app_updates,
             apply_app_update,
+            restart_resume::set_active_session_hint,
+            restart_resume::get_restart_resume_state,
+            restart_resume::run_restart_resume,
             account_pool::get_account_pool,
             account_pool::set_account_pool_priority,
             account_pool::reset_account_pool_cooldowns,

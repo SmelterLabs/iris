@@ -334,6 +334,10 @@ pub struct UiPreferences {
     /// or `main` (latest commits on the `main` branch).
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// Whether Iris automatically resumes active sessions after an Iris update/restart
+    /// or local gateway restart. Defaults to `true`.
+    #[serde(default = "default_true", deserialize_with = "lenient_bool_default_true")]
+    pub auto_resume_after_restart: bool,
     /// Whether the right rail (the workspace panel beside the chat) is open.
     #[serde(default)]
     pub right_rail_open: bool,
@@ -887,6 +891,7 @@ impl Default for UiPreferences {
             status_bar_account_usage: false,
             menu_transparency: default_menu_transparency(),
             update_channel: default_update_channel(),
+            auto_resume_after_restart: true,
             right_rail_open: false,
             right_rail_width: default_right_rail_width(),
             right_rail_tab: default_right_rail_tab(),
@@ -2443,5 +2448,37 @@ mod tests {
 
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["accountSwitcher"]["dashboardDir"], "/opt/switcher");
+    }
+
+    #[test]
+    fn auto_resume_after_restart_defaults_to_true_leniently_and_round_trips() {
+        assert!(UiPreferences::default().auto_resume_after_restart);
+
+        // Absent in older config files -> true.
+        let older: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact"}"#,
+        )
+        .expect("parse older ui preferences");
+        assert!(older.auto_resume_after_restart);
+
+        // Malformed / non-bool values -> leniently true.
+        for raw in [r#""yes""#, "123", "null"] {
+            let parsed: UiPreferences = serde_json::from_str(&format!(
+                r#"{{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact","autoResumeAfterRestart":{raw}}}"#
+            ))
+            .expect("parse lenient autoResumeAfterRestart");
+            assert!(parsed.auto_resume_after_restart, "raw={raw}");
+        }
+
+        // Explicit false round-trips through save/load.
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.auto_resume_after_restart = false;
+        save_config(&path, &cfg).expect("save config");
+        let raw = fs::read_to_string(&path).expect("read config");
+        assert!(raw.contains("\"autoResumeAfterRestart\": false"));
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert!(!loaded.ui.auto_resume_after_restart);
     }
 }

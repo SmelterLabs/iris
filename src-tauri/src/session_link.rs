@@ -1052,6 +1052,30 @@ pub struct SessionTurn {
     pub in_progress: bool,
 }
 
+/// Active non-terminal session observed on an in-memory native `HostLink`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveLinkSession {
+    pub agent_id: String,
+    pub host_id: String,
+    pub session_id: String,
+    pub run_id: Option<String>,
+    pub has_approval: bool,
+    pub has_clarify: bool,
+}
+
+/// Summary returned by attaching a session during post-restart reconciliation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResumeAttachInfo {
+    /// True when the gateway already has an active / inflight turn for this session.
+    pub has_inflight: bool,
+    /// True when the session currently has an open approval prompt.
+    pub has_open_approval: bool,
+    /// True when the session currently has an open clarify prompt.
+    pub has_open_clarify: bool,
+    /// Number of `unknown` pending admissions resolved via `prompt.resolve_unknown`.
+    pub resolved_unknown: usize,
+}
+
 /// A model choice of a session: model, provider and reasoning effort.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelPick {
@@ -2749,6 +2773,17 @@ impl HostLink {
         profile: Option<&str>,
         session_id: &str,
     ) -> Result<Option<Value>, LinkError> {
+        self.attach_session_detailed(agent_id, profile, session_id)
+            .await
+            .map(|opt| opt.map(|(snap, _)| snap))
+    }
+
+    async fn attach_session_detailed(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        session_id: &str,
+    ) -> Result<Option<(Value, usize)>, LinkError> {
         let conn = self.connection().await?;
         let _op = self.ops.lock().await;
         let key = SessionKey::new(agent_id, session_id);
@@ -2862,9 +2897,10 @@ impl HostLink {
             let flushed = self.on_event(conn.id, Some(agent_id), &ev, true);
             self.send_out(flushed);
         }
-        self.settle_lost_turns(&conn, agent_id, profile, session_id, &snapshot)
+        let resolved_unknown = self
+            .settle_lost_turns(&conn, agent_id, profile, session_id, &snapshot)
             .await;
-        Ok(Some(snapshot))
+        Ok(Some((snapshot, resolved_unknown)))
     }
 
     async fn settle_lost_turns(
@@ -2874,12 +2910,13 @@ impl HostLink {
         profile: Option<&str>,
         session_id: &str,
         snapshot: &Value,
-    ) {
+    ) -> usize {
         let pending = snapshot
             .get("pending")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let mut resolved = 0usize;
         for row in pending {
             if row.get("status").and_then(Value::as_str) != Some("unknown") {
                 continue;
@@ -2918,14 +2955,159 @@ impl HostLink {
                 execution_generation: generation,
                 profile: profile.map(str::to_string),
             };
-            let _ = conn
+            if conn
                 .call(
                     "prompt.resolve_unknown",
                     serde_json::to_value(resolve_req).unwrap_or_else(|_| json!({})),
                     CALL_TIMEOUT,
                 )
-                .await;
+                .await
+                .is_ok()
+            {
+                resolved += 1;
+            }
         }
+        resolved
+    }
+
+    async fn attach_for_resume(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        session_id: &str,
+    ) -> Result<ResumeAttachInfo, LinkError> {
+        {
+            let mut state = self.lock();
+            state
+                .watched
+                .retain(|(a, _, sid)| !(a == agent_id && sid == session_id));
+            state.watched.push_back((
+                agent_id.to_string(),
+                profile.map(str::to_string),
+                session_id.to_string(),
+            ));
+            while state.watched.len() > MAX_WATCHED {
+                state.watched.pop_front();
+            }
+        }
+        let attached = self
+            .attach_session_detailed(agent_id, profile, session_id)
+            .await?;
+        let key = SessionKey::new(agent_id, session_id);
+        let (state_inflight, state_approval, state_clarify) = {
+            let state = self.lock();
+            let track = state.sessions.get(&key);
+            let run_inflight = state.runs.values().any(|r| {
+                r.agent_id == agent_id && r.session_id == session_id && !r.status.is_terminal()
+            });
+            let inflight = track.is_some_and(|t| t.running) || run_inflight;
+            let approval =
+                track.is_some_and(|t| t.prompts.values().any(|p| p.kind == "approval"));
+            let clarify =
+                track.is_some_and(|t| t.prompts.values().any(|p| p.kind == "clarify"));
+            (inflight, approval, clarify)
+        };
+        if let Some((snapshot, resolved_unknown)) = attached {
+            let snap_running = snapshot
+                .get("running")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let snap_inflight_obj = snapshot
+                .get("inflight")
+                .is_some_and(Value::is_object);
+            let snap_pending_active = snapshot
+                .get("pending")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        matches!(
+                            row.get("status").and_then(Value::as_str),
+                            Some("started" | "queued")
+                        )
+                    })
+                });
+            let snap_has_prompt = |kind: &str| {
+                let in_prompts = snapshot
+                    .get("prompts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|p| p.get("kind").and_then(Value::as_str) == Some(kind))
+                    });
+                let in_open = snapshot
+                    .get("open_requests")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|p| p.get("method").and_then(Value::as_str) == Some(kind))
+                    });
+                in_prompts || in_open
+            };
+            Ok(ResumeAttachInfo {
+                has_inflight: state_inflight || snap_running || snap_inflight_obj || snap_pending_active,
+                has_open_approval: state_approval || snap_has_prompt("approval"),
+                has_open_clarify: state_clarify || snap_has_prompt("clarify"),
+                resolved_unknown,
+            })
+        } else {
+            Ok(ResumeAttachInfo {
+                has_inflight: state_inflight,
+                has_open_approval: state_approval,
+                has_open_clarify: state_clarify,
+                resolved_unknown: 0,
+            })
+        }
+    }
+
+    /// Snapshot of currently non-terminal or prompt-waiting sessions tracked in memory on this host.
+    fn active_non_terminal_sessions(&self) -> Vec<ActiveLinkSession> {
+        let state = self.lock();
+        let mut by_key: HashMap<(String, String), ActiveLinkSession> = HashMap::new();
+        for (admission, run) in &state.runs {
+            if run.status.is_terminal() {
+                continue;
+            }
+            let entry = by_key
+                .entry((run.agent_id.clone(), run.session_id.clone()))
+                .or_insert_with(|| ActiveLinkSession {
+                    agent_id: run.agent_id.clone(),
+                    host_id: self.host_id.clone(),
+                    session_id: run.session_id.clone(),
+                    run_id: None,
+                    has_approval: false,
+                    has_clarify: false,
+                });
+            entry.run_id = Some(run_id_of(admission));
+        }
+        for (key, track) in &state.sessions {
+            let has_approval = track.prompts.values().any(|p| p.kind == "approval");
+            let has_clarify = track.prompts.values().any(|p| p.kind == "clarify");
+            if !track.running
+                && !has_approval
+                && !has_clarify
+                && !by_key.contains_key(&(key.agent_id.clone(), key.session_id.clone()))
+            {
+                continue;
+            }
+            let entry = by_key
+                .entry((key.agent_id.clone(), key.session_id.clone()))
+                .or_insert_with(|| ActiveLinkSession {
+                    agent_id: key.agent_id.clone(),
+                    host_id: self.host_id.clone(),
+                    session_id: key.session_id.clone(),
+                    run_id: track.active.as_deref().map(run_id_of),
+                    has_approval: false,
+                    has_clarify: false,
+                });
+            if entry.run_id.is_none() {
+                entry.run_id = track.active.as_deref().map(run_id_of);
+            }
+            entry.has_approval |= has_approval;
+            entry.has_clarify |= has_clarify;
+        }
+        by_key.into_values().collect()
     }
 
     async fn watch(
@@ -3864,6 +4046,15 @@ impl AgentLink {
             .await
     }
 
+    pub async fn attach_for_resume(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) -> Result<ResumeAttachInfo, LinkError> {
+        self.host
+            .attach_for_resume(&self.agent_id, self.profile.as_deref(), session_id)
+            .await
+    }
+
     pub async fn create_session(
         self: &Arc<Self>,
         cwd: Option<&str>,
@@ -4181,6 +4372,21 @@ impl SessionLinks {
             }
         }
         keys
+    }
+
+    /// Snapshot of active non-terminal runs and open-prompt sessions tracked in memory across
+    /// all local host links.
+    pub fn active_non_terminal_sessions(&self) -> Vec<ActiveLinkSession> {
+        let hosts: Vec<Arc<HostLink>> = self
+            .hosts
+            .lock()
+            .map(|h| h.values().cloned().collect())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for host in hosts {
+            out.extend(host.active_non_terminal_sessions());
+        }
+        out
     }
 
     /// Returns the shared `HostLink` and optional named profile for a local agent.

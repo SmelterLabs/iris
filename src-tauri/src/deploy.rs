@@ -1,5 +1,6 @@
 use crate::config::{HostConfig, IrisConfig};
 use crate::gateway::{GatewayClient, HostHealthStatus};
+use crate::restart_resume::{self, RestartResumeContext};
 use crate::session_link::SessionLinks;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -332,11 +333,12 @@ impl DeployManager {
     /// Start a background release build and automatic relaunch, updating the shared
     /// deploy runtime state so the UI progress banner reflects the build.
     #[cfg(feature = "desktop")]
-    pub(crate) fn start_background_rebuild(
+    pub(crate) async fn start_background_rebuild(
         self: &Arc<Self>,
         app: AppHandle,
         repo_dir: PathBuf,
         initial_stage: &str,
+        resume_ctx: Option<RestartResumeContext>,
     ) -> Result<DeployActionResult, String> {
         {
             let mut rt = self
@@ -352,6 +354,10 @@ impl DeployManager {
             rt.building_app = true;
             rt.build_stage = Some(initial_stage.to_string());
             rt.last_error = None;
+        }
+
+        if let Some(ref ctx) = resume_ctx {
+            let _ = restart_resume::capture_before_restart(ctx, false, None).await;
         }
 
         let mgr = Arc::clone(self);
@@ -373,6 +379,9 @@ impl DeployManager {
                             ));
                         }
                         return;
+                    }
+                    if let Some(ref ctx) = resume_ctx {
+                        let _ = restart_resume::capture_before_restart(ctx, false, None).await;
                     }
                     if let Ok(mut rt) = mgr.runtime.lock() {
                         rt.build_stage = Some("Restarting Iris…".to_string());
@@ -411,10 +420,11 @@ impl DeployManager {
     /// Start a background frontend + headless `iris-web` release build and exit cleanly so a
     /// process supervisor (such as systemd with `Restart=always`) launches the updated binary.
     #[cfg(feature = "web")]
-    pub(crate) fn start_web_background_rebuild(
+    pub(crate) async fn start_web_background_rebuild(
         self: &Arc<Self>,
         repo_dir: PathBuf,
         initial_stage: &str,
+        resume_ctx: Option<RestartResumeContext>,
     ) -> Result<DeployActionResult, String> {
         {
             let mut rt = self
@@ -432,6 +442,10 @@ impl DeployManager {
             rt.last_error = None;
         }
 
+        if let Some(ref ctx) = resume_ctx {
+            let _ = restart_resume::capture_before_restart(ctx, false, None).await;
+        }
+
         let mgr = Arc::clone(self);
         tokio::spawn(async move {
             let build_dir = repo_dir.clone();
@@ -447,6 +461,9 @@ impl DeployManager {
 
             match build_res {
                 Ok(Ok(())) => {
+                    if let Some(ref ctx) = resume_ctx {
+                        let _ = restart_resume::capture_before_restart(ctx, false, None).await;
+                    }
                     if let Ok(mut rt) = mgr.runtime.lock() {
                         rt.build_stage = Some("Restarting iris-web…".to_string());
                     }
@@ -631,6 +648,7 @@ impl DeployManager {
         gateway: &Arc<GatewayClient>,
         links: &Arc<SessionLinks>,
         local_active_streams: u32,
+        resume_ctx: Option<RestartResumeContext>,
     ) -> Result<DeployActionResult, String> {
         let status = self.get_status(cfg, gateway, links, local_active_streams).await;
 
@@ -664,6 +682,9 @@ impl DeployManager {
         if status.binary_newer_on_disk && !ui_or_rust_source_stale {
             let exe = release_binary_path(&repo_dir);
             if exe.is_file() {
+                if let Some(ref ctx) = resume_ctx {
+                    let _ = restart_resume::capture_before_restart(ctx, false, None).await;
+                }
                 if let Ok(mut rt) = self.runtime.lock() {
                     rt.building_app = true;
                     rt.build_stage = Some("Restarting Iris…".to_string());
@@ -677,63 +698,12 @@ impl DeployManager {
         }
 
         // Full rebuild path: run `pnpm run tauri build --no-bundle` in background, then relaunch.
-        {
-            let mut rt = self
-                .runtime
-                .lock()
-                .map_err(|_| "deploy state lock poisoned".to_string())?;
-            rt.building_app = true;
-            rt.build_stage = Some("Building Iris…".to_string());
-            rt.last_error = None;
+        let res = self
+            .start_background_rebuild(app, repo_dir, "Building Iris…", resume_ctx)
+            .await?;
+        if res.action == "already_in_progress" {
+            return Ok(res);
         }
-
-        let mgr = Arc::clone(self);
-        tokio::spawn(async move {
-            let build_dir = repo_dir.clone();
-            let build_res =
-                tokio::task::spawn_blocking(move || rebuild_release_binary(&build_dir)).await;
-
-            match build_res {
-                Ok(Ok(())) => {
-                    let exe = release_binary_path(&repo_dir);
-                    if !exe.is_file() {
-                        if let Ok(mut rt) = mgr.runtime.lock() {
-                            rt.building_app = false;
-                            rt.build_stage = None;
-                            rt.last_error = Some(format!(
-                                "Build succeeded, but compiled binary was not found at {}",
-                                exe.display()
-                            ));
-                        }
-                        return;
-                    }
-                    if let Ok(mut rt) = mgr.runtime.lock() {
-                        rt.build_stage = Some("Restarting Iris…".to_string());
-                    }
-                    if let Err(err) = spawn_delayed_relaunch_and_exit(app, exe) {
-                        if let Ok(mut rt) = mgr.runtime.lock() {
-                            rt.building_app = false;
-                            rt.build_stage = None;
-                            rt.last_error = Some(err);
-                        }
-                    }
-                }
-                Ok(Err(err)) => {
-                    if let Ok(mut rt) = mgr.runtime.lock() {
-                        rt.building_app = false;
-                        rt.build_stage = None;
-                        rt.last_error = Some(err);
-                    }
-                }
-                Err(join_err) => {
-                    if let Ok(mut rt) = mgr.runtime.lock() {
-                        rt.building_app = false;
-                        rt.build_stage = None;
-                        rt.last_error = Some(format!("Build task panicked: {join_err}"));
-                    }
-                }
-            }
-        });
 
         Ok(DeployActionResult {
             action: "building_and_restarting".to_string(),
@@ -750,10 +720,41 @@ impl DeployManager {
         cfg: &IrisConfig,
         gateway: &Arc<GatewayClient>,
         links: &Arc<SessionLinks>,
+        resume_ctx: Option<RestartResumeContext>,
     ) -> Result<DeployActionResult, String> {
         let local_host = find_local_host(cfg)
             .cloned()
             .ok_or_else(|| "No local Hermes gateway host is configured.".to_string())?;
+
+        // Check in-flight status before capturing so duplicate clicks never overwrite the journal.
+        {
+            let rt = self
+                .runtime
+                .lock()
+                .map_err(|_| "deploy state lock poisoned".to_string())?;
+            if rt.gateway_restart.in_flight() {
+                return Ok(DeployActionResult {
+                    action: "already_in_progress".to_string(),
+                    message: "Local gateway restart is already in progress.".to_string(),
+                });
+            }
+            if rt.restart_command_running() {
+                return Err(
+                    "The previous gateway restart command is still running. Wait for it to finish; \
+                     Iris reconnects by itself when /health returns 200."
+                        .to_string(),
+                );
+            }
+        }
+
+        if let Some(ref ctx) = resume_ctx {
+            let _ = restart_resume::capture_before_restart(
+                ctx,
+                true,
+                Some(local_host.id.clone()),
+            )
+            .await;
+        }
 
         let started_at = Instant::now();
         {
@@ -852,7 +853,19 @@ impl DeployManager {
                 GATEWAY_RESTART_POLL_INTERVAL,
             )
             .await;
+            let succeeded = matches!(outcome, RestartOutcome::Succeeded);
             mgr.finish_restart(outcome);
+            if succeeded {
+                if let Some(ctx) = resume_ctx {
+                    let auto_enabled = ctx
+                        .snapshot_config()
+                        .map(|c| c.ui.auto_resume_after_restart)
+                        .unwrap_or(false);
+                    if auto_enabled {
+                        let _ = restart_resume::run_restart_resume_with_context(&ctx).await;
+                    }
+                }
+            }
         });
 
         Ok(DeployActionResult {
